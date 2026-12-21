@@ -12,7 +12,7 @@ tirée est écrite dans le fichier, l'identité dérivée se calcule de la chaî
 Ce qui le rend vrai aussi entre un serveur et un client, qui n'ont pas les mêmes modules : ni
 l'une ni l'autre ne dépend des composants présents, de l'ordre de chargement, des handles ni
 de la machine. Un serveur sans module de rendu et un client avec donnent donc aux mêmes objets
-les mêmes `StableIdentity`, d'où `ecs.md` dérive la même `NetIdentity` (§3.8, `ecs.md` §3.13).
+les mêmes `StableIdentity`, d'où `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` dérive la même `NetIdentity` (§3.8, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.13).
 Ce que ce design ajoute : le test qui le prouve (`same_identities_any_composition`, §12).
 
 **L'empreinte d'un document, pour la connexion.** La forme résolue est déterministe (§3.17 :
@@ -36,8 +36,8 @@ sans avertissement. Un module qui devrait être là (il nomme
 `server`) et qui manque reste signalé comme avant. Le chargement lui-même ne change pas : mêmes
 travaux de fond, même nœud S4, aucune entrée-sortie dans un pas.
 
-**Ouvrir un niveau dans deux pistes appariées** (option `paired-tracks` de `frame.md`). La règle
-d'une paire est que tout ce qui change ses mondes y entre **au même pas** (`frame.md` §3.15). Un
+**Ouvrir un niveau dans deux pistes appariées** (option `paired-tracks` de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`). La règle
+d'une paire est que tout ce qui change ses mondes y entre **au même pas** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15). Un
 chargement est un travail de fond qui finit quand il finit : il ne peut donc pas entrer au même
 pas dans deux pistes qui jouent. D'où deux règles :
 
@@ -45,7 +45,7 @@ pas dans deux pistes qui jouent. D'où deux règles :
   même suite de changements : mêmes identités, mêmes handles, mêmes mondes. L'ordre dans lequel
   les deux chargements finissent n'importe pas, parce qu'aucun pas ne joue : `frame.resume` ne
   reprend la paire que si les empreintes par composant des deux mondes sont égales
-  (`frame.pairing_out_of_step` sinon, `frame.md` §9), si bien que le niveau entre au pas 0 des
+  (`frame.pairing_out_of_step` sinon, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §9), si bien que le niveau entre au pas 0 des
   deux mondes ;
 - **sur une paire en marche, les éditions et les projections vers elle sont refusées aussi** :
   chaque piste applique un paquet de projection à son propre pas, et le miroir est en avance ;
@@ -72,14 +72,14 @@ pas dans deux pistes qui jouent. D'où deux règles :
   mondes ne divergent donc jamais par la scène : au pire ils restent tous deux sans l'édition
   pendant que la paire joue. Au-delà de `scene.projection.outbox_max_bytes`, la cible est reprojetée
   depuis un instantané à la pause suivante, comme pour toute cible en retard. Ce qui n'est pas
-  demandé à `frame.md` : faire attendre la reprise ; la condition refaite suffit à elle seule, et
+  demandé à `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` : faire attendre la reprise ; la condition refaite suffit à elle seule, et
   la reprise reste une affaire de la seule frame. Test `pair_projection_held_until_pause` (lot L7 :
   une édition acceptée en pause, la paire reprise avant que l'une ou l'autre piste n'applique son
   paquet ; aucune n'applique tant que la paire joue ; à la pause, les deux appliquent au même pas ;
   empreintes par composant égales à la reprise suivante) ;
 - **sur une paire en marche, `scene.open` est refusé** : une condition de disponibilité de la
-  commande (étape 3 de la porte, `commandes.md` §3.5.1), posée par le lot L7, lit le rôle et le
-  groupe de la piste visée (`TrackRole`, `TrackGroup`, `frame.md`, lot `frame-L1`, sans l'option)
+  commande (étape 3 de la porte, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.1), posée par le lot L7, lit le rôle et le
+  groupe de la piste visée (`TrackRole`, `TrackGroup`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, lot `frame-L1`, sans l'option)
   et rend `scene.pair_running` si la piste appartient à un groupe de plus d'une piste qui n'est
   pas en pause, avec la commande qui débloque (`frame.pause`). Un chargement daté, qui entrerait
   au même pas dans les deux mondes, est à P9 (l'arrivée d'un client en cours de partie en a
@@ -88,20 +88,20 @@ pas dans deux pistes qui jouent. D'où deux règles :
 
 **Une partie éditée en direct ne se rembobine pas avant sa dernière édition** (limite de P1) :
 chaque paquet de projection ou édition appliqué au nœud 1 (e) est un lot d'origine
-`Service { owner: scene }`, qui fait monter le plancher du retour (`ecs.md` §3.17.2) ; un retour
+`Service { owner: scene }`, qui fait monter le plancher du retour (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2) ; un retour
 plus ancien rend `ecs.rollback_before_load`, qui nomme `scene`.
 
 Tests : `pair_load_refused_while_running` (lot L7 : une piste de rôle `mirror` dans un groupe de
 deux, créée sans l'option par le test, en marche puis en pause) ; `pair_edit_refused_while_running`
 (lot L7 : une édition d'un document projeté vers ce groupe, en marche, rend `scene.pair_running` ;
 en pause, elle entre dans les deux mondes, dont les empreintes par composant sont égales) ; l'accord d'un niveau chargé dans
-une paire est prouvé par `pair_resumes_only_when_worlds_match` (`frame.md`, `frame-L9`) et par
-`bench/session-solo`, partie « accord » (`frame.md` §12), qui charge la scène de l'exemple dans les
+une paire est prouvé par `pair_resumes_only_when_worlds_match` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, `frame-L9`) et par
+`bench/session-solo`, partie « accord » (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §12), qui charge la scène de l'exemple dans les
 deux pistes.
 
 **Ce qui n'entre jamais dans un document** : l'état de prédiction (commutateur `Predicted`,
 colonnes d'ombre, segments), les identités provisoires de P9, la table des joueurs : tous de rôle
-`runtime` (`ecs.md` §3.2), donc jamais enregistrés.
+`runtime` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.2), donc jamais enregistrés.
 
 **Ce qui reste à P9 et P9b**, et pourquoi : l'état complet d'un monde envoyé à un client qui
 arrive en cours de partie, et la sauvegarde d'un serveur (P9b) — le même écrivain servira les
@@ -114,7 +114,7 @@ qui dépend de ce que P9 réplique, pas du document de l'auteur.
 
 **Pourquoi en P1.** Git fusionne seul 95 % des cas (Q-SC5, §12) ; mais deux auteurs qui touchent
 deux champs **voisins** d'un même objet (la position et la rotation) ont un conflit 1 000 fois sur
-1 000, et un artiste qui voit `<<<<<<<` dans un fichier arrête de travailler (`etude-equipe.md`
+1 000, et un artiste qui voit `<<<<<<<` dans un fichier arrête de travailler (`docs/specs/P8-editeur-complet-export-web-et-ia/366-travail-en-equipe/001-etude-equipe.md`
 §3.2). Le mainteneur a placé l'algorithme et le pilote en P1, l'écran de résolution en P8
 (DEC-143). Chaque objet a une identité stable, chaque bloc un type et une version, chaque champ une
 clé : fusionner **par identité, composant et champ** est plus simple et plus sûr qu'une fusion de
@@ -132,7 +132,7 @@ ses commentaires rattachés, et les blocs inconnus en texte. Ni monde, ni réfle
 fusion marche **sans hôte**, sur une machine où le jeu n'est pas construit. `t3dd_scene` gagne
 pour cela l'option Cargo `engine` (active par défaut) : sans elle, seuls `format::syntax`, `merge`
 et `diff::tree` se compilent, avec `t3dd_base`, `t3dd_collections`, `toml_parser`, `toml_writer`,
-`memchr`, `ryu` et `zmij` ; l'outil `t3dd` lie `t3dd_scene` ainsi, pour son pilote (`commandes.md`
+`memchr`, `ryu` et `zmij` ; l'outil `t3dd` lie `t3dd_scene` ainsi, pour son pilote (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 §3.12.1).
 
 **La règle, feuille par feuille** (une feuille : un champ, une clé d'objet, une surcharge, une
@@ -158,24 +158,24 @@ entrée de piste, une entrée de `meta`, un commentaire, un bloc inconnu) :
 canonique écrit l'arbre fusionné (mêmes octets pour les mêmes entrées), sans aucune marque de
 conflit ; chaque conflit est rangé dans une table `[[merge_conflict]]` du document, en fin de
 fichier : `{ kind, object, component, field, base, ours, theirs }`, les valeurs en texte TOML tel
-qu'écrit (l'idée de `jj` : le conflit est une donnée, pas un fichier cassé, `etude-equipe.md`
+qu'écrit (l'idée de `jj` : le conflit est une donnée, pas un fichier cassé, `docs/specs/P8-editeur-complet-export-web-et-ia/366-travail-en-equipe/001-etude-equipe.md`
 §3.3). Le document s'ouvre normalement, dit `scene.conflicts_present` à l'ouverture, se lit par
 `scene.conflict.list` et se règle par `scene.conflict.set {conflict, pick: base | ours | theirs |
 value}` (classe `edit`, un pas d'annulation, qui retire l'entrée et applique le choix) ; c'est ce
 qu'appellera l'écran de P8. `scene.validate {deny: ["merge_conflict"]}` (et la vérification du
-projet de `etude-equipe.md` §3.10, `project.validate` de `commandes.md` §9.2, DEC-188) refuse un document qui en
+projet de `docs/specs/P8-editeur-complet-export-web-et-ia/366-travail-en-equipe/002-etude-equipe-ce-que-le-mainteneur-a-decide-et-l.md` §3.10, `project.validate` de `commandes.md` §9.2, DEC-188) refuse un document qui en
 garde un. La table se fusionne elle-même comme les autres (par `(kind, object, component, field)`).
 
 **Le pilote que git appelle.** `t3dd merge-driver %O %A %B %P` est un **point d'entrée de
 processus** de l'outil `t3dd` (git l'appelle comme un programme, avec trois chemins et un statut de
-sortie, sans hôte : `commandes.md` §3.12.1) ; il lit les trois fichiers, choisit d'après leur clé
-`format` (`t3dd.scene.v1` ici ; `t3dd.settings.v1` pour un fichier de réglages, `reglages.md`
+sortie, sans hôte : `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.12.1) ; il lit les trois fichiers, choisit d'après leur clé
+`format` (`t3dd.scene.v1` ici ; `t3dd.settings.v1` pour un fichier de réglages, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`
 §3.11), écrit le résultat dans `%A` et sort à 0 sans conflit, à 1 avec (git garde alors le fichier
 en conflit, mais valide). Un fichier qu'il ne sait pas lire (format inconnu ou plus récent, texte
 qui n'est pas du TOML) est laissé à la fusion de texte de git, par le programme `git` du système
-(`git merge-file`, `etude-equipe.md` §3.7 : git appelé par son programme, jamais par une
+(`git merge-file`, `docs/specs/P8-editeur-complet-export-web-et-ia/366-travail-en-equipe/002-etude-equipe-ce-que-le-mainteneur-a-decide-et-l.md` §3.7 : git appelé par son programme, jamais par une
 bibliothèque), avec un avertissement : jamais un résultat inventé. **L'installation** est à
-`project.vcs.generate` (`core.md`, DEC-145) : la ligne du pilote dans `.git/config` et, dans
+`project.vcs.generate` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, DEC-145) : la ligne du pilote dans `.git/config` et, dans
 `.gitattributes` (versionné), `*.scene.toml merge=t3dd`, `*.scene/**/*.toml merge=t3dd`,
 `settings/**/*.toml merge=t3dd`. Une machine sans le moteur retombe sur la fusion de texte de git :
 rien n'est cassé, il y a seulement plus de conflits.
@@ -202,7 +202,7 @@ est publiée, et une forme plus rapide au-delà du bruit remplace celle en place
 brevets « semantic diff and automerge » relevés par l'étude se relisent avant une sortie
 commerciale (DEC-154).
 
-**Le diff sémantique** (`scene.diff`, L8 ; `etude-equipe.md` §3.4). Le même parcours, à deux
+**Le diff sémantique** (`scene.diff`, L8 ; `docs/specs/P8-editeur-complet-export-web-et-ia/366-travail-en-equipe/002-etude-equipe-ce-que-le-mainteneur-a-decide-et-l.md` §3.4). Le même parcours, à deux
 entrées : chaque différence est une entrée typée — `object_added`, `object_removed`,
 `object_moved` (parent ou rang changés), `object_renamed`, `component_added`,
 `component_removed`, `component_migrated` (version), `field_changed` (avant, après),
@@ -212,7 +212,7 @@ formes de sortie : `entries` (structurée, pour l'éditeur et un agent) et `text
 entrée, pour un terminal ou le commentaire d'une demande de fusion en CI). Un déplacement n'est
 donc plus « un retrait et un ajout » (§3.4).
 
-**Migrer sans réécrire tout le fichier** (`etude-equipe.md` §4, point 6). Un enregistrement ne
+**Migrer sans réécrire tout le fichier** (`docs/specs/P8-editeur-complet-export-web-et-ia/366-travail-en-equipe/002-etude-equipe-ce-que-le-mainteneur-a-decide-et-l.md` §4, point 6). Un enregistrement ne
 réécrit que les tranches sales (§3.13), mais il réécrivait, dans une tranche sale, tous les blocs
 anciens à la version du code : un gros diff que personne n'a voulu. Désormais
 `scene.save.migrate = touched` (défaut) : le bloc ancien d'un objet **que la session n'a pas
@@ -220,17 +220,17 @@ touché** est réécrit **à partir de son texte d'origine**, gardé comme celui
 un objet touché passe à la version du code. `all` migre tout ; `scene.migrate` aussi. Test
 `save_migrates_only_touched_objects` (L6). Et l'écriture canonique se vérifie sur tout le dépôt :
 `scene.validate {check_canonical: true}` signale tout fichier que la relecture puis la réécriture
-changeraient (une étape de contrôle, demandée au lot d'outillage de `core.md`).
+changeraient (une étape de contrôle, demandée au lot d'outillage de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 
 **Le schéma des composants dans le projet** (T-REG-4, DEC-154). `scene.schema.generate {path?}`
 écrit `.t3dd/schema/scene.schema.json` : un JSON Schema 2020-12 de l'en-tête, des objets et des
 tables `"<type>@<version>"` des types présents (motifs de clés, tirés de la réflexion par le
-rédacteur de schémas de `commandes.md` §3.3.1). Il se recalcule, donc il n'est **pas versionné** :
-`.t3dd/` est dans le `.gitignore` que `project.create` écrit (`core.md`), et l'éditeur le
+rédacteur de schémas de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.3.1). Il se recalcule, donc il n'est **pas versionné** :
+`.t3dd/` est dans le `.gitignore` que `project.create` écrit (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), et l'éditeur le
 regénère à l'ouverture d'un projet. Chaque fichier écrit le désigne par sa directive `#:schema`
 (§3.4). Test `scene_schema_validates_golden_files` (L7 : les fichiers d'or, lus par notre lecteur
 puis présentés à un validateur JSON Schema indépendant, `jsonschema`, de test seulement, comme dans
-`commandes.md` §3.3.1).
+`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.3.1).
 
 **Précision A5.5.** `ryu` est derrière `engine` (seule la partie moteur écrit des `f32`) ; `format::syntax` n'en a pas besoin
 
@@ -262,12 +262,12 @@ jeu en P1 ; chaque ligne est lue, gardée, réécrite, fusionnée et comparée d
 
 | Ce qui est réservé | Dans le fichier | Ce que fait P1 | Qui s'en servira |
 |--------------------|-----------------|----------------|------------------|
-| **le temps en entiers** | tout temps sur une ligne de temps s'écrit en ticks entiers (`i64`) d'une cadence rationnelle écrite à côté (`rate = "24000/1001"`, forme textuelle de `Rate`, `core.md`) : le couple est un **`RationalTime`** de `core.md` (`{ value: i64, rate: Rate }`), l'instant de séquence que commandes et pistes partagent, comparé d'une cadence à l'autre sans arrondi ; un code temporel s'écrit avec son format (`TimecodeFormat`, `ecs.md` §3.14) ; jamais de secondes flottantes, qui dérivent (le moteur web le savait déjà, `trillion3d-sequenceur-et-navigation.md` §2.1) | la réflexion porte les genres `rate` et `timecode` (`ecs.md` §3.14) ; l'exemple de §3.4 est écrit ainsi | P6b, P6e |
+| **le temps en entiers** | tout temps sur une ligne de temps s'écrit en ticks entiers (`i64`) d'une cadence rationnelle écrite à côté (`rate = "24000/1001"`, forme textuelle de `Rate`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) : le couple est un **`RationalTime`** de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`{ value: i64, rate: Rate }`), l'instant de séquence que commandes et pistes partagent, comparé d'une cadence à l'autre sans arrondi ; un code temporel s'écrit avec son format (`TimecodeFormat`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14) ; jamais de secondes flottantes, qui dérivent (le moteur web le savait déjà, `docs/specs/P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation/002-trillion3d-sequenceur-et-navigation-ce-que-c-est-dans-trillion3d.md` §2.1) | la réflexion porte les genres `rate` et `timecode` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14) ; l'exemple de §3.4 est écrit ainsi | P6b, P6e |
 | **la piste** : une cible par identité, une propriété, une courbe | `[[object.track]]` : `target` (chaîne d'identifiants d'origine, comme une surcharge, §3.9 ; absente : l'objet lui-même), `component` (`<type>@<version>`), `field` (chemin), et la courbe en sous-table **`[object.track.curve]`** : `kind`, `rate`, `before`, `after`, `keys` (une liste sur plusieurs lignes, une table en ligne par clé), chaque clé `{ t = <ticks>, v = <valeur du champ>, … }` ; une clé `hermite` porte `slope_in` et `slope_out`, en **valeur par seconde** (la pente ne change pas quand la cadence de la courbe change) ; une clé `bezier` porte `handle_in` et `handle_out`, chacune `[part, valeur]` : le temps de la poignée en **part de l'intervalle** entre deux clés (de 0 à 1, ce qui garde la courbe croissante en temps), sa valeur en écart à la valeur de la clé. L'écrivain écrit la sous-table, parce qu'une table en ligne doit tenir sur une seule ligne en TOML 1.0, que l'écrivain produit (DEC-154) ; le lecteur accepte aussi `curve = { … }` sur une ligne (correction de la préparation à la validation, relevée par le banc `prep-pistes`) | lue, gardée, fusionnée par `(cible, composant, champ)`, comparée ; **pas projetée** (aucun évaluateur en P1) ; `scene.object.get` la rend | le séquenceur, P6e |
 | **les types de courbes extensibles** | `kind` est un texte ouvert : P1 connaît `step`, `linear`, `hermite`, `bezier`, et depuis la troisième passe `event` (clés discrètes, une par déclenchement, §3.22.3) ; `before` et `after` (bords : `hold`, `repeat`, `extend`) de même | un `kind` inconnu est gardé, jamais évalué, signalé (`scene.curve_kind_unknown`) | P6b, P6e ; les splines d'USD (aperçu depuis 25.08) |
-| **la charge différée** | clé d'objet `load = "deferred"` (absente : `eager`) | la projection saute l'objet et son sous-arbre, et n'ouvre pas la source d'une instance différée ; `scene.projection.add {document, into, objects}` les projette à la demande, `scene.projection.remove {objects}` les retire ; en mode jeu, seuls l'empan de leurs blocs et leur fichier sont gardés, décodés à la demande | très grandes maquettes (P4, P6, P11) ; `ecs.md` §3.20 |
+| **la charge différée** | clé d'objet `load = "deferred"` (absente : `eager`) | la projection saute l'objet et son sous-arbre, et n'ouvre pas la source d'une instance différée ; `scene.projection.add {document, into, objects}` les projette à la demande, `scene.projection.remove {objects}` les retire ; en mode jeu, seuls l'empan de leurs blocs et leur fichier sont gardés, décodés à la demande | très grandes maquettes (P4, P6, P11) ; `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.20 |
 | **la clé de source** | clé d'objet facultative `source_key = "…"` (texte, au plus `scene.source_key.max_bytes`) : l'identifiant de l'objet dans son fichier d'origine (GUID d'IFC, identifiant de produit STEP) | gardée, fusionnée, comparée, **non fiable** dans les résultats ; `scene.object.search {source_key}` | la réimportation par différence, P4 |
-| **les métadonnées libres** | table `[object.meta]` : clés et valeurs TOML quelconques, non typées par le moteur | gardée à l'identique, fusionnée par clé, lue par `scene.object.get {meta: true}` (non fiable) ; **jamais projetée** en P1 | BIM et configurateurs (P4, P11), par un composant `keyed` projeté à la demande (`ecs.md` §3.20) |
+| **les métadonnées libres** | table `[object.meta]` : clés et valeurs TOML quelconques, non typées par le moteur | gardée à l'identique, fusionnée par clé, lue par `scene.object.get {meta: true}` (non fiable) ; **jamais projetée** en P1 | BIM et configurateurs (P4, P11), par un composant `keyed` projeté à la demande (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.20) |
 | **le décalage et l'échelle de temps d'une instance** | clés `time_offset`, `time_scale` dans `instance_of` | **réservées** : un lecteur v1 les garde telles quelles et le dit (`scene.reserved_key_kept`), l'écrivain les remet | sous-séquences et plans, P6e |
 | **les sous-couches** (empiler des opinions sans instance, comme des départements) | clé d'en-tête `sublayers` | réservée, de même | l'import USD, P4 |
 | **unités et axes de la CAO** | clés d'en-tête `up_axis`, `meters_per_unit`, `source_units` | réservées, de même ; le document reste dans la convention du moteur (`Q-3`, §2) : l'import convertit et **note** les unités d'origine | les imports CAO et BIM, P4 |
@@ -275,7 +275,7 @@ jeu en P1 ; chaque ligne est lue, gardée, réécrite, fusionnée et comparée d
 
 Bancs `prep-pistes` (B4 de l'étude : évaluer 10⁵ courbes de 10 clés par image, temps en ticks
 entiers contre flottants ; erreur d'aller-retour de l'écriture du document ; un évaluateur écrit
-dans le banc, sans code du moteur) et `prep-grande-maquette` (B3, avec `ecs.md` §3.20 : 10⁶ et
+dans le banc, sans code du moteur) et `prep-grande-maquette` (B3, avec `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.20 : 10⁶ et
 10⁷ objets en projection partielle). Tests `reserved_keys_round_trip_bytes`,
 `unknown_curve_kind_kept`, `deferred_subtree_not_projected_until_added`, `meta_never_projected`,
 `source_key_found` (L1, L3, L4, L7).
@@ -295,8 +295,8 @@ séquence, et une courbe trop longue pour ce décalage évaluée sur le processe
 
 | Capacité | Windows | Xbox | Linux | Android | macOS | iOS | PlayStation | Web | Repli | État |
 |----------|---------|------|-------|---------|-------|-----|-------------|-----|-------|------|
-| écrire un fichier sans le perdre (T-DOC-8), par le mécanisme commun de `commandes.md` §3.4.1 | `FlushFileBuffers`, puis `MoveFileExW` avec remplacement, sans `MOVEFILE_WRITE_THROUGH` (bibliothèque standard, §3.13) | l'interface de sauvegarde du constructeur (P7, sous sa licence) | `fsync` du fichier puis du dossier (`fsync(2)`) | dans le dossier de l'application, `fsync` du fichier puis du dossier | `sync_all` (`F_FULLFSYNC`) du fichier puis des dossiers | dans le dossier de l'application, `F_FULLFSYNC` | l'interface de sauvegarde du constructeur (P7) | chemin 1 : le stockage de Trillion3D ; chemin 2 : `WebStorage` (OPFS et IndexedDB, persistance demandée ; P8b, `commandes.md` §3.18.7) | `persist.sync = none` (essais et bancs seulement) | macOS mesuré (77 ms pour 16 fichiers de 1 Mio) ; Linux et Windows **conçus sans être mesurés**, `prep-durable-plateforme` dès qu'une machine les exécute (`persist.sync = full` partout sauf dépassement publié de 200 ms pour 16 fichiers de 1 Mio) ; téléphones, consoles et web conçus |
-| fins de ligne : l'écrivain écrit `\n` partout | le lecteur accepte `\r\n` (TOML le permet) ; `.gitattributes` force `eol=lf` (`project.create`, `core.md`) : sans lui, `core.autocrlf` réécrirait chaque ligne et chaque fusion serait un conflit | sans objet : un jeu livré lit la forme cuite | `\n` | sans objet | `\n` | sans objet | sans objet | sans objet | — | macOS mesuré ; Windows conçu |
+| écrire un fichier sans le perdre (T-DOC-8), par le mécanisme commun de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1 | `FlushFileBuffers`, puis `MoveFileExW` avec remplacement, sans `MOVEFILE_WRITE_THROUGH` (bibliothèque standard, §3.13) | l'interface de sauvegarde du constructeur (P7, sous sa licence) | `fsync` du fichier puis du dossier (`fsync(2)`) | dans le dossier de l'application, `fsync` du fichier puis du dossier | `sync_all` (`F_FULLFSYNC`) du fichier puis des dossiers | dans le dossier de l'application, `F_FULLFSYNC` | l'interface de sauvegarde du constructeur (P7) | chemin 1 : le stockage de Trillion3D ; chemin 2 : `WebStorage` (OPFS et IndexedDB, persistance demandée ; P8b, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.7) | `persist.sync = none` (essais et bancs seulement) | macOS mesuré (77 ms pour 16 fichiers de 1 Mio) ; Linux et Windows **conçus sans être mesurés**, `prep-durable-plateforme` dès qu'une machine les exécute (`persist.sync = full` partout sauf dépassement publié de 200 ms pour 16 fichiers de 1 Mio) ; téléphones, consoles et web conçus |
+| fins de ligne : l'écrivain écrit `\n` partout | le lecteur accepte `\r\n` (TOML le permet) ; `.gitattributes` force `eol=lf` (`project.create`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) : sans lui, `core.autocrlf` réécrirait chaque ligne et chaque fusion serait un conflit | sans objet : un jeu livré lit la forme cuite | `\n` | sans objet | `\n` | sans objet | sans objet | sans objet | — | macOS mesuré ; Windows conçu |
 | longueur des chemins : les chemins de tranches restent courts (`<nom>.scene/objects/<xx>.toml`) | 260 caractères sans les chemins longs | sans objet | 4 096 octets, 255 par nom | sans objet | 1 024 octets, 255 par nom | sans objet | sans objet | sans objet | un chemin trop long pour le système est refusé à l'enregistrement, avec le chemin (`scene.path_too_long`) | conçu sans être mesuré hors macOS |
 | casse des noms de fichiers : l'identité d'un document est dans son en-tête, jamais dans son chemin (§3.10) | NTFS l'ignore par défaut | sans objet | ext4 la respecte | selon le stockage | APFS l'ignore par défaut | sans objet | sans objet | sans objet | deux fichiers qui ne diffèrent que par la casse ou par la forme des accents sont signalés par l'index (`scene.document_path_case_clash`) | conçu |
 | recherche vectorisée des blocs : `memchr::memmem`, qui choisit à l'exécution | SSE2 ou AVX2 (x86-64), NEON (ARM) | SSE2 ou AVX2 | SSE2 ou AVX2, NEON | NEON | NEON | NEON | SSE2 ou AVX2 | SIMD de 128 bits de WebAssembly s'il est là | le chemin scalaire de `memchr` | NEON mesuré (34,6 ms pour 10⁶ objets) ; x86-64 conçu |
@@ -314,13 +314,13 @@ document ne se migre plus tard ; le code de ces chantiers y reste. Chaque ligne 
 - **L'empreinte de cellule.** Le contenu d'autorité d'une cellule (objets de jeu, physique statique,
   navigation) a une empreinte : le `ContentHash` de sa forme canonique cuite et de la version de sa
   génération. C'est le **niveau de départ** d'un écart, et la `version` de l'origine de lot
-  `BatchOrigin::Cell` (`ecs.md` §3.22.2), avec l'empreinte de l'écart.
+  `BatchOrigin::Cell` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.2), avec l'empreinte de l'écart.
 - **Les identités stables des objets générés** : l'empreinte `(graine du monde, clé de cellule,
-  règle, index)` par la fonction du socle (`core.md`, le seul générateur, à compteur), écrite dans un
+  règle, index)` par la fonction du socle (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, le seul générateur, à compteur), écrite dans un
   `StableId` ; un objet cuit garde l'identité de son document. Ni l'un ni l'autre ne dépend d'un
   ordre de chargement.
 - **Le document d'écart** (`format = "t3dd.cell_delta.v1"`) : un en-tête `cell = "L3:12,-4,0"` (forme
-  textuelle de `CellKey`, `ecs.md` §3.22.1) et `base = "<empreinte de cellule>"` ; puis, comme les
+  textuelle de `CellKey`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.1) et `base = "<empreinte de cellule>"` ; puis, comme les
   surcharges (§3.9), des changements de champ par `(cible StableId, composant, champ)` comme une surcharge, des retraits
   (`[[removed]] target = …`) et des objets ajoutés (avec leur propre identité). Il se lit, se garde,
   se réécrit, se compare et se fusionne comme une scène dès P1 (§3.19) ; un écart dont la `base`
@@ -332,8 +332,8 @@ document ne se migre plus tard ; le code de ces chantiers y reste. Chaque ligne 
   l'application) : c'est ce que demande l'origine `Cell`, rejouée par le retour en arrière. Elle
   tourne hors du pas (une tâche de fond du service de cellules de P6).
 - **Le nœud S4 n'est pas le chemin des cellules.** Une cellule entre par l'événement daté de
-  `frame.md` et l'origine `Cell`, au nœud 1, coupée par des comptes ; la limite « un chargement par
-  S4 fait monter le plancher » (§3.11, §3.12, `ecs.md` §3.17.2) **tombe pour ce cas** et reste pour les
+  `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` et l'origine `Cell`, au nœud 1, coupée par des comptes ; la limite « un chargement par
+  S4 fait monter le plancher » (§3.11, §3.12, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2) **tombe pour ce cas** et reste pour les
   chargements de scène et l'édition en direct.
 - **Coût éteint** : sans monde ouvert, aucune cellule ; le format `cell_delta` est un lecteur de plus
   dans `format::syntax`, appelé seulement pour ce format.
@@ -350,11 +350,11 @@ empreinte du lot).
   (`commandes.md` §3.18), est la suite des identités de la racine de l'écran à lui
   (`<écran>/<id>/<id>`), qui ne change ni quand on réordonne les frères ni quand on renomme.
 - **Jamais de chaîne en dur** : un texte montré au joueur est un champ du genre de réflexion
-  `text_key` (`ecs.md` §3.14, troisième passe), dont la valeur est une **clé de texte**
+  `text_key` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14, troisième passe), dont la valeur est une **clé de texte**
   (`"menu.start"`) que la localisation résout (P3b, P4, Fluent) ; une chaîne littérale dans un champ
   `text_key` est refusée à l'ouverture (`scene.literal_text_refused`, avec la ligne), gardée telle
   quelle et non projetée.
-- Projeter un écran donne un `CreationBatch` (l'arbre par le lien ordonné de `ecs.md` §3.22.3) ; le
+- Projeter un écran donne un `CreationBatch` (l'arbre par le lien ordonné de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.3) ; le
   fermer, une destruction de sa racine.
 - **Coût éteint** : sans module `ui`, aucun écran ; le genre `text_key` n'est vérifié que sur les
   champs qui le portent.
@@ -374,7 +374,7 @@ place à l'échantillon. P1 lit, garde, fusionne et compare ; l'évaluation est 
 
 #### 3.22.4 Un effet visuel se sauve par sa graine (T-EFX-2)
 
-Un effet est une entité (`ecs.md` §3.22.5) : son composant `effects.instance` (type par `AssetRef`,
+Un effet est une entité (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.5) : son composant `effects.instance` (type par `AssetRef`,
 graine, pas de naissance) est `saved` ; **l'état des particules ne l'est jamais** (il n'existe pas
 dans le monde). Un effet à état (une grille de fumée) se sauve par un **repère facultatif** : un champ
 `saved` que P6b définit, qui désigne un état réduit, jamais les particules. Test
@@ -385,9 +385,9 @@ dans le monde). Un effet à état (une grille de fumée) se sauve par un **repè
 - Le pas de migration de §3.5 a **deux entrées et une seule logique** : un fichier lu, ou l'état d'un
   monde **sérialisé en mémoire** (`SourceTree::from_world_saved(world, types)`, le mode « sérialiser
   en mémoire »), par le même écrivain canonique, sans fichier. Le rechargeur de P7 s'en sert quand la
-  disposition d'un type change (`ecs.md` §3.22.6) : c'est **ce pas de migration** que relit le crochet
-  `ServiceHook::CodeSwap` du lot de service (`frame.md` §3.17, point 5) ; il appartient à ce design,
-  `frame.md` ne fait que l'appeler entre deux pas.
+  disposition d'un type change (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.6) : c'est **ce pas de migration** que relit le crochet
+  `ServiceHook::CodeSwap` du lot de service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.17, point 5) ; il appartient à ce design,
+  `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ne fait que l'appeler entre deux pas.
 - **Les champs `saved` sont la seule frontière de l'état rechargé** : ce qui n'est pas `saved` se
   recalcule (rôle `derived`) ou repart de son défaut (rôle `runtime`).
 - Test `migration_same_from_file_and_memory` (L6 : un monde de 10⁴ entités sauvé en fichier puis
@@ -401,12 +401,12 @@ dans le monde). Un effet à état (une grille de fumée) se sauve par un **repè
   l'écriture, §3.4), restreinte aux **champs `saved`** de l'autorité ; un monde ouvert y range ses
   écarts de cellule (§3.22.1). Le serveur écrit le même format (DEC-137).
 - **La photo, seule sur le chemin de l'image** : à la frontière de la piste d'autorité (nœud 1,
-  `frame.md`), la copie des champs `saved` (copies de blocs des colonnes qui en portent) dans une
+  `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), la copie des champs `saved` (copies de blocs des colonnes qui en portent) dans une
   réserve à capacité gardée, sous `scene.save_game.photo_budget_fraction` du pas nominal ; au-delà,
   la photo est prise entière quand même (une sauvegarde doit être d'un seul pas) et le dépassement est
   dit (`scene.save_game_photo_over_budget`). **L'écriture** se fait par une **tâche bloquante de la
   famille de service** (`ordonnanceur.md` §3.24, point 3 : la bande de fond, sans risque pour l'image),
-  par l'écriture atomique de `persist` (`commandes.md` §3.4.1, `PersistCtx::replace_files`) : c'est la
+  par l'écriture atomique de `persist` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1, `PersistCtx::replace_files`) : c'est la
   seconde classe de document de `persist`, à côté des scènes.
 - **Migrations de sauvegarde** : les mêmes fonctions Rust déclarées par type et par version que pour
   les scènes (§3.5) ; chacune testée sur un **fichier d'or par version publiée**
@@ -451,7 +451,7 @@ de jeu en WebAssembly), ce que le module de jeu lit ou sauve passe par le stocka
 derrière `StorageBackend` ; au chemin 2 (notre moteur dans le navigateur, P8b), par `WebStorage` ;
 en natif, par `NativeFiles`. Partout, l'ouverture (§3.12 : lire les tranches), l'enregistrement (§3.13 :
 temporaires, remplacement, réserve de copies), les écarts de cellule, les sauvegardes de partie et
-l'instantané de « Jouer » passent par `StorageBackend` (`commandes.md` §3.18.7), par des chemins
+l'instantané de « Jouer » passent par `StorageBackend` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.7), par des chemins
 logiques (`project`, `local`, `backup`) ; la lecture de §3.12, déjà en tâches de fond, attend la fin de
 la lecture du backend au lieu d'appeler `std::fs`. La promesse de l'enregistrement (ancienne ou
 nouvelle version, jamais un fichier coupé) et `persist.sync` ne changent pas : c'est le backend qui les

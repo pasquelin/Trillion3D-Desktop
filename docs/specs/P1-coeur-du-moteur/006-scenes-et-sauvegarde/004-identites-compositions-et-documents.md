@@ -6,33 +6,33 @@ Index : [scene.md](001-scene-sommaire-et-validation.md)
 **L'identité d'un objet est un `StableId` de 128 bits** (`core.md` §3.3), écrite dans son bloc.
 Elle ne dépend ni du nom, ni du parent, ni du fichier, ni de la tranche. Deux familles, que l'on
 distingue par un bit (le bit de poids fort de la part de session vaut 0 pour une graine tirée ;
-tranché au point 13 du tour d'accord, `core.md` l'écrit) :
+tranché au point 13 du tour d'accord, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` l'écrit) :
 
 | Famille | Forme | Qui la crée | Quand |
 |---------|-------|-------------|-------|
-| **tirée** | 64 bits de graine de session, 64 bits de rang | la source d'identifiants du **contexte de commande** (`commandes.md` §3.8.3) : celle de la session, ou celle du script en cours de rejeu | à la création d'un objet par commande (`scene.object.create`, copie, détachement d'une instance) ; jamais à la lecture, jamais dans une frame |
-| **dérivée** | empreinte de 128 bits (BLAKE3 de `core.md`, `ContentHash`) de la chaîne des identifiants d'instance et de l'identifiant d'origine, bit de poids fort à 1 | la projection et la résolution d'une composition (§3.9) | à chaque projection ; jamais écrite dans un fichier source ; même valeur sur toutes les machines, sans échange |
+| **tirée** | 64 bits de graine de session, 64 bits de rang | la source d'identifiants du **contexte de commande** (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.3) : celle de la session, ou celle du script en cours de rejeu | à la création d'un objet par commande (`scene.object.create`, copie, détachement d'une instance) ; jamais à la lecture, jamais dans une frame |
+| **dérivée** | empreinte de 128 bits (BLAKE3 de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `ContentHash`) de la chaîne des identifiants d'instance et de l'identifiant d'origine, bit de poids fort à 1 | la projection et la résolution d'une composition (§3.9) | à chaque projection ; jamais écrite dans un fichier source ; même valeur sur toutes les machines, sans échange |
 
 **Pourquoi la graine est celle de la session, pas celle du document.** Deux personnes qui
 partent du même commit et créent chacune des objets dans le même document doivent obtenir des
 identifiants différents : une graine et un compteur rangés dans le document leur donneraient les
-mêmes. La graine de session est tirée par la façade au démarrage (`core.md` ; 63 bits d'entropie
+mêmes. La graine de session est tirée par la façade au démarrage (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; 63 bits d'entropie
 une fois le bit de famille réservé), ou fixée par `id.session_seed` ; deux sessions données ont
 une chance sur 2⁶³ de tirer la même graine (et une collision serait détectée, ci-dessous). Rien ne
 passe par l'horloge.
 
 **État restaurable, rejeu identique.** Le module ne garde aucune source à lui : il prend
-celle que le contexte de commande lui donne (`EditCtx`, accepté par `commandes.md` §3.8.1). Un pas d'annulation garde les identifiants qu'il a tirés ; **refaire** les
+celle que le contexte de commande lui donne (`EditCtx`, accepté par `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.1). Un pas d'annulation garde les identifiants qu'il a tirés ; **refaire** les
 réutilise au lieu d'en tirer de neufs. Rejouer un script depuis le même document, avec sa graine
-et son rang de départ, redonne les mêmes identifiants (`frame.md` §3.11).
+et son rang de départ, redonne les mêmes identifiants (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.11).
 
-**Formes textuelles** (pour le fichier, les commandes et `ObjectRef`, que `commandes.md` attend) :
+**Formes textuelles** (pour le fichier, les commandes et `ObjectRef`, que `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` attend) :
 
 | Forme | Exemple | Sens |
 |-------|---------|------|
 | identifiant stable | `1f2c4a1b7e3d5f60-000000000000002a` | 16 chiffres hexadécimaux minuscules, un tiret, 16 chiffres : 33 caractères, triables comme du texte (point 13 du tour d'accord) |
 | chemin | `/Level/Props/Crate` | depuis la racine du document visé (argument `document` ; à défaut, le seul document ouvert en édition sur la piste de l'enveloppe, sinon `scene.document_required`, §9) ; segments séparés par `/` ; `\/` et `\\` échappent un `/` et un `\` dans un nom |
-| poignée de session | `17v3` | `EntityHandle` de `ecs.md` ; valable le temps du processus ; périmée, rend `stale_reference` |
+| poignée de session | `17v3` | `EntityHandle` de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; valable le temps du processus ; périmée, rend `stale_reference` |
 
 Un `ObjectRef` accepte les trois ; un résultat rend toujours l'identifiant **et** le chemin
 **et** la poignée de l'entité projetée dans le monde visé, quand elle existe. Un chemin qui
@@ -61,13 +61,13 @@ l'identifiant, l'ordre reste total et identique partout.
 | un fichier de scène copié à la main (deux documents de même identité, mêmes objets) | index des documents (§3.10) | les deux s'ouvrent ; aucune projection commune ne mélange leurs entités (ci-dessous) | `scene.document_id_duplicate` avec les deux chemins ; `scene.identity.set {document, scope: "document"}` donne au document et à tous ses objets des identités neuves, références internes remappées |
 | copie d'objets dans l'éditeur | — | identités neuves tirées ; les références **internes** à la copie sont remappées vers les copies, les références vers l'extérieur restent | EX-28 |
 
-**Identité dans le monde.** Une entité projetée porte `StableIdentity` (`ecs.md` §3.3) : l'identité
+**Identité dans le monde.** Une entité projetée porte `StableIdentity` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.3) : l'identité
 de l'objet pour un objet propre au document, l'identité dérivée pour un objet d'instance. Si un
 monde reçoit une identité déjà présente (deux copies d'un document chargées ensemble),
 la projection ne remplace rien : elle donne à la seconde entité l'identité dérivée de
 (chargement, objet) et le signale (`scene.identity_collision`) : l'index rend une erreur au lieu de
-remplacer (`IdentityTaken`, `ecs.md` §3.3). L'identité réseau (P9) dérive de `StableIdentity`, donc
-la même sur toutes les machines (`ecs.md` §3.13).
+remplacer (`IdentityTaken`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.3). L'identité réseau (P9) dérive de `StableIdentity`, donc
+la même sur toutes les machines (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.13).
 
 **Précision A11.5.** une copie de sous-arbres est tout ou rien (types copiables et identités libres vérifiés avant toute insertion) ; une source qui descend d'une autre source n'est copiée qu'avec elle ; une copie n'a pas de `source_key` ; un sous-arbre qui contient un objet en double (lecture seule) n'est pas copié, et un objet en lecture seule ne gagne ni ne perd d'enfant
 
@@ -267,7 +267,7 @@ dont les noms diffèrent seulement par la forme des accents ou par la casse se s
 `scene.document_path_case_clash`, et restent deux fichiers. Un fichier que l'index ne peut pas lire
 (un autre outil l'écrit) est demandé de nouveau avant de dire un document introuvable, sauf s'il est d'une version trop récente.
 `DocumentIndex::unreadable` nomme les fichiers des dossiers qui restent illisibles. En P4, le registre d'assets remplace cet index derrière la même interface
-(`DocumentResolver`) : une exigence transmise à `assets.md` (P4, §13 « Attendu des designs à
+(`DocumentResolver`) : une exigence transmise à `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` (P4, §13 « Attendu des designs à
 venir »), qui n'existe pas encore.
 
 **Trois sortes de liens.**
@@ -276,10 +276,10 @@ venir »), qui n'existe pas encore.
 |------|------|------------|
 | `[[include]]` | le document en **inclut** un autre : ses objets font partie du même monde, sans transformation ni surcharge ; chacun garde son fichier, son historique, ses auteurs | les objets des deux documents dans le même monde ; les réglages de scène sont ceux du document racine seul (§3.16) |
 | `instance_of` | composition (§3.9) | expansion avec identités dérivées |
-| champ de lien vers un objet d'un autre document | une donnée de jeu (une porte qui mène au point d'arrivée d'une autre scène) : `ObjectLink { document, object }`, valeur de 32 octets, type de `t3dd_ecs` (module `identity`, genre de réflexion `object_link`, `ecs.md` §3.3) | résolu quand le document visé est chargé (`world.find_stable`) ; sinon état « non chargé » explicite (EX-9 de `core-modele-objet`) |
-| **champ de lien vers un asset** (seconde passe, DEC-145, T-IO-3) | un maillage, une matière, un clip : `AssetRef(AssetId)`, 16 octets, genre `asset_ref` (`ecs.md` §3.3) ; le fichier écrit **l'identité de 128 bits, jamais un chemin** ; un chemin trouvé à la place (un fichier écrit à la main) est refusé à l'ouverture (`scene.asset_path_refused`, avec la ligne), gardé tel quel et non projeté ; l'identité vient du fichier d'accompagnement de l'asset, dont la forme est arrêtée avec l'architecte de P4 (`assets.md`, demande écrite au §13 « Attendu des designs à venir ») | la valeur est projetée telle quelle ; la poignée de session (`AssetHandle`) est posée par P4 ; sans registre d'assets (P1), l'asset est « non chargé », dit, jamais une erreur |
+| champ de lien vers un objet d'un autre document | une donnée de jeu (une porte qui mène au point d'arrivée d'une autre scène) : `ObjectLink { document, object }`, valeur de 32 octets, type de `t3dd_ecs` (module `identity`, genre de réflexion `object_link`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.3) | résolu quand le document visé est chargé (`world.find_stable`) ; sinon état « non chargé » explicite (EX-9 de `core-modele-objet`) |
+| **champ de lien vers un asset** (seconde passe, DEC-145, T-IO-3) | un maillage, une matière, un clip : `AssetRef(AssetId)`, 16 octets, genre `asset_ref` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.3) ; le fichier écrit **l'identité de 128 bits, jamais un chemin** ; un chemin trouvé à la place (un fichier écrit à la main) est refusé à l'ouverture (`scene.asset_path_refused`, avec la ligne), gardé tel quel et non projeté ; l'identité vient du fichier d'accompagnement de l'asset, dont la forme est arrêtée avec l'architecte de P4 (`docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md`, demande écrite au §13 « Attendu des designs à venir ») | la valeur est projetée telle quelle ; la poignée de session (`AssetHandle`) est posée par P4 ; sans registre d'assets (P1), l'asset est « non chargé », dit, jamais une erreur |
 
-**Les grands mondes** (`monde.md`, P6) : ce design ne conçoit pas les cellules ; il leur prépare
+**Les grands mondes** (`docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md`, P6) : ce design ne conçoit pas les cellules ; il leur prépare
 quatre choses.
 
 1. **Lecture sélective** : le lecteur ne décode que les types demandés et saute les autres blocs
@@ -297,7 +297,7 @@ La disposition des sources (tranches par identifiant) et celle du monde cuit (ce
 position) sont **indépendantes** : un objet qui bouge change de cellule à la cuisson, jamais de
 fichier source.
 
-**Découper par zone avant de découper par hachage** (seconde passe, `etude-equipe.md` §3.5, §4
+**Découper par zone avant de découper par hachage** (seconde passe, `docs/specs/P8-editeur-complet-export-web-et-ia/366-travail-en-equipe/002-etude-equipe-ce-que-le-mainteneur-a-decide-et-l.md` §3.5, §4
 point 3). Les tranches éparpillent des objets voisins dans 256 fichiers : bon pour la taille et la
 vitesse, mauvais pour savoir qui possède quoi (aucune règle de revue par dossier, aucun verrou par
 zone). La règle d'usage, écrite dans la page du format (`docs/manual/scene-format.md`) et dans le
@@ -308,7 +308,7 @@ garde son identité tirée, et deux documents de même identité sont signalés 
 
 **Pas d'index de cases dans le document** (seconde passe, `etude-pnj-navigation.md` §8). La
 perception, l'évitement, la pertinence du réseau et la physique lisent **un seul** index de cases,
-qui vit dans le monde : les groupes d'un composant de case que P6 déclare (`ecs.md` §3.19). Le
+qui vit dans le monde : les groupes d'un composant de case que P6 déclare (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19). Le
 document n'en écrit aucun : une case se calcule de la position, et la mettre dans le fichier ferait
 changer un objet de bloc chaque fois qu'il bouge.
 

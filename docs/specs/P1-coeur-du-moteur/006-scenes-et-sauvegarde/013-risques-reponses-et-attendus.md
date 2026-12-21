@@ -5,27 +5,27 @@ Index : [scene.md](001-scene-sommaire-et-validation.md)
 
 Après le tour d'accord final des sept designs (treize points tranchés par l'agent qui conduit le
 chantier), sa relecture de la première passe, puis les réponses des autres designs reçues pendant
-la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `13e9e7f`,
-`commandes.md` `391a616`, `frame.md` `104e545`, `ecs.md` `5734fe3`, `ordonnanceur.md` `13a337d`.
+la passe, lues sur `develop` : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` `1d68a3f`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` `41e2b07` et `13e9e7f`,
+`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` `391a616`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` `104e545`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` `5734fe3`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` `13a337d`.
 
 | Point | Ce qui a changé | Où |
 |-------|-----------------|-----|
-| A1 module ; historique au socle ; `undo`, `redo` | module « sous réserve de la réponse » (question 1) ; la pile générique vit dans `t3dd_command` (`commandes.md` §3.8.2), ce design fournit les pas de scène et ne possède plus le domaine `history` ; verbes retenus ; le moyen d'un module présent en développement et absent du jeu livré est celui de `core.md` §3.2 (`only_in = development`) | §3.1, §3.2, §3.14, §4, §9, §14 |
-| A2 R1 et lot de service | l'application en volume est le **nœud S4 « projection de scène »** du lot de service de chaque piste (`frame.md` §3.8) : `apply_pending(track, &mut World, budget)`, sous `ecs.apply.batch_budget_fraction` du pas, borné par ce qui reste du lot ; sans session prêtée : tout l'état par piste vit dans le monde ; le nœud 1(e) de la frontière n'est pas employé ; `at_once` n'est permis que pour une piste en pause, et ce qu'il fait aux autres pistes et à l'étage d'images est écrit ; une piste créée pour un document naît en pause au nœud S2, la scène la relance (`scene.load.resume`) | §3.11, §3.12, §3.15, §4, §5, §9 |
+| A1 module ; historique au socle ; `undo`, `redo` | module « sous réserve de la réponse » (question 1) ; la pile générique vit dans `t3dd_command` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.2), ce design fournit les pas de scène et ne possède plus le domaine `history` ; verbes retenus ; le moyen d'un module présent en développement et absent du jeu livré est celui de `core.md` §3.2 (`only_in = development`) | §3.1, §3.2, §3.14, §4, §9, §14 |
+| A2 R1 et lot de service | l'application en volume est le **nœud S4 « projection de scène »** du lot de service de chaque piste (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8) : `apply_pending(track, &mut World, budget)`, sous `ecs.apply.batch_budget_fraction` du pas, borné par ce qui reste du lot ; sans session prêtée : tout l'état par piste vit dans le monde ; le nœud 1(e) de la frontière n'est pas employé ; `at_once` n'est permis que pour une piste en pause, et ce qu'il fait aux autres pistes et à l'étage d'images est écrit ; une piste créée pour un document naît en pause au nœud S2, la scène la relance (`scene.load.resume`) | §3.11, §3.12, §3.15, §4, §5, §9 |
 | A3 un seul lecteur de valeurs | **`ReflectReader`** de `t3dd_reflect`, lecteur à événements sans `serde` : la couche de syntaxe de la scène lui passe les événements de `toml_parser` ; l'écriture passe par `Reflect::visit` ; `t3dd_scene` ne dépend plus de `serde` ; même analyseur de base que les réglages (`toml_edit` est bâti sur `toml_parser`), versions épinglées ensemble ; deux couches pour la taille des fichiers | §3.1, §3.4, §4, §10, §11 |
-| A4 réglages à la forme de `reglages.md` §3.3 | `machine = none` avec sa raison, ou `derived(…)` ; budgets en fraction du pas ; `scene.edit.inline_projection_max_changes` retiré ; **`history.max_bytes` ne dépend pas de la mémoire** (`machine = none`, défaut de `commandes.md`) ; `scene.load.max_concurrent` (d'abord dérivé des unités disponibles ; **sa seule forme depuis, au §9** : `machine = none`, défaut 2, avec sa raison — un chargement occupe déjà tous les workers ; passe de cohérence du 2026-11-19) ; ajoutés : `scene.load.resume`, `scene.projection.outbox_max_bytes` | §9 |
+| A4 réglages à la forme de `reglages.md` §3.3 | `machine = none` avec sa raison, ou `derived(…)` ; budgets en fraction du pas ; `scene.edit.inline_projection_max_changes` retiré ; **`history.max_bytes` ne dépend pas de la mémoire** (`machine = none`, défaut de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) ; `scene.load.max_concurrent` (d'abord dérivé des unités disponibles ; **sa seule forme depuis, au §9** : `machine = none`, défaut 2, avec sa raison — un chargement occupe déjà tous les workers ; passe de cohérence du 2026-11-19) ; ajoutés : `scene.load.resume`, `scene.projection.outbox_max_bytes` | §9 |
 | A5 les cœurs | les travaux de décodage, de résolution et de préparation sont **écrits en pas**, reprenables, sans entrée-sortie, `should_yield()` à chaque objet, sous `task.background_step_budget_fraction` (`ordonnanceur.md` §3.13) : les workers de frame les prennent entre deux exécutions ; gros blocs à la famille de service | §3.12, §5 |
 | B1 un document, plusieurs pistes | le document vit dans le **monde de sa piste d'édition** (ressource privée) ; ligne définitive de `commandes.md` §3.15 écrite ; la commande nomme sa piste dans l'enveloppe (piste principale par défaut, `scene.wrong_track` sinon) ; les autres mondes reçoivent des **paquets** comme **suites internes** dans leur file datée, ce qui les inscrit au relevé des appels et les rejoue à leur pas ; accès à la ressource par fermeture (`with_resource_mut`), en trois temps sans allocation | §3.11, §3.15, §4, §5, §9, §11 |
-| B2 ajouter un champ | un champ ajouté ou retiré ne demande pas de version : défaut pris à la lecture, signalé, gravé au prochain enregistrement ; seule une conversion que la lecture ne peut pas deviner demande une version et un pas ; gestes comptés ; le contrôle de `ecs.md` est resserré (accepté) | §3.5, §3.7, §1, §11 |
+| B2 ajouter un champ | un champ ajouté ou retiré ne demande pas de version : défaut pris à la lecture, signalé, gravé au prochain enregistrement ; seule une conversion que la lecture ne peut pas deviner demande une version et un pas ; gestes comptés ; le contrôle de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` est resserré (accepté) | §3.5, §3.7, §1, §11 |
 | B3 relire le texte ; ouvrir mieux que l'app de référence | cache local pesé : attendu de P4 (le cook), clé définie ici ; banc annoncé `bench/cmp-scene-files` (B9) : plancher strictement plus rapide que l'app de référence, cible le double | §3.12, §12, §1 |
 | B4 durabilité sous macOS | lue dans le source de la bibliothèque standard (1.99.1) : `sync_all` et `sync_data` font `F_FULLFSYNC` ; page `fcntl(2)` : vidange complète du disque et barrière ; trois valeurs de `scene.save.sync`, dont `once` par `rustix` ; la durabilité d'un renommage reste à vérifier dans la documentation d'Apple | §3.13, §10 |
-| réservation des handles (`ecs.md` §13) | **réservation d'avance** (`World::reserve_entities` au nœud S4), pas les références locales : le travail réfléchi reste hors de la frame, l'aller et retour n'est qu'un délai, une fois par chargement | §3.11, §3.12, §11 |
+| réservation des handles (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §13) | **réservation d'avance** (`World::reserve_entities` au nœud S4), pas les références locales : le travail réfléchi reste hors de la frame, l'aller et retour n'est qu'un délai, une fois par chargement | §3.11, §3.12, §11 |
 
 ### Écarts au brief et aux règles
 
 | Écart | Coût | Raison |
 |-------|------|--------|
-| `t3dd_scene` n'est pas dans le socle mais un **module** (`scene`), contre la première version de `core.md` §3.2 ; proposé au mainteneur (question 1) et décidé par lui (DEC-108) ; `core.md` et `commandes.md` l'avaient accepté sous cette réserve | un `ObjectRef` en chemin rend `module_absent` dans un projet sans le module | DEC-101 : un projet a monde, boucle et pilotage sans lui ; un jeu livré lira des scènes cuites (§3.2) |
+| `t3dd_scene` n'est pas dans le socle mais un **module** (`scene`), contre la première version de `core.md` §3.2 ; proposé au mainteneur (question 1) et décidé par lui (DEC-108) ; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` l'avaient accepté sous cette réserve | un `ObjectRef` en chemin rend `module_absent` dans un projet sans le module | DEC-101 : un projet a monde, boucle et pilotage sans lui ; un jeu livré lira des scènes cuites (§3.2) |
 | Un champ ajouté ou retiré ne demande pas de version de type (§3.5) | une fenêtre où un défaut agit encore, dite et fermable par un geste | l'itération rapide de l'auteur d'un jeu (D10), sans retirer les valeurs gravées ; décidé par le mainteneur (question 7, DEC-108) |
 | Dépendances directes : `toml_parser` (option `simd`), `toml_writer`, `zmij`, `ryu` (DEC-221) et `memchr`, retenus par les règles 4 et 7 (§12) | aucune crate de plus dans le graphe pour les deux premières (déjà sous `toml_edit`) ; `memchr` est déjà dans `Cargo.lock` ; `ryu`, une petite crate sans dépendance | lecture en flux d'un format standard |
 
@@ -33,7 +33,7 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
 
 - **La vitesse de lecture de `toml_parser`** sur une grosse scène, et le coût de la traduction de
   ses événements en événements de valeur pour `ReflectReader` (un appel indirect par champ,
-  `ecs.md` §3.14). **Mesuré avant la porte** (Q-SC1) : 163 Mo/s, 13 Mo/s au-dessus du seuil de la
+  `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14). **Mesuré avant la porte** (Q-SC1) : 163 Mo/s, 13 Mo/s au-dessus du seuil de la
   règle 1, traduction comprise (4,6 %) ; la marge est faible, et elle tient à l'option `simd` (sans
   elle, 152,9 Mo/s, dans le bruit du seuil). Ce qui reste : le décodage vers les vrais composants
   par la réflexion, que le banc ne fait pas ; `bench/scene-document` B1 le mesurera, et si
@@ -80,19 +80,19 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
 
 ### Réponses aux attendus des autres designs
 
-**`commandes.md`** (`391a616`)
+**`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`** (`391a616`)
 
 | Attente | Réponse |
 |---------|---------|
-| §3.15 : la ligne « document de scène », écrite par `scene.md` | **écrite, définitive** (§3.15) : la frontière de la piste d'édition, ou le nœud S4 du lot de service de cette piste ; jamais la tâche des commandes globales, qui dépose une demande |
+| §3.15 : la ligne « document de scène », écrite par `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | **écrite, définitive** (§3.15) : la frontière de la piste d'édition, ou le nœud S4 du lot de service de cette piste ; jamais la tâche des commandes globales, qui dépose une demande |
 | §3.8.2 : `UndoEntry`, `ChangeKey`, `DocumentAccess`, `StepSink`, `NoDocuments` | **pris** (§3.14, §4) ; la scène implémente `DocumentAccess` (révision, `check_expectations`) |
-| §3.8.1 : `EditCtx` donne la source d'identifiants, l'état du module (une ressource du monde), le geste ouvert | **pris** (§3.8, §3.15) ; l'état du module s'atteint par fermeture (`with_resource_mut`, `ecs.md` §3.16), en trois temps sans allocation |
+| §3.8.1 : `EditCtx` donne la source d'identifiants, l'état du module (une ressource du monde), le geste ouvert | **pris** (§3.8, §3.15) ; l'état du module s'atteint par fermeture (`with_resource_mut`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.16), en trois temps sans allocation |
 | §3.7.1 : la suite interne d'un travail de fond | **prise** pour la fin d'un chargement et, en plus, pour les **paquets de projection** vers une autre piste (§3.15) : ils entrent au relevé des appels et le rejeu les remet à leur pas |
 | §3.15 « Nommer sa piste » : `track` dans l'enveloppe | **pris** : c'est le routage de la scène (§3.15) ; le routage automatique demandé à la première passe est **retiré** (§11) |
 | §9.4 : `history.max_steps` 1 000, `history.max_bytes` 64 Mio, `machine = none` | **acceptés** ; la proposition dérivée de la mémoire est retirée (§9) |
 | §3.8.4 : formes textuelles d'`ObjectRef` | inchangées (§3.8) |
 
-**`reglages.md`** (`41e2b07`, `13e9e7f`, puis `0ccf7b2`)
+**`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`** (`41e2b07`, `13e9e7f`, puis `0ccf7b2`)
 
 | Attente | Réponse |
 |---------|---------|
@@ -102,18 +102,18 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
 | §3.11 : même version de TOML, mêmes versions de `toml_parser`, `toml_writer`, `winnow` (les deux premières épinglées, `winnow` tenue par `Cargo.lock`, A1) ; `ReflectReader` commun | **accepté** (§3.4, §10) |
 | §3.11 : `scene.*` déclarés par la macro, `history.*` dans `t3dd_command` | **accepté** (§9) |
 
-**`frame.md`** (`104e545`, puis `425f3ad`, qui a pris ces réponses)
+**`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`** (`104e545`, puis `425f3ad`, qui a pris ces réponses)
 
 | Attente | Réponse |
 |---------|---------|
-| §3.8 : nœud S4 `apply_pending(track, &mut World, budget)`, après les modules, avant le vidage des caches ; budget `ecs.apply.batch_budget_fraction`, borné par le lot | **accepté** (§3.11, §4, §5) ; **sans session prêtée** : `frame.md` écrivait « la session de scène prêtée par la façade » ; deux lots de service de deux pistes la voudraient en même temps, donc tout l'état par piste vit dans le monde, et S4 ne reçoit que le monde. À relire par la conformité, comme `frame.md` §3.8 l'annonce |
+| §3.8 : nœud S4 `apply_pending(track, &mut World, budget)`, après les modules, avant le vidage des caches ; budget `ecs.apply.batch_budget_fraction`, borné par le lot | **accepté** (§3.11, §4, §5) ; **sans session prêtée** : `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` écrivait « la session de scène prêtée par la façade » ; deux lots de service de deux pistes la voudraient en même temps, donc tout l'état par piste vit dans le monde, et S4 ne reçoit que le monde. À relire par la conformité, comme `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8 l'annonce |
 | §3.8 : piste créée en pause au nœud S2 ; c'est la scène qui la relance | **pris** : `scene.load.resume` (`at_end` par défaut, ou `never`) ; une piste d'édition n'est jamais relancée (§3.12) |
 | §3.8 : `at_once` seulement pour une piste en pause | **pris** : demandé pour une piste qui joue, le chargement passe en `progressive`, avertissement `scene.reveal_downgraded` (§3.12, §9) |
 | §3.8 : retrait d'une piste à la fermeture, par S2, au retour de son monde | **pris** (§3.15) |
-| §3.8 : « qui tient le document entre les lots de ces pistes est à `scene.md` » | **répondu** (§3.15) : le monde de la piste d'édition |
-| `425f3ad` §13 : le lot de création reste offert par `ecs.md`, mais la scène ne l'emploierait pas | **corrigé** : la scène l'emploie. Le nœud S4 applique les lots de création (`CreationBatch`, `World::apply_creation_batch`) que les travaux de fond ont remplis ; seule la petite projection d'une édition, dans la frontière, passe par `insert_reflected` et la création directe (§3.11) |
+| §3.8 : « qui tient le document entre les lots de ces pistes est à `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` » | **répondu** (§3.15) : le monde de la piste d'édition |
+| `425f3ad` §13 : le lot de création reste offert par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, mais la scène ne l'emploierait pas | **corrigé** : la scène l'emploie. Le nœud S4 applique les lots de création (`CreationBatch`, `World::apply_creation_batch`) que les travaux de fond ont remplis ; seule la petite projection d'une édition, dans la frontière, passe par `insert_reflected` et la création directe (§3.11) |
 
-**`ecs.md`** (`5734fe3`, puis `15dd586`)
+**`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`** (`5734fe3`, puis `15dd586`)
 
 | Attente | Réponse |
 |---------|---------|
@@ -123,51 +123,51 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
 | §3.15 : `DetachedColumn`, `CreationBatch` à sections et groupes, `EntityHandle::DANGLING`, `ObjectLink` (module `identity`), index qui refuse (`IdentityTaken`), `Clone` des composants `authored`, `type_by_name`, `read_reflected` par emprunt | **pris** (§3.6, §3.8, §3.10, §6) |
 | §3.14 : contrôle de version resserré sur le genre d'un champ existant | **pris** (§3.5) |
 | `ecs.apply.batch_budget_fraction` au lieu d'une durée | **pris** (§3.11, §9, §12) |
-| `15dd586` : noms (`EntityHandle`, `AttachedTo`, devenu `ParentLink` à la seconde lecture de conformité d'`ecs.md`, `CreationBatch`, `apply_creation_batch`, `BorrowedValue`) ; `reserve_entities` remplit une tranche fournie par l'appelant ; références locales retirées ; journal de structure jamais coupé dans un pas | **pris** partout ; la réservation se fait par tranches dans un tampon que le chargement possède (§3.11) ; la scène ne lit pas le journal de structure |
+| `15dd586` : noms (`EntityHandle`, `AttachedTo`, devenu `ParentLink` à la seconde lecture de conformité d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, `CreationBatch`, `apply_creation_batch`, `BorrowedValue`) ; `reserve_entities` remplit une tranche fournie par l'appelant ; références locales retirées ; journal de structure jamais coupé dans un pas | **pris** partout ; la réservation se fait par tranches dans un tampon que le chargement possède (§3.11) ; la scène ne lit pas le journal de structure |
 
-**`core.md`** (`1d68a3f`) : `only_in = development` (§3.2 de `core.md`), `scan_types` lié par
+**`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`** (`1d68a3f`) : `only_in = development` (§3.2 de `core.md`), `scan_types` lié par
 `t3dd_project` (son §3.10), `ContentHasher` par morceaux (son §3.4) — **pris** (§3.2, §3.8, §4).
 Une précision : `scan_types` prend les **octets** d'un fichier, pas son chemin ; `t3dd_project` lit
 le fichier (une entrée-sortie reste chez celui qui l'ordonne), la scène ne lit que des en-têtes.
 La demande d'une table d'emplacements publiée est **retirée** : le routage automatique qui
 l'employait est écarté (§11).
 
-**`ordonnanceur.md`** (`13a337d`) : travaux en pas reprenables, `should_yield()` à chaque objet,
+**`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`** (`13a337d`) : travaux en pas reprenables, `should_yield()` à chaque objet,
 `task.background_step_budget_fraction`, `is_cancelled()` entre deux pas, tâches bloquantes à la
 famille de service, `worker_counts()` (que `scene.load.max_concurrent` ne lit plus : `machine = none`, défaut 2, §9), rangement à la famille de
 service après trois dépassements — **pris** (§3.12, §9, §12).
 
 ### Tour de clôture (2026-11-17) : réponses reçues
 
-**Les trois demandes à `commandes.md` sont acceptées** (`b561a7d`) ; ce design écrit la forme
+**Les trois demandes à `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` sont acceptées** (`b561a7d`) ; ce design écrit la forme
 acceptée :
 
 | Demande | Réponse, et où elle est prise ici |
 |---------|-----------------------------------|
-| un pas d'annulation qui continue à la frontière suivante | `UndoProgress { Done, Continue }`, rendu par `revert` et `reapply` ; le même pas continue comme suite interne, et les commandes qui nomment le document attendent dans la file (`commandes.md` §3.8.2) ; pris en §3.14 et §4 |
+| un pas d'annulation qui continue à la frontière suivante | `UndoProgress { Done, Continue }`, rendu par `revert` et `reapply` ; le même pas continue comme suite interne, et les commandes qui nomment le document attendent dans la file (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.2) ; pris en §3.14 et §4 |
 | une borne totale de l'historique | `history.max_total_bytes`, dérivée de `memory.allowed_bytes` (un huitième), tenue par le nœud S5 de chaque piste (`commandes.md` §3.8.2, §9.4) ; prise en §6 |
-| une suite interne qui porte un tampon par déplacement | une valeur possédée de taille fixe, déplacée dans l'entrée de la file, sans copie ni allocation (`commandes.md` §3.7.1) ; prise en §3.15 et §6 |
+| une suite interne qui porte un tampon par déplacement | une valeur possédée de taille fixe, déplacée dans l'entrée de la file, sans copie ni allocation (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1) ; prise en §3.15 et §6 |
 
-**La copie de secours est le mécanisme commun** (tour de clôture, point B ; `commandes.md` §3.4.1) :
+**La copie de secours est le mécanisme commun** (tour de clôture, point B ; `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1) :
 `scene.backup.copies`, `scene.backup.dir` et `scene.backup.list` sont retirés ; le lien dur de ce
 design y est repris ; la scène garde `scene.reload {backup: n}` (§3.13, §9). Noms de `core.md` :
 `PresentModule`, `id.session_seed`.
 
-**L'enregistrement en lot, traité dans le même tour** (`commandes.md` §3.4.1, `1b13345`) : le
+**L'enregistrement en lot, traité dans le même tour** (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1, `1b13345`) : le
 point ouvert que ce design avait écrit est repris par le mécanisme commun
 (`PersistCtx::replace_files`, `persist.sync`, fiche de reprise, reprise qui termine ou revient,
 `persist::pending_write`). Un enregistrement écrit toutes ses tranches par un seul lot ; la fiche
 propre à la scène et `scene.save.sync` sont retirés ; la scène garde ce qu'elle voit à l'ouverture
 (`scene.save_interrupted`, `scene.save_torn`, §3.13). Aucun point ouvert ne reste.
 
-**Seconde lecture de conformité (`cc0070f`).** `history.clear` suit `commandes.md` §3.8.2
+**Seconde lecture de conformité (`cc0070f`).** `history.clear` suit `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.2
 (`control`, réserve, `history.restore`) ; `scene.changes.clear` reste `destroy`, la seule de ce
-design (`commandes.md` dira qu'elle existe ; elle s'annule depuis A20, qui a retiré la
+design (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` dira qu'elle existe ; elle s'annule depuis A20, qui a retiré la
 raison écrite alors au §3.14) ; la commande qui
 déplaçait les fichiers d'un document est retirée, déplacer, renommer et supprimer allant ensemble à
 P4, et un fichier déplacé hors du moteur est retrouvé par son identité (§3.13) ; la promesse de
 `persist.sync = none` et la synchronisation des dossiers (`full` et `once`, macOS et Linux) disent
-la même chose que `commandes.md` §3.4.1 (§3.13, règle 6) ; les deux lignes de l'exemple sont une
+la même chose que `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1 (§3.13, règle 6) ; les deux lignes de l'exemple sont une
 demande au lot qui le possède (§14).
 
 ### `[à accorder]` qui restent : aucun
@@ -187,23 +187,23 @@ Il ne reste aucun point à accorder avec un autre design de P1. Ce qui attend en
 
 ### Attendu des designs à venir
 
-- `assets.md` (P4) : consommer la forme résolue (§3.17) ; remplacer l'index des documents par le
+- `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` (P4) : consommer la forme résolue (§3.17) ; remplacer l'index des documents par le
   registre d'assets derrière `DocumentResolver` ; fournir le **cache local de la forme décodée** par
   le cache de son cook, sous la clé de §3.12 ; le chargeur cuit ne dépend que du monde.
-- `io-et-streaming.md` (P4) : lectures asynchrones derrière la même interface de lecture.
-- `monde.md` (P6) : lecture sélective, tranches, document partiel (§3.10).
-- `editeur.md` (P3b) : panneaux sur les commandes de §9.
-- `application-native.md` (P7) : un jeu livré sans le module `scene` (`only_in = development`).
-- `assets.md` (P4), **seconde passe** : arrêter avec ce design, avant tout lot de code, la forme du
+- `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md` (P4) : lectures asynchrones derrière la même interface de lecture.
+- `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` (P6) : lecture sélective, tranches, document partiel (§3.10).
+- `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` (P3b) : panneaux sur les commandes de §9.
+- `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md` (P7) : un jeu livré sans le module `scene` (`only_in = development`).
+- `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` (P4), **seconde passe** : arrêter avec ce design, avant tout lot de code, la forme du
   fichier d'accompagnement qui porte l'`AssetId` d'un asset (128 bits aléatoires, forme textuelle
   de 32 chiffres hexadécimaux minuscules, `core.md` §3.3, collision testée à la création et par la CI, index reconstruit, DEC-145,
   T-IO-3) ; une scène n'écrit que cette identité (§3.10), jamais un chemin.
 - `editeur-complet.md` (P8) : l'écran des conflits de fusion, sur `scene.conflict.list` et
   `scene.conflict.set` ; la fusion et le pilote de git sont en P1 depuis DEC-143 (§3.19).
-- `frame.md` (P1, l'autre architecte) : la seconde passe ne lui demande rien pour la remarque R-a ;
+- `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (P1, l'autre architecte) : la seconde passe ne lui demande rien pour la remarque R-a ;
   elle lit `TrackRole` et `TrackGroup` (`frame-L1`) au nœud 1 d'une piste cible, comme pour
   `scene.open`.
-- `export-web.md` (P8b) : conversion depuis la forme résolue.
+- `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` (P8b) : conversion depuis la forme résolue.
 - Les scènes de comparaison de P3 (DEC-050) : une scène de comparaison sert aussi
   `bench/cmp-scene-files`.
 
@@ -388,7 +388,7 @@ design applique en attendant ; aucune ne change un chiffre, chacune dit sur quoi
   en événements de valeur sont désormais essayés par le banc préparatoire (Q-SC1 : chaque lecture
   redonne la somme de contrôle attendue ; la traduction coûte 4,6 %), sur une copie de la forme, pas
   sur le code du moteur.
-- **La forme finale de `ReflectReader`** et de son réceptacle : lue dans `ecs.md` §3.14,
+- **La forme finale de `ReflectReader`** et de son réceptacle : lue dans `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14,
   pas essayée par ce design.
 - **Unity** : la perte de surcharges quand la cible est renommée ou déplacée dans la source n'est
   rapportée que par une source tierce ; le design n'en dépend pas.

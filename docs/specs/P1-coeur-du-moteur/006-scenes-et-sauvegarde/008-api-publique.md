@@ -4,7 +4,7 @@ Index : [scene.md](001-scene-sommaire-et-validation.md)
 ## 4. API publique
 
 Esquisses. Aucune API publique générique : les valeurs passent par `&dyn Reflect` et par les
-colonnes effacées de `ecs.md` ; les éditions sont une énumération de données.
+colonnes effacées de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; les éditions sont une énumération de données.
 
 ```rust
 // ---- t3dd_scene: the "scene" module ----

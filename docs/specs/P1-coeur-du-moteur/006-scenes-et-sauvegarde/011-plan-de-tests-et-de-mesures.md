@@ -6,9 +6,9 @@ Index : [scene.md](001-scene-sommaire-et-validation.md)
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
 | C-2 zéro allocation | frame sans commande `scene.*`, documents ouverts ; un geste en cours, avec une et deux cibles ; un pas nouveau | tests `idle_scene_allocates_nothing`, `gesture_edit_allocates_nothing`, `field_edit_allocates_one_step_box` | 0 au repos et pendant un geste ; 1 par pas nouveau (la boîte du pas) |
-| C-5 scène immobile | `p1-simulation` avec une scène ouverte en édition et une chargée en jeu, aucune commande | `bench/scene-immobile-cpu` (`frame.md`), scénario « scène ouverte » | écart à la scène sans document dans le bruit du banc |
-| C-8 couverture de commande | parité de `commandes.md` | test de parité | 100 % |
-| C-9 couverture des réglages | test de `reglages.md` | test de couverture | 100 % |
+| C-5 scène immobile | `p1-simulation` avec une scène ouverte en édition et une chargée en jeu, aucune commande | `bench/scene-immobile-cpu` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), scénario « scène ouverte » | écart à la scène sans document dans le bruit du banc |
+| C-8 couverture de commande | parité de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | test de parité | 100 % |
+| C-9 couverture des réglages | test de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | test de couverture | 100 % |
 | B1 ouverture | `scene.open` d'un document de 10⁴, 10⁵, 10⁶ objets (quatre composants en moyenne), en édition et en jeu, à 1, 2, 4, 8 workers de service | `bench/scene-document` (banc annoncé) | proposés : 10⁵ objets en jeu ≤ 0,5 s, en édition ≤ 1 s ; 10⁶ en jeu ≤ 3 s, en édition ≤ 6 s, sur la machine de mesure `[à mesurer : bench/scene-document, B1]` |
 | B2 la frame pendant un chargement | part de chaque frame prise par les tranches d'application, en mode `progressive` | `bench/scene-document` | p99 de la durée du nœud S4 ≤ `ecs.apply.batch_budget_fraction` du pas + coût d'un groupe ; les pas de la piste retardés (`frame.service.deferred_ticks`) publiés ; temps de la réservation des handles et délai de l'aller et retour (§3.11) publiés |
 | B3 compositions | 1 000 instances d'une source de 100 objets ; profondeur 4 ; mémoire du document et temps de projection | `bench/scene-document` | mémoire du document O(source + surcharges) : ≤ 1,1 fois celle d'un document sans instance de même source |
@@ -38,7 +38,7 @@ Index : [scene.md](001-scene-sommaire-et-validation.md)
 - compositions : `nested_override_any_depth`, `pinned_value_survives_base_change`,
   `orphan_overrides_survive_base_change`, cycle refusé, détachement annulable,
   `base_edit_reprojects_only_touched` ;
-- projection : `reproject_gives_same_content` (empreinte `content` de `ecs.md`), `simulation_changes_not_saved`,
+- projection : `reproject_gives_same_content` (empreinte `content` de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`), `simulation_changes_not_saved`,
   `drag_is_one_step_document_leads`, `unload_touches_only_its_entities`,
   `load_same_document_1_and_n_workers` ;
 - annulation et clients : `two_calls_same_objects_two_steps`, `selective_undo_blocked_until_patent_reading`
@@ -48,7 +48,7 @@ Index : [scene.md](001-scene-sommaire-et-validation.md)
 - réflexion : `new_component_round_trips_without_scene_code` ;
 - seconde passe : `additive_field_filled_then_graved` (un champ ajouté sans version : rempli,
   signalé, écrit au prochain enregistrement, puis lu sans signalement) ;
-  `kind_change_without_version_refused` (le contrôle resserré, côté `ecs.md`) ;
+  `kind_change_without_version_refused` (le contrôle resserré, côté `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) ;
   `replay_two_tracks_same_documents_and_worlds` (§3.15) ; `wrong_track_refused` (une commande sur
   un document arrivée à une autre piste rend `scene.wrong_track`, sans rien écrire) ;
   `at_once_stops_only_its_track` (une autre piste avance pendant le lot long) ;
@@ -56,7 +56,7 @@ Index : [scene.md](001-scene-sommaire-et-validation.md)
 - multijoueur par défaut (DEC-136, §3.18) : `same_identities_any_composition` (le même document
   ouvert par une composition « serveur », sans les modules de rendu témoins, et par une
   composition « client », avec eux : mêmes `StableIdentity`, même empreinte par composant sur
-  les composants communs, `ecs.md` §3.17) ; `server_skips_client_only_modules_silently` (lot L4 :
+  les composants communs, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17) ; `server_skips_client_only_modules_silently` (lot L4 :
   une liste `ModulesNotHosted` fournie par le test, aucun `scene.module_missing` pour un module
   de la liste, blocs comptés ; un module hors de la liste qui manque reste signalé ; lot L7 : la
   liste tirée de l'annuaire pour l'hôte `Server`) ; `document_fingerprint_is_stable`
@@ -77,11 +77,11 @@ Index : [scene.md](001-scene-sommaire-et-validation.md)
 - enregistrement interrompu, par le point d'échec de test du mécanisme commun (§3.13) :
   `scene_open_after_cut_reads_what_resume_leaves`, `scene_open_after_unsynced_cut_reads_previous`,
   `scene_torn_opens_read_only`, `scene_save_is_one_batch` ; le mécanisme lui-même est éprouvé par
-  les tests `persist_*` de `commandes.md` §3.4.1.
+  les tests `persist_*` de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1.
 
 **Le critère de fin de P1, un test nommé** (`P1-coeur.md`, « une scène s'enregistre, se recharge et
 redonne le même monde ») : `save_reload_gives_same_world` (lot L7, `crates/t3dd_scene/tests/end_to_end.rs`).
-« Le même monde » est défini ici : l'**empreinte `content`** d'`ecs.md` §3.16 (les entités qui ont une
+« Le même monde » est défini ici : l'**empreinte `content`** d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.16 (les entités qui ont une
 `StableIdentity`, rangées par elle ; leurs composants `authored` rangés par nom stable ; les
 références d'entité remplacées par l'identité stable de leur cible). Le test, avec
 `scene.play.stable_ids = keep` (le défaut ; avec `drop`, l'empreinte `content` n'a rien à couvrir,
@@ -124,8 +124,8 @@ B11), avec les scènes de comparaison de P3.
 | lien vers un asset (DEC-145) | `asset_path_refused`, `asset_ref_round_trips` | L2 | un chemin refusé et gardé ; une identité relue à l'identique |
 | ce que le format réserve (DEC-181) | `reserved_keys_round_trip_bytes`, `unknown_curve_kind_kept`, `deferred_subtree_not_projected_until_added`, `meta_never_projected`, `source_key_found`, `track_merged_by_target` | L1, L3, L4, L7, L10 | clés réservées réécrites à l'octet près ; sous-arbre différé absent du monde jusqu'à `scene.projection.add` |
 | paire en marche à l'application d'un paquet (R-a) | `pair_projection_held_until_pause` | L7 | aucun paquet appliqué pendant la marche ; les deux mondes reçoivent l'édition au même pas à la pause ; empreintes égales à la reprise |
-| texte non fiable (DEC-152) | tests de schéma de `commandes.md` sur les résultats de §9 | L7 | chaque champ de texte venu du document marqué `untrusted` |
-| pistes, grandes maquettes | `prep-pistes` (B4), `prep-grande-maquette` (B3, avec `ecs.md`) | — | règles de `etude-usages-hors-jeu.md` §12, lues avec DEC-130 ; aucun lot ne les attend (TM-S3 à TM-S10, §13) |
+| texte non fiable (DEC-152) | tests de schéma de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` sur les résultats de §9 | L7 | chaque champ de texte venu du document marqué `untrusted` |
+| pistes, grandes maquettes | `prep-pistes` (B4), `prep-grande-maquette` (B3, avec `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) | — | règles de `etude-usages-hors-jeu.md` §12, lues avec DEC-130 ; aucun lot ne les attend (TM-S3 à TM-S10, §13) |
 | durabilité par plateforme (T-DOC-8) | `prep-durable-plateforme` | — | « conçu sans être mesuré » tant qu'aucune machine Linux ou Windows n'existe |
 
 ### Banc préparatoire `bench/prep-scene-formats` : ce qu'il mesure, et la règle qui décide
@@ -180,7 +180,7 @@ interquartile des deux mesures s'écrit « dans le bruit » et ne tranche rien.
    (intervalle de confiance à 95 % sur la proportion), le tri par identifiant. Si deux champs
    voisins d'un même bloc changés par deux auteurs donnent un conflit dans plus de la moitié des
    essais, c'est une limite dite, et l'outil de fusion par champ reste à P8.
-6. **Durabilité.** `persist.sync` (`commandes.md` §3.4.1) vaut `full` par défaut si `full` tient en
+6. **Durabilité.** `persist.sync` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1) vaut `full` par défaut si `full` tient en
    **≤ 200 ms** pour 16 fichiers de 1 Mio (Q-SC6) ; sinon `once`, s'il fait mieux que `full`
    au-delà du bruit, et `rustix` entre alors dans les dépendances de `t3dd_command` (pour les seules
    plateformes Apple) ; sinon `full`, et `rustix` n'entre pas. Le coût de la synchronisation des
@@ -283,7 +283,7 @@ Les fiches de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-ba
 | 2. `prep-durable-plateforme` : quel défaut sur une plateforme qui dépasse 200 ms | **`full` reste le défaut partout** ; le dépassement est publié avec la plateforme, le système de fichiers et le disque. Un autre défaut (`once` : une synchronisation par fichier puis une seule vidange par lot, là où le système l'offre) n'entre sur une plateforme que par amendement, et seulement s'il garde la même promesse (après un retour réussi, l'ancienne ou la nouvelle version, jamais un fichier coupé) | l'enregistrement est un travail de fond qui ne bloque aucune image (§3.13) : sa durée gêne moins qu'une scène perdue ; la vitesse ne justifie pas seule de baisser la durabilité |
 | 3. `prep-scene-fusion` : le témoin S4 | **retenu** | un vrai conflit sur le même champ, où une fusion propre serait fausse : il rend la règle « zéro fusion fausse » vérifiable |
 
-**Précision A20.4.** **Essais**, à `scene-L5` (le pas) et `scene-L7` (la commande) : `changes_clear_undo_gives_same_bytes` (enregistrer après `history.undo` donne les octets d'un enregistrement fait avant l'abandon), `changes_clear_redo_discards_again`, `changes_clear_leaves_document_clean`, `changes_clear_keeps_copy_before_applying` (une copie qui ne s'écrit pas : document inchangé, aucun pas), `changes_clear_copy_reloads_after_close` (fermer, rouvrir, `scene.reload {backup}` rend le document abandonné), `changes_clear_long_is_cut` (10⁵ objets changés : aucune frontière ne dépasse son budget de plus d'un objet), `changes_clear_nothing_unsaved_is_unchanged`, `changes_clear_dry_run_lists_loss` (comptes et `file_changed_since_open`, rien d'écrit) ; ajoutés par A20.6 : `changes_clear_matches_file`, `changes_clear_never_saved_returns_to_empty`, `changes_clear_sharded_copies_dirty_shards_only`, `changes_clear_round_trips` (l'aller-retour de `commandes.md` [`004-commandes-la-declaration-d-une-commande.md` §3.4.1](../007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md), sur cette commande)
+**Précision A20.4.** **Essais**, à `scene-L5` (le pas) et `scene-L7` (la commande) : `changes_clear_undo_gives_same_bytes` (enregistrer après `history.undo` donne les octets d'un enregistrement fait avant l'abandon), `changes_clear_redo_discards_again`, `changes_clear_leaves_document_clean`, `changes_clear_keeps_copy_before_applying` (une copie qui ne s'écrit pas : document inchangé, aucun pas), `changes_clear_copy_reloads_after_close` (fermer, rouvrir, `scene.reload {backup}` rend le document abandonné), `changes_clear_long_is_cut` (10⁵ objets changés : aucune frontière ne dépasse son budget de plus d'un objet), `changes_clear_nothing_unsaved_is_unchanged`, `changes_clear_dry_run_lists_loss` (comptes et `file_changed_since_open`, rien d'écrit) ; ajoutés par A20.6 : `changes_clear_matches_file`, `changes_clear_never_saved_returns_to_empty`, `changes_clear_sharded_copies_dirty_shards_only`, `changes_clear_round_trips` (l'aller-retour de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` [`004-commandes-la-declaration-d-une-commande.md` §3.4.1](../007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md), sur cette commande)
 
 **Précision A21.3.** **Essais** (`tests/compose.rs`) : `override_parent_moves_object_in_instance` (l'objet est sous le nouveau parent dans la résolution et dans le monde, identité inchangée), `override_parent_missing_is_orphaned_then_returns`, `override_parent_deferred_waits`, `override_parent_cycle_refused_and_kept_unapplied`, `override_parent_outside_refused_and_kept_orphaned`, `override_parent_keeps_world_placement` (même transformation dans le monde à 10⁻⁶ près avec `keep_world`), `override_parent_detach_applies`, `override_parent_round_trips` (aller-retour du fichier, octet pour octet), `override_parent_undo` (un pas : surcharge de parent et de transformation défaites ensemble) ; ajoutés par A21.8 : `override_parent_removed_by_stronger_is_orphaned`, `override_parent_nested_instance`, `override_parent_to_host_added_object_refused`, `override_parent_detach_drops_unapplied`, `override_parent_singular_transform_refused`, `override_parent_remove_keeps_world`, `override_parent_cycle_order_is_deterministic` (les mêmes surcharges écrites dans deux ordres du fichier : la même est laissée en `Cycle`), `override_parent_moves_only_its_subtree` (seul le sous-arbre déplacé est reprojeté)
 

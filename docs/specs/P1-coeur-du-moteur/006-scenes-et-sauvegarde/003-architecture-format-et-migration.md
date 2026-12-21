@@ -62,7 +62,7 @@ annulation et ses commandes d'édition ne servent qu'à qui **édite** ou lit de
 profil de livraison de P7 ne devrait pas le lier. Le moyen est celui de `core.md` §3.2 :
 `project.module.add {"name": "scene", "only_in": "development"}` le range dans l'option
 `t3dd-development` du jeu, qu'une livraison n'active jamais (la commande de livraison est à
-`application-native.md`, P7) ; ce design n'en dépend pas en P1.
+`docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md`, P7) ; ce design n'en dépend pas en P1.
 Un jeu qui charge des niveaux écrits par ses joueurs en source (mods) le prend dans son profil de
 livraison. Avant P4, aucun jeu n'est livré.
 
@@ -78,7 +78,7 @@ test :
 
 | Garantie | Ce qui la tient | Test |
 |----------|-----------------|------|
-| Le monde se refait à l'identique depuis le document | la projection est une fonction du document (§3.11) | `reproject_gives_same_content` : projeter, vider le monde, reprojeter ; empreintes `content` de `ecs.md` égales |
+| Le monde se refait à l'identique depuis le document | la projection est une fonction du document (§3.11) | `reproject_gives_same_content` : projeter, vider le monde, reprojeter ; empreintes `content` de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` égales |
 | La simulation n'écrit jamais le document | le document n'a qu'un chemin d'écriture : les commandes `scene.*` (§3.14) ; aucun système n'y a accès | lecture de code ; test `systems_cannot_reach_document` : le document est rangé dans le monde de sa piste d'édition comme une ressource **privée** du module (§3.15) ; son type n'est pas exporté, donc aucun système d'un autre module ne peut déclarer d'accès à lui, et le module `scene` ne déclare aucun système |
 | Tout l'état écrit par l'auteur se lit sans faire tourner le monde | les lectures `scene.*` lisent le document | `scene_reads_without_world` (hôte outil, aucune piste) |
 | Enregistrer écrit le document, pas le monde | `scene.save` sérialise le document ; ce qui vient du monde y entre seulement par `scene.world.import` (§3.11) | `simulation_changes_not_saved` |
@@ -90,7 +90,7 @@ test :
 |-----------|-----------|------------------------|--------------------|
 | L'éditeur, un outil, un agent qui édite | `scene.open {mode: "edit"}` | le **document** (enregistrements, colonnes typées, blocs inconnus, surcharges, commentaires) et son historique, dans le monde de sa **piste d'édition** (§3.15) ; une carte de projection dans chaque monde cible (8 octets par objet et par monde) ; les mondes projetés | le texte du fichier |
 | Un jeu en développement (l'exemple, une partie lancée par l'outil) | `scene.open {mode: "play"}` | **rien du document** une fois chargé : le décodage remplit directement les lots de création de l'ECS ; il reste un petit état de scène chargée (identifiant, nombre d'entités, réglages de scène, erreurs) | le document, l'historique, les blocs inconnus (signalés, puis oubliés : rien ne sera réécrit) |
-| Un jeu livré (P7, scènes cuites de P4) | chargeur de `assets.md` | le monde seul | le module `scene` |
+| Un jeu livré (P7, scènes cuites de P4) | chargeur de `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` | le monde seul | le module `scene` |
 
 **Ce que cela coûte, et comment on le saura** (`bench/scene-document`, banc annoncé, §12) :
 
@@ -127,7 +127,7 @@ le moteur a écrite s'ouvre donc dans tout outil TOML. Deux preuves, de deux jou
   `golden_files_are_writer_output` (chaque fichier d'or, relu puis réécrit, redonne les mêmes octets :
   les fichiers d'or **sont** des sorties de l'écrivain) ; le test de la crate ne dépend d'aucun outil
   hors de Rust ;
-- **dans l'étape `toml-1-0` de `tools/check.sh` et de la CI** (lot `core-LT7`, `workspace.md` §14),
+- **dans l'étape `toml-1-0` de `tools/check.sh` et de la CI** (lot `core-LT7`, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` §14),
   hors de `cargo test` : les fichiers d'or et tout fichier TOML écrit par le moteur dans le dépôt sont
   lus par un **lecteur indépendant**, le module `tomllib` de Python 3.11 à 3.14, qui lit le TOML 1.0.0
   selon sa documentation (à partir de 3.15, il lit le 1.1.0 : la version est épinglée dans l'étape,
@@ -203,7 +203,7 @@ respecte le schéma, et le remet dans cette forme au prochain enregistrement) :
 | Extension `.scene.toml` ; encodage UTF-8, fins de ligne `\n` | un seul format sur les trois systèmes |
 | **TOML 1.0 à l'écriture** (seconde passe) : rien de ce que 1.1 ajoute | tout outil TOML ouvre le fichier (ci-dessus) |
 | **Une directive `#:schema` en première ligne** (seconde passe, T-REG-4), chemin relatif au fichier vers le schéma des composants écrit dans le projet (`scene.schema.generate`, §3.19) ; réglage `scene.file.schema_directive` | coloration, complétion et erreurs dans tout éditeur de TOML qui lit la directive (Tombi : https://tombi-toml.github.io/tombi/docs/json-schema, lu par l'étude) ; un commentaire pour les autres |
-| **Le temps d'une courbe ou d'une piste en entiers** (ticks) d'une cadence rationnelle écrite à côté (`rate = "24000/1001"`, forme textuelle de `Rate`, `core.md`), jamais en flottant (seconde passe, DEC-181, §3.20) | aucune dérive ; 23,976 et 29,97 images par seconde exacts |
+| **Le temps d'une courbe ou d'une piste en entiers** (ticks) d'une cadence rationnelle écrite à côté (`rate = "24000/1001"`, forme textuelle de `Rate`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), jamais en flottant (seconde passe, DEC-181, §3.20) | aucune dérive ; 23,976 et 29,97 images par seconde exacts |
 | **Une référence d'asset est une identité** de 32 chiffres hexadécimaux minuscules (`AssetId(u128)` de `t3dd_base`, `core.md` §3.3 ; genre `asset_ref`, `ecs.md` §3.3), **jamais un chemin** (DEC-145, §3.9) | renommer ou déplacer un asset ne casse aucune scène |
 
 **Les commentaires sont gardés.** Un commentaire est rattaché à l'élément qui le suit (objet,
@@ -235,7 +235,7 @@ tour d'accord). Trois étages, dont un seul est propre à la scène :
 |-------|----------------|---------------|
 | analyseur de base | `toml_parser` 1.1.5, **le même** que celui sur lequel `toml_edit` 0.25.19 est construit (vérifié par la résolution de ses dépendances le 2026-11-17) : la scène et les réglages lisent donc le TOML avec un seul analyseur, aux mêmes règles et aux mêmes positions d'erreur | événements (ouverture de table, clé, valeur, commentaire), chacun avec son empan, sans arbre |
 | couche de syntaxe | **la scène** : un lecteur de blocs (`[[object]]`, `[object."<type>@<version>"]`, surcharges) qui traduit les événements de `toml_parser` en **événements de valeur** de `t3dd_reflect` (`ValueEvent` : table, clé, liste, scalaire avec son genre et son empan), **une table de composant** à la fois | découpe en blocs, rattache les commentaires, reconnaît les en-têtes, décode les scalaires (`toml_parser` les décode), pousse les événements de chaque table de composant au lecteur de valeurs |
-| lecteur de valeurs | **`ReflectReader`** de `t3dd_reflect` (`ecs.md` §3.14), un lecteur à événements **sans `serde`** : le même que celui des réglages (nourri par l'arbre de `toml_edit`) et des commandes (nourri par `serde_json` au travers d'un adaptateur) | construit la valeur depuis le défaut du type, la remplit champ par champ en une passe, vérifie genres et bornes, rend les erreurs avec le chemin du champ, la plage et l'empan ; un champ inconnu est rendu au **réceptacle** de la scène (mode « garder ») avec son chemin et l'empan de toute sa valeur (§3.6) |
+| lecteur de valeurs | **`ReflectReader`** de `t3dd_reflect` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14), un lecteur à événements **sans `serde`** : le même que celui des réglages (nourri par l'arbre de `toml_edit`) et des commandes (nourri par `serde_json` au travers d'un adaptateur) | construit la valeur depuis le défaut du type, la remplit champ par champ en une passe, vérifie genres et bornes, rend les erreurs avec le chemin du champ, la plage et l'empan ; un champ inconnu est rendu au **réceptacle** de la scène (mode « garder ») avec son chemin et l'empan de toute sa valeur (§3.6) |
 
 **Pourquoi la scène ne lit pas par `toml_edit` comme les réglages.** `toml_edit` bâtit un
 document qui garde toute la forme : c'est ce qu'il faut pour un fichier de réglages, petit, écrit à
@@ -250,7 +250,7 @@ analyseur, donc, chacune à la taille de son fichier.
 **Les champs inconnus gardés tels quels.** Quand `ReflectReader` rencontre un champ inconnu en mode
 « garder », il saute sa valeur et rend au réceptacle de la scène (`UnknownSink`) le chemin du champ
 et l'**empan de toute la valeur** ; la scène découpe ce texte dans son tampon et le garde, l'écrivain
-le remet à l'identique (accepté par `ecs.md` §13, `5734fe3`).
+le remet à l'identique (accepté par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §13, `5734fe3`).
 
 **Les blocs anciens** passent d'abord par un arbre de valeurs (`BlockValue`, §3.5), y subissent
 leurs pas de migration, puis sont présentés au même `ReflectReader` par un parcours de cet arbre qui
@@ -259,7 +259,7 @@ migrer paient cet arbre.
 
 **Pourquoi des événements et pas `serde`.** `toml_parser` pousse des événements avec leurs empans,
 sans arbre ni `serde` ; les donner directement à `ReflectReader` évite une couche de traduction et
-toute dépendance de la scène à `serde` (tranché par `ecs.md` §3.14 après le tour d'accord).
+toute dépendance de la scène à `serde` (tranché par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14 après le tour d'accord).
 
 **En parallèle, et toujours bloc par bloc.** Le fichier est d'abord découpé en blocs (les lignes
 qui commencent par `[[object]]`, avec les commentaires qui les précèdent), par une recherche
@@ -392,7 +392,7 @@ fond sur un instantané (§3.13).
 | Version | Où | Qui la pose | Ce qu'elle couvre |
 |---------|----|-------------|-------------------|
 | du **format** | `format = "t3dd.scene.v1"` en tête | ce design | la grammaire du fichier : clés de l'en-tête, forme des blocs, des surcharges, des inclusions |
-| du **type** | `@N` sur chaque bloc de composant | l'auteur du type (`#[reflect(version = N)]`, `ecs.md` §3.14) | le **sens** des champs d'un type et le **genre** des champs existants ; un champ ajouté ou retiré ne la change pas (ci-dessous, « Ce qui demande une version ») |
+| du **type** | `@N` sur chaque bloc de composant | l'auteur du type (`#[reflect(version = N)]`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14) | le **sens** des champs d'un type et le **genre** des champs existants ; un champ ajouté ou retiré ne la change pas (ci-dessous, « Ce qui demande une version ») |
 
 **Une migration est une suite de pas déclarés.** Un pas monte un type de la version `n` à `n + 1`.
 Il est déclaré par le module qui possède le type, à son étape `declare`, comme une donnée
@@ -471,10 +471,10 @@ projet écrit toutes les valeurs remplies ; `scene.validate {deny: ["filled"]}` 
 la vérification du projet avant une livraison, et le cook de P4 grave de toute façon (le format cuit
 porte toutes les valeurs, §3.17).
 
-**Ce que cela demande à `ecs.md`, et sa réponse.** Son contrôle de compilation (« une empreinte de forme qui
+**Ce que cela demande à `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, et sa réponse.** Son contrôle de compilation (« une empreinte de forme qui
 change sans que la version change est refusée », son §3.14) se resserre sur ce qui est dangereux :
 il refuse un champ **existant** (par son nom ou un alias) dont le **genre** change sans que la
-version change ; un champ ajouté ou retiré passe sans version. **Accepté** (`ecs.md` §3.14 et §13,
+version change ; un champ ajouté ou retiré passe sans version. **Accepté** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14 et §13,
 `5734fe3`).
 
 Pourquoi pas les deux autres formes proposées : un pas **écrit par l'outil** à partir de la
@@ -503,7 +503,7 @@ gestes au moment de livrer, où ils s'accumulent. Les deux sont en §11.
 
 | Donnée | Gardée | Projetée | Éditable | Signalée |
 |--------|--------|----------|----------|----------|
-| composant d'un **module absent** (le préfixe `module.` du nom stable désigne un module de l'annuaire que le projet ne prend pas) | le bloc, **octet pour octet**, commentaires compris | non : le monde ne stocke pas ce qu'il ne connaît pas (`ecs.md` §3.2) | non (lecture seule) ; supprimer l'objet le supprime avec lui | `scene.module_missing {document, module, types, count}`, une fois par document et par module (`core.md` §3.10) ; `project.module.suggest` le liste |
+| composant d'un **module absent** (le préfixe `module.` du nom stable désigne un module de l'annuaire que le projet ne prend pas) | le bloc, **octet pour octet**, commentaires compris | non : le monde ne stocke pas ce qu'il ne connaît pas (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.2) | non (lecture seule) ; supprimer l'objet le supprime avec lui | `scene.module_missing {document, module, types, count}`, une fois par document et par module (`core.md` §3.10) ; `project.module.suggest` le liste |
 | composant d'un module **inconnu de l'annuaire** (moteur plus récent, module d'un tiers) | idem | non | non | `scene.type_unknown` |
 | type **retiré** par un module présent (déclaré retiré, ou simplement absent) | idem | non | non, sauf le retirer (`scene.component.remove`) | `scene.type_retired`, avec la raison si le module l'a déclarée ; dans un document ouvert, `scene.component.remove` le retire comme un pas annulable ; sur des fichiers, `scene.migrate {drop_retired}` le retire (`persist` : l'ancien fichier reste dans les copies de secours, §3.13) |
 | **champ inconnu** d'un type connu | la ligne, rattachée au bloc, réécrite après les champs connus dans son ordre d'origine | le reste du composant oui | le reste oui | `scene.field_unknown` |
@@ -514,7 +514,7 @@ gestes au moment de livrer, où ils s'accumulent. Les deux sont en §11.
 les blocs gardés sont relus avec leur type, les migrations s'appliquent, et ils sont projetés
 comme les autres. Rien n'a été perdu entre-temps, même si le document a été édité et enregistré
 plusieurs fois sans le module. Un module pris mais éteint, lui, a ses types déclarés : ses
-composants sont connus, gardés dans le document et dans le monde (`ecs.md` §3.2, rôle
+composants sont connus, gardés dans le document et dans le monde (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.2, rôle
 `authored`).
 
 **En mode jeu**, rien n'est gardé (rien ne sera réécrit) : les mêmes signalements partent, une
