@@ -967,8 +967,11 @@ impl Registry {
                 .saturating_add(placed.global_left)
         };
         let items = export_items(source.id(), &merged, &placed.starts, steps);
-        // The steps count from the first line written: an end whose call is not exported, or a
-        // call of a command no longer named, writes nothing.
+        // The steps count from the first line written, all on the steps of one track: those of
+        // `track`, its global commands on the main track counted there too, so that a replay
+        // counts them from the start of that track (docs/specs/P1-coeur-du-moteur/
+        // 007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md). An end
+        // whose call is not exported, or a call of a command no longer named, writes nothing.
         let mut first = None;
         // The line of the call of each invocation exported, for the end of its job.
         let mut lines_of: t3dd_collections::FastMap<InvocationId, usize> =
