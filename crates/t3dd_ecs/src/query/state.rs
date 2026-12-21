@@ -489,8 +489,8 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     pub(crate) fn plan_filling(
         &mut self,
         cells: &WorldCells,
-        runs: Option<&mut Vec<BlockRun>>,
-        spans: Option<&mut Vec<RowSpan>>,
+        mut runs: Option<&mut Vec<BlockRun>>,
+        mut spans: Option<&mut Vec<RowSpan>>,
     ) -> Result<WorkPlan, EcsError> {
         // Taken first: a plan that fails leaves nothing kept.
         let kept = self.planned.take();
@@ -509,11 +509,9 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         let mut blocks = 0_u32;
         let mut rows = 0_u32;
         self.ends.clear();
-        let mut runs = runs;
         if let Some(runs) = runs.as_deref_mut() {
             runs.clear();
         }
-        let mut spans = spans;
         if let Some(spans) = spans.as_deref_mut() {
             spans.clear();
         }

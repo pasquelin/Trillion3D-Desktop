@@ -393,11 +393,12 @@ impl NeedPlan<'_> {
     /// are counted before the filters of rows of the query, which then apply inside the window.
     /// `start` is taken modulo the rows of the query, and the window runs on past its last row to
     /// its first, one lap at most; its rows are walked in the order of the query all the same,
-    /// those at its start first. The node finds the window after the plans of all its parameters: it plans
-    /// the blocks the window touches and no other, and each task walks its range of them, the
-    /// rows of the first and of the last block cut; no row out of the window is visited. A window
-    /// of at least every row walks the query whole, in its order; one of no row plans no block.
-    /// Other queries of the system, reads by handle and `NeedPlan::blocks` are not narrowed.
+    /// those at its start first. The node finds the window after the plans of all its parameters:
+    /// it plans the blocks the window touches and no other, and each task walks its range of
+    /// them, the rows of the first and of the last block cut; no row out of the window is
+    /// visited. A window of at least every row walks the query whole, in its order; one of no row
+    /// plans no block. Other queries of the system, reads by handle and `NeedPlan::blocks` are
+    /// not narrowed.
     ///
     /// # Errors
     ///
@@ -463,8 +464,8 @@ impl<'c, 'b> RunCtx<'c, 'b> {
     }
 
     /// The blocks of the task, in the order of the first query; for a run narrowed to a window
-    /// of rows (`NeedPlan::narrow_rows`), the blocks of the window in
-    /// the order of the query, 0 the first of them.
+    /// of rows (`NeedPlan::narrow_rows`), the blocks of the window in the order of the query, 0
+    /// the first of them.
     pub fn blocks(&self) -> Range<u32> {
         self.blocks.clone()
     }

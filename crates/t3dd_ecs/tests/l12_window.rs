@@ -398,9 +398,7 @@ fn rules() -> [EcsRules; 2] {
 
 /// What a test reads of a world in the order of the query: each row's seed, whether it is
 /// switched on, and the rank of its block in the plan of the query.
-struct Order {
-    rows: Vec<(u32, bool, u32)>,
-}
+type Order = Vec<(u32, bool, u32)>;
 
 /// The order of the query of the rows of `world`.
 fn order(world: &mut World) -> Result<Order, EcsError> {
@@ -422,7 +420,7 @@ fn order(world: &mut World) -> Result<Order, EcsError> {
     for row in &mut rows {
         row.1 = lit.contains(&row.0);
     }
-    Ok(Order { rows })
+    Ok(rows)
 }
 
 /// The ranks of the query in a window of `len` rows from `start`, from its first row on.
@@ -445,12 +443,12 @@ struct Expected {
 }
 
 /// What the window of `len` rows from `start` keeps of `order`.
-fn expected(order: &Order, start: u64, len: u32) -> Expected {
+fn expected(order: &[(u32, bool, u32)], start: u64, len: u32) -> Expected {
     let mut served = BTreeSet::new();
     let mut lit = BTreeSet::new();
     let mut blocks = BTreeSet::new();
-    for rank in window_ranks(order.rows.len(), start, len) {
-        if let Some(&(seed, on, block)) = order.rows.get(rank) {
+    for rank in window_ranks(order.len(), start, len) {
+        if let Some(&(seed, on, block)) = order.get(rank) {
             served.insert(seed);
             if on {
                 lit.insert(seed);
@@ -508,7 +506,7 @@ fn windows(rows: u64) -> Vec<(u64, u32)> {
         (9, all),
         (9, all + 10),
         (11, 0),
-        (2 * 1_500 + 650, 1_300),
+        (u64::from(2 * PLAIN_ROWS + 650), 1_300),
     ]
 }
 
@@ -521,9 +519,9 @@ fn play_windows(rules: &EcsRules, workers: u32) -> Outcome<Vec<u32>> {
     let mut runner = Runner::start(workers)?;
     let mut machine = Machine::new(&mut runner, world, &[&SERVE, &SERVE_LIT, &MAKE])?;
     let order = order(machine.world()?)?;
-    let rows = u64::try_from(order.rows.len())?;
+    let rows = u64::try_from(order.len())?;
     // Several blocks of each archetype in the world of blocks of a page.
-    let blocks = order.rows.last().map_or(0, |row| row.2 + 1);
+    let blocks = order.last().map_or(0, |row| row.2 + 1);
     assert!(blocks >= 3, "{blocks} blocks");
     for (case, (start, len)) in (1_u32..).zip(windows(rows)) {
         for slot in 0..3 {
@@ -557,11 +555,11 @@ fn play_windows(rules: &EcsRules, workers: u32) -> Outcome<Vec<u32>> {
         assert_eq!(served, want.served, "{label}");
         assert_eq!(lit, want.lit, "{label}");
         // The records are applied in the order of the query, the same at any size of block.
-        let mut ranks = window_ranks(order.rows.len(), start, len);
+        let mut ranks = window_ranks(order.len(), start, len);
         ranks.sort_unstable();
         let in_order: Vec<u32> = ranks
             .iter()
-            .filter_map(|&rank| order.rows.get(rank).map(|row| row.0))
+            .filter_map(|&rank| order.get(rank).map(|row| row.0))
             .collect();
         assert_eq!(made, in_order, "{label}");
         // The blocks the window touches, and no other.
@@ -570,7 +568,7 @@ fn play_windows(rules: &EcsRules, workers: u32) -> Outcome<Vec<u32>> {
         }
     }
     machine.release()?;
-    Ok(order.rows.iter().map(|row| row.0).collect())
+    Ok(order.iter().map(|row| row.0).collect())
 }
 
 #[test]

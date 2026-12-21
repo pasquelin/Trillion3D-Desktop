@@ -423,20 +423,16 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         let mut work = plan.work.unwrap_or(ONE_BLOCK);
         // The window of rows a parameter asked, after the plans of all of them: the blocks it
         // touches only. A search in the archetypes of the query and in the groups of two of them.
-        if let Some((start, len)) = plan.window {
-            let spans = plan.row_spans.as_deref().map_or(&[][..], Vec::as_slice);
+        if let (Some((start, len)), Some(spans)) = (plan.window, plan.row_spans.as_deref()) {
             let narrowed = share
                 .cells
                 .stores
                 .read_layouts()
                 .and_then(|layouts| narrow_rows(spans, &layouts, start, len));
             match narrowed {
-                Ok(Some(window)) => {
-                    work = WorkPlan {
-                        blocks: window.blocks,
-                        rows: Some(window.rows),
-                    };
-                    state.window = Some(window.cut);
+                Ok(Some((narrowed, cut))) => {
+                    work = narrowed;
+                    state.window = Some(cut);
                 }
                 Ok(None) => {}
                 Err(error) => {

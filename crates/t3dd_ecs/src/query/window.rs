@@ -13,6 +13,8 @@
 
 use core::ops::Range;
 
+use t3dd_tasks::WorkPlan;
+
 use crate::registry::ArchetypeId;
 use crate::registry::error::EcsError;
 use crate::storage::LayoutsGuard;
@@ -76,15 +78,6 @@ impl RowCut {
     }
 }
 
-/// What a window keeps of the plan of the query: the blocks it touches, how it cuts them, and
-/// its rows.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct RowWindow {
-    pub(crate) cut: RowCut,
-    pub(crate) blocks: u32,
-    pub(crate) rows: u32,
-}
-
 /// The block, by its rank in the plan of the query, and the row in it, of the row of rank
 /// `rank` in the order of the query (below the rows of the last span).
 fn locate(
@@ -103,8 +96,9 @@ fn locate(
 }
 
 /// The window of `len` rows from the rank `start` of the query whose archetypes are `spans`
-/// (the plan of the query, in its order), found in `layouts`: `None` for a window of every row
-/// (the whole plan, in its order); no block for a window of no row.
+/// (the plan of the query, in its order), found in `layouts`: the plan of the blocks it touches
+/// and of its rows, and how it cuts those blocks. `None` for a window of every row (the whole
+/// plan, in its order); no block for a window of no row.
 ///
 /// # Errors
 ///
@@ -115,7 +109,7 @@ pub(crate) fn narrow_rows(
     layouts: &LayoutsGuard<'_>,
     start: u64,
     len: u32,
-) -> Result<Option<RowWindow>, EcsError> {
+) -> Result<Option<(WorkPlan, RowCut)>, EcsError> {
     let (total_blocks, total_rows) = spans
         .last()
         .map_or((0, 0), |span| (span.blocks_end, span.rows_end));
@@ -123,11 +117,11 @@ pub(crate) fn narrow_rows(
         return Ok(None);
     }
     if len == 0 {
-        return Ok(Some(RowWindow {
-            cut: RowCut::default(),
+        let nothing = WorkPlan {
             blocks: 0,
-            rows: 0,
-        }));
+            rows: Some(0),
+        };
+        return Ok(Some((nothing, RowCut::default())));
     }
     // Below `total_rows`, a u32: the remainder of a division by it.
     let first_rank = u32::try_from(start % u64::from(total_rows)).map_err(|_| EcsError::Full)?;
@@ -143,18 +137,19 @@ pub(crate) fn narrow_rows(
         (true, true) => (total_blocks, 0, 0),
         (true, false) => (total_blocks - first + last + 1, last + 1, first - last - 1),
     };
-    Ok(Some(RowWindow {
-        cut: RowCut {
-            head,
-            skip,
-            first,
-            from,
-            last,
-            to: last_row + 1,
-        },
+    let work = WorkPlan {
         blocks,
-        rows: len,
-    }))
+        rows: Some(len),
+    };
+    let cut = RowCut {
+        head,
+        skip,
+        first,
+        from,
+        last,
+        to: last_row + 1,
+    };
+    Ok(Some((work, cut)))
 }
 
 #[cfg(test)]

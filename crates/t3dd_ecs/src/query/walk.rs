@@ -1113,13 +1113,13 @@ fn changed_kept(meta: MetaView<'_>, since: u64) -> Kept {
     }
 }
 
-/// The runs of rows kept among the rows `start..len` of a chunk: the words of bits read 64 rows
+/// The runs of rows kept among the rows `start..end` of a chunk: the words of bits read 64 rows
 /// at a time, each once, from the word of `start`, a run starting at the first bit set and ending
 /// at the first bit clear (two counts of zeros per run). `CUT`, the rows of a window: the bits out
-/// of `start..len` are cleared in each word read; otherwise the words are read as they are.
+/// of `start..end` are cleared in each word read; otherwise the words are read as they are.
 struct Runs<const CUT: bool> {
     start: usize,
-    len: usize,
+    end: usize,
     words: usize,
     /// The word being read.
     at: usize,
@@ -1132,26 +1132,22 @@ impl<const CUT: bool> Runs<CUT> {
     fn of(rows: Range<usize>) -> Self {
         Self {
             start: rows.start,
-            len: rows.end,
+            end: rows.end,
             words: rows.end.div_ceil(WORD_ROWS),
             at: rows.start / WORD_ROWS,
             bits: None,
         }
     }
 
-    /// The bits of the word `at` that `word` gives, those of the rows out of a window cleared.
+    /// The bits `word` gives for the word being read, those of the rows out of a window cleared.
     #[inline]
-    fn read(&self, word: &impl Fn(usize) -> u64, at: usize) -> u64 {
-        let bits = word(at);
-        if !CUT {
-            return bits;
-        }
-        let from = if at == self.start / WORD_ROWS {
-            u64::MAX << (self.start % WORD_ROWS)
+    fn read(&self, word: &impl Fn(usize) -> u64) -> u64 {
+        let bits = word(self.at);
+        if CUT {
+            bits & word_rows(self.at, self.end) & !word_rows(self.at, self.start)
         } else {
-            u64::MAX
-        };
-        bits & from & word_rows(at, self.len)
+            bits
+        }
     }
 
     /// The next run, `word` giving the bits of the word of rows of its rank.
@@ -1159,16 +1155,13 @@ impl<const CUT: bool> Runs<CUT> {
         if self.at >= self.words {
             return None;
         }
-        let mut bits = match self.bits.take() {
-            Some(bits) => bits,
-            None => self.read(&word, self.at),
-        };
+        let mut bits = self.bits.take().unwrap_or_else(|| self.read(&word));
         while bits == 0 {
             self.at += 1;
             if self.at >= self.words {
                 return None;
             }
-            bits = self.read(&word, self.at);
+            bits = self.read(&word);
         }
         let rank = bit_rank(bits);
         let start = self.at * WORD_ROWS + rank;
@@ -1177,15 +1170,15 @@ impl<const CUT: bool> Runs<CUT> {
         while clear == 0 {
             self.at += 1;
             if self.at >= self.words {
-                return Some(start..self.len);
+                return Some(start..self.end);
             }
-            current = self.read(&word, self.at);
+            current = self.read(&word);
             clear = !current;
         }
         let end = bit_rank(clear);
         // The rows of the word from the end of the run on: those not given yet.
         self.bits = Some(current & (u64::MAX << end));
-        Some(start..(self.at * WORD_ROWS + end).min(self.len))
+        Some(start..(self.at * WORD_ROWS + end).min(self.end))
     }
 }
 
