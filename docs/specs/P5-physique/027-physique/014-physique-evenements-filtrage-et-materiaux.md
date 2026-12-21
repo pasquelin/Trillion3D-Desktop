@@ -15,7 +15,7 @@ plus** : il traduit et range. Ce qui manque est demandé (D-7).
 
 #### 3.9.1 Ce qui part
 
-Chaque sorte est un type `Event` de l'ECS (`ecs.md` §3.10), à taille fixe, rangé dans l'anneau de
+Chaque sorte est un type `Event` de l'ECS (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.10), à taille fixe, rangé dans l'anneau de
 files par pas. Aucun canal à nous.
 
 | Événement | Champs | Quand |
@@ -78,7 +78,7 @@ bibliothèque, dans `PairIndex` (demande D-7) : un seul endroit pour le web et l
 **Dans une rafale de rejeu**, les événements prédits sont recalculés comme au premier passage. Ceux
 qui servent la présentation (son, particules, vibration) sont déclarés `#[event(presentation)]` et
 portent la clé de P1 (source, sorte, pas, rang) : un événement déjà joué ne rejoue pas, un événement
-disparu est annulé en fondu (`frame.md` §3.15, `EffectLedger`). La physique n'écrit aucun registre.
+disparu est annulé en fondu (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15, `EffectLedger`). La physique n'écrit aucun registre.
 
 #### 3.9.5 Le coût à la demande
 
@@ -105,7 +105,7 @@ disparu est annulé en fondu (`frame.md` §3.15, `EffectLedger`). La physique n'
   les entrées refusées (`jolt_dropped_events`) et garde les sorties dues (`jolt_owed_leaves`) ; le
   Rust publie ces compteurs par `physics.status` et un `CapacityExceeded`. L'ensemble des paires
   reste exact.
-- Côté lecteurs, le compteur de pertes par lecteur de l'anneau de P1 s'applique (`ecs.md` §3.10).
+- Côté lecteurs, le compteur de pertes par lecteur de l'anneau de P1 s'applique (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.10).
 
 #### 3.9.8 Tests des événements
 

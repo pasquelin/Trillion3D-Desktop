@@ -51,7 +51,7 @@ travaille avec trois boutons et ne voit jamais git. Toute action est une command
 | la session d'édition en direct, sa présence, sa fin en version ordinaire, sa reprise | §3.13 à §3.24 |
 
 **Non-objectifs, et où ils sont traités.** Fusion par champ, pilote de git, diff sémantique, conflits
-gardés dans le fichier : `scene.md` §3.19 (P1, DEC-143, DEC-188). Fusion des réglages : `file::merge3`
+gardés dans le fichier : `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.19 (P1, DEC-143, DEC-188). Fusion des réglages : `file::merge3`
 (P1). Préparation git d'un projet (`.gitignore`, `.gitattributes`, LFS, pilote) : `project.vcs.generate`
 (P1, DEC-145). Identité d'asset, `asset.move`, cache de cuisson d'équipe : P4 (`018`). Transport,
 chiffrement, admission : 028. Jeu à plusieurs joueurs : 028 ; une session d'édition n'est pas une partie.
@@ -219,7 +219,7 @@ Rien n'est accessible uniquement par ces panneaux : ils n'appellent que des comm
 | **Bloquer « Recevoir » quand l'éditeur a des changements non enregistrés** | sûr | contraint l'artiste ; on enregistre ou on met en réserve d'abord, en un geste confirmé |
 | **Un serveur de session hébergé par nous** | entrée sans réseau local | coût, données d'un tiers ; un membre héberge, ou `t3dd` sans fenêtre (§3.14) |
 | **Abonnement de chaque membre à une partie de la scène** | moins d'octets pour un très grand monde | brevet NVIDIA US 12,211,005 ; le flux entier suffit au banc ; un filtre n'entre qu'après le conseil |
-| **Un fichier par objet** (comme OFPA) | moins de collisions de fichiers | des milliers de fichiers ; la fusion par champ de P1 rend la collision sans gravité ; écarté par `scene.md` §3.4 |
+| **Un fichier par objet** (comme OFPA) | moins de collisions de fichiers | des milliers de fichiers ; la fusion par champ de P1 rend la collision sans gravité ; écarté par `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.4 |
 
 ## 12. Plan de tests et de mesures
 [009-api-commandes-reglages-tests-et-lots.md](009-api-commandes-reglages-tests-et-lots.md) (§12.1 à §12.3)

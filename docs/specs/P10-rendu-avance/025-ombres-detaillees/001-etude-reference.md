@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Modules de l'app de référence parcourus** | Renderer, RenderCore, Engine (lumières, primitives, réglages projet), shaders du renderer |
-| **Design associé** | `docs/design/ombres-virtuelles.md` |
+| **Design associé** | `docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md` |
 
 ## 1. Périmètre
 

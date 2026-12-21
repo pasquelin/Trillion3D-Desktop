@@ -139,7 +139,7 @@ budget d'effets (3.16) décide.
 écrire un **masque de réactivité** et, quand il bouge, un **vecteur de mouvement**
 (les particules n'en ont pas par défaut). Le sprite conserve la vitesse de la particule ; un
 volume prend le vecteur du champ de vitesse. **inférence** appuyée sur la ligne 323 de
-`etude-image-temporelle.md`.
+`docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/002-etudes-etude-image-temporelle.md`.
 
 ### 3.5 Éclairage et ombres des particules
 
@@ -306,7 +306,7 @@ visuel : **débris cosmétiques**, **fractures prédécoupées**, poussière et 
 - Les petits débris sont des **particules maillées** simulées sur GPU sans retour (T-PHY-9), avec
   collision par la profondeur, le champ de distance ou la carte de hauteur (3.3). Ils n'ont pas
   d'autorité : ils ne bloquent pas le joueur. **inférence** (DEC-174, DEC-136).
-- Quand `etude-physique.md` convertit les plus petits morceaux en « effet visuel sans collision »,
+- Quand `docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` convertit les plus petits morceaux en « effet visuel sans collision »,
   c'est ici qu'ils atterrissent : le contrat est une **liste d'éclats** (forme, vitesse, matière)
   que la physique écrit une fois, et que l'effet consomme. **source** (`etude-physique.md` ligne 483).
 - Les fractures cosmétiques de surface (fissures qui s'étendent) : décalques de fissure animés ;
@@ -327,7 +327,7 @@ visuel : **débris cosmétiques**, **fractures prédécoupées**, poussière et 
   différence entre un personnage et un objet générique. **source** (80.lv, présentation GDC 2023).
 - Collision de la pluie avec la vue seulement dans l'app de référence ; contournement par caméra du dessus
   dans Unity. **source** (3.3).
-- Humidité : « mouillé = vernis d'eau » dans notre règle T-RND-26 (`etude-matieres-eclairage.md`).
+- Humidité : « mouillé = vernis d'eau » dans notre règle T-RND-26 (`docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md`).
 
 **Pour nous (inférence).** La météo en **trois étages** :
 
@@ -371,7 +371,7 @@ sans ordre, avec un masque pour l'upscaler ; la réfraction « verre héros » e
 
 ### 3.14 Effets d'écran
 
-**Non vérifié** (pas de recherche dédiée ; couverts par `etude-image-temporelle.md` pour le flou,
+**Non vérifié** (pas de recherche dédiée ; couverts par `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/002-etudes-etude-image-temporelle.md` pour le flou,
 la profondeur de champ, la tonalité). Reste ici : vignette de dégâts, gouttes sur l'objectif,
 givre, flash d'aveuglement, onde de choc. Principe : ce sont des passes sur l'image finale, avec
 une entrée par commande et un coût borné ; elles se placent **avant** l'affichage et sont des
@@ -464,7 +464,7 @@ dépôt).
   le banc compare avec tolérance (FLIP, DEC-162), et l'effet « film » préfère le chemin
   déterministe sans atomiques ordonnés (tri stable par indice de naissance).
 - Le tirage d'un nombre aléatoire dans un shader se fait par **hachage** (graine, indice de
-  naissance), comme Trillion3D (`trillion3d-particules.md` § 1.1, **source**), et non par un
+  naissance), comme Trillion3D (`docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/006-trillion3d-particules-vue-d-ensemble.md` § 1.1, **source**), et non par un
   générateur à état partagé.
 
 ---

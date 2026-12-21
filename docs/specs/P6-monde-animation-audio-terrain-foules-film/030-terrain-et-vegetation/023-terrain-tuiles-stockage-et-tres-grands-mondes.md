@@ -6,7 +6,7 @@ Index : [Sommaire et validation](020-terrain-et-vegetation-sommaire-et-validatio
 **Unreal fait** des composants de 7 à 510 mailles de côté, dans une liste figée, groupés en acteurs de 8 191 mailles
 au plus, avec un découpage propre au terrain, un autre pour le feuillage (256 m) et un autre pour le placement
 (`001` §3, CL-10). **Nous faisons** une seule grille : la tuile de sol **est** la cellule de niveau 0 du monde
-(`CellKey`, `ecs.md` §3.22.1), de côté `world.cell.base_size_m` (64 m par défaut, DEC-342). La cellule de plantes, la
+(`CellKey`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.1), de côté `world.cell.base_size_m` (64 m par défaut, DEC-342). La cellule de plantes, la
 cellule de chargement, la cellule de réseau et la cellule de sauvegarde sont la même (DEC-302 (2)). **Gain attendu** :
 aucune table de correspondance, aucun bord de découpage qui ne coïncide pas ; une retouche touche les mêmes cellules
 pour le sol, les plantes et la sauvegarde. **Banc** : `prep-monde-cle` (recherche par clé), `bench/terrain-streaming`.
@@ -169,7 +169,7 @@ changer sans toucher la source. **Banc** : `prep-monde-cook` (100 km², entier e
 
 Les fichiers binaires sont rangés **par tuile** : un trait ne réécrit que les tuiles touchées ; un dépôt git ne voit
 changer que ces fichiers. Les nombres sont en petit-boutiste. Un champ inconnu ou un bloc d'une version plus récente est
-gardé tel quel et dit (règle de `scene.md`, OBJ-F28).
+gardé tel quel et dit (règle de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, OBJ-F28).
 
 **La tuile cuite** (sorte `terrain_tile`, format `t3dd.terrain_tile.v1`) : un asset par (terrain, niveau, cellule).
 

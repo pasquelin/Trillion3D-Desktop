@@ -423,7 +423,7 @@ La limite entre paliers est une **règle sur les capacités lues au démarrage**
 | Résolution dynamique | TSR-F3, EX-9, EX-10, INV-12 | retard d'une image ; règle des huit images | tailles d'entrée **dynamiques** (MetalFX le fait en Metal 4 [S15]) ; mesure GPU par horodatages |
 | Fournisseurs | Q-10, EX-17 | contrats différents ; conflits par assertion (TSR-F10) | contrat unique à nous + adaptateurs (reco. 4) |
 | Génération d'images | Q-7, TSR-F11 | aucun point d'accroche | point d'accroche **après le tonage**, interface séparée de l'agrandisseur (reco. 7) |
-| Chaîne finale | P3 `image-finale.md` | pas de coût publié, pas de profondeur de champ, flou, grain | §4.6 à 4.11 |
+| Chaîne finale | P3 `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` | pas de coût publié, pas de profondeur de champ, flou, grain | §4.6 à 4.11 |
 | Cible de 120 i/s | C-10 | pas de budget par poste | §4.12 |
 | Permutations | EX-15, TSR-F4 | taille d'onde × précision × alpha × qualité | **une seule** variante de shader par famille GPU, choisie au démarrage ; spécialisation par constantes |
 | États d'échantillonneur | TSR-F9 | un état par fraction fine | quantifier le biais de mip en 16 pas, états créés à l'avance |

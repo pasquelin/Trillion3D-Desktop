@@ -11,7 +11,7 @@ jamais un chemin ni le nom. Le numéro vit à un seul endroit :
 | Sorte de source | Où vit l'identité |
 |-----------------|-------------------|
 | fichier d'un outil de création (image, modèle, son, police, fichier de langue) | le **fichier d'identité** `<source>.t3dd`, à côté de la source (`rocher.png` → `rocher.png.t3dd`) |
-| document du moteur (scène, matière, interface…) | l'en-tête du document : son `DocumentKey` (128 bits, `scene.md` §3.8) **est** son `AssetId` ; aucun second champ ; conversion par les 128 bits : `DocumentKey(StableId)` → `StableId::to_bits` → `AssetId::from_bits`, et l'inverse par `StableId::from_bits` (fonctions `asset_id_of_document` et `document_key_of_asset` de `t3dd_asset`, partie 015) (demande au §2.8 de la partie 009) |
+| document du moteur (scène, matière, interface…) | l'en-tête du document : son `DocumentKey` (128 bits, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.8) **est** son `AssetId` ; aucun second champ ; conversion par les 128 bits : `DocumentKey(StableId)` → `StableId::to_bits` → `AssetId::from_bits`, et l'inverse par `StableId::from_bits` (fonctions `asset_id_of_document` et `document_key_of_asset` de `t3dd_asset`, partie 015) (demande au §2.8 de la partie 009) |
 | produit d'une source à plusieurs produits (un glTF qui porte trois maillages et deux matières) | une entrée `[[product]]` du fichier d'identité de la source, une identité par produit |
 | paquet généré (cellule d'un monde, découpage) | dérivée : `AssetPackageId` = 128 bits lus en petit-boutiste dans les 16 premiers octets de `ContentHasher` sur (`"t3dd.generated.v1"`, puis l'identité du paquet parent en 16 octets petit-boutistes, puis la longueur de la clé du générateur en `u32` petit-boutiste et la clé) ; un résultat nul est refusé (`cook.generated_id_zero`) (même formule qu'au §3.29 de la partie 013) ; jamais écrite dans le projet |
 
@@ -43,7 +43,7 @@ hash = "<64 chiffres hexadécimaux>"         # empreinte du graphe neutre gardé
 ```
 
 - **Tirage** : à la création (import, `asset.create`, copie), par la source d'identifiants du contexte
-  de commande (`commandes.md` §3.8.3 : rejouable), jamais dans une image.
+  de commande (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.3 : rejouable), jamais dans une image.
 - **Collision (EX-17)** : le numéro tiré est cherché dans l'index ; présent, il est retiré de nouveau
   (et c'est compté : `asset.id_redrawn`) ; la CI joue `asset.ids.check`, qui relit tous les fichiers
   d'identité et tous les en-têtes de documents et refuse un doublon avec ses deux chemins
@@ -155,7 +155,7 @@ des documents) ; le perdre coûte un balayage complet, jamais du contenu (INV-8 
 #### 3.11.1 Dans le programme de cuisson
 
 Le fil `cook-plan` écrit ; à chaque lot de changements, il publie un **instantané immuable** (tables
-partagées par structure, seules les pages changées recopiées) par `SequencedRing` (`core.md`). Une
+partagées par structure, seules les pages changées recopiées) par `SequencedRing` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Une
 requête lit l'instantané courant, sans verrou, jamais bloquée par un écrivain (`AST-F5`).
 
 #### 3.11.2 Dans l'éditeur
@@ -174,7 +174,7 @@ L'éditeur lie la vue (`IndexView`, option `view`) :
 Le fil principal de l'éditeur ne fait qu'échanger le pointeur publié : son coût ne dépend pas du nombre
 d'assets (EX-5).
 
-#### 3.11.3 La résolution des documents (`DocumentResolver`, `scene.md` §3.10)
+#### 3.11.3 La résolution des documents (`DocumentResolver`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.10)
 
 `RegistryDocumentResolver` (option `view`) réalise l'interface de la scène : identité → chemin, par la
 vue ; une identité inconnue rend `DocumentNotFound`, comme l'index des documents qu'elle remplace ; la
@@ -204,7 +204,7 @@ filtre (`AssetQuery`), réutilisable.
 
 ### 3.12 Les événements (EX-3, AST-F13)
 
-Sujets de `commandes.md` (abonnables par le terminal, MCP, UTCP) :
+Sujets de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (abonnables par le terminal, MCP, UTCP) :
 
 | Sujet | Charge | Quand |
 |-------|--------|-------|

@@ -20,7 +20,7 @@ le même lot, aucun alias). Les noms ci-dessous sont ceux d'après le pas 2.
 | `editor.window.set`, `editor.settings.open`, `.close`, `editor.view_maximized.set`, `editor.fullscreen.set` | fenêtre, ouverte | — | ouvre, ferme une fenêtre de l'éditeur ; agrandit la vue ; plein écran du système | non | — |
 | `editor.scroll.move`, `editor.folder.set`, `editor.folder_branch.set`, `editor.sort.set`, `editor.filter.set`, `editor.scene_root.set`, `editor.scene_part.set` | panneau, valeur | — | ce que montrent les panneaux | non | — |
 | `editor.log.clear`, `editor.log_filter.set`, `editor.readout.set` | — ; filtre ; façon de compter | — | le journal, le compteur | `log.clear` : non (le journal n'est pas un document) | — |
-| `editor.setting.set`, `.clear` | nom, valeur, cadre | — | écrit un réglage du moteur (aujourd'hui la séance) ; **retirées au lot L1 d'`editeur-reglages.md`**, la fenêtre n'appelant plus que `setting.*` dans la cible choisie (demande E) | non | `setting.changed` (du registre) |
+| `editor.setting.set`, `.clear` | nom, valeur, cadre | — | écrit un réglage du moteur (aujourd'hui la séance) ; **retirées au lot L1 d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md`**, la fenêtre n'appelant plus que `setting.*` dans la cible choisie (demande E) | non | `setting.changed` (du registre) |
 | `editor.module.set` | module, allumé | — | la fenêtre Modules | non | `module.*` (du moteur, quand branché) |
 | `editor.swarm.add`, `.remove`, `editor.world.pause`, `.resume` | — | — | la nuée de la vue provisoire ; retirées au pas 10 avec elle | non | — |
 | `editor.unbuilt.list` | — | les lignes grisées et ce qu'elles attendent | lecture | non | — |
@@ -36,7 +36,7 @@ le même lot, aucun alias). Les noms ci-dessous sont ceux d'après le pas 2.
 | `editor.project.open` (pas 2) | dossier ; `opened` (la fenêtre seule, une fois le dossier lu ; décision intégrée 16) | — | ouvre un dossier de projet (la boîte du système, ou un récent) et l'inscrit parmi les récents | non | (pas 3) `editor.project.changed` |
 | `editor.recent_project.remove` (pas 2, décision intégrée 16) | dossier | — | retire un projet des récents ; la fenêtre l'appelle pour un récent dont le dossier n'existe plus | non | — |
 | `editor.scroll.move` étendu (pas 2) | panneau, lignes | — | le défilement de **tout** panneau, plus seulement de l'arbre de la scène | non | — |
-| `editor.settings.open` étendu (pas 2 ; une seule extension, `editeur-reglages.md` §9 la reprend sans la changer) | `page?`, `search?`, `name?`, `in_place` (la fenêtre reste où elle est : ce qu'elle demande pour elle-même ; décision intégrée 16) | — | ouvre la fenêtre Réglages sur une page, avec une recherche, ou sur la ligne d'un réglage nommé (sa page, défilée jusqu'à elle, le focus dessus ; EX-25) ; dès L4 d'`editeur-reglages.md`, `page` nomme une page tirée du schéma | non | — |
+| `editor.settings.open` étendu (pas 2 ; une seule extension, `editeur-reglages.md` §9 la reprend sans la changer) | `page?`, `search?`, `name?`, `in_place` (la fenêtre reste où elle est : ce qu'elle demande pour elle-même ; décision intégrée 16) | — | ouvre la fenêtre Réglages sur une page, avec une recherche, ou sur la ligne d'un réglage nommé (sa page, défilée jusqu'à elle, le focus dessus ; EX-25) ; dès L4 d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md`, `page` nomme une page tirée du schéma | non | — |
 | `editor.camera.move_head` (décision intégrée 1, point 3) | `across`, `up` (radians, ±2π au plus par appel), `forward` (mètres, ±`editor.camera.travel_most_m`) | — | tourne la tête de la caméra là où elle est, puis la fait marcher au ras du sol dans le sens où elle regarde (en arrière si négatif) ; ce qu'elle regarde suit ; refusée au-delà de la valeur courante d'`editor.camera.travel_most_m` (`editor.too_far`, la plage dite) | non | — |
 | `editor.camera.step` (décision intégrée 1, point 3) | `forward`, `right`, `rise` (chacun de -1 à 1), `metres` (±`editor.camera.travel_most_m`) | — | un pas de vol : `metres` le long de la somme des directions données ; refusée sans direction (`editor.no_way`, les trois nulles) ; refusée au-delà de la valeur courante d'`editor.camera.travel_most_m` (`editor.too_far`, la plage dite) | non | — |
 | `editor.camera.move_across` (décision intégrée 1, point 3) | `right`, `up` (mètres, ±`editor.camera.travel_most_m`) | — | fait glisser la caméra dans le plan de sa vue, sans la tourner ; refusée au-delà de la valeur courante d'`editor.camera.travel_most_m` (`editor.too_far`, la plage dite) | non | — |
@@ -61,7 +61,7 @@ complet, relu au départ du pas 2, est au point 1 de la décision intégrée 16 
 | choisir un asset dans un champ d'asset ; une liste d'un formulaire sans réglage du moteur | `app.rs` `take_asset`, `choose_in_list` | `editor.field.choose` |
 | ouvrir un dossier de projet ; les projets récents | aucun geste à `2448fe18f` (l'inventaire du pas 2, décision intégrée 16, point 1, ligne 16, le dit : `take_files` et `take_project` n'existaient plus) | `editor.project.open` |
 | faire défiler un panneau autre que l'arbre de la scène | les listes et tables de chaque panneau | `editor.scroll.move` (le panneau en argument) |
-| la page et la recherche de la fenêtre Réglages | `config.rs` | `editor.settings.open` (`page`, `search` ; et `name`, EX-25), accordé avec `editeur-reglages.md` |
+| la page et la recherche de la fenêtre Réglages | `config.rs` | `editor.settings.open` (`page`, `search` ; et `name`, EX-25), accordé avec `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md` |
 | **la remise en place d'un geste abandonné au début de la fabrication d'un monde** : la position tirée dans son champ, l'entité tirée par une poignée de la vue, la couleur tirée dans le sélecteur ; écrite directement sur le monde, sans commande, sans pas d'annulation, sans ligne de journal (décision intégrée 1, point 1) | `app.rs` `give_up_edits`, `GivenUp::put_back` (`swarm.place`, `swarm.paint`) | **aucune au pas 2** : la seule écriture sur le monde hors d'une commande, gardée par décision du conducteur (DEC-090, DEC-277) ; l'essai `every_gesture_of_the_self_test_is_a_command_in_the_calls_log` la nomme comme seule exception admise et rougit sur toute autre ; levée au pas 6, où le geste est une transaction ouverte du moteur que le début de la fabrication annule |
 
 **Ce qui n'est pas une action** (et ne reçoit pas de commande) : l'état d'un geste en cours — le survol,
@@ -80,7 +80,7 @@ outil, document, mode du compteur, la fenêtre Réglages ouverte, sa page et sa 
 `editor.layout.get` et `editor.layout.apply`, `editor.history.list` (titres, taille, ce qui n'est pas
 annulable et pourquoi), `editor.capture` (l'image d'une fenêtre ou de la vue, sans fenêtre comprise) et
 `editor.session.export` (la session en script de commandes rejouable, PIL-8). Les commandes du calibreur
-(`editor.calibrator.*`) sont celles de `mires.md` A1.6 sous ce préfixe. **Rien n'est accessible par la
+(`editor.calibrator.*`) sont celles de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` A1.6 sous ce préfixe. **Rien n'est accessible par la
 seule interface après le pas 2** : la garde des données gardées, l'essai de l'auto-essai et la parité du
 pas 3 le tiennent.
 
@@ -108,14 +108,14 @@ les autres suivent la même forme par famille.
 **Leurs sources** (le choix du mainteneur du 2026-12-03 : les préférences de l'éditeur « En global »,
 `editeur-reglages.md` §3.4) : la colonne « Portée » dit **utilisateur** (les préférences de la personne)
 ou **poste** (ce qui dépend de la machine) ; leurs sources sont, pour toutes, **Global** (`all_projects`,
-dès la demande A d'`editeur-reglages.md` codée : la règle par défaut de la macro la donne à `editor.*` et
+dès la demande A d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md` codée : la règle par défaut de la macro la donne à `editor.*` et
 `controls.look.*`), **joueur** (le fichier du joueur de ce projet, hors du projet : un projet qui en
 change un pour lui) et **séance** ; jamais le projet versionné (T-EDI-6). D'ici la demande A, joueur et
 séance seulement.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
-| `editor.history.depth` | entier | 64 (choix de l'éditeur, `--history`) ; remplacé au pas 6 par le budget de `commandes.md` | 1 à 100 000 | pas | utilisateur | immédiat | — |
+| `editor.history.depth` | entier | 64 (choix de l'éditeur, `--history`) ; remplacé au pas 6 par le budget de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | 1 à 100 000 | pas | utilisateur | immédiat | — |
 | `editor.readout.period_ms` | décimal | 200 (mainteneur, écart voulu 9) | 50 à 2 000 | ms | utilisateur | immédiat | — |
 | `editor.readout.per_image` | booléen | vrai (mainteneur, écart voulu 9) | — | — | utilisateur | immédiat | — |
 | `editor.tooltip.delay_ms` | entier | 1 000 (DEC-287, choix du mainteneur, qui suit la charte §4.14 ; `theme.rs` `TOOLTIP_DELAY` ; plus de mesure à refaire : décision intégrée 1, point 4) ; devient `ui.tooltip.delay_ms` au passage à `t3dd_ui` (un nom, jamais deux) ; sans effet avec la bulle du système (REG-14), sauf pour la bulle à courbes du compteur | 0 à 5 000 | ms | utilisateur | immédiat | — |
@@ -181,7 +181,7 @@ ci-dessus.
 |--------------------------|-------|----------------------|------------------|--------------------|
 | palette, arbre de la scène, propriétés, fichiers, journal, historique | panneaux | `t3dd_editor` | entrée (E2) | `editor.selection.*`, `editor.entity.*`, `editor.panel.*`… |
 | la vue 3D, ses barres, ses poignées | vue de la scène, outils de la vue | `t3dd_editor` | entrée (E2) ; rendu du moteur au pas 10 | `editor.camera.*`, `editor.tool.set`, `editor.position.set` |
-| la fenêtre Réglages | fenêtre du système ; son design : `editeur-reglages.md` (§3.7) | `t3dd_editor` | entrée (E2) ; appliquer aussitôt au lot `calibreur`, temps 0 ; ensuite les lots d'`editeur-reglages.md`, dans la file du §14.2 | `setting.*` (dès L1 d'`editeur-reglages.md` ; d'ici là `editor.setting.*`), `editor.settings.*` |
+| la fenêtre Réglages | fenêtre du système ; son design : `editeur-reglages.md` (§3.7) | `t3dd_editor` | entrée (E2) ; appliquer aussitôt au lot `calibreur`, temps 0 ; ensuite les lots d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md`, dans la file du §14.2 | `setting.*` (dès L1 d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md` ; d'ici là `editor.setting.*`), `editor.settings.*` |
 | le calibreur de mires | onglet de document, volets, sous-menu `Outils › Débogage` | `t3dd_editor` | lot `calibreur` (temps 0 à 4) | `editor.calibrator.*`, `test_scenes.*`, `setting.*` |
 | le panneau de chaque système à venir | panneau, lignes d'inspecteur, outil de la vue | `t3dd_editor` (ou la crate du système, par un point d'accroche) | le lot de ce système ; le point d'accroche au pas 11 | celles du système |
 

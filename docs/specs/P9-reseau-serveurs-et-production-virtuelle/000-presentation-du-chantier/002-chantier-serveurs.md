@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **But** | Extraire du jeu son serveur de simulation, le déployer sur autant de machines qu'il faut pour des millions de joueurs répartis en canaux de jeu, et écrire le protocole qui le relie aux services en ligne du projet Trillion3D Server. |
-| **Entrée** | `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md` (étude des techniques et des architectures, sur le web) ; à connaître : `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/001-etude-reference.md`, le design `reseau.md` de P9 |
+| **Entrée** | `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md` (étude des techniques et des architectures, sur le web) ; à connaître : `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/001-etude-reference.md`, le design `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md` de P9 |
 | **Design à produire** | `serveurs.md` |
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P9 validé ; s'appuie sur P1 (modules, commandes, réglages, monde, boucle de temps), P7 (programme livré, code de jeu) et P9 (transport, réplication) |
@@ -16,13 +16,13 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 |-------|--------------------------------|
 | `etude-p1-ecs.md` | passage d'entités d'un monde à un autre pour les canaux (T-ECS-8) |
 | `etude-p1-commandes-reglages-scene.md` | sécurité des outils d'agent : texte non fiable, approbation d'un outil nouveau (T-PIL-5) |
-| `etude-physique.md` | plusieurs mondes par processus de serveur, mondes physiques en parallèle (T-PHY-5) |
-| `etude-animation.md` | classe A d'état d'animation sur le serveur sans fenêtre (T-ANI-14) |
-| `etude-usages-hors-jeu.md` | ferme de calcul : travaux de rendu reprenables sur les serveurs (T-FILM-11 ; DEC-182) |
-| `etude-audio.md` | voix Opus et suppression de bruit, module `voice` éteint par défaut (T-AUD-17) |
+| `docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` | plusieurs mondes par processus de serveur, mondes physiques en parallèle (T-PHY-5) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/002-etudes-etude-animation.md` | classe A d'état d'animation sur le serveur sans fenêtre (T-ANI-14) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | ferme de calcul : travaux de rendu reprenables sur les serveurs (T-FILM-11 ; DEC-182) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` | voix Opus et suppression de bruit, module `voice` éteint par défaut (T-AUD-17) |
 | `etude-monde-ouvert.md` | zones de serveur = ensembles de cellules, migration par extraction ; brevets de partition lus avant le design (T-MON-17, T-NON-27 ; DEC-197) |
-| `etude-effets-visuels.md` | le serveur dédié ne contient aucun module d'effets (T-EFX-27 ; DEC-101) |
-| `etude-code-de-jeu.md` | sauvegarde côté serveur dans le format commun du moteur, sans module de caméra ni d'entrées dans le serveur dédié (T-JEU-17, T-JEU-26 ; DEC-137, DEC-205) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` | le serveur dédié ne contient aucun module d'effets (T-EFX-27 ; DEC-101) |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/002-etudes-etude-code-de-jeu.md` | sauvegarde côté serveur dans le format commun du moteur, sans module de caméra ni d'entrées dans le serveur dédié (T-JEU-17, T-JEU-26 ; DEC-137, DEC-205) |
 
 ## Ce que le mainteneur a décidé (DEC-136, DEC-137)
 
@@ -101,7 +101,7 @@ par commandes.
 ## Déroulé
 
 1. Lire l'étude ; lever les questions décisives auprès du mainteneur.
-2. Rédiger `serveurs.md` avec `reseau.md` de P9, relecture de conformité, **STOP-design**.
+2. Rédiger `serveurs.md` avec `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md` de P9, relecture de conformité, **STOP-design**.
 3. Après validation : implémenter par lots, mesurer.
 4. `docs/specs/000-suivi/RAPPORT-P9b.md`, puis **STOP-chantier**.
 

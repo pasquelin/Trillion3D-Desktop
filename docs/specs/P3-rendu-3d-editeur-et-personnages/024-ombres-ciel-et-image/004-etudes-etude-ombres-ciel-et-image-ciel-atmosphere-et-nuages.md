@@ -13,7 +13,7 @@ Couvre : atmosphère physique, perspective aérienne, soleil, lune, étoiles, lu
 | Ombre des nuages, nuages comme occulteurs | `025 §2.9` | question unique de visibilité déjà posée |
 | Brouillard volumétrique, volumes locaux | partie 3 de cette étude, et `015 §2.13` | un seul volume pour tout voile (EX-10) |
 | Nuages et historique dans l'agrandisseur | `032` (`001` de 032, ligne « accumulations ») | l'agrandisseur y est traité |
-| Lumière du ciel pour l'indirect (sondes) | `lumiere-indirecte.md` (P3), `illumination-globale` (P10) | le ciel n'est que la source |
+| Lumière du ciel pour l'indirect (sondes) | `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` (P3), `illumination-globale` (P10) | le ciel n'est que la source |
 | Météo (pluie, neige), surfaces mouillées | particules (`026`), matières (`015`) | **non cherché ici** : budget |
 
 ## 2. Ce que fait Unreal (rappel, source : `001 §4.5`, `§4.6`)

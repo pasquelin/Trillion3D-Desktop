@@ -46,7 +46,7 @@ barrières, de l'alias et de l'ordre (D8). La règle :
 |-------|-------|
 | déclaration | une passe de calcul de l'adaptateur, `optional`, qui déclare en lecture toutes les entrées du contrat qu'elle donne au SDK et en écriture la couleur de vue ; aucune ressource du SDK n'est vue par le graphe |
 | états | avant la passe, le graphe pose les entrées dans l'usage « lu par le calcul » et la sortie dans « écrit par le calcul » ; le SDK ne change aucun état sans le rendre ; l'adaptateur déclare dans sa ligne de politique les états que le SDK exige (lus dans sa documentation) |
-| enregistrement | la passe prête au SDK le tampon de commandes natif de la passe, par la crate-frontière (forme demandée à `gpu.md`, G-U2, §13 : « une passe qui prête son encodeur natif ») |
+| enregistrement | la passe prête au SDK le tampon de commandes natif de la passe, par la crate-frontière (forme demandée à `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, G-U2, §13 : « une passe qui prête son encodeur natif ») |
 | alias | les entrées et la sortie de la passe ne sont jamais aliasées pendant la passe (règle ordinaire du graphe) ; les ressources internes du SDK sont hors du graphe, donc jamais aliasées |
 | calcul asynchrone | jamais : la passe n'est pas `async_candidate` (le SDK ne dit pas ce qu'il fait des files) |
 | échec | le SDK rend une erreur : la passe écrit la couleur de vue par l'agrandisseur simple dans la même image (repli de passe, déclaré), compte l'échec, et la vue change de méthode à l'image suivante |
@@ -128,7 +128,7 @@ mesure au lot. Quand la mesure dépasse le budget :
    (`upscale.method_refused`, raison `vendor_over_budget`) ; la vue prend son repli ; une libération
    avec `shutdown` suit quand plus aucune vue n'emploie le SDK.
 
-La pression mémoire de l'appareil (`gpu.md`, « pression mémoire ») déclenche la même règle quand le
+La pression mémoire de l'appareil (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, « pression mémoire ») déclenche la même règle quand le
 module de mémoire la signale. **Aucune taille n'est imposée** au SDK : il alloue ce qu'il veut ; le
 moteur mesure, montre et réagit.
 
@@ -158,7 +158,7 @@ l'éditeur prennent la méthode suivante de leur liste de repli, refus dit (`edi
 
 **Le gel.** Les adaptateurs n'admettent pas le gel en P3 : un SDK peut garder un état que le moteur ne
 voit pas, et sauter ses appels pourrait le désynchroniser. Une vue sur un fabricant tourne donc à
-chaque image demandée. Le redessin à la demande de `frame.md` reste vrai : une sortie qui ne demande
+chaque image demandée. Le redessin à la demande de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` reste vrai : une sortie qui ne demande
 pas d'image ne coûte rien.
 
 ### 3.46 MetalFX (Apple)
@@ -296,7 +296,7 @@ qui ne crée rien de neuf :
 | mouvement dilaté | `upscale.dilated_motion` (§3.22) | rendu |
 | gigue de l'image, fraction, étendues | ce design | — |
 | coupure de l'image | ce design (§3.15) | — |
-| pas de temps de la simulation et de l'image | `frame.md` | — |
+| pas de temps de la simulation et de l'image | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | — |
 
 Un générateur de fabricant (DLSS, FSR, MetalFX) lit ces entrées par son adaptateur de génération, au
 design de T-RND-11. Aucune génération d'images à nous avant les bancs et la lecture des brevets

@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **But** | Réplication de l'état de l'ECS, par intérêt et en delta, avec prédiction côté client et réconciliation. |
-| **Spec d'entrée** | `reseau.md` ; à connaître : `physique.md`, `monde.md` |
-| **Design à produire** | `reseau.md` |
+| **Spec d'entrée** | `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md` ; à connaître : `docs/specs/P5-physique/027-physique/009-physique-sommaire-et-validation.md`, `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` |
+| **Design à produire** | `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md` |
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P8b validé ; s'appuie sur P1 (ECS prévu pour la réplication), P5 (déterminisme), P6 (zones) |
 
@@ -16,15 +16,15 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 |-------|--------------------------------|
 | `etude-p1-ecs.md` | `World::extract`, photo du monde, déterminisme entre architectures (T-ECS-5, T-ECS-6, T-ECS-8) |
 | `etude-p1-socle-memoire.md` | option `deterministic` pour le rejeu et le réseau (T-CPU-13) |
-| `etude-pnj-navigation.md` | réplication des PNJ proches un par un, foule ambiante par graine, pertinence sur l'index de cases (T-IA-8) |
-| `etude-physique.md` | retour en arrière limité aux îlots touchés, réplication des événements de destruction (T-PHY-6, T-PHY-13) |
-| `etude-animation.md` | réplication de la classe A d'état d'animation, foule par graine (T-ANI-14) |
-| `etude-usages-hors-jeu.md` | regard et mains jamais répliqués sans accord explicite (T-XR-6 ; DEC-184) |
-| `etude-audio.md` | événements de présentation à clé stable, aucun effet du son sur l'état de jeu, module audio absent du serveur dédié (T-AUD-14) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` | réplication des PNJ proches un par un, foule ambiante par graine, pertinence sur l'index de cases (T-IA-8) |
+| `docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` | retour en arrière limité aux îlots touchés, réplication des événements de destruction (T-PHY-6, T-PHY-13) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/002-etudes-etude-animation.md` | réplication de la classe A d'état d'animation, foule par graine (T-ANI-14) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | regard et mains jamais répliqués sans accord explicite (T-XR-6 ; DEC-184) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` | événements de présentation à clé stable, aucun effet du son sur l'état de jeu, module audio absent du serveur dédié (T-AUD-14) |
 | `etude-monde-ouvert.md` | pertinence par clé de cellule, chargement daté, sauvegarde par écart côté serveur, « un serveur, des cellules » (T-MON-5, T-MON-15, T-MON-16 ; DEC-195, DEC-198) |
-| `etude-effets-visuels.md` | seuls les événements d'effet voyagent (type, temps daté, position, graine), jamais des particules ; aucune autorité des effets (T-EFX-27 ; DEC-202) |
-| `etude-code-de-jeu.md` | commandes d'intention et événements d'autorité sont ceux du réseau, capacités et inventaire sans clés de prédiction (resimulation du moteur), sauvegarde côté serveur au même format (T-JEU-11, T-JEU-17, T-JEU-21 ; DEC-205, DEC-137) |
-| `etude-export-web.md` | transport en interface, WebTransport d'abord, WebSocket en repli ; un navigateur est toujours client, jamais hôte (DEC-168) ; certificat par empreinte ; chemin 2 le réalise, chemin 1 : demande à Trillion3D (T-WEB-18, T-NON-66 ; DEC-215) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` | seuls les événements d'effet voyagent (type, temps daté, position, graine), jamais des particules ; aucune autorité des effets (T-EFX-27 ; DEC-202) |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/002-etudes-etude-code-de-jeu.md` | commandes d'intention et événements d'autorité sont ceux du réseau, capacités et inventaire sans clés de prédiction (resimulation du moteur), sauvegarde côté serveur au même format (T-JEU-11, T-JEU-17, T-JEU-21 ; DEC-205, DEC-137) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/002-etudes-etude-export-web.md` | transport en interface, WebTransport d'abord, WebSocket en repli ; un navigateur est toujours client, jamais hôte (DEC-168) ; certificat par empreinte ; chemin 2 le réalise, chemin 1 : demande à Trillion3D (T-WEB-18, T-NON-66 ; DEC-215) |
 
 ## Multijoueur par défaut (DEC-136)
 
@@ -43,7 +43,7 @@ une option du projet.
 
 | Design | Contenu | Crates |
 |--------|---------|--------|
-| `reseau.md` | Transport, description de l'état répliqué depuis l'ECS, suivi des modifications, intérêt par zones, priorisation, compression delta, prédiction et réconciliation, synchronisation du temps, rollback en option | `t3dd_net`, `t3dd_replication` |
+| `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md` | Transport, description de l'état répliqué depuis l'ECS, suivi des modifications, intérêt par zones, priorisation, compression delta, prédiction et réconciliation, synchronisation du temps, rollback en option | `t3dd_net`, `t3dd_replication` |
 
 ## Dans l'éditeur (DEC-063)
 
@@ -114,12 +114,12 @@ observés par commandes.
 - Le temps serveur est répliqué sans compensation de latence.
 - Bien fait chez l'app de référence, donc barre à dépasser : la comparaison de propriétés partagée entre connexions.
 
-Le rollback dépend du déterminisme de Jolt, à établir dans `physique.md` (P5) et non dans
+Le rollback dépend du déterminisme de Jolt, à établir dans `docs/specs/P5-physique/027-physique/009-physique-sommaire-et-validation.md` (P5) et non dans
 le source de l'app de référence.
 
 ## Promesses reçues de P1
 
-- **`entity.search` par `net_id`** (`004-monde-entites-et-composants` 52.9, venu de `004-monde-entites-et-composants` 44.14) : P1 n'a pas d'identité réseau, la recherche d'entités par `net_id` s'écrit ici, dans la surface de commande de `reseau.md`.
+- **`entity.search` par `net_id`** (`004-monde-entites-et-composants` 52.9, venu de `004-monde-entites-et-composants` 44.14) : P1 n'a pas d'identité réseau, la recherche d'entités par `net_id` s'écrit ici, dans la surface de commande de `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md`.
 
 ## Déroulé
 

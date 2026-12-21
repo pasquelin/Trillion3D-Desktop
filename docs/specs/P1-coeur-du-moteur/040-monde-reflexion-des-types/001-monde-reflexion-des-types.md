@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Designs validés** : et `ecs.md`
+- **Designs validés** : et `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
 - **Lots qui peuvent partir** : `ecs-L1`
 
 ## Rapport

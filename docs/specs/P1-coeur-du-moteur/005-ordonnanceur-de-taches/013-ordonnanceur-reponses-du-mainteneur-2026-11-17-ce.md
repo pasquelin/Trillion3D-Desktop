@@ -15,8 +15,8 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
 | Le mainteneur basculera lui-même le mode basse consommation pendant la partie E de `prep-ordonnanceur` | §3.3 (table des sources) ; §12 (partie E) ; « Ce qui n'a pas pu être vérifié » |
 | `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` point 26 : `ordonnanceur-L0` attend `core-L4` et `core-L5`, son manifeste nommant `t3dd_collections` et `t3dd_journal` | §14 |
 | Lecture de conformité courte de `prep-ordonnanceur` : le placement selon la charge est une hypothèse tirée de l'essai à blanc, à confirmer par la partie A ; les chiffres de l'essai à blanc sont indicatifs (commit `79544ad`) et ne fondent aucune règle ; règles B et C recopiées telles que la demande les écrit | §3.4 (worker de service) ; §8 (état de l'art) ; §12 (B, B4, C) |
-| DEC-116 (`frame.md` Q1) : 120 pas par seconde par défaut | en-tête ; §3.9 (plafond de rotation à 120) ; §3.13 (budget d'un pas de fond, travail de fond entre deux pas, banc « fond » à 120) ; §3.20 (budget de lot à 120) ; §5 (coût d'une piste éveillée) ; §9 (`task.spin_before_sleep_max_fraction`, `task.batch_budget_fraction`) ; §12 (« pas vide », « fond », « inversion » à 120) ; risques ci-dessous |
-| Découpage en lots revu avec `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` (décisions de l'agent qui conduit le chantier, points 5, 11 et 13 de son §4) : identifiants de lots de sa table ; `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` dans `t3dd_module`, au lot `core-L6` ; dépendances nommées par lot (`commandes-L1`, `L2`, `reglages-L1`, `L2`) ; `ordonnanceur-L0` n'écrit plus `[workspace.dependencies]` : la section « Scheduler » tombe, ses quatre clés sont écrites par la passe `core-L0b`, qu'il attend | §3.7 (tests) ; §10 (`atomic_refcell`) ; §12 (deux lignes) ; §13 (attendu de `ecs.md`, point 8 ; dernière lecture de conformité) ; §14 |
+| DEC-116 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` Q1) : 120 pas par seconde par défaut | en-tête ; §3.9 (plafond de rotation à 120) ; §3.13 (budget d'un pas de fond, travail de fond entre deux pas, banc « fond » à 120) ; §3.20 (budget de lot à 120) ; §5 (coût d'une piste éveillée) ; §9 (`task.spin_before_sleep_max_fraction`, `task.batch_budget_fraction`) ; §12 (« pas vide », « fond », « inversion » à 120) ; risques ci-dessous |
+| Découpage en lots revu avec `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` (décisions de l'agent qui conduit le chantier, points 5, 11 et 13 de son §4) : identifiants de lots de sa table ; `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` dans `t3dd_module`, au lot `core-L6` ; dépendances nommées par lot (`commandes-L1`, `L2`, `reglages-L1`, `L2`) ; `ordonnanceur-L0` n'écrit plus `[workspace.dependencies]` : la section « Scheduler » tombe, ses quatre clés sont écrites par la passe `core-L0b`, qu'il attend | §3.7 (tests) ; §10 (`atomic_refcell`) ; §12 (deux lignes) ; §13 (attendu de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, point 8 ; dernière lecture de conformité) ; §14 |
 
 **Écarts au brief et aux designs reçus.**
 
@@ -28,7 +28,7 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
   (§3.8). Coût : deux opérations atomiques par bloc et par lot, et une barrière par section
   exclusive, mesurés ; gain : aucune règle du projet enfreinte, les accès non déclarés
   attrapés dans tous les builds.
-- **Niveau (b) du contrat des arènes de `core.md` non offert** (conséquence directe) : le
+- **Niveau (b) du contrat des arènes de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` non offert** (conséquence directe) : le
   partage passe par `FrameBuffer`, `BlockOutput` ou `WorkerLocal`.
 - **« Un worker par cœur physique » (T-CPU-4)** devient une règle sur les unités permises
   (§3.3) : la famille de frame a tous les cœurs rapides libres et au moins la moitié des
@@ -59,20 +59,20 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
   bibliothèque standard peut sous-compter ou sur-compter (documentation de
   `available_parallelism`), un objet de travail peut limiter le processeur sans que le
   moteur le lise : risque écrit, à reprendre avec une machine de ce type.
-- Le coût des emprunts dépend de la taille des blocs de `ecs.md` (64 Kio retenus) ; l'emprunt du
-  magasin se prend une fois par nœud par défaut (`ecs.md` §3.9) ; si le banc « emprunts » lit encore
+- Le coût des emprunts dépend de la taille des blocs de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (64 Kio retenus) ; l'emprunt du
+  magasin se prend une fois par nœud par défaut (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.9) ; si le banc « emprunts » lit encore
   un coût au-delà du bruit (DEC-130, sans seuil relatif), les emprunts de blocs se prennent par
   groupe de blocs contigus.
-- Le surcoût des barrières : au moins six nœuds exclusifs par pas dans la forme de `frame.md`
+- Le surcoût des barrières : au moins six nœuds exclusifs par pas dans la forme de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
   (1, 4, 6, 8a, 8b, 10, plus les systèmes `exclusive`). Quand
   rien de parallèle ne les sépare (ou que les plans sont nuls), ils s'enchaînent sur un même
   worker (§3.7) ; quand du travail les sépare, chacun coûte une barrière (≤ 5 µs au p50
   proposé). Le coût d'un pas vide n'est pas connu : `bench/ordonnanceur`, « pas vide », le
-  mesure. S'il dépasse 25 µs de CPU, le repli de `frame.md` (fusion à la compilation) reste
+  mesure. S'il dépasse 25 µs de CPU, le repli de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (fusion à la compilation) reste
   possible sans rien changer ici.
 - L'enchaînement garde un worker sur une suite de nœuds exclusifs : si une section exclusive
   est longue, les autres participants dorment pendant ce temps. C'est le prix de toute
-  barrière ; il est visible par nœud (`task.node_timing`) et c'est à `frame.md` et `ecs.md` de
+  barrière ; il est visible par nœud (`task.node_timing`) et c'est à `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` de
   garder les sections courtes.
 - Placement sous charge : les classes ne sont qu'une intention ; `prep-ordonnanceur` A le
   chiffre ; le découpage en lots (au moins quatre par participant) limite l'effet d'un
@@ -110,7 +110,7 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
   moteur ; si un autre code du processus a changé le masque de ce thread avant, la lecture
   est fausse ; conçu, non mesuré.
 
-**Attendu de `core.md`, et ce que ce design lui répond** :
+**Attendu de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, et ce que ce design lui répond** :
 
 1. `WorkerArena`, `TaskScratch<'t>`, `end_stage`, `trim_requested_epoch` (§6.1, §6.4) : tels
    quels ; niveau (a) honoré, niveau (b) non offert (§3.16).
@@ -121,28 +121,28 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
 5. `core.md` §3.8, « Lecture d'une clé du système » : aucune crate-frontière demandée ici.
 6. `PrepareContext` donne l'accès à l'ordonnanceur pour les tâches propres du module ;
    `StopContext` ferme ses voies et retire ses minuteurs ; `StartOutput` porte ses nœuds
-   (`ecs.md` les assemble en `GraphSpec`).
-7. **`start` en deux temps** (`core.md` `428e254`) : `prepare` des modules d'un même rang en
+   (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` les assemble en `GraphSpec`).
+7. **`start` en deux temps** (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` `428e254`) : `prepare` des modules d'un même rang en
    parallèle, en tâches en boîte de bande `Deferred`, avec l'attente coopérative de la façade
    au démarrage (rôle `Participant`) ; `install`, `stop`, `trim`, `settings_changed` en nœuds
    exclusifs du lot de service de la piste (§3.12) : **accepté** (§2).
 8. La façade crée le `Scheduler` à partir de `SchedulerConfig` et de `CpuTopology`, avant
    tout module, l'arrête en dernier, et lui transmet à la frontière les changements de
    réglages et de topologie (`Scheduler::apply`, §3.15).
-9. DEC-105 touche aussi `core.md` : ce design lui fournit `CpuTopology` (unités permises,
+9. DEC-105 touche aussi `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : ce design lui fournit `CpuTopology` (unités permises,
    maximum) pour qu'il tire la taille des arènes par worker d'une règle et pas d'un nombre.
 
-**Attendu de `commandes.md`, et ce que ce design lui répond** :
+**Attendu de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, et ce que ce design lui répond** :
 
 1. `BackgroundRunner` : **accepté** ; `JobRunner` l'implémente, avec `should_yield` et
    `JobStep::Continue` ; un travail écrit en pas peut aussi tourner sur les workers de frame
    entre deux étapes (§3.13).
 2. Threads `t3dd-link-*` : **accepté** ; `spawn_dedicated` avec `class: Economy`, une pile
    réglée, `occupancy: Sleeping`.
-3. Réveil de la boucle en pause : c'est la poignée de `frame.md` ; le conducteur ne dort
+3. Réveil de la boucle en pause : c'est la poignée de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ; le conducteur ne dort
    jamais dans l'ordonnanceur.
 4. `CommandSender` : **remplacé** par le tour d'accord — les commandes qu'un système envoie
-   voyagent dans les tampons différés du système (`DeferredWriter` de `ecs.md`), avec la clé
+   voyagent dans les tampons différés du système (`DeferredWriter` de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`), avec la clé
    d'ordre de ses changements ; plus de `FrameBuffer` par participant ni de `WorkerLocal` pour
    cela. Ce design n'y est pour rien d'autre que le rang de nœud et de bloc qu'il donne.
 5. **`task.*` déclarées par `t3dd_tasks`** : proposé — `t3dd_tasks` dépend de
@@ -151,14 +151,14 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
    ce que son §14 confirme : **accordé** (`commandes.md` §9.2, et sa réponse 5).
 6. Les codes d'erreur du domaine `task` (§4) entrent dans la liste fermée.
 
-**Attendu de `ecs.md` (§13, `dca7ceb` puis `5734fe3`), et ce que ce design lui répond** :
+**Attendu de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (§13, `dca7ceb` puis `5734fe3`), et ce que ce design lui répond** :
 
 1. Systèmes en nœuds `'static`, rang de plage donné par le graphe, stockage prêté par
    le contexte : **accepté sous une forme précisée** — chaque nœud de système tient sa
-   part de stockage (`StorageShare`, `ecs.md` `15dd586`) depuis la liaison de son graphe (c'est la forme B de
-   `ecs.md` §3.9, prise au nœud plutôt qu'à la boucle des workers : aucune tâche n'a à la
+   part de stockage (`StorageShare`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` `15dd586`) depuis la liaison de son graphe (c'est la forme B de
+   `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.9, prise au nœud plutôt qu'à la boucle des workers : aucune tâche n'a à la
    copier, et la boucle n'a pas à connaître le monde) ; le contexte donne le rang du nœud
-   et la plage de blocs (§3.7, §3.8) ; **aligné** par `ecs.md` (`dca7ceb`, §3.9).
+   et la plage de blocs (§3.7, §3.8) ; **aligné** par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (`dca7ceb`, §3.9).
 2. Graphe d'une phase construit depuis `SystemDecl`, `conflicts` du monde, ordre de
    déclaration à défaut, rangs comme versions : **accepté** (§3.7, `NodeRank`) ; le rang
    change avec la version du graphe, quand le graphe est recompilé.
@@ -169,25 +169,25 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
    **refusé pour macOS** (sans épinglage, un worker n'est lié à aucun cache) ; les blocs,
    eux, sont stables ; `task.range_affinity = seeded` proposé et mesuré sous Linux et
    Windows (§3.7).
-5. Portée sûre sans allocation : **non offerte en P1** ; la forme A de `ecs.md` reste
+5. Portée sûre sans allocation : **non offerte en P1** ; la forme A de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` reste
    fermée tant qu'aucune bibliothèque mesurée ne l'apporte.
 6. Arène de tâche, systèmes `exclusive` hors des étapes parallèles : **accepté** ; un système
    `exclusive` devient un **nœud exclusif** du graphe (§3.7), qui reçoit `&mut World` par
    l'entrée.
 7. Mode de test qui mélange l'ordre : **accepté**, `task.test.shuffle_seed` (§3.7).
-8. `atomic_refcell` : **déclarée par la passe `core-L0b`** de `core.md` (une seule fois),
+8. `atomic_refcell` : **déclarée par la passe `core-L0b`** de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (une seule fois),
    et reprise par `ordonnanceur-L0` (les deux crates en dépendent :
    `t3dd_tasks` pour `WorkerLocal`, `BlockOutput` et l'emprunt de l'entrée).
 9. Le contrat de §3.18 (ce que `WorkerLocal` a le droit de porter) entre dans la
-   documentation de `ecs.md` pour les systèmes qui réduisent : **fait** par `ecs.md` §3.9.
-10. **Champ facultatif du plan : le nombre de lignes occupées** (`ecs.md` §3.9, §13) :
-    **accepté** (rien chez `ecs.md` n'en dépend, rien ici ne l'exige). `WorkPlan { blocks, rows: Option<u32> }`. L'ordonnanceur s'en sert pour
+   documentation de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` pour les systèmes qui réduisent : **fait** par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.9.
+10. **Champ facultatif du plan : le nombre de lignes occupées** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.9, §13) :
+    **accepté** (rien chez `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` n'en dépend, rien ici ne l'exige). `WorkPlan { blocks, rows: Option<u32> }`. L'ordonnanceur s'en sert pour
     l'estimation de §3.20 : le coût d'un bloc vaut le coût par ligne appris aux exécutions
     précédentes (quand `task.node_timing` est allumé) fois `rows ÷ blocks`, ce qui réduit le
     nombre de blocs par lot d'un nœud lourd et évite de couper un nœud presque vide (quelques
     lignes dans des blocs partiels) en lots qu'il ne vaut pas la peine de voler. Sans le
     champ, rien ne change. Que ce poids inégal pèse : `prep-ecs` partie E le dit.
-11. **La ligne du compteur d'emprunt d'un magasin** (`ecs.md` §13, risque) : chaque lot prend
+11. **La ligne du compteur d'emprunt d'un magasin** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §13, risque) : chaque lot prend
     l'emprunt partagé du magasin, une opération atomique sur une ligne que tous les lots du
     même type touchent ; à `p` participants et 4 lots par participant, 4p opérations par nœud,
     qui font passer la ligne d'un cœur à l'autre. **Réponse : sur mesure, avec le mécanisme
@@ -195,14 +195,14 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
     **fermeture** par exécution, sans coût de plus : le **plan** est déjà appelé une fois par
     exécution, par un seul worker, avant tout lot (§3.7) ; `FrameTask::finish(&self)`
     (défaut : rien) est appelé une fois, par le worker qui finit le dernier lot, avant que les
-    suivants soient libérés. `ecs.md` peut donc prendre l'emprunt du magasin au plan et le
+    suivants soient libérés. `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` peut donc prendre l'emprunt du magasin au plan et le
     rendre à `finish` (un compteur, pas un garde : un garde ne traverse pas deux workers en
     Rust sûr) le jour où `prep-ecs` Q-ECS10 ou le banc « emprunts » le trouve au-delà de 1 %
-    du temps d'un système, par un amendement de `ecs.md` seul. Pourquoi pas tout de suite :
+    du temps d'un système, par un amendement de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` seul. Pourquoi pas tout de suite :
     à 8 participants, 32 opérations réparties sur la durée d'un nœud ne se voient pas
     (≈ 100 ns chacune au pire, en parallèle) ; le compteur au nœud enlève le filet de sécurité
     par lot, et ce filet attrape les accès non déclarés. Sur une machine de 64 cœurs et plus,
-    la mesure décidera. **Complété par le tour d'accord de `ecs.md` (`5734fe3`)** : la même
+    la mesure décidera. **Complété par le tour d'accord de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (`5734fe3`)** : la même
     ligne porte la version du type, écrite seulement si une ligne a vraiment changé. Le
     rappel « fin de nœud » **existe déjà** : c'est `FrameTask::finish`, appelé une fois par
     exécution sur le thread qui finit le dernier lot, avant la libération des suivants.
@@ -211,8 +211,8 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
     le note dans un `WorkerLocal<bool>` (ou-logique, réduction exacte, §3.18), et `finish`
     écrit la version une seule fois. **Attend la mesure** : `prep-ecs` Q-ECS10, puis le banc
     « emprunts » de `bench/ordonnanceur` (part du temps d'un système passée sur cette ligne, à
-    1, 8 et, par participants forcés, 64 lots par nœud) ; au-delà de 1 %, `ecs.md` passe à la
-    prise au nœud par son propre amendement. **Dépassé** : `ecs.md` §3.9 a fait de la prise au
+    1, 8 et, par participants forcés, 64 lots par nœud) ; au-delà de 1 %, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` passe à la
+    prise au nœud par son propre amendement. **Dépassé** : `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.9 a fait de la prise au
     nœud le défaut (seconde passe, T-ECS-1), et DEC-130 retire le seuil de 1 % : le banc ne lit
     plus qu'un coût au-delà du bruit (amendement du 2026-11-19).
 12. **`BlockOutput<T>` construit par le monde et rangé dans son stockage partagé** : **accepté tel
@@ -222,10 +222,10 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
     demande `&mut`, donc une cellule du monde prise en exclusif à une barrière (§3.18).
 13. **L'arène de tâche pour la table de travail de la propagation** (phase `react`) :
     **accepté** — `TaskContext::scratch()` prête le `TaskScratch<'t>` du participant (niveau (a)
-    de `core.md` §6.1, §3.16) ; la table vit le temps de la tâche, ce que `ecs.md` demande
+    de `core.md` §6.1, §3.16) ; la table vit le temps de la tâche, ce que `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` demande
     (« fin de la tâche ») ; ce qui doit survivre à la tâche va dans le `BlockOutput` de la
     propagation.
-14. **`ecs.md` `15dd586` : la part de stockage.** Un nœud parallèle ne tient plus la
+14. **`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` `15dd586` : la part de stockage.** Un nœud parallèle ne tient plus la
     possession partagée elle-même mais une `StorageShare` opaque, sans `Clone` : **accepté**,
     avec la suite en trois temps de §3.7 (compilé, lié, installé). Les parts se prennent au
     temps 2, à la liaison du graphe, dans le lot de service, hors d'un pas : le nœud la reçoit
@@ -233,14 +233,14 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
     `StorageBinding` que S6 ou S2 a obtenue par `World::storage_binding()`, et en y prenant sa
     part par `StorageBinding::share()`. Ce design ne voit jamais le stockage : il ne connaît que
     `dyn Any` (§3.7, §4).
-15. **`ecs.md` `15dd586` : le nombre de déplacements d'un nœud de magasin dans son plan**
+15. **`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` `15dd586` : le nombre de déplacements d'un nœud de magasin dans son plan**
     (`WorkPlan { blocks: 1, rows: Some(déplacements) }`, `ecs.apply.parallel_min_moves`
     retiré) : **accepté**, avec la règle de §3.20 — un nœud d'un seul bloc n'est jamais
     coupé ; les nœuds de magasin prêts ensemble sont gardés par le worker qui les libère,
     sans réveil, tant que leur coût estimé (déplacements × coût par ligne appris sur cette
     machine) reste sous `task.wake_worth_ratio` fois le réveil étalonné ; au-delà, ils sont
     répartis. Aucun seuil n'est supposé d'une machine.
-16. **`ecs.md` `15dd586` : l'étalonnage au démarrage des deux formes de propagation** : il
+16. **`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` `15dd586` : l'étalonnage au démarrage des deux formes de propagation** : il
     se fait **à côté** du mien, pas par lui (le mien mesure le coût d'un réveil, le sien un
     coût de calcul par nœud), mais il passe par l'ordonnanceur pour tourner **là où la
     propagation tourne** : une tâche de fond en pas avec `TaskTraits { family:
@@ -249,13 +249,13 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
     une machine à deux niveaux, un worker de service la mesurerait sur un cœur lent et le
     choix serait faux. **Accepté**, avec ce champ ajouté à `TaskTraits` (§4).
 
-**Attendu de `frame.md` (§13 et §3.5 à §3.7), et ce que ce design lui répond** :
+**Attendu de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (§13 et §3.5 à §3.7), et ce que ce design lui répond** :
 
 1. **Lot possédé** : **accepté** dans la forme commune de §3.8 — le monde (et la file de
    commandes datées, l'emplacement de frame) part par `run_graph_owned`, revient aussitôt
    par le `CompletionPort` avec le `RunReport`, **même en cas de faute** ; les sections
    exclusives sont des nœuds exclusifs ; n pas se jouent par réarmement, sans repasser par
-   le conducteur. La suite des barrières d'un pas est **tranchée** (`frame.md` §3.7, dix
+   le conducteur. La suite des barrières d'un pas est **tranchée** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7, dix
    nœuds, au moins six exclusifs depuis le compte corrigé du 2026-11-19 ; §3.8 ici). Le port : **inscrit une fois, en possession partagée**
    (`register_port(Arc<dyn CompletionPort>) -> PortId`), pas en `&'static` (§3.8).
 2. **Le conducteur n'est pas un worker** : accepté ; rôle `Conductor`, non compté par la règle.
@@ -269,21 +269,21 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
 7. **Point de service** : accepté sous la forme du tour d'accord — le conducteur ne fait que
    décider ; tout le travail de service passe dans le **lot de service** de la piste
    (`run_graph_owned`, entrée : les mondes rentrés, les modules prêtés, le registre ; graphe
-   de six nœuds de `frame.md` `425f3ad` §3.8 : S1 registre des réglages ▪, S2 commandes
+   de six nœuds de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` `425f3ad` §3.8 : S1 registre des réglages ▪, S2 commandes
    globales ▪, S3 modules ▪, S4 projection de scène ▪, S5 vidage des caches, un nœud parallèle par
    magasin puis un nœud exclusif pour les modules, S6 installation ▪) ; tout graphe est compilé, lié, puis installé (§3.7) : le
    graphe de pas est lié et installé par S6, le graphe de service lié par S6 (S2 à la
    naissance d'une piste) et installé par le conducteur entre deux lots de la piste, par le
-   mécanisme sans verrou de §3.7 ; la capacité du port de fin de `frame.md` vaut
+   mécanisme sans verrou de §3.7 ; la capacité du port de fin de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` vaut
    `frame.tracks.limit` + 1 (une piste n'a qu'un lot en vol), ce que ce design n'a pas à
    connaître : un port est une file à son propriétaire ; la relecture de la topologie est une tâche de service posée
    au plus toutes les `task.topology.reread_interval_ms`, à un cycle qui a lieu de toute
    façon (§3.12, §3.15).
 8. **Bande de chaque étape** : `Urgent` pour la préparation de l'image, `Frame` pour la
    simulation, et un lot de pas en `Urgent` quand la phase est verrouillée sur les images :
-   **accepté par `frame.md`** (§3.5).
-9. **`prewake`** : offert ; délai égal à la rotation étalonnée : **accepté par `frame.md`**.
-10. **Plans des racines évalués chez le conducteur** : **retiré** (refus de `frame.md`, que ce
+   **accepté par `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`** (§3.5).
+9. **`prewake`** : offert ; délai égal à la rotation étalonnée : **accepté par `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`**.
+10. **Plans des racines évalués chez le conducteur** : **retiré** (refus de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, que ce
     design suit) : la racine d'un pas est un nœud exclusif qui a toujours du travail ; le
     conducteur pose une tâche de départ et n'évalue aucun plan (§3.7) ; un lot vide coûte un
     réveil, et une piste immobile s'endort.
@@ -294,7 +294,7 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
     écrivent dans une `BlockOutput` tenue depuis la construction, que le nœud de bilan
     échange : **accepté** (§3.8).
 
-**Demandé par `frame.md` (`55080b6` puis `104e545`, §3.7 et §13, « Transmis »), et la
+**Demandé par `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (`55080b6` puis `104e545`, §3.7 et §13, « Transmis »), et la
 réponse** :
 
 - (a) **Terminer l'exécution avant les nœuds restants** (une pause appliquée au pas k) :
@@ -302,7 +302,7 @@ réponse** :
   donc rien n'est en vol et rien n'est à défaire ; l'entrée revient avec
   `RunOutcome::Ended { node, steps_completed }` (§3.7). Un essai compilé montre que la forme
   s'écrit en Rust sûr et tourne (essai, pas une mesure) ; le test « fin anticipée » (§12) la
-  vérifie. Le repli de `frame.md` (« pas annulé » et barrières à vide) n'est donc pas
+  vérifie. Le repli de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (« pas annulé » et barrières à vide) n'est donc pas
   nécessaire.
 - (b) **Nœuds exclusifs enchaînés sur le même worker, sans sommeil** : **accepté, et plus
   large que la demande**. Garanti : quand tous les nœuds parallèles entre deux nœuds
@@ -312,10 +312,10 @@ réponse** :
   seul réveil (§3.7) ; un essai compilé montre que la forme s'écrit en Rust sûr et tourne
   (essai, pas une mesure). Ce que
   `bench/ordonnanceur` mesure pour trancher, partie « pas vide » (§12) : le CPU de tous les
-  threads par pas où rien ne change sur le graphe du pas de `frame.md`, contre le seuil de
+  threads par pas où rien ne change sur le graphe du pas de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, contre le seuil de
   25 µs, avec l'enchaînement puis sans (`task.chain_exclusive`), à 1, 2, 4, 8 et 12
   participants ; et, partie « barrière », le surcoût d'une barrière précédée de travail
-  parallèle (≤ 5 µs au p50). La fusion à la compilation (repli de `frame.md`) n'est pas
+  parallèle (≤ 5 µs au p50). La fusion à la compilation (repli de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) n'est pas
   retenue : elle ne couvre pas les plans nuls d'un pas, et elle efface le nom de chaque
   section dans les bilans (§11).
 - (c) **Table de graphes qui grandit hors exécution, deux graphes par piste** : **accepté**.
@@ -338,7 +338,7 @@ réponse** :
    lisent : **accordé** (`reglages.md` §3.6). **Un fait de plus, demandé ici** :
    `cpu.occupied_units` (threads du moteur déclarés `DuringFrame`, §3.19), fourni par
    `t3dd_tasks`, change en marche quand un tel thread naît ou s'arrête ; il vaut 0 en P1, et
-   la règle des workers le lit (§9) : **accordé** (`reglages.md` `0ccf7b2`, §3.6). Il ajoute
+   la règle des workers le lit (§9) : **accordé** (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` `0ccf7b2`, §3.6). Il ajoute
    `memory.allowed_bytes` et `memory.pressure` (ce design ne les lit pas) et la règle « une
    baisse de moyens s'applique tout de suite, seule une hausse attend
    `setting.fact_settle_ms` », que §3.15 suit.
@@ -347,12 +347,12 @@ réponse** :
    budgets qui dépendent d'une cadence sont des fractions de la période d'image visée ; la
    portée « moteur » n'est plus listée comme une source (§9).
 4. **Dépendance** `t3dd_tasks` → `t3dd_settings` : **accordée** (`reglages.md` §13).
-5. **`task.topology.override` retiré** au profit des faits donnés de `reglages.md`
+5. **`task.topology.override` retiré** au profit des faits donnés de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`
    (`setting.facts_override`, `--fact`, `setting.fact.simulate`, `writer = author`) ; la
    façade construit `CpuTopology::from_description` à partir d'eux ; `task.topology.plan`
    reste, en lecture seule (§3.21) : **accepté**.
 
-**Attendu de `scene.md` (`26b08a8`, §13), et ce que ce design lui répond** :
+**Attendu de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (`26b08a8`, §13), et ce que ce design lui répond** :
 
 1. **Tâches de service `'static` qui possèdent leurs tampons**, rendent leurs résultats par une
    file de fin, et **tâches déclarées bloquantes** (lecture et écriture de fichiers) :

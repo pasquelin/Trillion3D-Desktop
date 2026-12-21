@@ -85,18 +85,18 @@ Format `t3dd.result.v1`, identique sur toutes les surfaces :
 | `result` | valeur typée selon le schéma de résultat ; pour une écriture : **l'état effectif après application**, relu, jamais la valeur demandée |
 | `error` | `{code, message, hint?, field?, hint_command?, retryable, details}` |
 | `invocation` | numéro d'appel de la session ; `request_key` rendue si fournie |
-| `track`, `applied_at_tick` | la piste et le **numéro de pas** (`TickIndex`) avant lequel la commande a été appliquée (`frame.md` §3.7) ; jamais un indice d'image, qui dépend de l'écran |
+| `track`, `applied_at_tick` | la piste et le **numéro de pas** (`TickIndex`) avant lequel la commande a été appliquée (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7) ; jamais un indice d'image, qui dépend de l'écran |
 | `stamp` | pour une commande `play = input` seulement (§3.16) : `{player, source, seq, target_tick, origin, late_by, state}` (`seq` : celui de l'émetteur, ou celui que le nœud 1 a posé) ; `late_by` dit de combien de pas l'application a suivi le pas visé (0 en solo) ; `state` vaut `authoritative` (appliquée par le monde qui fait foi : toujours le cas en P1) ou, en P9, `predicted` puis `confirmed` ; `null` pour toute autre commande |
 | `undo` | `{document, step}` si un pas a été poussé ; `null` sinon, et `undoable: false` |
 | `way_back` | pour une commande destructrice : `{kind: "step"}` ; `{kind: "command", command, args}` (l'appel qui remet ce qui a été retiré, ses arguments relus après application : la copie gardée, la valeur d'avant) ; ou `{kind: "none", reason, loses_work}`, la marque « ne peut pas être annulée » ; le même champ dans le plan d'un essai à blanc ; `null` pour une commande qui n'est pas destructrice |
 | `job` | identifiant du travail de fond si `pending` |
 | `dry_run` | vrai pour un essai à blanc ; `result` est alors un `Plan` |
-| `warnings` | avertissements typés (par exemple : valeur masquée par une source plus forte, pour `reglages.md`) |
+| `warnings` | avertissements typés (par exemple : valeur masquée par une source plus forte, pour `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`) |
 | `events_after` | numéro du dernier événement émis par cet appel, pour reprendre la lecture des événements juste après |
 
 #### 3.5.3 Codes d'erreur stables, noms stables
 
-Un code est l'`ErrorCode` de `core.md` : texte pointé en minuscules, `domaine.raison`, la
+Un code est l'`ErrorCode` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : texte pointé en minuscules, `domaine.raison`, la
 raison en `snake_case` (`scene.version_too_new`, `alloc.pool_full`), déclaré par la macro
 `error_code!` à l'étape `declare` du module qui le possède ; une liste fermée et
 versionnée, lisible par `error.list`. Les codes généraux sont possédés par `t3dd_command`
@@ -127,20 +127,20 @@ préfixe. `link.interrupted` est écrit par `t3dd_command` avec l'enveloppe d'un
 | `not_sendable_from_system` | une commande de portée `global` (une écriture de réglage, par exemple) envoyée par un système. Refusée à la compilation par le type (§4) ; ce code couvre les chemins où le type n'est pas connu à la compilation (un identifiant de commande lu dans une donnée, du code de jeu rechargé) : « les réglages sont globaux et s'appliquent dans le lot de service ; un système ne peut pas en écrire un — passez par une donnée du monde » |
 | `internal` | défaut du moteur ; un rapport est écrit au journal |
 
-**Correspondance avec `EngineError` de `core.md`, sans allocation sur la frame**
+**Correspondance avec `EngineError` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, sans allocation sur la frame**
 (`005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.3, qui remplace la première forme : elle nommait un `MessageText` et un
 `DetailsRef` que rien ne définissait, et une erreur de près de 200 octets). Une erreur de
 commande **est** l'erreur du moteur : `CommandError(pub EngineError)`, rien de plus, donc la
-même taille (120 octets au plus, sous le seuil du lint `clippy::result_large_err`, `core.md`
+même taille (120 octets au plus, sous le seuil du lint `clippy::result_large_err`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 §3.3), et `From<EngineError>` n'est qu'un emballage, permis partout. Les champs de l'enveloppe
 se lisent ainsi :
 
 | Champ de l'enveloppe | D'où il vient |
 |----------------------|---------------|
 | `code` | `EngineError.code`, tel quel (`&'static str`, rien à copier) |
-| `message` | `ErrorMessage` de `core.md` : un gabarit statique et des arguments de taille fixe (`Encoded`), ou, hors de la frame seulement, un texte déjà construit (`Built` : une erreur d'entrée-sortie en tâche de fond, la porte qui répond à une commande inconnue) ; **le formatage se fait à la sérialisation**, sur le thread du point d'entrée, comme le journal formate à la lecture |
+| `message` | `ErrorMessage` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : un gabarit statique et des arguments de taille fixe (`Encoded`), ou, hors de la frame seulement, un texte déjà construit (`Built` : une erreur d'entrée-sortie en tâche de fond, la porte qui répond à une commande inconnue) ; **le formatage se fait à la sérialisation**, sur le thread du point d'entrée, comme le journal formate à la lecture |
 | `hint` | la phrase d'aide du gabarit (`MessageTemplate::hint`), formatée avec les mêmes valeurs |
-| `field` | `EngineError.field` (`FieldPath` de `core.md`, réexporté par `t3dd_reflect`) ; vide, il est omis ; il s'écrit en noms (`/spawn/count`) par la réflexion, depuis le type des arguments de la commande appelée, ou en rangs (`#2/0/5`) quand la surface ne connaît pas le type de départ |
+| `field` | `EngineError.field` (`FieldPath` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, réexporté par `t3dd_reflect`) ; vide, il est omis ; il s'écrit en noms (`/spawn/count`) par la réflexion, depuis le type des arguments de la commande appelée, ou en rangs (`#2/0/5`) quand la surface ne connaît pas le type de départ |
 | `hint_command` | la commande du gabarit (`MessageTemplate::hint_command`), cherchée dans le registre à la sérialisation ; une commande que le registre ne connaît pas (son module est absent) est omise, et le journal le dit |
 | `retryable` | `EngineError.retryable` |
 | `details` | **les valeurs nommées du message** : la clé est le nom de la valeur dans le gabarit, la valeur suit son étiquette (nombre, booléen, texte ; un handle et un identifiant en texte ; un nom interné par son texte) ; pour un message `Built`, sa liste de détails (par exemple les `command.suggestions` noms proches d'une commande inconnue). `busy` porte ainsi `details.retry_after_ms` parce que son gabarit nomme `{retry_after_ms}` |
@@ -163,7 +163,7 @@ changement de schéma incompatible passe par un nom nouveau. Le catalogue porte 
 Toute enveloppe d'appel accepte `dry_run`. La macro **exige** une fonction `#[plan]` pour
 chaque commande qui n'est pas `observe` : sans elle, le code ne compile pas. Le plan rend
 un `Plan {summary, changes}` : changements du document (calculés par l'édition pure de
-`scene.md`, sans validation), état de session visé, fichiers qui seraient écrits ou
+`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, sans validation), état de session visé, fichiers qui seraient écrits ou
 effacés avec leur taille, travail de fond qui serait lancé. Un essai à blanc ne pousse
 aucun pas, n'émet aucun événement, n'écrit rien, et passe par les mêmes contrôles que
 l'appel (§3.5.1), confirmation exceptée. Il ne simule pas les frames suivantes (Q-12).
@@ -192,7 +192,7 @@ travail tourne sur l'ordonnanceur du moteur (§5), jamais sur un thread à lui. 
   - `BackgroundRunner::handler_panicked(&self)` (corps vide par défaut) prévient le lanceur sur le fil de la panique, une fois, après la ligne du journal et avant `close_job` : il lâche ce qu'il en garde (la pile que le crochet de `t3dd_tasks` a rangée). Le lanceur ne reçoit ni texte ni charge.
   - Hors de cette règle : une panique du code du registre lui-même, ou du lanceur dans `BackgroundRunner::spawn`, est un défaut du moteur ; le travail est perdu avec elle.
   - **Une reprise qui panique rend ce qu'elle avait pris.** Tant que le code propre à la commande reprise peut paniquer (lecture des arguments, résultat par défaut, écriture des arguments en JSON), ce que la reprise a pris vit dans l'enveloppe du travail, jamais dans une variable locale. `CallSite::spawned` est donc `Option<&'a mut Option<SpawnedCall>>`, une case prêtée par celui qui joue l'appel (`run_step`, ou la porte pour un appel `immediate`) ; un lot et une frontière gardent `None`. Les arguments en JSON (`Registry::checkpoint_args`, privée) s'écrivent avant toute réservation de place qu'une variable locale tiendrait seule. `finish_job` rend la marque, le dossier adopté et son verrou, la place.
-- **Un travail dont la fin touche le monde ou un module** (`scene.md` §13, point 5 :
+- **Un travail dont la fin touche le monde ou un module** (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §13, point 5 :
   `scene.open` décode en fond, puis applique au document et au monde). La tâche de fond ne
   touche jamais le monde : quand elle finit, elle pose dans la file datée de la piste une
   **suite interne** (un appel de la commande, marqué « fin du travail J », avec ce que la
@@ -288,12 +288,12 @@ travail tourne sur l'ordonnanceur du moteur (§5), jamais sur un thread à lui. 
 - **`owner_state` de la boucle.** Le plan reçoit aussi `owner_state` : l'essai à blanc d'une commande `frame_boundary` se juge au nœud 1, où la cellule est prêtée, et compte sous le budget de la frontière comme un appel (`Registry::plan_now` et `plan_of` le reçoivent). Il est absent à la porte, aux lectures du nœud 2, à `apply_job_end`, aux travaux, au nœud S2 et aux étapes d'un lot. `TrackCommands::sent_calls(registry, tick, track, steps, owner_state)` et `SentCommandSink::registry_and_owner_state` (défaut : `(self.registry(), None)`) le passent aux commandes envoyées par les systèmes.
 
 **Dans le code : l'échéance de la frontière (issue #33).**
-- `EditCtx::past_deadline(&self) -> bool` et `UndoCtx::past_deadline(&self) -> bool` : vrai quand l'horloge du registre a passé l'échéance de la frontière (son début plus `command.boundary_budget_permille` de la durée d'un pas ; `u64::MAX` sans budget, à la porte, au plan, aux travaux). `CallSite` porte l'échéance (`pub(crate) deadline`) ; `UndoCtx` porte l'horloge et l'échéance ; `UndoEntry::revert` et `reapply` prennent `&mut UndoCtx<'_>` ; `HistoryStore::undo` et `redo` reçoivent l'échéance de leur appel, dans `UndoCall` ; la remise d'un lot `atomic` n'en a pas. Un pas d'un lot n'a pas d'échéance : il finit à la frontière du lot. Une édition ou une annulation courte (`takes_several_boundaries` faux) y va jusqu'au bout, sans lire d'échéance. Le `again` d'une édition la relance aussitôt dans le pas, sur les mêmes arguments et le même résultat, comme sa frontière le ferait. Une annulation y joue toutes ses tranches. Au-delà de `history.max_slices` exécutions ou tranches, le pas échoue (`history.step_failed`) ; ce réglage borne déjà les tranches d'une annulation. Hors cette borne, une édition ou une annulation n'est jamais coupée puis refusée après un effet. Une édition ou une annulation longue y est refusée avant tout effet (§3.7.2) ; la fin d'un travail appliquée au nœud 1 a celle de sa frontière, au nœud S2 aucune. La scène s'en sert entre deux objets d'une édition ou d'une annulation longue (`again()` ou `UndoProgress::Continue`) : au plus un objet au-delà du budget (`scene.md` §3.14). Méthode : le découpage coopératif à échéance (`IdleDeadline.timeRemaining()`, `shouldYieldToHost` de React), ici sur le budget restant de la frontière. Essais : `edit_reads_the_deadline_of_its_boundary`, `undo_reads_the_deadline_of_its_boundary`.
+- `EditCtx::past_deadline(&self) -> bool` et `UndoCtx::past_deadline(&self) -> bool` : vrai quand l'horloge du registre a passé l'échéance de la frontière (son début plus `command.boundary_budget_permille` de la durée d'un pas ; `u64::MAX` sans budget, à la porte, au plan, aux travaux). `CallSite` porte l'échéance (`pub(crate) deadline`) ; `UndoCtx` porte l'horloge et l'échéance ; `UndoEntry::revert` et `reapply` prennent `&mut UndoCtx<'_>` ; `HistoryStore::undo` et `redo` reçoivent l'échéance de leur appel, dans `UndoCall` ; la remise d'un lot `atomic` n'en a pas. Un pas d'un lot n'a pas d'échéance : il finit à la frontière du lot. Une édition ou une annulation courte (`takes_several_boundaries` faux) y va jusqu'au bout, sans lire d'échéance. Le `again` d'une édition la relance aussitôt dans le pas, sur les mêmes arguments et le même résultat, comme sa frontière le ferait. Une annulation y joue toutes ses tranches. Au-delà de `history.max_slices` exécutions ou tranches, le pas échoue (`history.step_failed`) ; ce réglage borne déjà les tranches d'une annulation. Hors cette borne, une édition ou une annulation n'est jamais coupée puis refusée après un effet. Une édition ou une annulation longue y est refusée avant tout effet (§3.7.2) ; la fin d'un travail appliquée au nœud 1 a celle de sa frontière, au nœud S2 aucune. La scène s'en sert entre deux objets d'une édition ou d'une annulation longue (`again()` ou `UndoProgress::Continue`) : au plus un objet au-delà du budget (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.14). Méthode : le découpage coopératif à échéance (`IdleDeadline.timeRemaining()`, `shouldYieldToHost` de React), ici sur le budget restant de la frontière. Essais : `edit_reads_the_deadline_of_its_boundary`, `undo_reads_the_deadline_of_its_boundary`.
 
 **Promis, pas encore dans le code : ce que la boucle et la scène lisent de la frontière.**
 - `ObserveCtx::track(&self) -> TrackId` : la piste de l'appel, pour un plan qui lit un état publié par piste (l'essai à blanc de `frame.pause`, `frame.step`, `frame.resume` et `frame.idle.check` se juge au nœud 2, sans état prêté). Écarté : passer `&mut ObserveCtx` au plan, ou copier la piste dans les arguments (`frame-L6b`).
-- `EditCtx::gesture_open(&self, gesture: GestureId) -> bool` : vrai tant que `gesture` est dans la table des gestes ouverts de la piste de l'appel ; faux sinon et hors frontière. Une lecture en place, sans verrou ni allocation ; rien d'autre n'est exposé d'un geste d'un autre appelant. La scène en tire l'attente de `scene.edit.gesture_wait_ms` puis `command.conflict` (`scene.md` §3.15). Essai : `gesture_open_follows_the_table`.
-- L'historique relit la taille d'un pas après `revert` et après `reapply` et corrige son total de l'écart (`bytes = bytes - avant + après`, en O(1)), vérifie `max_bytes` de nouveau et rogne selon les règles d'aujourd'hui (jamais le dernier pas, jamais celui qu'on vient d'annuler). Le contrat de `UndoEntry::bytes` devient : les octets que le pas tient et, tant qu'il est annulé, ceux que sa réfection fait tenir à son document (`scene.md`, pile de réfection).
+- `EditCtx::gesture_open(&self, gesture: GestureId) -> bool` : vrai tant que `gesture` est dans la table des gestes ouverts de la piste de l'appel ; faux sinon et hors frontière. Une lecture en place, sans verrou ni allocation ; rien d'autre n'est exposé d'un geste d'un autre appelant. La scène en tire l'attente de `scene.edit.gesture_wait_ms` puis `command.conflict` (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.15). Essai : `gesture_open_follows_the_table`.
+- L'historique relit la taille d'un pas après `revert` et après `reapply` et corrige son total de l'écart (`bytes = bytes - avant + après`, en O(1)), vérifie `max_bytes` de nouveau et rogne selon les règles d'aujourd'hui (jamais le dernier pas, jamais celui qu'on vient d'annuler). Le contrat de `UndoEntry::bytes` devient : les octets que le pas tient et, tant qu'il est annulé, ceux que sa réfection fait tenir à son document (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, pile de réfection).
 
 #### 3.7.2 Lots
 
@@ -333,10 +333,10 @@ séquence global, la piste, le numéro de pas et l'invocation qui l'a causé.
 - **Émettre ne coûte rien sans abonné** : le site d'émission lit le compteur d'abonnés du
   sujet (une lecture atomique) et s'arrête à zéro ; la charge n'est même pas construite.
 - Avec abonnés, la charge est un enregistrement de taille fixe, **poussé** dans une file
-  sans verrou à plusieurs producteurs (`BoundedQueue`, `core.md`) : plusieurs frontières
+  sans verrou à plusieurs producteurs (`BoundedQueue`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) : plusieurs frontières
   de pistes différentes, des travaux de fond et le service du journal peuvent émettre en
   même temps. Un **seul rangeur** par hôte vide ces files, pose le numéro de séquence
-  global et range dans l'anneau du sujet (`SequencedRing` de `core.md`, un écrivain,
+  global et range dans l'anneau du sujet (`SequencedRing` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, un écrivain,
   lecteurs sans verrou) : la boucle de service de l'hôte, à chaque lot, après son dernier
   émetteur, dans tout hôte avec ou sans piste. Le point d'entrée, le lien, MCP et la fenêtre
   de l'éditeur lisent les anneaux sans verrou et ne rangent jamais (`event_sorter` rend
@@ -390,7 +390,7 @@ séquence global, la piste, le numéro de pas et l'invocation qui l'a causé.
 | Couche | Ce qu'elle est | Public ? | Journalisé ? | Annulable ? |
 |--------|----------------|:---:|:---:|:---:|
 | la commande | l'unité de pilotage : un appel typé, d'une surface ou de l'intérieur | oui | oui | selon sa classe |
-| le tampon différé de l'ECS | les changements de structure qu'un système produit pendant une frame, appliqués au point de synchronisation (`ecs.md`, T-CPU-8) | non | non | non |
+| le tampon différé de l'ECS | les changements de structure qu'un système produit pendant une frame, appliqués au point de synchronisation (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, T-CPU-8) | non | non | non |
 | le pas d'annulation | ce qu'une commande `edit` laisse dans l'historique d'un document (§3.8.2, ici) | par `history.*` | par la commande qui l'a produit | oui |
 
 **Règle du pas** : un appel externe produit au plus **un pas par document touché**, nommé
@@ -439,7 +439,7 @@ impl EditCtx<'_> {
 
 L'état de session d'un module (la session de scène, par exemple) est une **ressource du
 monde** de la piste visée, atteinte par `with_module_state`, qui passe une fermeture à
-`WorldAccess::with_resource_mut` (`ecs.md` `15dd586`, §3.16 : une ressource vit dans une
+`WorldAccess::with_resource_mut` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` `15dd586`, §3.16 : une ressource vit dans une
 cellule à emprunt contrôlé, dont la garde doit vivre le temps de l'accès ; ni référence nue,
 ni allocation). Une commande `scope = track` n'atteint que ce que sa frontière tient. Une
 commande `global` atteint les modules prêtés au lot de service par son propre contexte.
@@ -452,7 +452,7 @@ Tranché au tour d'accord final (point 10) : **l'historique d'annulation vit dan
 `t3dd_command`**, domaine `history`, parce que les scènes, les matières (P3) et les
 interfaces (P3b) en auront chacune un, avec les mêmes règles. `t3dd_scene` fournit les
 pas de scène ; les autres modules de documents fourniront les leurs. La forme reprend celle
-que `scene.md` propose (§3.14, §4), avec ce qui suit.
+que `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` propose (§3.14, §4), avec ce qui suit.
 
 ```rust
 /// One undo step of one document kind. Object-safe: the history store is generic.
@@ -497,15 +497,15 @@ pub struct NoDocuments; // impl StepSink: records nothing; used when no module p
 | propre ou modifié | un document est propre quand le pas courant **est** le pas de l'enregistrement (identité du pas, pas un compteur) : défaire jusqu'à l'état enregistré le rend propre |
 | plusieurs documents dans un lot | un lot (ou un geste) qui touche deux documents de la même piste d'édition pousse un pas dans chacun, avec la même identité de groupe (`StepGroup::Batch`) ; `history.undo {document, group}` défait le groupe dans tous ses documents, en une commande ; si un pas échoue, les pas déjà défaits le restent, dans tous les documents : l'erreur garde son code et nomme chaque document déjà défait, avec le plus ancien pas défait, et `history.changed` les annonce, chacun à sa révision, ainsi que le document resté à moitié ; le même appel reprend ce qui reste ; un groupe refusé en cours de route (une autre personne a fait un pas par-dessus) lâche le document qu'il tenait à moitié, et `history.changed` l'annonce ; une annulation en cascade qui échoue suit la même règle ; `history.list` montre le groupe (EX-7 de l'étude) |
 | vider l'historique | `history.clear` retire les pas de la vue et les garde dans la **réserve** du document (le dernier vidage seulement) ; `history.restore {document}` les remet sous les pas faits depuis. La réserve compte dans `history.max_bytes` et part la première quand la borne est atteinte (annoncé par `history.trimmed`), et à la fermeture du document. Le pas enregistré suit les pas : un vidage puis une remise le gardent, et l'état « enregistré » reste juste. Une remise qui dépasse la borne retire les pas les plus anciens et l'annonce (`history.trimmed`). Classe `control`, annulation `recoverable` : rien n'est perdu par la commande elle-même |
-| un écrivain | la frontière de la piste d'édition du document, ou le nœud S4 du lot de service de cette même piste (`scene.md` `35b7bf8`, §3.15) |
+| un écrivain | la frontière de la piste d'édition du document, ou le nœud S4 du lot de service de cette même piste (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` `35b7bf8`, §3.15) |
 | mémoire | les pas sont alloués par la frontière qui applique une commande `edit` : une commande d'édition n'est pas `alloc_free` (§6) ; les octets de chaque pas sont comptés sous une étiquette mémoire du socle |
 | aucun module de documents | `NoDocuments` : `BoundaryInput` se construit toujours ; les commandes `history.*` rendent `not_found` pour un document inconnu |
 
-Les commandes `history.*` (§9.1) sont du socle. `scene.md` garde ce qui est propre aux
+Les commandes `history.*` (§9.1) sont du socle. `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` garde ce qui est propre aux
 scènes : le contenu des pas (`ChangeSet` et son inverse), le plan d'un essai à blanc,
 `DocumentAccess` pour une scène, la révision par objet.
 
-**Révisions attendues, pour toute commande `edit`** (`scene.md` §13, point 7). L'enveloppe
+**Révisions attendues, pour toute commande `edit`** (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §13, point 7). L'enveloppe
 d'appel d'une commande `edit` accepte deux champs généraux, hors de ses arguments :
 `expect_revision` (la révision du document vaut celle donnée) et `expect_objects
 {objet: révision}` (ces objets n'ont pas changé). La porte les passe au document par
@@ -544,10 +544,10 @@ qu'un enregistrement de taille fixe :
 
 Les **commandes envoyées par les systèmes** n'ont pas d'arguments relevés : rejouer les
 appels venus de l'extérieur rejoue la simulation, qui renvoie les mêmes commandes au même
-pas dans le même ordre (`frame.md` §3.11) ; l'enregistrement fixe les compte, pour le
+pas dans le même ordre (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.11) ; l'enregistrement fixe les compte, pour le
 diagnostic. Les **suites internes** d'un travail de fond (§3.7.1) se relèvent comme suites
 de l'invocation qui les a lancées, pas comme des appels à rejouer. Ce relevé est typé et
-rejouable ; il est distinct du journal du moteur de `core.md` (`journal.*`, messages de
+rejouable ; il est distinct du journal du moteur de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`journal.*`, messages de
 diagnostic).
 
 Un **script** (`t3dd.script.v1`, JSON Lines) est une suite d'appels : un en-tête (niveau
@@ -555,7 +555,7 @@ d'API, empreinte du catalogue, modules présents, graine d'identifiants, documen
 départ), puis une ligne par appel, avec sa piste, son **numéro de pas** relatif au début du
 script (facultatif) et un résultat attendu facultatif. `session.export_script` lit les deux
 parties du relevé et écrit le script ; `script.run` le
-rejoue en remettant chaque appel dans la file datée de sa piste, à son pas (`frame.md` §3.11), avec arrêt sur erreur au choix, et rend
+rejoue en remettant chaque appel dans la file datée de sa piste, à son pas (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.11), avec arrêt sur erreur au choix, et rend
 un rapport : résultats, écarts aux résultats attendus, statut d'ensemble. Un script qui
 nomme une commande d'un module absent échoue à la validation (`script.validate`), avant
 toute exécution.
@@ -665,12 +665,12 @@ Aujourd'hui `session.calls_file` est déclaré et lu (`Registry::calls_file`), m
 #### 3.8.4 Identités dans un script rejoué
 
 Les objets créés par commande reçoivent un **identifiant stable** (`StableId` de
-`core.md` : 64 bits de part de session, 64 bits de compteur) tiré d'une **source
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : 64 bits de part de session, 64 bits de compteur) tiré d'une **source
 d'identifiants** propre au relevé des appels, jamais d'un compteur partagé par tout le
 processus ni de l'horloge :
 
 - **la graine** est la part de session, un entier de 64 bits écrit en 16 chiffres
-  hexadécimaux. L'hôte la fixe au démarrage : le réglage `id.session_seed` (`core.md`) s'il
+  hexadécimaux. L'hôte la fixe au démarrage : le réglage `id.session_seed` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) s'il
   est donné, sinon l'entropie du système ;
 - **le compteur** est le rang de la création parmi les objets créés **par des commandes**
   dans cette source, à partir d'une valeur de départ ;
@@ -685,17 +685,17 @@ script peut aussi imposer l'identifiant d'un objet qu'il crée ; un identifiant 
 (par exemple en rejouant deux fois le même script dans le même document) rend
 `id_conflict`, jamais un doublon. Le type `StableId` et la source (`IdSource { seed, next }`,
 état sauvegardable et restaurable) vivent dans le socle (`t3dd_base`) ; **quelle** source
-sert pour les objets d'un document est l'affaire de `scene.md`.
+sert pour les objets d'un document est l'affaire de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`.
 
 Les commandes acceptent une **référence d'objet** (`ObjectRef`) : identifiant stable,
 chemin dans le document, ou poignée de session générationnelle (valide le temps du
 processus ; périmée, elle rend `stale_reference`, jamais un autre objet). Les résultats
-rendent l'identifiant stable **et** la poignée. Formes textuelles (`scene.md` §3.8, accordées
+rendent l'identifiant stable **et** la poignée. Formes textuelles (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.8, accordées
 au tour final) :
 
 | Forme | Exemple | Résolue par |
 |-------|---------|-------------|
-| identifiant stable | `9f2c4a1b7e3d5f60-000000000000002a` (16 chiffres hexadécimaux, un tiret, 16 chiffres ; le bit de poids fort de la première moitié distingue une identité tirée d'une identité dérivée, `core.md`) | le monde de la piste visée (`World::find_stable`, `ecs.md`) |
-| chemin | `/Level/Props/Crate`, depuis la racine du document visé | `scene.md` ; si le module `scene` est absent : `module_absent` |
-| poignée de session | `17v3` (`EntityHandle` d'`ecs.md`) | le monde de la piste ; périmée : `stale_reference` |
+| identifiant stable | `9f2c4a1b7e3d5f60-000000000000002a` (16 chiffres hexadécimaux, un tiret, 16 chiffres ; le bit de poids fort de la première moitié distingue une identité tirée d'une identité dérivée, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) | le monde de la piste visée (`World::find_stable`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) |
+| chemin | `/Level/Props/Crate`, depuis la racine du document visé | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` ; si le module `scene` est absent : `module_absent` |
+| poignée de session | `17v3` (`EntityHandle` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) | le monde de la piste ; périmée : `stale_reference` |
 

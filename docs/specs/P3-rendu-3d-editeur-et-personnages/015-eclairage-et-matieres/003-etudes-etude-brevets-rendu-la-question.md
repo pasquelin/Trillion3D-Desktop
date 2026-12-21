@@ -4,11 +4,11 @@ Index : [etude-brevets-rendu.md](002-etudes-etude-brevets-rendu.md)
 ## 1. La question
 
 Le mainteneur a dit, sur ReSTIR : « il suffit de lire le brevet s'il existe sinon trouver une
-solution qui fait mieux » (2026-11-18). L'étude `etude-brevets-lumiere.md` l'a fait pour la
+solution qui fait mieux » (2026-11-18). L'étude `docs/specs/P10-rendu-avance/022-eclairage-global/002-etudes-etude-brevets-lumiere.md` l'a fait pour la
 lumière (DEC-146, DEC-149). Quatre études plus récentes n'ont pas lu les brevets :
 `etude-gpu-shaders.md` (§2.13 : « budget de recherche web épuisé »),
-`etude-affichage-latence.md` (§2 : « brevets : non vérifié »), `etude-matieres-eclairage.md`
-(§2.6 : un seul brevet trouvé, lu par un résumé ; OIT « non cherchés ») et `etude-ombres.md`
+`etude-affichage-latence.md` (§2 : « brevets : non vérifié »), `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md`
+(§2.6 : un seul brevet trouvé, lu par un résumé ; OIT « non cherchés ») et `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md`
 (§2.1 : « aucun texte trouvé », §11 : « aucun examen »).
 
 Cette étude répond, sujet par sujet : quels brevets existent ; ce que dit leur revendication 1 ;
@@ -214,7 +214,7 @@ refuse déjà de compter.
 
 ### 4.1 Ce que nos études recommandent
 
-`etude-ombres.md` : cartes d'ombre virtuelles à pages avec cache (§ 2.1), cascades stables et SDSM
+`docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` : cartes d'ombre virtuelles à pages avec cache (§ 2.1), cascades stables et SDSM
 (§ 2.2), ombres filtrées (PCSS, variance, moments), ombres par rayons et hybrides, débruiteurs
 (NRD sous licence NVIDIA : étude lue, aucune analyse de brevet).
 
@@ -225,7 +225,7 @@ refuse déjà de compter.
   l'université technique de Prague, « Virtual Shadow Maps », 2025 ; « Resolution Matched Virtual
   Shadow Maps », CESCG 2025). **Source** (résultats de recherche). Le principe est publié depuis
   2001 (cartes d'ombre adaptatives, Fernando et al.) et 2007 (cartes à résolution adaptée, Lefohn
-  et al.) d'après `etude-ombres.md` (**source** de la date : l'étude ; je n'ai pas relu les deux
+  et al.) d'après `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` (**source** de la date : l'étude ; je n'ai pas relu les deux
   articles).
 - **Deux brevets voisins vus par résumé** : Intel US 9,024,959 (« Demand-paged textures » : réserver
   de l'espace d'adresse virtuel pour une image virtuelle et y mapper des entrées de cache — il
@@ -251,7 +251,7 @@ peut être encore vivant : **non vérifié**.
 | Débruiteurs d'ombre (SIGMA, NRD, AMD) | **Non tranché** | NRD : licence fermée ; on écrit le nôtre d'après les articles (déjà la voie des études) |
 | Ombres hybrides carte + rayon | **Non tranché** ; voisin de la famille ReSTIR si l'on garde des choix entre pixels : **rien à garder** (DEC-149) | |
 
-**Recommandation (inférence).** Ne rien changer à `etude-ombres.md` ; ajouter à ses « à faire
+**Recommandation (inférence).** Ne rien changer à `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` ; ajouter à ses « à faire
 confirmer » la lecture de la demande US 2022/0262060 et une recherche sur les cartes à moments et à
 variance.
 

@@ -2,9 +2,9 @@
 
 Étude de recherche et développement (DEC-140, DEC-150, vague 2). Elle sert d'entrée aux specs
 `renderer-scene-et-culling.md` et `renderer-shading-et-eclairage.md` et aux chantiers P3 (designs
-`renderer.md`, `eclairage.md`, `niveaux-de-rendu.md`) et P3 (`image-finale.md`). Elle ne refait
+`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md`) et P3 (`docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md`). Elle ne refait
 ni la lumière indirecte, ni la géométrie, ni le ciel (`etude-rendu.md`), ni les brevets
-(`etude-brevets-lumiere.md`) : elle les lit.
+(`docs/specs/P10-rendu-avance/022-eclairage-global/002-etudes-etude-brevets-lumiere.md`) : elle les lit.
 
 ## Parties du document
 

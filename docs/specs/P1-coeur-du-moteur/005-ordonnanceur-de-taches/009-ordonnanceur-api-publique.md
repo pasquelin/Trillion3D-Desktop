@@ -181,7 +181,7 @@ pub trait JobTask: Send + 'static { fn step(&mut self, ctx: &TaskContext<'_>) ->
 pub struct JobHandle; impl JobHandle { pub fn cancel(&self); }             // flag read between two steps
 ```
 
-Codes d'erreur (domaine `task`, liste fermée, `commandes.md` §3.5.3) : `task.pool_full`,
+Codes d'erreur (domaine `task`, liste fermée, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.3) : `task.pool_full`,
 `task.inbox_full`, `task.lane_full`, `task.graph_busy`, `task.graph_cycle`,
 `task.graph_band_inversion`, `task.graph_exclusive_unordered`, `task.unknown_graph`,
 `task.too_many_graphs`, `task.wait_inside_task`, `task.wait_on_worker`,
@@ -194,9 +194,9 @@ Codes d'erreur (domaine `task`, liste fermée, `commandes.md` §3.5.3) : `task.p
 codes que les passes suivantes ont introduits sans les y inscrire : `task.blocking_without_worker`
 (§3.24 point 6), `task.unsupported_on_platform` (§4, `set_timer_slack`),
 `task.gpu_variant_on_deterministic_node` (§3.23) et `task.system_not_suspended` (§9,
-`task.system.resume`) ; et, par le amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md), `task.task_panicked` (la tâche de la réserve
+`task.system.resume`) ; et, par le amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](001-ordonnanceur-sommaire-et-validation.md), `task.task_panicked` (la tâche de la réserve
 attendue a paniqué) et `task.outcome_lost` (elle a fini, mais son issue n'est plus gardée : une
 tâche plus récente de la même place a paniqué avant la lecture) ; et `task.job_panicked` (le pas
-d'un travail par étapes a paniqué : l'état du travail le porte ; accordé par le amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md)
-point 27) ; et `task.node_not_a_system` (l'interrupteur visé sur un nœud qui n'est pas un système, ou sur un jalon ; amendement [`050-un-systeme-s-eteint-et-se-rallume-ses-executions-ses-sauts`](amendements/050-un-systeme-s-eteint-et-se-rallume-ses-executions-ses-sauts.md) point 2 et 60 point 6) ; et `task.milestone_with_presence` (un jalon qui déclare la présence d'un module, refusé à la compilation ; amendement [`060-l-interrupteur-des-systemes-tel-que-le-lot-l-ecrit`](amendements/060-l-interrupteur-des-systemes-tel-que-le-lot-l-ecrit.md) point 7).
+d'un travail par étapes a paniqué : l'état du travail le porte ; accordé par le amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](001-ordonnanceur-sommaire-et-validation.md)
+point 27) ; et `task.node_not_a_system` (l'interrupteur visé sur un nœud qui n'est pas un système, ou sur un jalon ; amendement [`050-un-systeme-s-eteint-et-se-rallume-ses-executions-ses-sauts`](001-ordonnanceur-sommaire-et-validation.md) point 2 et 60 point 6) ; et `task.milestone_with_presence` (un jalon qui déclare la présence d'un module, refusé à la compilation ; amendement [`060-l-interrupteur-des-systemes-tel-que-le-lot-l-ecrit`](001-ordonnanceur-sommaire-et-validation.md) point 7).
 

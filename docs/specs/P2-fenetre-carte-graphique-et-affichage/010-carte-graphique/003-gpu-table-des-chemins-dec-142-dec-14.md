@@ -12,7 +12,7 @@ aucun banc de cette couche n'ayant tourné. Chaque ligne se lit par `gpu.capabil
 dernière colonne, sinon par `gpu.path.force`, réglage à clé dont la clé est le nom de la
 capacité (entre crochets ci-dessous) et la valeur l'un des chemins de la ligne ou `off`
 (§9). Une ligne qui n'a qu'un chemin par API n'a rien à forcer, et le dit. La colonne de Metal
-vaut pour les cinq systèmes d'Apple du plancher (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), DEC-252) : tvOS et visionOS y
+vaut pour les cinq systèmes d'Apple du plancher (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md), DEC-252) : tvOS et visionOS y
 prennent le même chemin que iOS, sous la même famille de carte ; aucun appareil ne les porte
 ici, et leur part de chaque ligne est **conçue sans être mesurée** (DEC-142, DEC-148), même là
 où la ligne dit « à mesurer ici ».
@@ -28,7 +28,7 @@ où la ligne dit « à mesurer ici ».
 | pilotage niveau 1 (T-GPU-11) | exécution indirecte à compte | dessin indirect à compte ; sinon multiple sans compte, zéros GPU | Metal 4 : tampon indirect encodé par le GPU, plage lue à une adresse GPU (A8) ; **Metal 3** : le même tampon, plage lue dans un tampon à un décalage, 16 384 commandes au plus par plage, une plage par tranche (A11) | kit | dessin indirect seul | boucle de dessins indirects | Metal 4 et Metal 3 : à mesurer ici (B-GPU-6) ; conçu sans être mesuré ailleurs | `gpu.indirect.max_level` |
 | pilotage niveau 2 (T-GPU-12) | exécution indirecte avec constantes et tampons | commandes générées EXT (changement de shader) | tampon indirect dont chaque commande pose son pipeline (Metal 4 et Metal 3) | kit | absent | niveau 1 | Metal : à mesurer ici (B-GPU-6, partie niveau 2) ; conçu sans être mesuré ailleurs | `gpu.indirect.max_level` |
 | pilotage niveau 3 (T-GPU-12, T-RND-13) | graphes de travail, module `gpu_work_graphs` éteint | `VK_AMDX_shader_enqueue`, expérience seulement | absent | — | absent | niveau 1 ou 2 | conçu sans être mesuré, bloqué sans le matériel | le module `gpu_work_graphs`, puis `gpu.indirect.max_level` |
-| mesh et amplification | modèle 6.5, lancement indirect par exécution indirecte | `VK_EXT_mesh_shader`, indirect à compte | Apple7 ; indirect et dans un tampon indirect : Apple9 | kit | refusé à l'export, nommé (T-WEB-13) | calcul + dessin indirect (P3) | mesh direct : à mesurer ici en P3 (B1 de l'étude du rendu, `renderer.md`) ; indirect **bloqué ici** (Apple8) ; conçu sans être mesuré ailleurs | `gpu.mesh.mode` |
+| mesh et amplification | modèle 6.5, lancement indirect par exécution indirecte | `VK_EXT_mesh_shader`, indirect à compte | Apple7 ; indirect et dans un tampon indirect : Apple9 | kit | refusé à l'export, nommé (T-WEB-13) | calcul + dessin indirect (P3) | mesh direct : à mesurer ici en P3 (B1 de l'étude du rendu, `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md`) ; indirect **bloqué ici** (Apple8) ; conçu sans être mesuré ailleurs | `gpu.mesh.mode` |
 | mémoire de tuile (T-GPU-8) | passes de rendu toujours employées (actions de début et de fin, rejet ; suspension et reprise d'une liste à l'autre, M6) ; GPU à tuiles lu par l'architecture de l'adaptateur (M9) ; pas de relecture locale : les phases deviennent des passes successives | mémoire allouée paresseusement, relecture locale de rendu dynamique | cibles sans mémoire, mélange programmable, shaders de tuile | kit | fusion par l'export si permis | passes séparées | Metal : à mesurer ici (B-GPU-4) ; Vulkan et Direct3D 12 à tuiles : conçus sans être mesurés | `gpu.tile.mode` |
 | alias des transitoires (T-GPU-10) `[alias]` | ressources placées | mémoire liée à un décalage | tas de placement | kit | absent | une ressource par transitoire | Metal : à mesurer ici (B-GPU-5) ; conçu sans être mesuré ailleurs | `gpu.path.force` (`placed`, `off`) |
 | éparse (T-IO-9) `[sparse]` | ressources réservées, paliers lus | liaison éparse | textures éparses (Apple6), éparse à placement (Apple8, Metal 4) | kit | absent | table logicielle (P4) | capacité lue ; chemins en P4 : conçus sans être mesurés en P2 | `gpu.path.force` (`native`, `off`) |
@@ -45,8 +45,8 @@ où la ligne dit « à mesurer ici ».
 | vues multiples, amplification (T-XR-3) `[multiview]` | instanciation de vues | multivue (noyau 1.1) | amplification de sommets (Apple6, 8 au plus) | kit | absent | une passe par vue | capacité lue ; usage P3, conçu sans être mesuré en P2 | `gpu.path.force` (`native`, `off`) |
 | atomiques 64 bits `[atomic64]` | modèle 6.6 | `shaderInt64` et atomiques | complètes dès Apple9 ; min et max sur Apple8, macOS seulement (A1, note 7) | kit | absent | plan B en deux écritures 32 bits (DEC-146) | capacité lue ; conçu sans être mesuré | `gpu.path.force` (`native`, `off`) |
 | progression garantie des fils de calcul `[forward_progress]` | non lue | non lue | Apple11 (A1) | kit | absent | algorithmes sans attente active | capacité lue ; conçu sans être mesuré | `gpu.path.force` (`native`, `off`) |
-| HDR jusqu'à l'écran (T-LAT-12) `[hdr_output]` | espaces de couleur DXGI | `VK_EXT_swapchain_colorspace` | contenu à plage étendue, espace de la couche | kit | selon le navigateur | SDR visible | Metal : vérifié ici à l'écran par `examples/p2-fenetre` (`presentation.md`) ; conçu sans être mesuré ailleurs | `gpu.path.force` (`native`, `off`) |
-| session d'un casque (T-XR-1, amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) `[xr_session]` | `XR_KHR_D3D12_enable` (appareil et file) | `XR_KHR_vulkan_enable` si l'instance d'OpenXR l'a, sinon `XR_KHR_vulkan_enable2` (instance, appareil physique, appareil, famille et rang de la file) | OpenXR ne sert pas sous Apple (DEC-251) ; **visionOS** : les services de composition, F34 (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)), sur l'appareil et, sous Metal 4, la file que la couche impose ; macOS, iOS, iPadOS, tvOS : aucun casque, bloqué par son nom | kit | absent | aucun (le module `xr` reste bloqué) | **bloqué**, pour chaque carte, tant qu'une ligne d'audit que sa fonction engage n'est pas lue (Vulkan : P113, P196, P197, P199, et P202, P203 pour la voie `XR_KHR_vulkan_enable2` ; Direct3D 12 : P113, P196, P197, P200, P201 ; Metal : P204 à P206), puis conçu sans être mesuré, bloqué sans casque | le module `xr` (`presentation.md`) ; rien à forcer |
+| HDR jusqu'à l'écran (T-LAT-12) `[hdr_output]` | espaces de couleur DXGI | `VK_EXT_swapchain_colorspace` | contenu à plage étendue, espace de la couche | kit | selon le navigateur | SDR visible | Metal : vérifié ici à l'écran par `examples/p2-fenetre` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`) ; conçu sans être mesuré ailleurs | `gpu.path.force` (`native`, `off`) |
+| session d'un casque (T-XR-1, amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md)) `[xr_session]` | `XR_KHR_D3D12_enable` (appareil et file) | `XR_KHR_vulkan_enable` si l'instance d'OpenXR l'a, sinon `XR_KHR_vulkan_enable2` (instance, appareil physique, appareil, famille et rang de la file) | OpenXR ne sert pas sous Apple (DEC-251) ; **visionOS** : les services de composition, F34 (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md)), sur l'appareil et, sous Metal 4, la file que la couche impose ; macOS, iOS, iPadOS, tvOS : aucun casque, bloqué par son nom | kit | absent | aucun (le module `xr` reste bloqué) | **bloqué**, pour chaque carte, tant qu'une ligne d'audit que sa fonction engage n'est pas lue (Vulkan : P113, P196, P197, P199, et P202, P203 pour la voie `XR_KHR_vulkan_enable2` ; Direct3D 12 : P113, P196, P197, P200, P201 ; Metal : P204 à P206), puis conçu sans être mesuré, bloqué sans casque | le module `xr` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`) ; rien à forcer |
 
 ### 3.6 Appareils, adaptateurs, capacités, faits
 
@@ -59,7 +59,7 @@ où la ligne dit « à mesurer ici ».
 - **`GpuAdapter`** : identité (fabricant, modèle, identifiant stable de l'adaptateur), genre
   (intégré, séparé, logiciel), mémoire unifiée ou non, budget, écrans qu'il pilote, et les
   **capacités** lues sans ouvrir d'appareil quand l'API le permet. **Sous Metal, trois faits ne
-  se lisent que sous macOS** (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) : basse consommation, amovible, sans
+  se lisent que sous macOS** (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md)) : basse consommation, amovible, sans
   écran (`isLowPower`, `isRemovable`, `isHeadless`) sont `API_UNAVAILABLE(ios)` dans les
   en-têtes de l'appareil de Metal, dans les SDK d'iOS, de tvOS et de visionOS 27.2, et marqués « Not
   applicable on Apple Silicon » sous macOS, dépréciés à macOS 27 (les quatre SDK de la machine,
@@ -82,11 +82,11 @@ où la ligne dit « à mesurer ici ».
   rayons, tailles de descripteurs Vulkan lues), files, mémoire, et pour chaque technique de la
   table des chemins : `PathState::{Taken(path), Blocked { reason }, Forced(path)}`.
 - **`DriverIdentity`** : fabricant, appareil, version du pilote, version du système, version
-  de l'API ; c'est la clé que `shaders-et-pipelines.md` met dans son cache (EX-15 de sa spec).
+  de l'API ; c'est la clé que `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` met dans son cache (EX-15 de sa spec).
   La version du système (`os_version`) vient, sous toutes les API, du fait `os.version` de la
   façade, lu une fois au démarrage, rangé par `t3dd_gpu` à la liste des adaptateurs : majeur,
   mineur et correctif sur 16 bits chacun, dans l'ordre de comparaison (`Fixed (format)`) ; une
-  mise à jour du système change la clé, ce que le cache demande (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 35).
+  mise à jour du système change la clé, ce que le cache demande (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 35).
 - **Faits publiés au registre des réglages** (`reglages.md` §3.6, ligne `gpu.*` réservée à ce
   design) : `gpu.adapter_count`, `gpu.unified_memory`, `gpu.memory.device_bytes`,
   `gpu.memory.budget_bytes` (relu à chaque changement de budget), `gpu.tile_based`,
@@ -101,7 +101,7 @@ où la ligne dit « à mesurer ici ».
   portent, avec un chemin Metal 3 écrit. **Sous Apple, le plancher est décidé** (DEC-241,
   questions 4 et 5 du §13.4) : la famille de GPU **Apple7** au moins, et **macOS 15, iOS 18 et
   iPadOS 18** au moins ; **tvOS 18 et visionOS 2** y entrent sous la même famille (DEC-252,
-  question 10 (a) du §13.4, amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) : les ensembles de résidence, qui fondent ce plancher,
+  question 10 (a) du §13.4, amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md)) : les ensembles de résidence, qui fondent ce plancher,
   existent dès ces versions (fiche `MTLResidencySet`, plateformes lues le 2026-11-29 : iOS et
   iPadOS 18.0, macOS 15.0, tvOS 18.0, visionOS 2.0), et la couche de présentation et son lien
   d'affichage y existent aussi (fiches `CAMetalLayer` : tvOS 9.0, visionOS 1.0 ;
@@ -117,10 +117,10 @@ où la ligne dit « à mesurer ici ».
   système par `system_meets_floor()`, dont l'appel porte les nombres d'`APPLE_SYSTEM_FLOOR`
   (cette table-là n'est compilée que pour les essais, ci-dessous), soit sa version lue au
   démarrage (par `objc2::available!` depuis les retouches de
-  le amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), ci-dessous ; `operatingSystemVersion`, qui existe sur les cinq systèmes, n'est
+  le amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md), ci-dessous ; `operatingSystemVersion`, qui existe sur les cinq systèmes, n'est
   plus la lecture du plancher ; que visionOS y rende sa propre numérotation, 2.x, et non celle d'iOS, n'est pas
   écrit dans la fiche lue : non vérifié, §13.3) ; la cible de compilation, elle, n'est pas
-  relevée au plancher (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 33, ci-dessous). **Le système lu, et son plancher** (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) :
+  relevée au plancher (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 33, ci-dessous). **Le système lu, et son plancher** (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md)) :
   le système est celui de la cible de compilation (iPadOS est iOS pour le compilateur : quatre
   entrées pour cinq systèmes), et sa version se compare à **son** entrée ; sous elle, le refus
   vient **avant tout appel à Metal**. **Le binaire d'iOS** tourne aussi sur un Mac à puce
@@ -135,7 +135,7 @@ où la ligne dit « à mesurer ici ».
   et sur le casque qui font tourner une application d'iPad ; sur un iPhone, la version d'iOS
   elle-même), sinon la version du système ; un binaire d'iOS se compare donc à iOS 18 partout où
   il tourne, et aucun Mac sous macOS 15, aucun casque sous visionOS 2 n'est refusé à tort.
-  **Une seule source pour le plancher, et ce qui décide** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 33) : les quatre
+  **Une seule source pour le plancher, et ce qui décide** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 33) : les quatre
   nombres du plancher ne sont écrits **qu'une fois**, dans l'appel d'une macro de la crate
   (`macro_rules!`, sans `unsafe`), qui en tire deux choses : la fonction qui décide en
   production, `system_meets_floor() -> bool`, un appel d'`objc2::available!` avec ces nombres
@@ -157,9 +157,9 @@ où la ligne dit « à mesurer ici ».
   compilation écrirait les nombres une seconde fois, hors de la crate : non fait. **La crate-frontière
   ne lit ni ne publie de version** : `available!` n'en donne pas. Ce qui la demande,
   `DriverIdentity.os_version` (clé du cache des pipelines, §3.14), la prend au fait `os.version`
-  que la façade lit une fois au démarrage (`reglages.md`, faits du socle) : `t3dd_gpu` la range
+  que la façade lit une fois au démarrage (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, faits du socle) : `t3dd_gpu` la range
   dans l'identité de chaque adaptateur quand il les liste, hors image, sous **toutes** les API
-  (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 35) ; aucune fonction de la frontière n'est demandée, et les nombres du
+  (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 35) ; aucune fonction de la frontière n'est demandée, et les nombres du
   plancher ne sont écrits nulle part ailleurs. Le même fait la dit à toute commande ;
   `gpu.adapter.list` dit le verdict de chaque adaptateur (`missing: "system.version"`), et le
   plancher de chaque système est au §9. Un appareil Metal au plancher porte donc toujours la liaison de rang
@@ -168,14 +168,14 @@ où la ligne dit « à mesurer ici ».
   famille Apple) est **refusé par son nom** : `gpu.adapter_below_floor { missing:
   "gpu.family.apple7", reason: "Mac à processeur Intel (famille Mac2)" }`. Tout adaptateur sous le
   plancher est listé avec ce qui lui manque (`gpu.adapter.list` ; module bloqué, au journal du module, canal `gpu`, §15.10 ligne 159), jamais choisi en silence. **Le
-  nom de ce qui manque** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 12) est un chemin pointé, de la même forme que
+  nom de ce qui manque** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 12) est un chemin pointé, de la même forme que
   `system.version` : le fait publié (`gpu.family`, ci-dessus), suivi de la valeur demandée quand
   le fait est un choix parmi plusieurs (`gpu.family.apple7`) ; Vulkan et Direct3D 12 suivent la
   même forme (le niveau d'API ou le modèle de shader demandé derrière le fait publié).
 - **Choix de l'adaptateur** (`gpu.adapter.choice`, défaut `auto`) : l'adaptateur qui pilote
   l'écran de la fenêtre s'il est « haute performance » ; sinon l'adaptateur haute performance,
   et le coût de la copie de présentation entre adaptateurs se mesure par les marqueurs de
-  latence (`presentation.md`). Le choix se force par identifiant ou par rang.
+  latence (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`). Le choix se force par identifiant ou par rang.
 
 
 ### 3.7 Le modèle de liaison unique (T-GPU-1, R1, EX-6, Q-4, Q-11)
@@ -192,7 +192,7 @@ constantes poussées (`standard:`) ; un appareil qui offre moins est sous le pla
 vue ; rien d'autre. Ni jeu, ni disposition, ni emplacement, ni table d'arguments.
 
 **Écriture d'une case, sans copie ni rendez-vous (Q-11, RHI-F17, CL-3, CL-15).** Une case
-libre est prise dans une file de cases libres sans verrou (`BoundedQueue<u32>` de `core.md`,
+libre est prise dans une file de cases libres sans verrou (`BoundedQueue<u32>` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
 remplie à l'ouverture) ; son descripteur s'écrit **directement dans la mémoire de la table
 visible du GPU**. Une case n'est rendue à la file qu'après le retrait au compteur (§3.12) : le
 GPU ne lit donc jamais une case pendant qu'on l'écrit, et aucune copie du tas n'est jamais
@@ -215,7 +215,7 @@ fixe) ; elle ne grandit jamais en marche.
 | Vulkan, tampon EXT | tampon de descripteurs, décalages lus | idem | constantes poussées | idem |
 | Vulkan 1.3 seul | un grand jeu à mise à jour après liaison, lié une fois | idem | constantes poussées | idem |
 | Metal 4 | un tampon d'identifiants (identifiant GPU de chaque texture et de chaque vue d'un pool de vues, adresse GPU de chaque tampon) ; **une** table d'arguments par genre d'encodeur, qui ne porte que l'adresse de ce tampon, celle des échantillonneurs et celle des données poussées | tampon d'identifiants d'échantillonneurs | adresse d'une tranche de l'anneau d'envoi, posée dans la table avant le dessin | **un** ensemble de résidence par appareil, qui contient nos tas, posé sur chaque file une fois ; la couche de présentation garde le sien pour ses images (§3.2 P-9) |
-| Metal 3 | tampon d'arguments de rang 2 de la même forme | idem | octets en ligne de l'encodeur (4 Ko au plus, A1) ; *(amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md) : l'adresse du bloc dans l'anneau d'envoi, liée sur l'encodeur, sans copie)* | ensemble de résidence, toujours : le plancher des systèmes d'Apple (macOS 15, iOS 18, DEC-241) le porte (A13) ; la déclaration de nos tas par encodeur n'est pas écrite |
+| Metal 3 | tampon d'arguments de rang 2 de la même forme | idem | octets en ligne de l'encodeur (4 Ko au plus, A1) ; *(amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](001-gpu-sommaire-et-validation.md) : l'adresse du bloc dans l'anneau d'envoi, liée sur l'encodeur, sans copie)* | ensemble de résidence, toujours : le plancher des systèmes d'Apple (macOS 15, iOS 18, DEC-241) le porte (A13) ; la déclaration de nos tas par encodeur n'est pas écrite |
 | WebGPU (contrat, §3.24) | liaison bornée : tableaux de textures, atlas, groupes en nombre borné | idem | constantes en tampon | sans objet |
 
 **Taille des tables.** `gpu.table.resource_slots` et `gpu.table.sampler_slots` : défaut

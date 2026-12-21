@@ -467,7 +467,7 @@ de Metal IO et de DirectStorage ; surcoût de `rkyv` validé contre `zerocopy`.
 | **macOS** | Metal IO ; `pread` [S9] | zlib, LZFSE, LZ4, LZMA, LZBitmap, ou codec à nous [S9, S10] | ASTC ; BC [NV pour les Mac] [S8] | éparse dès Apple6 ; placement dès Apple8 ; compteurs [S8, S9] | tenseurs dès Apple7 ; en shader [NV] [S8, S13] | machine de mesure du moment |
 | **iOS / iPadOS** | Metal IO | idem | ASTC ; BC « certains » iPad [S8] | idem | idem | budgets mémoire lus au démarrage |
 | **PlayStation** | interface constructeur [NV] | bloc matériel [NV] | BC [NV] | [NV] | [NV] | sous accord : dépôt à part |
-| **Web** | `fetch` du navigateur | décodeur du navigateur ou WebAssembly [NV] | BC/ASTC/ETC2 selon l'appareil ; universel Basis [S41] | pas d'éparse [NV] → table logicielle | [NV] | voir `trillion3d-export-web.md` |
+| **Web** | `fetch` du navigateur | décodeur du navigateur ou WebAssembly [NV] | BC/ASTC/ETC2 selon l'appareil ; universel Basis [S41] | pas d'éparse [NV] → table logicielle | [NV] | voir `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/015-etudes-trillion3d-export-web.md` |
 
 ### 4.2 Capacité, chemin, repli par technique
 

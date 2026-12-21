@@ -4,9 +4,9 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 ### 3.22 La lumière dans le monde (EX-8 de l'étude Trillion3D, EX-16)
 
 **Le composant** `LightSource` (module `lighting`, réfléchi par `t3dd_reflect`, chemin
-`lighting.light_source`, documentaire au sens de `scene.md`). Une lumière est une entité qui porte ce
+`lighting.light_source`, documentaire au sens de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`). Une lumière est une entité qui porte ce
 composant et un placement. Rien d'autre n'éclaire : ni ambiance fixe, ni ciel constant (leçon D-18 de
-Trillion3D) ; le terme indirect vient de `lumiere-indirecte.md` (§3.29).
+Trillion3D) ; le terme indirect vient de `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` (§3.29).
 
 | Champ | Type | Défaut | Rôle |
 |-------|------|--------|------|
@@ -95,7 +95,7 @@ lointaine est dite (`lighting.light_units_clamped`). Unreal fixe une portée de 
   disque, demi-longueur et rayon du tube (2 × `f32`) ; tangente (octaédrique) ; longueur et angle des
   volets (2 × f16) ; indice de texture (`u32`) ; réservé.
 - **La prise des changements** (`LightIntake`) est un **consommateur des emplacements** (le mécanisme
-  F-R3 de `frame.md`, déjà demandé par `014`) : il prend par échange le canal `LightDelta` du module
+  F-R3 de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, déjà demandé par `014`) : il prend par échange le canal `LightDelta` du module
   (64 octets : entité, sorte `Add`, `Changed`, `Remove`, `Header` ; les changements de `CelestialLight` y entrent en `Changed` ; le composant entier ;
   règle « une valeur par ligne » de `014` R2.1) et les voies de placement des pas non appliqués. Il
   traduit l'entité par **sa** table entité → `LightId` (4 octets par entité de la capacité du monde),
@@ -351,7 +351,7 @@ Rien ne tourne quand rien ne change. Une lumière qui change d'intensité refait
 au point de service, arbre des mobiles par image : Moreau et al. 2019) se mesure par B-lum-2.
 
 **Budget (DEC-303 (2)).** Le temps de la carte des passes de lumière est mesuré (temps de carte de
-`gpu.md`) ; au-dessus de `lighting.budget_ms` (par niveau), S baisse d'un tirage par pas, jusqu'à 1 ; sous
+`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) ; au-dessus de `lighting.budget_ms` (par niveau), S baisse d'un tirage par pas, jusqu'à 1 ; sous
 le budget, il remonte avec une hystérésis. Le signal est visible (`lighting.status`, vue `light_mode`).
 
 **Partagé avec `P10/022` et `024`.** L'arbre est la structure que l'illumination globale réutilisera pour
@@ -380,7 +380,7 @@ qu'il donne (§13.6).
 | bits d'ombre, de voile, de transparence de la matière | donnés | mot 2 de `MaterialRecord`, sens fixé par `024` (R-OCI-6) | — |
 
 **La lumière indirecte, une seule source.** Le terme indirect (diffus et spéculaire) vient d'un seul
-fournisseur, `AmbientProvider` (§4) : `lumiere-indirecte.md` (chantier de l'image complète), qui lit la
+fournisseur, `AmbientProvider` (§4) : `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` (chantier de l'image complète), qui lit la
 lumière du ciel de `024` (§3.30 de son design : neuf harmoniques et cube filtré), puis `P10/022` par la
 même interface. Sa fonction : `indirect_light(p, n, v, roughness) -> IndirectSample { diffuse,
 specular_prefiltered }` ; son fait de version : `ambient_version`, publié par le fournisseur. Sans
@@ -522,7 +522,7 @@ Deux façons de moduler une lumière :
 
 | Sorte | Ce que c'est | Où elle vit | Coût par image |
 |-------|--------------|-------------|----------------|
-| **texture projetée** | une texture (fixe, ou une vidéo de P6) projetée par un projecteur ou posée sur un rectangle | la table des textures sans emplacement (`gpu.md`) | une lecture par lumière et par pixel ; rien d'autre |
+| **texture projetée** | une texture (fixe, ou une vidéo de P6) projetée par un projecteur ou posée sur un rectangle | la table des textures sans emplacement (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) | une lecture par lumière et par pixel ; rien d'autre |
 | **motif de lumière** | un programme de matière (§3.20) évalué dans l'espace de la lumière (motif procédural, ombre de nuages qui défilent) | une case de l'atlas des motifs, de `lighting.patterns.tile_px` pixels (défaut 128), `lighting.patterns.capacity` cases (défaut 64) | **rien tant qu'elle ne change pas** ; une case redessinée quand elle change |
 
 **Quand un motif change.** Un motif déclare ses entrées : ses paramètres, et, s'il lit le temps, sa

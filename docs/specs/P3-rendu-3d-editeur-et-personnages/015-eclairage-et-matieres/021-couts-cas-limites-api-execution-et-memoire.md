@@ -213,9 +213,9 @@ pub enum MaterialError { /* each with its code, material.* */ }
 pub enum LightingError { /* each with its code, lighting.* */ }
 ```
 
-`define_handle!`, `NameKey` viennent de `core.md` ; `Component`, `Reflect`, `AssetRef` d'`ecs.md` ;
+`define_handle!`, `NameKey` viennent de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; `Component`, `Reflect`, `AssetRef` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ;
 `MaterialRef` est un `AssetRef` typé ; `PassSetBuilder`, `ViewFacts`, `ViewOutputId`, `SectionHook` de
-`012` et `014` ; `RecipeId`, `ShaderModuleRef` de `013` ; `RangeBuffer` de `gpu.md`.
+`012` et `014` ; `RecipeId`, `ShaderModuleRef` de `013` ; `RangeBuffer` de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`.
 `SectionHook::facts` est la méthode demandée au texte de `014` (§3.13, §13.6). `LightId` est
 **défini par `024` dans `t3dd_shadows`** (son §4.1) et `CelestialLight` **dans `t3dd_sky`** (son §4.2),
 DEC-349 ; `t3dd_lighting` les importe. Ni `t3dd_shadows` ni `t3dd_sky` ne dépendent de `t3dd_lighting` :
@@ -237,7 +237,7 @@ de leurs systèmes.
 
 | Travail | Où | Quand | Synchronisation |
 |---------|----|-------|-----------------|
-| extraction de `LightSource`, `ProjectedDecal`, `MaterialParams` | systèmes des modules, workers de la piste, par blocs | publication du pas (nœud 9 de `frame.md`) | canaux du module (`PublishChannel`), une valeur par ligne |
+| extraction de `LightSource`, `ProjectedDecal`, `MaterialParams` | systèmes des modules, workers de la piste, par blocs | publication du pas (nœud 9 de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) | canaux du module (`PublishChannel`), une valeur par ligne |
 | `LightIntake`, prise des changements de matières | workers de frame, appelés par la tête de `present` avant `PlanImageTask` (consommateurs des emplacements, F-R3) | en tête de l'image | prise par échange ; seuls écrivains de leurs tables ; idempotents par le numéro de pas |
 | `material_upload`, `light_upload`, `decal_upload` | unités de passes de copie découpables, section `Scene` de `014` | seulement s'il y a des bits sales | chaque unité possède ses blocs |
 | conversion des unités, portée, couleur des températures, tri de la liste des décalcomanies de la vue par clé | point de service du module | au changement | hors image |
@@ -304,7 +304,7 @@ en chemin `split` ; aucune grille de lumières ; arbre de 1 Mio pour 10⁴ lumi�
 
 **Budget d'allocation par image : zéro** sur tout le chemin (extraction, prise, envois, passes), une fois
 les capacités chaudes ; prouvé par `lighting_allocates_nothing_once_warm` et
-`material_change_allocates_nothing` (allocateur qui compte, `core.md`), y compris avec 10³ lumières qui
+`material_change_allocates_nothing` (allocateur qui compte, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), y compris avec 10³ lumières qui
 bougent et 10⁴ paramètres changés par image. La croissance a lieu au point de service, par blocs.
 
 **Quand rien ne change** : aucune écriture, aucun envoi, aucune passe ; la mémoire ne bouge pas.

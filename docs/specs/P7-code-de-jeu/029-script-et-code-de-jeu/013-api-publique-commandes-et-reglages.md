@@ -6,7 +6,7 @@ Index : [code de jeu](006-code-de-jeu-sommaire-et-validation.md)
 Esquisses de signatures. **Aucun générique dans une API publique entre crates** (D14), sauf un : le
 paramètre de système `PlayerScoped<'_, T>`. Sa justification : c'est la forme exacte des paramètres de
 `t3dd_ecs` admis par son design validé (`ResourceRead<'_, T>`, `ResourceWrite<'_, T>`, `EventInbox<'_, E>`,
-`ecs.md` §3.9) ; il est monomorphisé dans la crate du jeu, une seule fois par type de service ; une forme
+`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.9) ; il est monomorphisé dans la crate du jeu, une seule fois par type de service ; une forme
 sans générique demanderait une lecture par la réflexion à chaque accès, sur le chemin chaud (D4, D5). Les
 minuteries et les reprises, elles, **n'ont aucun générique** : leur charge est un bloc de 16 octets
 (`ResumeBytes`) adressé par un `ResumeId` ; la macro `resume_key!`, développée **dans la crate du jeu**,
@@ -322,9 +322,9 @@ la valeur ; d'ici là, la valeur écrite est le défaut et sa raison est donnée
 | `dialogue.max_choices` | entier | 8 | 1 ‥ 32 | choix | projet | rechargement (module) | — |
 
 Les réglages existants que ce design lit sans les redéclarer : `frame.reload.max_pause_steps`,
-`frame.reload.snapshot_max_permille` (`frame.md`), `task.panic.on_system` (`ordonnanceur.md`),
-`scene.save_game.photo_budget_fraction` (`scene.md`), `input.*` (`presentation.md`), `persist.*`
-(`commandes.md`).
+`frame.reload.snapshot_max_permille` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), `task.panic.on_system` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`),
+`scene.save_game.photo_budget_fraction` (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`), `input.*` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`), `persist.*`
+(`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`).
 
 Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 

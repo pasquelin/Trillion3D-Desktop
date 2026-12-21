@@ -12,8 +12,8 @@
 Sources de ce design, lues le 2026-12-18 : la spec et les sept études du dossier, en entier ; le brief du
 chantier ; les décisions DEC-024, DEC-133, DEC-134, DEC-171, DEC-173, DEC-178 à DEC-182, DEC-296, DEC-313,
 DEC-323 à DEC-350, DEC-360, DEC-362 (texte complet de les specs) ; les règles `02` à `05`
-et `07` à `11` ; les designs ci-dessus, leurs parties qui touchent l'animation (`ecs.md` §3.12 et §3.20,
-`frame.md` §3.7, §3.9, §3.16, `ordonnanceur.md` §3.23, `scene.md` §3.20, `014-rendu-de-la-scene` §3.5,
+et `07` à `11` ; les designs ci-dessus, leurs parties qui touchent l'animation (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12 et §3.20,
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7, §3.9, §3.16, `ordonnanceur.md` §3.23, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20, `014-rendu-de-la-scene` §3.5,
 §3.6, §3.21) ; le code des crates `t3dd_math` et `t3dd_collections` (exports publics) ; les pages web
 citées en §8, vérifiées le 2026-12-18 (DEC-313). Rien ne vient du source de l'app de référence : les
 constats sur elle sont ceux de la spec et des études. « Unreal » nomme l'app de référence, le concurrent à
@@ -127,10 +127,10 @@ foule mélangée au lieu de textures figées). Les deux se lisent ensemble sur `
 | D2 | oui | Tout en lots sur les workers : un nœud par famille, plusieurs lots par tâche, aucune tâche ni complétion par personnage ; le déplacement de racine et le débogage ne quittent pas les lots | `no_task_per_character` ; C-4 du socle sur `bench/animation-foule` |
 | D3 | oui | La simulation publie des échantillons de pose ; la carte les prend dans l'image suivante ; aucune lecture de la carte dans l'image (DEC-173) ; la recherche de mouvement sert au pas suivant | `bench/frame-pipeline` avec animation ; revue des accès |
 | D4 | oui | Registres dans l'arène du worker, magasins à capacité réservée, cases de transition en réserve ; zéro allocation dans tous les systèmes et passes | **C-2** : `anim_*_allocates_nothing` |
-| D5 | oui | Composants réfléchis par les macros d'`ecs.md` ; formats cuits lus sans réflexion | revue |
+| D5 | oui | Composants réfléchis par les macros d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; formats cuits lus sans réflexion | revue |
 | D6 | oui | Un seul chemin de peau, une variante par classe d'influences, pipelines compilés au chargement ; aucune permutation par option | **C-3** |
 | D7 | oui | Pose et peau calculées sur la carte pour tous ; foule sur la carte ; nombre de lancements constant | `prep-anim-gpu-arbre` (lancements de 1 à 100 000 personnages) |
-| D8 | oui | Passes contribuées au graphe de rendu, barrières posées par lui, file asynchrone si présente | revue ; `render-graph.md` |
+| D8 | oui | Passes contribuées au graphe de rendu, barrières posées par lui, file asynchrone si présente | revue ; `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md` |
 | D9 | oui | Programmes en données compilées ou en Rust ; aucun interprète, aucune machine virtuelle de rig | revue ; `program_has_no_recursion` |
 | D10 | oui | Assets rechargeables à chaud par `swap` (clip, programme, visage) entre deux pas ; cuisson adressée par contenu | essais de `swap` (§3.44) |
 | D11 | oui | Les panneaux n'appellent que des commandes ; le jeu tourne dans le processus enfant du mode Play | parité des panneaux (PIL-11) |

@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-12-18 |
 | **Modules de l'app de référence parcourus** | greffon du système de particules de l'app de référence (système, émetteur, simulation de système, simulation GPU, gestion des comptes GPU, rendeurs de sprites, de maillages, de rubans, de lumières, de volumes, de décalques et de composants, collisions, interfaces de données, canaux de données, émetteurs sans état, type d'effet, mise à l'échelle, validation), greffon de cache de simulation (en-têtes), greffon de fluides (en-têtes de shaders), VectorVM, Engine (budget global des effets, tri GPU), Renderer (volume de lumière des surfaces translucides), MetalRHI (limites de tampons) ; Cascade seulement pour dire qu'il existe |
-| **Design associé** | `docs/design/particules.md` |
+| **Design associé** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/011-particules-sommaire-et-validation.md` |
 
 Les valeurs par défaut portent leur origine : **code** (valeur lue à sa déclaration) ou **configuration livrée** (fichier de réglages du moteur ou du greffon). Quand les deux existent, la configuration livrée l'emporte. Pour ce système, la configuration livrée ne pose presque rien (voir la section 15) : presque toutes les valeurs viennent du code.
 

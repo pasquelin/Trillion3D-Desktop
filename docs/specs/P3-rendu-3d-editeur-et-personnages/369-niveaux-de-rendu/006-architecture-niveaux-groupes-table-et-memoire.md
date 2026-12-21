@@ -180,7 +180,7 @@ des débris, des petits accessoires ou des lumières d'ambiance qui n'existent p
 | Un objet absent ne charge aucune ressource : la projection vers le rendu ne le publie pas, et le chargement en continu (`017`) ne le demande pas | un objet retiré a un coût nul en mémoire de la carte |
 | Le champ est un **seuil de présence**, pas une valeur adaptable : l'étage 2 ne le change jamais ; il change seulement avec le niveau du groupe (bascule, §3.11) | aucun objet qui apparaît et disparaît pendant une adaptation |
 | Un plancher de détail de maillage par niveau (`render.lod.min_detail`, valeur par niveau, groupe `detail`) borne le niveau de détail le plus fin permis | le détail se borne par niveau, sans champ par objet |
-| Le champ et sa valeur se lisent par commande (`scene.*` de `scene.md`, `render.level.content {level?, group?}` : nombre d'objets présents et absents par niveau) | tout pilotable |
+| Le champ et sa valeur se lisent par commande (`scene.*` de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, `render.level.content {level?, group?}` : nombre d'objets présents et absents par niveau) | tout pilotable |
 
 **Qui possède quoi.** Le tri des objets à dessiner appartient à `014` (rendu de la scène, `render.cull.*`).
 Le champ `present_from` vit dans les composants de rendu de `014`. Ce design en fixe le sens et le type ;

@@ -10,7 +10,7 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 
 - **Ordre** : 5
 - **Lot** : `present-passe-finale`
-- **Design** : `presentation.md` (P-R3)
+- **Design** : `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` (P-R3)
 - **Ce qu'il apporte à l'image** : la passe finale jouée dans l'image et copiée, en SDR
 - **Contenu** : le module `screen_pass` et sa passe `present.final` ; le shader et ses quatre transferts, `sdr` seul ouvert ; le réglage `present.final.tone_curve` ; un seul écrivain de l'image de sortie
 - **Fichiers** : la liste exacte est en PF.18, en deux temps (sans shader compilé, puis avec)

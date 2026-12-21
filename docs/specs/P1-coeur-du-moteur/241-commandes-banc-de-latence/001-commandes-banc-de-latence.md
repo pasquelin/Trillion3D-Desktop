@@ -11,7 +11,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **Id** : `commandes-L9`
 - **Contenu** : banc `bench/commandes-latence` ; seconde passe : avec `prep-commandes-recherche` mesuré
 - **Fichiers possédés** : `bench/commandes-latence/**`
-- **Dépend de** : `commandes-L6`, `L8` ; `commandes-L10b` (amendement 29 de `commandes.md`) ; `commandes-L10` (seconde passe, DEC-223 : le verdict de `prep-commandes-recherche` sur le vrai `command.search` se lit avec la table de synonymes livrée ; sa première partie est faite)
+- **Dépend de** : `commandes-L6`, `L8` ; `commandes-L10b` (amendement 29 de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) ; `commandes-L10` (seconde passe, DEC-223 : le verdict de `prep-commandes-recherche` sur le vrai `command.search` se lit avec la table de synonymes livrée ; sa première partie est faite)
 - **Critère de fin** : budgets de §6 publiés
 - **Tests et bancs portés** : banc, agent de mesures
 

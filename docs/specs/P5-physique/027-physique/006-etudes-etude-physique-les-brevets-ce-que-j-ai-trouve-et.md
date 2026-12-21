@@ -94,12 +94,12 @@ engagées). Je propose les prévisions suivantes, sans toucher à rien :
 
 | Design, section | À prévoir pour la physique |
 |---|---|
-| `ecs.md`, état prédit et photo | un composant « corps physique » qui ne copie que les corps **actifs** ; un format de photo par bloc ou par ligne (T-ECS-5) qui supporte 100 % de lignes changées sans rien casser |
-| `ordonnanceur.md`, tâches et affinité | des tâches externes (la physique en fournit), regroupement par domaine de cache, plusieurs « mondes » en parallèle |
-| `frame.md`, pas fixe | la physique prend **un pas par image à 120 Hz**, un budget en ms lisible, une mesure de retard ; un mode de pas variable borné pour l'éditeur (Q-1) |
-| `scene.md`, cellules du monde | les cellules portent l'origine locale de la physique et l'arbre statique ; la physique reçoit des positions relatives à la cellule |
-| `commandes.md`, `reglages.md` | chaque réglage de 8 (sous-pas, budgets, niveaux de ragdoll, rayons par image, débris) est déclaré avec défaut ; les commandes de pause, de pas, d'enregistrement |
-| `core.md`, modules | module « véhicule », module « destruction », module « tissu », module « fluides » : au choix du projet (DEC-101), et le module physique de base lui-même |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, état prédit et photo | un composant « corps physique » qui ne copie que les corps **actifs** ; un format de photo par bloc ou par ligne (T-ECS-5) qui supporte 100 % de lignes changées sans rien casser |
+| `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, tâches et affinité | des tâches externes (la physique en fournit), regroupement par domaine de cache, plusieurs « mondes » en parallèle |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, pas fixe | la physique prend **un pas par image à 120 Hz**, un budget en ms lisible, une mesure de retard ; un mode de pas variable borné pour l'éditeur (Q-1) |
+| `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, cellules du monde | les cellules portent l'origine locale de la physique et l'arbre statique ; la physique reçoit des positions relatives à la cellule |
+| `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | chaque réglage de 8 (sous-pas, budgets, niveaux de ragdoll, rayons par image, débris) est déclaré avec défaut ; les commandes de pause, de pas, d'enregistrement |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, modules | module « véhicule », module « destruction », module « tissu », module « fluides » : au choix du projet (DEC-101), et le module physique de base lui-même |
 
 ## 7. Où le reste se range dans le plan, chantier par chantier
 
@@ -229,7 +229,7 @@ chiffres. Noms indicatifs.
   corps rigides n'a été lu.
 - **Ragdolls appris, fluides en particules, tissu** : papiers cités par leurs résumés, aucun chiffre
   vérifié.
-- **L'app de référence** : tout ce que je dis de son comportement vient de la spec du dépôt (`physique.md`),
+- **L'app de référence** : tout ce que je dis de son comportement vient de la spec du dépôt (`docs/specs/P5-physique/027-physique/009-physique-sommaire-et-validation.md`),
   pas d'une lecture neuve ; je n'ai rien lu de son code pour cette étude.
 - **Je n'ai pas mesuré** : aucun banc, aucun build, aucun cargo.
 

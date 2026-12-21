@@ -1,5 +1,5 @@
 # reglages — amendement 10
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 **Amendement 10 (2026-11-23, validé par DEC-233)** : ce que le second passage de conformité de `reglages-L1` a trouvé. Le statut et le bloc « Validation » ne changent pas.
 

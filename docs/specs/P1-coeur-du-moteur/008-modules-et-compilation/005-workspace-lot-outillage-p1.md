@@ -3,7 +3,7 @@ Index : [workspace](001-workspace-sommaire-et-validation.md)
 
 ## 15. Le lot d'outillage LT de P1
 
-Les passes de P0 du 2026-11-17 ne sont pas des changements d'un design validé : le design n'a jamais été validé avant (DEC-013). Ce §15 **conçoit** le lot LT de `core.md` ; le mainteneur le valide avec `core.md`, dont il est la condition (`core.md` §14, ligne LT).
+Les passes de P0 du 2026-11-17 ne sont pas des changements d'un design validé : le design n'a jamais été validé avant (DEC-013). Ce §15 **conçoit** le lot LT de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; le mainteneur le valide avec `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, dont il est la condition (`core.md` §14, ligne LT).
 
 **Pourquoi.** `core.md` §14 fait de LT **le seul lot qui écrit `xtask/**` et
 `tools/check.sh`** ; les autres designs de P1 lui inscrivent des demandes. LT ne part
@@ -35,7 +35,7 @@ Il ne contient pas de code. Il ne cite que des mesures déjà publiées ; aucun 
 |-------------|---------|----------|
 | `xtask` sans dépendance, JSON et ligne de commande écrits à la main (§3.4, §11) | `xtask` dépend de `t3dd_command` (et de sa macro), de `serde_json` (par lui), de `bench-runner` (LT2), du paquet de conformité `tools/conformity` (LT4, qui apporte `syn` et `toml_parser`), puis de `syn` en direct et de `t3dd_settings` (LT5) ; pile au §15.13. Le module `json.rs` et le lecteur de ligne de commande `cli.rs` disparaissent : une seule implantation du JSON dans le workspace, une seule lecture des arguments (celle des commandes) | `commandes.md` §3.14 (fournisseur externe déclaré avec la macro) ; DEC-100 (banc porté avec le registre) ; DEC-072 (ce qui est commun vit à un seul endroit). Le coût que P0 voulait éviter reste hors de C-1 : `xtask` n'est pas membre par défaut, `cargo build` ne le construit pas ; un build `--workspace` compile déjà `t3dd_command`, `serde_json` et `syn` pour le moteur |
 | ligne de commande `cargo xtask build-time …`, `cargo xtask crate-graph` | `cargo xtask catalog`, `cargo xtask call <nom> --args '<json>'`, `cargo xtask help` ; pour une personne, `t3dd dev …` (fédération, `commandes.md` §3.14). Pendant LT1 et LT2, avant le registre, les anciennes formes restent ; LT3 les retire | `commandes.md` §3.14, §13 |
-| statuts 0, 1, 2 pour `xtask` ; 0 à 5 pour `measure.sh` ; 0 à 4 pour `bench-runner` | un seul jeu : celui de `commandes.md` §3.12.1 (question A7) | « Un seul jeu de statuts de sortie au portage en Rust » (`ETAT.md`) |
+| statuts 0, 1, 2 pour `xtask` ; 0 à 5 pour `measure.sh` ; 0 à 4 pour `bench-runner` | un seul jeu : celui de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.12.1 (question A7) | « Un seul jeu de statuts de sortie au portage en Rust » (`ETAT.md`) |
 | `bench/temps-de-build/measure.sh` en bash | `dev.build_time.run_series`, en Rust ; le script est retiré | DEC-100 |
 | `tools/check.sh conformity` en bash ; les quatre générateurs de `tools/` en bash | un paquet Rust sans dépendance au moteur, `tools/conformity/` (binaire, et `dev.conformity.check` par `xtask`) ; trois générateurs portés en commandes, le quatrième retiré (question A1) | §15.7 |
 | `tools/check.sh` porte de la logique (projets de `bench/`, outil de mesure de bout en bout) | une liste d'étapes qui n'appellent que `cargo` et `cargo xtask call` (question A1) | DEC-100 ; une seule logique, en Rust, testée |
@@ -62,7 +62,7 @@ structurés dans chaque violation » (§9) est tenu.
 |----------|--------------|--------|-------------|
 | socle → module | `kind` de `[package.metadata.t3dd]` et le graphe des dépendances normales | une crate `kind = "socle"` qui dépend d'une crate `kind = "module"` | `socle-depends-on-module` |
 | `requires` | `[package.metadata.t3dd.module] requires`, dépendances Cargo | un `requires` absent des dépendances Cargo, ou qui nomme un module inconnu | `requires-not-a-dependency`, `requires-unknown-module` |
-| domaines | `name` et `extra-domains` de chaque module ; domaines du socle (liste de `commandes.md`, lue dans le catalogue des domaines du socle quand il existe, à défaut un réglage, plus bas) | un domaine possédé deux fois | `domain-owned-twice` |
+| domaines | `name` et `extra-domains` de chaque module ; domaines du socle (liste de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, lue dans le catalogue des domaines du socle quand il existe, à défaut un réglage, plus bas) | un domaine possédé deux fois | `domain-owned-twice` |
 | `public-deps` (EX-2) | `public-deps` et dépendances Cargo | une dépendance publique déclarée qui n'est pas une dépendance | `public-dep-not-a-dependency` |
 | script de build (DEC-094) | champ `build` de la cible `custom-build` dans `cargo metadata`, clé `build-script = "<design>#<section>"` | une de nos crates (membre) qui a un script de build sans la clé ; une clé dont le fichier ou la section n'existe pas (titre de section lu dans le fichier) | `build-script-unjustified`, `justification-not-found` |
 | hôtes | `kind = "tool"`, `hosts` ; graphe résolu d'un jeu du workspace (`cargo metadata --locked` de `examples/p1-simulation`, **sans** `--no-deps` pour avoir le graphe résolu, `--filter-platform` par système ; il n'exécute aucun script de build, et `--locked` le fait échouer plutôt que de réécrire `Cargo.lock`) ; `cargo metadata` unit les options de tout le workspace : les liens suivis sont ceux que `cargo tree --locked --package <jeu>` donne pour ce jeu seul, par système, pour qu'une dépendance qu'un autre membre allume ne compte pas ; le graphe d'un jeu est celui des crates qu'un build du jeu lie : ses dépendances normales, sans celles d'un script de build ni d'une crate de macros procédurales, construites pour la machine qui compile (amendement [`055-les-crates-de-macros-ce-que-le-lot-p1-audit-macros-ecrit`](amendements/055-les-crates-de-macros-ce-que-le-lot-p1-audit-macros-ecrit.md)) | une crate d'outil, ou un module d'hôte « éditeur » seulement, dans le graphe d'un jeu ; `t3dd_macro_support` atteinte sans crate de macros (amendement [`032-audit-des-macros-et-des-aides-d-outillage`](amendements/032-audit-des-macros-et-des-aides-d-outillage.md) et amendement [`035-les-cibles-de-telephone-la-liste-des-crates-ne-se-recopie`](amendements/035-les-cibles-de-telephone-la-liste-des-crates-ne-se-recopie.md)) | `tool-in-game`, `editor-module-in-game`, `macro-support-in-game` |
@@ -128,7 +128,7 @@ systèmes, sous la forme que Cargo prend avec `--workspace`
 `test-all-features` et `doc` de `tools/check.sh` passent cette liste au lieu de
 `--all-features`, pour le système où elles tournent ; leurs noms ne changent pas (la CI
 les appelle par leur nom). Tant qu'aucune feature n'est marquée — c'est le cas en P1,
-`core.md` §10 —, la liste vaut `--all-features` sur les trois systèmes : rien ne change
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §10 —, la liste vaut `--all-features` sur les trois systèmes : rien ne change
 dans ce qui est compilé. Une feature non marquée est donc construite et testée sur les trois
 systèmes de la CI, comme DEC-117 le veut.
 
@@ -148,7 +148,7 @@ marquée : il nomme ce qu'il faut relire).
 n'en change rien, il dit où et comment il tourne.
 
 - **Où** : `xtask/src/hardcoded/` ; analyse par `syn` (options `full`, `visit`, version de
-  `reglages.md` §10), fichier par fichier, en parallèle sur les cœurs de la machine
+  `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §10), fichier par fichier, en parallèle sur les cœurs de la machine
   (threads de la bibliothèque standard, hors de toute frame : l'outil n'est pas le moteur).
 - **Ce qu'il lit** : les fichiers `.rs` sous `dev.hardcoded.paths` (défaut
   `crates/*/src`), hors `#[cfg(test)]` (module et élément) ; `tests/`, bancs et exemples
@@ -156,11 +156,11 @@ n'en change rien, il dit où et comment il tourne.
 - **Ce qu'il rend** : une enveloppe dont chaque refus porte le fichier, la ligne, la
   colonne, le littéral et la raison (identifiant stable : `literal-in-expression`,
   `literal-array-length`, `fixed-constant-without-kind`) ; le nombre de fichiers lus.
-- **Bloquant dès son entrée** (DEC-108, Q5 ; lecture de l'architecte de `reglages.md` à
+- **Bloquant dès son entrée** (DEC-108, Q5 ; lecture de l'architecte de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` à
   confirmer, `ETAT.md`) : un refus fait sortir la commande en 1 et échouer l'étape
   `hardcoded`, que la CI lance. Aucune période d'avertissement.
 - **Ce qui le lève** : une constante nommée et justifiée (`Fixed (<sorte>):`), ou la liste
-  `dev.hardcoded.allowed_literals`. Ses sources et ses bornes sont celles de `reglages.md`
+  `dev.hardcoded.allowed_literals`. Ses sources et ses bornes sont celles de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`
   §9 (projet, session ; 16 éléments ; `dev.hardcoded.paths` : 256), sans écart : l'étape
   `hardcoded` de `tools/check.sh` et la CI ne passent aucun argument, elles lisent donc la
   valeur du projet, versionnée et relue ; une valeur de session ne sert qu'à un essai à la
@@ -168,13 +168,13 @@ n'en change rien, il dit où et comment il tourne.
 - **Tests** : les échantillons positifs et négatifs que fournit `reglages.md` (§14, L5),
   versionnés sous `xtask/tests/hardcoded/` ; un fichier qui ne s'analyse pas fait échouer
   (jamais « rien trouvé » sur un fichier illisible) ; le taux de fausses alertes sur le
-  code de P1 est publié au rapport de P1 (`[à mesurer]` de `reglages.md`).
+  code de P1 est publié au rapport de P1 (`[à mesurer]` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`).
 
 **La couverture des réglages : `dev.settings_coverage.check`** (`persist`, LT5,
 `xtask/src/settings_coverage.rs`). L'étape `settings-coverage` de `tools/check.sh` n'est
 qu'un appel de cette commande, sans logique (question A1). La commande :
 
-1. lance le test `settings_coverage` que `reglages.md` écrit (son L4) sur sa seule cible,
+1. lance le test `settings_coverage` que `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` écrit (son L4) sur sa seule cible,
    avec `--ignored` : il est marqué `#[ignore = "run by the settings-coverage step"]` pour ne
    pas tourner deux fois avec l'étape `test` (demande D1, §15.16) ;
 2. lance `setting.coverage.check` par l'outil `t3dd` (`cargo run --locked` sur son paquet)
@@ -187,7 +187,7 @@ qu'un appel de cette commande, sans logique (question A1). La commande :
    chaque point.
 
 **Réglages de l'outillage au registre.** À LT5, les options de `xtask` deviennent des
-réglages déclarés avec la macro de `reglages.md`, domaine `dev`, portée `global`, résolus
+réglages déclarés avec la macro de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, domaine `dev`, portée `global`, résolus
 par `t3dd_settings` avec le dépôt du moteur comme projet (`settings/project.toml` à la
 racine, `reglages.md` §9) ; les arguments d'une commande sont la source « session ». Avant
 LT5, ce sont des arguments avec leur défaut, comme en P0.
@@ -256,7 +256,7 @@ d'ici là), ses sources (les copies, `LEFT_OUT_OF_XTASK`, le test) et son `Cargo
 d'autre dans ces projets (§14 ; demande D5).
 
 **La série.** `dev.build_time.run_series` (`persist` : écrit les fichiers du banc par
-`replace_file`, `commandes.md` §3.4.1) prend : un nom de série, la mesure (`cold`,
+`replace_file`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1) prend : un nom de série, la mesure (`cold`,
 `incremental`, `no-change`, `fresh-tree`, ce dernier au §15.11), les arguments de
 `dev.build_time.measure` (essais, profil, crate modifiée, dépendants permis, arguments de
 Cargo) et un dossier de résultats. Dans l'ordre :
@@ -285,14 +285,14 @@ Le masquage du dossier de résultats (le script l'écrivait `<results folder>`) 
 d'objet : le dossier est sous la racine du dépôt et s'écrit relatif à elle, comme dans
 `bench-runner`.
 
-**Un seul jeu de statuts de sortie** (question A7), celui de `commandes.md` §3.12.1, pour
+**Un seul jeu de statuts de sortie** (question A7), celui de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.12.1, pour
 `xtask`, `bench-runner` et la série : 0 fait ; 1 échec (dont la mesure qui échoue et un
 résultat rangé en échec) ; 2 ligne de commande ou réglage incompris, ou un chemin
 (dossier personnel, nom d'utilisateur) qui ne se masque pas (non UTF-8, retour à la ligne) ;
 3 refusé (verrou, compilateur, arbre, fichier existant, dossier vu par git, **charge
-illisible**) : code général `unavailable` de `commandes.md`, avec la raison dans
+illisible**) : code général `unavailable` de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, avec la raison dans
 `details.reason` (`load_unreadable`…, liste au §15.12) — aucun code n'est inscrit dans
-`commandes.md` ; 4 et 5 réservés aux sens de `commandes.md` et jamais pris par
+`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` ; 4 et 5 réservés aux sens de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` et jamais pris par
 l'outillage. Une interruption par signal ne rend aucun statut de l'outil (§15.12). Le statut 5 de `measure.sh` (masquage qui échoue en cours de route)
 n'existe plus : le masquage d'une chaîne en Rust ne peut pas échouer à mi-fichier, et
 l'impossible se refuse au point 1. Le commentaire du statut 5 du script, reporté par la
@@ -469,7 +469,7 @@ Pourquoi le porter :
 - **les reports sont des problèmes d'analyse**, que des motifs sur des lignes tiennent mal :
   un nom de clé entre guillemets, un en-tête dans un texte sur plusieurs lignes, une marque
   d'ordre des octets, un `#[expect]` dont la raison est sur une autre ligne. Avec
-  `toml_parser` (le même analyseur que `scene.md` et `reglages.md`, qui rend clés, valeurs
+  `toml_parser` (le même analyseur que `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, qui rend clés, valeurs
   et commentaires avec leur empan) et `syn` (déjà pris pour les valeurs en dur), chacun
   devient exact ;
 - **sa réponse devient une enveloppe** par `xtask` (écart PIL-6 de P0) ; le binaire seul
@@ -526,7 +526,7 @@ demande D5.
 | les étapes de shader `mesh` et `task` | un fichier `.mesh` ou `.task` est refusé seulement si sa première ligne utile est une directive de version de langage de shader. **Limite** : une étape de shader écrite sans cette directive passe (le langage l'exige pour une étape compilée seule, mais un fichier inclus par un autre peut s'en passer) ; un fichier de données qui commencerait par une telle directive serait refusé à tort |
 | la liste des langages généraux (`py`, `js`…) ; étendre aux langages de script courants, ou renommer le contrôle | la liste s'étend aux langages de script courants (Python, JavaScript et TypeScript sous leurs extensions, Ruby, Perl, Lua, PHP, PowerShell, fichiers de commandes Windows, shell) ; les scripts admis (`tools/check.sh` seul après LT, question A1) sont nommés dans les listes de règles ; le contrôle garde son nom, « Langages » |
 | le contrôle des chemins locaux (non fait : il se déclencherait sur des données d'essai de `xtask`) | refuse dans tout fichier suivi un chemin sous le dossier personnel d'un utilisateur, sous macOS, Linux ou Windows (les trois formes du motif que le script a déjà dans sa section 3) ; **aucune liste de fichiers admis** : les tests de `xtask` et de `bench-runner` qui ont besoin d'un tel chemin le fabriquent à l'exécution (assemblé de morceaux, ou lu dans l'environnement), sans l'écrire dans un fichier suivi ; LT4 réécrit ceux d'aujourd'hui. Le nom de la personne peut porter des accents ; un séparateur, un guillemet, une parenthèse, un signe de ponctuation, `<`, `%`, une tabulation ou la fin de la ligne le finit. Un nom qui contient des espaces est refusé dans trois cas : un séparateur le suit ; `:/` le suit, sauf `://` ; un guillemet fermant le suit, et le même guillemet est juste avant le chemin. **Limites** : un autre nom qui contient des espaces passe (suivi de mots, d'un `:` sans séparateur après, de l'adresse d'un site, ou d'un guillemet ouvert ailleurs) ; une route d'un site qui commence comme un dossier personnel est refusée à tort quand plusieurs mots la séparent d'un séparateur ou du guillemet qui ferme le sien, car rien ne la distingue d'un nom de plusieurs mots |
-| le nom de composant refusé relevé dans `core.md` | ajouté aux motifs (il n'est pas recopié ici) |
+| le nom de composant refusé relevé dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | ajouté aux motifs (il n'est pas recopié ici) |
 | refuser un `#[expect(…)]` sans `reason` | `syn` lit chaque `#[allow]`, `#[expect]` (et leurs formes `cfg_attr`) et refuse celui sans `reason = "…"`, dans tout le Rust du dépôt, bancs compris ; le lint `clippy::allow_attributes_without_reason`, déjà refusé dans le workspace, reste la première barrière `[à vérifier : s'il couvre `expect` en 1.100 ; sa documentation ne le dit pas]` |
 | accepter `lints = { workspace = true }` et `lints.workspace = true` à la racine d'un manifeste | lu par `toml_parser` : toutes les formes TOML d'une même clé sont la même clé |
 | un workspace déclaré seulement par `[workspace.lints]` ou par une clé `workspace…` à la racine | une table `workspace` sous toute forme fait d'un manifeste une racine de workspace |
@@ -583,7 +583,7 @@ d'une de ces commandes** (règle n°3, question A1) : le script n'a pas de logiq
 - **`dev.math_api.check`** (`observe`) : `syn` lit le source de `t3dd_math` et refuse toute
   signature publique (fonction, champ public, type d'un élément public, réexport) qui nomme
   `glam::`, `wide::` ou `ultraviolet::` ; étape `math-api`, par défaut. Limite écrite par
-  `core.md` §3.11.4 : c'est une lecture du texte (un alias de type local qui cache le chemin
+  `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/008-core-reversible-nos-types-la-bibli.md` §3.11.4 : c'est une lecture du texte (un alias de type local qui cache le chemin
   est suivi dans le fichier, pas au-delà).
 - **`dev.math_usage.measure`** (`observe`) : par crate du moteur, les éléments de
   `t3dd_math` qu'elle nomme ; les éléments publics de `t3dd_math` que personne ne nomme
@@ -651,7 +651,7 @@ interface, même `sink_tracy`.
   lancé à la main) ; garder l'enregistrement complet pour une capture qui part du démarrage
   (bancs instrumentés, exemple de P0). Les exceptions de DEC-093 valent pour elle.
 - **Compile sur les trois systèmes** (DEC-099) : non marquée propre à une plateforme.
-- **Surface de commande** : `profiling.status` (déclarée par la façade de `core.md`,
+- **Surface de commande** : `profiling.status` (déclarée par la façade de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
   `commandes.md` §3.14) doit rendre en plus le mode, `off`, `full` ou `on_demand`, que porte
   la constante `INSTRUMENTATION_MODE` de la crate : **demande D3** à `core.md` (§9 et son
   L7), qui déclare la commande. **Démarrer, arrêter, marquer et résumer une trace** se fait
@@ -687,7 +687,7 @@ et compensé par §15.2 ; `lld` lie avec le SDK de macOS 27 (essai, pas une mesu
 
 **La reprise de C-1** (DEC-092, DEC-118, EX-10 ; rapport de P1) se fait avec
 `dev.build_time.run_series` (§15.5), donc après LT2, sur du vrai code (après L7 de
-`core.md`), une série à la fois, machine au repos si possible et le résultat le dit sinon
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), une série à la fois, machine au repos si possible et le résultat le dit sinon
 (DEC-103). Séries, profil dev, plancher `apple-m1`, 5 essais :
 
 | Charge | Mesure | Ce qu'elle remplace ou ajoute |
@@ -773,9 +773,9 @@ demandée, si cette option gagne.
 
 Les trois générateurs (`dev.crate_map.generate`, `dev.spec_index.generate`, `dev.crate_skeleton.create`) remplacent les générateurs en bash (§15.7, question A1). `dev.target.check` (amendement [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md)) est la commande des étapes `mobile-targets` (sélections `socle` puis `apple_mobile`, amendement [`030-les-cibles-de-telephone-dev-target-check-apple-mobile`](amendements/030-les-cibles-de-telephone-dev-target-check-apple-mobile.md)) et `web-target` (§15.17, §15.18) : LT1 l'a écrite sous la forme de passage `cargo xtask target-check socle|web`, que LT3 remplace par la commande enregistrée, comme les autres formes de LT1 et LT2 (§15.1). Les cibles sont installées par la CI ; sur la machine du mainteneur, seules celles qu'il a accordées (DEC-252 : `aarch64-apple-ios` ; DEC-254 : tvOS et visionOS) ; absente, la cible est dite (`unavailable`, `details.reason` = `target_missing`) ; sans compilateur C du kit Android, de même (`details.reason` = `c_compiler_missing`, amendement [`009-precisions-de-lt2b-c-compiler-missing-pression-thermique`](amendements/009-precisions-de-lt2b-c-compiler-missing-pression-thermique.md)). Statut de sortie : 3, comme tout refus `unavailable` ; la forme de passage de LT1 sort encore en 1, et LT3 l'aligne en la remplaçant par la commande enregistrée.
 
-**Codes d'erreur.** Seuls les codes généraux de `commandes.md` §3.5.3 et les codes de domaine
+**Codes d'erreur.** Seuls les codes généraux de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.3 et les codes de domaine
 `dev.<raison>` que chaque commande déclare (`errors`, `commandes.md` §3.3) ; aucun code
-n'est inscrit dans `commandes.md`. Un refus rend le code général `unavailable` (statut 3),
+n'est inscrit dans `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`. Un refus rend le code général `unavailable` (statut 3),
 avec la raison dans `details.reason` (`machine_locked`, `compiler_running`, `tree_changed`,
 `result_exists`, `results_dir_seen_by_git`, `load_unreadable`). Un processus interrompu par
 un signal (Ctrl-C, arrêt) ne rend aucun statut de l'outil : c'est le système qui le pose
@@ -786,11 +786,11 @@ choisissait 129, 130 et 143 lui-même : ces statuts partent avec lui.
 
 Ce qui ne peut pas être exposé : rien. Les points d'entrée de processus (`cargo xtask
 catalog`, `cargo xtask call`, `tools/check.sh`, le binaire du contrôle de conformité,
-§15.7) sont ceux que `commandes.md` §3.12.1 admet.
+§15.7) sont ceux que `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.12.1 admet.
 
 **Réglages.** Prise d'effet : l'outillage est fait de commandes lancées une à une ; un
 réglage prend effet **au prochain appel** de la commande qui le lit (aucun ne change une
-commande en cours). Sources : celles de `reglages.md` pour les réglages de portée `global`
+commande en cours). Sources : celles de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` pour les réglages de portée `global`
 que l'outillage lit ; « projet » = `settings/project.toml` du dépôt (le dépôt du moteur est
 le projet de l'outil `xtask`, `reglages.md` §9) ; « session » = arguments de la commande.
 
@@ -838,7 +838,7 @@ mainteneur.
 
 | Liste | Contenu | Règle qu'elle dit |
 |-------|---------|-------------------|
-| dépendances refusées | `trillion3d-math` | DEC-122 (`core.md` §3.11.4) |
+| dépendances refusées | `trillion3d-math` | DEC-122 (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/008-core-reversible-nos-types-la-bibli.md` §3.11.4) |
 | dépendances réservées | `glam`, `wide`, `ultraviolet` → `t3dd_math` | DEC-072 |
 | exclusions de licence des bancs | `trillion3d-math` | `bench/prep-maths/README.md`, DEC-061 |
 | scripts admis hors de Rust | `tools/check.sh` (question A1) | DEC-100 |
@@ -858,17 +858,17 @@ référence (DEC-105).
 Aucune dépendance nouvelle pour le dépôt : chacune est déjà choisie, versionnée et contrôlée
 par le design qui la cite ; ce §15 ne fait que la donner à l'outillage. Résolution et
 licences refaites par `cargo-deny` au début de chaque passe qui en prend une (critère de L0
-de `core.md`).
+de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 
 | Dépendance | Version | Options | Licence (chaîne) | Prise par | Design qui la cite |
 |------------|---------|---------|------------------|-----------|--------------------|
-| `t3dd_command`, `t3dd_command_macros` | du workspace | — | nôtre | `xtask` (LT3) | `commandes.md` §10 |
-| `t3dd_settings`, `t3dd_settings_macros` | du workspace | — | nôtre | `xtask` (LT5) | `reglages.md` §10 |
+| `t3dd_command`, `t3dd_command_macros` | du workspace | — | nôtre | `xtask` (LT3) | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §10 |
+| `t3dd_settings`, `t3dd_settings_macros` | du workspace | — | nôtre | `xtask` (LT5) | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §10 |
 | `bench-runner` | du workspace (`bench/shared`) | — | nôtre | `xtask` (LT2) ; projets de `bench/` | ce design, §15.5 |
 | conformité (`tools/conformity`) | du workspace | — | nôtre | `xtask` (LT4) | ce design, §15.7 |
-| `serde_json` | 1.0.154 | `preserve_order` | MIT OR Apache-2.0 | `bench-runner` (LT2), `xtask` par `t3dd_command`, le binaire de conformité (sortie JSON) | `commandes.md` §10 |
-| `syn` (avec `quote`, `proc-macro2`, `unicode-ident`) | 3.0.10 (1.0.47, 1.0.107) | **amendement [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md)** : la clé du workspace garde le jeu d'`ecs.md` §10 (`default-features = false`, `derive`, `full`, `parsing`, `printing`, `proc-macro`, `clone-impls`) ; LT4 et LT5 la reprennent avec `features = ["visit"]` en plus (Cargo unit les options), seul ajout qu'ils font | MIT OR Apache-2.0 ; `unicode-ident` : (MIT OR Apache-2.0) AND Unicode-3.0 | conformité (LT4), `xtask` pour `dev.hardcoded.check` (LT5) | `reglages.md` §10, `ecs.md` §10 |
-| `toml_parser` (avec `winnow`) | 1.1.5+spec-1.1.0 (1.0.5) | **amendement [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md)** : la clé du workspace, épinglée `=1.1.5`, sans défaut ; `std`, **`simd`** pour toute crate qui la reprend, la conformité comprise (`scene.md` §10 et §14 : Cargo unit les options d'une crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue) ; `winnow` tenue par `Cargo.lock` | MIT OR Apache-2.0 (`winnow` : MIT ; `memchr`, tiré par `simd` : Unlicense OR MIT) | conformité (LT4), `dev.bench.check` | `scene.md` §10, `reglages.md` §10 |
+| `serde_json` | 1.0.154 | `preserve_order` | MIT OR Apache-2.0 | `bench-runner` (LT2), `xtask` par `t3dd_command`, le binaire de conformité (sortie JSON) | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §10 |
+| `syn` (avec `quote`, `proc-macro2`, `unicode-ident`) | 3.0.10 (1.0.47, 1.0.107) | **amendement [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md)** : la clé du workspace garde le jeu d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §10 (`default-features = false`, `derive`, `full`, `parsing`, `printing`, `proc-macro`, `clone-impls`) ; LT4 et LT5 la reprennent avec `features = ["visit"]` en plus (Cargo unit les options), seul ajout qu'ils font | MIT OR Apache-2.0 ; `unicode-ident` : (MIT OR Apache-2.0) AND Unicode-3.0 | conformité (LT4), `xtask` pour `dev.hardcoded.check` (LT5) | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §10, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §10 |
+| `toml_parser` (avec `winnow`) | 1.1.5+spec-1.1.0 (1.0.5) | **amendement [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md)** : la clé du workspace, épinglée `=1.1.5`, sans défaut ; `std`, **`simd`** pour toute crate qui la reprend, la conformité comprise (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §10 et §14 : Cargo unit les options d'une crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue) ; `winnow` tenue par `Cargo.lock` | MIT OR Apache-2.0 (`winnow` : MIT ; `memchr`, tiré par `simd` : Unlicense OR MIT) | conformité (LT4), `dev.bench.check` | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §10, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §10 |
 | `tracy-client` | 0.19.0 | en plus d'`enable` et `only-localhost` : `ondemand` (qui active `sys/ondemand`, lu dans le manifeste de la crate publiée), seulement par la feature `instrumentation-on-demand` | MIT/Apache-2.0 ; aucun paquet de plus : l'option ne fait que compiler le client C++ autrement | `t3dd_profiling` (LT1) | ce design, §10 et §15.9 |
 
 Aucune crate-frontière, aucun `unsafe` : la conformité et les générateurs ne font que lire et
@@ -917,7 +917,7 @@ avant P2 (§15.11), le premier n'étant pas stable ; option `ondemand` du client
   admis), ni `bench/README.md`, ni `AGENTS.md`, ni `docs/regles/15-plan-d-action.md` (qui cite les
   générateurs) : l'agent qui conduit le chantier les raccorde à la fusion de LT2, LT3 et
   LT4, selon la réponse à A1 ((a), DEC-224 : `tools/check.sh` reste le seul script).
-- Il n'écrit rien dans `core.md`, `commandes.md`, `reglages.md` ni `frame.md` : ce qu'il
+- Il n'écrit rien dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` ni `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` : ce qu'il
   leur demande est au §15.16 (D1 à D5), et LT ne touche aucun fichier hors de ceux de
   `core.md` §14 tant que D5 n'y est pas.
 
@@ -929,7 +929,7 @@ reçue, la passe qui en dépend attend (§14).
 
 | # | Design, endroit | Demande | Pourquoi | Passe qui l'attend |
 |:--:|-----------------|---------|----------|--------------------|
-| D1 | `reglages.md`, son L4 (test `settings_coverage`) | marquer le test `#[ignore = "run by the settings-coverage step"]`, raison écrite | l'étape `test` ne le lance pas une seconde fois ; `dev.settings_coverage.check` le lance avec `--ignored` (§15.4) | LT5 |
+| D1 | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, son L4 (test `settings_coverage`) | marquer le test `#[ignore = "run by the settings-coverage step"]`, raison écrite | l'étape `test` ne le lance pas une seconde fois ; `dev.settings_coverage.check` le lance avec `--ignored` (§15.4) | LT5 |
 | D2 | `commandes.md`, §12 et son L7 (tests `parity_*`, `parity_terminal_to_catalog`, `dev_federation`) | les marquer `#[ignore = "run by the command-parity step"]` | même raison, étape `command-parity` (§15.8) | LT3 |
 | D3 | `core.md`, §9 (`profiling.status`) et son L7 | ajouter au résultat de `profiling.status` un champ `mode` : `off`, `full` ou `on_demand`, lu dans `t3dd_profiling::INSTRUMENTATION_MODE` | dire par commande quel mode d'enregistrement tourne (§15.9) | LT1 livre la constante ; L7 la lit |
 | D4 | `commandes.md`, §9.3 et son L1 | publier la liste des domaines du socle et de l'outil `t3dd` (§9.3) comme une constante de `t3dd_command` | `dev.crate_graph.check` contrôle qu'aucun module ne prend un domaine du socle ; une seule liste, pas une copie (§15.2, §15.12) | LT3 ; d'ici là, réglage de repli |
@@ -945,11 +945,11 @@ profilage ; chaque point dit la passe qui le porte et ce qui le teste.
 |-------|-------------------|---------------|:---:|------|
 | la passe LT7 nommée ici | relecture de la première passe d'amendement (DEC-136) | ligne LT7 au §14, sept passes | — | — |
 | troisième puits du profileur (T-CPU-15) | étude `etude-p1-socle-memoire.md` §2.10 et recommandation 8 | `t3dd_profiling` réserve un puits de **la plateforme** à côté de `sink_inert` et `sink_tracy` (Instruments et ses repères sous Apple, Perfetto sous Linux et Android, PIX sous Windows et Xbox) : une option `sink-platform`, coupée, qui se compile **à vide** en P1 ; son branchement sur chaque traceur vient en P2, après la recherche de DEC-083 (aucune crate Rust éprouvée n'a été trouvée par l'étude pour ces interfaces) | LT1 | `tests/zero_cost.rs` étendu : l'option coupée laisse l'exécutable identique à l'octet |
-| compteurs et tracés à domaine | DEC-144, étude `etude-debug.md` §4 point 3 | les compteurs et tracés du profileur portent une étiquette de domaine (`ProfileDomain` : processeur, carte graphique, mémoire, réseau, chargement) ; `profiling.status` (`core.md` §9) les liste ; sans instrumentation, rien n'est compilé | LT1 | `tests/zero_cost.rs` ; test de l'étiquette dans un build instrumenté |
+| compteurs et tracés à domaine | DEC-144, étude `docs/specs/P8-editeur-complet-export-web-et-ia/365-outils-de-debogage/002-etude-debug-ce-que-le-mainteneur-a-decide-et-l.md` §4 point 3 | les compteurs et tracés du profileur portent une étiquette de domaine (`ProfileDomain` : processeur, carte graphique, mémoire, réseau, chargement) ; `profiling.status` (`core.md` §9) les liste ; sans instrumentation, rien n'est compilé | LT1 | `tests/zero_cost.rs` ; test de l'étiquette dans un build instrumenté |
 | compiler le socle pour iOS et Android dans la CI | DEC-142 (« un chemin qui ne s'exécute pas ici est compilé à chaque contrôle »), DEC-153 (allocateur du système sur téléphone) | une étape de la CI fait `cargo check` des crates du socle pour une cible iOS et une cible Android, sans édition de liens ; puis (amendement [`030-les-cibles-de-telephone-dev-target-check-apple-mobile`](amendements/030-les-cibles-de-telephone-dev-target-check-apple-mobile.md), lot `controle-metal-cibles-telephone`) la sélection `apple_mobile` compile, essais compris, et analyse pour iOS les crates du moteur qui portent du code d'iPhone et d'iPad, socle compris (la couche Metal, le point d'entrée d'un hôte, des crates du socle), puis de même avec les options de la liste allumées ; la cible est installée par la CI, et sur la machine du mainteneur depuis DEC-252 (`aarch64-apple-ios`) | LT1 ; `controle-metal-cibles-telephone` | l'étape passe (hors l'écart daté du amendement [`030-les-cibles-de-telephone-dev-target-check-apple-mobile`](amendements/030-les-cibles-de-telephone-dev-target-check-apple-mobile.md) point 7 (h)) ; un appel propre à un système mal gardé échoue, dans chacune des deux sélections |
 | temps de build (T-BUILD-4) | DEC-154 | §15.10 : frontal parallèle et Cranelift remesurés sur le vrai code, unification des options par `cargo build --timings`, `wild` documenté | LT2 (les séries), puis l'agent de mesures | une série d'essai jouée de bout en bout |
-| étapes `toml-1-0` et `scene-canonical` | demandes de `scene.md` et `reglages.md` (fichiers d'or, TOML 1.0 écrit, écriture canonique vérifiée sur tout le dépôt) | `toml-1-0` : chaque fichier TOML écrit par le moteur, relu par `tomllib` de Python (version épinglée entre 3.11 et 3.14), lecteur indépendant du nôtre, dont les fichiers d'or de `scene.md` (`scene-L1`) : cette lecture est jouée par l'étape, hors de `cargo test`, et `scene-L1` ne garde que `golden_files_are_writer_output` ; **un outil de contrôle, jamais dans un binaire** : c'est un écart à « tout en Rust » pour les outils, écrit ici et accepté par le mainteneur (DEC-189, question A10 close) ; `scene-canonical` : relire puis réécrire chaque scène donne le même fichier | LT7 | l'étape refuse un fichier TOML 1.1 et une scène non canonique fabriqués |
-| étape `xarch-identity` | demande d'`ecs.md` (B5, `prep-ecs-xarch`, DEC-151 ; T-ECS-6, T-CPU-13, T-PHY-6, T-ANI-14) | le test d'identité d'`ecs.md` (maths de `t3dd_math` à `ecs-L5`, empreintes après retour à `ecs-L10`) joué sur **arm64** (`macos-latest`), **x86-64** (`ubuntu-latest`, `windows-latest`) et **`wasm32-wasip1`** : la CI installe la cible et `wasmtime` (50.0.2, la dernière publiée, API de crates.io lue le 2026-11-18 ; Apache-2.0 WITH LLVM-exception, dans la liste blanche ; épinglé dans `ci.yml`), le lance comme exécuteur de la cible (`CARGO_TARGET_WASM32_WASIP1_RUNNER`) ; **un outil de CI, jamais lié au moteur**, jamais installé sur la machine du mainteneur ; chaque architecture compare ses empreintes au même fichier de référence | LT7 | l'étape refuse une empreinte fabriquée qui diffère sur une seule architecture |
+| étapes `toml-1-0` et `scene-canonical` | demandes de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (fichiers d'or, TOML 1.0 écrit, écriture canonique vérifiée sur tout le dépôt) | `toml-1-0` : chaque fichier TOML écrit par le moteur, relu par `tomllib` de Python (version épinglée entre 3.11 et 3.14), lecteur indépendant du nôtre, dont les fichiers d'or de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (`scene-L1`) : cette lecture est jouée par l'étape, hors de `cargo test`, et `scene-L1` ne garde que `golden_files_are_writer_output` ; **un outil de contrôle, jamais dans un binaire** : c'est un écart à « tout en Rust » pour les outils, écrit ici et accepté par le mainteneur (DEC-189, question A10 close) ; `scene-canonical` : relire puis réécrire chaque scène donne le même fichier | LT7 | l'étape refuse un fichier TOML 1.1 et une scène non canonique fabriqués |
+| étape `xarch-identity` | demande d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (B5, `prep-ecs-xarch`, DEC-151 ; T-ECS-6, T-CPU-13, T-PHY-6, T-ANI-14) | le test d'identité d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (maths de `t3dd_math` à `ecs-L5`, empreintes après retour à `ecs-L10`) joué sur **arm64** (`macos-latest`), **x86-64** (`ubuntu-latest`, `windows-latest`) et **`wasm32-wasip1`** : la CI installe la cible et `wasmtime` (50.0.2, la dernière publiée, API de crates.io lue le 2026-11-18 ; Apache-2.0 WITH LLVM-exception, dans la liste blanche ; épinglé dans `ci.yml`), le lance comme exécuteur de la cible (`CARGO_TARGET_WASM32_WASIP1_RUNNER`) ; **un outil de CI, jamais lié au moteur**, jamais installé sur la machine du mainteneur ; chaque architecture compare ses empreintes au même fichier de référence | LT7 | l'étape refuse une empreinte fabriquée qui diffère sur une seule architecture |
 | contrôle `needs` des modules | `core.md` §3.6 (DEC-142) | `dev.crate_graph.check` refuse une valeur de `needs` qui n'a pas la grammaire d'un fait | LT1 | cas du §15.2 étendu |
 
 Rien d'autre ne change dans le §15 ; les questions A1 à A9 restaient ouvertes à cette passe : leur état est au §15.20 (A1, A2, A6 tranchées par DEC-224 ; A8 passée à la mesure ; les autres retenues avec le design). La question A10,
@@ -961,7 +961,7 @@ notre propre contrôle de l'écrivain.
 
 Sources : l'étude du code de jeu (DEC-203 à DEC-206), celle des effets visuels (DEC-202, T-EFX-27),
 celle de l'éditeur (DEC-207, DEC-209), celle de l'export web (DEC-211, DEC-212, DEC-215) et les demandes
-d'`ecs.md` ; T-BUILD-1 amendé, T-JEU-8. P1 prévoit, il ne code pas les
+d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; T-BUILD-1 amendé, T-JEU-8. P1 prévoit, il ne code pas les
 chantiers suivants.
 
 | Point | Décision ou étude | Ce qui change | Passe ou lot | Test |
@@ -971,10 +971,10 @@ chantiers suivants.
 | effets en trois crates, jamais sur un serveur (T-EFX-27, DEC-202) | le serveur dédié n'embarque aucun module d'effets | règle : `t3dd_effects` (la simulation), `t3dd_effects_render` (le rendu), `t3dd_effects_tools` (les outils, hôte `editor`) ; `dev.crate_graph.check` refuse qu'une crate d'effets soit dépendance d'un programme d'hôte `server` | LT1 | cas du §15.2 étendu |
 | l'éditeur jamais dans un jeu livré (DEC-207) | « Jouer » est un processus enfant ; seule une vue de débogage en lecture seule reste, module `debug`, marque `test` (`core.md` §3.16, point 6) | `dev.crate_graph.check` refuse qu'une crate d'hôte `editor` seulement soit dépendance d'un jeu | LT1 | cas du §15.2 étendu |
 | un rechargeur jamais livré (DEC-203, T-NON-42) | le module `code_reload` a la marque `development` | l'étape `module-presence` vérifie qu'un jeu préparé en « production » ou en « test » ne contient pas `code_reload` | LT6 | un binaire de production qui l'embarque est refusé |
-| étape `web-target` (DEC-211, DEC-215 ; chemin 1 : le module de jeu en WebAssembly appelle des crates du moteur ; chemin 2 : le moteur dans le navigateur) | étude `etude-export-web.md` §6 ; une compilation pour `wasm32-unknown-unknown` ne suffit pas : `std::time::Instant::now`, `SystemTime::now` paniquent à l'exécution, `std::fs` et `std::thread` échouent à l'exécution (bibliothèque standard de Rust 1.100.0, `library/std/src/sys/time/unsupported.rs`, lu le 2026-11-18) | deux contrôles sur les crates centrales, celles dont le manifeste porte `web-target = true` : `t3dd_base`, `t3dd_math`, `t3dd_collections`, `t3dd_alloc`, `t3dd_journal`, `t3dd_reflect`, `t3dd_ecs`, `t3dd_tasks`, `t3dd_frame`, `t3dd_command`, `t3dd_scene`, `t3dd_settings` (les trois dernières passent par le trait `StorageBackend` de `commandes.md` §3.18.7, jamais par `std::fs`). (a) `cargo check --target wasm32-unknown-unknown` ; (b) **une analyse statique** : `cargo clippy` pour la même cible, avec sa propre configuration (`CLIPPY_CONF_DIR=tools/clippy-web`, qui prime sur le `clippy.toml` du dépôt : https://doc.rust-lang.org/clippy/configuration.html, lue le 2026-11-18) et `-D clippy::disallowed_methods -D clippy::disallowed_types`, qui refuse `std::time::Instant::now`, `std::time::SystemTime::now`, `std::thread::spawn`, `std::thread::Builder`, `std::thread::sleep`, `std::thread::scope`, `std::time::Instant::elapsed`, `std::time::SystemTime::elapsed` (qui lisent l'heure dans la bibliothèque standard), `std::env::temp_dir`, `std::env::current_dir`, `std::process::Command`, `std::net::*`, `std::fs::*` et `std::fs::File` (liste complétée par le amendement [`002-relecture-de-lt1-profiling-full-et-liste-de-l-analyse-web`](amendements/002-relecture-de-lt1-profiling-full-et-liste-de-l-analyse-web.md)). Le code natif, sous `cfg(not(all(target_arch = "wasm32", target_os = "unknown")))` (amendement [`012-le-code-propre-au-navigateur-la-condition-de-compilation`](amendements/012-le-code-propre-au-navigateur-la-condition-de-compilation.md) : WASI garde l'horloge et les fichiers du système), n'est pas analysé pour cette cible. La cible est installée par la CI, jamais sur la machine du mainteneur. Coût pour un jeu natif : aucun, du temps de CI | LT1 | l'étape refuse une crate témoin qui appelle `Instant::now` ou `std::fs::read` ; elle passe sur les crates centrales |
+| étape `web-target` (DEC-211, DEC-215 ; chemin 1 : le module de jeu en WebAssembly appelle des crates du moteur ; chemin 2 : le moteur dans le navigateur) | étude `etude-export-web.md` §6 ; une compilation pour `wasm32-unknown-unknown` ne suffit pas : `std::time::Instant::now`, `SystemTime::now` paniquent à l'exécution, `std::fs` et `std::thread` échouent à l'exécution (bibliothèque standard de Rust 1.100.0, `library/std/src/sys/time/unsupported.rs`, lu le 2026-11-18) | deux contrôles sur les crates centrales, celles dont le manifeste porte `web-target = true` : `t3dd_base`, `t3dd_math`, `t3dd_collections`, `t3dd_alloc`, `t3dd_journal`, `t3dd_reflect`, `t3dd_ecs`, `t3dd_tasks`, `t3dd_frame`, `t3dd_command`, `t3dd_scene`, `t3dd_settings` (les trois dernières passent par le trait `StorageBackend` de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.7, jamais par `std::fs`). (a) `cargo check --target wasm32-unknown-unknown` ; (b) **une analyse statique** : `cargo clippy` pour la même cible, avec sa propre configuration (`CLIPPY_CONF_DIR=tools/clippy-web`, qui prime sur le `clippy.toml` du dépôt : https://doc.rust-lang.org/clippy/configuration.html, lue le 2026-11-18) et `-D clippy::disallowed_methods -D clippy::disallowed_types`, qui refuse `std::time::Instant::now`, `std::time::SystemTime::now`, `std::thread::spawn`, `std::thread::Builder`, `std::thread::sleep`, `std::thread::scope`, `std::time::Instant::elapsed`, `std::time::SystemTime::elapsed` (qui lisent l'heure dans la bibliothèque standard), `std::env::temp_dir`, `std::env::current_dir`, `std::process::Command`, `std::net::*`, `std::fs::*` et `std::fs::File` (liste complétée par le amendement [`002-relecture-de-lt1-profiling-full-et-liste-de-l-analyse-web`](amendements/002-relecture-de-lt1-profiling-full-et-liste-de-l-analyse-web.md)). Le code natif, sous `cfg(not(all(target_arch = "wasm32", target_os = "unknown")))` (amendement [`012-le-code-propre-au-navigateur-la-condition-de-compilation`](amendements/012-le-code-propre-au-navigateur-la-condition-de-compilation.md) : WASI garde l'horloge et les fichiers du système), n'est pas analysé pour cette cible. La cible est installée par la CI, jamais sur la machine du mainteneur. Coût pour un jeu natif : aucun, du temps de CI | LT1 | l'étape refuse une crate témoin qui appelle `Instant::now` ou `std::fs::read` ; elle passe sur les crates centrales |
 | profil web (DEC-211, DEC-215 ; chemins 1 et 2) | WebAssembly ne déroule pas par défaut ; une panique arrête la page ou le module | `[profile.web-release]`, `inherits = "release"`, `panic = "abort"`, **à part de `game-release`** (le jeu natif livré, `unwind`) ; il tient avec `ordonnanceur.md` §3.24 : là où rien ne déroule, la panique d'un système arrête la page (chemin 2) ou le module de jeu (chemin 1), c'est dit, et rien du moteur ne dépend de la reprise (les erreurs sont des valeurs) ; la reprise reste un filet du jeu natif. Écrit par `core-L0` ; l'outil d'export web (P8b) le prend | `core-L0` | — |
 | compilateur de nuit isolé (DEC-212) | la variante web à fils peut demander un compilateur de nuit | le compilateur de nuit, épinglé à une date, n'est employé **que par l'outil d'export web**, pour la seule variante à fils : l'outil vit hors des membres du workspace, avec son propre `rust-toolchain.toml` ; tout le reste du dépôt reste en Rust stable 1.100 (DEC-118). Contrôle `toolchain-isolation` : aucun autre `rust-toolchain.toml` que celui de la racine et celui de l'outil ; aucun `#![feature]` dans une crate du workspace ; aucune crate du workspace ne dépend de l'outil. Retour au stable dès qu'il produit cette variante. L'outil lui-même est à P8b | LT1 | le contrôle refuse un `#![feature]` et un second fichier de compilateur fabriqués |
-| options de l'ECS `cell-key-128` et `full-photo` (demande d'`ecs.md`, troisième passe) | `ecs.md` : clé de cellule sur 128 bits au choix de compilation du jeu ; photo complète, que `rollback` active | les deux options portent un marqueur dans la marque de construction (`BuildMark`, `core.md` §4), comme les options du multijoueur ; l'étape `ecs-options` construit et teste `t3dd_ecs` sans option, avec chacune seule, avec les deux | LT7 | chaque combinaison compile et passe ses tests sur les trois systèmes ; le marqueur est présent quand l'option l'est |
+| options de l'ECS `cell-key-128` et `full-photo` (demande d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, troisième passe) | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` : clé de cellule sur 128 bits au choix de compilation du jeu ; photo complète, que `rollback` active | les deux options portent un marqueur dans la marque de construction (`BuildMark`, `core.md` §4), comme les options du multijoueur ; l'étape `ecs-options` construit et teste `t3dd_ecs` sans option, avec chacune seule, avec les deux | LT7 | chaque combinaison compile et passe ses tests sur les trois systèmes ; le marqueur est présent quand l'option l'est |
 
 #### 15.19 Passe de cohérence (2026-11-19)
 

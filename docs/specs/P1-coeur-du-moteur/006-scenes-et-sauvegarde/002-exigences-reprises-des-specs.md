@@ -5,7 +5,7 @@ Index : [scene.md](001-scene-sommaire-et-validation.md)
 
 ### `core-modele-objet.md`
 
-Les exigences EX-1 à EX-20 sont celles du monde : `ecs.md` y répond (§2 de `ecs.md`). Ce design
+Les exigences EX-1 à EX-20 sont celles du monde : `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` y répond (§2 de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`). Ce design
 répond à celles du document.
 
 | Exigence | Prise en compte |
@@ -32,20 +32,20 @@ répond à celles du document.
 | `Q-19` montrer ce qui n'a pas pu se réappliquer | liste par instance (`scene.instance.get`, `scene.override.list {orphaned}`), événement `scene.overrides_orphaned` à l'ouverture et quand la source change ; rien n'est retiré sans commande (§3.9) |
 | `Q-20` fusionner deux versions sans outil dédié | oui, ligne à ligne par git, le plus souvent, tant que deux auteurs ne touchent pas le même champ (des insertions voisines peuvent encore se heurter, §3.8) : un objet par bloc, objets dans l'ordre de la hiérarchie, un champ par ligne, ordre des frères par clé (§3.4) ; mesuré (Q-SC5, §12) : 5,0 % des essais en conflit dans cet ordre, contre 19,4 % triés par identifiant ; et, depuis DEC-143, **le pilote de fusion du moteur** fusionne par identité, composant et champ ce que git rate (deux champs voisins d'un même objet : 1 000 conflits sur 1 000 avec git seul), sans marque de conflit dans le fichier ; un même champ changé des deux côtés vers deux valeurs devient un conflit **listé dans le document** (§3.19) ; l'écran qui aide à le régler est à P8 |
 | `Q-21` annulation par journal de commandes ou copie d'état ; une action qui n'est pas une commande | ni l'un ni l'autre : un pas garde le changement minimal **et son inverse**, calculés à l'application (§3.14). Toute modification du document est une commande `scene.*` : il n'existe pas d'autre chemin d'écriture |
-| `Q-22` le nom lisible est-il une donnée comme une autre | oui : un champ de l'objet, séparé de l'identité et du fichier ; projeté dans le composant `Name` de `ecs.md` |
+| `Q-22` le nom lisible est-il une donnée comme une autre | oui : un champ de l'objet, séparé de l'identité et du fichier ; projeté dans le composant `Name` de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` |
 
 ### `pilotage-et-automatisation.md`
 
-Les autres exigences (déclaration, surfaces, sécurité, réglages) sont à `commandes.md` et
-`reglages.md`.
+Les autres exigences (déclaration, surfaces, sécurité, réglages) sont à `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` et
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`.
 
 | Exigence ou question | Prise en compte |
 |----------------------|-----------------|
 | `EX-8` commandes destructrices marquées, essai à blanc, transaction annulable ; appels de modification d'un client externe transactionnels par défaut | toute modification du document est une commande `edit` : un pas par appel et par document, sans rien à demander (§3.14) ; l'essai à blanc rend le changement calculé par l'édition pure, sans l'appliquer (§3.14) ; les commandes `destroy` sont rares et nommées (§9) |
 | `EX-10` événements abonnables, dont le changement de scène | `scene.changed`, `scene.opened`, `scene.loaded`, `scene.saved`… (§9) |
 | `EX-11` une suite de commandes se rejoue avec le même résultat | identités tirées de la source du contexte de commande, mêmes identifiants au rejeu ; refaire ne tire rien de neuf (§3.8, §3.14) |
-| `Q-3` commandes, tampons différés et transactions | une commande `scene.*` change le document à la frontière, pousse un pas, puis projette dans le monde par les mêmes changements que tout le monde (`insert_reflected`, `CreationBatch`) ; le tampon différé de l'ECS n'est pas un pas (`commandes.md` §3.8.1) |
-| `Q-5` garanties sur plusieurs commandes | `command.batch {atomic}` de `commandes.md` : un pas par document touché ; ce design fournit l'inverse de chaque pas pour le retour arrière (`StepSink::rollback_scope`) |
+| `Q-3` commandes, tampons différés et transactions | une commande `scene.*` change le document à la frontière, pousse un pas, puis projette dans le monde par les mêmes changements que tout le monde (`insert_reflected`, `CreationBatch`) ; le tampon différé de l'ECS n'est pas un pas (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.1) |
+| `Q-5` garanties sur plusieurs commandes | `command.batch {atomic}` de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` : un pas par document touché ; ce design fournit l'inverse de chaque pas pour le retour arrière (`StepSink::rollback_scope`) |
 | `Q-10` référence stable à une entité pour une IA | `ObjectRef` : identifiant stable, chemin dans un document, ou poignée de session ; formes textuelles en §3.8 |
 | `Q-12` essai à blanc d'un effet qui dépend de la simulation | le plan d'une commande `scene.*` décrit le document après l'édition et les entités que la projection créerait, retirerait ou toucherait ; il ne simule aucune frame (`commandes.md` §3.6) |
 
@@ -68,15 +68,15 @@ Les autres exigences (déclaration, surfaces, sécurité, réglages) sont à `co
 
 | Proposition | Prise en compte |
 |-------------|-----------------|
-| `EX-6` une action d'édition = un pas, identité du pas par l'appel | §3.14, avec `commandes.md` §3.8.1 |
+| `EX-6` une action d'édition = un pas, identité du pas par l'appel | §3.14, avec `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.1 |
 | `EX-7` historique lisible et pilotable par document | `history.*` (§9) |
 | `EX-8` le document est la vérité, le moteur la projection, résultat lu dans le document | §3.3, §3.11 ; l'exception « l'objet mène pendant un glisser » n'existe pas ici (§3.11) |
 | `EX-17` source d'identifiants et de temps injectable, session exportable | §3.8 : aucune horloge ni hasard dans le module ; la graine vient du contexte |
 | `EX-18` essai à blanc général | §3.14 |
 | `EX-20` migration de format à la lecture, version explicite | §3.5, avec des versions par type en plus |
-| `Q-3` conventions de données (unités, axes, angles, couleurs, chemins, identifiants) | le format n'a **pas de convention à lui** : chaque valeur s'écrit dans l'unité que la réflexion déclare pour son champ (`#[reflect(unit)]`, `ecs.md` §3.14), dans le repère des maths du moteur (`t3dd_math`) ; les rotations s'écrivent en quaternion (aucun ordre d'angles à deviner), les positions en `f64` sans perte, les chemins relatifs au projet, les identifiants en `<16 hex>-<16 hex>` (§3.4, §3.8). Les conversions vers les conventions de Trillion3D (mètres, degrés en angles d'Euler XYZ, y vers le haut, `#rrggbb`) se font à l'export (P8b, `export-web.md`) |
+| `Q-3` conventions de données (unités, axes, angles, couleurs, chemins, identifiants) | le format n'a **pas de convention à lui** : chaque valeur s'écrit dans l'unité que la réflexion déclare pour son champ (`#[reflect(unit)]`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14), dans le repère des maths du moteur (`t3dd_math`) ; les rotations s'écrivent en quaternion (aucun ordre d'angles à deviner), les positions en `f64` sans perte, les chemins relatifs au projet, les identifiants en `<16 hex>-<16 hex>` (§3.4, §3.8). Les conversions vers les conventions de Trillion3D (mètres, degrés en angles d'Euler XYZ, y vers le haut, `#rrggbb`) se font à l'export (P8b, `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`) |
 | `Q-4` format de projet et de scène | le moteur n'ouvre pas le format de scène de Trillion3D ; il a le sien (§3.4) ; produire le format de Trillion3D relève de l'export (P8b), depuis la forme résolue (§3.17) |
-| `Q-10` ce qui est annulable, et le sens de l'historique | est annulable toute commande `edit` sur un document, un pas par appel et par document (§3.14) ; ne le sont pas les commandes `control` sur le monde vivant (`entity.*`, `component.*`, de `ecs.md`), ni les changements différés de l'ECS, ni les transactions de l'éditeur autres que des lots de commandes (`command.batch`, un pas par document touché). `history.list` et `history.undo {step, cascade}` ont **le même sens pour tous les documents** (scènes, puis matières et interfaces), parce que la pile est générique (`commandes.md` §3.8.2) ; ce que Trillion3D appelle « revenir à un pas » est `history.undo {step, cascade: true}` |
+| `Q-10` ce qui est annulable, et le sens de l'historique | est annulable toute commande `edit` sur un document, un pas par appel et par document (§3.14) ; ne le sont pas les commandes `control` sur le monde vivant (`entity.*`, `component.*`, de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`), ni les changements différés de l'ECS, ni les transactions de l'éditeur autres que des lots de commandes (`command.batch`, un pas par document touché). `history.list` et `history.undo {step, cascade}` ont **le même sens pour tous les documents** (scènes, puis matières et interfaces), parce que la pile est générique (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.2) ; ce que Trillion3D appelle « revenir à un pas » est `history.undo {step, cascade: true}` |
 
 ### Ce que les autres designs attendent de celui-ci
 
@@ -87,7 +87,7 @@ des autres designs »).
 |---------|---------|
 | `commandes.md` §3.8.1, §3.15, §13 : `StepSink` et `UndoEntry`, l'édition pure qui sert le plan d'un essai à blanc, la forme textuelle d'`ObjectRef`, la source d'identifiants d'un document, l'historique propre à la piste qui tient le document ; la ligne « document de scène » de son §3.15 | §3.14, §3.8, §3.15, §4, §9 |
 | `core.md` §3.9 : état restaurable de la source d'identifiants ; ce qui est gardé d'un composant d'un module absent | §3.8, §3.6 |
-| `ecs.md` §3.15 : format, versions, migration, inconnues, défauts, compositions, identités, liens, annulation, projection, calendrier de chargement, chemin lisible, fusion ; le lecteur à événements `ReflectReader` et son réceptacle des champs inconnus ; la forme de réservation des handles ; quelle commande crée un monde et sa piste | §3.3 à §3.15 |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.15 : format, versions, migration, inconnues, défauts, compositions, identités, liens, annulation, projection, calendrier de chargement, chemin lisible, fusion ; le lecteur à événements `ReflectReader` et son réceptacle des champs inconnus ; la forme de réservation des handles ; quelle commande crée un monde et sa piste | §3.3 à §3.15 |
 | `reglages.md` §13 : source « scène » par monde, `scope = track` seulement ; `scene.setting.*` ; rien de perdu ; un lecteur de valeurs commun | §3.16, §3.4 |
-| `frame.md` §3.4, §3.8, §13 : une piste naît avec son monde, en pause ; quand la relancer ; le nœud S4 du lot de service ; le mode `at_once` ; un écrivain par document | §3.11, §3.12, §3.15 |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.4, §3.8, §13 : une piste naît avec son monde, en pause ; quand la relancer ; le nœud S4 du lot de service ; le mode `at_once` ; un écrivain par document | §3.11, §3.12, §3.15 |
 

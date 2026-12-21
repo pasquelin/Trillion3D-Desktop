@@ -225,11 +225,11 @@ Le cuiseur `mesh` **appelle** `t3dd_geometry`, qui existe déjà (paquets de tri
   (`t3dd_math`) `[à vérifier par le lot registre-cuisson-maillages : relire que t3dd_geometry n'appelle aucune fonction transcendante
   de std ; sinon demande à son design de passer par libm]`.
 
-### 3.45 Les scènes (brief P4, `scene.md` §3.12, §3.17, T-DOC-7)
+### 3.45 Les scènes (brief P4, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.12, §3.17, T-DOC-7)
 
 - **Entrée** : la forme résolue (`resolve` de `t3dd_scene`, dans le travailleur) : à plat, à jour,
-  déterministe, ses dépendances, une empreinte par objet (`scene.md` §3.17).
-- **Clé** : celle de `scene.md` §3.12 (empreinte du fichier, formes et versions des types, version du
+  déterministe, ses dépendances, une empreinte par objet (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.17).
+- **Clé** : celle de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.12 (empreinte du fichier, formes et versions des types, version du
   format) est contenue dans la trace : `Source` (document et inclusions), `Kind` (table des types gelée).
 - **Incrémental par objet** : une scène de plus de `cook.scene.chunk_objects` objets (défaut 4 096) se
   cuit par tranches d'objets voisins dans l'ordre du document ; une tranche dont les empreintes d'objets
@@ -239,7 +239,7 @@ Le cuiseur `mesh` **appelle** `t3dd_geometry`, qui existe déjà (paquets de tri
   jusqu'au verdict.
 - **Liens** : chaque `AssetRef` devient un lien `hard` du paquet (dans la clôture) ; une référence
   marquée souple, un lien `soft`.
-- **Cache de la forme décodée** (attendu de `scene.md`) : la scène cuite **est** ce cache ;
+- **Cache de la forme décodée** (attendu de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) : la scène cuite **est** ce cache ;
   `scene.open {mode: "play"}` d'un hôte de développement la lit par `cook.output.get` (demande au §2.8 de
   la partie 009).
 

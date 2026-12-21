@@ -3,9 +3,9 @@
 | | |
 |---|---|
 | **But** | Un renderer où le GPU décide de ce qui est dessiné : scène GPU, culling en deux passes, meshlets, visibility buffer, éclairage clusterisé, upscaling temporel. Première comparaison chiffrée avec l'app de référence. |
-| **Specs d'entrée** | `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md`, `upscaling-temporel.md` ; à connaître : `geometrie-virtualisee.md` |
-| **Références Trillion3D** | `trillion3d-geometrie-et-lod.md`, `trillion3d-lumiere-et-reflets.md`, `trillion3d-niveaux-de-rendu.md` |
-| **Designs à produire** | `renderer.md`, `eclairage.md`, `upscaling.md`, `niveaux-de-rendu.md` |
+| **Specs d'entrée** | `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md`, `upscaling-temporel.md` ; à connaître : `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md` |
+| **Références Trillion3D** | `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/002-etudes-trillion3d-geometrie-et-lod.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/009-etudes-trillion3d-lumiere-et-reflets.md`, `trillion3d-niveaux-de-rendu.md` |
+| **Designs à produire** | `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P2 validé |
 
@@ -17,26 +17,26 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 |-------|--------------------------------|
 | `etude-gpu-shaders.md` | mesh shaders mesurés contre le calcul indirect, fusion de passes sur GPU à tuiles (T-GPU-8, T-GPU-10 à T-GPU-12) |
 | `etude-affichage-latence.md` | le rendu reste linéaire et flottant jusqu'à la passe de sortie (T-LAT-12) |
-| `etude-matieres-eclairage.md` | OpenPBR, visibility buffer de 64 bits avec plan B, scène GPU persistante, grille de lumières unique sans réservoir, LTC, décalques à grappes, banc de calibration (T-RND-1, T-RND-3, T-RND-4, T-RND-20 à T-RND-28) |
-| `etude-ombres.md` | compteur de version des ombres et interface de visibilité réservés dès P3, niveaux d'ombre par palier (T-RND-29, T-RND-40) |
-| `etude-image-temporelle.md` | agrandisseur à nous en deux étages, contrat unique, vitesse universelle et masques, scène immobile, résolution dynamique (T-RND-41 à T-RND-44, T-RND-49, T-RND-50) |
-| `etude-brevets-rendu.md` | listes de lumières déterministes puis un tirage par pixel, aucune règle de rejet d'historique par moyenne et écart-type (T-NON-2, T-NON-5) |
-| `etude-animation.md` | une passe de skinning pour toutes les passes, vecteurs de mouvement par os (T-ANI-11) |
-| `etude-usages-hors-jeu.md` | passes d'identifiants et AOV écrites depuis le visibility buffer, stéréo multivue et fovéation, caméra physique, projection hors axe (T-FILM-9, T-FILM-12, T-XR-3, T-XR-4, T-PV-1 ; DEC-182) |
-| `etude-interface-jeu.md` | passe d'interface instanciée après la mise à l'échelle, shader de courbes de glyphes réservé (T-UI-4, T-UI-5 ; DEC-191) |
-| `etude-audio.md` | scène de rayons partagée avec l'acoustique (T-AUD-8) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md` | OpenPBR, visibility buffer de 64 bits avec plan B, scène GPU persistante, grille de lumières unique sans réservoir, LTC, décalques à grappes, banc de calibration (T-RND-1, T-RND-3, T-RND-4, T-RND-20 à T-RND-28) |
+| `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` | compteur de version des ombres et interface de visibilité réservés dès P3, niveaux d'ombre par palier (T-RND-29, T-RND-40) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/002-etudes-etude-image-temporelle.md` | agrandisseur à nous en deux étages, contrat unique, vitesse universelle et masques, scène immobile, résolution dynamique (T-RND-41 à T-RND-44, T-RND-49, T-RND-50) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md` | listes de lumières déterministes puis un tirage par pixel, aucune règle de rejet d'historique par moyenne et écart-type (T-NON-2, T-NON-5) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/002-etudes-etude-animation.md` | une passe de skinning pour toutes les passes, vecteurs de mouvement par os (T-ANI-11) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | passes d'identifiants et AOV écrites depuis le visibility buffer, stéréo multivue et fovéation, caméra physique, projection hors axe (T-FILM-9, T-FILM-12, T-XR-3, T-XR-4, T-PV-1 ; DEC-182) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/025-etudes-etude-interface-jeu.md` | passe d'interface instanciée après la mise à l'échelle, shader de courbes de glyphes réservé (T-UI-4, T-UI-5 ; DEC-191) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` | scène de rayons partagée avec l'acoustique (T-AUD-8) |
 | `etude-monde-ouvert.md` | matrices en double et rendu relatif à la caméra, ombres lointaines par décalage de cellule (T-MON-2 ; DEC-154) |
-| `etude-effets-visuels.md` | volume de froxels unique et grille de lumières lisible par les effets, décalques à grappes sur un seul niveau de grille (jamais de subdivision hiérarchique), passes de distorsion et de translucidité où les effets écrivent (T-EFX-5, T-EFX-9, T-EFX-16 ; DEC-199, DEC-202) |
-| `etude-export-web.md` | chemin 2 : peu de commandes d'API, passes fusionnées, dessin indirect de niveau 1 qui suffit à tout le rendu à l'export ; chemin 1 : rien (T-WEB-14 ; DEC-215) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` | volume de froxels unique et grille de lumières lisible par les effets, décalques à grappes sur un seul niveau de grille (jamais de subdivision hiérarchique), passes de distorsion et de translucidité où les effets écrivent (T-EFX-5, T-EFX-9, T-EFX-16 ; DEC-199, DEC-202) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/002-etudes-etude-export-web.md` | chemin 2 : peu de commandes d'API, passes fusionnées, dessin indirect de niveau 1 qui suffit à tout le rendu à l'export ; chemin 1 : rien (T-WEB-14 ; DEC-215) |
 
 ## Designs et crates
 
 | Design | Contenu | Crates |
 |--------|---------|--------|
-| `renderer.md` | Scène GPU persistante à mises à jour incrémentales, culling GPU en deux passes avec HZB, draws indirects et compaction, meshlets, visibility buffer | `t3dd_renderer`, `t3dd_geometry` |
-| `eclairage.md` | Matériaux décrits en données par un graphe de nœuds compilé en shader à la préparation des assets (DEC-052), appliqués en passe différée par tuiles ou par groupes, éclairage clusterisé, structure de la frame | `t3dd_material`, `t3dd_lighting` |
-| `upscaling.md` | Upscaler temporel maison, intégration des upscalers des constructeurs, résolution dynamique, vecteurs de mouvement | `t3dd_upscale` |
-| `niveaux-de-rendu.md` | Niveaux de rendu, sur le mécanisme de Trillion3D et avec notre propre échelle (DEC-071) : la table des valeurs par niveau, le choix automatique selon l'appareil, l'adaptation en cours de jeu, le changement à chaud, les budgets | `t3dd_render_levels` |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` | Scène GPU persistante à mises à jour incrémentales, culling GPU en deux passes avec HZB, draws indirects et compaction, meshlets, visibility buffer | `t3dd_renderer`, `t3dd_geometry` |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md` | Matériaux décrits en données par un graphe de nœuds compilé en shader à la préparation des assets (DEC-052), appliqués en passe différée par tuiles ou par groupes, éclairage clusterisé, structure de la frame | `t3dd_material`, `t3dd_lighting` |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md` | Upscaler temporel maison, intégration des upscalers des constructeurs, résolution dynamique, vecteurs de mouvement | `t3dd_upscale` |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` | Niveaux de rendu, sur le mécanisme de Trillion3D et avec notre propre échelle (DEC-071) : la table des valeurs par niveau, le choix automatique selon l'appareil, l'adaptation en cours de jeu, le changement à chaud, les budgets | `t3dd_render_levels` |
 
 ## Notions tirées de Trillion3D (DEC-057)
 
@@ -78,7 +78,7 @@ Trillion3D Desktop s'inspire :
 
 **Le mécanisme, pas l'échelle (DEC-071).** L'étude établit que l'échelle à cinq rangs,
 le découpage en groupes et plusieurs de leurs valeurs viennent de l'app de référence. Ils ne se
-reprennent pas : `niveaux-de-rendu.md` choisit le nombre de niveaux, leurs noms et leurs
+reprennent pas : `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` choisit le nombre de niveaux, leurs noms et leurs
 groupes, et mesure chaque valeur sur la machine de référence. Le tableau ci-dessus décrit
 Trillion3D ; il ne fixe rien pour le moteur.
 
@@ -88,7 +88,7 @@ niveau le plus bas coupe toutes les ombres alors que son aide en promet ; aucune
 de coûts par niveau n'est publiée ; aucun outil ne permet à un agent de choisir un
 préréglage ou de lancer la mesure.
 
-Ce que `niveaux-de-rendu.md` ajoute pour un ordinateur (T3D-2) : des niveaux au-dessus
+Ce que `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` ajoute pour un ordinateur (T3D-2) : des niveaux au-dessus
 du plus haut niveau de Trillion3D si le matériel le permet, les écrans à haute fréquence,
 plusieurs API graphiques, et un coût mesuré par niveau sur la machine de référence. Chaque
 valeur d'un niveau reste un réglage modifiable (règle n°4).
@@ -102,12 +102,12 @@ de l'upscaling.
 
 Ce que les designs de P3 doivent préparer pour autant :
 
-- `eclairage.md` décrit la structure de la frame en y réservant la place des ombres, du
+- `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md` décrit la structure de la frame en y réservant la place des ombres, du
   ciel, des surfaces transparentes et de la chaîne finale, pour que P3c s'y branche sans
   la refaire ;
-- `renderer.md` dit comment une vue supplémentaire (une vue d'ombre, une seconde vue
+- `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` dit comment une vue supplémentaire (une vue d'ombre, une seconde vue
   d'éditeur) réutilise la scène GPU et le culling ;
-- `renderer.md` dit aussi comment un dessin en peu de lots, hors de la scène 3D, passe
+- `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` dit aussi comment un dessin en peu de lots, hors de la scène 3D, passe
   par le renderer : l'interface de P3b s'en sert.
 
 ## Défauts visés
