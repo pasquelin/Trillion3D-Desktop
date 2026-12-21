@@ -987,13 +987,9 @@ impl OutputStage for PresentStage {
             Some(ImageLoss::LendRefused | ImageLoss::Retaken) => Some(LostReason::ImageOverlap),
             Some(ImageLoss::PassFault | ImageLoss::Interrupted) => Some(LostReason::ImageAborted),
             // It went to its end; its notice may never have left.
-            None
-            | Some(
-                ImageLoss::Incomplete
-                | ImageLoss::CommandFault
-                | ImageLoss::NotResidentYet
-                | ImageLoss::PathBlocked,
-            ) if failed => Some(LostReason::ImageAborted),
+            ended if failed && ended.is_none_or(ImageLoss::went_to_its_end) => {
+                Some(LostReason::ImageAborted)
+            }
             // Its notice left: it shows, and counts against its form.
             Some(ImageLoss::CommandFault) => None,
             Some(ImageLoss::Incomplete | ImageLoss::NotResidentYet | ImageLoss::PathBlocked) => {
