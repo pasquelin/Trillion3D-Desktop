@@ -509,26 +509,26 @@ fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
 /// A project that holds nothing of the room.
 const ROOMLESS: &str = "format = \"t3dd.settings.v1\"\n";
 
-/// What `say` reads of the service after each service batch of a write of `value` to `name` in
-/// the project, in their order; the write is done or unchanged.
+/// What `say` reads of the service after each service batch of the call of `command`, in their
+/// order; the call is done or unchanged.
 #[track_caller]
-fn project_waits_of<T>(
+fn waits_of_call<T>(
     host: &mut Host,
-    name: &str,
-    value: &str,
+    (command, args): (&str, &str),
     mut say: impl FnMut(&SettingsService, &mut Vec<T>),
 ) -> Vec<T> {
     let mut said = Vec::new();
-    let written = host.run_watching(
-        ProjectSetCommand::NAME,
-        &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
-        &mut |service| say(service, &mut said),
-    );
+    let written = host.run_watching(command, args, &mut |service| say(service, &mut said));
     assert!(
         matches!(written.status, Status::Done | Status::Unchanged),
         "{written:?}"
     );
     said
+}
+
+/// The arguments of `setting.project.set` that write `value` to `name`.
+fn project_value(name: &str, value: &str) -> String {
+    format!(r#"{{"name":"{name}","value":"{value}"}}"#)
 }
 
 /// Says `target` reloaded, in `track` (`None`: the common value), and settles.
@@ -542,11 +542,11 @@ fn say_reloaded(host: &mut Host, target: ReloadTarget, track: Option<TrackId>) {
     host.settle();
 }
 
-/// The values of `room.lots` each service batch of a write of `value` to the project said
-/// waiting for the reload of the room (`None`: its wait ended), in their order.
+/// The values of `room.lots` each service batch of the call of `command` said waiting for the
+/// reload of the room (`None`: its wait ended), in their order.
 #[track_caller]
-fn room_waits_of(host: &mut Host, value: &str) -> Vec<Option<u64>> {
-    project_waits_of(host, "room.lots", value, |service, said| {
+fn room_waits_of_call(host: &mut Host, command: &str, args: &str) -> Vec<Option<u64>> {
+    waits_of_call(host, (command, args), |service, said| {
         said.extend(
             service
                 .pending_common_reloads(ROOM_RELOAD)
@@ -554,6 +554,39 @@ fn room_waits_of(host: &mut Host, value: &str) -> Vec<Option<u64>> {
                 .map(|wait| wait.value.as_ref().and_then(SettingValue::as_unsigned)),
         );
     })
+}
+
+/// What `room_waits_of_call` reads of a write of `value` to the project.
+#[track_caller]
+fn room_waits_of(host: &mut Host, value: &str) -> Vec<Option<u64>> {
+    room_waits_of_call(
+        host,
+        ProjectSetCommand::NAME,
+        &project_value("room.lots", value),
+    )
+}
+
+/// The call of `command` made twice, then once more with the room reloaded in between: the wait
+/// of `room.lots` at 9 is said by the first, said again by the second, whose value is the same,
+/// and nothing is said of the value in force.
+#[track_caller]
+fn the_same_write_says_its_wait_again(host: &mut Host, command: &str, args: &str) {
+    assert_eq!(
+        room_waits_of_call(host, command, args),
+        [Some(9)],
+        "the wait begins"
+    );
+    // The host never says the room reloaded, as a reload refused: written again the same.
+    assert_eq!(
+        room_waits_of_call(host, command, args),
+        [Some(9)],
+        "the wait is said again"
+    );
+    say_reloaded(host, ROOM_RELOAD, None);
+    assert!(
+        room_waits_of_call(host, command, args).is_empty(),
+        "a value in force written again asks nothing"
+    );
 }
 
 /// A value of the project that waits for the reload of its resource, written again the same:
@@ -594,7 +627,8 @@ fn a_value_that_waits_written_again_to_the_project_is_said_again() -> Outcome {
 /// waiting for the reload of the shelves of a track (`None`: its wait ended), in their order.
 #[track_caller]
 fn shelf_waits_of(host: &mut Host, value: &str) -> Vec<(TrackId, Option<u64>)> {
-    project_waits_of(host, "room.shelves", value, |service, said| {
+    let args = project_value("room.shelves", value);
+    waits_of_call(host, (ProjectSetCommand::NAME, &args), |service, said| {
         said.extend(service.pending_reloads(SHELVES_RELOAD).iter().map(|wait| {
             (
                 wait.track,
@@ -632,6 +666,111 @@ fn a_value_that_waits_in_a_track_written_again_to_the_project_is_said_again() ->
         "a value in force written again asks nothing"
     );
     Ok(())
+}
+
+/// A value of a platform that applies, written again the same by `setting.platform.set` while it
+/// waits for the reload of its resource. Fault seen failing: only a direct entry of the project
+/// said its wait again.
+#[test]
+fn a_value_that_waits_written_again_to_a_platform_is_said_again() {
+    let mut host = Host::new(Start {
+        project: Some(ROOMLESS),
+        room: true,
+        ..Start::default()
+    });
+    for (command, args) in [
+        (
+            PlatformCreateCommand::NAME,
+            r#"{"platform":"small","conditions":[{"fact":"os","equals":"macos"}]}"#,
+        ),
+        (
+            FactSimulateCommand::NAME,
+            r#"{"facts":[{"name":"os","value":"macos"}]}"#,
+        ),
+    ] {
+        let done = host.run(command, args);
+        assert_eq!(done.status, Status::Done, "{done:?}");
+    }
+    the_same_write_says_its_wait_again(
+        &mut host,
+        PlatformSetCommand::NAME,
+        r#"{"platform":"small","name":"room.lots","value":"9"}"#,
+    );
+}
+
+/// A project that chooses the free profile `night`, which sets nothing of the room.
+const NIGHT: &str = "format = \"t3dd.settings.v1\"\n\n[select]\n\"calls.night\" = true\n\n[profiles.night.night]\n\"calls.detail\" = 3\n";
+
+/// The write of 9 lots in the profile `night`.
+const NIGHT_LOTS: &str =
+    r#"{"selector":"calls.night","profile":"night","values":[{"name":"room.lots","value":"9"}]}"#;
+
+/// A value of a profile the project chooses, written again the same by `setting.profile.set`
+/// while it waits for the reload of its resource. Fault seen failing: only a direct entry of the
+/// project said its wait again.
+#[test]
+fn a_value_that_waits_written_again_to_a_profile_is_said_again() {
+    let mut host = Host::new(Start {
+        project: Some(NIGHT),
+        room: true,
+        ..Start::default()
+    });
+    the_same_write_says_its_wait_again(&mut host, ProfileSetCommand::NAME, NIGHT_LOTS);
+}
+
+/// A value masked is not the one that waits: a profile written again the same under a session
+/// value that waits says nothing of it. Fault it would catch: a wait said again for a value
+/// another place gives.
+#[test]
+fn a_profile_written_again_under_a_session_value_says_nothing() {
+    let mut host = Host::new(Start {
+        project: Some(NIGHT),
+        room: true,
+        ..Start::default()
+    });
+    let lots = room_waits_of_call(&mut host, ProfileSetCommand::NAME, NIGHT_LOTS);
+    assert_eq!(lots, [Some(9)], "the wait begins");
+    let args = project_value("room.lots", "12");
+    let lots = room_waits_of_call(&mut host, SetCommand::NAME, &args);
+    assert_eq!(lots, [Some(12)], "the session gives another value");
+    let lots = room_waits_of_call(&mut host, ProfileSetCommand::NAME, NIGHT_LOTS);
+    assert!(lots.is_empty(), "the value that waits is the session's");
+}
+
+/// A value of the session that waits for the reload of its resource, saved by `setting.save`
+/// where the same value is written already, or not, moved out of the session or kept in it: each
+/// save writes the value that waits, and says its wait again. Once in force, a save says nothing.
+/// Faults seen failing: the wait looked for before the session gave the value up, or in the file
+/// alone while the session kept it.
+#[test]
+fn a_value_that_waits_saved_the_same_is_said_again() {
+    let set = project_value("room.lots", "9");
+    for to in ["project", "user"] {
+        for keep in [true, false] {
+            let mut host = Host::new(Start {
+                project: Some(ROOMLESS),
+                room: true,
+                user_place: true,
+                ..Start::default()
+            });
+            let save = format!(r#"{{"names":["room.lots"],"to":"{to}","keep_in_session":{keep}}}"#);
+            let begins = room_waits_of_call(&mut host, SetCommand::NAME, &set);
+            assert_eq!(begins, [Some(9)], "to {to}, kept {keep}: the wait begins");
+            // The first save writes the value in the file; the second finds it there.
+            for round in ["written", "the same"] {
+                let said = room_waits_of_call(&mut host, SaveCommand::NAME, &save);
+                assert_eq!(said, [Some(9)], "to {to}, kept {keep}: {round}");
+                let again = host.run(SetCommand::NAME, &set);
+                assert!(
+                    matches!(again.status, Status::Done | Status::Unchanged),
+                    "{again:?}"
+                );
+            }
+            say_reloaded(&mut host, ROOM_RELOAD, None);
+            let said = room_waits_of_call(&mut host, SaveCommand::NAME, &save);
+            assert!(said.is_empty(), "to {to}, kept {keep}: in force, {said:?}");
+        }
+    }
 }
 
 /// A name addressed to a track is refused by `setting.project.set` before any file is written:

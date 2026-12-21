@@ -292,7 +292,12 @@ in their profile. A session value (a test, the CI) changes nothing in the profil
 
 - **next step**: at the next step of each world, and at the next image of the renderer;
 - **reload**: when the named resource, the scene or the module is loaded again, or when the
-  program restarts; until then the setting reports both the running and the waiting value;
+  program restarts; until then the setting reports both the running and the waiting value.
+  When the reload was refused, write the value again, the same or another: it is asked once
+  more. Every command that writes a value does so (`setting.set`, `setting.user.set`,
+  `setting.project.set`, `setting.all_projects.set`, `setting.platform.set`,
+  `setting.profile.set`, `setting.save`), as long as the waiting value is the one written. A
+  value already in force, or hidden by a stronger one, asks nothing;
 - **build**: fixed when the program is built; it is read, never written while the program runs,
   and no file can set it. `setting.get` and the editor show the value this program was built
   with, read-only. When it is not the default, its position is `default, by the build`;

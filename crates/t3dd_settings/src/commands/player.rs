@@ -268,23 +268,24 @@ pub(crate) fn save_to_user(
                     service.note_refused(&cleared.refused);
                 }
             }
+            posed.retain(|key| !refused_keys.contains(key));
+            let aim = Aim::Direct(crate::Position::direct(Source::User, false));
+            for &key in &posed {
+                service.say_saved_waits_again(call, key, aim);
+            }
             // What the values saved say once the session gave them up, as any write
             // (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): masked when the session keeps them.
             // Judged on the common row alone, no state of another row built.
             let registry = service.registry();
             let mut texts = ValueTexts::new(registry.decl_index());
-            let aim = Aim::Direct(crate::Position::direct(Source::User, false));
-            let said = posed
-                .into_iter()
-                .filter(|key| !refused_keys.contains(key))
-                .fold(Said::default(), |said, key| {
-                    said.and(written_said(
-                        registry,
-                        &mut texts,
-                        (key, Address::Common),
-                        aim,
-                    ))
-                });
+            let said = posed.into_iter().fold(Said::default(), |said, key| {
+                said.and(written_said(
+                    registry,
+                    &mut texts,
+                    (key, Address::Common),
+                    aim,
+                ))
+            });
             Ok((saved, said))
         })
         .map_err(|_| no_service())??;
