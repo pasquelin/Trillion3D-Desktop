@@ -5389,7 +5389,14 @@ impl FrameConductor {
         let mut at = 0;
         while let Some(retired) = self.retired.get_mut(at) {
             if retired.released {
-                at += 1;
+                if self.main_track.is_some() {
+                    at += 1;
+                } else {
+                    // No lot of service of a main track may take it: dropped here, as a port a
+                    // stage added replaces (off the steady state).
+                    let _ = self.retired.swap_remove(at);
+                    self.retired_released = self.retired_released.saturating_sub(1);
+                }
             } else if let Some(back) = retired.port.take() {
                 retired.flight = retired.flight.saturating_sub(1);
                 returned += 1;

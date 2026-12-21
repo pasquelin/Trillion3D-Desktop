@@ -14,15 +14,18 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::StatusBoard;
+use t3dd_frame::conductor::TrackGraphs;
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
+use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::TrackState;
 
 use super::lots::with_refused_track;
 use crate::l2_common::{
-    IMAGE_60, Probe, Rig, STEP_120, ServiceScript, idle_service, images_made, main_service,
-    service_lots, settle_but_held, within,
+    IMAGE_60, Probe, Rig, STEP_120, ServiceScript, idle_service, images_made, main_graph,
+    main_service, service_lots, settle_but_held, spec, step_graph, within, world,
 };
 
 #[test]
@@ -349,6 +352,60 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
         assert_eq!(free, grown, "every slot came home");
         assert!(images_made(&rig, master) > 50);
         assert!(wall_images.images_count() > 0);
+    });
+}
+
+/// A stage added while an image is out, with no main track: the port of end replaced is let go
+/// once its image came back, since no lot of service of a main track may carry it away. Fault
+/// caught: a port kept until the conductor closes, one more at each stage added.
+#[test]
+fn a_port_replaced_without_a_main_track_is_let_go_at_its_return() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        // Its graph of service is not the main one: no lot of service of a main track leaves.
+        let graphs = TrackGraphs {
+            step: step_graph(&rig.scheduler, &probe),
+            service: ServiceGraph {
+                main: false,
+                ..main_graph(idle_service(&rig.scheduler))
+            },
+            more: Vec::new(),
+        };
+        let spec = spec("l2.no_main", Rate::whole(120), StepMode::Fixed, false);
+        if let Err(error) = rig
+            .conductor
+            .add_track(&rig.scheduler, spec, world(), graphs)
+        {
+            panic!("the track is added: {error}");
+        }
+        let start = rig.conductor.time();
+        let (images, _) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
+        let mut now = start.0;
+        for _ in 0..10 {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+        }
+        let held = Lift::holding(&images.hold);
+        now += STEP_120;
+        let out = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            rig.cycle(Nanos(now));
+            rig.conductor.in_flight() >= 1
+        });
+        assert!(out, "no image out");
+        let _ = rig.add_image_stage(name_key("wall"), 60, start);
+        assert_eq!(rig.conductor.main_track(), None);
+        assert_eq!(rig.conductor.ports_replaced(), 1, "the port before is out");
+        drop(held);
+        for _ in 0..4 {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+        }
+        assert_eq!(
+            rig.conductor.ports_replaced(),
+            0,
+            "the port before is let go"
+        );
     });
 }
 
