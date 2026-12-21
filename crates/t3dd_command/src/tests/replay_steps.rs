@@ -347,7 +347,10 @@ fn a_track_opened_again_starts_its_lines_at_its_first_step() -> Outcome {
             break;
         }
     }
-    assert!(run.is_done(), "the line after waits the steps of the old table");
+    assert!(
+        run.is_done(),
+        "the line after waits the steps of the old table"
+    );
     assert_eq!(other.world.value, 5);
     run.end(&registry);
     Ok(())

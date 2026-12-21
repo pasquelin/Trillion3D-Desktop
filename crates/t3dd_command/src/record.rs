@@ -2290,9 +2290,11 @@ impl ScriptRun {
 
 /// The step `track` plays next, as its boundary counts it; `None` while it is not open.
 fn played_next(registry: &Registry, track: TrackId) -> Option<u64> {
-    registry
-        .track(track)
-        .map(|inbound| inbound.next_tick.load(core::sync::atomic::Ordering::Acquire))
+    registry.track(track).map(|inbound| {
+        inbound
+            .next_tick
+            .load(core::sync::atomic::Ordering::Acquire)
+    })
 }
 
 /// The track whose steps pace the call line `call`: the main one for a global command of the
