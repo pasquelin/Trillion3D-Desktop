@@ -12,7 +12,9 @@ use t3dd_settings::commands::forms::{
     CheckResult, DiffResult, FileWritten, MigrateResult, ProfileRow, SelectorList, SelectorRow,
 };
 
-use crate::host::{Host, Start, project_path, queued, reloaded_unchanged, schema_path_host, value};
+use crate::host::{
+    Host, ROOM_RELOAD, Start, project_path, queued, reloaded_unchanged, schema_path_host, value,
+};
 use crate::plain_hosts::project_host;
 use crate::surface::{outweighing_warned, plan_changes};
 use t3dd_settings::PROJECT_FILE;
@@ -24,6 +26,7 @@ use t3dd_settings::commands::commands::{
     ProfileSetCommand, ProjectClearCommand, ProjectSetCommand, SaveCommand, SelectorListCommand,
     SetCommand, UserSetCommand,
 };
+use t3dd_settings::{Reloaded, SettingValue, SettingsEntry};
 
 /// A project that orders its platforms and holds a profile of the tier.
 const SHAPED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n\n[platforms]\norder = [\"small\"]\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 6\n";
@@ -498,6 +501,73 @@ fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
     let migrate = migrate.result_as::<MigrateResult>().ok_or("the report")?;
     assert!(migrate.file.files.is_empty(), "{migrate:?}");
     assert_eq!(host.kept_copies(), before);
+    Ok(())
+}
+
+/// A project that holds nothing of the room.
+const ROOMLESS: &str = "format = \"t3dd.settings.v1\"\n";
+
+/// The values of `room.lots` each service batch of a write of `value` to the project said
+/// waiting for the reload of the room (`None`: its wait ended), in their order.
+#[track_caller]
+fn room_waits_of(host: &mut Host, value: &str) -> Vec<Option<u64>> {
+    let mut said = Vec::new();
+    let written = host.run_watching(
+        ProjectSetCommand::NAME,
+        &format!(r#"{{"name":"room.lots","value":"{value}"}}"#),
+        &mut |service| {
+            said.extend(
+                service
+                    .pending_common_reloads(ROOM_RELOAD)
+                    .iter()
+                    .map(|wait| wait.value.as_ref().and_then(SettingValue::as_unsigned)),
+            );
+        },
+    );
+    assert!(
+        matches!(written.status, Status::Done | Status::Unchanged),
+        "{written:?}"
+    );
+    said
+}
+
+/// A value of the project that waits for the reload of its resource, written again the same:
+/// the file is not written nor swapped, but the batch of the write says the wait again, so that
+/// what reloads the resource tries once more (a reload it refused). Once in force, the same
+/// value written again says nothing. Faults seen failing: the wait said once, never again, so a
+/// reload refused could be tried again only through another value.
+#[test]
+fn a_value_that_waits_written_again_to_the_project_is_said_again() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(ROOMLESS),
+        room: true,
+        ..Start::default()
+    });
+    assert_eq!(room_waits_of(&mut host, "9"), [Some(9)], "the wait begins");
+    // The host never says the room reloaded, as a reload refused: written again the same.
+    let file = host.file(&project_path(PROJECT_FILE));
+    assert_eq!(
+        room_waits_of(&mut host, "9"),
+        [Some(9)],
+        "the wait is said again"
+    );
+    assert_eq!(
+        host.file(&project_path(PROJECT_FILE)),
+        file,
+        "the file is not written again"
+    );
+    // The room reloaded: the value in force, written again the same, waits for nothing.
+    let reloaded = SettingsEntry::Reloaded(Reloaded {
+        target: ROOM_RELOAD,
+        module: None,
+        track: None,
+    });
+    assert!(host.lent.0.push(reloaded).is_ok());
+    host.settle();
+    assert!(
+        room_waits_of(&mut host, "9").is_empty(),
+        "a value in force written again asks nothing"
+    );
     Ok(())
 }
 

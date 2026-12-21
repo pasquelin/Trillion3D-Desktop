@@ -425,6 +425,26 @@ pub struct SimSettings {
     pub gravity: bool,
 }
 
+/// The module of the value that waits for its reload.
+pub const ROOM_MODULE: ModuleName = ModuleName("room");
+
+/// The resource `room.lots` waits for.
+pub const ROOM_RELOAD: t3dd_settings::ReloadTarget = t3dd_settings::ReloadTarget::Resource("room");
+
+/// A value of the project that takes effect at the reload of its resource, as a room reserved
+/// again: until the host says it reloaded, the value waits.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "room.settings", version = 1, default)]
+#[settings(domain = "room", group = none)]
+pub struct RoomSettings {
+    /// The lots the room holds.
+    #[reflect(range(1..=64), unit = "count(lots)")]
+    #[setting(default = 4, machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("room"), reason = "the room is reserved again"))]
+    pub lots: u32,
+}
+
 /// The module of the value and its floor.
 pub const FLOOR_MODULE: ModuleName = ModuleName("floor");
 
@@ -599,6 +619,8 @@ pub struct Start {
     pub tilted: bool,
     /// Whether the host declares settings of the build (`ForgedSettings`).
     pub forged: bool,
+    /// Whether the host declares a value that waits for its reload (`RoomSettings`).
+    pub room: bool,
     /// The profile of the host; development when not said.
     pub profile: Option<HostProfile>,
     /// Whether the system gives a folder of configuration (`os.user_config_dir`): the place of
@@ -685,6 +707,9 @@ impl Host {
         }
         if start.forged {
             builder.add_set(FORGED_MODULE, ForgedSettings::DECL)?;
+        }
+        if start.room {
+            builder.add_set(ROOM_MODULE, RoomSettings::DECL)?;
         }
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.
@@ -916,8 +941,15 @@ impl Host {
     /// Service batches, the operations of storage answered later and the jobs, until nothing
     /// moves: every call answered. A test that never calms fails.
     pub fn settle(&mut self) {
+        self.settle_watching(&mut |_| {});
+    }
+
+    /// [`Host::settle`], `watch` shown the service after each of its service batches: what a
+    /// batch said, which the next one releases.
+    pub fn settle_watching(&mut self, watch: &mut dyn FnMut(&SettingsService)) {
         for _ in 0..SETTLE_ROUNDS {
             self.lot();
+            watch(&self.lent.0);
             let released = self.storage.release();
             self.answered_later += released;
             let woken = self.commands.service_storage();
@@ -962,6 +994,18 @@ impl Host {
         }
     }
 
+    /// Calls, settles with `watch` shown the service after each service batch
+    /// ([`Host::settle_watching`]), and gives the final answer.
+    pub fn run_watching(
+        &mut self,
+        name: &str,
+        args: &str,
+        watch: &mut dyn FnMut(&SettingsService),
+    ) -> Envelope {
+        let ticket = self.call(name, args);
+        self.settled_watching(ticket, watch)
+    }
+
     /// Calls, settles, and gives the final answer.
     pub fn run(&mut self, name: &str, args: &str) -> Envelope {
         let ticket = self.call(name, args);
@@ -976,10 +1020,19 @@ impl Host {
 
     /// The final answer of a call: at once, or once everything settled.
     pub fn settled(&mut self, ticket: CallTicket) -> Envelope {
+        self.settled_watching(ticket, &mut |_| {})
+    }
+
+    /// [`Host::settled`], `watch` shown the service after each service batch.
+    pub fn settled_watching(
+        &mut self,
+        ticket: CallTicket,
+        watch: &mut dyn FnMut(&SettingsService),
+    ) -> Envelope {
         match ticket {
             CallTicket::Ready(envelope) => *envelope,
             CallTicket::Queued(invocation) => {
-                self.settle();
+                self.settle_watching(watch);
                 self.answer(invocation)
             }
         }
