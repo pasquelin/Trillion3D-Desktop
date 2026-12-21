@@ -16,7 +16,7 @@ spec de navigation du chantier des PNJ.
 |----------|-----------------|---------|
 | `EX-1` temps exact à 23,976, 24, 25, 29,97, 30, 48, 50, 59,94, 60, 120 sur 24 h | instants en `RationalTime` (`core.md` §3.13, déjà validé) ; aucune image perdue ni déplacée, prouvé sur une journée par `rate_instants_exact_over_a_day` (P1) ; ce design ajoute les instants d'obturateur à une cadence fille exacte | §3.4, §3.12 |
 | `EX-2` pas de débordement à 24,8 h ; plage dite | ticks en `i64` : à 24000/1001, 2⁶³ ticks valent environ 3,8 × 10¹⁷ s **[calcul]** ; la plage admise d'une séquence est bornée par `sequence.range.max_hours` (défaut 48 h) pour garder les produits croisés sous 64 bits dans le cas courant | §3.4 |
-| `EX-3` point d'écriture déclaré ; une écriture tardive ne l'écrase pas en silence | système `sequence.write` placé **avant** `anim` et `physics` (DEC-357) par les contraintes d'ordre de module de `frame.md` (A13.88) ; une écriture plus tardive sur un champ piloté se voit par `sequence.verify_writes` | §3.5 |
+| `EX-3` point d'écriture déclaré ; une écriture tardive ne l'écrase pas en silence | système `sequence.write` placé **avant** `anim` et `physics` (DEC-357) par les contraintes d'ordre de module de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (A13.88) ; une écriture plus tardive sur un champ piloté se voit par `sequence.verify_writes` | §3.5 |
 | `EX-4` événements triés, ordre stable, deux sens, aucun doublon au saut, aucun perdu à la boucle | clé d'ordre totale (instant, rang de piste aplatie, rang de clé) ; intervalle semi-ouvert ; saut muet ; boucles franchies comptées et toutes émises | §3.6 |
 | `EX-5` état d'avant rendu à l'arrêt, par propriété, sans écrire le document | tampon `PriorValues` par canal piloté, rempli à la première écriture ; mode de fin `keep` ou `restore` par lecteur ; le document n'est jamais écrit (019 EX-36) | §3.5 |
 | `EX-6` profondeur et cycles des sous-séquences | profondeur bornée par `sequence.subsequence.max_depth` (défaut 16) ; cycle refusé à l'édition **et** au chargement par un parcours en profondeur | §3.4 |
@@ -25,10 +25,10 @@ spec de navigation du chantier des PNJ.
 | `EX-9` vue d'un joueur local nommé ; plusieurs vues | un plan vise une vue réglable, la première par défaut (DEC-357) ; une table des plans à l'antenne par vue | §3.8 |
 | `EX-10` séquence du serveur rejouée chez les clients au même temps ; écart toléré en réglage | l'état de transport est une donnée prédite du monde (DEC-136) ; le temps de séquence est une fonction pure de cet état et du pas ; `sequence.net.max_correction_ms` borne le recalage d'un client arrivé en retard | §3.7 |
 | `EX-11` rien en pause ou arrêtée ; zéro allocation | aucun système dans le graphe sans lecteur actif ; en pause, une comparaison par lecteur ; tampons réservés à la lecture | §3.5, §6 |
-| `EX-12` phases coûteuses sous budget, défaut déclaré | la compilation se fait hors du pas, par la commande d'édition ; l'arrivée d'objets apportés passe par la projection de `scene.md` sous `sequence.spawn.budget_per_step_us` | §3.3, §3.5 |
+| `EX-12` phases coûteuses sous budget, défaut déclaré | la compilation se fait hors du pas, par la commande d'édition ; l'arrivée d'objets apportés passe par la projection de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` sous `sequence.spawn.budget_per_step_us` | §3.3, §3.5 |
 | `EX-13` film sans l'historique du jeu ; même instant, même image ; effets à état préchauffés dans un historique propre | évaluation pure à l'instant sur un monde isolé (DEC-357) ; régimes d'état déclarées (DEC-358) ; passe d'état qui écrit des points de contrôle | §3.10, §3.11 |
 | `EX-14` reprise sans refaire les images écrites, vérifiée | manifeste d'images, écriture par `persist` (P1), recette dans l'en-tête ; reprise à l'image (DEC-357) | §3.14 |
-| `EX-15` aucun réglage forcé par variable globale ; profil de qualité propre | le travail porte ses réglages à la portée `output` de son étage (`frame.md` §3.16 point 5) et le niveau de rendu du film (DEC-348) ; rien n'est écrit dans les réglages globaux | §3.10 |
+| `EX-15` aucun réglage forcé par variable globale ; profil de qualité propre | le travail porte ses réglages à la portée `output` de son étage (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 5) et le niveau de rendu du film (DEC-348) ; rien n'est écrit dans les réglages globaux | §3.10 |
 | `EX-16` toutes les plateformes à carte graphique ; chaque sortie vidéo dit sa plateforme ; repli visible ; un chemin lancé sans fenêtre | un seul chemin : un processus de film sans fenêtre ; suites d'images partout ; vidéo par l'encodeur du système ; repli dit par `film.encoders.list` et dans le résultat du travail | §3.16 |
 | `EX-24` modules au choix ; tout est commande | modules `sequence` et `film` (DEC-101) ; surface complète | §3.1, §9 |
 
@@ -39,7 +39,7 @@ spec de navigation du chantier des PNJ.
 | `Q-1` portée | tranchée par DEC-357 : la navigation sort du dossier ; ce design couvre séquenceur et film | — |
 | `Q-2` étage d'écriture | DEC-357 : avant l'animation et la physique, à un point déclaré ; après elle écrivent seulement les systèmes qui lisent ses sorties (animation, physique, caméra) | §3.5 |
 | `Q-3` copie ou scène vivante | DEC-357 et DEC-335 : une copie d'évaluation ; dans l'éditeur, un monde secondaire projeté ; en jeu, le monde du jeu, jamais le document ; à l'arrêt, le mode de fin décide | §3.5 |
-| `Q-4` pistes de la première version | quatre genres de piste à courbe, déjà au format de `scene.md` (propriété, événement, commande datée, son) et trois genres de section (clip de squelette de 019, plan, sous-séquence) ; les objets apportés par la séquence sont des objets du document | §3.2 |
+| `Q-4` pistes de la première version | quatre genres de piste à courbe, déjà au format de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (propriété, événement, commande datée, son) et trois genres de section (clip de squelette de 019, plan, sous-séquence) ; les objets apportés par la séquence sont des objets du document | §3.2 |
 | `Q-5` profondeur et cycles | 16 par défaut, réglable ; refus à l'édition et au chargement ; coût d'exécution indépendant de la profondeur (une transformation affine par section, composée à la compilation) | §3.4 |
 | `Q-6` vue d'un plan | DEC-357 : vue réglable, la première par défaut | §3.8 |
 | `Q-7` ordre à instant égal | (instant, rang de piste aplatie, rang de clé) ; en arrière, l'ordre exactement inverse | §3.6 |
@@ -53,7 +53,7 @@ spec de navigation du chantier des PNJ.
 |----------|-----------------|---------|
 | T3D EX-1 une horloge, pistes, plans, événements, sons, sous-séquences, squelette | une tête par lecteur ; sept genres (§3.2) | §3.2 |
 | T3D EX-2 film à part, façon de le jouer à part | le document ne porte aucun réglage de lecture ; le composant `SequencePlayer` d'un objet de la scène les porte | §3.2, §3.7 |
-| T3D EX-3 temps entier ; la cadence ne déplace aucune clé | ticks entiers d'une `Rate` par courbe (`scene.md` §3.20) ; changer la cadence d'affichage ne touche aucune clé | §3.4 |
+| T3D EX-3 temps entier ; la cadence ne déplace aucune clé | ticks entiers d'une `Rate` par courbe (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20) ; changer la cadence d'affichage ne touche aucune clé | §3.4 |
 | T3D EX-4 saut muet ; balayage sans doublon ; règle de départ | §3.6 : la tête qui saute n'émet rien (019 §3.41) ; l'instant de départ est inclus seulement au départ, après un saut ou au tour | §3.6 |
 | T3D EX-5 fin à la demande, aussi en pause | `sequence.finish` : la tête va à la fin, émet les événements du chemin, puis tient ou rend | §3.7 |
 | T3D EX-6 remplacer les pistes en gardant la tête | un plan recompilé s'échange entre deux pas ; la tête reste ; aucun événement redit à l'instant courant | §3.3 |
@@ -70,12 +70,12 @@ spec de navigation du chantier des PNJ.
 | T3D EX-18 sous-séquences, objets apportés, visée, suivi, mise au point | sous-séquences et objets apportés : oui ; visée, suivi, mise au point : contraintes de caméra du plan (§3.8), évaluées après l'écriture, dans le même système | §3.2, §3.8 |
 | T3D EX-19 rien sans lecture ; zéro allocation ; banc de 200 pistes | §3.5 ; banc `bench/sequenceur-pistes` reprend le cas de 200 pistes en natif | §3.5, §12 |
 | T3D EX-20 une scène ou un essai par difficulté S1 à S19 et S22 | essais nommés `t3d_s<n>_…` (§12.3) | §12 |
-| T3D EX-21 tout geste est une commande ; historique borné | l'historique est celui de `commandes.md` (`history.max_bytes`, en octets) ; un glissement fusionne (`absorb`) | §9 |
+| T3D EX-21 tout geste est une commande ; historique borné | l'historique est celui de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`history.max_bytes`, en octets) ; un glissement fusionne (`absorb`) | §9 |
 | T3D EX-22 schéma publié | les champs animables viennent de la réflexion ; `sequence.fields {entity}` les liste avec type, défaut, bornes, sens | §9 |
 
 Questions de T3D : `Q-1` (compiler à chaque modification ou modifier en place) : compilation **par piste
 touchée**, hors du pas, la tête gardée (§3.3) ; les difficultés S1, S2 et S6 disparaissent (essais
-`t3d_s1_…`, `t3d_s2_…`, `t3d_s6_…`). `Q-2` (unité de temps) : rationnelle (`core.md`). `Q-3` (place dans
+`t3d_s1_…`, `t3d_s2_…`, `t3d_s6_…`). `Q-2` (unité de temps) : rationnelle (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). `Q-3` (place dans
 l'ordre) : avant l'animation et la physique (DEC-357). `Q-4` (qui possède la vue) : la table des plans
 par vue (§3.8). `Q-5` (corps simulé) : cible cinématique datée de 027. `Q-6` (biais) : ordre des pistes,
 aucun biais entier (DEC-335 Q-27) ; profondeur 16. `Q-8` (horloge audio) : aucune correction de dérive,
@@ -94,7 +94,7 @@ outil, le clip est une section, l'évaluation se fait sur une copie, la priorit�
 |-----------------|-----------------|---------|
 | 019 EX-37 transport, commandes nommées, état lisible | `sequence.play`, `pause`, `seek`, `step`, `shuttle`, `finish`, `range.set`, `marker.*` ; `sequence.status` | §3.7, §9 |
 | 019 EX-38 auto-clé, portées, défauts en un seul endroit | `sequence.autokey.mode` (`off`, `key`, `track`, `all`) et `sequence.autokey.scope` (`field`, `component`, `object`) : réglages d'**utilisateur**, jamais dans le document (019 ANI-F26) | §3.9, §9 |
-| 019 EX-39 interpolations, extrapolations, outils, un seul éditeur de courbes | genres et bords de `scene.md` §3.20, évalués par `t3dd_scene::evaluate_curve` (DEC-349) ; outils de courbes en commandes (§9) ; **un** panneau de courbes pour tous les documents | §3.9 |
+| 019 EX-39 interpolations, extrapolations, outils, un seul éditeur de courbes | genres et bords de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20, évalués par `t3dd_scene::evaluate_curve` (DEC-349) ; outils de courbes en commandes (§9) ; **un** panneau de courbes pour tous les documents | §3.9 |
 | 019 EX-43 plans en sous-séquences, échelle, boucle, coupures | genre de section `subsequence` et genre `shot` ; « plan suivant » est `sequence.shot.next` | §3.2, §3.8 |
 | 019 EX-44 rendu de séquence, un seul chemin, sans fenêtre, scène non enregistrée | §3.10 : un chemin, un processus sans fenêtre ; le document non enregistré part en octets par le transport de processus, sans disque | §3.10 |
 | 019 EX-45 toute action est une commande | §9 | §9 |
@@ -129,15 +129,15 @@ Chaque ligne est lue dans le design ou dans la crate cités. Ce design ne la ré
 | Chose | Où elle est | Ce que ce design en fait |
 |-------|-------------|--------------------------|
 | `Rate`, `RationalTime`, `Rounding`, `Timecode`, `TimecodeFormat` | `t3dd_base` (`crates/t3dd_base/src/rate.rs`) ; `core.md` §3.13 | tous les instants ; une cadence fille se fait par `Rate::new(num × m, den)`, refusée si elle déborde |
-| l'horloge `lockstep`, `sample_at`, `sample_many`, plusieurs étages de sortie, horloge extérieure | `frame.md` §3.16 points 2 à 5 (`002-boucle-d-image/007-…`) | les pas de la passe d'état ; les instants d'obturateur entre deux pas gardés ; un étage de sortie par travail |
+| l'horloge `lockstep`, `sample_at`, `sample_many`, plusieurs étages de sortie, horloge extérieure | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 points 2 à 5 (`002-boucle-d-image/007-…`) | les pas de la passe d'état ; les instants d'obturateur entre deux pas gardés ; un étage de sortie par travail |
 | `TimeBase`, `DateTarget::SequenceTime` | `t3dd_command` (`crates/t3dd_command/src/play.rs`) ; `commandes.md` §3.16 | une base de temps par lecteur actif ; pistes de commandes datées |
-| travaux de fond, `resumable = checkpoint`, `job.progress`, `job.cancel`, `job.pause`, `job.resume` | `commandes.md` §3.7.1 (`007-commandes-et-pilotage/005-…`) | le travail de film ; aucun verbe d'annulation ni de pause à nous |
+| travaux de fond, `resumable = checkpoint`, `job.progress`, `job.cancel`, `job.pause`, `job.resume` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1 (`007-commandes-et-pilotage/005-…`) | le travail de film ; aucun verbe d'annulation ni de pause à nous |
 | écriture sûre `persist` (temporaire, synchronisation `full`, renommage ; `File::sync_all` fait `F_FULLFSYNC` sur Apple) | `commandes.md` §3.4.1 (`004-…`) ; `crates/t3dd_command/src/persist.rs` | chaque image et chaque ligne du manifeste ; aucune écriture de fichier à nous |
-| la piste `[[object.track]]`, genres de courbe ouverts, `event`, `time_offset` et `time_scale` réservés, `load = "deferred"` | `scene.md` §3.20, §3.22.3 (`006-scenes-et-sauvegarde/007-…`) | le format du document de séquence, sans clé neuve |
+| la piste `[[object.track]]`, genres de courbe ouverts, `event`, `time_offset` et `time_scale` réservés, `load = "deferred"` | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20, §3.22.3 (`006-scenes-et-sauvegarde/007-…`) | le format du document de séquence, sans clé neuve |
 | l'évaluateur des courbes à clés | `t3dd_scene::evaluate_curve`, lot `animation-evaluateur-de-courbes` de 019 (DEC-349) | toute évaluation de courbe ; aucun second évaluateur |
-| la projection d'un document dans un monde, partielle | `scene.md` §3.15, §3.20 (`scene.projection.add`) | le monde d'évaluation de l'éditeur ; le monde isolé du film |
+| la projection d'un document dans un monde, partielle | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.15, §3.20 (`scene.projection.add`) | le monde d'évaluation de l'éditeur ; le monde isolé du film |
 | les mondes secondaires et leurs pistes de simulation | lots `mondes-graphe-de-pas`, `mondes-naissances` (P1, fusionnés) | monde d'évaluation ; monde du film |
-| la photo complète d'un monde, `capture_full`, `restore_full` | `ecs.md` §3.17.2 (option `full-photo`) | points de contrôle du régime `checkpointed` pour l'état rangé dans l'ECS |
+| la photo complète d'un monde, `capture_full`, `restore_full` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2 (option `full-photo`) | points de contrôle du régime `checkpointed` pour l'état rangé dans l'ECS |
 | le tirage unique Philox, `t3dd_math::draw` | `core.md` §3.16 point 2 | graine du travail ; point de pupille (par 024) ; jamais la gigue, qui est à 032 |
 | `ContentHash` (BLAKE3) | `t3dd_collections` | empreintes du manifeste et de la recette |
 | le genre de section « clip de squelette », la piste de squelette compilée, `KeyedLayer`, l'inertialisation d'entrée | 019 §3.36 à §3.41, §3.46 (`017-…`) | inscrit dans le registre ; ce design ne l'évalue pas |
@@ -157,7 +157,7 @@ Chaque ligne est lue dans le design ou dans la crate cités. Ce design ne la ré
 
 | Sujet | Propriétaire | Ce que ce design y ajoute |
 |-------|--------------|---------------------------|
-| format d'une piste et d'une courbe | `scene.md` (P1) | rien ; deux genres de courbe nommés (`section`), lus comme texte ouvert |
+| format d'une piste et d'une courbe | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (P1) | rien ; deux genres de courbe nommés (`section`), lus comme texte ouvert |
 | évaluation d'une courbe | `t3dd_scene::evaluate_curve` (019) | rien |
 | un outil de séquence et de clip ; clip = section | 019 (DEC-335) | le registre où le genre s'inscrit |
 | genre de section « clip de squelette », son programme | 019 | rien |
@@ -173,7 +173,7 @@ Chaque ligne est lue dans le design ou dans la crate cités. Ce design ne la ré
 | ordre stable, cache des particules | 026 | déclaration de régime (§3.11) |
 | régimes d'état, passe d'état, points de contrôle du film | **ce design** | tout |
 | travail de film, manifeste, recette, reprise, affinage, vérification | **ce design** | tout |
-| écriture sûre d'un fichier | `commandes.md` (`persist`) | rien |
+| écriture sûre d'un fichier | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`persist`) | rien |
 | écrivain EXR, PNG ; conteneur Matroska ; encodeurs du système | **ce design** | tout |
 | échange OpenTimelineIO | **ce design** (`T-EDI-17`) | tout |
 | export USD de l'animation | P4 (import et export, DEC-328) | rien |
@@ -267,7 +267,7 @@ sans objet ici (T3D §11). Les noms d'essai sont ceux de §12.
 |------------------------|-------------------|
 | état d'avant et mode de fin par section | `PriorValues` et mode de fin par lecteur et par piste (§3.5) |
 | courbes en cache par plage, lues en temps constant | le plan compilé garde, par canal, le dernier segment lu ; recherche par dichotomie seulement après un saut (§3.3) |
-| regroupement par intervalle de tick, budget | la cadence d'un lecteur est une `FamilyCadence` de `frame.md` §3.16 point 9 (`sequence_secondary`) |
+| regroupement par intervalle de tick, budget | la cadence d'un lecteur est une `FamilyCadence` de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9 (`sequence_secondary`) |
 | sens du temps, sauts, masque d'événements jusqu'à un instant | §3.6, `sequence.events.mute_until` |
 | sous-séquences avec décalage, échelle, déformation du temps | décalage et échelle rationnels ; déformation du temps par une courbe de temps (§3.4) |
 | autorité du serveur, recalage, lissage | état de transport prédit, temps pur (§3.7) |
