@@ -764,8 +764,12 @@ impl SlotChannels {
                 continue;
             };
             let older = kept.marks();
-            let other = newer.lanes.get(rank).and_then(Option::as_ref);
-            let joined = match other.filter(|other| !other.holds_nothing()) {
+            let joined = match newer
+                .lanes
+                .get(rank)
+                .and_then(Option::as_ref)
+                .filter(|other| !other.holds_nothing())
+            {
                 Some(other) => Marks::joined(older, other.marks(), held),
                 None => {
                     let key = if older.taken_by != 0 {
