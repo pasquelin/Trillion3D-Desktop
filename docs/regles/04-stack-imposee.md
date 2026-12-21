@@ -14,9 +14,9 @@ moteur (DEC-010).
 - Un graphe de matière est admis (DEC-052) : il décrit l'apparence d'une surface, en
   données, et se compile en shader à la préparation des assets.
 - Aucun C++ dans les projets, ni côté moteur ni côté jeu.
-- Exceptions accordées par le mainteneur : le module Jolt de la physique, partagé avec le web (DEC-296) ; les encodeurs C et C++ des textures, derrière un pont natif dans une crate-frontière (DEC-332) ; une couche minuscule en Swift et en Kotlin pour les achats intégrés et les paquets hébergés des boutiques, appelée par une crate-frontière (DEC-366).
+- Exceptions accordées par le mainteneur : le module Jolt de la physique, partagé avec le web (DEC-296) ; les encodeurs C et C++ des textures, derrière un pont natif dans une crate-frontière (DEC-332) ; une couche minuscule en Swift et en Kotlin pour les achats intégrés et les paquets hébergés des boutiques, appelée par une crate-frontière (DEC-366) ; le C tiers compilé par `cc` dans une crate-frontière : `mimalloc` et `blake3` (DEC-233), `zstd` (DEC-344).
 - Les shaders s'écrivent en Slang ou en Rust, au choix, par un réglage (DEC-026). Slang
-  est le seul langage admis en dehors de Rust, et celui des shaders du moteur (DEC-031).
+  est le seul langage de shader admis hors de Rust (DEC-031) ; les autres exceptions sont dans la liste ci-dessus.
 - Les bibliothèques tierces imposées par le brief restent ce qu'elles sont (meshoptimizer,
   Slang, mimalloc, Tracy sont écrits en C ou C++) : on les utilise par bindings, on n'écrit pas de C++ nous-mêmes.
 - Le seul script de lancement du dépôt est en bash : `tools/check.sh` (DEC-100, DEC-224),
@@ -59,7 +59,7 @@ sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
 | SIMD | `core::arch` / wide | `wide` 1 | Zlib OR Apache-2.0 OR MIT | P1 |
 | Profilage | Tracy, CPU et GPU, dès le premier commit | `tracy-client` 0.19 | MIT / Apache-2.0 | P0 |
 | Interface de l'éditeur | le brief imposait egui + egui_dock ; **remplacés** par le système d'interface du moteur (DEC-040), dans le style de Trillion3D (DEC-019) | aucune : `t3dd_ui` | — | P3b, P8 |
-| Mise en forme du texte | ajout : écritures complexes et de droite à gauche, pour l'éditeur et les jeux | bibliothèque en Rust à choisir dans `interface-de-jeu.md` ; licence de la liste blanche | à vérifier en P3b | P3b |
+| Mise en forme du texte | ajout : écritures complexes et de droite à gauche, pour l'éditeur et les jeux | pile de texte Parley : Fontique, HarfRust, Skrifa, ICU4X (T-UI-3, DEC-192) ; licence de la liste blanche | à vérifier en P3b | P3b |
 | Menus natifs | muda | `muda` 0.21 | Apache-2.0 OR MIT | P3b |
 | Dialogues natifs | rfd | `rfd` 0.18 | MIT | P3b |
 | Transport réseau | QUIC (quinn) ou UDP maison | `quinn` 0.11, sans son option `platform-verifier`, qui tire une dépendance sous CDLA-Permissive-2.0 (DEC-061) | MIT OR Apache-2.0 | P9 |
@@ -68,14 +68,14 @@ sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
 
 Le brief prévoyait un script sandboxé et un graphe visuel compilés vers WASM. Le graphe
 visuel est abandonné. wasmtime reste dans la stack pour une seule raison possible :
-exécuter du **code de jeu Rust compilé vers WASM**, isolé et rechargeable. Le design P7
-tranche entre code de jeu natif rechargé à chaud, code de jeu en WASM, ou les deux selon
-le contexte (développement, livraison, mods).
+exécuter du **code de jeu Rust compilé vers WASM**, isolé et rechargeable. Le choix est fait
+(T-JEU-1, DEC-203) : le code Rust se recharge sur le poste de développement, le code non
+fiable et les mods tournent en WASM, et le jeu livré est statique.
 
 Le web ajoute une raison (DEC-041) : pour l'export par Trillion3D, la logique de jeu est
 compilée en WebAssembly et exécutée par le navigateur. L'interface entre le jeu et le
-moteur doit donc exister des deux côtés. L'outil qui génère le pont vers la page est à
-choisir dans `export-web.md`.
+moteur doit donc exister des deux côtés. L'outil qui génère le pont vers la page est
+`wasm-bindgen` (T-WEB-10, DEC-212).
 
 ## Dépendances ajoutées par la règle n°3
 
@@ -154,7 +154,7 @@ résolution change avec le temps.
 |----------|--------------|
 | Toute dépendance GPL, LGPL, MPL ou CDLA, directe ou transitive : toute licence absente de la liste blanche (DEC-061) | `cargo deny check bans licenses sources` (étape `deny` de `tools/check.sh`), configuration `deny.toml`, avant chaque fusion de lot et en CI |
 | Tout code repris de l'app de référence | règle n°1, relecture de conformité, contrôle de conformité (`tools/check.sh conformity`) |
-| C++ ou script visuel dans les projets | le contrôle de conformité (`tools/check.sh conformity`) refuse les fichiers C et C++ dans le dépôt |
+| C++ ou script visuel dans les projets | le contrôle de conformité (`tools/check.sh conformity`) refuse les fichiers C et C++ dans le dépôt ; le C et le C++ admis par exception vivent hors du dépôt, dans une source épinglée à un commit (mainteneur, 2026-12-21) |
 | Tout nom venu de l'app de référence dans le moteur | contrôle de conformité (`tools/check.sh conformity`), section du vocabulaire |
 
 ## Ajouter ou changer une dépendance
@@ -182,11 +182,11 @@ résolution change avec le temps.
 
 ## SDK propriétaires
 
-DLSS, XeSS, Reflex, Anti-Lag 2, DirectStorage, Aftermath, FMOD et Wwise ont leurs propres
+DLSS, XeSS, Reflex, Anti-Lag 2, DirectStorage et Aftermath ont leurs propres
 licences. Aucune n'est GPL, mais chacune pose des conditions de redistribution : le design
 qui en intègre une cite sa licence et isole le SDK par un `cfg` de plateforme, pas par
 une feature Cargo : toute feature compile sur les trois systèmes, sauf celle marquée
 explicitement « propre à une plateforme » (DEC-099, DEC-117). Il dit aussi
-comment le code compile sur une machine qui n'a pas le SDK.
+comment le code compile sur une machine qui n'a pas le SDK. FMOD et Wwise : aucun pont (T-NON-22).
 Aucun de ces SDK n'est utilisable sur la machine de mesure, à l'exception des
 frameworks Apple (MetalFX, Metal IO), fournis par le système.

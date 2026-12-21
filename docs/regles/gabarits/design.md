@@ -20,7 +20,7 @@ Rappels impératifs :
   aussi ;
 - chaque dépendance a sa licence contrôlée sur toute sa chaîne : seules les licences de
   la liste blanche de `deny.toml` sont admises ;
-- le bloc « Validation » reste vide : seul le mainteneur le remplit.
+- le bloc « Validation » reste vide : seul le mainteneur le remplit, ou l'agent qui conduit par délégation (`CLAUDE.md`).
 Supprimer ce commentaire une fois le design rédigé.
 -->
 
@@ -253,9 +253,9 @@ Deux cas particuliers, à dire dans la même table :
   comme l'allocateur de test qui compte les allocations : chercher d'abord une
   bibliothèque éprouvée ; s'il n'en existe pas de convenable, demander une crate-frontière
   dédiée à ce seul point.
-- **Un gain de vitesse** (DEC-086) : seulement en dernier recours, avec la mesure
-  rejouable qui montre qu'aucun code sûr ni aucune bibliothèque éprouvée n'atteint le seuil
-  visé ; la crate-frontière est dédiée à ce seul point.
+- **Un gain de vitesse** (DEC-086, DEC-311) : il justifie un `unsafe` quand une mesure
+  rejouable montre qu'aucune voie sûre ne fait aussi bien, après la recherche écrite de
+  DEC-083. Alors la voie la plus rapide prime, dans une crate-frontière dédiée à ce seul point.
 
 | Crate-frontière demandée | Bibliothèque enveloppée | Recherche sur le web d'une solution sans `unsafe` (sources, date) | Pourquoi aucune piste trouvée ne convient | Appels enveloppés |
 |--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
@@ -304,7 +304,7 @@ repasse par le mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264).
 
 ## 16. Validation
 
-> Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
+> Réservé au mainteneur, et à l'agent qui conduit par délégation (`CLAUDE.md`). Un sous-agent ne le remplit jamais.
 
 - Statut :
 - Date :

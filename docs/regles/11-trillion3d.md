@@ -49,6 +49,8 @@ existe, avec ses valeurs et son journal des difficultés, puis liste des exigenc
 (`EX-#`) et des questions (`Q-#`). Ces exigences sont des **propositions de l'agent
 lecteur** : le design les pèse, il n'y est pas tenu.
 
+Les noms en `….md` de cette section datent d'avant le classement des specs en dossiers `docs/specs/P#-<chantier>/NNN-<sujet>/`. Ces fichiers n'existent plus sous ce nom : cherche la spec par son sujet (`ls docs/specs/P#-*/`).
+
 | Étude | Contenu | Designs qui la lisent |
 |-------|---------|-----------------------|
 | `trillion3d-geometrie-et-lod.md` | optimisation des triangles, LOD, HLOD, pages et résidence, format, journal des difficultés | `renderer.md`, `assets.md`, `monde.md`, `geometrie-virtualisee.md` |
@@ -56,10 +58,10 @@ lecteur** : le design les pèse, il n'y est pas tenu.
 | `trillion3d-lumiere-et-reflets.md` | passes d'une frame, ombres, lumière indirecte, reflets, post-traitement, journal des difficultés | `renderer.md`, `eclairage.md`, `upscaling.md`, `ombres.md`, `ciel-et-atmosphere.md`, `image-finale.md`, `ombres-virtuelles.md`, `illumination-globale.md` |
 | `trillion3d-niveaux-de-rendu.md` | niveaux de rendu, table des valeurs par niveau, choix et adaptation, budgets | `niveaux-de-rendu.md`, `reglages.md`, et tout design de rendu |
 | `trillion3d-interface.md` | charte visuelle, règles des panneaux, composants, interaction, langues, interface en jeu | `editeur.md`, `interface-de-jeu.md` |
-| `trillion3d-actions-et-mcp.md` | registre d'actions, historique, document comme vérité, pont MCP : un mécanisme, pas un catalogue de noms | `commandes.md`, `scene.md` (document de scène), `editeur.md`, `mode-play.md`, `export-web.md` |
-| `trillion3d-export-web.md` | document de niveau, formats, SDK, logique de jeu, export | `export-web.md`, `assets.md`, `code-de-jeu.md` |
+| `trillion3d-actions-et-mcp.md` | registre d'actions, historique, document comme vérité, pont MCP : un mécanisme, pas un catalogue de noms | la spec `P1-coeur-du-moteur/007-commandes-et-pilotage/`, la spec `P1-coeur-du-moteur/006-scenes-et-sauvegarde/` (document de scène), la spec `P3-rendu-3d-editeur-et-personnages/009-editeur/`, `mode-play.md`, `export-web.md` |
+| `trillion3d-export-web.md` | document de niveau, formats, SDK, logique de jeu, export | `export-web.md`, `assets.md`, la spec `P7-code-de-jeu/029-script-et-code-de-jeu/` |
 | `trillion3d-particules.md`, `trillion3d-terrain-et-vegetation.md` | particules, terrain, végétation (DEC-139) | `particules.md` (P6b), `terrain.md` et `vegetation.md` (P6c) |
-| `trillion3d-sequenceur-et-navigation.md` | sujets encore sans chantier (question O-3) | à fixer avec leur chantier |
+| `trillion3d-sequenceur-et-navigation.md` | séquenceur (chantier P6e, DEC-182) et navigation (chantier P6d, DEC-170) | la spec `P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation/` |
 
 Ces documents sont des lectures faites par des agents, jamais relues par un humain. Des
 relectures par agents, le 2026-11-16, ont contrôlé un échantillon d'un peu plus de cent

@@ -3,7 +3,7 @@ Index : [00-sommaire.md](00-sommaire.md)
 
 ## Toujours vérifier sur internet (DEC-313)
 
-Règle du mainteneur du 2026-12-11 : **on vérifie toujours sur internet qu'on emploie la meilleure technique connue**, pour faire plus performant et optimiser. Elle s'applique à chaque design, à chaque amendement qui choisit une méthode, et à chaque lot qui écrit un algorithme ou une structure de données :
+Règle du mainteneur du 2026-12-11 : **on vérifie toujours sur internet qu'on emploie la meilleure technique connue**, pour faire plus performant et optimiser. Elle s'applique à chaque design, à chaque précision qui choisit une méthode, et à chaque lot qui écrit un algorithme ou une structure de données :
 
 - avant d'écrire, l'agent cherche sur le web l'état de l'art du sujet (publications, conférences, moteurs et bibliothèques récents, notes des fabricants de cartes et de puces), en priorité les deux dernières années ;
 - il écrit ce qu'il a cherché, ses sources (liens) et pourquoi la technique retenue est la meilleure, ou ce qui la bat et pourquoi on ne la prend pas encore ;

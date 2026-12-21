@@ -46,7 +46,7 @@ Arrête-toi et dis-le si une condition manque :
 
 ## Tes interdits propres
 
-- Aucun `unsafe` hors d'une crate-frontière, aucun `#[allow]`, rien qui contourne le compilateur. Si tu penses avoir besoin d'`unsafe` ailleurs, n'en écris pas : rends ce que tu as cherché et trouvé (DEC-083, DEC-086).
+- Aucun `unsafe` hors d'une crate-frontière, aucun `#[allow]` (`#[expect]` avec sa raison, seulement si l'avertissement ne peut pas se corriger), rien qui contourne le compilateur. Si tu penses avoir besoin d'`unsafe` ailleurs, n'en écris pas : rends ce que tu as cherché et trouvé (DEC-083, DEC-086).
 - Aucune valeur en dur : un réglage oublié par le design se signale.
 - Aucune dépendance ajoutée, aucune option activée que le design ne nomme pas (DEC-061).
 - Aucun fichier d'un autre lot.

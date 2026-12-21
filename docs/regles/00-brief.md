@@ -89,7 +89,8 @@
 > - **DEC-175, DEC-296, DEC-346** — Le moteur physique est la bibliothèque
 >   Trillion3D-Physics, le module Jolt partagé avec le moteur web. Le banc (Rapier et
 >   PhysX en repère) donne les chiffres ; il ne choisit pas.
-> - **DEC-185** — Audio : le mélangeur est écrit par nous sur `cpal`, sans kira.
+> - **DEC-185** — Audio : le mélangeur est écrit par nous sur `cpal`, sans kira ; aucun pont
+>   vers FMOD ni Wwise (`docs/regles/03-techniques-de-pointe/06-a-ne-pas-faire.md`, T-NON-22).
 > - **DEC-204** — Une panique dans un système du jeu livré est attrapée à la frontière du
 >   système, qui est suspendu et signalé : `panic = "abort"` ne vaut pas pour le code de
 >   jeu (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, T-BUILD-1 amendée, T-JEU-8).
@@ -99,6 +100,12 @@
 >   P10, face au rendu hors temps réel de l'app de référence ; l'allocateur de test passe par une
 >   bibliothèque, à défaut par une crate-frontière dédiée ; l'export web lance le
 >   compilateur de Trillion3D comme un programme séparé.
+> - **DEC-322, DEC-323, DEC-366** — Il n'y a plus d'amendement : une précision s'écrit dans
+>   le texte de la spec. Le mainteneur délègue à l'agent qui conduit la validation d'une
+>   spec RELUE ; un sous-agent ne valide jamais.
+> - **Organisation des specs (mainteneur, 2026-12-18)** — Une spec est un dossier
+>   `docs/specs/P#-<chantier>/NNN-<sujet>/` ; son rapport est `rapport.md` dans ce dossier,
+>   et non `RAPPORT-Px.md`.
 
 ## Rôle et objectif
 

@@ -17,7 +17,7 @@ Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.
 7. Ajouter une dépendance dont la licence n'est pas dans la liste blanche de `deny.toml` : GPL, LGPL, MPL et CDLA sont refusées (DEC-061). Exceptions : `docs/regles/04-stack-imposee.md`.
 8. Écrire un chemin personnel dans le dépôt.
 9. Écrire une valeur en dur. Toute valeur de comportement est un réglage déclaré, avec un défaut.
-10. Écrire `unsafe` hors d'une crate-frontière de `tools/frontieres-autorisees.txt`. Écrire un `unsafe` sans recherche web ni justification écrite (DEC-083). Faire taire le compilateur.
+10. Écrire `unsafe` hors d'une crate-frontière de `tools/frontieres-autorisees.txt`. Écrire un `unsafe` sans recherche web ni justification écrite (DEC-083). Faire taire le compilateur : aucun `#[allow]` ; `#[expect]` avec sa raison, seulement si l'avertissement ne peut pas se corriger.
 11. Écrire dans `tools/frontieres-autorisees.txt` sans être l'agent qui conduit, ou sans le dossier de l'`unsafe` fait (DEC-086).
 12. Modifier Trillion3D depuis ce dépôt.
 13. Publier un chiffre non reproductible, ou présenter comme mesuré ce qui ne l'est pas.
@@ -115,7 +115,7 @@ Détail et exceptions accordées : `docs/regles/07-conventions-rust.md`.
 - Systèmes parallèles par défaut ; pas de mutex sur le chemin d'une frame ; zéro allocation dans un système chaud, prouvé par un test.
 - Rien ne bloque une frame (I/O, compilation, lecture GPU). Rien n'est recalculé quand rien ne change.
 - Toute action est une commande enregistrée.
-- Chaque fonctionnalité est un module au choix du projet (DEC-101) : non choisi, absent du jeu livré ; éteint, il ne coûte rien. Un nouveau projet part de modules actifs par défaut.
+- Chaque fonctionnalité est un module au choix du projet (DEC-101) : non choisi, absent du jeu livré ; éteint, il ne coûte rien. Un nouveau projet part d'une liste de modules actifs par défaut ; les autres restent éteints.
 - Un manifeste n'écrit que les dépendances que son code emploie (DEC-234). Une crate neuve inscrit sa ligne dans `tools/crates.tsv` et régénère la carte des crates dans le même commit (DEC-226).
 - `unsafe` : évite-le si une voie sûre fait aussi bien. Sinon, après une recherche web d'une solution qui s'en passe, écris ce que tu as cherché, tes sources et pourquoi rien ne convient. Prends alors la voie la plus rapide, dossier fait : la performance prime (DEC-086, DEC-311).
 - Interface en composants (DEC-265) : une seule écriture par sorte de champ, bouton, liste ou ligne, pour tous les panneaux. Ne dessine jamais un champ à la main ; un composant qui manque se demande.

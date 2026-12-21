@@ -97,12 +97,14 @@ le design du chantier indiqué, documentation Apple à jour à l'appui.
 Constats issus des specs (détails dans `docs/specs/`). Ils fixent le point de
 comparaison : sur Mac, l'app de référence n'utilise pas tout ce que le brief vise.
 
+Les noms en `….md` de cette section datent d'avant le classement des specs en dossiers `docs/specs/P#-<chantier>/NNN-<sujet>/`. Ces fichiers n'existent plus sous ce nom : cherche la spec par son sujet (`ls docs/specs/P#-*/`).
+
 - Dans le backend Metal de l'app de référence, une seule file GPU : pas de calcul asynchrone
   (`specs/rhi.md`).
 - Aucun allocateur de ressources transitoires avec recouvrement mémoire sur Metal
-  (`specs/render-graph.md`).
+  (la spec `P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/`).
 - L'itération à chaud la plus aboutie de l'app de référence n'existe pas sous macOS
-  (`specs/modules-et-build.md`).
+  (la spec `P1-coeur-du-moteur/008-modules-et-compilation/`).
 - La mesure de latence de l'app de référence repose sur une technologie absente du Mac
   (`specs/presentation-et-latence.md`).
 - Sur macOS, un jeu est plafonné à quatre workers par défaut, sans distinction entre
@@ -115,7 +117,7 @@ comparaison : sur Mac, l'app de référence n'utilise pas tout ce que le brief v
   géométrie virtualisée et les ombres virtuelles ; un M1 n'en a pas. Le source ne dit
   rien d'une accélération matérielle dédiée (`specs/illumination-globale.md`).
 - Le backend Mac de l'app de référence ne se déclare pas « GPU à tuiles » et ne tire pas parti de
-  cette architecture des GPU Apple (`specs/rhi.md`, `specs/render-graph.md`) : c'est un
+  cette architecture des GPU Apple (`specs/rhi.md`, la spec `P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/`) : c'est un
   terrain où le moteur peut faire nettement mieux (T-GPU-8).
 - D'après la lecture, sans essai `[à vérifier]`, le backend Metal de l'app de référence ne prend pas
   en charge les ressources réservées : ses tampons de pages y sont des allocations

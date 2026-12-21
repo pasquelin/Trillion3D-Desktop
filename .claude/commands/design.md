@@ -16,4 +16,4 @@ Design demandé : $ARGUMENTS
 5. Passe le statut du design à `SOUMIS`, mets `docs/specs/A-FAIRE-DANS-L-ORDRE.md` à jour, et **arrête-toi**.
 
 Présente au mainteneur : les trois décisions les plus structurantes du design, les écarts
-au brief, les questions ouvertes. Le bloc « Validation » reste vide : lui seul le remplit.
+au brief, les questions ouvertes. Le bloc « Validation » reste vide : le mainteneur le remplit, ou l'agent qui conduit pour une spec RELUE, par délégation (`CLAUDE.md`).

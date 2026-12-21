@@ -89,8 +89,8 @@ Si le chantier n'y ajoute rien, écrire « sans objet » et la raison.
 
 ## 6. Écarts
 
-Ce qui s'écarte du design validé ou du brief, pourquoi, et ce que cela coûte. Tout écart
-au design a dû passer par un amendement validé : le citer.
+Ce qui s'écarte du design validé ou du brief, pourquoi, et ce que cela coûte. Cite ici chaque précision écrite
+dans le texte et chaque écart signalé. Aucun écart ne s'écrit sans le mainteneur.
 
 ## 7. Conçu sans être mesuré
 

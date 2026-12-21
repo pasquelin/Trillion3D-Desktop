@@ -39,9 +39,9 @@ elle n'est pas une porte.
 |---|-------|---------|-----|-----------------|
 | 0 | Étudier l'état de l'art sur internet (DEC-140) | `docs/specs/P#-…/NNN-<sujet>/NNN-etude-<sujet>.md` (dans le dossier de la spec), datée et sourcée | recherche | — |
 | 1 | Lire les fichiers de l'app de référence concernés | trace locale `.ue-ref/lecture/<systeme>.md` | lecteur-spec | — |
-| 2 | Spécifier | `docs/specs/<systeme>.md` | lecteur-spec | relecture de conformité |
+| 2 | Spécifier | `docs/specs/P#-<chantier>/NNN-<sujet>/` | lecteur-spec | relecture de conformité |
 | 3 | Concevoir | le design, dans le dossier de la spec (`*-sommaire-et-validation.md` et ses parties) | architecte | relecture de conformité |
-| 4 | **STOP** | bloc « Validation » du design rempli | **mainteneur uniquement** | statut `VALIDÉ` |
+| 4 | **STOP** | bloc « Validation » du design rempli | **mainteneur**, ou l'agent qui conduit par délégation (`CLAUDE.md`) | statut `VALIDÉ` |
 | 5 | Implémenter puis mesurer | code, tests, exemple, bancs, `rapport.md` dans le dossier du chantier (`docs/specs/P#-…/000-presentation-du-chantier/`) | implémenteur, mesures | relecture complète du code (DEC-078), relecture de conformité, critères chiffrés |
 
 Règles de passage :
@@ -50,8 +50,8 @@ Règles de passage :
 - Un agent ne remplit jamais le bloc « Validation » et ne change jamais un statut en
   `VALIDÉ`. Il s'arrête et rend la main.
 - On n'enchaîne jamais deux chantiers sans validation du rapport du précédent.
-- Si l'implémentation révèle que le design est faux, on **arrête**, on amende le design
-  (section « Amendements »), et on redemande une validation. On ne dévie pas en silence.
+- Le texte est muet sur un détail : l'agent écrit la précision dans le texte, sur la branche du lot ; la conformité la relit.
+- Le texte est faux, ou une promesse ne tient pas : l'agent s'arrête, décrit l'écart et rend la main. Un retrait de promesse se demande au mainteneur (DEC-264).
 
 ## 3. Provenance : ce qui peut entrer dans le dépôt
 
@@ -111,8 +111,8 @@ faire.
 | Rôle | Lit le source de l'app de référence | Écrit des specs | Écrit des designs | Écrit du code Rust |
 |------|:---:|:---:|:---:|:---:|
 | lecteur-spec | oui, c'est son travail | oui | non | non |
-| architecte | oui, pour comprendre et dépasser | amende | oui | non (esquisses de signatures seulement) |
-| implémenteur | oui, pour comprendre et dépasser | amende | propose des amendements | oui |
+| architecte | oui, pour comprendre et dépasser | écrit une précision dans le texte | oui | non (esquisses de signatures seulement) |
+| implémenteur | oui, pour comprendre et dépasser | écrit une précision dans le texte | écrit une précision dans le texte | oui |
 | mesures | oui, pour reproduire une scène de comparaison | non | non | bancs et outils de mesure |
 | conformité | oui, pour vérifier qu'un travail ne copie pas | relit | relit | relit |
 
@@ -178,12 +178,11 @@ Gabarit : `docs/regles/gabarits/design.md`. Un design contient au minimum :
 
 | Porte | Quand | Ce que l'agent fait |
 |-------|-------|---------------------|
-| STOP-P0 | fin du chantier P0 | dépose `RAPPORT-P0.md`, met à jour `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, s'arrête |
 | STOP-design | chaque doc de design terminé | passe le statut à `SOUMIS`, met à jour `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, s'arrête |
-| STOP-chantier | fin de chaque chantier | dépose `RAPPORT-Px.md`, s'arrête ; le chantier suivant ne démarre qu'après accord |
+| STOP-chantier | fin de chaque chantier | dépose `rapport.md` (dossier de présentation du chantier), s'arrête ; le chantier suivant ne démarre qu'après accord |
 
 Un design est validé quand son bloc « Validation » porte la ligne
-`Statut : VALIDÉ`, la date et la décision du mainteneur. Seul le mainteneur l'écrit.
+`Statut : VALIDÉ`, la date et la décision du mainteneur. Le mainteneur l'écrit ; l'agent qui conduit l'écrit pour une spec RELUE, par délégation du mainteneur (`CLAUDE.md`, DEC-323, DEC-366). Un sous-agent ne l'écrit jamais.
 
 ## 8. Vérification automatique
 
