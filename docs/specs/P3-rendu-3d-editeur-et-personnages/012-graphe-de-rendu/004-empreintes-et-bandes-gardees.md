@@ -141,7 +141,7 @@ bloc a donc, à chaque image, **une adresse dans l'anneau** (`ImageBlockAddress`
 
 ### 3.17 La sortie de `present` et la vue 3D de l'éditeur
 
-**La sortie de `present`.** `present` reste le possesseur de l'étage et de son bail (`002-boucle-d-image` A39). Au lot `graphe-sortie` (§14), au lieu de construire lui-même sa chaîne (`build_graph`,
+**La sortie de `present`.** `present` reste le possesseur de l'étage et de son bail (`002-boucle-d-image/001-frame-sommaire-et-validation.md` A39). Au lot `graphe-sortie` (§14), au lieu de construire lui-même sa chaîne (`build_graph`,
 `image_nodes` de `crates/t3dd_present/src/stage.rs`), il :
 
 1. ouvre une sortie du graphe (`RenderGraphs::open_output(OutputDesc)`) avec sa porte de l'image et

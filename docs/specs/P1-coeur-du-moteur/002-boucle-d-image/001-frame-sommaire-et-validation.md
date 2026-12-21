@@ -245,7 +245,7 @@ a que des passages de propriété.
 | emplacements, voies | `FrameBuffer` ; sur la machine de mesure, tampons visibles par le GPU (P2) ; index des segments réservé pour `max_pending_ticks` pas (§3.6) | piste | sans allocation passé l'échauffement ; une voie qui dépasse son plus haut niveau grandit une fois, comptée |
 | cases de la publication, sauts reportés | `BlockOutput` du pendant : une case alignée sur `CacheAligned` par place de participant et par graphe de pas (point 12) ; la liste des sauts reportés, un `FrameBuffer<u32>` né vide (point 33) ; toutes deux sous `frame.publish` | graphe de pas | les cases réservées à la naissance du pendant, hors de la frame ; la liste ne grandit qu'après une faute, comptée, et garde sa capacité jusqu'à la chute du graphe, que le vidage n'atteint pas (point 20) |
 | tampons de commandes des systèmes | ceux des changements différés (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) | système | idem |
-| interpolation processeur | `RetainedVec` en SoA, plus un `FastMap` entité → rang pour l'ensemble inscrit, ses places libres et la file des pas pris avec leurs seules fiches de l'ensemble suivi, le tout compté sous le compte de l'interpolation (la table par ses entrées ; A21.40) | sortie | idem |
+| interpolation processeur | `RetainedVec` en SoA, plus un `FastMap` entité → rang pour l'ensemble inscrit, ses places libres et la file des pas pris avec leurs seules fiches de l'ensemble suivi, le tout compté sous le compte de l'interpolation (la table par ses entrées ; `004-point-de-service-et-publication.md` A21.40) | sortie | idem |
 | historique des images | un `SequencedRing` par étage de sortie, réservé une fois pour `span × frame.history.image_rate_ceiling_hz` enregistrements (16 000 par défaut) | session | une écriture par image ; **jamais redimensionné quand la cadence des images change** : à une cadence plus basse, l'anneau couvre plus que `span`, et au-delà du plafond, un peu moins, sans allouer |
 | historique des pas | un `SequencedRing` par piste, `span × frame.sim.rate_hz` enregistrements (1 920 à 120 pas par seconde et 16 s) | piste | une écriture par pas ; refait seulement quand la cadence de **simulation** de la piste change (réglage `simulation`, rare, appliqué au service) : événement hors régime, compté par C-2 comme la croissance de la table des pistes, et hors de la fenêtre du test de C-2 |
 | retards de la mesure de D | anneau de `delay_window_ticks` valeurs, histogramme de 64 classes fermées et une ouverte, file monotone de la classe ouverte (`delay_window_ticks` entrées) (§3.9) | étage de sortie | réservés quand le réglage prend effet ; aucune allocation par image |
@@ -467,11 +467,11 @@ points 7 et 8 (b), recherche du 2026-11-30). Recherche du 2026-11-17 (DEC-083), 
 
 | Piste | Source | Verdict |
 |-------|--------|---------|
-| `std::thread::park_timeout` | source de `std` (`58cf8f9c35`) | **convient** pour réveiller ; sa précision mesurée sous macOS manque Q-W1 : **défaut ouvert**, pas une limite (§3.5 ; A22.6 à 8 : les voies sûres A1, A2, A2', A4' d'abord) |
+| `std::thread::park_timeout` | source de `std` (`58cf8f9c35`) | **convient** pour réveiller ; sa précision mesurée sous macOS manque Q-W1 : **défaut ouvert**, pas une limite (§3.5 ; `002-architecture-conducteur-et-lots.md` A22.6 à 8 : les voies sûres A1, A2, A2', A4' d'abord) |
 | `std::thread::sleep_until` | même source ; https://doc.rust-lang.org/unstable-book/library-features/thread-sleep-until.html ; essai : E0658 | instable : non |
 | attente absolue du noyau, politique « à contrainte de temps » | TN2169 ; source de `mach2` 0.7.0 | appels C `unsafe` ; seulement si Q-W1 montre que l'attente sûre ne suffit pas : c'est A22 (points 7 et 8 (b), la crate-frontière conditionnelle `t3dd_apple_wait`) |
 | `spin_sleep` 1.3.3 | source lu | sûre, mais ne se réveille pas sur commande ; témoin |
-| classe de service du conducteur | `thread-priority` 3.1.1 (lue dans son source le 2026-11-30 : sous macOS, une politique POSIX, `SCHED_FIFO` ou `SCHED_RR`, par `pthread_setschedparam`, pas la classe « interactive pour l'utilisateur » ni la politique à contrainte de temps ; la classe du conducteur vient d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` ; `SCHED_FIFO` est la voie A4' à mesurer, A22.7) | `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` |
+| classe de service du conducteur | `thread-priority` 3.1.1 (lue dans son source le 2026-11-30 : sous macOS, une politique POSIX, `SCHED_FIFO` ou `SCHED_RR`, par `pthread_setschedparam`, pas la classe « interactive pour l'utilisateur » ni la politique à contrainte de temps ; la classe du conducteur vient d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` ; `SCHED_FIFO` est la voie A4' à mesurer, `002-architecture-conducteur-et-lots.md` A22.7) | `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` |
 
 Bibliothèques à `unsafe` interne : la bibliothèque standard ; `crossbeam-queue` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) ;
 celles qu'apportent `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` pour leurs emprunts vérifiés.
@@ -668,7 +668,7 @@ Ce design dit la règle actuelle, sans récit : chaque ancien amendement est éc
 | A69 | lot L6b, quatrième temps : anneaux, demandes, réglages, essais | 002, 005, 009, 010, 011, 014 |
 | A70 | brouillon : lot L7, étage d'essai, monde vide, dépendances | 012 |
 | A71 | brouillon : publication sans allocation sous naissances, réserve de voies | 012 |
-| A72 | brouillon : joueur 0 de la piste principale dès l'ouverture ; à l'ouverture, réserve de l'anneau des empreintes (A72.7) | 012 |
+| A72 | brouillon : joueur 0 de la piste principale dès l'ouverture ; à l'ouverture, réserve de l'anneau des empreintes (`012-ecarts-risques-et-questions.md` A72.7) | 012 |
 
 ## 16. Validation
 
