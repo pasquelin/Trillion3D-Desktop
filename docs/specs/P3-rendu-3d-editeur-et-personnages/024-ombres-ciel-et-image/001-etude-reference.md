@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-12-05, relue et complétée le 2026-12-18 (ordre ciel/ombres et bascule des ombres vérifiés dans le source), puis relue une seconde fois le 2026-12-18 avec lecture des shaders (projection et filtrage des ombres, ciel, nuages, brouillard, exposition, tonalité, flou, bloom) et de l'éclairage précalculé |
 | **Modules de l'app de référence parcourus** | Renderer, RenderCore, Engine (composants de lumière, de ciel, de nuages, de brouillard, réglages d'image), shaders du moteur (ombres, ciel, nuages, brouillard, post-traitement), RHI Metal, D3D12 et Vulkan (format des cartes d'ombre, sortie à grande plage), configuration livrée de qualité, modèles de projet |
-| **Design associé** | `docs/design/ombres.md`, `docs/design/ciel-et-atmosphere.md`, `docs/design/image-finale.md` (et `docs/design/lumiere-indirecte.md` pour ce que le ciel lui donne) |
+| **Design associé** | `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` (et `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` pour ce que le ciel lui donne) |
 
 ## 1. Périmètre
 
