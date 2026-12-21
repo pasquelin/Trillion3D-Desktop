@@ -2,6 +2,7 @@
 //! the fault it catches.
 
 use super::*;
+use crate::kept_files::tests::{Asked, on_watched};
 use crate::test_kit::HostTestFolder;
 
 /// Fixed (test): the text of a scene; what it says is not read here.
@@ -15,7 +16,7 @@ fn folders(folder: &HostTestFolder) -> (PathBuf, PathBuf) {
 /// Writes the copy `name` of a scene of `file` in `project`.
 fn copied(rescue: &Path, name: &str, project: &Path, file: Option<&Path>) -> PathBuf {
     let copy = rescue.join(format!("{name}{EXTENSION}"));
-    assert_eq!(write(&copy, (project, file), TEXT), Ok(()));
+    assert_eq!(write(&copy, (project, file), TEXT), Ok(Locking::Held));
     copy
 }
 
@@ -23,35 +24,6 @@ fn copied(rescue: &Path, name: &str, project: &Path, file: Option<&Path>) -> Pat
 /// the default bound of its takings (`editor.lock_tries_most`).
 fn found_in(rescue: &Path, project: &Path) -> Found {
     find(rescue, project, (u64::MAX, crate::test_kit::lock_tries()))
-}
-
-std::thread_local! {
-    /// What [`noting`] was asked on this thread: whether the folder of the copy was there, whether
-    /// the writing was synced, and whether the folder made was synced in the one that holds it.
-    #[cfg(all(debug_assertions, not(windows)))]
-    static NOTED: std::cell::Cell<Vec<(bool, bool, bool)>> = const {
-        std::cell::Cell::new(Vec::new())
-    };
-}
-
-/// The safe writing of the scenes, what it is asked and the folders it syncs written down
-/// ([`NOTED`]).
-#[cfg(all(debug_assertions, not(windows)))]
-fn noting(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
-    let folder = path.parent();
-    let there = folder.is_some_and(Path::is_dir);
-    let before = t3dd_command::test_support::folders_synced_count();
-    let written = write_whole(path, bytes, durable);
-    let holder = folder.and_then(Path::parent);
-    let made_synced = t3dd_command::test_support::folders_synced_since(before)
-        .iter()
-        .any(|one| Some(one.as_path()) == holder);
-    NOTED.with(|noted| {
-        let mut list = noted.take();
-        list.push((there, durable, made_synced));
-        noted.set(list);
-    });
-    written
 }
 
 /// A copy in a folder of copies not made yet is given whole, synced, to the safe writing, which
@@ -63,14 +35,51 @@ fn a_new_folder_of_the_copies_is_made_by_the_safe_writing() {
     let folder = HostTestFolder::new(None);
     let (rescue, project) = folders(&folder);
     let copy = rescue.join(format!("new{EXTENSION}"));
-    assert_eq!(write_by(&copy, (&project, None), TEXT, noting), Ok(()));
+    let (written, asked) = on_watched(&copy, true, |disk| {
+        write_by(&copy, (&project, None), TEXT, disk)
+    });
+    assert_eq!(written, Ok(Locking::Held));
     assert_eq!(text_of(&copy, u64::MAX).as_deref(), Ok(TEXT));
-    let noted = NOTED.with(|noted| noted.take());
+    let [
+        Asked::WrittenLocked {
+            synced: true,
+            folder_there: false,
+            ..
+        },
+        Asked::EntriesSynced { folder: holder },
+        Asked::Renamed { .. },
+        Asked::FolderSynced,
+    ] = asked.as_slice()
+    else {
+        panic!("written aside in a folder not there, the folder made synced, renamed: {asked:?}");
+    };
     assert_eq!(
-        noted,
-        [(false, true, true)],
-        "(folder there, synced, folder made synced)"
+        holder, &project,
+        "the new folder synced in the one that holds it"
     );
+}
+
+/// On a disk that keeps no lock (a network share without its service of locks), a copy is written
+/// anyway, without its lock, synced, and read again; the writing says it. The fault: the safe
+/// writing refused it, and a scene not saved was lost at a crash (issue #70).
+#[test]
+fn a_copy_is_written_on_a_disk_without_locks() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let copy = rescue.join(format!("unlocked{EXTENSION}"));
+    let (written, asked) = on_watched(&copy, false, |disk| {
+        write_by(&copy, (&project, None), TEXT, disk)
+    });
+    assert_eq!(written, Ok(Locking::Unheld));
+    assert_eq!(text_of(&copy, u64::MAX).as_deref(), Ok(TEXT));
+    assert!(
+        asked
+            .iter()
+            .any(|one| matches!(one, Asked::Written { synced: true, .. })),
+        "written beside it without its lock, synced: {asked:?}"
+    );
+    let offer = found_in(&rescue, &project).offer;
+    assert!(offer.is_some_and(|offer| offer.copy == copy), "offered");
 }
 
 /// A copy is found again with its scene's file and its text; a scene never saved too. The fault:
@@ -236,7 +245,10 @@ fn a_copy_too_large_says_why_it_is_not_offered() {
     let Ok(head) = usize::try_from(HEAD_MOST_BYTES) else {
         panic!("a short head");
     };
-    assert_eq!(write(&copy, (&project, None), &"x".repeat(head)), Ok(()));
+    assert_eq!(
+        write(&copy, (&project, None), &"x".repeat(head)),
+        Ok(Locking::Held)
+    );
     let found = find(&rescue, &project, (0, crate::test_kit::lock_tries()));
     assert!(found.offer.is_none() && found.damaged.len() == 1);
     assert!(found.damaged[0].1.contains("most_bytes"), "{found:?}");

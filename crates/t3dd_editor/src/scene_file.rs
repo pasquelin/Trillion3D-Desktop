@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use t3dd_base::StableId;
 use t3dd_command::persist::{
-    NoLockKept, PersistOptions, landing_out_of, replace_file_without_copy,
+    NoLockKept, PersistOptions, WrittenFiles, landing_out_of, replace_file_without_copy,
 };
 use t3dd_command::{
     CommandError, FileWrite, NativeFiles, PersistSync, StorageBackend, StorageCalls, StoragePath,
@@ -40,6 +40,7 @@ use t3dd_scene::format::{ReadReport, RecordReader};
 use t3dd_scene::migrate::MigrationRegistry;
 
 use crate::history::Point;
+use crate::kept_files::Locking;
 use crate::swarm::{
     BOX_NAME, EntityValues, Extent, GivenNames, Kind, NUMBER_SPACE, Naming, Position, Swarm, Tint,
     Visibility,
@@ -637,27 +638,27 @@ pub(crate) fn persist_options(durable: bool) -> PersistOptions {
 fn write_with(path: &Path, bytes: &[u8], options: &PersistOptions) -> Result<(), String> {
     let (backend, file) = local_file(path)?;
     write_on(&backend, &file, bytes, options, NoLockKept::Refused)
+        .map(drop)
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Writes `bytes` in the file `file` of the files `backend` by the engine's one safe writing of a
 /// file without copy, as `options` say; on a disk that keeps no lock, as `no_lock` says: a scene is
-/// refused, a file of the person's preferences written anyway (`crate::kept_files`). The one
-/// writing of every file the editor writes whole.
+/// refused, a file of one writer written anyway (`crate::kept_files::write_alone`). The one
+/// writing of every file the editor writes whole; what it did.
 pub(crate) fn write_on(
     backend: &dyn StorageBackend,
     file: &StoragePath,
     bytes: &[u8],
     options: &PersistOptions,
     no_lock: NoLockKept,
-) -> Result<(), CommandError> {
+) -> Result<WrittenFiles, CommandError> {
     replace_file_without_copy(
         &mut StorageCalls::immediate(backend),
         &FileWrite { path: file, bytes },
         options,
         no_lock,
     )
-    .map(drop)
 }
 
 /// The engine's files rooted at the folder of `path`, and the name of its file in them: the one
@@ -748,12 +749,12 @@ pub(crate) struct RescueJob {
 }
 
 /// What came of a rescue copy: its file, why it lacks what the editor does not show, if it does,
-/// and whether it is written.
+/// and how it is written, or why not.
 #[derive(Debug)]
 pub(crate) struct Rescued {
     pub(crate) copy: PathBuf,
     pub(crate) partial: Option<String>,
-    pub(crate) written: Result<(), String>,
+    pub(crate) written: Result<Locking, String>,
 }
 
 impl Job {

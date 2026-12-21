@@ -38,7 +38,7 @@ use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
 use crate::hand::{Hand, Pressed};
 use crate::input;
-use crate::kept_files::{KeptEnd, KeptFiles, RecentFile};
+use crate::kept_files::{KeptEnd, KeptFiles, Locking, RecentFile};
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::opening::{self, Opening};
@@ -12051,14 +12051,29 @@ fn tell_end(message: &str, events: &mut EventsLog) {
 /// Says in the journal of the events, and on the stream of errors, what became of the rescue copies
 /// as the editor closed.
 fn tell_rescue(end: &RescueEnd, events: &mut EventsLog) {
+    let (said, on_errors) = said_of_rescue(end);
+    if on_errors {
+        eprintln!("t3dd-editor: {said}");
+    }
+    events.fact(format_args!("{said}"));
+}
+
+/// What the journal says of the rescue copy `end`, and whether the stream of errors says it too: a
+/// copy written without a lock, on a disk that keeps none, says so.
+fn said_of_rescue(end: &RescueEnd) -> (String, bool) {
     let said = match end {
         RescueEnd::Written(rescued) => {
             let copy = rescued.copy.display();
+            let lock = |locking: &Locking| match locking {
+                Locking::Held => "",
+                Locking::Unheld => " without a lock (the disk keeps none)",
+            };
             match (&rescued.written, &rescued.partial) {
                 (Err(why), _) => format!("the rescue copy is not written: {copy}: {why}"),
-                (Ok(()), None) => format!("rescue copy written: {copy}"),
-                (Ok(()), Some(why)) => format!(
-                    "rescue copy written without what the editor does not show: {copy}: {why}"
+                (Ok(locking), None) => format!("rescue copy written{}: {copy}", lock(locking)),
+                (Ok(locking), Some(why)) => format!(
+                    "rescue copy written{} without what the editor does not show: {copy}: {why}",
+                    lock(locking)
                 ),
             }
         }
@@ -12067,13 +12082,14 @@ fn tell_rescue(end: &RescueEnd, events: &mut EventsLog) {
             copy.display()
         ),
         RescueEnd::Removed(Ok(())) => {
-            events.fact(format_args!("rescue copy removed: nothing left to keep"));
-            return;
+            return (
+                "rescue copy removed: nothing left to keep".to_owned(),
+                false,
+            );
         }
         RescueEnd::Removed(Err(why)) => format!("a rescue copy is not removed: {why}"),
     };
-    eprintln!("t3dd-editor: {said}");
-    events.fact(format_args!("{said}"));
+    (said, true)
 }
 
 /// Says in the journal of the events what came of a file of the preferences as the editor closed;
@@ -14089,6 +14105,25 @@ mod tests {
         for route in [Route::Main, Route::Bubble, Route::Picker, Route::Unknown] {
             assert_eq!(closing(route), None, "{route:?}: no command closes it");
         }
+    }
+
+    /// A rescue copy written without a lock, on a disk that keeps none, is said so in the journal;
+    /// one written under its lock is not. The fault: nothing told the person that the copy had no
+    /// lock (issue #70).
+    #[test]
+    fn the_journal_says_a_copy_written_without_a_lock() {
+        let said = |written| {
+            said_of_rescue(&RescueEnd::Written(crate::scene_file::Rescued {
+                copy: std::path::PathBuf::from("a.rescue"),
+                partial: None,
+                written,
+            }))
+        };
+        let (unheld, told) = said(Ok(Locking::Unheld));
+        assert!(unheld.contains("without a lock"), "{unheld}");
+        assert!(told, "on the stream of errors too");
+        let (held, _) = said(Ok(Locking::Held));
+        assert!(!held.contains("without a lock"), "{held}");
     }
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 

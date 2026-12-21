@@ -2,7 +2,7 @@
 //! saved when its display fails, offered at the next launch on the same project. One file a copy,
 //! in a folder of the person ([`FOLDER`]), never in the project: a head (the project, the file of
 //! the scene, the state of that file), then the text of the scene. Written whole or not at all by
-//! the one safe writing of the scenes. A copy offered is held by a lock while its editor lives: no
+//! the one writing of a file of one writer, a disk without locks comprised. A copy offered is held by a lock while its editor lives: no
 //! other editor offers it. Every reading and writing is off the images, on the thread of the files
 //! of the scenes.
 
@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use t3dd_collections::ContentHash;
+use t3dd_command::{NativeFiles, StorageBackend};
 
-use crate::kept_files::with_end;
-use crate::scene_file::write_whole;
+use crate::kept_files::{Locking, with_end, write_alone_by};
 
 /// Fixed (format): the folder of the rescue copies, beside the preferences of the person.
 pub(crate) const FOLDER: &str = "rescue";
@@ -155,28 +155,31 @@ pub(crate) fn text_of(path: &Path, most_bytes: u64) -> Result<String, String> {
 
 /// Writes at `copy` the rescue copy of the scene of text `text`, of the file `file` in the project
 /// `project`, its folder made and synced by the safe writing if need be: whole or not at all,
-/// always synced.
-pub(crate) fn write(copy: &Path, from: (&Path, Option<&Path>), text: &str) -> Result<(), String> {
-    write_by(copy, from, text, write_whole)
+/// always synced. A copy has one writer, the editor of its session: on a disk that keeps no lock,
+/// written anyway, without its lock (`crate::kept_files::write_alone`); how it went.
+pub(crate) fn write(
+    copy: &Path,
+    from: (&Path, Option<&Path>),
+    text: &str,
+) -> Result<Locking, String> {
+    write_by(copy, from, text, |files| files)
 }
 
-/// How a copy is written whole: `crate::scene_file::write_whole`, or a disk of a test.
-type WriteWhole = fn(&Path, &[u8], bool) -> Result<(), String>;
-
-/// [`write`] by `write_whole`. The folder is never made here: made before, the safe writing would
-/// find it and never sync it, and a cut of the power could take it away with the copy.
-fn write_by(
+/// [`write`] on the engine's files, as `disk` gives them (a disk of a test wraps them). The folder
+/// is never made here: made before, the safe writing would find it and never sync it, and a cut of
+/// the power could take it away with the copy.
+fn write_by<D: StorageBackend>(
     copy: &Path,
     (project, file): (&Path, Option<&Path>),
     text: &str,
-    write_whole: WriteWhole,
-) -> Result<(), String> {
+    disk: impl FnOnce(NativeFiles) -> D,
+) -> Result<Locking, String> {
     let head = Head {
         project: project.to_path_buf(),
         file: file.map(Path::to_path_buf),
         stamp: file.and_then(Stamp::of),
     };
-    write_whole(copy, written(&head, text).as_bytes(), true)
+    write_alone_by(copy, written(&head, text).as_bytes(), true, disk)
 }
 
 /// A copy offered to the person, held by this editor until it is let go.

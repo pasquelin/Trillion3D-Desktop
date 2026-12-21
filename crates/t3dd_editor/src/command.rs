@@ -8600,7 +8600,7 @@ mod tests {
                 let copy = copies.join("a.rescue");
                 assert_eq!(
                     crate::rescue::write(&copy, (&project, None), "a scene"),
-                    Ok(())
+                    Ok(crate::kept_files::Locking::Held)
                 );
                 session.editor.rescue.offered = crate::rescue::find(
                     &copies,

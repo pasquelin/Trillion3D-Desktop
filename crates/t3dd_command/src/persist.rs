@@ -1025,6 +1025,9 @@ pub struct WrittenFiles {
     /// A dry run: nothing was written; `files` are what the write would have made (their
     /// path, size and hash; no kept copy is known).
     pub dry_run: bool,
+    /// The file was written without its lock: the disk keeps none, and the write is declared for
+    /// one writer ([`NoLockKept::WrittenUnlocked`]).
+    pub unlocked: bool,
 }
 
 impl WrittenFiles {
@@ -2184,8 +2187,9 @@ fn replace_alone(
 ) -> Result<WrittenFiles, CommandError> {
     let (resumed, unreadable_records) =
         settle_interrupted(storage, &[file.path], options, no_lock)?;
-    put_by_own_temporary(storage, file, options, no_lock)?;
+    let unlocked = put_by_own_temporary(storage, file, options, no_lock)?;
     Ok(WrittenFiles {
+        unlocked,
         resumed,
         unreadable_records,
         files: vec![WrittenFile {
@@ -2224,17 +2228,17 @@ pub(crate) fn write_without_copy(
             return Err(io(error));
         }
     }
-    put_by_own_temporary(storage, file, options, NoLockKept::Refused)
+    put_by_own_temporary(storage, file, options, NoLockKept::Refused).map(drop)
 }
 
 /// Puts `file` in place through a temporary of a batch of its own (`put_by_temporary`); on a disk
-/// that keeps no lock, as `no_lock` says.
+/// that keeps no lock, as `no_lock` says: whether its temporary was written without its lock.
 fn put_by_own_temporary(
     storage: &mut StorageCalls<'_>,
     file: &FileWrite<'_>,
     options: &PersistOptions,
     no_lock: NoLockKept,
-) -> Result<(), CommandError> {
+) -> Result<bool, CommandError> {
     let sync = options.sync == PersistSync::Full;
     let temp_name = temporary_name(file.path.file_name(), &storage.next_batch_name());
     let temp = file
@@ -2254,19 +2258,20 @@ pub fn put_by_temporary(
     temp: &StoragePath,
     sync_and_cut: (bool, Option<CutPoint>),
 ) -> Result<(), StorageError> {
-    put_through(storage, file, temp, sync_and_cut, NoLockKept::Refused)
+    put_through(storage, file, temp, sync_and_cut, NoLockKept::Refused).map(drop)
 }
 
-/// [`put_by_temporary`]; on a disk that keeps no lock, as `no_lock` says.
+/// [`put_by_temporary`]; on a disk that keeps no lock, as `no_lock` says: whether `temp` was
+/// written without its lock.
 fn put_through(
     storage: &mut StorageCalls<'_>,
     file: &FileWrite<'_>,
     temp: &StoragePath,
     (sync, cut): (bool, Option<CutPoint>),
     no_lock: NoLockKept,
-) -> Result<(), StorageError> {
-    match storage.write_holding_lock(temp, file.bytes, sync) {
-        Ok(true) => {}
+) -> Result<bool, StorageError> {
+    let unlocked = match storage.write_holding_lock(temp, file.bytes, sync) {
+        Ok(true) => false,
         Ok(false) => {
             return Err(StorageError::failed(
                 temp,
@@ -2282,11 +2287,12 @@ fn put_through(
                 }
                 return Err(erase_failed_temporary(storage, temp, failure));
             }
+            true
         }
         Err(failure) => return Err(erase_failed_temporary(storage, temp, failure)),
-    }
+    };
     if cut == Some(CutPoint::AfterTemporaries) {
-        return Ok(());
+        return Ok(unlocked);
     }
     if let Err(failure) = storage.rename(temp, file.path, sync) {
         if failure.waiting {
@@ -2300,12 +2306,12 @@ fn put_through(
         cut,
         Some(CutPoint::AfterFirstRename | CutPoint::AfterLastRename)
     ) {
-        return Ok(());
+        return Ok(unlocked);
     }
     if sync {
         storage.sync_folder(&file.path.folder())?;
     }
-    Ok(())
+    Ok(unlocked)
 }
 
 /// The temporary `temp` of a write that failed, erased at once; the error of the write,
@@ -5908,13 +5914,14 @@ mod tests {
         assert!(refused.is_err(), "declared to refuse");
         assert_eq!(read_now(&storage, &file)?, b"old");
         let mut calls = StorageCalls::immediate(&storage);
-        replace_file_without_copy(
+        let written = replace_file_without_copy(
             &mut calls,
             &write,
             &without_copy,
             NoLockKept::WrittenUnlocked,
         )?;
         assert_eq!(read_now(&storage, &file)?, b"new");
+        assert!(written.unlocked, "said written without its lock");
         let names = StorageCalls::immediate(&storage)
             .list(&file.folder())
             .map_err(io)?;

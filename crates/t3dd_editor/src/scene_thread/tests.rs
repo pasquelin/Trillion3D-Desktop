@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::history::Point;
+use crate::kept_files::Locking;
 use crate::swarm::{EntityValues, test_id};
 use crate::test_kit::{HostTestFolder, until};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -661,7 +662,10 @@ fn an_editor_that_fails_keeps_its_changes_in_a_rescue_copy() {
     let Some(RescueEnd::Written(rescued)) = end_rescue(&mut session, true, start, later()) else {
         panic!("a copy is written");
     };
-    assert_eq!((rescued.written, rescued.partial), (Ok(()), None));
+    assert_eq!(
+        (rescued.written, rescued.partial),
+        (Ok(Locking::Held), None)
+    );
     assert_eq!(crate::test_kit::text_of(&hall), saved, "the file is left");
     let Some(offer) = found(&session) else {
         panic!("the copy is offered");
@@ -708,7 +712,7 @@ fn a_rescue_copy_is_written_without_the_file_of_its_scene() {
         else {
             panic!("a copy is written");
         };
-        assert_eq!(rescued.written, Ok(()));
+        assert_eq!(rescued.written, Ok(Locking::Held));
         assert_eq!(rescued.partial.is_some(), file.is_some(), "said");
         assert!(found(&session).is_some_and(|offer| offer.remove().is_ok()));
     }
@@ -763,7 +767,7 @@ fn a_restored_copy_goes_only_when_nothing_is_left_to_lose() {
         panic!("a copy is written");
     };
     assert_eq!(second.copy, first.copy, "one copy a scene");
-    assert_eq!((second.written, second.partial), (Ok(()), None));
+    assert_eq!((second.written, second.partial), (Ok(Locking::Held), None));
     let point = session.editor.history.point();
     let mut close = crate::closing::CloseCall {
         by: t3dd_command::InvocationId::NONE,
@@ -851,7 +855,10 @@ fn a_saving_left_to_the_disk_is_kept_in_a_rescue_copy_until_it_finishes() {
         let Some(RescueEnd::Written(rescued)) = begun.end(later()) else {
             panic!("the copy is answered");
         };
-        assert_eq!((rescued.written, rescued.partial), (Ok(()), None));
+        assert_eq!(
+            (rescued.written, rescued.partial),
+            (Ok(Locking::Held), None)
+        );
         let offered = found(&session).map(|offer| offer.file.clone());
         assert_eq!(
             offered,
