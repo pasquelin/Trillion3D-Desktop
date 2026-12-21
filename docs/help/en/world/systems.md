@@ -587,6 +587,46 @@ A tool that builds its own graph follows the same order:
    application come from `apply_nodes(world_id, types, point, mode)`, given the mode of
    authority the systems were built for: a world of another mode refuses the graph there.
 
+## Listing and switching the systems of a running track
+
+Four commands read and switch the systems of a track. They act on the main track unless the
+call names another.
+
+| Command | Effect |
+|---------|--------|
+| `system.list {module, phase, limit, cursor}` | the systems in the order of their ranks, one page at a time: their state, what wakes them, their runs, skips and times |
+| `system.describe {name}` | one system: what it writes, its order, the systems of its phase it never runs beside |
+| `system.disable {name}` | switches it off from the step of the next boundary |
+| `system.enable {name}` | switches it on again |
+
+- The state is `on`, `off` or `suspended` (after a panic: `task.system.resume` runs it again).
+  Switching a suspended system on leaves it suspended, and the answer says so.
+- The next page starts at `next`, given back as `cursor` (a text). `more` says whether there is
+  one.
+- The times are absent while `task.node_timing` is off.
+- A system compiled in passes has a row per pass; a switch acts on every pass.
+- In a world whose authority is elsewhere, the systems of the authority have no place in the
+  graph: `system.list` gives them last, `in_graph` false.
+
+A system switched off plans nothing and never runs; the others run as usual, those ordered
+after it too: the answer names them in `followers`. A track does not fall asleep for it: a system
+that keeps its track awake still does so while it is off. It stays off when the graph is compiled again
+(a module turned on, off or reloaded), as long as the track still has a system of that name.
+Switched on again, it sees everything that changed since its last run, once.
+
+While a new graph waits to be installed, `system.list` gives the systems of the graph in force,
+and a switch is refused with `command.unavailable`: call again at the next boundary. A new graph
+the scheduler refuses changes nothing: the systems of the graph before are still listed and
+switched.
+
+While two worlds play the same steps (a client that predicts and its server), a `predicted`
+system or one of the authority is not switched: the two worlds would diverge, and the call is
+refused with `frame.system_switch_diverges`. A `cosmetic` system switches everywhere. A name no
+system of the track has, a node of the engine included, is refused with `frame.unknown_system`.
+
+The topics `system.enabled` and `system.disabled` say each switch that changed something. With
+`dry_run`, `system.enable` and `system.disable` answer what they would do.
+
 ## Reloading the code of the game: new keys for the same types
 
 When the code of a game is loaded again and its types keep their shapes, the world keeps

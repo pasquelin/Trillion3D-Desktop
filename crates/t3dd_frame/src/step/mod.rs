@@ -77,6 +77,11 @@ pub mod codes {
         pub NODE_INPUT_NOT_LOT = "frame.node_input_not_lot";
         /// A system declares a phase the template of the step does not have.
         pub UNKNOWN_PHASE = "frame.unknown_phase";
+        /// No system of the track has the name a command gives; a node of the template is none.
+        pub UNKNOWN_SYSTEM = "frame.unknown_system";
+        /// A predicted system, or one of the authority, is not switched while another world plays
+        /// the same steps: the two worlds would diverge.
+        pub SYSTEM_SWITCH_DIVERGES = "frame.system_switch_diverges";
         /// The constraints of order of the systems of a phase make a cycle.
         pub ORDER_CYCLE = "frame.order_cycle";
         /// A step closed past the room its slot reserved for the steps of a lot.
