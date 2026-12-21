@@ -405,7 +405,23 @@ impl HostTestFolder {
         ),
         String,
     > {
-        crate::engine_host::HostStart::begin(
+        self.start_with(crate::engine_host::passed_sets(), given)
+    }
+
+    /// [`Self::start`], the host given the sets `sets`.
+    pub(crate) fn start_with(
+        &self,
+        sets: &'static [&'static t3dd_settings::SettingSetDecl],
+        given: &[(&str, String)],
+    ) -> Result<
+        (
+            crate::engine_host::EngineHostLink,
+            crate::engine_host::Served,
+        ),
+        String,
+    > {
+        crate::engine_host::HostStart::begin_with(
+            sets,
             crate::engine_host::arguments(&self.project(), given, &self.facts()),
             (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
             &crate::engine_settings::FOLLOWED,
