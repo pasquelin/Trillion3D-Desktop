@@ -4,6 +4,8 @@
 //! board of the outputs of a conductor; the reference loop of the windows on a thread of its own,
 //! standing for the main thread, its state placed in the world as the module `window` places it.
 
+mod consumers;
+
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
@@ -24,8 +26,8 @@ use t3dd_command::{Capabilities, HostFacts};
 use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, NoServices, OutputBoard,
-    ParkWaiter,
+    ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, OutputBoard, OutputId,
+    ParkWaiter, RunOwner, ServiceBundle, ServiceDemand, ServiceSource,
 };
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_gpu::{
@@ -50,7 +52,7 @@ use t3dd_render_graph::{
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service};
 use t3dd_settings::{FactSet, SettingSetValue, SettingValue, SettingsBuilder};
-use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
+use t3dd_tasks::{AttachedRole, CoreOccupancy, RunOutcome, Scheduler};
 use t3dd_topology::test_support::one_level_machine;
 
 use crate::commands::PresentState;
@@ -192,7 +194,7 @@ const OTHER_PASS: &str = "test_other";
 const EVENTS_READ: usize = 64;
 
 /// What the module says of an output: its stage (number, generation), and its shared state.
-type OutputSeen = (Option<(u16, u32)>, Arc<OutputShared>);
+type OutputSeen = (Option<(OutputId, u32)>, Arc<OutputShared>);
 
 /// The settings service of the game, its registry holding the sets of the module `present`.
 fn present_settings() -> SettingsService {
@@ -242,8 +244,31 @@ struct Bench {
     answers: t3dd_command::test_support::KeptAnswers,
     /// The settings of the module `present`, which a test writes as the session does.
     settings: SettingsService,
+    /// The runs of the conductor that failed.
+    failures: FailedRuns,
     // Last: the threads attached and the graphs go before it.
     scheduler: Scheduler,
+}
+
+/// The facade of a conductor without services, which keeps the runs that failed, as the host is told
+/// them.
+#[derive(Default)]
+struct FailedRuns(Vec<(RunOwner, RunOutcome)>);
+
+impl ServiceSource for FailedRuns {
+    fn pending(&self, _track: TrackId) -> ServiceDemand {
+        ServiceDemand::NONE
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        ServiceBundle::new(track, demand)
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn run_failed(&mut self, owner: RunOwner, outcome: RunOutcome) {
+        self.0.push((owner, outcome));
+    }
 }
 
 /// What a bench is made with.
@@ -259,6 +284,10 @@ struct Setup {
     stage_requests_max: u32,
     /// `gpu.images_in_flight_capacity` of the device; `None`, its default.
     in_flight_capacity: Option<u32>,
+    /// `render_graph.trial.lost_images`; `None`, its default.
+    trial_lost_images: Option<u32>,
+    /// The modules of the test, beside those of the bench.
+    more: &'static [&'static PresentModule],
 }
 
 impl Setup {
@@ -270,6 +299,8 @@ impl Setup {
             cadence: Some(Rate::whole(HZ)),
             stage_requests_max: OutputBoardSettings::default().stage_requests_max,
             in_flight_capacity: None,
+            trial_lost_images: None,
+            more: &[],
         }
     }
 }
@@ -318,8 +349,10 @@ impl Bench {
         let started = reference_loop(log.clone(), display);
         let client = started.client;
         let clock = MonotonicClock::start();
+        let mut modules = vec![setup.gpu, &PRESENT_RENDER_GRAPH, &PRESENT_PRESENT];
+        modules.extend_from_slice(setup.more);
         let mut host = ModuleHost::declare(
-            &[setup.gpu, &PRESENT_RENDER_GRAPH, &PRESENT_PRESENT],
+            &modules,
             NO_MODULES,
             host_values(MAX_DEDICATED_THREADS),
             clock,
@@ -352,6 +385,11 @@ impl Bench {
             settings.push(Box::new(t3dd_gpu::GpuFlightSettings {
                 images_in_flight_capacity: capacity,
             }));
+        }
+        if let Some(lost_images) = setup.trial_lost_images {
+            settings.push(Box::new(
+                t3dd_render_graph::settings::RenderGraphTrialSettings { lost_images },
+            ));
         }
         let facts = FactSet::new();
         let given = PrepareGiven {
@@ -390,6 +428,7 @@ impl Bench {
             person: t3dd_command::test_support::local_person(false),
             answers: t3dd_command::test_support::KeptAnswers::default(),
             settings: present_settings(),
+            failures: FailedRuns::default(),
             scheduler,
         };
         assert_eq!(bench.serve().failed, 0, "the modules install");
@@ -478,8 +517,13 @@ impl Bench {
     /// One cycle of the conductor, one period later.
     fn cycle(&mut self) {
         self.now = self.now.saturating_add(self.period);
+        self.cycle_now();
+    }
+
+    /// One cycle of the conductor at the instant of the last one.
+    fn cycle_now(&mut self) {
         self.conductor
-            .cycle(&self.scheduler, &mut NoServices, self.now)
+            .cycle(&self.scheduler, &mut self.failures, self.now)
             .unwrap_or_else(|error| panic!("a cycle: {error}"));
     }
 
@@ -553,7 +597,7 @@ impl Bench {
         let requests = self.board.image_requests();
         for record in state.shared.outputs().iter() {
             if let Some((stage, _)) = record.stage {
-                requests.request(t3dd_frame::conductor::OutputId::from_raw(stage));
+                requests.request(stage);
             }
         }
     }
@@ -595,7 +639,7 @@ impl Bench {
 
     /// The stage of the output of `window`, once added; `None` when it is not within
     /// `TEST_WAIT_LIMIT`.
-    fn stage_added(&mut self, window: WindowId) -> Option<(u16, u32)> {
+    fn stage_added(&mut self, window: WindowId) -> Option<(OutputId, u32)> {
         self.until(|bench| bench.has_stage(window));
         self.output_of(window).and_then(|(stage, _)| stage)
     }
@@ -652,7 +696,7 @@ impl Bench {
         &mut self,
         window: WindowId,
         shared: &OutputShared,
-        stage: Option<(u16, u32)>,
+        stage: Option<(OutputId, u32)>,
     ) {
         assert_eq!(
             self.output_of(window).map(|(now, _)| now),
@@ -1053,6 +1097,8 @@ struct OtherWork {
     replaces: Option<Arc<OutputShared>>,
     /// Whether the image carries a block of constants, which takes a place in the upload ring.
     block: bool,
+    /// Called at each recording; given, the pass records at every image.
+    recorded: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl OtherWork {
@@ -1070,6 +1116,9 @@ struct OtherPass(Arc<OtherWork>);
 
 impl PassRecord for OtherPass {
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        if self.0.recorded.is_some() {
+            return Stamp::ALWAYS;
+        }
         Stamp(self.0.stamp.load(Ordering::Acquire))
     }
 
@@ -1079,6 +1128,9 @@ impl PassRecord for OtherPass {
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
         let work = &self.0;
+        if let Some(recorded) = &work.recorded {
+            recorded();
+        }
         let left = work.faults.load(Ordering::Acquire);
         if left == 0 {
             return Ok(());

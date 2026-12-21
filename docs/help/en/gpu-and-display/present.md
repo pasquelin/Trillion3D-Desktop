@@ -69,6 +69,12 @@ presents only where the module `window` runs and the host has a conductor; other
   loses them later): the output fails (`present.output_failed`), and its graph is opened again at
   most `present.output.max_restarts` times. A module that adds passes deposits them again on the
   new output of the graph.
+- **A consumer of the simulation panics** (the code of a module that a window feeds at each image):
+  that image is lost and another is asked. The graph of the window is not at fault: its form is
+  neither tried nor rejected for it. `render_graph.trial.lost_images` such images in a row fail the
+  output (`present.consumer_panicked`), which starts again at most `present.output.max_restarts`
+  times. `present.output.list` counts these images (`consumer_faults`), `frame.consumer.list` names
+  the consumer, and the journal gives the text of the first panic of a series.
 - **A display does not say its cadence** (some systems never do): the output runs on a timer at
   `present.fallback_refresh_hz`.
 - **The capabilities are read again** (`present.output.reread`): the thread of presentation asks
@@ -147,6 +153,9 @@ commands `render_graph.*` take: it is not the name of the window. `graph_state` 
 
 `graph_failure` is the code of the last form refused or given up, while it stands.
 
+`consumer_faults` counts the images lost because a consumer of the simulation panicked. They are
+counted among the images lost (`image_aborted`) too.
+
 Events: `present.output_failed` (the window, the cause, the restarts counted, the bound, whether a
 restart follows), `present.output_restarted` (the window, the cause, the restarts counted, every
 restart so far, whether after a failure), `present.hdr_changed` (the window, whether the range is
@@ -221,12 +230,32 @@ changed. When nothing new is given and the system asks an image, nothing is copi
 presented again. It asks to be told when the outputs change by
 `PresentShared::follow_outputs`: its service is asked each time an output is added, made anew (a
 restart, another device, another window) or let go, and each time a surface is made, resized, or
-changes format, so it never looks at each image nor at each lot.
+changes format, so it never looks at each image nor at each lot. Several modules may follow at
+once. `follow_outputs` gives back a lease (`OutputFollow`): the module keeps it for as long as it
+follows, and dropping it ends the follow.
 
 A module may also add passes to the graph of a window: it deposits a contribution on
 `OutputRecord::graph` (`RenderGraphs::sink`), at its point of service, and again when that
 identifier changes. Its passes draw into textures of its own, one of which it may show; no pass of
 another module draws into the output of the window itself yet.
+
+## Drawing what the simulation moves
+
+A module that draws moving objects inscribes a consumer on each window. At its point of service it
+reads `OutputRecord::stage`, the stage of the window and the generation of its place, and calls
+`OutputBoard::add_consumer` for each stage it has not inscribed on, with the same key for every
+window of one device: each step is then handed over once for the device. It keeps the lease of the
+consumer, and drops it once the stage is another. The stage changes when the output starts again or
+moves to another device; it stays when the graph or the size of the window changes.
+
+At each image, first, on one node: the settings of the stage are applied, the instant the image
+shows is placed, then each consumer is called once, with the steps published since the last image
+and that instant. Only after does the graph decide which passes to draw, so a pass sees the steps of
+its own image. An image without a new step calls the consumers too: the instant moved on, and what
+moves is drawn further along its step.
+
+`frame.interpolation.*` and `frame.consumers.*` apply to the windows. `frame.cadence.lock` has no
+effect on a window yet: the instant shown always follows the measured delay.
 
 ## The first window example
 
