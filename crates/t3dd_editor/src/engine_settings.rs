@@ -2205,9 +2205,7 @@ impl EngineSettings {
     /// counted, fewer events than the limit does not say none wait.
     fn read_events(&mut self, link: &EngineHostLink) {
         let (mut lost, mut pending) = (false, false);
-        // Only `setting.changed` carries a value: the other topics' words read as none. Its words
-        // also say an origin moved alone (`setting.origin.changed`), without a value: the line is
-        // read again.
+        // Only `setting.changed` carries a value: the other topics' words read as none.
         let changed = link.changed_topic();
         let origin = link.origin_topic();
         let waits = link.pending_topic();
@@ -2225,11 +2223,21 @@ impl EngineSettings {
                 pending |= Some(topic) == waits;
                 // A module turned on or off: every value read again, whose rows say it.
                 lost |= link.is_module_topic(topic);
-                if (Some(topic) == changed || Some(topic) == origin)
-                    && let Some(event) = SettingChangedEvent::from_words(&record.payload)
-                    && event.target.is_none()
-                {
-                    self.changed_by(&event, link.is_own_call(event.invocation));
+                // A value changed, or its origin alone (the same words, without a value).
+                let value_moved = Some(topic) == changed;
+                if !value_moved && Some(topic) != origin {
+                    continue;
+                }
+                let Some(event) = SettingChangedEvent::from_words(&record.payload)
+                    .filter(|event| event.target.is_none())
+                else {
+                    continue;
+                };
+                let own = link.is_own_call(event.invocation);
+                if value_moved {
+                    self.changed_by(&event, own);
+                } else if !own {
+                    self.origin_moved(event.key);
                 }
             }
         }
@@ -2312,6 +2320,17 @@ impl EngineSettings {
                     self.reread.push(key);
                 }
             }
+        }
+    }
+
+    /// Another writer moved the origin of the line `key` alone (`setting.origin.changed`): its value
+    /// stayed, the level that gives it and the mark « modified » are read again
+    /// ([`Self::read_events`]). The version the line holds stays: no value of another writer came,
+    /// what the window keeps at the end of a gesture is not another's. The window's own calls are
+    /// left to their answers, which hold the state.
+    fn origin_moved(&mut self, key: SettingKey) {
+        if self.lines.get(key.index()).is_some() && !self.reread.contains(&key) {
+            self.reread.push(key);
         }
     }
 
