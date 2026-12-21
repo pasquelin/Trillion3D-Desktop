@@ -402,7 +402,16 @@ lock. Two editors of yours may write the same file of your preferences on such a
 instant: the file stays whole, and one of the two writings says that it failed. A folder of the
 preferences that is missing is made by that writing; it is synced only when
 `editor.preferences.durable` is on. A folder of the rescue copies that is missing is made by the
-writing of a copy, and always synced, as a copy always is. Started again on another project, the editor
+writing of a copy, and always synced, as a copy always is. An editor of an earlier version wrote
+each file of your preferences into `<file>.writing` first, without a lock, and a close cut short
+left that file. At its launch, before it reads your preferences, the editor removes it when no
+program holds it and it is unchanged for `editor.preferences.leftover_quiet_ms` (default 60 000):
+a file changed since may be another editor's writing it still. The journal of the events says what
+became of each. The lock of the folder of the test images and that of a rescue copy are made
+again when another editor's cleaning removes them as they are taken, at most
+`editor.lock_tries_most` times (default 16); past that, or when the system cannot say whether it
+holds the lock, the taking is refused and says why: the pane of the test image, or the log for a
+rescue copy, which is then not offered. Started again on another project, the editor
 first says it waits for the end of the host before, at most
 `editor.engine_host.restart_wait_factor` times that bound (`--host-restart-factor <n>`, default
 4); a host that does not stop leaves the editor without a
