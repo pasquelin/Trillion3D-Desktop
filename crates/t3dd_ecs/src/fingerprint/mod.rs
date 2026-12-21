@@ -1,4 +1,4 @@
-//! The fingerprints of the world (docs/design/ecs.md §3.16, §3.17.1): a walk in reading,
+//! The fingerprints of the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.16, §3.17.1): a walk in reading,
 //! hashed by the content hash of the engine (`ContentHash`, BLAKE3), that reads nothing of the
 //! machine — no key of type, no size of chunk, no address.
 //!
@@ -607,7 +607,7 @@ impl World {
 impl WorldCells {
     /// `World::fingerprint`, on the cells the world shares with the share of its storage: the
     /// one walk of both, which the command `world.get_fingerprint` reads at node 1 or 2 of the
-    /// boundary (docs/design/ecs.md amendment 26 point 1).
+    /// boundary (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md amendment 26 point 1).
     pub(crate) fn fingerprint(&self, form: FingerprintForm) -> Result<ContentHash, EcsError> {
         self.in_room(|room| self.fingerprint_in(form, room))
     }
@@ -615,7 +615,7 @@ impl WorldCells {
     /// Calls `f` in the room of the fingerprints the world keeps between two calls when no
     /// other reader holds it, else in a room of this call alone: two reads of one boundary
     /// never refuse each other, and a read alone allocates no room once the world's has grown
-    /// (docs/design/ecs.md amendment 26 point 1).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md amendment 26 point 1).
     fn in_room<R>(
         &self,
         f: impl FnOnce(&mut FingerprintRoom<'_>) -> Result<R, EcsError>,
@@ -676,7 +676,7 @@ impl WorldCells {
                     visitor.word(u64::from(entity.raw().generation().get()));
                     let archetype = archetypes.get(location.archetype)?;
                     // The types out of the fingerprints are neither counted nor named
-                    // (docs/design/ecs.md amendment 75 point 21 (b)).
+                    // (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 21 (b)).
                     let printed_types = archetype
                         .by_name()
                         .iter()
@@ -773,7 +773,7 @@ impl WorldCells {
         for &key in cells.types.keys_by_name() {
             let name = cells.types.name_of(key);
             // A type out of the fingerprints is not covered: named, it has no pair, without an
-            // error, and it is not counted (docs/design/ecs.md amendment 75 point 21 (b)).
+            // error, and it is not counted (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 21 (b)).
             if !filter.covers(name) || !fingerprinted(cells, key) {
                 continue;
             }

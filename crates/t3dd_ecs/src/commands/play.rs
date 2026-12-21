@@ -1,4 +1,4 @@
-//! The world a game action writes (DEC-136, docs/design/ecs.md §3.17): what the handler of a
+//! The world a game action writes (DEC-136, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17): what the handler of a
 //! command `play = input` reaches through its `PlayCtx`. In a world in `remote`, whose
 //! authority is on another machine, a value written on an entity of another machine that is
 //! not predicted here is refused, counted (`authority_refused` of `world.status`) and said in

@@ -1,6 +1,6 @@
 //! The registry of types and its freeze: each module declares its types at its step
 //! `declare`; before the first frame the registry freezes, and each type gets its key, local
-//! to this build (docs/design/ecs.md §3.4). The freeze can start again: a reload of the game
+//! to this build (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.4). The freeze can start again: a reload of the game
 //! code freezes a new registry and matches the old one by stable names.
 
 use core::any::TypeId;
@@ -22,7 +22,7 @@ use crate::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 /// Refuses a declaration whose description carries the identity of another type
 /// (`ecs.declaration_refused`), in every build: such a description would share its verdicts
 /// on references with that type, and the entities its values hold would no longer be
-/// remapped, without an error (docs/design/ecs.md amendment 50). One check for every frozen
+/// remapped, without an error (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 50). One check for every frozen
 /// kind (components, resources, events), once per declaration, out of any frame.
 pub(crate) fn check_identity(
     desc: &TypeDesc,
@@ -39,7 +39,7 @@ pub(crate) fn check_identity(
     }
 }
 
-/// The name of the module of the interface (docs/design/ecs.md §3.22.3): none of its types is
+/// The name of the module of the interface (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/010-grands-mondes-interface-effets-et-son.md §3.22.3): none of its types is
 /// `predicted` (`ecs.ui_type_predicted`), since the interface lives in the world of its track
 /// of presentation, out of the photo. The derivation refuses it at compile time; the freeze
 /// refuses a declaration written by hand.
@@ -64,7 +64,7 @@ pub enum ShapeRule {
     GroupKeyNotDense,
     /// A type out of the fingerprints that is not `derived`, or that is `predicted` or
     /// `replicated`: a state that cannot be rebuilt, or that a machine compares with another,
-    /// never leaves a fingerprint (docs/design/ecs.md amendment 75 point 21 (b)).
+    /// never leaves a fingerprint (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 21 (b)).
     FingerprintOnlyRebuilt,
 }
 
@@ -109,7 +109,7 @@ pub const fn shape_refusal(decl: &ComponentDecl) -> Option<ShapeRule> {
         return Some(ShapeRule::PredictedNotDense);
     }
     // The class B of the animation: local to each machine, out of the photo and of the
-    // network, rebuilt at start (docs/design/ecs.md §3.20).
+    // network, rebuilt at start (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/009-operations-en-masse-et-plateformes.md §3.20).
     let local = !decl.predicted && !decl.replicated && matches!(decl.role, Role::Runtime);
     if decl.cosmetic && !local {
         return Some(ShapeRule::CosmeticNotLocal);
@@ -141,7 +141,7 @@ impl Default for TypeRegistry {
 }
 
 /// The types of the modules of the socle, which every registry declares first, in this order:
-/// every world holds them, as every reader of them expects (docs/design/ecs.md §3.2,
+/// every world holds them, as every reader of them expects (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.2,
 /// amendment 27 point 6): the identity, then the placement and the hierarchy.
 const SOCLE_TYPES: &[&ComponentSet] = &[&IDENTITY_TYPES, &SPATIAL_TYPES];
 
@@ -169,7 +169,7 @@ impl TypeRegistry {
     }
 
     /// The sets of components declared so far, the socle's first: what the keys of the setting
-    /// of the links are made of (`settings::relation_keys`, docs/design/ecs.md amendment 79
+    /// of the links are made of (`settings::relation_keys`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 79
     /// point 1).
     pub fn component_sets(&self) -> &[&'static ComponentSet] {
         &self.sets
@@ -239,7 +239,7 @@ impl TypeRegistry {
                 check_declaration(set.module, decl)?;
                 check_identity(decl.desc, (decl.ops().type_id)(), set.module)?;
                 // The photo `predicted::<T>()` made is of the type declared, never of another
-                // (docs/design/ecs.md amendment 82, draft).
+                // (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82, draft).
                 #[cfg(feature = "rollback")]
                 if let Some(photo_type) = decl.ops().photo_type {
                     check_identity(decl.desc, photo_type(), set.module)?;
@@ -613,7 +613,7 @@ impl FrozenTypes {
     /// or type of value (`LayoutChanged`) or otherwise (`DeclarationChanged`), each found in
     /// `new` by its stable name or a former name there; else `None`. One read of the table of
     /// the names per type, nothing allocated:
-    /// what the dry run of `world.types.reload` reads at node 2 (docs/design/ecs.md amendment 52
+    /// what the dry run of `world.types.reload` reads at node 2 (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52
     /// point 10 (c)). A type `new` forgets is judged by the world, which knows whether it holds
     /// it (`TypeGone`); a former name claimed by two types is judged by the reload itself.
     pub(crate) fn rekey_refusal(&self, new: &FrozenTypes) -> Option<(&'static str, RekeyRefusal)> {
@@ -870,7 +870,7 @@ fn check_module_name(module: &'static str) -> Result<(), EcsError> {
 
 /// Checks the bounds of every field of `value`, nested composites included. An infinity a
 /// float field holds is kept wherever its ranges hold it: a value read from a scene keeps
-/// its infinities in the world (docs/design/ecs.md, amendment 18, point 5).
+/// its infinities in the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md, amendment 18, point 5).
 pub(crate) fn check_value_bounds(value: &dyn Reflect) -> Result<(), EcsError> {
     for (rank, field) in fields_of(value).iter().enumerate() {
         if let Some(inner) = value.field(rank) {
@@ -959,7 +959,7 @@ mod tests {
 
     #[test]
     fn a_value_read_from_a_scene_keeps_its_infinities_in_the_world() -> Outcome {
-        // docs/design/ecs.md, amendment 18, point 5: `reach = -inf`, as a scene reads it.
+        // docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md, amendment 18, point 5: `reach = -inf`, as a scene reads it.
         let mut read = Light::default();
         let mut reader = ReflectReader::new(&mut read, UnknownFields::Refuse, NameRule::Intern);
         for event in [
@@ -994,7 +994,7 @@ mod tests {
         Ok(())
     }
 
-    /// A value of the type over the one an entity has is written in place (docs/design/ecs.md
+    /// A value of the type over the one an entity has is written in place (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md
     /// amendment 80): a text that fits the room of the old one allocates nothing, and a value
     /// out of its bounds is refused before anything is written.
     #[test]

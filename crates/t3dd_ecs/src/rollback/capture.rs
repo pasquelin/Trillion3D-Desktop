@@ -1,4 +1,4 @@
-//! The nodes of the photo of a step (docs/design/ecs.md §3.17.2): one parallel node per store
+//! The nodes of the photo of a step (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.2): one parallel node per store
 //! `predicted`, at the end of the step, next to the publication, each taking its own store; then
 //! one exclusive node that closes the step: the switches of the scope `marked`, the resources
 //! `predicted`, the records of the structure and the graveyard closed under the label of the

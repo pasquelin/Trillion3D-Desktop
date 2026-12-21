@@ -1,4 +1,4 @@
-//! The command, the topic and the settings of the going back (docs/design/ecs.md §9, amendment
+//! The command, the topic and the settings of the going back (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9, amendment
 //! 75 points 6 and 7): the set of the going back reaches a host by the one list of the sets of
 //! the world, `world.rollback.status` answers through the registry the terminal, MCP and UTCP
 //! all call (C-8), `world.rolled_back` says a going back, and each setting is read, shown and

@@ -1,4 +1,4 @@
-//! What a query keeps from one run to the next (docs/design/ecs.md §3.7): its types, resolved
+//! What a query keeps from one run to the next (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.7): its types, resolved
 //! once when it is built, the tests of its filter in their groups, and the archetypes that
 //! match, brought up to date by the number of the archetype: at each plan, only the
 //! archetypes made since the last are tested. No lookup by name.
@@ -31,7 +31,7 @@ pub(crate) const FILTER_STORES_MAX: usize = 8;
 
 /// Fixed (structure): the places of that array: those of the author, and one for the filter
 /// the engine adds to a query of a system `predicted` that writes (`Enabled<Predicted>`,
-/// docs/design/ecs.md amendment 24 point 35 (d)), so that a query admitted on the authority
+/// docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 35 (d)), so that a query admitted on the authority
 /// is admitted in a resimulation and on a client.
 pub(crate) const OWN_STORES_MAX: usize = FILTER_STORES_MAX + 1;
 
@@ -134,7 +134,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     }
 
     /// `new`, for a query of a system `predicted` built for a resimulation, or for the step of
-    /// a world whose authority is elsewhere (docs/design/ecs.md §3.17.1, amendment 24 point
+    /// a world whose authority is elsewhere (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.1, amendment 24 point
     /// 34): a query that writes a component keeps the rows of the entities a client predicts
     /// (`Enabled<Predicted>` added to its filter, in a place of its own); one that only reads
     /// sees every entity, the others in the last state received.

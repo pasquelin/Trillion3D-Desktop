@@ -1,4 +1,4 @@
-//! The families of systems of a cadence and a budget (docs/design/ecs.md §3.9): the gate of
+//! The families of systems of a cadence and a budget (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9): the gate of
 //! a parameter read by the plan before any version, which plans no block when it is shut; an
 //! exclusive system refused in a family; the rows a quota serves in the order of the walk,
 //! the same whatever the size of the chunks. The quota is a double of `StepQuota`, which is

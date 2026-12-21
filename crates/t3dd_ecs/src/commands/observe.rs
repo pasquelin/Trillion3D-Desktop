@@ -1048,7 +1048,7 @@ pub(crate) fn random_set_plan(
 }
 
 /// The plan of `world.types.reload`: the dry run, on the cells of the world, of the reload to
-/// `frozen` (docs/design/ecs.md amendment 52 point 10 (c)).
+/// `frozen` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 10 (c)).
 pub(crate) fn types_reload_plan(
     cells: &WorldCells,
     frozen: &FrozenTypes,
@@ -1112,7 +1112,7 @@ fn reload_row(outcome: &TypesReloadOutcome) -> TypesReloadOutcomeRow {
 }
 
 /// `world.status`: what the cells of the world say, read in shared mode, on the world as on a
-/// share (docs/design/ecs.md amendment 52 point 2).
+/// share (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 2).
 pub(crate) fn world_status(cells: &WorldCells) -> Result<WorldStatusResult, CommandError> {
     let status = cells.status().map_err(refused)?;
     Ok(WorldStatusResult {

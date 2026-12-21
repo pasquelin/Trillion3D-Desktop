@@ -1,4 +1,4 @@
-//! The resources of a world (docs/design/ecs.md §3.10, §3.16, §3.17.1). Lot L5.
+//! The resources of a world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.10, §3.16, §3.17.1). Lot L5.
 //!
 //! A resource is one datum per type in a world (the clock of the step, the configuration of a
 //! module, a table of shared values), stored like a store of one row: the same borrows
@@ -66,7 +66,7 @@ pub trait RollbackCopy {
     fn copy_into(&self, dst: &mut Self);
 }
 
-/// The copy of a resource `predicted` (docs/design/ecs.md §3.17.2, amendment 75 point 13):
+/// The copy of a resource `predicted` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.2, amendment 75 point 13):
 /// with a place `Some(dst)`, copies `src` into it without allocation and says whether both were
 /// of the type; with `None`, makes a reserve of the same capacity as `src`, taken once, when the
 /// photo starts. A function made for one type, called without naming it.
@@ -211,7 +211,7 @@ impl ResourceDecl {
     }
 
     /// With what it gives back at `trim`, in the scope given: the scope of the blocks
-    /// (`pools`), of the buffers, or both (docs/design/ecs.md amendment 29 point 15 (f)).
+    /// (`pools`), of the buffers, or both (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 15 (f)).
     pub const fn with_trim(self, trim: ResourceTrim) -> Self {
         Self {
             trim: Some(trim),
@@ -557,7 +557,7 @@ impl WorldCells {
     /// version: the refusals of `read_resource`, `Busy` while it is borrowed elsewhere. Its
     /// version is not raised here: the caller raises it, or keeps a write that changes nothing
     /// a reader of the resource sees (the places of the rows the keeper of the hierarchy
-    /// follows, docs/design/ecs.md amendment 27 point 12).
+    /// follows, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 12).
     pub(crate) fn write_resource<T: Resource>(
         &self,
         key: ResourceKey,

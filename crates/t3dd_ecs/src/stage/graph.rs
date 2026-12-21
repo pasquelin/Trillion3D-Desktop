@@ -1,5 +1,5 @@
 //! The systems of a graph, gathered when it is compiled, and the world prepared for them
-//! before the graph is bound (docs/design/ecs.md §3.9): a writer
+//! before the graph is bound (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9): a writer
 //! per node that records deferred changes and a reader per inbox, both by (graph, rank), and
 //! the tables of the types and resources each node writes, kept per graph, which the step's
 //! write summary reads, and the cells of the deadlines of its systems (`World::next_deadline`).
@@ -80,7 +80,7 @@ impl GraphEntry {
 
 /// What the view of the systems keeps of a system of the graph: its declaration, what its
 /// build said, and the rewind of its node, where each plan notes its version
-/// (docs/design/ecs.md amendment 52 point 5).
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 5).
 struct SystemOfEntry {
     decl: &'static SystemDecl,
     rewind: Arc<NodeRewind>,
@@ -89,7 +89,7 @@ struct SystemOfEntry {
     accesses: AccessList,
 }
 
-/// One system of a graph, as `system.*` reads it (docs/design/ecs.md amendment 52 point 5): of
+/// One system of a graph, as `system.*` reads it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 5): of
 /// its declaration, its name, module, phase, family, order and classes; of its build, its
 /// policy of activation, whether it is of the authority and its accesses; of `add`, its rank;
 /// of its node, the version of its last plan.
@@ -296,7 +296,7 @@ impl GraphSystems {
         self.world
     }
 
-    /// Checks the rules of the classes over the whole graph (docs/design/ecs.md §3.20,
+    /// Checks the rules of the classes over the whole graph (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/009-operations-en-masse-et-plateformes.md §3.20,
     /// amendment 24 point 27), once, when it is compiled, and again when the world is prepared
     /// for it (`World::prepare_systems`): no system `predicted` reads a type of event a system
     /// `cosmetic` of the graph emits, nor a resource it writes (`ecs.cosmetic_read_by_predicted`,

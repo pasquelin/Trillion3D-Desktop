@@ -153,7 +153,7 @@ fn component_fingerprints_stable() -> Outcome {
             .collect();
         assert_eq!(ours, theirs);
         // One fingerprint per type of the world, the socle's and the module's, but those
-        // declared out of the fingerprints (docs/design/ecs.md amendment 75 point 21 (b)).
+        // declared out of the fingerprints (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 21 (b)).
         assert!(fingerprinted < first.types().len());
         assert_eq!(ours.len(), fingerprinted);
         let mut names: Vec<&str> = ours.iter().map(|(name, _)| *name).collect();

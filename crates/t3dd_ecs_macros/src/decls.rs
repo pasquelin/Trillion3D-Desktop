@@ -10,7 +10,7 @@ use crate::names::{engine_check, flag, flag_at, refuse_generics};
 
 /// `#[derive(Resource)]`: `#[resource(changes_every_step)]` declares a resource that changes
 /// at each step (the clock of the step); `#[resource(predicted)]`, one a client advances alone
-/// and corrects (docs/design/ecs.md §3.17.1), which is `Copy` or `RollbackCopy` and never of the
+/// and corrects (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.1), which is `Copy` or `RollbackCopy` and never of the
 /// interface.
 pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
     refuse_generics(input, "a resource")?;

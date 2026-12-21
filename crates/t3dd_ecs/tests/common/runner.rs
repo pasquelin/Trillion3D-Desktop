@@ -1,5 +1,5 @@
 //! A scheduler of real workers, and the graph of a step of a world played on it, as the
-//! template of the step makes it (docs/design/ecs.md amendment 24 points 3 and 4, `frame.md`
+//! template of the step makes it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 points 3 and 4, `frame.md`
 //! amendment 10 point 36): the node that opens the step; the systems of the phase that
 //! simulates, one node per pass of each, the passes one after the other with the edge of order
 //! from each node of a pass to each node of the next; the nodes of its point of application;

@@ -1,4 +1,4 @@
-//! The generic points of hold of the node of plan (docs/design/ecs.md §3.17.1): the mode of
+//! The generic points of hold of the node of plan (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.1): the mode of
 //! authority, the check of the records, the sink of the removed rows and the index it holds;
 //! and the structure log of a step that alone passes its bound.
 
@@ -319,7 +319,7 @@ fn removed_rows_reach_their_sink_and_indexes_are_held() -> Outcome {
     assert_ne!(next.raw().index(), index);
     world.release_index(index)?;
     // A destruction at once hands its row to the sink too, which holds its index
-    // (docs/design/ecs.md amendment 75 point 4 (2)): given back as well.
+    // (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 4 (2)): given back as well.
     world.destroy_now(next)?;
     let last = grave
         .rows

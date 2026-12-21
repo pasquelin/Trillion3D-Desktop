@@ -1,4 +1,4 @@
-//! What a query reads and writes (docs/design/ecs.md §3.7, §3.9): `&T`, `&mut T`,
+//! What a query reads and writes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.7, §3.9): `&T`, `&mut T`,
 //! `Option<&T>`, the switch of a type (`Switch<T>`, `SwitchMut<T>`), and their tuples up to
 //! eight. The accesses are read through a trait, when the query is built, never guessed from a
 //! text.
@@ -372,7 +372,7 @@ impl<T: Component> RowAccess for &mut T {
     fn declare(types: &FrozenTypes, out: &mut Vec<DataKey>) -> Result<(), EcsError> {
         // A type that changes only through an application is never written in place: refused
         // when the code compiles, for a query, `get_mut` and `TrackedMut` alike, at no cost
-        // when it runs (docs/design/ecs.md amendment 27 point 22 (c)).
+        // when it runs (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (c)).
         const { refuse_write_in_place(T::DECL) }
         declare_one::<T>(types, out, true, false)
     }

@@ -1,4 +1,4 @@
-//! The memory accounts of the world (docs/design/ecs.md §3.22.8): every block it takes is
+//! The memory accounts of the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/010-grands-mondes-interface-effets-et-son.md §3.22.8): every block it takes is
 //! counted in its account, and given back. A program of its own, with one test, so that no
 //! other world counts in the same accounts while it reads them.
 

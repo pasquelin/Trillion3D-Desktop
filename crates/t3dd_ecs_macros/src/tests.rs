@@ -1,5 +1,5 @@
 //! The expansions read as text: what each macro refuses, with its message, and what it writes
-//! where (docs/design/ecs.md §3.9, amendment 24). The refusals of the compiler itself (a type
+//! where (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9, amendment 24). The refusals of the compiler itself (a type
 //! that is not a parameter, a field without `SameBits`, a type `authored` without `Clone`) are
 //! examples of the documentation of `t3dd_ecs::stage`, checked by their error code.
 

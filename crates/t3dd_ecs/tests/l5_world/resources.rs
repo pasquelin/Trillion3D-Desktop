@@ -1,4 +1,4 @@
-//! The resources of a world, its generator and its events (docs/design/ecs.md §3.10): one
+//! The resources of a world, its generator and its events (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.10): one
 //! datum per type with its version; the resources in the step's write summary but the one
 //! that changes at each step; the copies of the settings and their version; the draws of the
 //! world; the rings of queues of events, read by cursor, their losses counted.

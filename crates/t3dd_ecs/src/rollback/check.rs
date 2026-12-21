@@ -1,4 +1,4 @@
-//! The rule of the scope `all` on the descriptors of the systems (docs/design/ecs.md §3.17.2):
+//! The rule of the scope `all` on the descriptors of the systems (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.2):
 //! a system not `predicted` writes no type `predicted`, neither in value nor in structure; a
 //! system `predicted` writes only types and resources `predicted` (its outputs dated and made
 //! unique — effects, topics, commands sent — apart). `frame.resim.enable` reads it, and each

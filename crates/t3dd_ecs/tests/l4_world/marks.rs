@@ -1,4 +1,4 @@
-//! The marks of the changes (docs/design/ecs.md §3.6, §12): a read marks nothing, a write that
+//! The marks of the changes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, §12): a read marks nothing, a write that
 //! changes nothing marks nothing, a tracked slice marks only the rows that change, rows
 //! switched off are neither read nor marked; a chunk written far from its epoch rebases
 //! without losing a change; every change of structure raises the versions of its types; a

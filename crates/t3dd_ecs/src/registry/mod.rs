@@ -1,6 +1,6 @@
 //! The registry of the types of components, its freeze, the graph of the archetypes, the
 //! detached columns, the values of the settings of the world and its errors
-//! (docs/design/ecs.md §3.4, §3.5, §3.8, §9).
+//! (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.4, §3.5, §3.8, §9).
 
 pub(crate) mod archetype;
 pub(crate) mod decl;

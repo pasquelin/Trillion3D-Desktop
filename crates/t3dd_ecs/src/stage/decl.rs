@@ -1,4 +1,4 @@
-//! The declaration of a system (docs/design/ecs.md §3.9): static, written by `#[system]`, and
+//! The declaration of a system (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9): static, written by `#[system]`, and
 //! what building it gives — its accesses, its activation, and its node for the scheduler.
 
 use std::sync::Arc;
@@ -33,7 +33,7 @@ pub enum SystemOrder {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PhaseName(pub &'static str);
 
-/// How a system is woken (docs/design/ecs.md §3.6), drawn from what it declares.
+/// How a system is woken (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6), drawn from what it declares.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Activation {
     /// Its plan gives no block when no type, resource or event it reads moved since its last
@@ -48,7 +48,7 @@ pub enum Activation {
     Always,
 }
 
-/// What a system is to the prediction and to the classes of state (docs/design/ecs.md
+/// What a system is to the prediction and to the classes of state (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md
 /// §3.17.1, §3.20): declared by `#[system(predicted)]`, `#[system(cosmetic)]`,
 /// `#[system(derived)]`, and checked when the system is built, never at a step.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -71,7 +71,7 @@ pub struct SystemClasses {
     pub derived: bool,
 }
 
-/// What a system of a class may not write, create, add, remove or destroy (docs/design/ecs.md
+/// What a system of a class may not write, create, add, remove or destroy (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md
 /// amendment 24 points 35 (a) and 39 (a), (b)): one rule, read when the system is built and by
 /// the code the derivation writes for each type of its `touches(…)` and `destroys_with(…)`, so
 /// that the two give the same verdict.
@@ -161,7 +161,7 @@ pub struct SystemDecl {
     /// then the declaration is trusted.
     pub destroys_with: Option<&'static [&'static ComponentDecl]>,
     /// The key of the setting that gives the count of passes the system is compiled in
-    /// (`#[system(passes = EcsSpatialSettings::DEPTH_PASSES_NAME)]`, docs/design/ecs.md amendment 27
+    /// (`#[system(passes = EcsSpatialSettings::DEPTH_PASSES_NAME)]`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27
     /// points 2 and 22 (b)): one node per pass, built with `SystemSetup::pass` from 0, in the
     /// order of the passes, without a part of the step, a budget nor a quota; the count read
     /// when the graph is compiled, a change of it compiling the graph again. `None`: one node.
@@ -187,13 +187,13 @@ const PASSES_UNKNOWN: &str =
 const PASSES_NOT_BOUNDED: &str = "the count of passes is an integer with bounds (`range(a..=b)`): a count without bounds would make a graph of any size";
 
 /// What `ecs.passes_refused` says of a setting whose new value does not take effect at a reload
-/// that compiles the graph of the step again (docs/design/ecs.md amendment 31 point 15).
+/// that compiles the graph of the step again (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 15).
 const PASSES_NOT_AT_A_RELOAD: &str = "the count of passes is read when the graph of the step is compiled: its setting takes effect at a reload that compiles the graph again (`takes_effect = reload(resource(\"step_graph\"))`, the module or the host), never at the next boundary, where its value would change and nothing with it";
 
 /// The reload of the graph of the steps of a world: what a setting read when that graph is
 /// compiled waits for (`takes_effect = reload(resource("step_graph"))`), and what node S3 of
 /// the host of the modules says reloaded once the graphs compiled with its new value are in
-/// force (docs/design/ecs.md amendment 55).
+/// force (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 55).
 pub const STEP_GRAPH_RELOAD: ReloadTarget = ReloadTarget::Resource("step_graph");
 
 /// Whether a new value of a setting taking effect `takes_effect` compiles the graph of the step
@@ -248,7 +248,7 @@ impl SystemDecl {
 
     /// The setting of the passes of the system, judged in the index of the settings of the
     /// build: what the compiler of the graph of the step calls before it reads the count
-    /// there (docs/design/ecs.md amendment 27 point 22 (b); `frame.md` point 71). `Ok(None)`
+    /// there (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (b); `frame.md` point 71). `Ok(None)`
     /// for a system without passes; the key of the setting otherwise, found by its name or a
     /// former one. `ecs.passes_refused` when the index holds no such setting, one whose new
     /// value does not take effect at a reload that compiles the graph again (amendment 31
@@ -306,7 +306,7 @@ impl core::fmt::Debug for SetupHost<'_> {
 
 /// What the building of a system is told: the world its graph is compiled for, the types of
 /// that world, the place the node will take in the graph — its rank, which the compiler of
-/// the graph knows before it pushes the node (docs/design/ecs.md amendment 24 point 3) —, the
+/// the graph knows before it pushes the node (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 3) —, the
 /// pass of the step it is built for, the graph it is in, and what the one that assembles the
 /// graph lends its systems.
 #[derive(Clone, Copy, Debug)]
@@ -324,7 +324,7 @@ pub struct SystemSetup<'a> {
     pub pass: u32,
     /// The count of the passes of the step the system is compiled in: the value of the setting
     /// a system declared in passes names, as the graph read it when it was compiled, or the
-    /// passes of its family of sub-steps; 1 otherwise (docs/design/ecs.md amendment 46 point
+    /// passes of its family of sub-steps; 1 otherwise (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46 point
     /// 1). What a system that shares its work between its passes reads, never the setting
     /// itself, whose value may have changed since the graph was compiled.
     pub passes: u32,

@@ -1,4 +1,4 @@
-//! The nodes this design gives to the graph of a step (docs/design/ecs.md §3.8, form R1):
+//! The nodes this design gives to the graph of a step (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8, form R1):
 //! for each point of application, the node of plan (exclusive: a barrier), one node per store
 //! of columns (parallel: each takes its own store), and the node "entities and log"
 //! (exclusive). And the nodes of the step `trim` of the service batch (S5), one per store.
@@ -236,7 +236,7 @@ struct PlanNode {
     stamp: u64,
     /// The share it takes at the binding, as the nodes of store and of trim (the node "entities
     /// and log" takes none, binding to nothing): the world knows a graph is bound to it, even
-    /// one without any node of store nor system (docs/design/ecs.md amendment 25 point 31 (d)).
+    /// one without any node of store nor system (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point 31 (d)).
     share: Option<StorageShare>,
 }
 

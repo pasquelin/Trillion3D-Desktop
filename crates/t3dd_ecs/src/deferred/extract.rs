@@ -1,4 +1,4 @@
-//! Passing entities from one world to another (docs/design/ecs.md §3.19): the
+//! Passing entities from one world to another (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/009-operations-en-masse-et-plateformes.md §3.19): the
 //! channels of a server, a paired host, zones. `World::extract`, in an exclusive node, takes
 //! rows out under the form a loading takes in: sections by archetype in detached columns,
 //! made for the types of the world of arrival, and a group per entity. The selection is a list
@@ -1021,7 +1021,7 @@ impl RowTarget for MoveAll<'_> {
 /// selection, by the local reference of its row in the batch; to another entity, by
 /// `EntityHandle::DANGLING`, counted. Only the types of `entries` judged to hold references
 /// are looked at, through the table of the world of arrival, by their keys there
-/// (docs/design/ecs.md amendment 34 point 12). Whether one was made local. A value the walk
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34 point 12). Whether one was made local. A value the walk
 /// refuses (a reference deeper than a path can name, point 13) is the refusal of a value by
 /// the batch: the extraction stops with it; in `Move`, `check_values` read it first, before
 /// anything left.
@@ -1064,7 +1064,7 @@ fn localize_row(
 /// may hold a reference, through `references`, the table of the world of arrival (the same
 /// types, by their keys there): a value whose reference lies deeper than a path can name
 /// refuses the passage before anything moves, the world intact, as in `Copy`
-/// (docs/design/ecs.md amendment 42 point (e)). One read more, of these values only.
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 42 point (e)). One read more, of these values only.
 fn check_values(
     cells: &WorldCells,
     keyed: &KeyedStores<'_>,

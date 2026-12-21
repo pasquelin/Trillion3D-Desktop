@@ -1,6 +1,6 @@
 //! `#[derive(SameBits)]`, and the same expansion for `#[derive(Component)]`: every field
 //! compared by its own `SameBits`, joined by `&`, never `&&`, so that the comparison of a row
-//! has no branch and the tracked slice vectorises (docs/design/ecs.md §3.6, amendment 24
+//! has no branch and the tracked slice vectorises (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, amendment 24
 //! point 6). A variant of an enumeration is compared first, then its fields. A type with
 //! parameters is compared when each of its fields is: one bound per field.
 

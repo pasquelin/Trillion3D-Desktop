@@ -1,4 +1,4 @@
-//! The commands and the topic of the going back (docs/design/ecs.md §9, amendment 75 point 7):
+//! The commands and the topic of the going back (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9, amendment 75 point 7):
 //! a set of its own, `SET`, which the list of the sets of the world adds under the option
 //! (`commands::inscribed_sets`): `world.rollback.status` and the topic `world.rolled_back`.
 

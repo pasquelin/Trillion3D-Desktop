@@ -1,4 +1,4 @@
-//! The comparison of the tracked writes (docs/design/ecs.md §3.6, amendment 24 point 6): two
+//! The comparison of the tracked writes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, amendment 24 point 6): two
 //! values are the same when every field has the same bits. Every field is compared, joined by
 //! `&`, never `&&`: the comparison of a row has no branch, and the tracked slice that marks
 //! only the rows whose value changed vectorises. The floats are compared by their bits: a NaN

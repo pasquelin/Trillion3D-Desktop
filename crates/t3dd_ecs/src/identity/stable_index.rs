@@ -1,6 +1,6 @@
 //! The index of the stable identities of a world: `StableId → EntityHandle`, a table with open
 //! addressing kept by the world, for the entities that carry `StableIdentity` only. It never
-//! replaces: an identity already present is refused (docs/design/ecs.md §3.3). An identity is
+//! replaces: an identity already present is refused (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.3). An identity is
 //! unique within one world only: the worlds of a process share nothing.
 
 use t3dd_base::StableId;

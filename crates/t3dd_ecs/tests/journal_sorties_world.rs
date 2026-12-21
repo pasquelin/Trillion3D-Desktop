@@ -1,4 +1,4 @@
-//! The removals of the structure log (docs/design/ecs.md amendment 31 point 45): written a second
+//! The removals of the structure log (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 45): written a second
 //! time in a ring of their own, read by `removals_since` alone — the destructions and the
 //! components removed, never the creations, the additions or the links —, with the gap of the
 //! log, by the world and by a share of the storage in a step, and nothing allocated once the

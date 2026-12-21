@@ -1,4 +1,4 @@
-//! The world prepared for the systems of a graph, then bound (docs/design/ecs.md §3.9,
+//! The world prepared for the systems of a graph, then bound (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9,
 //! amendment 24 point 3): one share per node that reaches the storage, given back with the
 //! graph; a graph refused for a wrong value or another world; the graphs of a track that is
 //! born bound to the world reserved for it; the tables of the step's write summary kept per

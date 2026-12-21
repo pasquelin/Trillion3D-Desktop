@@ -1,4 +1,4 @@
-//! The marks of one chunk of a column (docs/design/ecs.md §3.6): the version of its last
+//! The marks of one chunk of a column (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6): the version of its last
 //! change, of its last write of every row at once, and, for a type marked by row, an offset of
 //! 32 bits per row from the epoch of the chunk.
 //!

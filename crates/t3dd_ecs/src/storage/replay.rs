@@ -1,4 +1,4 @@
-//! The replay of the changes of structure of one store (docs/design/ecs.md §3.8, the nodes
+//! The replay of the changes of structure of one store (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8, the nodes
 //! "stores"): the node of plan has already decided every row of every archetype; it leaves,
 //! for each store of columns, the list of what its columns do, in order. A node of store takes
 //! its store in exclusive mode, without waiting, and replays its list: a chunk made, a row
@@ -233,7 +233,7 @@ fn replay_op(
         } => match (to, source.sink()?) {
             (None, Some((sink, scratch))) => {
                 // The switch of the row read here, where the row really is at the replay, and
-                // told with it (docs/design/ecs.md amendment 82, draft); a type without one has
+                // told with it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82, draft); a type without one has
                 // none to tell.
                 let switch = match store.switch(from, hole) {
                     Ok(on) => Some(on),
@@ -330,7 +330,7 @@ pub(crate) struct SinkSlot {
 }
 
 /// The sink of a slot: one a host plugged, or the graveyard of the going back, owned by the
-/// slot of its store alone (docs/design/ecs.md amendment 82, draft).
+/// slot of its store alone (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82, draft).
 pub(crate) enum SlotSink {
     /// A sink of a host (`World::set_removed_row_sink`).
     Host(Box<dyn RemovedRowSink>),

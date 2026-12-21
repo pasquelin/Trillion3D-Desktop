@@ -1,4 +1,4 @@
-//! A write of a scalar through the reflection allocates nothing (docs/design/ecs.md §3.14
+//! A write of a scalar through the reflection allocates nothing (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.14
 //! and §12): by path, by the reader, and the checks and walks around it; and a reader whose
 //! stacks are lent from one value to the next allocates nothing of its own (`004-monde-entites-et-composants` 17.1).
 //! Counted on this thread only, so the other tests running meanwhile do not count.

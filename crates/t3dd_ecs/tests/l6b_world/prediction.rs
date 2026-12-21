@@ -186,7 +186,7 @@ fn gauged_moved(world: &mut t3dd_ecs::World) -> Result<usize, EcsError> {
 #[test]
 fn a_query_of_eight_filters_is_walked_with_the_filter_of_the_engine() -> Outcome {
     // On a client: the eight stores of the author and the switch of the engine are walked. A
-    // first run sees every row (docs/design/ecs.md §3.7): the bodies predicted here move once,
+    // first run sees every row (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.7): the bodies predicted here move once,
     // the others never.
     let mut remote = gauged()?;
     remote.set_authority_check(AuthorityCheck::Remote)?;

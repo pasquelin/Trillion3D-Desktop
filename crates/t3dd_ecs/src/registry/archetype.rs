@@ -1,7 +1,7 @@
 //! The graph of the archetypes: each exact set of dense types an entity can have, created on
 //! demand and never destroyed during a session, and the edges "add this type" and "remove
 //! this type" kept in the source archetype, so that a second identical passage looks nothing
-//! up (docs/design/ecs.md §3.5). Above the gate of the storage: whatever stores the rows, the
+//! up (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.5). Above the gate of the storage: whatever stores the rows, the
 //! archetypes and their numbers are these.
 
 use t3dd_collections::{BitSet, FastHash, FastMap};
@@ -92,7 +92,7 @@ pub(crate) struct ArchetypeGraph {
     by_keys: FastMap<Box<[ComponentKey]>, ArchetypeId>,
     /// The size of a chunk the archetypes made from now on aim at, resolved once from the
     /// rules (`EcsRules::chunk_target`): when the world is made and when it takes rules that
-    /// move it, never at the creation of an archetype (docs/design/ecs.md amendment 25 point
+    /// move it, never at the creation of an archetype (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point
     /// 34 (e)).
     chunk_target: u32,
 }
@@ -207,7 +207,7 @@ impl ArchetypeGraph {
     /// The archetype reached from `from` by adding (`add`) or removing every dense type of
     /// `keys` at once, sorted by its caller, none twice (`DuplicateComponent` otherwise):
     /// through the kept edge of that set, else found by its types (`by_keys`), else created;
-    /// then the edge kept. One archetype made at most, never the archetypes between (docs/design/ecs.md
+    /// then the edge kept. One archetype made at most, never the archetypes between (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md
     /// amendments 53 and 54). Returns it, and whether it was created; `before_create` as for
     /// `step`. One type: `step`; none: `from`. Added to the empty archetype, the set is the
     /// arrival: found by it, no edge kept. A passage taken again reads one table and
@@ -505,7 +505,7 @@ mod tests {
     /// three marks added to the empty archetype make one archetype, found by its types; two of
     /// them removed then added again each keep an edge for their set, taken up by a second
     /// passage without a search nor a creation, and kept, at the new keys, by the graph a new
-    /// freeze of the types makes (`rekeyed`) (docs/design/ecs.md amendments 53 point 5 and 54).
+    /// freeze of the types makes (`rekeyed`) (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendments 53 point 5 and 54).
     #[test]
     fn the_edge_of_a_set_is_kept() -> Result<(), EcsError> {
         let types = crate::test_support::types_of(&[&MARKS])?;

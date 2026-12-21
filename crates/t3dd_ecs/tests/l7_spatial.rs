@@ -1,4 +1,4 @@
-//! The tests of the lot L7 of `docs/design/ecs.md` (§3.12, §3.18, §12, §14): the placement
+//! The tests of the lot L7 of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md` (§3.12, §3.18, §12, §14): the placement
 //! and the hierarchy; the table of the hierarchy and its keeper; the propagation by dirty
 //! trees and by levels, to the bit; the shear; the exactness at 2⁴²; the jump; the settings
 //! `ecs.spatial.*` and their reader.

@@ -1,7 +1,7 @@
 //! The bodies of the commands that write the world: at node 1 of the boundary, on the world
 //! itself, one after the other, out of a step. Each checks everything it can refuse before its
 //! first write, so that a refusal leaves the world as it was, and says in its result what it
-//! replaced, so that calling it again with that puts the world back (docs/design/ecs.md
+//! replaced, so that calling it again with that puts the world back (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md
 //! amendment 32).
 
 use std::borrow::Cow;
@@ -288,7 +288,7 @@ pub(crate) fn declared_types(registry: &Registry) -> Result<&TypeRegistry, Comma
 /// (`ecs.binding_open`) until a service of the host gives the new keys out of the frame
 /// (`World::prepare_rekey`, `World::apply_rekey`): the lot `frame-regel` lifts this refusal and
 /// keeps the asking of the call for that service, the result then saying `scheduled`
-/// (docs/design/ecs.md amendment 52 point 10 (c), amendment 79 point 4).
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 10 (c), amendment 79 point 4).
 pub(crate) fn types_reload(
     world: &mut World,
     frozen: &FrozenTypes,

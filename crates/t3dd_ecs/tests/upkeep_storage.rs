@@ -1,4 +1,4 @@
-//! The upkeep of the storage of a world (docs/design/ecs.md §3.9): a share taken for the upkeep
+//! The upkeep of the storage of a world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9): a share taken for the upkeep
 //! alone holds the storage but binds no graph, so the mode of authority stays free to change;
 //! the world takes no new keys while one lives; each share, at its end, gives back the count
 //! it was taken from. The nodes of the step `trim` plan nothing while no trim is asked.

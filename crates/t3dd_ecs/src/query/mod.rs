@@ -1,4 +1,4 @@
-//! The queries and their walks (docs/design/ecs.md §3.7). Lot L4.
+//! The queries and their walks (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.7). Lot L4.
 //!
 //! A query declares what it reads (`&T`), writes (`&mut T`), asks if present (`Option<&T>`),
 //! reads or sets the switch of (`Switch<T>`, `SwitchMut<T>`), and its filters: an entity must

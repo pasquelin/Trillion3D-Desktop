@@ -1,6 +1,6 @@
 //! The types, the systems and the worlds the tests of the lot L6b share: each attribute of the
 //! lot written as a game writes it, so that this file compiling is the compilation that
-//! succeeds of each (docs/design/ecs.md amendment 24 point 9).
+//! succeeds of each (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 9).
 
 use core::marker::PhantomData;
 
@@ -300,7 +300,7 @@ pub fn glow(mut glows: Query<'_, &mut Glow>) -> Result<(), EcsError> {
 }
 
 /// Creates the bodies of a wave, one at the first row of each block, the row said by the walk
-/// (docs/design/ecs.md amendment 35 point 1): predicted, it says what it touches and what the
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 1): predicted, it says what it touches and what the
 /// entities it destroys have (built only, never run).
 #[system(module = "duel", predicted, touches(Body, BornIn), destroys_with(Body))]
 pub fn wave(
@@ -409,7 +409,7 @@ pub fn serve(
 }
 
 /// Moves each body one step further at each pass, and creates a body born in its pass at the
-/// first row of each block, the row said by the walk (docs/design/ecs.md amendment 35 point
+/// first row of each block, the row said by the walk (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point
 /// 1): the passes of a family of several passes per step.
 #[system(module = "duel", family = "duel_settle", always)]
 pub fn settle(

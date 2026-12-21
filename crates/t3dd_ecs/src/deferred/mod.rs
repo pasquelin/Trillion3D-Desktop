@@ -1,4 +1,4 @@
-//! The deferred changes of structure, their order and their application (docs/design/ecs.md
+//! The deferred changes of structure, their order and their application (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md
 //! §3.8). Lot L5.
 //!
 //! During the systems, none changes the structure of the world: it records its changes in a

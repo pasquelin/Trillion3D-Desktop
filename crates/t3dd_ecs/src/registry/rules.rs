@@ -1,5 +1,5 @@
 //! The values a world is made with (`EcsRules`, `EcsFacts`), drawn from the settings of the
-//! world (`crate::settings`, docs/design/ecs.md §9 and amendment 25), and the rules of those
+//! world (`crate::settings`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9 and amendment 25), and the rules of those
 //! whose default depends on the machine: pure functions of the facts read at start
 //! (DEC-105), written once here, which the declarations run on the facts of the registry.
 //!
@@ -124,7 +124,7 @@ pub struct EcsRules {
 
 impl EcsRules {
     /// The values of `values`, the settings of the world as the registry resolved them, the
-    /// value of a rule of the machine like an author's (docs/design/ecs.md amendment 25 point
+    /// value of a rule of the machine like an author's (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point
     /// 20). The facts are kept for the world (its page, its step, its memory) and give the
     /// rule `auto` of the steps the log keeps when `ecs.log.retained_ticks` is empty
     /// (`log_window`).
@@ -235,7 +235,7 @@ impl EcsRules {
         })
     }
 
-    /// Judges the rules by the declarations of their settings (docs/design/ecs.md amendment
+    /// Judges the rules by the declarations of their settings (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment
     /// 25 point 21 (a), `reglages.md` amendment 19 point 14): the first value out of the range
     /// its setting declares is refused with that range (`ecs.rules_out_of_range`), a real that
     /// is not a number too, and so is a least count of rows above the most (REG-6). What a
@@ -688,7 +688,7 @@ t3dd_base::define_flags! {
 }
 
 /// What a new version of the rules of a world changes, by the moment each change takes
-/// effect (docs/design/ecs.md amendment 25 point 2): plain bits, recopied in place, nothing
+/// effect (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point 2): plain bits, recopied in place, nothing
 /// allocated.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct RulesApplied {
@@ -701,7 +701,7 @@ pub struct RulesApplied {
     /// The fields kept and said pending until the world is reloaded.
     pub at_reload: RuleFields,
     /// The fields kept and said pending while a graph is bound, taken as soon as none is: the
-    /// mode of authority (docs/design/ecs.md amendment 25 point 31 (c)).
+    /// mode of authority (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 25 point 31 (c)).
     pub at_graph_reload: RuleFields,
 }
 

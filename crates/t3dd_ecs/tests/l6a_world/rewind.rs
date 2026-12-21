@@ -1,4 +1,4 @@
-//! What a run dropped leaves (docs/design/ecs.md amendment 24 points 14 to 19): a run alone
+//! What a run dropped leaves (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 points 14 to 19): a run alone
 //! that fails keeps the queues of the events as they were, up to `retention_steps` in a row;
 //! a plan that was not due keeps nothing to take back; an abandon keeps the nodes before the
 //! last point of application of its step, and takes back those after it; the losses of a
