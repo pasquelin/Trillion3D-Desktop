@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use t3dd_base::HasErrorCode;
 use t3dd_base::test_support::{Outcome, allocations_of};
-use t3dd_ecs::query::{Enabled, QueryState};
+use t3dd_ecs::query::{Enabled, QueryState, RowsChanged};
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, EcsRules, GroupKey, NeedBuild, NeedPlan,
     Query, ReflectedValues, RunCtx, SystemDecl, SystemNeed, TestWorld, TypeRegistry, World,
@@ -270,6 +270,23 @@ fn serve_measured(
     mut served: Query<'_, &mut Served>,
     _window: Window<'_, 3>,
 ) -> Result<(), EcsError> {
+    served.for_each(|mut served| served.0 += 1)
+}
+
+/// Serves the rows of its window whose count changed since its last run, a type it writes itself;
+/// its second query writes, so that one task walks every block of the window.
+#[system(module = "window", always)]
+fn serve_changed(
+    mut served: Query<'_, &mut LitServed, RowsChanged<LitServed>>,
+    _made: Query<'_, &mut Made>,
+    _window: Window<'_, 7>,
+) -> Result<(), EcsError> {
+    served.for_each(|mut served| served.0 += 1)
+}
+
+/// Serves its window in a world without a row.
+#[system(module = "window", always)]
+fn serve_empty(mut served: Query<'_, &mut Served>, _window: Window<'_, 4>) -> Result<(), EcsError> {
     served.for_each(|mut served| served.0 += 1)
 }
 
@@ -586,6 +603,56 @@ fn narrowed_rows_same_any_chunk_size_and_cut() -> Outcome {
             .windows(2)
             .all(|pair| matches!(pair, [a, b] if a == b))
     );
+    Ok(())
+}
+
+#[test]
+fn a_window_back_in_its_first_block_serves_only_the_rows_changed_before_the_run() -> Outcome {
+    for rules in rules() {
+        let world = world_with(&rules)?;
+        let mut runner = Runner::start(3)?;
+        let mut machine = Machine::new(&mut runner, world, &[&SERVE_CHANGED])?;
+        let order = order(machine.world()?)?;
+        let rows = u64::try_from(order.len())?;
+        // The first run, which never read, serves every row.
+        set_window(7, 0, u32::MAX);
+        machine.play(1)?;
+        // One row in three changed; the window leaves one row out and comes back to its block.
+        let world = machine.world()?;
+        let since = world.version();
+        let mut state = QueryState::<(&Seed, &mut LitServed)>::new(world.types())?;
+        world
+            .query(&mut state, since)?
+            .for_each(|(seed, mut served)| {
+                if seed.0.is_multiple_of(3) {
+                    served.0 += 10;
+                }
+            })?;
+        let before = counts(machine.world()?)?;
+        let (start, len) = (rows / 2 + 3, u32::try_from(rows - 1)?);
+        set_window(7, start, len);
+        machine.play(1)?;
+        let after = counts(machine.world()?)?;
+        let served: BTreeSet<u32> = before
+            .iter()
+            .filter(|&(seed, &(_, was))| after.get(seed).is_some_and(|&(_, now)| now == was + 1))
+            .map(|(&seed, _)| seed)
+            .collect();
+        let mut want = expected(&order, start, len);
+        want.served.retain(|seed| seed.is_multiple_of(3));
+        assert_eq!(served, want.served);
+        assert_eq!(planned(7), want.blocks);
+        machine.release()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_window_of_an_empty_world_plans_nothing() -> Outcome {
+    let mut world = TestWorld::new(&[&WINDOW_TYPES], &[], &machine::rules())?;
+    set_window(4, 17, 5);
+    world.run_alone_at(&SERVE_EMPTY, NodeRank(0))?;
+    assert_eq!(planned(4), 0);
     Ok(())
 }
 

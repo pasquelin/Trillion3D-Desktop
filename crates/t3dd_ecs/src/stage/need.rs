@@ -400,6 +400,11 @@ impl NeedPlan<'_> {
     /// plans no block. Other queries of the system, reads by handle and `NeedPlan::blocks` are
     /// not narrowed.
     ///
+    /// The last run of the node moves on for every row: a change made out of the window is not
+    /// seen by the filters of changes of a later run, unless a parameter gives the version its lap
+    /// reads from (`read_changes_since`). A rank names another row once the count of rows changed,
+    /// and where a system `predicted` keeps the rows of the entities predicted only.
+    ///
     /// # Errors
     ///
     /// `ecs.declaration_refused` when no parameter of the system asked it at its building
