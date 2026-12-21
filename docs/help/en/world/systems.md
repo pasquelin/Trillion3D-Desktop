@@ -608,10 +608,16 @@ call names another.
 - In a world whose authority is elsewhere, the systems of the authority have no place in the
   graph: `system.list` gives them last, `in_graph` false.
 
-A system switched off costs nothing and plans nothing; the others run as usual, those ordered
-after it too: the answer names them in `followers`. It stays off when the graph is compiled again
+A system switched off plans nothing and never runs; the others run as usual, those ordered
+after it too: the answer names them in `followers`. A track does not fall asleep for it: a system
+that keeps its track awake still does so while it is off. It stays off when the graph is compiled again
 (a module turned on, off or reloaded), as long as the track still has a system of that name.
 Switched on again, it sees everything that changed since its last run, once.
+
+While a new graph waits to be installed, `system.list` gives the systems of the graph in force,
+and a switch is refused with `command.unavailable`: call again at the next boundary. A new graph
+the scheduler refuses changes nothing: the systems of the graph before are still listed and
+switched.
 
 While two worlds play the same steps (a client that predicts and its server), a `predicted`
 system or one of the authority is not switched: the two worlds would diverge, and the call is

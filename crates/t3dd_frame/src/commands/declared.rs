@@ -2624,9 +2624,9 @@ mod set {
     pub type SystemDisabled;
 }
 
-/// The public names of the commands `frame.*` and `system.*`, written in clear: besides their declarations, the
-/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
-/// renaming fails here.
+/// The public names of the commands `frame.*` and `system.*`, written in clear: besides their
+/// declarations, the one place they are written, since every other citation takes
+/// `<Function>Command::NAME`; a renaming fails here.
 #[cfg(test)]
 mod declared_names {
     /// The names of the set, in their order.

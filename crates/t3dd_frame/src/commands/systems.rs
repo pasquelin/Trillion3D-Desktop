@@ -9,7 +9,8 @@
 //! - **Switched by their names.** The table keeps the names switched off, its room reserved when
 //!   it is made: switching allocates nothing. A new graph takes the names of the one before it
 //!   that it still has, and the conductor switches their nodes off when it installs it, before
-//!   its first run.
+//!   its first run. Until then the systems of the graph before stay in the table: a graph the
+//!   scheduler refuses leaves them as they were.
 //! - **Joined by the rank.** The runs, the skips and the times are the scheduler's, read by the
 //!   rank of each node when a command asks.
 
@@ -57,6 +58,8 @@ const EXCLUSIVE: &str = "exclusive";
 /// the binding of a graph, in a world that declares the resources of the step.
 #[derive(Default)]
 pub struct StepSystems {
+    /// Two of a same graph from the binding of a new one to its installation: the one in force,
+    /// then the one that waits.
     graphs: Vec<SystemsOfGraph>,
     /// The names switched off, each of a system of `graphs`: its room holds them all.
     switched_off: Vec<&'static str>,
@@ -66,8 +69,8 @@ pub struct StepSystems {
 struct SystemsOfGraph {
     /// The graph among those the world prepares.
     graph: t3dd_ecs::GraphSlot,
-    /// Its place in the scheduler, `None` from its binding to its installation: the graph the
-    /// scheduler holds meanwhile is the one before, of other ranks.
+    /// Its place in the scheduler, `None` from its binding to its installation, and once its
+    /// place was emptied.
     installed: Option<GraphSlot>,
     systems: GraphSystems,
     /// The names of what each system writes, in the order of `GraphSystems::systems`.
@@ -92,16 +95,16 @@ pub enum SwitchRefused {
     /// The system is predicted, or of the authority, and the world runs with another one that
     /// must play the same steps.
     Diverges,
-    /// The graph bound last is not installed.
+    /// The graph bound last is not installed, or the place of the graph is emptied.
     NotInstalled,
     /// The scheduler refused; nothing changed.
     Scheduler(GraphError),
 }
 
 impl StepSystems {
-    /// Places in `world` the systems of the graph `graph` just bound to it, in the place of those
-    /// this graph had: the names switched off that a graph still has stay so. A world that does
-    /// not declare the resources of the step takes none. Off the frame.
+    /// Places in `world` the systems of the graph `graph` just bound to it, which wait for its
+    /// installation: those in force stay until then, those that waited go. A world that does not
+    /// declare the resources of the step takes none. Off the frame.
     pub(crate) fn place(world: &mut World, graph: t3dd_ecs::GraphSlot, systems: GraphSystems) {
         if world.types().resources().key_of::<Self>().is_none() {
             return;
@@ -117,7 +120,7 @@ impl StepSystems {
             .flatten()
             .unwrap_or_default();
         let mut graphs = before.graphs;
-        graphs.retain(|of| of.graph != graph);
+        graphs.retain(|of| of.graph != graph || of.installed.is_some());
         graphs.push(SystemsOfGraph {
             graph,
             installed: None,
@@ -128,34 +131,34 @@ impl StepSystems {
             switched_off: Vec::with_capacity(graphs.iter().map(|of| of.names().count()).sum()),
             graphs,
         };
-        for name in before.switched_off {
-            if let Some(name) = table.name_of(name) {
-                table.switched_off.push(name);
-            }
-        }
+        table.switched_off.extend(before.switched_off);
+        table.forget_names_gone();
         let _ = world.insert_resource(table);
     }
 
     /// The graph of steps of `world` is installed in `slot`: its systems switched off are so
-    /// there too, before its first run. Allocates nothing.
-    pub(crate) fn installed(world: &mut World, scheduler: &Scheduler, slot: GraphSlot) {
+    /// there too, before its first run. The systems of the graph before come back, for the caller
+    /// to let go. Allocates nothing.
+    pub(crate) fn installed(
+        world: &mut World,
+        scheduler: &Scheduler,
+        slot: GraphSlot,
+    ) -> Option<impl Send + use<>> {
         // A world that does not declare the resources of the step has no table.
-        let Ok(mut table) = world.resource_mut::<Self>() else {
-            return;
-        };
-        let Self {
-            graphs,
-            switched_off,
-        } = &mut *table;
-        let Some(of) = graphs.iter_mut().find(|of| of.graph == STEP_GRAPH) else {
-            return;
-        };
-        of.installed = Some(slot);
-        if switched_off.is_empty() {
-            return;
-        }
+        let mut table = world.resource_mut::<Self>().ok()?;
+        let table = &mut *table;
+        let waits = table.waiting_steps()?;
+        table.graphs[waits].installed = Some(slot);
+        let before = table
+            .graphs
+            .iter()
+            .enumerate()
+            .position(|(at, of)| at != waits && of.graph == STEP_GRAPH)
+            .map(|before| table.graphs.remove(before));
+        table.forget_names_gone();
+        let of = table.graphs.iter().find(|of| of.graph == STEP_GRAPH)?;
         for system in of.systems.systems() {
-            if switched_off.contains(&system.name())
+            if table.switched_off.contains(&system.name())
                 && let Err(error) = scheduler.switch_system(slot, system.rank(), false)
             {
                 t3dd_journal::journal!(
@@ -167,6 +170,64 @@ impl StepSystems {
                 );
             }
         }
+        before
+    }
+
+    /// The scheduler refused the graph of steps bound last to `world`, and the graph before
+    /// stays: its systems are again the only ones.
+    pub(crate) fn refused(world: &mut World) {
+        if let Ok(mut table) = world.resource_mut::<Self>()
+            && let Some(waits) = table.waiting_steps()
+        {
+            table.graphs.remove(waits);
+            table.forget_names_gone();
+        }
+    }
+
+    /// The slot of the graph of steps of `world` is emptied, for a graph of another mode of
+    /// authority: nothing switches until that one is installed.
+    pub(crate) fn emptied(world: &mut World) {
+        if let Ok(mut table) = world.resource_mut::<Self>() {
+            for of in table.graphs.iter_mut().filter(|of| of.graph == STEP_GRAPH) {
+                of.installed = None;
+            }
+        }
+    }
+
+    /// The place of the graph of steps that waits for its installation: the last bound.
+    fn waiting_steps(&self) -> Option<usize> {
+        self.graphs
+            .iter()
+            .rposition(|of| of.graph == STEP_GRAPH && of.installed.is_none())
+    }
+
+    /// Takes out of the names switched off those no graph has any more; the others are kept as
+    /// the last graph that has them writes them.
+    fn forget_names_gone(&mut self) {
+        let Self {
+            graphs,
+            switched_off,
+        } = self;
+        switched_off.retain_mut(|off| {
+            let known = graphs
+                .iter()
+                .rev()
+                .flat_map(SystemsOfGraph::names)
+                .find(|known| known == off);
+            known.inspect(|known| *off = known).is_some()
+        });
+    }
+
+    /// The graphs a reading tells of: those installed, and one that waits only when no other of
+    /// the same graph is.
+    fn read(&self) -> impl Iterator<Item = &SystemsOfGraph> {
+        self.graphs.iter().filter(|of| {
+            of.installed.is_some()
+                || !self
+                    .graphs
+                    .iter()
+                    .any(|other| other.graph == of.graph && other.installed.is_some())
+        })
     }
 
     /// Whether the system `name` is switched off.
@@ -175,15 +236,13 @@ impl StepSystems {
     }
 
     /// Whether switching the system `name` is allowed in a world that carries the mark of a
-    /// running pair or not (`paired`).
+    /// running pair or not (`paired`): its name, as its declaration writes it.
     ///
     /// # Errors
     ///
     /// `SwitchRefused`, but `Scheduler`.
-    pub fn check(&self, name: &str, paired: bool) -> Result<(), SwitchRefused> {
-        if self.name_of(name).is_none() {
-            return Err(SwitchRefused::Unknown);
-        }
+    pub fn check(&self, name: &str, paired: bool) -> Result<&'static str, SwitchRefused> {
+        let name = self.name_of(name).ok_or(SwitchRefused::Unknown)?;
         // A graph beside that of the steps replays them: the track predicts.
         let paired = paired || self.graphs.iter().any(|of| of.graph != STEP_GRAPH);
         if paired && self.shared_by_the_pair(name) {
@@ -192,7 +251,7 @@ impl StepSystems {
         if self.graphs.iter().any(|of| of.installed.is_none()) {
             return Err(SwitchRefused::NotInstalled);
         }
-        Ok(())
+        Ok(name)
     }
 
     /// Switches the system `name` on or off in every graph of its track, from their next run, in a
@@ -209,10 +268,7 @@ impl StepSystems {
         on: bool,
         paired: bool,
     ) -> Result<bool, SwitchRefused> {
-        self.check(name, paired)?;
-        let Some(name) = self.name_of(name) else {
-            return Err(SwitchRefused::Unknown);
-        };
+        let name = self.check(name, paired)?;
         let was_off = self.is_switched_off(name);
         let mut changed = was_off == on;
         if let Err(error) = self.switch_nodes(scheduler, name, on, &mut changed) {
@@ -268,7 +324,7 @@ impl StepSystems {
     /// the order of their ranks.
     fn followers(&self, name: &str) -> Vec<&'static str> {
         let mut found = Vec::new();
-        for of in &self.graphs {
+        for of in self.read() {
             for system in of.systems.systems().filter(|system| system.name() == name) {
                 note_new(
                     &mut found,
@@ -491,7 +547,7 @@ pub(super) fn list(
     on_table(ctx.world(), |table| {
         let mut result = SystemList::default();
         let mut place = 0_usize;
-        for of in &table.graphs {
+        for of in table.read() {
             let readings = Readings::of(of, ctx.registry())?;
             let placed = of.systems.systems().map(Listed::Placed);
             for system in placed.chain(of.systems.left_out().map(Listed::LeftOut)) {
@@ -551,7 +607,7 @@ pub(super) fn describe(
             ..SystemDescription::default()
         };
         let mut conflicting = Vec::new();
-        for of in &table.graphs {
+        for of in table.read() {
             let readings = Readings::of(of, ctx.registry())?;
             for (system, writes) in of.systems.systems().zip(&of.writes) {
                 if system.name() != args.name {
@@ -612,7 +668,7 @@ pub(super) fn switch(
     if changed {
         emit(registry, (track, tick, by), &table, &args.name, on);
     }
-    let state = if on && table.is_suspended(&scheduler, &args.name)? {
+    let state = if on && table.is_suspended(&scheduler, &args.name) {
         STATE_SUSPENDED
     } else if on {
         STATE_ON
@@ -654,22 +710,15 @@ pub(super) fn switch_plan(
 }
 
 impl StepSystems {
-    /// Whether a node of the system `name` is suspended after a panic. It allocates: read for
-    /// the answer of a call only.
-    fn is_suspended(&self, scheduler: &Scheduler, name: &str) -> Result<bool, CommandError> {
-        for of in &self.graphs {
-            let Some(slot) = of.installed else { continue };
-            let nodes = scheduler
-                .graph_nodes(slot)
-                .map_err(|error| graph_refused(&error))?;
-            if nodes
-                .iter()
-                .any(|node| node.name == name && node.activity.suspended)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    /// Whether a node of the system `name` is suspended after a panic: not said of a graph the
+    /// scheduler does not read, the switch being done. It allocates: read for the answer of a
+    /// call only.
+    fn is_suspended(&self, scheduler: &Scheduler, name: &str) -> bool {
+        self.graphs
+            .iter()
+            .filter_map(|of| scheduler.graph_nodes(of.installed?).ok())
+            .flatten()
+            .any(|node| node.name == name && node.activity.suspended)
     }
 }
 
@@ -913,7 +962,7 @@ fn refused(error: &SwitchRefused, name: &str) -> CommandError {
         ),
         SwitchRefused::NotInstalled => CommandError::new(
             codes::UNAVAILABLE,
-            message!("the last graph of steps of this track is not installed yet"; hint = "call again at the next boundary"),
+            message!("the next graph of steps of this track is not installed yet"; hint = "call again at the next boundary"),
         )
         .worth_retrying(),
         SwitchRefused::Scheduler(error) => graph_refused(error),

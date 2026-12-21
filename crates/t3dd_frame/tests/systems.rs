@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, until_within};
-use t3dd_base::{Nanos, Rate, TrackId};
+use t3dd_base::{ModuleName, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{KeptAnswers, listen, queued, result_of, test_registry};
 use t3dd_command::{
     BoundaryBudget, CallRequest, CallSource, Envelope, Plan, PlayLimits, Registry, SourceId,
@@ -26,16 +26,25 @@ use t3dd_ecs::{
 };
 use t3dd_frame::clock::{SimStep, StepMode};
 use t3dd_frame::commands::{
-    FRAME_SET, StepSystems, SwitchRefused, SystemDescribeCommand, SystemDescription,
-    SystemDisableCommand, SystemEnableCommand, SystemList, SystemListCommand, SystemRow,
-    SystemSwitched,
+    FRAME_SET, FramePauseCommand, FrameResumeCommand, StepSystems, SwitchRefused,
+    SystemDescribeCommand, SystemDescription, SystemDisableCommand, SystemEnableCommand,
+    SystemList, SystemListCommand, SystemRow, SystemSwitched,
 };
-use t3dd_frame::conductor::{FrameConductor, FrameSettings, NoServices, TrackGraphs};
+use t3dd_frame::conductor::{
+    FrameConductor, FrameSettings, NoServices, ServiceBundle, ServiceDemand, ServiceSource,
+    TrackGraphs,
+};
+use t3dd_frame::service::CompiledTrackGraphs;
 use t3dd_frame::step::{
-    BoundarySettingsReader, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate,
+    BoundarySettingsReader, CompiledStep, STEP_RESOURCES, SideNodes, StepSystem, StepTarget,
+    StepTemplate, StepVariant,
 };
 use t3dd_reflect::Reflect;
-use t3dd_tasks::{BoundGraph, NodeRank, Scheduler, SchedulerHandle};
+use t3dd_tasks::test_support::exclusive_node;
+use t3dd_tasks::{
+    AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, NodeRank, NodeSpec, Scheduler,
+    SchedulerHandle,
+};
 
 use l2_common::facts::test_rules;
 use l2_common::settings::TrialTrack;
@@ -185,14 +194,29 @@ impl Bench {
         }
     }
 
+    /// The graph of the steps of `target`, with the nodes `side` beside its systems.
+    fn compiled(&self, target: &StepTarget<'_>, side: Vec<NodeSpec>) -> CompiledStep {
+        let variant = StepVariant {
+            side_nodes: SideNodes(side),
+            ..StepVariant::default()
+        };
+        StepTemplate::new(variant)
+            .with_commands(Arc::clone(&self.registry), READER)
+            .assemble(target, &systems())
+            .and_then(|graph| graph.compile(&self.scheduler, None))
+            .unwrap_or_else(|error| panic!("the step compiles: {error}"))
+    }
+
+    /// The graph of the steps of `world`, with the nodes `side`, compiled and bound to it.
+    fn bound_with(&self, world: &mut World, side: Vec<NodeSpec>) -> BoundGraph {
+        self.compiled(&StepTarget::of(world), side)
+            .bind(world)
+            .unwrap_or_else(|refused| panic!("the step is bound: {}", refused.error))
+    }
+
     /// The graph of the steps of `world`, compiled and bound to it.
     fn bound(&self, world: &mut World) -> BoundGraph {
-        let template = StepTemplate::ordinary().with_commands(Arc::clone(&self.registry), READER);
-        let bound = template
-            .assemble(&StepTarget::of(world), &systems())
-            .and_then(|graph| graph.compile(&self.scheduler, None))
-            .and_then(|step| step.bind(world).map_err(|refused| refused.error));
-        bound.unwrap_or_else(|error| panic!("the step is bound: {error}"))
+        self.bound_with(world, Vec::new())
     }
 
     /// Adds a track `name` of `world`.
@@ -317,8 +341,13 @@ impl Bench {
     /// Installs a graph of the same systems, compiled again, by a lot of service, as node S6
     /// brings it.
     fn compile_again(&mut self, track: TrackId) {
+        self.compile_again_with(track, Vec::new());
+    }
+
+    /// `compile_again`, the graph with the nodes `side`.
+    fn compile_again_with(&mut self, track: TrackId, side: Vec<NodeSpec>) {
         let mut lot_world = core::mem::replace(self.world(track), world());
-        let bound = self.bound(&mut lot_world);
+        let bound = self.bound_with(&mut lot_world, side);
         let Some(lot) = self.conductor.track_lot(track) else {
             panic!("the track is home");
         };
@@ -326,6 +355,54 @@ impl Bench {
         lot.service.next_step_graph = Some(bound);
         lot.wants_service = true;
     }
+}
+
+/// A node that runs on an attached thread gone: the scheduler installs no graph that holds it.
+fn refused_node(scheduler: &Scheduler) -> NodeSpec {
+    let gone = std::thread::scope(|scope| {
+        let attached = scope.spawn(|| {
+            scheduler
+                .attach_current_thread(
+                    AttachedRole::Participant("test.gone"),
+                    CoreOccupancy::Sleeping,
+                )
+                .ok()
+                .and_then(|attached| attached.id())
+        });
+        attached.join().ok().flatten()
+    });
+    assert!(gone.is_some(), "an attached thread had a place");
+    let mut node = exclusive_node("test.unplaced", ModuleName("switches"), |_, _| {
+        Ok(ExclusiveOutcome::Continue)
+    });
+    node.affinity = gone;
+    node
+}
+
+/// Hands graphs to `track` once, and drops those given back.
+struct GraphsOnce {
+    track: TrackId,
+    graphs: Option<Box<CompiledTrackGraphs>>,
+}
+
+impl ServiceSource for GraphsOnce {
+    fn pending(&self, track: TrackId) -> ServiceDemand {
+        if self.track == track && self.graphs.is_some() {
+            ServiceDemand::GRAPHS
+        } else {
+            ServiceDemand::NONE
+        }
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        let mut bundle = ServiceBundle::new(track, demand);
+        if self.track == track {
+            bundle.graphs = self.graphs.take();
+        }
+        bundle
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
 }
 
 /// The arguments that name `system`.
@@ -397,6 +474,12 @@ fn system_list_reads_the_graphs_of_its_track() {
             r#"{"module":"switches","phase":"react"}"#,
         );
         assert_eq!(react.systems.len(), 2, "{react:?}");
+
+        // Paused, on the world itself: node 1 of a lot of no step plays the reads.
+        let _paused = bench.call(track, FramePauseCommand::NAME, "{}");
+        let still: SystemList = bench.done(track, SystemListCommand::NAME, "{}");
+        assert_eq!(still.systems.len(), all.systems.len());
+        let _resumed = bench.call(track, FrameResumeCommand::NAME, "{}");
 
         // One of them, whole.
         let feed: SystemDescription =
@@ -518,6 +601,79 @@ fn a_switch_survives_a_new_graph() {
         bench.play(WATCHED);
         assert!(!bench.held_off(track, "switches.feed"));
         assert!(bench.seen(track).value > before.value + 1);
+    });
+}
+
+/// The scheduler refuses a new graph and the graph before stays: its systems are still read, and
+/// switch. Fault caught: the table left on the graph refused, every switch refused for good.
+#[test]
+fn a_graph_refused_leaves_the_systems_of_the_graph_before() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("systems.refused");
+        bench.play(1);
+        bench.switch(track, "switches.feed", false);
+        let side = refused_node(&bench.scheduler);
+        bench.compile_again_with(track, vec![side]);
+        bench.play(WATCHED);
+        assert_eq!(bench.conductor.status().events.step_graphs_refused, 1);
+        let row = bench.row(track, "switches.feed");
+        assert_eq!((row.state.as_str(), row.runs), ("off", Some(1)));
+        let before = bench.seen(track);
+        assert!(bench.switch(track, "switches.feed", true).changed);
+        assert_eq!(bench.seen(track).value, before.value + 1);
+        // The next graph the scheduler takes is the one read.
+        bench.switch(track, "switches.feed", false);
+        bench.compile_again(track);
+        bench.play(WATCHED);
+        assert_eq!(bench.row(track, "switches.feed").runs, Some(0));
+        assert!(bench.held_off(track, "switches.feed"));
+    });
+}
+
+/// The slot of steps is emptied for a new mode of authority, its graph not bound yet: a switch is
+/// refused to be tried again, and the systems are still listed. Fault caught: the switch refused
+/// `task.unknown_graph`, as if the track had no systems.
+#[test]
+fn a_switch_waits_for_the_graph_of_a_new_mode_of_authority() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("systems.mode");
+        bench.play(1);
+        bench.switch(track, "switches.sparkle", false);
+        let step = {
+            let world = core::mem::replace(bench.world(track), world());
+            let mut target = StepTarget::of(&world);
+            target.authority = AuthorityCheck::Remote;
+            let step = bench.compiled(&target, Vec::new());
+            *bench.world(track) = world;
+            step
+        };
+        // The graph of service of the bench binds nothing: the graphs come back with their mode.
+        let mut source = GraphsOnce {
+            track,
+            graphs: Some(Box::new(CompiledTrackGraphs {
+                step: Some(step),
+                service: None,
+                authority: Some(AuthorityCheck::Remote),
+            })),
+        };
+        let now = Nanos(bench.now);
+        let back = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            cycle_with(&mut bench.conductor, &bench.scheduler, &mut source, now);
+            source.graphs.is_none() && bench.conductor.in_flight() == 0
+        });
+        assert!(back, "the graphs never came back");
+        let scheduler = Arc::clone(&bench.scheduler);
+        let Ok(mut table) = bench.world(track).resource_mut::<StepSystems>() else {
+            panic!("the table of the systems");
+        };
+        assert!(matches!(
+            table.switch(&scheduler, "switches.feed", false, false),
+            Err(SwitchRefused::NotInstalled)
+        ));
+        assert!(table.is_switched_off("switches.sparkle"));
+        assert!(!table.is_switched_off("switches.feed"));
     });
 }
 

@@ -48,10 +48,9 @@ use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeH
 use super::waiter_choice::WaitChange;
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
-use crate::commands::StepSystems;
 use crate::commands::{
-    ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, TouchedMarks, TrackAsked,
-    TrackCounts, count_of,
+    ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, StepSystems, TouchedMarks,
+    TrackAsked, TrackCounts, count_of,
 };
 use crate::commands::{
     ControlAsk, ControlOrder, Fault, StepHold, TrackControl, apply_order, view_of,
@@ -1516,6 +1515,22 @@ fn post_apart(scheduler: &Scheduler, body: FreeTask) -> Result<(), TaskError> {
     scheduler
         .spawn_boxed(Band::Service, TaskTraits::default(), body)
         .map(drop)
+}
+
+/// The graph of steps of `world` is installed in `slot`: its systems take the place of those of
+/// the graph before in the table `system.*` reads (`StepSystems::installed`), which fall apart.
+fn step_systems_installed(scheduler: &Scheduler, world: &mut World, slot: GraphSlot) {
+    if let Some(before) = StepSystems::installed(world, scheduler, slot)
+        && let Err(refused) = drop_apart(scheduler, before)
+    {
+        // Said, never hidden.
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the systems of a graph of steps replaced were let go on the conductor: the background refused it ({})",
+            refused.code().as_str()
+        );
+    }
 }
 
 /// Posts the task `gone` that frees what was given up (`GoneLanes::into_task`); one test when there
@@ -3028,7 +3043,7 @@ impl FrameConductor {
                 return Err(error);
             }
         };
-        StepSystems::installed(&mut world, scheduler, slots.step);
+        step_systems_installed(scheduler, &mut world, slots.step);
         let (history, history_steps) = self.step_history(id, &world, spec_rate).unzip();
         let mut lot = TrackLot::new(id, world, boundary, anchor, step, mailbox_slots);
         lot.reserve_writers(writer_nodes);
@@ -6305,7 +6320,7 @@ impl FrameConductor {
     ) -> Option<FrameError> {
         let refused = match scheduler.install_graph(entry.slots.step, graph) {
             Ok(()) => {
-                StepSystems::installed(world, scheduler, entry.slots.step);
+                step_systems_installed(scheduler, world, entry.slots.step);
                 entry.step_retired = false;
                 entry.mode_wait_said = false;
                 return None;
@@ -6330,6 +6345,7 @@ impl FrameConductor {
                 );
             }
         } else {
+            StepSystems::refused(world);
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -7317,6 +7333,9 @@ impl FrameConductor {
             self.lent_back(track, group_lent);
             return;
         };
+        if entry.step_retired && !emptied {
+            StepSystems::emptied(&mut lot.world);
+        }
         let over_half = lot.returns.over_half();
         lot.prepare(LotKind::Service, true);
         // The ends it has to give back: while its slot of steps is empty, no lot of no
