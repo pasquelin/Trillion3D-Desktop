@@ -2092,18 +2092,9 @@ impl StageLease {
     /// with every case taken by such answers, a deposit would come back without end. A graph that
     /// waits keeps its case.
     fn give_answer_back(&self) {
-        let word = self.graph_case.load(Ordering::Acquire);
-        let Some(held) = graph_case_of(word).map(LeaseHold::Case) else {
-            return;
-        };
-        let desk = &self.board.graphs;
-        if desk.peek(held) != held
-            && self
-                .graph_case
-                .compare_exchange(word, NO_GRAPH_CASE, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
-        {
-            let _ = desk.let_go(held);
+        let held = graph_case_of(self.graph_case.load(Ordering::Acquire)).map(LeaseHold::Case);
+        if held.is_some_and(|held| self.board.graphs.peek(held) != held) {
+            self.let_graph_go(NO_GRAPH_CASE);
         }
     }
 

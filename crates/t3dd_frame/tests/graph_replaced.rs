@@ -622,6 +622,17 @@ fn a_deposit_gives_back_the_answer_not_read() {
         assert_eq!(last.images_count(), 1, "the graph deposited last draws");
         rig.cycle(after(start, 3));
         assert_eq!(graph_requests(&registry), (0, 0, 0, 1), "no case lost");
+        // A graph that waits keeps its case: the one after comes back, and it goes on waiting.
+        replace(&board, &lease, quiet_graph(&rig.scheduler));
+        assert!(
+            board
+                .replace_graph(&lease, quiet_graph(&rig.scheduler))
+                .is_err()
+        );
+        rig.settle(after(start, 4));
+        assert_eq!(lease.graph_state(), GraphState::InForce);
+        rig.cycle(after(start, 5));
+        assert_eq!(graph_requests(&registry), (1, 0, 0, 1), "none let go");
     });
 }
 
