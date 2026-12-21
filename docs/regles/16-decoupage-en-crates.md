@@ -49,6 +49,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/0
 | `t3dd_alloc` | P1 | `001-core-sommaire-et-validation.md` | Global allocator, per-task arenas, typed pools, allocation-counting test allocator. |
 | `t3dd_apple_pressure_signal` | P1 | `001-core-sommaire-et-validation.md` | Boundary crate to the memory pressure signal of the Apple systems: the level the system posts, held in an atomic, without polling. |
 | `t3dd_unix_signal_disposition` | P1 | `001-core-sommaire-et-validation.md` | Boundary crate to the disposition of a signal on the systems of the Unix family: whether the program that launched the engine ignores it. |
+| `t3dd_apple_process_energy` | P1 | `001-frame-sommaire-et-validation.md` | Boundary crate to the energy the Apple systems count for the calling process: one reading of the resource usage of the process, without administrator rights. |
 | `t3dd_collections` | P1 | `001-core-sommaire-et-validation.md` | Engine containers: hash maps, interned names, queues and rings, small containers and content hashes, sets of bits (some atomic, shared between threads), and the stable order of a graph of indices. |
 | `t3dd_journal` | P1 | `001-core-sommaire-et-validation.md` | Engine log, written without allocation or contention. |
 | `t3dd_topology` | P1 | `001-ordonnanceur-sommaire-et-validation.md` | CPU topology detection and placement of critical threads. |
@@ -153,11 +154,11 @@ Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
 ## Par chantier
 
-80 crates.
+81 crates.
 
 | Chantier | Crates |
 |:---:|--------|
-| P1 | `t3dd_profiling`, `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_apple_pressure_signal`, `t3dd_unix_signal_disposition`, `t3dd_collections`, `t3dd_journal`, `t3dd_topology`, `t3dd_user_folders`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_settings_macros`, `t3dd_macro_support`, `t3dd_scene`, `t3dd_module`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_link`, `t3dd_engine`, `t3dd_project`, `t3dd_project_settings`, `t3dd_process_transport` |
+| P1 | `t3dd_profiling`, `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_apple_pressure_signal`, `t3dd_unix_signal_disposition`, `t3dd_apple_process_energy`, `t3dd_collections`, `t3dd_journal`, `t3dd_topology`, `t3dd_user_folders`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_settings_macros`, `t3dd_macro_support`, `t3dd_scene`, `t3dd_module`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_link`, `t3dd_engine`, `t3dd_project`, `t3dd_project_settings`, `t3dd_process_transport` |
 | P2 | `t3dd_platform`, `t3dd_window_buttons_plan`, `t3dd_input`, `t3dd_gpu_words`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_metal_bridge`, `t3dd_gpu_module`, `t3dd_shader_package`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present` |
 | P3 | `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels`, `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image`, `t3dd_ui`, `t3dd_controls`, `t3dd_editor` |
 | P4 | `t3dd_io`, `t3dd_asset`, `t3dd_streaming`, `t3dd_import`, `t3dd_cook` |

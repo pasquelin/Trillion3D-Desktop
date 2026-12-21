@@ -3331,6 +3331,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3dd_apple_process_energy"
+version = "0.0.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "t3dd_asset"
 version = "0.0.0"
 

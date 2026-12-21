@@ -1,0 +1,136 @@
+//! The energy of the calling process, read from its resource usage in the version 6.
+
+use core::ffi::c_int;
+
+/// The flavour of `proc_pid_rusage` that asks for the version 6 of the resource usage (the
+/// header of the system's development kit, `sys/resource.h`, `RUSAGE_INFO_V6`); `libc` names the
+/// flavours up to the version 4 only.
+const RUSAGE_INFO_V6: c_int = 6;
+
+/// The resource usage of a process in its version 6, field by field as the header of the system's
+/// development kit writes `struct rusage_info_v6` (`MacOSX27.2.sdk`, `usr/include/sys/resource.h`):
+/// the system writes the whole structure; the crate reads `ri_energy_nj` only.
+#[repr(C)]
+#[derive(Default)]
+struct ResourceUsageV6 {
+    ri_uuid: [u8; 16],
+    ri_user_time: u64,
+    ri_system_time: u64,
+    ri_pkg_idle_wkups: u64,
+    ri_interrupt_wkups: u64,
+    ri_pageins: u64,
+    ri_wired_size: u64,
+    ri_resident_size: u64,
+    ri_phys_footprint: u64,
+    ri_proc_start_abstime: u64,
+    ri_proc_exit_abstime: u64,
+    ri_child_user_time: u64,
+    ri_child_system_time: u64,
+    ri_child_pkg_idle_wkups: u64,
+    ri_child_interrupt_wkups: u64,
+    ri_child_pageins: u64,
+    ri_child_elapsed_abstime: u64,
+    ri_diskio_bytesread: u64,
+    ri_diskio_byteswritten: u64,
+    ri_cpu_time_qos_default: u64,
+    ri_cpu_time_qos_maintenance: u64,
+    ri_cpu_time_qos_background: u64,
+    ri_cpu_time_qos_utility: u64,
+    ri_cpu_time_qos_legacy: u64,
+    ri_cpu_time_qos_user_initiated: u64,
+    ri_cpu_time_qos_user_interactive: u64,
+    ri_billed_system_time: u64,
+    ri_serviced_system_time: u64,
+    ri_logical_writes: u64,
+    ri_lifetime_max_phys_footprint: u64,
+    ri_instructions: u64,
+    ri_cycles: u64,
+    ri_billed_energy: u64,
+    ri_serviced_energy: u64,
+    ri_interval_max_phys_footprint: u64,
+    ri_runnable_time: u64,
+    ri_flags: u64,
+    ri_user_ptime: u64,
+    ri_system_ptime: u64,
+    ri_pinstructions: u64,
+    ri_pcycles: u64,
+    ri_energy_nj: u64,
+    ri_penergy_nj: u64,
+    ri_secure_time_in_system: u64,
+    ri_secure_ptime_in_system: u64,
+    ri_neural_footprint: u64,
+    ri_lifetime_max_neural_footprint: u64,
+    ri_interval_max_neural_footprint: u64,
+    ri_conclave_footprint: u64,
+    ri_page_wait_time_mach: u64,
+    ri_page_cache_hits: u64,
+    ri_reserved: [u64; 6],
+}
+
+/// The energy the calling process has used since it began, in nanojoules, as the system counts
+/// it (`ri_energy_nj` of the resource usage in its version 6). No administrator rights. None when
+/// the system refuses the version 6, or names the process by a number that does not fit.
+pub fn process_energy_nj() -> Option<u64> {
+    let pid = c_int::try_from(std::process::id()).ok()?;
+    let mut usage = ResourceUsageV6::default();
+    // The system's signature takes the buffer as a pointer to `rusage_info_t`, itself a pointer;
+    // it writes the structure at that address (`libproc.h`).
+    let buffer = (&raw mut usage).cast::<libc::rusage_info_t>();
+    // SAFETY: `proc_pid_rusage` writes, for the flavour `RUSAGE_INFO_V6`, one whole
+    // `struct rusage_info_v6` at `buffer`, and touches no other memory. `buffer` points to
+    // `usage`, a `ResourceUsageV6` this frame owns and that outlives the call: `repr(C)`, laid
+    // out field by field as that structure (464 bytes, aligned on 8, held by the test
+    // `the_structure_has_the_layout_of_the_system`), so the whole write lands inside it, aligned.
+    // Every bit pattern is a valid value of its fields (integers and arrays of integers). The
+    // flavour asked is the version of the buffer. `pid` is the calling process, which exists.
+    let read = unsafe { libc::proc_pid_rusage(pid, RUSAGE_INFO_V6, buffer) };
+    (read == 0).then_some(usage.ri_energy_nj)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::mem::{align_of, offset_of, size_of};
+
+    /// Fixed (test): the size, the alignment and the place of `ri_energy_nj` of
+    /// `struct rusage_info_v6`, read on the development kit of the system by a C program
+    /// (`sizeof`, `_Alignof`, `offsetof`).
+    const SYSTEM_SIZE: usize = 464;
+    const SYSTEM_ALIGNMENT: usize = 8;
+    const SYSTEM_ENERGY_OFFSET: usize = 336;
+
+    /// The structure has the layout of the system's: the call writes inside it, and the field
+    /// read is the energy.
+    #[test]
+    fn the_structure_has_the_layout_of_the_system() {
+        assert_eq!(size_of::<ResourceUsageV6>(), SYSTEM_SIZE);
+        assert_eq!(align_of::<ResourceUsageV6>(), SYSTEM_ALIGNMENT);
+        assert_eq!(
+            offset_of!(ResourceUsageV6, ri_energy_nj),
+            SYSTEM_ENERGY_OFFSET
+        );
+    }
+
+    /// Fixed (test): the rounds of the computation between the two readings, enough for the
+    /// processor to spend energy the system counts.
+    const ROUNDS: u64 = 50_000_000;
+
+    /// Two readings around a computation: the energy is read, and it does not go down.
+    #[test]
+    fn the_energy_does_not_go_down_across_a_computation() {
+        let before = process_energy_nj();
+        let mut sum = 0_u64;
+        for k in 0..ROUNDS {
+            sum = std::hint::black_box(sum.wrapping_mul(31).wrapping_add(k));
+        }
+        std::hint::black_box(sum);
+        let after = process_energy_nj();
+        let (Some(before), Some(after)) = (before, after) else {
+            panic!("the system gives the version 6 of the resource usage: {before:?}, {after:?}");
+        };
+        assert!(
+            after >= before,
+            "the energy went down: {before} then {after}"
+        );
+    }
+}
