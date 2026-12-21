@@ -31,7 +31,7 @@ Lot `lot/frame-rejeu-attend-son-action`, parti de `lot/commandes-rejeu-date-par-
 
 1. Seule la piste principale est tenue, comme la spec 379 le dit. Les lignes d'une autre piste gardent la règle de la spec 378 ; le rapport compte celles qui arrivent en retard.
 2. Rien n'est tenu au rythme `asap`, ni pendant l'attente d'une personne ou d'une fin de travail : le pas des lignes suivantes n'est connu qu'avec la réponse.
-3. Le départ du premier tour est le premier pas qu'aucun lot n'a planifié : un lot déjà parti ne lit pas la tenue.
+3. Le départ du premier tour de `script.run` est le premier pas qu'aucun lot n'a planifié : un lot déjà parti ne lit pas la tenue. Un hôte qui mène un rejeu sans tenir la piste (l'essai `replay` de `examples/p1-simulation`) garde le départ au pas suivant : sinon ses lignes bougeraient avec la taille des lots, donc avec la cadence. Vu en échec quand la règle valait pour tout hôte : `replay_is_exact_across_rates` (pas 1 001 contre 1 008) et `a_game_action_during_steps_played_at_once_lets_the_replay_go_on` (3 018 contre 3 011).
 4. L'attente a une borne réglable, 5 000 ms par défaut, comme `frame.command.hold_stall_ms` : un travail qui ne tourne plus n'arrête pas la piste sans fin.
 5. Comportement de l'app de référence, lu dans son source : son lecteur de rejeu met en pause les acteurs rejoués quand les données du temps courant manquent, et les relâche à leur arrivée. Elle compte en secondes, sans borne. Ici, la piste s'arrête au pas exact et l'attente a une borne.
 
@@ -50,4 +50,6 @@ Lot `lot/frame-rejeu-attend-son-action`, parti de `lot/commandes-rejeu-date-par-
 | `a_track_held_for_a_replay_allocates_nothing` | sans coupe : la piste n'est pas tenue |
 | `a_lot_cut_short_plans_its_steps_left_no_more` | pas non joués gardés : 5 au lieu de 4 |
 
-Les essais des commandes sont dans `crates/t3dd_command/src/tests/replay_hold.rs`, ceux de la boucle dans `crates/t3dd_frame/tests/l6b_cases/replay_hold.rs`. Aucun essai ne lit l'horloge réelle.
+Les essais des commandes sont dans `crates/t3dd_command/src/tests/replay_hold.rs`, ceux de la boucle dans `crates/t3dd_frame/tests/l6b_cases/replay_hold.rs`. Aucun essai neuf ne lit l'horloge réelle.
+
+**Contrôles passés** : `tools/check.sh fmt clippy conformity hardcoded` ; `cargo test` de `t3dd_command`, `t3dd_frame` et `t3dd_engine` ; l'essai `declared_names` de `t3dd_editor` ; l'essai `replay` de `examples/p1-simulation` (8 sur 8). Le contrôle complet reste à faire.
