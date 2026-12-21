@@ -71,8 +71,9 @@
 >   pas versée, ses quatre méthodes gagnantes sont réécrites chez nous, sous nos noms.
 > - **DEC-086** — Une crate-frontière n'est pas « autorisée par le mainteneur » : l'agent
 >   qui conduit le chantier l'inscrit dans `tools/frontieres-autorisees.txt`, dossier fait,
->   et le rapport de chantier cite chaque inscription. Un gain de vitesse ne justifie un
->   `unsafe` qu'en dernier recours, mesure à l'appui.
+>   et le rapport de chantier cite chaque inscription. Un gain de vitesse justifie un
+>   `unsafe` quand une mesure montre qu'aucune voie sûre ne fait aussi bien ; alors la voie
+>   la plus rapide prime (DEC-311).
 > - **DEC-089** — Le travail courant se fait sur `develop` ; `main` est la branche de la CI,
 >   et n'avance qu'à la fin de chaque chantier, avant la porte (là où ce texte dit `main`
 >   pour le travail courant, lire `develop`).
