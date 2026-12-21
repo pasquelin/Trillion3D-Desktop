@@ -13,13 +13,13 @@ pub use t3dd_gpu_words::BatchKind;
 
 use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
 use crate::handle_table::HandleTable;
-use crate::memory::kinds::DeviceObject;
+use crate::memory::kinds::{DeviceObject, TextureFormat};
 use crate::model::error::{GpuError, codes};
 use crate::queue::{QueueMap, QueueRole};
 use crate::retire::widen;
 use crate::tape::cut::PassKinds;
 use crate::tape::cut::{AccessMask, StageMask, SyncCut};
-use crate::tape::format::{EXTENT_AXES, FILL_ALIGN};
+use crate::tape::format::{EXTENT_AXES, FILL_ALIGN, LoadAction};
 use crate::tape::recorder::CommandTape;
 use crate::watch::ReserveCount;
 
@@ -684,6 +684,12 @@ pub const ATTACHMENT_WITHOUT_TARGET_USE: GpuError = GpuError::UsageMismatch {
     what: "an attachment without render_target",
 };
 
+/// The refusal of a clear of an integer target to a colour other than zero, the same on every
+/// realization: the colour of a clear is told in floats, which do not hold every integer of 32 bits.
+pub const INTEGER_CLEAR_PAST_ZERO: GpuError = GpuError::InvalidDescription {
+    reason: "an integer target is cleared to zero alone",
+};
+
 /// The refusal of a command inside a render pass whose opening was refused.
 pub const PASS_COMMAND_REFUSED: GpuError = GpuError::UsageMismatch {
     what: "a command of a render pass refused",
@@ -723,6 +729,20 @@ pub fn check_copy_destination(copies_into: bool) -> Result<(), SkippedCommand> {
         Ok(())
     } else {
         Err(faulty_command(COPY_WITHOUT_DESTINATION_USE))
+    }
+}
+
+/// The load of a target of `format`: an integer target takes no clear past zero. A comparison for
+/// every other format.
+#[inline]
+pub fn check_clear(format: TextureFormat, load: LoadAction) -> Result<(), SkippedCommand> {
+    match load {
+        LoadAction::Clear(colour)
+            if format.is_integer() && colour.iter().any(|channel| *channel != 0.0) =>
+        {
+            Err(faulty_command(INTEGER_CLEAR_PAST_ZERO))
+        }
+        _ => Ok(()),
     }
 }
 

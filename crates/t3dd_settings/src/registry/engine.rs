@@ -2387,7 +2387,7 @@ impl SettingsRegistry {
     }
 
     /// The address that names the place `ctx`; none for a context that is gone.
-    fn address_of(&self, ctx: Ctx) -> Option<Address> {
+    pub(crate) fn address_of(&self, ctx: Ctx) -> Option<Address> {
         if ctx == Ctx::Common {
             return Some(Address::Common);
         }
@@ -2669,17 +2669,22 @@ impl SettingsRegistry {
         );
         let changed = before != Some(after.changes);
         if !changed {
-            self.say_waits_again(key, ctx, written, invocation);
+            self.say_waits_again(
+                (key, ctx),
+                |_, _, position| wins_at(position, written),
+                invocation,
+            );
         }
         let mut outcome = self.outcome((key, ctx, set), written, changed, after, source);
         outcome.refused = refused;
         Ok(outcome)
     }
 
-    /// A write that leaves the value of `key` as it was, its entry posed at `written` in `ctx`:
-    /// each value of `key` that still waits for the reload of its target and comes from that
-    /// entry — in `ctx`, or, for a common entry, in each context that follows it — is said
-    /// again (`WaitStep::Changes`), so that what reloads its target tries once more, a reload it
+    /// The one rule of a write that leaves the value of `key` as it was, its entry posed in `ctx`,
+    /// whatever the source written: each value of `key` that still waits for the reload of its
+    /// target and comes from that entry — in `ctx`, or, for a common entry, in each context that
+    /// follows it, as `written` says of the context and the position of its value — is said again
+    /// (`WaitStep::Changes`), so that what reloads its target tries once more, a reload it
     /// refused first of all. A reader that keeps the value it reloads for (the port of end) keeps
     /// a reload under way for the same value; one that keeps none (the graph of steps) builds
     /// once more, off the frame. A value in force waits for nothing: the write asks nothing. A
@@ -2687,9 +2692,8 @@ impl SettingsRegistry {
     /// one pass to the next, so a write grows it only past the most waits a pass held.
     pub(crate) fn say_waits_again(
         &mut self,
-        key: SettingKey,
-        ctx: Ctx,
-        written: Position,
+        (key, ctx): (SettingKey, Ctx),
+        written: impl Fn(&Self, Ctx, Position) -> bool,
         invocation: u64,
     ) {
         for at in 0..self.pending.len() {
@@ -2706,7 +2710,7 @@ impl SettingsRegistry {
                 && (of == ctx || ctx == Ctx::Common)
                 && self
                     .resolved_at(key, of)
-                    .is_some_and(|resolved| wins_at(resolved.position, written));
+                    .is_some_and(|resolved| written(self, of, resolved.position));
             if from_entry {
                 let place = self.target_of(of);
                 self.pass.waits.push(Wait {

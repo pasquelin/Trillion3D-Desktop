@@ -15,7 +15,9 @@ use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_profiling::{CpuZone, ZoneSite};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry};
+use t3dd_settings::{
+    Address, Lookup, PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry,
+};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, BoundGraph, CoreOccupancy, GraphError, GraphSlot,
     ModulePresence, PortId, PumpReport, RunInput, RunOutcome, RunReport, Scheduler, TaskError,
@@ -23,7 +25,8 @@ use t3dd_tasks::{
 };
 
 use super::activity::{
-    ActivityReleaser, OutputActivity, OutputBoard, StageRequest, StageRequestCounts, room,
+    ActivityReleaser, GraphRequest, OutputActivity, OutputBoard, StageRequest, StageRequestCounts,
+    room,
 };
 use super::config::{ConductorDrive, FrameSettings, TrackClockSettings};
 use super::consumers::{
@@ -38,8 +41,8 @@ use super::lot::{
 };
 use super::mail::{RETURNS_PER_MAILBOX_SLOT, RouteEntry, SettingsReturns, reserve_total};
 use super::output::{
-    FrameLoad, FrameLoadCell, ImageGroup, ImageReason, ImageReport, ImageRequest, OutputId,
-    OutputRedraw, OutputStage,
+    FrameLoad, FrameLoadCell, GraphSwap, ImageGroup, ImageReason, ImageReport, ImageRequest,
+    OutputId, OutputRedraw, OutputStage, swap_image_graph,
 };
 use super::peak::PeakWatch;
 use super::port::{FrameCompletionPort, LotKind, LotKinds, RetiredPort, Returned, RunEndHook};
@@ -47,6 +50,7 @@ use super::request::ImageRequestHandle;
 use super::service::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
 use super::waiter_choice::WaitChange;
+use crate::cadence::DELAY_WINDOW;
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::commands::{
@@ -70,8 +74,8 @@ use crate::publish::{ConsumerTracks, FreeTask, GoneLanes, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::{
-    FrameHistorySettings, FrameOutputSettings, FrameRunSettings, FrameServiceSettings,
-    FrameTimeSettings, OutputBoardSettings, read_copy,
+    FrameHistorySettings, FrameInterpolationSettings, FrameOutputSettings, FrameRunSettings,
+    FrameServiceSettings, FrameSimSettings, FrameTimeSettings, OutputBoardSettings, read_copy,
 };
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, GroupId, SimTrack, TrackGroup, TrackSpec, TrackState, TrackTable};
@@ -193,6 +197,9 @@ struct TrackEntry {
     /// The sleeps it asked that the loop held awake: in lockstep before a step of its next
     /// turn, or while it owes a stage what it lost.
     sleeps_held: u64,
+    /// The rows its steps published sheared since its birth, as its last lot of steps brought
+    /// them (`TrackLot::sheared_rows`).
+    sheared_rows: u64,
     /// At a variable step, what its deadlines need of the images of the master, from its last
     /// lot of steps (`TrackLot::images_wanted`).
     images_wanted: ImagesWanted,
@@ -390,6 +397,12 @@ struct StageEntry {
     /// The slot of the graph of its image, which the conductor reserved and holds (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 39 point 6).
     graph: GraphSlot,
+    /// The graph a module deposited to take the place of the one in `graph`, taken and not
+    /// exchanged yet, with the rank of its case of answer
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1.5).
+    next_graph: Option<(u16, BoundGraph)>,
+    /// The exchanges of its graph done.
+    graphs_replaced: u64,
     /// The generation of its place.
     generation: u32,
     /// Its lease dropped: no image is asked of it any more, and it leaves once its image is
@@ -631,7 +644,7 @@ t3dd_base::define_choice_table!(pub(crate) StageEnd {
 /// The new names of stages a conductor may still put in the table of names of the process
 /// (`frame.output.names_limit`).
 struct StageNames {
-    left: u32,
+    new: t3dd_collections::NewNames,
     /// Whether a name not kept was said in the journal: the first one only.
     said: bool,
 }
@@ -642,23 +655,13 @@ impl StageNames {
     /// Off the frame.
     fn number(&mut self, name: NameKey) -> Option<u32> {
         let text = name.as_str();
-        if let Some(known) = t3dd_collections::find_name(text) {
-            return Some(known.raw());
-        }
-        let Some(left) = self.left.checked_sub(1) else {
-            self.say_not_kept(text, FrameOutputSettings::NAMES_LIMIT_NAME);
-            return None;
+        let why = match self.new.name(text) {
+            Ok(number) => return Some(number.raw()),
+            Err(t3dd_collections::NewNameError::NoneLeft) => FrameOutputSettings::NAMES_LIMIT_NAME,
+            Err(t3dd_collections::NewNameError::Refused(refused)) => refused.code().as_str(),
         };
-        match t3dd_collections::intern(text) {
-            Ok(number) => {
-                self.left = left;
-                Some(number.raw())
-            }
-            Err(refused) => {
-                self.say_not_kept(text, refused.code().as_str());
-                None
-            }
-        }
+        self.say_not_kept(text, why);
+        None
     }
 
     /// Says in the journal, once, that the name `name` is not kept, and why: the setting that
@@ -1067,6 +1070,9 @@ pub struct FrameConductor {
     /// The board told news of its stages that the conductor has not applied yet: the load of the
     /// main track was out, or the image of a stage that leaves came back (amendment 39 point 3).
     stage_news: bool,
+    /// The stages that hold a graph taken and not exchanged yet (`StageEntry::next_graph`): none,
+    /// and no stage is looked at for it.
+    graphs_waiting: u32,
     /// News of the consumers of the slots the conductor has not applied yet: a request deposited,
     /// a lease dropped, a reserve found short, a channel presented late that overflowed
     /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 2 (c)). Applied between two cycles, the input of each stage
@@ -1531,6 +1537,20 @@ fn drop_apart(scheduler: &Scheduler, what: impl Send + 'static) -> Result<(), Ta
     post_apart(scheduler, Box::new(move |_context| drop(what)))
 }
 
+/// Lets `graph`, given up by the stage it was deposited for (refused, superseded, cancelled, or its
+/// stage gone), fall on a worker of the background (`drop_apart`). Off the steady state.
+fn drop_graph_apart(scheduler: &Scheduler, graph: BoundGraph) {
+    if let Err(refused) = drop_apart(scheduler, graph) {
+        // Said, never hidden.
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "a graph deposited for an output stage and given up was freed on the conductor: the background refused it ({})",
+            refused.code().as_str()
+        );
+    }
+}
+
 /// Posts `body`, made already, to the background. Nothing allocated.
 ///
 /// # Errors
@@ -1761,6 +1781,7 @@ impl FrameConductor {
             stages: Vec::new(),
             held_stages: 0,
             stage_news: false,
+            graphs_waiting: 0,
             consumer_news: false,
             consumer_hall: ConsumerHall::default(),
             consumers_account,
@@ -1769,7 +1790,7 @@ impl FrameConductor {
             graphs_to_release: Vec::new(),
             free_places: FreePlaces::default(),
             stage_names: StageNames {
-                left: settings.output_names_limit,
+                new: t3dd_collections::NewNames::at_most(settings.output_names_limit),
                 said: false,
             },
             stage_added: false,
@@ -2576,6 +2597,17 @@ impl FrameConductor {
         self.board.stage_request_counts()
     }
 
+    /// What `frame.status` says of the requests that replace the graph of a stage.
+    pub(crate) fn graph_request_counts(&self) -> StageRequestCounts {
+        self.board.graphs().counts()
+    }
+
+    /// The exchanges of the graph of `output` done, and whether a graph taken waits for its own.
+    pub(crate) fn output_graph_swaps(&self, output: OutputId) -> Option<(u64, bool)> {
+        held_at(&self.stages, usize::from(output.0))
+            .map(|stage| (stage.graphs_replaced, stage.next_graph.is_some()))
+    }
+
     /// The run of publications of the view `output` on `track`, and the complete publications it
     /// opened on, as `frame.status` says them; none for a stage that never skips, or a track or
     /// a stage that does not exist (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 15 (e)). Off the frame: the
@@ -3110,6 +3142,7 @@ impl FrameConductor {
             failed: [0; LotKind::TRACK_KINDS],
             steps: 0,
             sleeps_held: 0,
+            sheared_rows: 0,
             images_wanted: ImagesWanted::None,
             asleep_at_image: false,
             replay_wait: None,
@@ -3467,6 +3500,8 @@ impl FrameConductor {
             name,
             name_number,
             graph: slot,
+            next_graph: None,
+            graphs_replaced: 0,
             generation,
             leaving: false,
             consumers_leaving: false,
@@ -3723,8 +3758,9 @@ impl FrameConductor {
     /// Applies the news of the stages the board told (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 points 3 and 4),
     /// the load of the main track home: each stage whose lease dropped asks no image any more and
     /// leaves once its image is home; then each request deposited is applied in its order, its
-    /// answer written in its case. Off the steady state: a stage added or removed allocates;
-    /// a cycle without news never comes here.
+    /// answer written in its case; last, each graph that replaces the one of a stage is taken
+    /// (`take_graph`). Off the steady state: a stage added or removed allocates; a cycle without
+    /// news never comes here.
     fn apply_stage_news(&mut self, scheduler: &Scheduler) {
         self.stage_news = false;
         let mut removed = false;
@@ -3766,6 +3802,110 @@ impl FrameConductor {
                 }
                 Err(refused) => self.board.answer_refused(case, refused.code()),
             }
+        }
+        while let Some((case, request)) = self.board.graphs().next() {
+            self.take_graph(scheduler, case, request);
+        }
+    }
+
+    /// Takes one request that replaces the graph of a stage
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1.5): the graph waits in the entry of its
+    /// stage for the exchange (`swap_graphs`). A graph that waited there gives way, answered
+    /// `frame.output_graph_superseded`; a request cancelled by its lease, or whose stage left or
+    /// whose generation is past, gives its graph up. Nothing allocated but for a graph given up.
+    fn take_graph(&mut self, scheduler: &Scheduler, case: u16, request: GraphRequest) {
+        let GraphRequest {
+            output,
+            generation,
+            graph,
+        } = request;
+        let desk = self.board.graphs();
+        if desk.cancelled_given_back(case) {
+            drop_graph_apart(scheduler, graph);
+            return;
+        }
+        let place = usize::from(output.0);
+        let Some(stage) = held_at_mut(&mut self.stages, place)
+            .filter(|stage| stage.generation == generation && !stage.leaving)
+        else {
+            desk.answer_refused(case, super::codes::UNKNOWN_OUTPUT);
+            drop_graph_apart(scheduler, graph);
+            return;
+        };
+        self.touched.stage(place);
+        match stage.next_graph.replace((case, graph)) {
+            None => self.graphs_waiting += 1,
+            Some((before, superseded)) => {
+                desk.answer_refused(before, super::codes::OUTPUT_GRAPH_SUPERSEDED);
+                drop_graph_apart(scheduler, superseded);
+            }
+        }
+    }
+
+    /// Exchanges the graph of each stage that holds a new one and whose image is home
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1.5 to F1.8), between two images of the stage: said
+    /// in its case, counted, `frame.output_graph_replaced` emitted, then one image of the stage
+    /// asked by the route of the system, so that a scene at rest shows the new graph. Put off by
+    /// the scheduler, the new graph waits for the next cycle, at the latest after
+    /// `frame.output.graph_retry_ms`; refused, it is given up. The graph before draws in both
+    /// cases. Called only while a graph waits; an exchange allocates nothing and locks nothing.
+    fn swap_graphs(&mut self, scheduler: &Scheduler) {
+        let desk = self.board.graphs();
+        for (place, stage) in self.stages.iter_mut().enumerate() {
+            let Some(stage) = stage else {
+                continue;
+            };
+            // Its image out: exchanged at its return. Leaving: its graph is given up with it.
+            if stage.launched.is_some() || stage.leaving {
+                continue;
+            }
+            let Some((case, graph)) = stage.next_graph.take() else {
+                continue;
+            };
+            if desk.cancelled_given_back(case) {
+                // Let go by its lease, for a graph deposited since: it never draws.
+                drop_graph_apart(scheduler, graph);
+            } else {
+                match swap_image_graph(scheduler, stage.graph, graph) {
+                    GraphSwap::Done => {
+                        let output = t3dd_base::saturated_u16(place);
+                        // Let go by its lease meanwhile: its case is given back, the graph draws
+                        // all the same.
+                        let _ = desk.answer_added(case, output, stage.generation);
+                        stage.graphs_replaced += 1;
+                        self.board.emit(
+                            crate::commands::OUTPUT_GRAPH_REPLACED.name,
+                            [
+                                u64::from(output),
+                                u64::from(stage.generation),
+                                stage.graphs_replaced,
+                                stage.next_image,
+                                0,
+                                0,
+                            ],
+                        );
+                        stage.ask_image(&mut self.resting, self.last_now);
+                    }
+                    GraphSwap::PutOff(graph) => {
+                        stage.next_graph = Some((case, graph));
+                        self.status.events.graph_swaps_put_off += 1;
+                        continue;
+                    }
+                    GraphSwap::Refused(code, graph) => {
+                        desk.answer_refused(case, code);
+                        t3dd_journal::journal!(
+                            warn,
+                            crate::CHANNEL,
+                            "the graph deposited for the output stage {} is refused ({}): the one before goes on drawing",
+                            place,
+                            code.as_str()
+                        );
+                        drop_graph_apart(scheduler, graph);
+                    }
+                }
+            }
+            self.graphs_waiting = self.graphs_waiting.saturating_sub(1);
+            self.touched.stage(place);
         }
     }
 
@@ -3842,6 +3982,11 @@ impl FrameConductor {
             if over > 0 {
                 input.late.grow(room(over));
             }
+            if input.window_moved()
+                && let Some(placing) = input.placing.as_deref_mut()
+            {
+                placing.reload_window();
+            }
         }
         let waiting = core::mem::take(&mut self.consumer_hall.waiting);
         for (case, request) in waiting
@@ -3909,6 +4054,7 @@ impl FrameConductor {
                     }
                     return;
                 }
+                self.ready_placing(place);
                 self.touched.stage(place);
                 board.emit(
                     crate::commands::CONSUMER_ADDED.name,
@@ -3934,6 +4080,36 @@ impl FrameConductor {
                 );
             }
         }
+    }
+
+    /// The stage at `place`, its image home, has a consumer: what places its images is made at the
+    /// first one (`ImageInput::ready_placing`), at the rate of the main track, the declared one
+    /// while there is none. Off the image: it allocates.
+    fn ready_placing(&mut self, place: usize) {
+        let steps = self
+            .main_steps()
+            .map_or(FrameSimSettings::RATE_HZ_DEFAULT, |(_, steps)| steps);
+        let Some(input) =
+            held_at_mut(&mut self.stages, place).and_then(|stage| image_input(&mut stage.carrier))
+        else {
+            return;
+        };
+        if let Err(refused) = input.ready_placing(steps) {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the images of the stage {} are not placed between the steps: {}",
+                place,
+                refused.to_string().as_str()
+            );
+        }
+    }
+
+    /// The main track and the rate of its steps: what an image that feeds consumers is placed by.
+    #[inline]
+    fn main_steps(&self) -> Option<(TrackId, Rate)> {
+        let main = self.main_track?;
+        Some((main, self.tracks.get(main)?.clock.rate()))
     }
 
     /// A consumer inscribed has received nothing of the tracks it follows: each that published
@@ -3985,6 +4161,7 @@ impl FrameConductor {
         let StageEntry {
             name,
             graph,
+            next_graph,
             group,
             mut carrier,
             rested_at,
@@ -4059,6 +4236,14 @@ impl FrameConductor {
         }
         drop(carrier);
         self.copies_removed(name);
+        // A graph taken for it and not exchanged yet goes with it; its lease let its case go.
+        if let Some((case, graph)) = next_graph {
+            self.graphs_waiting = self.graphs_waiting.saturating_sub(1);
+            self.board
+                .graphs()
+                .answer_refused(case, super::codes::UNKNOWN_OUTPUT);
+            drop_graph_apart(scheduler, graph);
+        }
         // Its graph emptied and its slot given back; a worker that ended its last image through
         // the port may still hold the slot an instant: given back at the next cycle then.
         match scheduler.clear_graph(graph) {
@@ -4401,6 +4586,7 @@ impl FrameConductor {
             service_lots_refused: entry
                 .map_or(0, |entry| count_of(&entry.refused, LotKind::Service)),
             dated_entries: narrow(track.queue.len()),
+            sheared_rows: entry.map_or(0, |entry| entry.sheared_rows),
         }
     }
 
@@ -4508,12 +4694,12 @@ impl FrameConductor {
         first.map(|()| self.status())
     }
 
-    /// At the close, its lots back: each request of a stage still in the queue is refused
+    /// At the close, its lots back: each request of a stage or of a graph still waiting is refused
     /// (`frame.conductor_closed`), and each stage held leaves, with the cause `conductor_closed`
     /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 4). A lease dropped after finds a final case or a place
     /// whose generation went up, and does nothing.
     fn end_stages(&mut self, scheduler: &Scheduler) {
-        self.refuse_waiting();
+        self.refuse_waiting(Some(scheduler));
         let mut removed = false;
         for place in 0..self.stages.len() {
             removed |= self.detach_stage(scheduler, place, Some(StageEnd::ConductorClosed));
@@ -4524,8 +4710,10 @@ impl FrameConductor {
     }
 
     /// Refuses each request of a stage still in the queue (`frame.conductor_closed`), the board
-    /// closed before: at the close, and when the conductor is dropped without it.
-    fn refuse_waiting(&mut self) {
+    /// closed before: at the close, and when the conductor is dropped without it. Likewise each
+    /// request of a consumer, and each graph that replaces the one of a stage, in the queue or
+    /// taken: the graphs fall on a worker of the background, here without `scheduler`.
+    fn refuse_waiting(&mut self, scheduler: Option<&Scheduler>) {
         while let Some((case, request)) = self.board.next_stage_request() {
             if !self.board.request_cancelled(case) {
                 self.board
@@ -4534,6 +4722,23 @@ impl FrameConductor {
             // The stage and its graph fall here.
             drop(request);
         }
+        let desk = self.board.graphs();
+        let taken = self
+            .stages
+            .iter_mut()
+            .flatten()
+            .filter_map(|stage| stage.next_graph.take());
+        let queued =
+            core::iter::from_fn(|| desk.next()).map(|(case, request)| (case, request.graph));
+        for (case, graph) in taken.chain(queued) {
+            // A case its lease cancelled is given back.
+            desk.answer_refused(case, super::codes::CONDUCTOR_CLOSED);
+            match scheduler {
+                Some(scheduler) => drop_graph_apart(scheduler, graph),
+                None => drop(graph),
+            }
+        }
+        self.graphs_waiting = 0;
         // The consumers asked, those that waited for an image and those in the queue, likewise.
         let desk = &self.board.consumers().desk;
         let waiting = core::mem::take(&mut self.consumer_hall.waiting);
@@ -4796,9 +5001,13 @@ impl FrameConductor {
             .filter(|stage| stage.launched.is_some())
         {
             images_flying = true;
-            // Its return ends a stage that leaves, or lets the stage after it in its group go.
-            // Each read only while nothing before it said so.
-            images_due = images_due || stage.leaving || self.group_awaits(stage, deadline);
+            // Its return ends a stage that leaves, lets the graph that waits for it take its place,
+            // or lets the stage after it in its group go. Each read only while nothing before it
+            // said so.
+            images_due = images_due
+                || stage.leaving
+                || stage.next_graph.is_some()
+                || self.group_awaits(stage, deadline);
             if let Some(next) = stage.stage.next_due()
                 && deadline.is_none_or(|deadline| next <= deadline)
             {
@@ -4999,6 +5208,11 @@ impl FrameConductor {
             // Stages asked or left, the load of the main track home: applied between two cycles
             // of images (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 3). A cycle without news reads one flag.
             self.apply_stage_news(scheduler);
+        }
+        if self.graphs_waiting != 0 {
+            // Graphs that replace the one of a stage, taken: exchanged before any image of the
+            // cycle leaves. One comparison per cycle while none waits.
+            self.swap_graphs(scheduler);
         }
         if self.consumer_news {
             // Consumers asked or left, reserves short, channels presented late overflowed:
@@ -5615,6 +5829,7 @@ impl FrameConductor {
         // reload the clock no longer asks for leaves the values that waited for it running,
         // said reloaded.
         entry.awake_by = lot.awake_by;
+        entry.sheared_rows = lot.sheared_rows;
         if let Some(clock) = clock {
             let waits = entry.clock_waits;
             if follow_clock(
@@ -5797,6 +6012,9 @@ impl FrameConductor {
             self.follow_history_waits(&mut load.history_waits);
             self.take_image_rings(&mut load.image_rings);
             self.follow_limit_wait(&mut load.limit_wait, services);
+            if let Some(settings) = load.settings.as_deref() {
+                self.follow_window_waits(settings);
+            }
             self.take_port(&mut load.port_order, scheduler, services);
         }
         let reload = lot.service.clock_reload.take();
@@ -6185,6 +6403,25 @@ impl FrameConductor {
         self.unsay_common_reloaded(FRAME_HISTORY);
         self.reserve_history_anew(target);
         self.say_history_reloaded();
+    }
+
+    /// Says the window of the delays reloaded (`frame.interpolation.delay_window_ticks`) while a
+    /// value of it waits in `settings`, the common one or that of a stage: the copies
+    /// of each stage then take its own value, and the stage reserves its ring anew off its image
+    /// (`apply_consumer_news`), the ring before measuring until then. Read as a lot of service of
+    /// the main track comes back: two values a stage, nothing said when none waits.
+    fn follow_window_waits(&mut self, settings: &SettingsService) {
+        let registry = settings.registry();
+        let name = FrameInterpolationSettings::DELAY_WINDOW_TICKS_NAME;
+        let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
+            return;
+        };
+        let waits = |at: Address| registry.effective(key, at) != registry.running(key, at);
+        let stages = self.stages.iter().flatten();
+        if waits(Address::Common) || stages.map(|stage| Address::Output(stage.name)).any(waits) {
+            self.unsay_common_reloaded(DELAY_WINDOW);
+            self.say_common_reloaded(DELAY_WINDOW);
+        }
     }
 
     /// `target`, a resource common to every track, said reloaded, for node S1 of the main track
@@ -6753,7 +6990,9 @@ impl FrameConductor {
         // first panic of a series of the consumer, the others are counted.
         input.feed.throw_left();
         let thrown = input.feed.take_thrown();
-        if let Some(panicked) = input.feed.take_panicked() {
+        let panicked = input.feed.take_panicked();
+        let consumer_fault = panicked.is_some();
+        if let Some(panicked) = panicked {
             let desk = self.board.consumers();
             desk.count_thrown(thrown);
             desk.count_panic();
@@ -6788,6 +7027,8 @@ impl FrameConductor {
                 }
                 self.consumer_news |= entry.short_now() || entry.reshape_now();
             }
+            // The window of its delays moved: its ring is reserved anew between two cycles.
+            self.consumer_news |= input.window_moved();
             let over = input.late.over();
             if over > 0 {
                 self.board.emit(
@@ -6847,6 +7088,7 @@ impl FrameConductor {
             gpu_ns: input.gpu_ns,
             settings_applied: input.applied(),
             failed,
+            consumer_fault,
         };
         let rate = stage.stage.rate();
         stage.stage.image_done(&report, &input.copies);
@@ -8509,6 +8751,7 @@ impl FrameConductor {
                 took.last = Some(took.last.map_or(last, |held| held.max(last)));
             }
             if !input.consumers.is_empty() {
+                input.main = self.main_steps();
                 // Slots of more steps than before (`frame.pipeline.max_pending_ticks` raised):
                 // the steps an image lends get their room now, before the image leaves; one
                 // comparison per slot otherwise.
@@ -8761,6 +9004,12 @@ impl FrameConductor {
             let Some(stage) = stage else {
                 continue;
             };
+            // A graph that waits though its image is home was put off at this cycle: tried again
+            // then at the latest. Its image out, its return wakes the conductor.
+            if stage.next_graph.is_some() && stage.launched.is_none() && !stage.leaving {
+                let retry = now.saturating_add(self.settings.output_graph_retry());
+                deadline = earlier(deadline, retry);
+            }
             // Gone at its image's return; or waiting for its group, whose image wakes the
             // conductor as it comes back.
             if stage.launched.is_some() || stage.leaving || self.group_out(stage) {
@@ -9467,7 +9716,7 @@ impl Drop for FrameConductor {
             // No request of a stage waits for a conductor gone: each is refused, and each one
             // deposited from now on comes back at once.
             self.board.close_requests();
-            self.refuse_waiting();
+            self.refuse_waiting(None);
             // The conductor keeps no scheduler: it cannot give back its port and its slots of
             // graph alone.
             t3dd_journal::journal!(
@@ -9493,6 +9742,7 @@ mod tests {
     use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT};
 
     use super::*;
+    use crate::conductor::activity::LeaseHold;
     use crate::conductor::{NoServices, ParkWaiter, StageState};
     use crate::test_support::NeverDueStage;
     use crate::track::TrackRole;
@@ -9927,6 +10177,103 @@ mod tests {
             board.clone(),
         )?;
         Ok((scheduler, conductor, board))
+    }
+
+    /// A graph put in the desk of `board` for the stage at the place 0, of `generation`, without a
+    /// lease: its case.
+    fn graph_deposited(
+        scheduler: &Scheduler,
+        board: &OutputBoard,
+        generation: u32,
+    ) -> Outcome<u16> {
+        let request = GraphRequest {
+            output: OutputId(0),
+            generation,
+            graph: idle_graph(scheduler, "frame_test.replaced"),
+        };
+        let Ok(case) = board.graphs().deposit(request, board.requests()) else {
+            return Err("the graph came back".into());
+        };
+        Ok(case)
+    }
+
+    /// The answer in the case `case` of the desk of the graphs of `board`, the case given back
+    /// once final.
+    fn graph_answer(board: &OutputBoard, case: u16) -> LeaseHold {
+        board.graphs().read(&mut LeaseHold::Case(case))
+    }
+
+    /// A graph deposited for a stage gone never reaches the stage that took its place: refused by
+    /// `frame.unknown_output`, the graph of the new stage kept. The request is put in the desk
+    /// here: a lease alive keeps its stage, and one dropped cancels its request, so no module ends
+    /// up with a generation past (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1.9).
+    #[test]
+    fn a_graph_never_reaches_the_stage_that_took_the_place() -> Outcome {
+        let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
+        let mut now = conductor.time();
+        let mut leases = Vec::new();
+        for name in ["gone", "again"] {
+            // The stage before leaves as its lease drops, and its place is taken again.
+            leases.clear();
+            let Ok(mut lease) = board.add_stage(unseen_request(&scheduler, name)?) else {
+                return Err("the request came back".into());
+            };
+            now = now.saturating_add(NanoDuration(1));
+            conductor.cycle(&scheduler, &mut NoServices, now)?;
+            let StageState::Added { output, generation } = lease.state() else {
+                return Err("the stage was not added".into());
+            };
+            leases.push(lease);
+            assert_eq!(output, OutputId(0));
+            assert_eq!(generation, u32::from(name == "again"));
+        }
+        let old = graph_deposited(&scheduler, &board, 0)?;
+        now = now.saturating_add(NanoDuration(1));
+        conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert_eq!(
+            graph_answer(&board, old),
+            LeaseHold::Refused(super::super::codes::UNKNOWN_OUTPUT)
+        );
+        assert_eq!(
+            conductor.output_graph_swaps(OutputId(0)),
+            Some((0, false)),
+            "the graph of the stage that took the place kept"
+        );
+        let new = graph_deposited(&scheduler, &board, 1)?;
+        now = now.saturating_add(NanoDuration(1));
+        conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert!(matches!(graph_answer(&board, new), LeaseHold::Added { .. }));
+        assert_eq!(conductor.output_graph_swaps(OutputId(0)), Some((1, false)));
+        Ok(())
+    }
+
+    /// Two graphs of one stage met by the conductor before the lease let the first go: the first
+    /// answered `frame.output_graph_superseded`, the last exchanged, no case kept. The requests
+    /// are put in the desk here: a lease lets its first graph go at once, and the conductor meets
+    /// both only in between (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1.9).
+    #[test]
+    fn a_graph_met_with_the_one_after_it_is_superseded() -> Outcome {
+        let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
+        let now = conductor.time();
+        let Ok(_lease) = board.add_stage(unseen_request(&scheduler, "window")?) else {
+            return Err("the request came back".into());
+        };
+        conductor.cycle(&scheduler, &mut NoServices, now)?;
+        let first = graph_deposited(&scheduler, &board, 0)?;
+        let last = graph_deposited(&scheduler, &board, 0)?;
+        let now = now.saturating_add(NanoDuration(1));
+        conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert_eq!(
+            graph_answer(&board, first),
+            LeaseHold::Refused(super::super::codes::OUTPUT_GRAPH_SUPERSEDED)
+        );
+        assert!(matches!(
+            graph_answer(&board, last),
+            LeaseHold::Added { .. }
+        ));
+        assert_eq!(conductor.output_graph_swaps(OutputId(0)), Some((1, false)));
+        assert_eq!(conductor.graph_request_counts().in_flight, 0);
+        Ok(())
     }
 
     /// A stage the lockstep cannot follow is refused, on both paths: taken out again, never

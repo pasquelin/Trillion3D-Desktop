@@ -1144,14 +1144,22 @@ fn a_step_that_never_ends_says_what_it_leaves() -> Outcome {
         .rollback_scope(&batch, &mut documents)
         .err()
         .ok_or("the rollback fails")?;
+    let failed = text(&failed);
+    let (told, left) = failed
+        .split_once("; steps of the batch still applied:")
+        .ok_or("the documents left")?;
+    assert_eq!(
+        left,
+        format!(" document {id} down to step 1, its step 1 half undone")
+    );
     said.push((
         StepPlace::Rollback,
-        text(&failed),
+        told.to_owned(),
         "its other steps may stay applied",
     ));
     // An edit that asks to run again for ever, as a step of a batch, all or nothing or not.
     for (place, phrase) in [
-        (StepPlace::AtomicBatch, "every step it applied is put back"),
+        (StepPlace::AtomicBatch, "it undoes every step it applied"),
         (StepPlace::Batch, "the steps before it stay applied"),
     ] {
         let (outcome, _) = crate::batch::run_while_asked(

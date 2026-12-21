@@ -122,7 +122,7 @@ pub(crate) struct DrawCard {
 /// without having run (the test of the allocations included).
 pub(crate) fn sealed_shaders(device: &GpuDevice) -> Option<SealedShaders> {
     match SealedShaders::read(device) {
-        SealedRead::Read(shaders) => Some(shaders),
+        SealedRead::Read(shaders) => Some(*shaders),
         SealedRead::Absent | SealedRead::OtherKey => {
             eprintln!("skipped: {NO_TEST_SHADERS}");
             None

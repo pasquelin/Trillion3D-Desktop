@@ -51,6 +51,15 @@
 //! answer, so that `frame.output.stage_requests_max` bounds the requests in flight, never the
 //! stages alive. Dropped, the lease raises the bit leaving of its place, only in its own
 //! generation: the conductor ends the stage once its image is home.
+//!
+//! **The graph of a stage replaced while the conductor runs**
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1). A module deposits the new graph of the image of
+//! its stage with its lease (`OutputBoard::replace_graph`), off the frame, from any thread: the
+//! names of its nodes kept first, then a case and a place of the queue of the desk of the graphs,
+//! and the same news. The conductor takes it when the load of the main track is home, and
+//! exchanges it between two images of the stage; the graph before draws until then. The lease
+//! holds the rank of that case in one atomic word, and lets go the one of the graph it deposited
+//! before: the last graph wins (`StageLease::graph_state`).
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -442,6 +451,8 @@ struct Board {
     events: OnceLock<Arc<Registry>>,
     /// The requests of stages and their cases of answer.
     desk: RequestDesk<StageRequest>,
+    /// The requests that replace the graph of a stage and their cases of answer (F1.4).
+    graphs: RequestDesk<GraphRequest>,
     /// What compiles the graph of a stage, lent by the conductor.
     compiler: OnceLock<GraphCompiler>,
     /// The consumers of the slots: the requests of their inscription and their places
@@ -458,6 +469,7 @@ impl core::fmt::Debug for Board {
             .field("holders_max", &self.holders_max)
             .field("events", &self.events.get().is_some())
             .field("desk", &self.desk)
+            .field("graphs", &self.graphs)
             .finish_non_exhaustive()
     }
 }
@@ -784,6 +796,7 @@ impl OutputBoard {
             clock,
             events: OnceLock::new(),
             desk: RequestDesk::new(settings.stage_requests_max),
+            graphs: RequestDesk::new(settings.graph_requests_max),
         };
         if let Some(first) = board.modules.first() {
             let length = board.first_modules;
@@ -910,7 +923,64 @@ impl OutputBoard {
         Ok(StageLease {
             board: Arc::clone(&self.board),
             held: LeaseHold::Case(case),
+            graph_case: AtomicU32::new(NO_GRAPH_CASE),
         })
+    }
+
+    /// Deposits `graph`, compiled by `graph_compiler` and bound by the module, to take the place
+    /// of the graph of the image of the stage of `lease`
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1). The conductor takes it when the load of the main
+    /// track is home, exchanges it between two images of the stage, then asks one image; the graph
+    /// before draws until then, and an image out ends with it. `StageLease::graph_state` says the
+    /// answer. A second graph deposited before the exchange takes the place of the first; an answer
+    /// not read gives its case back here. Off the image, from any thread, the deposits of one lease
+    /// one after the other: made at once, none is the last. No wait; the names of its nodes new to
+    /// the process are kept here, which locks the table of names and allocates.
+    ///
+    /// # Errors
+    ///
+    /// The graph comes back whole, counted, when the stage is not added yet, is refused or left
+    /// already, when every case or every place of the queue is taken
+    /// (`frame.output.graph_requests_max` requests in flight), when the conductor closed, or when
+    /// `lease` is of another board. The graph deposited before, if any, still waits. The module
+    /// deposits again at its next point of service, unless its stage left.
+    pub fn replace_graph(&self, lease: &StageLease, graph: BoundGraph) -> Result<(), BoundGraph> {
+        let desk = &self.board.graphs;
+        let Some((output, generation)) = self.living_stage_of(lease) else {
+            return Err(desk.counted_refused(graph));
+        };
+        graph.keep_names();
+        lease.give_answer_back();
+        let request = GraphRequest {
+            output,
+            generation,
+            graph,
+        };
+        let case = desk
+            .deposit(request, &self.board.requests)
+            .map_err(|request| request.graph)?;
+        lease.let_graph_go(graph_case_word(case));
+        Ok(())
+    }
+
+    /// The stage of `lease`, a lease of this board, and the generation of its place, while it holds
+    /// it; read without giving its case of answer back.
+    fn living_stage_of(&self, lease: &StageLease) -> Option<(OutputId, u32)> {
+        if !Arc::ptr_eq(&self.board, &lease.board) {
+            return None;
+        }
+        match self.board.desk.peek(lease.held) {
+            LeaseHold::Added { place, generation } => self
+                .board
+                .holds_place(place, generation)
+                .then_some((OutputId(place), generation)),
+            LeaseHold::Case(_) | LeaseHold::Refused(_) => None,
+        }
+    }
+
+    /// The desk of the requests that replace the graph of a stage, for the conductor.
+    pub(crate) fn graphs(&self) -> &RequestDesk<GraphRequest> {
+        &self.board.graphs
     }
 
     /// Inscribes `consumer` as a consumer of the slots of the stage `stage` of `generation` (as
@@ -991,11 +1061,12 @@ impl OutputBoard {
         self.board.desk.answer_refused(case, code);
     }
 
-    /// Closes the desks of the requests of stages and of consumers: no request deposited after
+    /// Closes the desks of the requests of stages, of graphs and of consumers: no request deposited after
     /// it waits. Written before the conductor empties the queues a last time, in the one total
     /// order of each queue.
     pub(crate) fn close_requests(&self) {
         self.board.desk.close();
+        self.board.graphs.close();
         self.board.consumers.desk.close();
     }
 
@@ -1528,11 +1599,11 @@ const CASE_CANCELLED: u64 = 4;
 /// Fixed (format): where the generation of the stage starts in a case added, above its place.
 const CASE_GENERATION_SHIFT: u32 = CASE_STATE_BITS + u16::BITS;
 
-/// Fixed (format): the codes a request of a stage or of a consumer may be refused by, in the order
+/// Fixed (format): the codes a request of a stage, of a graph or of a consumer may be refused by, in the order
 /// of their ranks in a case (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 3, amendment 55 point 9); the last one
 /// says any other refusal of the scheduler, which the conductor's adding cannot meet in a slot it
 /// reserved itself.
-static REFUSALS: [&ErrorCode; 14] = [
+static REFUSALS: [&ErrorCode; 15] = [
     &graph_codes::PORT_TABLE_FULL,
     &graph_codes::TOO_MANY_GRAPHS,
     &graph_codes::GRAPH_BUSY,
@@ -1546,6 +1617,7 @@ static REFUSALS: [&ErrorCode; 14] = [
     &crate::publish::codes::CONSUMER_CONFLICT,
     &crate::publish::codes::CHANNELS_FULL,
     &crate::publish::codes::CHANNEL_TYPE_MISMATCH,
+    &codes::OUTPUT_GRAPH_SUPERSEDED,
     &codes::SCHEDULER_REFUSED,
 ];
 
@@ -1590,8 +1662,8 @@ fn final_of(word: u64) -> Option<LeaseHold> {
 
 /// The requests a board holds of one kind, and their cases of answer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39
 /// points 2 and 2 bis, amendment 55 point 2 (c)): both reserved when the board is made, for a
-/// bound of requests in flight. The stages and the consumers each have one: the same machine of
-/// the cases, the same lease.
+/// bound of requests in flight. The stages, the graphs that replace theirs and the consumers each
+/// have one: the same machine of the cases, the same lease.
 pub(crate) struct RequestDesk<R> {
     /// The requests deposited, each with the rank of its case: emptied by the conductor.
     queue: BoundedQueue<(u16, R)>,
@@ -1645,19 +1717,15 @@ impl<R> RequestDesk<R> {
     /// The request comes back whole when every case or every place of the queue is taken, or
     /// when the conductor closed: counted, never lost.
     pub(crate) fn deposit(&self, request: R, requests: &ImageRequests) -> Result<u16, R> {
-        let refuse = |request| {
-            self.refused.fetch_add(1, Ordering::Relaxed);
-            Err(request)
-        };
         if self.closed.load(Ordering::SeqCst) {
-            return refuse(request);
+            return Err(self.counted_refused(request));
         }
         let Some(case) = self.take_case() else {
-            return refuse(request);
+            return Err(self.counted_refused(request));
         };
         if let Err((_, request)) = self.queue.push((case, request)) {
             self.give_case_back(case);
-            return refuse(request);
+            return Err(self.counted_refused(request));
         }
         requests.raise_stage_news();
         // The conductor may have closed meanwhile. Its bit and the queue are in one total order:
@@ -1667,6 +1735,12 @@ impl<R> RequestDesk<R> {
             let _ = self.answer(case, refused_word(codes::CONDUCTOR_CLOSED));
         }
         Ok(case)
+    }
+
+    /// `request`, given back to its module, one more refused.
+    fn counted_refused<T>(&self, request: T) -> T {
+        self.refused.fetch_add(1, Ordering::Relaxed);
+        request
     }
 
     /// The next request deposited, and the rank of its case.
@@ -1794,17 +1868,25 @@ impl<R> RequestDesk<R> {
     /// What a lease holding `held` reads: its answer once final, its case then given back at once
     /// and the answer kept in `held`.
     pub(crate) fn read(&self, held: &mut LeaseHold) -> LeaseHold {
-        if let LeaseHold::Case(case) = *held {
-            let word = self
-                .case(case)
-                .map_or(CASE_FREE, |word| word.load(Ordering::Acquire));
-            let Some(hold) = final_of(word) else {
-                return *held;
-            };
+        let said = self.peek(*held);
+        if let LeaseHold::Case(case) = *held
+            && said != *held
+        {
             self.give_case_back(case);
-            *held = hold;
+            *held = said;
         }
-        *held
+        said
+    }
+
+    /// What a lease holding `held` would read, its case kept: its answer once final, `held`
+    /// itself until then.
+    fn peek(&self, held: LeaseHold) -> LeaseHold {
+        let LeaseHold::Case(case) = held else {
+            return held;
+        };
+        self.case(case)
+            .and_then(|word| final_of(word.load(Ordering::Acquire)))
+            .unwrap_or(held)
     }
 
     /// What a lease holding `held` does when it drops (amendment 39 point 2 bis): a request not
@@ -1893,6 +1975,31 @@ pub enum StageState {
     Refused(ErrorCode),
 }
 
+/// A graph that replaces the one of the image of a stage (`OutputBoard::replace_graph`), on its
+/// way to the conductor.
+pub(crate) struct GraphRequest {
+    /// The stage.
+    pub(crate) output: OutputId,
+    /// The generation of its place: past, the graph never reaches the stage that took the place.
+    pub(crate) generation: u32,
+    /// The graph.
+    pub(crate) graph: BoundGraph,
+}
+
+/// The answer to the last graph deposited with a lease (`OutputBoard::replace_graph`), as the
+/// lease reads it (`StageLease::graph_state`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GraphState {
+    /// No graph was deposited, or its answer was read already.
+    Idle,
+    /// The conductor has not exchanged it yet: the graph before draws.
+    Waiting,
+    /// The exchange is done: the images that leave from now on are of the new graph.
+    InForce,
+    /// Refused by this code: the graph before stays, and draws.
+    Refused(ErrorCode),
+}
+
 /// What a case of answer taken holds, as the commands read it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum CaseView {
@@ -1921,11 +2028,32 @@ pub(crate) enum LeaseHold {
 /// cloned nor copied. It holds its case of answer until the answer is read (`state`), then the
 /// place and the generation of its stage. Dropped, it removes the stage: the one way to remove
 /// it, which cannot be forgotten — the stop of a module, its panic and a host dropped without a
-/// stop drop it. A drop never fails, never waits, never allocates.
+/// stop drop it. A drop never fails, never waits, never allocates. The graph it deposited last for
+/// its stage (`OutputBoard::replace_graph`) goes with it.
 #[derive(Debug)]
 pub struct StageLease {
     board: Arc<Board>,
     held: LeaseHold,
+    /// The case of the last graph deposited whose answer is not read yet (`graph_case_word`);
+    /// `NO_GRAPH_CASE`: none.
+    graph_case: AtomicU32,
+}
+
+/// Fixed (format): the word of a lease that holds no case of a graph.
+const NO_GRAPH_CASE: u32 = 0;
+
+/// The word of a lease that holds the case of rank `case` of the desk of the graphs: its rank,
+/// plus one.
+#[inline]
+fn graph_case_word(case: u16) -> u32 {
+    u32::from(case) + 1
+}
+
+/// The case the word `word` of a lease holds, if any.
+#[inline]
+fn graph_case_of(word: u32) -> Option<u16> {
+    word.checked_sub(1)
+        .and_then(|case| u16::try_from(case).ok())
 }
 
 impl StageLease {
@@ -1941,10 +2069,48 @@ impl StageLease {
             LeaseHold::Refused(code) => StageState::Refused(code),
         }
     }
+
+    /// The answer to the last graph deposited with this lease (`OutputBoard::replace_graph`). Read
+    /// final (in force or refused), its case is given back at once, and the next reading says
+    /// `Idle`: a module reads it at its next point of service. An answer never read keeps its case
+    /// until the next deposit or the drop of the lease, counted in flight.
+    pub fn graph_state(&mut self) -> GraphState {
+        let word = self.graph_case.get_mut();
+        let Some(case) = graph_case_of(*word) else {
+            return GraphState::Idle;
+        };
+        let answer = match self.board.graphs.read(&mut LeaseHold::Case(case)) {
+            LeaseHold::Case(_) => return GraphState::Waiting,
+            LeaseHold::Added { .. } => GraphState::InForce,
+            LeaseHold::Refused(code) => GraphState::Refused(code),
+        };
+        *word = NO_GRAPH_CASE;
+        answer
+    }
+
+    /// Gives back the case of an answer final and not read, before the next deposit takes its own:
+    /// with every case taken by such answers, a deposit would come back without end. A graph that
+    /// waits keeps its case.
+    fn give_answer_back(&self) {
+        let held = graph_case_of(self.graph_case.load(Ordering::Acquire)).map(LeaseHold::Case);
+        if held.is_some_and(|held| self.board.graphs.peek(held) != held) {
+            self.let_graph_go(NO_GRAPH_CASE);
+        }
+    }
+
+    /// Holds the case of the word `next` from now on, and lets the one it held go: a graph not
+    /// exchanged yet is cancelled, an answer not read gives its case back.
+    fn let_graph_go(&self, next: u32) {
+        if let Some(case) = graph_case_of(self.graph_case.swap(next, Ordering::AcqRel)) {
+            let _ = self.board.graphs.let_go(LeaseHold::Case(case));
+        }
+    }
 }
 
 impl Drop for StageLease {
     fn drop(&mut self) {
+        // Its graph first: cancelled before the news of the stage that leaves.
+        self.let_graph_go(NO_GRAPH_CASE);
         if let Some((place, generation)) = self.board.desk.let_go(self.held) {
             self.board.leave(place, generation);
         }
@@ -2014,6 +2180,7 @@ mod tests {
                 place: 0,
                 generation,
             },
+            graph_case: AtomicU32::new(NO_GRAPH_CASE),
         };
         let old = lease_of(0);
         assert_eq!(board.give_place_back(0), Some((0, 4)));

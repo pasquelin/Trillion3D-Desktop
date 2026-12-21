@@ -42,8 +42,9 @@ device.start_watch_on(&scheduler)?;
 let access = device.image_access()?;
 ```
 
-Run each image to its end before you let the device go, and let it go on your own thread:
-nobody is then inside the gate, and the device ends on that thread.
+Run each image to its end before you let the device go, and each compilation of a render graph
+too: it enters the gate to ask the size of a resource. Let the device go on your own thread: nobody
+is then inside the gate, and the device ends on that thread.
 
 ## The memory a resource takes
 
@@ -140,6 +141,35 @@ What the strict verifier found is read with `gpu.validate.status`: see
 | `devices_kept` | the devices of the process kept until its end |
 | `api_validation` | the validation of the graphics API (`gpu.validate.api`): `off` when not asked, `on` when in force, `needs_relaunch` when asked and the process was not launched with it |
 | `declared_access_check` | the check of the declared accesses at each submission (`gpu.validate.declared_accesses`): `on`, or `off` when the project turned it off |
+
+## The upload ring
+
+The processor sends small blocks to the graphics card through the upload ring: one region per image
+in flight, then the background regions. `gpu.memory.status` says its state under `upload`:
+
+| Field | Meaning |
+|-------|---------|
+| `upload.regions`, `upload.region_bytes` | the regions of the images, and the bytes of a region |
+| `upload.readable` | a shader may read the ring: the views of its regions are written |
+| `upload.view_bytes` | the most bytes one view of the card names, as the card says it |
+| `upload.switch_waiting` | the service points where a change of the ring waited for a background region in use |
+| `upload.switch_refused` | the changes the card refused: the ring keeps its buffer |
+| `upload.growth_held` | the service points where the budget of memory held a growth |
+
+One view names one region. So a region never passes `upload.view_bytes`: a larger one asked by
+`gpu.upload.bytes_per_image`, or wanted by a growth, is brought to that bound, and the journal
+(channel `gpu`) says it once. The size of a region is also rounded up to the step of a view.
+
+The views take cases in the resource table when the device opens: two per region, 8 with the default
+settings, counted in `gpu.table.resource_slots`. A table too small refuses the opening with
+`gpu.table_full`.
+
+A region that refused an upload makes the ring grow, in two service points. The first makes the new
+buffer. The next one, once the buffer is resident, writes its views and changes the ring. The images
+in flight still read the old buffer: it is given back, with its views, once the card passed them. No
+image waits.
+
+See [The tapes of an image](gpu-tapes.md) for the reading of the ring by a shader.
 
 ## A resource made ready asks for an image
 

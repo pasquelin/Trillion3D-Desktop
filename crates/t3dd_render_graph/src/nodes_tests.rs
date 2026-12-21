@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::ModuleName;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{allocations_of, handle_at, name_key};
-use t3dd_gpu::conformance::open_reference_with;
+use t3dd_gpu::conformance::{open_reference_with, service_point};
 use t3dd_gpu::test_support::watched_device;
 use t3dd_gpu::{
     ApiFamily, BindIndex, GpuDevice, ImageTapesSlot, LoadAction, StoreAction, TextureDesc,
@@ -27,7 +27,9 @@ use crate::graphs_tests::fixed_window;
 use crate::image_tests::small_input;
 use crate::nodes::{OutputImage, OutputImageParts, image_graph};
 use crate::output::{ImageLoss, OutputExtent, OutputHooks, OutputOutcome};
-use crate::record::{ImageFacts, NeutralObjects, PassContext, PassRecord, RecordFault, Stamp};
+use crate::record::{
+    ImageBlockAddress, ImageFacts, NeutralObjects, PassContext, PassRecord, RecordFault, Stamp,
+};
 use crate::test_kit::{
     Flat, SWITCHES, ShownWindow, WITHOUT_KEPT, attach, clear_pass, copy_pass, declared, install,
     test_account, test_name,
@@ -172,8 +174,16 @@ pub(crate) fn reference() -> (Scheduler, Arc<GpuDevice>) {
     reference_with(&t3dd_gpu::DeviceOptions::default())
 }
 
-/// [`reference`], opened with `options`.
+/// [`reference`], opened with `options`, served once, as the module serves its device before the
+/// first image: a shader may read its upload ring.
 pub(crate) fn reference_with(options: &t3dd_gpu::DeviceOptions) -> (Scheduler, Arc<GpuDevice>) {
+    let pair = unserved_with(options);
+    service_point(&pair.1).unwrap_or_else(|error| panic!("a service point: {error}"));
+    pair
+}
+
+/// A device of the reference opened with `options`, no service point played on it yet.
+fn unserved_with(options: &t3dd_gpu::DeviceOptions) -> (Scheduler, Arc<GpuDevice>) {
     let Ok(Some(pair)) = watched_device(
         &SchedulerConfig::for_tests(1, 1),
         &one_level_machine(t3dd_topology::test_support::TEST_CORES),
@@ -347,6 +357,86 @@ fn a_pass_reads_its_image_block_where_the_lock_writes_it() {
         .unwrap_or_else(|| panic!("the block has a slot"));
     let lock = rig.image.block_address(slot);
     assert_eq!(rig.seen.load(Ordering::Relaxed), lock.offset);
+}
+
+/// A clear of the output that notes the address it was given of the image block `block`.
+struct Addressed {
+    block: ImageBlockId,
+    seen: Arc<Mutex<Option<ImageBlockAddress>>>,
+}
+
+impl PassRecord for Addressed {
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        *self.seen.locked() = ctx.image_block(self.block);
+        Ok(())
+    }
+}
+
+/// An output of `device` whose one pass notes the address of its block of the image, the second
+/// block of the slice, and where it notes it.
+fn addressed_image(
+    device: &Arc<GpuDevice>,
+) -> (Arc<OutputImage>, Arc<Mutex<Option<ImageBlockAddress>>>) {
+    let (mut builder, out, objects, _) = versioned_window(device);
+    builder.image_block(name_key("placements"), 48);
+    let camera = builder.image_block(name_key("camera"), 64);
+    let seen = Arc::default();
+    let mut pass = builder.pass(name_key("reads"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Addressed {
+        block: camera,
+        seen: Arc::clone(&seen),
+    }));
+    let image = output_image(
+        device,
+        declared(builder),
+        core::slice::from_ref(&objects),
+        Arc::default(),
+        CutsMode::Precise,
+    );
+    (image, seen)
+}
+
+/// A pass is given, with the address the lock rewrites, where a shader reads its block (G-R3.2):
+/// the same as the owner of the lock reads, the offset counted from the region of the image. Fault
+/// seen failing: the offset of the block left out of the span of the slice.
+#[test]
+fn a_pass_is_given_where_a_shader_reads_its_block() {
+    let (_scheduler, device) = reference();
+    let (image, seen) = addressed_image(&device);
+    let slot = image
+        .block_slot(name_key("camera"))
+        .unwrap_or_else(|| panic!("the camera has a slot"));
+    // Two images, two regions of the ring: the offset is that of the region.
+    for _ in 0..2 {
+        let _ = play(&image, &device, false);
+        let given = seen
+            .locked()
+            .take()
+            .unwrap_or_else(|| panic!("the pass was given its address"));
+        assert_eq!(given, image.block_address(slot));
+        let region = u64::from(given.region) * device.upload_ring().region_bytes();
+        assert_eq!(region + u64::from(given.shader.offset), given.offset);
+    }
+}
+
+/// An image whose blocks no shader reads yet, no service point having written the views of the
+/// upload ring, is lost, never recorded on an index of nothing; from the first service point on, the
+/// next image goes (G-R3.6). Fault seen failing: the refusal of the card left out, the image recorded.
+#[test]
+fn an_image_whose_blocks_no_shader_reads_yet_is_lost() {
+    let (_scheduler, device) = unserved_with(&t3dd_gpu::DeviceOptions::default());
+    let (image, seen) = addressed_image(&device);
+    open_upload_regions(&device);
+    assert_ne!(image.plan(None), ExclusiveOutcome::Continue);
+    assert!(seen.locked().is_none(), "nothing recorded");
+    service_point(&device).unwrap_or_else(|error| panic!("a service point: {error}"));
+    let _ = play(&image, &device, false);
+    assert!(seen.locked().is_some(), "the next image goes");
 }
 
 /// An output image of `set` on `device`, its resources bound to `objects` by rank, its cases

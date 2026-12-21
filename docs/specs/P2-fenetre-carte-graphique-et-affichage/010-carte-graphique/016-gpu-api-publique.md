@@ -399,8 +399,33 @@ que `graphe-sortie` (`crates/t3dd_render_graph/src/nodes.rs`) : le second part d
 | `a_half_float_image_is_exported_and_says_what_it_clamped` | le PNG et le compte | la fonction sRGB oubliée |
 
 **G-R3.17** **Critère de fin** : ces essais ; les étapes `sealed-draw`, `gpu-metal` et `bridge-alloc` ;
-`tools/check.sh --changed` ; le manuel ; relecture complète et conformité. Vulkan et Direct3D 12 réalisent
+`tools/check.sh --lot` ; le manuel ; relecture complète et conformité. Vulkan et Direct3D 12 réalisent
 `UploadView`, les deux limites et le format à leur lot de dessin ; d'ici là, chaque essai s'y dit « non joué ».
+
+**G-R3.18** **Précisions écrites par le lot, là où le texte est muet.**
+
+- **La taille d'une région** est arrondie au plus petit multiple commun de `buffer_view_align_bytes` et de
+  `upload_align_bytes` : la couche et la réalisation comptent alors les mêmes régions.
+- **L'effacement d'une cible entière** est refusé à l'encodage, par `check_clear` (`backend/submit.rs`), une seule
+  écriture pour toute réalisation. L'enregistrement ne lit pas le format d'une texture : il prendrait un verrou.
+  La passe est sautée et comptée.
+- **Le graphe de rendu.** Une image dont la tranche de blocs n'a pas encore de vue est perdue, comme celle dont la
+  région n'est pas ouverte. `PassContext::image_block` prend `&mut self`. Un bloc refusé à une passe met la passe
+  en faute, même si son code l'oublie.
+- **`gpu.surface.export`** partage le chemin de `gpu.texture.export` : sa réponse gagne aussi `clamped`.
+- **Le bloc récrit.** La fonction promise (`rewrite_before_submit`, §3.20 demande 7 (a), P166) n'est pas encore écrite.
+  L'essai récrit donc le bloc pendant que sa tranche est prêtée. Ce lot ne l'ajoute pas : le tableau des lots la donne
+  à `metal-pont-L2` pour Metal.
+- **Un pipeline à cibles souples** (`TargetShape::Flexible`) ne dit pas ses formats : le refus du mélange (G-R3.9) ne
+  peut pas les lire. Metal refuse aujourd'hui tout pipeline de rendu de cette forme. Le lot qui l'acceptera contrôle le
+  mélange à l'encodage, sur le format des cibles de la passe.
+- **L'alignement d'un `UploadSpan` sous Metal** est de 16 octets. Un shader n'y lit donc pas directement un vecteur de
+  trois ou quatre valeurs de 64 bits, aligné sur 32.
+- **Les fichiers en plus de G-R3.15**, chacun par nécessité : `crates/t3dd_gpu/src/{backend,backend/submit}.rs` et
+  `crates/t3dd_gpu_metal/src/encode_draw.rs` (`check_clear`) ; `crates/t3dd_gpu/src/commands/surface.rs` (`clamped`) ;
+  `crates/t3dd_metal_bridge/src/lib.rs` (la plage d'une vue) ; `crates/t3dd_gpu_kernels/src/kernel/tests.rs` (les deux
+  limites) ; `crates/t3dd_shader/src/sealed_tests/{load,mod}.rs` (les deux shaders d'essai) ;
+  `docs/help/en/gpu-and-display/gpu-readback.md`.
 
 #### G6 : l'empreinte mémoire d'une ressource
 
@@ -483,7 +508,7 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
 | `a_refused_description_names_its_resource` | `render_graph.footprint_refused`, la ressource nommée | l'erreur avalée |
 
 **G6.12** **Critère de fin** : ces essais ; `a_form_with_a_transient_compiles_off_the_image` joué aussi sur Metal ;
-`tools/check.sh --changed` ; le manuel ; relecture complète et conformité.
+`tools/check.sh --lot` ; le manuel ; relecture complète et conformité.
 
 **G6.13** **Précisions du lot `gpu-empreinte`** (2026-12-21).
 
@@ -495,6 +520,7 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
    la place de `texture_desc` et de `buffer_desc` (G6.5) : la question et la création l'appellent toutes les deux.
 3. **Une question par ressource que la forme crée.** Une transitoire qu'aucune passe gardée ne touche n'est pas créée :
    elle n'est pas demandée et ne pèse rien. Les couches d'un historique ont une seule description : une question.
+   Essai : `a_transient_of_a_culled_pass_is_not_asked` ; sa faute : chaque ressource demandée.
 4. **La compilation nomme la ressource.** La source rend le code de la carte ; la compilation, qui connaît le nom, en
    fait `render_graph.footprint_refused`.
 5. **La fonction qui fait les sources** a un type public, `FootprintsOf`. `RenderGraphs::new` la reçoit.

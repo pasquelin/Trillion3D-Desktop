@@ -472,7 +472,7 @@ impl StepTemplate {
         }
         #[cfg(test)]
         let written = executed.clone();
-        let keeping_awake = awake.take_names();
+        let awake = Arc::new(awake);
         // The name of each node by its rank, node 10 last: what `frame.idle.verify` says of a
         // system that wrote.
         let names = spec
@@ -485,7 +485,7 @@ impl StepTemplate {
             CLOSING_NODE,
             Box::new(ClosingNode {
                 executed,
-                sleep: SleepRule::new(sleep_decided, awake, names),
+                sleep: SleepRule::new(sleep_decided, Arc::clone(&awake), names),
                 publication: publication.as_ref().map(Publication::feed),
             }),
         ));
@@ -514,7 +514,7 @@ impl StepTemplate {
             systems: gathered,
             families,
             layout,
-            keeping_awake,
+            awake,
             publish_cases: publication.as_ref().map(|_| publish_cases),
             #[cfg(test)]
             written,
@@ -1205,7 +1205,8 @@ pub struct StepGraph {
     systems: GraphSystems,
     families: Families,
     layout: Vec<FamilyNodes>,
-    keeping_awake: Vec<&'static str>,
+    /// The systems that keep its track awake, as node 10 reads them and `system.*` switches them.
+    awake: Arc<AwakeSystems>,
     /// The cases of its publication, for a world that publishes.
     publish_cases: Option<NonZeroU32>,
     #[cfg(test)]
@@ -1216,9 +1217,9 @@ pub struct StepGraph {
 
 impl StepGraph {
     /// The systems of the graph that keep its track awake, by their names, in the order they
-    /// were placed: what `frame.status` says keeps a track awake.
-    pub fn systems_keeping_awake(&self) -> &[&'static str] {
-        &self.keeping_awake
+    /// were placed: what `frame.status` says keeps a track awake. A list made at each call.
+    pub fn systems_keeping_awake(&self) -> Vec<&'static str> {
+        self.awake.names()
     }
 
     /// The nodes whose writes node 10 reads: kept in the tests only, the shipped graph holds
@@ -1293,6 +1294,7 @@ impl StepGraph {
             graph,
             commands: self.commands,
             systems: self.systems,
+            awake: self.awake,
             families: self.families,
             layout: self.layout,
             clock: compiler.clock(),
@@ -1307,6 +1309,8 @@ pub struct CompiledStep {
     graph: CompiledGraph,
     commands: Option<BoundaryCommands>,
     systems: GraphSystems,
+    /// Those that keep the track awake, shared with node 10.
+    awake: Arc<AwakeSystems>,
     families: Families,
     layout: Vec<FamilyNodes>,
     clock: MonotonicClock,
@@ -1366,6 +1370,7 @@ impl CompiledStep {
             graph,
             commands,
             systems,
+            awake,
             families,
             layout,
             clock,
@@ -1374,7 +1379,7 @@ impl CompiledStep {
         match graph.bind(&mut binding) {
             Ok(bound) => {
                 place_commands(world, commands);
-                StepSystems::place(world, STEP_GRAPH, systems);
+                StepSystems::place(world, STEP_GRAPH, systems, awake);
                 Ok(bound)
             }
             Err(refused) => Err(Box::new(StepBindRefused {
@@ -1387,6 +1392,7 @@ impl CompiledStep {
                     graph: refused.graph,
                     commands,
                     systems,
+                    awake,
                     families,
                     layout,
                     clock,
