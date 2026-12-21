@@ -7,9 +7,22 @@ use t3dd_base::test_support::without_line_comment;
 use t3dd_frame::publish::TransformRecord;
 
 use crate::scene::model::PlacementMove;
-use crate::shaders::generated::{CameraBlock, CullCounts, DrawDelta, InstanceRecord, MeshRecord};
+use crate::shaders::generated::{
+    CameraBlock, CullCounts, DrawDelta, InstanceRecord, MeshRecord, PlainLight, SceneTable,
+};
 
 const SOURCE: &str = include_str!("../shaders/scene.slang");
+
+/// The other sources, which read the structures word by word.
+const READERS: [&str; 7] = [
+    include_str!("../shaders/placement.slang"),
+    include_str!("../shaders/view.slang"),
+    include_str!("../shaders/mesh.slang"),
+    include_str!("../shaders/view_setup.slang"),
+    include_str!("../shaders/cull_instances.slang"),
+    include_str!("../shaders/scene_apply.slang"),
+    include_str!("../shaders/shade_plain.slang"),
+];
 
 /// The bytes of a type of the shared structures, all of 32-bit words.
 fn bytes_of(kind: &str) -> usize {
@@ -39,8 +52,15 @@ fn fields_of(name: &str) -> (Vec<(String, usize)>, usize) {
         let Some((kind, field)) = line.split_once(' ') else {
             continue;
         };
-        fields.push((field.trim().to_owned(), offset));
-        offset += bytes_of(kind);
+        let (field, count) = match field.trim().trim_end_matches(']').split_once('[') {
+            Some((field, count)) => (field, count.parse().ok()),
+            None => (field.trim(), Some(1)),
+        };
+        let Some(count) = count else {
+            panic!("the length of {field} is a number");
+        };
+        fields.push((field.to_owned(), offset));
+        offset += bytes_of(kind) * count;
     }
     (fields, offset)
 }
@@ -81,6 +101,101 @@ fn shared_structs_match_their_slang_source() {
         meshlets_overflow, triangles, double_sided_as_one, mesh_pending, reserved,
     });
     follows!(PlacementMove { from, to });
+    follows!(SceneTable {
+        block_slots, block_count, entities_buffer, entity_count, waiting_buffer, waiting_count,
+        meshes_buffer, mesh_count,
+    });
+    follows!(PlainLight {
+        sun_direction, exposure, sun_color, reserved0, sky_color, reserved1, ground_color,
+        reserved2,
+    });
+}
+
+/// The word the constant `name` of a shader gives.
+fn word_of(name: &str) -> usize {
+    let head = format!("static const uint {name} = ");
+    let value = READERS.iter().find_map(|source| {
+        let (_, rest) = source.split_once(&head)?;
+        rest.split_once(';')?.0.parse().ok()
+    });
+    let Some(value) = value else {
+        panic!("{name} is a number of a shader");
+    };
+    value
+}
+
+/// The words the shaders read are those of the fields of the source. Fault to see failing: the
+/// layers of a view read one word too early.
+#[test]
+fn the_words_of_the_shaders_follow_the_structures() {
+    let (_, view_bytes) = fields_of("ViewConstants");
+    // The tail follows the constants in one buffer.
+    let (mut tail, _) = fields_of("ViewTail");
+    for (_, offset) in &mut tail {
+        *offset += view_bytes;
+    }
+    let structures = [
+        (fields_of("ViewConstants").0, "clip_from_view", "VIEW_CLIP"),
+        (fields_of("ViewConstants").0, "view_from_world", "VIEW_ROWS"),
+        (fields_of("ViewConstants").0, "planes", "VIEW_PLANES"),
+        (fields_of("ViewConstants").0, "position_high", "VIEW_POSITION_HIGH"),
+        (fields_of("ViewConstants").0, "layers", "VIEW_LAYERS"),
+        (tail.clone(), "position_low", "VIEW_POSITION_LOW"),
+        (tail.clone(), "near_m", "VIEW_NEAR"),
+        (tail.clone(), "forward", "VIEW_FORWARD"),
+        (tail, "far_m", "VIEW_FAR"),
+        (fields_of("CameraBlock").0, "position_high", "CAMERA_POSITION_HIGH"),
+        (fields_of("CameraBlock").0, "position_low", "CAMERA_POSITION_LOW"),
+        (fields_of("CameraBlock").0, "rotation", "CAMERA_ROTATION"),
+        (fields_of("CameraBlock").0, "half_width", "CAMERA_HALF_WIDTH"),
+        (fields_of("CameraBlock").0, "half_height", "CAMERA_HALF_HEIGHT"),
+        (fields_of("CameraBlock").0, "near_m", "CAMERA_NEAR"),
+        (fields_of("CameraBlock").0, "depth_m", "CAMERA_DEPTH"),
+        (fields_of("CameraBlock").0, "layers", "CAMERA_LAYERS"),
+        (fields_of("TransformRecord").0, "position_high", "TRANSFORM_POSITION"),
+        (fields_of("TransformRecord").0, "rotation", "TRANSFORM_ROTATION"),
+        (fields_of("TransformRecord").0, "scale", "TRANSFORM_SCALE"),
+        (fields_of("InstanceRecord").0, "mesh", "RECORD_MESH"),
+        (fields_of("InstanceRecord").0, "layers", "RECORD_LAYERS"),
+        (fields_of("InstanceRecord").0, "flags_and_lod", "RECORD_FLAGS"),
+        (fields_of("InstanceRecord").0, "distance", "RECORD_DISTANCE"),
+        (fields_of("InstanceRecord").0, "tint", "RECORD_TINT"),
+        (fields_of("PlainLight").0, "sun_direction", "LIGHT_DIRECTION"),
+        (fields_of("PlainLight").0, "exposure", "LIGHT_EXPOSURE"),
+        (fields_of("PlainLight").0, "sun_color", "LIGHT_SUN"),
+        (fields_of("PlainLight").0, "sky_color", "LIGHT_SKY"),
+        (fields_of("PlainLight").0, "ground_color", "LIGHT_GROUND"),
+        (fields_of("CullCounts").0, "instances_kept", "COUNT_INSTANCES_KEPT"),
+        (fields_of("CullCounts").0, "instances_hidden", "COUNT_INSTANCES_HIDDEN"),
+        (fields_of("CullCounts").0, "instances_by_distance", "COUNT_INSTANCES_DISTANCE"),
+        (fields_of("CullCounts").0, "instances_by_frustum", "COUNT_INSTANCES_FRUSTUM"),
+        (fields_of("CullCounts").0, "meshlets_tested", "COUNT_MESHLETS_TESTED"),
+        (fields_of("CullCounts").0, "meshlets_kept", "COUNT_MESHLETS_KEPT"),
+        (fields_of("CullCounts").0, "meshlets_by_frustum", "COUNT_MESHLETS_FRUSTUM"),
+        (fields_of("CullCounts").0, "meshlets_overflow", "COUNT_MESHLETS_OVERFLOW"),
+        (fields_of("CullCounts").0, "triangles", "COUNT_TRIANGLES"),
+        (fields_of("CullCounts").0, "double_sided_as_one", "COUNT_DOUBLE_SIDED"),
+        (fields_of("CullCounts").0, "mesh_pending", "COUNT_MESH_PENDING"),
+    ];
+    for (fields, field, constant) in structures {
+        let offset = fields
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, offset)| *offset);
+        assert_eq!(offset, Some(word_of(constant) * size_of::<u32>()), "{constant}");
+    }
+    for (structure, constant) in [
+        ("SceneTable", "SCENE_TABLE_WORDS"),
+        ("InstanceRecord", "RECORD_WORDS"),
+        ("TransformRecord", "TRANSFORM_WORDS"),
+        ("PlacementMove", "MOVE_WORDS"),
+        ("MeshRecord", "MESH_WORDS"),
+        ("VisibleInstance", "VISIBLE_INSTANCE_WORDS"),
+        ("VisibleMeshlet", "VISIBLE_MESHLET_WORDS"),
+        ("CullCounts", "COUNT_WORDS"),
+    ] {
+        assert_eq!(fields_of(structure).1, word_of(constant) * size_of::<u32>(), "{constant}");
+    }
 }
 
 /// The record the frame loop writes is the one the shaders read. Its last word is private there:

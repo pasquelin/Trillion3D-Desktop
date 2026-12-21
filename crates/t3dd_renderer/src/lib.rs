@@ -8,9 +8,14 @@
 //! ([`scene::step_records`]). The card places the instances, chooses what a view sees, writes
 //! itself how much there is to draw (`shaders/`), and the processor records one draw per view.
 
+pub mod codes;
+pub mod commands;
 pub mod component;
+pub mod cull;
 pub mod scene;
 pub mod settings;
+pub mod state;
+pub mod view;
 
 /// The structures shared with the shaders, mirrors of their Slang source.
 pub mod shaders {

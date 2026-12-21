@@ -5,7 +5,7 @@
 
 use t3dd_geometry::{BuildParams, MAX_MESHLET_VERTICES, MeshletLimits};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{SettingSetDecl, Settings};
+use t3dd_settings::{SettingList, SettingSetDecl, Settings};
 
 /// The settings `render.scene.*`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -21,7 +21,7 @@ pub struct RenderSceneSettings {
     pub block_slots: u32,
 
     /// The free slots kept over the instances alive, at least one block.
-    #[reflect(range(0..=4_000), unit = "count(thousandths)")]
+    #[reflect(range(0..=4_000), unit = "count(permille)")]
     #[setting(default = 250, machine = none,
               origin = "reasoning: a burst of a quarter of the scene enters without waiting; to measure by the bursts of bench/rendu-1m-instances",
               sources = "project", writer = author)]
@@ -64,7 +64,7 @@ pub struct RenderMeshletSettings {
     pub max_vertices: u32,
 
     /// How much a meshlet prefers triangles that face the same way to triangles that are near.
-    #[reflect(range(0.0..=1.0))]
+    #[reflect(range(0.0..=1.0), unit = "ratio")]
     #[setting(default = 0.5, machine = none,
               origin = "reasoning: both alike, a starting point; to measure by bench/geometrie-paquets",
               sources = "project", writer = author,
@@ -93,11 +93,67 @@ pub struct RenderMeshSettings {
     pub position_precision_m: f32,
 }
 
+/// The settings `render.view.*`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "render.view_settings", version = 1, default)]
+#[settings(domain = "render.view", group = none)]
+pub struct RenderViewSettings {
+    /// The near plane of a view that does not say its own.
+    #[reflect(range(0.000_1..=10.0), unit = "m")]
+    #[setting(default = 0.05, machine = none,
+              origin = "reasoning: the hands of a view in the first person; to confirm by the test pattern fine-detail-flicker",
+              sources = "project, platform, user, session", writer = author)]
+    pub near_m: f32,
+}
+
+/// The settings `render.plain_light.*`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "render.plain_light_settings", version = 1, default)]
+#[settings(domain = "render.plain_light", group = none)]
+pub struct RenderPlainLightSettings {
+    /// Towards the sun, along x, y and z; its length does not count.
+    #[reflect(range(-1.0..=1.0), unit = "ratio", length(3..=3))]
+    #[setting(default = SettingList::of(&[0.35, 1.0, 0.55]), machine = none,
+              origin = "reasoning: the direction of the light of the first view of the editor",
+              sources = "project, platform, user, session", writer = author)]
+    pub sun_direction: SettingList<f64>,
+
+    /// The linear colour of the sun, its intensity in it.
+    #[reflect(range(0.0..=10_000.0), unit = "none", length(3..=3))]
+    #[setting(default = SettingList::of(&[3.0, 3.0, 3.0]), machine = none,
+              origin = "reasoning: a white face towards the sun is then near 0.95, under the compression of the neutral tone curve",
+              sources = "project, platform, user, session", writer = author)]
+    pub sun_color: SettingList<f64>,
+
+    /// The linear colour of the sky.
+    #[reflect(range(0.0..=10_000.0), unit = "none", length(3..=3))]
+    #[setting(default = SettingList::of(&[0.22, 0.3, 0.5]), machine = none,
+              origin = "reasoning: a light blue whose luminance is a tenth of the sun, an ordinary ratio of the two; to see again on captures",
+              sources = "project, platform, user, session", writer = author)]
+    pub sky_color: SettingList<f64>,
+
+    /// The linear colour of the ground.
+    #[reflect(range(0.0..=10_000.0), unit = "none", length(3..=3))]
+    #[setting(default = SettingList::of(&[0.14, 0.09, 0.06]), machine = none,
+              origin = "reasoning: a brown whose luminance is a third of the sky; to see again on captures",
+              sources = "project, platform, user, session", writer = author)]
+    pub ground_color: SettingList<f64>,
+
+    /// The exposure.
+    #[reflect(range(-20.0..=20.0), unit = "count(EV)")]
+    #[setting(default = 0.0, machine = none,
+              origin = "reasoning: the values of the light are chosen for no exposure",
+              sources = "project, platform, user, session", writer = author)]
+    pub exposure_ev: f32,
+}
+
 /// The sets of settings of the module.
 pub static SETTING_SETS: &[&SettingSetDecl] = &[
     RenderSceneSettings::DECL,
     RenderMeshletSettings::DECL,
     RenderMeshSettings::DECL,
+    RenderViewSettings::DECL,
+    RenderPlainLightSettings::DECL,
 ];
 
 /// What a mesh is built with, under these settings.

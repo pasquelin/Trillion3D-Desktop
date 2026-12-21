@@ -75,7 +75,7 @@ pub struct PublishedRows {
 /// The resources of the module in the world of a game.
 pub static RENDER_RESOURCES: ResourceSet = ResourceSet {
     module: "render",
-    resources: &[PublishedRows::DECL],
+    resources: &[PublishedRows::DECL, crate::state::RenderState::DECL],
     events: &[],
 };
 

@@ -96,6 +96,50 @@ pub struct MeshRecord {
     pub reserved2: u32,
 }
 
+/// The head of the table of the scene, one word per block after it. 32 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct SceneTable {
+    /// The slots of a block.
+    pub block_slots: u32,
+    /// The blocks.
+    pub block_count: u32,
+    /// The place in the table of the resources of the table of the entities.
+    pub entities_buffer: u32,
+    /// The entities it holds.
+    pub entity_count: u32,
+    /// The place of the buffer of the waiting places.
+    pub waiting_buffer: u32,
+    /// The waiting places.
+    pub waiting_count: u32,
+    /// The place of the buffer of the meshes.
+    pub meshes_buffer: u32,
+    /// The meshes it holds.
+    pub mesh_count: u32,
+}
+
+/// The plain light, an image block. 64 bytes; the colours are linear irradiances.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct PlainLight {
+    /// Towards the sun, unit.
+    pub sun_direction: [f32; t3dd_math::AXES],
+    /// The factor of the exposure.
+    pub exposure: f32,
+    /// The sun.
+    pub sun_color: [f32; t3dd_math::AXES],
+    /// Zero.
+    pub reserved0: u32,
+    /// The sky.
+    pub sky_color: [f32; t3dd_math::AXES],
+    /// Zero.
+    pub reserved1: u32,
+    /// The ground.
+    pub ground_color: [f32; t3dd_math::AXES],
+    /// Zero.
+    pub reserved2: u32,
+}
+
 /// The camera of a view, an image block. 64 bytes; the packed
 /// words are described in the source.
 #[repr(C)]
