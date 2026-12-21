@@ -219,7 +219,7 @@ fn frame_settings_declared() {
 
 /// The commands of the surface of command of the loop (`009-surface-de-commande.md` §9) this crate
 /// declares.
-const COMMANDS_HERE: [&str; 12] = [
+const COMMANDS_HERE: [&str; 14] = [
     "frame.status",
     "frame.pause",
     "frame.resume",
@@ -232,6 +232,8 @@ const COMMANDS_HERE: [&str; 12] = [
     "frame.output.request_image",
     "frame.output.activity.list",
     "frame.output.activity.clear",
+    "frame.consumer.list",
+    "frame.channel.list",
 ];
 
 /// Its other commands, each with the work that declares it.
