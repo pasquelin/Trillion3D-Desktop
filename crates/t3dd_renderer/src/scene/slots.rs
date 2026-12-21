@@ -61,7 +61,8 @@ impl SlotAllocator {
     pub fn grow(&mut self, capacity: u32) {
         self.capacity = self.capacity.max(capacity);
         let room = at(self.capacity);
-        self.free.reserve_exact(room.saturating_sub(self.free.len()));
+        self.free
+            .reserve_exact(room.saturating_sub(self.free.len()));
         self.resting
             .reserve_exact(room.saturating_sub(self.resting.len()));
     }

@@ -189,7 +189,9 @@ mod set {
                 mesh_pending: counts.mesh_pending,
                 meshlets_tested: counts.meshlets_tested,
                 // The card counts those asked, past the room of the list included.
-                meshlets_kept: counts.meshlets_kept.saturating_sub(counts.meshlets_overflow),
+                meshlets_kept: counts
+                    .meshlets_kept
+                    .saturating_sub(counts.meshlets_overflow),
                 meshlets_by_frustum: counts.meshlets_by_frustum,
                 overflow: counts.meshlets_overflow,
                 triangles: counts.triangles,

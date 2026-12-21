@@ -117,7 +117,10 @@ impl MeshKey {
             MeshShape::Sphere { radius, segments } => {
                 (shape_kind::SPHERE, segments, [radius, 0.0, 0.0])
             }
-            MeshShape::Plane { half: [x, z], cells } => (shape_kind::PLANE, cells, [x, z, 0.0]),
+            MeshShape::Plane {
+                half: [x, z],
+                cells,
+            } => (shape_kind::PLANE, cells, [x, z, 0.0]),
             MeshShape::Cylinder {
                 radius,
                 half_height,
@@ -244,7 +247,9 @@ pub fn object_number(identity: Option<StableId>) -> u32 {
     let Some(identity) = identity else {
         return 0;
     };
-    let hash = Fnv::start().bytes(&identity.to_bits().to_le_bytes()).value();
+    let hash = Fnv::start()
+        .bytes(&identity.to_bits().to_le_bytes())
+        .value();
     let [a, b, c, d, e, f, g, h] = hash.to_le_bytes();
     let folded = u32::from_le_bytes([a, b, c, d]) ^ u32::from_le_bytes([e, f, g, h]);
     folded.max(1)

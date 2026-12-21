@@ -175,6 +175,12 @@ chemin :
 La matière neutre de son pipeline est un gris uniforme (§3.13). L'essai
 `plain_light_is_declared_only_without_the_lighting_module` garde la règle.
 
+**Précisions de réalisation (`rendu-L1`).** Les couleurs du soleil, du ciel et du sol sont des
+éclairements. Un pixel vide (profondeur 0) montre le ciel ou le sol dans la direction de son rayon, sous
+la même exposition. Le soleil par défaut a la direction de la vue provisoire de l'éditeur. Une instance
+en miroir (échelle négative) échange deux sommets par triangle : sa face avant reste dehors. `view_setup`
+met aussi à zéro les comptes de la vue.
+
 ### 3.17 Ce qui ne coûte rien quand rien ne change (D16, EX-1, C-5)
 
 **Quel lot.** Les faits et les interrupteurs de cette section arrivent au **second lot**

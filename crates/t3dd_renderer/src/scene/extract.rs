@@ -198,7 +198,13 @@ fn placement_record(
 ) -> TransformRecord {
     let parts = placement.linear.to_scale_rotation(shear_tolerance);
     let flags = if parts.sheared { flags::SHEARED } else { 0 };
-    TransformRecord::new(index, flags, placement.position, parts.rotation, parts.scale)
+    TransformRecord::new(
+        index,
+        flags,
+        placement.position,
+        parts.rotation,
+        parts.scale,
+    )
 }
 
 #[cfg(test)]

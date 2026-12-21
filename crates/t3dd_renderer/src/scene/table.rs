@@ -119,10 +119,7 @@ impl EntityTable {
     /// The words marked are with the card.
     pub fn sent(&mut self) {
         for index in self.changed.drain(..) {
-            if let Some(mark) = self
-                .marked
-                .get_mut(at(index / u64::BITS))
-            {
+            if let Some(mark) = self.marked.get_mut(at(index / u64::BITS)) {
                 *mark = 0;
             }
         }

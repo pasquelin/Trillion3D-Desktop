@@ -696,3 +696,24 @@ une carte séparée
 chemin. Une mémoire de la carte écrite directement par le processeur existe quand le système la donne
 (https://microsoft.github.io/DirectX-Specs/d3d/D3D12GPUUploadHeaps.html) ; elle retirerait cette copie. À mesurer avec
 `bench/rendu-1m-instances`, au lot Direct3D 12.
+
+#### Précisions de réalisation de la scène de la carte (`rendu-L1`)
+
+1. **Un nom de maillage voyage en empreinte.** `DrawDelta` fait 64 octets ; un `NameKey` en fait 32. Le
+   message porte l'empreinte FNV-1a de 64 bits du nom. Le registre des maillages refuse un second nom de
+   même empreinte. Un asset voyage par son `AssetId`.
+2. **La teinte** est `[f32; 3]` en `linear_srgb`, bornée de 0 à 1 par ses 10 bits par canal.
+   `MaterialSetRef` contient un `Option<AssetRef>`. `MeshShape` est la forme réfléchie de `ShapeDesc`.
+3. **Ajout ou changement** : la ressource `PublishedRows` tient une génération de 4 octets par entité.
+   L'extraction y lit si la carte connaît déjà l'entité.
+4. **Une instance retirée puis rajoutée dans le même pas** prend une place neuve. La carte recopie son
+   placement (`PlacementMove { from, to }`) avant d'appliquer les pas. `from = NONE` : pas de placement.
+5. **Une place d'attente** est marquée par le bit 31 du mot entité → place. Le nombre de places reste donc
+   sous 2³¹. Une case d'attente garde un `TransformRecord` entier de 64 octets.
+6. **Un tampon par bloc de places** tient les quatre tableaux du bloc. Une table de tête de 32 octets, puis
+   un mot par bloc, donne ces tampons aux shaders.
+7. **Le propriétaire de chaque place** coûte 16 octets par place sur le processeur. Un maillage en
+   construction a une fiche de zéro paquet. Un placement non reçu a une rotation nulle.
+8. **La position relative à la caméra** se calcule en deux différences, puis une somme. Le compilateur de
+   Metal change cet ordre par défaut et `precise` n'a pas d'effet sur cette cible. `cull_instances` se
+   compile donc avec `-fp-mode precise`, sinon le millimètre à 10⁷ m est perdu.

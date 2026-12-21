@@ -163,10 +163,7 @@ pub fn build_params(meshlet: &RenderMeshletSettings, mesh: &RenderMeshSettings) 
     BuildParams {
         limits: MeshletLimits {
             max_vertices: within(meshlet.max_vertices, MAX_MESHLET_VERTICES),
-            max_triangles: within(
-                meshlet.max_triangles,
-                t3dd_geometry::MAX_MESHLET_TRIANGLES,
-            ),
+            max_triangles: within(meshlet.max_triangles, t3dd_geometry::MAX_MESHLET_TRIANGLES),
         },
         position_precision_m: mesh.position_precision_m,
         cone_weight: meshlet.cone_weight,

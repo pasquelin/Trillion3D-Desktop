@@ -260,10 +260,7 @@ fn a_moving_entity_without_a_place_keeps_the_view_held() {
     assert!(step(&mut scene, 1, &[], &[add(1)], &[placed(1)]));
     let facts = scene.facts();
     // A light and a camera move; an entity the render does not hold is destroyed.
-    let gone = [
-        DrawDelta::header(false),
-        DrawDelta::removed(entity(7, 1)),
-    ];
+    let gone = [DrawDelta::header(false), DrawDelta::removed(entity(7, 1))];
     assert!(step(&mut scene, 2, &gone, &[], &[placed(5), placed(6)]));
     assert_eq!(scene.facts().scene_version, facts.scene_version);
     assert_eq!(
@@ -411,7 +408,9 @@ fn image_allocates_nothing_once_warm() {
         scene.serve(number, &mut { GRANT });
         scene.sent();
     }
-    let gone: Vec<DrawDelta> = (0..32).map(|index| DrawDelta::removed(entity(index, 1))).collect();
+    let gone: Vec<DrawDelta> = (0..32)
+        .map(|index| DrawDelta::removed(entity(index, 1)))
+        .collect();
     let born: Vec<DrawDelta> = (0..32)
         .map(|index| row(DeltaKind::Add, entity(index, 2), 3.0))
         .collect();

@@ -86,33 +86,89 @@ macro_rules! follows {
 #[test]
 fn shared_structs_match_their_slang_source() {
     follows!(DrawDelta {
-        entity_index, entity_generation, kind_and_flags, source, materials, layers, lod, distance,
-        tint, object_id, reserved,
+        entity_index,
+        entity_generation,
+        kind_and_flags,
+        source,
+        materials,
+        layers,
+        lod,
+        distance,
+        tint,
+        object_id,
+        reserved,
     });
     follows!(InstanceRecord {
-        mesh, materials, layers, flags_and_lod, distance, tint, object_id, mover,
+        mesh,
+        materials,
+        layers,
+        flags_and_lod,
+        distance,
+        tint,
+        object_id,
+        mover,
     });
     follows!(MeshRecord {
-        sphere_center, sphere_radius, grid_step, meshlet_count, headers_buffer, headers_word,
-        vertices_buffer, vertices_word, triangles_buffer, triangles_word, vertex_words, reserved0,
-        reserved1, reserved2,
+        sphere_center,
+        sphere_radius,
+        grid_step,
+        meshlet_count,
+        headers_buffer,
+        headers_word,
+        vertices_buffer,
+        vertices_word,
+        triangles_buffer,
+        triangles_word,
+        vertex_words,
+        reserved0,
+        reserved1,
+        reserved2,
     });
     follows!(CameraBlock {
-        position_high, position_low, rotation, half_width, half_height, near_m, depth_m, layers,
+        position_high,
+        position_low,
+        rotation,
+        half_width,
+        half_height,
+        near_m,
+        depth_m,
+        layers,
         reserved,
     });
     follows!(CullCounts {
-        instances_tested, instances_kept, instances_hidden, instances_by_distance,
-        instances_by_frustum, meshlets_tested, meshlets_kept, meshlets_by_frustum,
-        meshlets_overflow, triangles, double_sided_as_one, mesh_pending, reserved,
+        instances_tested,
+        instances_kept,
+        instances_hidden,
+        instances_by_distance,
+        instances_by_frustum,
+        meshlets_tested,
+        meshlets_kept,
+        meshlets_by_frustum,
+        meshlets_overflow,
+        triangles,
+        double_sided_as_one,
+        mesh_pending,
+        reserved,
     });
     follows!(PlacementMove { from, to });
     follows!(SceneTable {
-        block_slots, block_count, entities_buffer, entity_count, waiting_buffer, waiting_count,
-        meshes_buffer, mesh_count,
+        block_slots,
+        block_count,
+        entities_buffer,
+        entity_count,
+        waiting_buffer,
+        waiting_count,
+        meshes_buffer,
+        mesh_count,
     });
     follows!(PlainLight {
-        sun_direction, exposure, sun_color, reserved0, sky_color, reserved1, ground_color,
+        sun_direction,
+        exposure,
+        sun_color,
+        reserved0,
+        sky_color,
+        reserved1,
+        ground_color,
         reserved2,
     });
 }
@@ -132,17 +188,64 @@ macro_rules! pushes {
 /// Fault to see failing: the two lists of the meshlets pass exchanged.
 #[test]
 fn the_pushed_blocks_match_their_shaders() {
-    pushes!("../shaders/view_setup.slang", ViewSetupPush { camera, view, counts });
-    pushes!("../shaders/cull_instances.slang", CullInstancesPush {
-        scene, view, counts, list, arguments, slots, grid_width, reserved,
-    });
-    pushes!("../shaders/cull_meshlets.slang", CullMeshletsPush {
-        scene, view, counts, instances, list, arguments, capacity, max_triangles,
-    });
-    pushes!("../shaders/raster_instances.slang", RasterPush { scene, view, instances, list });
-    pushes!("../shaders/shade_plain.slang", ShadePush {
-        light, extent, scene, view, instances, list, visibility, depth, color, reserved,
-    });
+    pushes!(
+        "../shaders/view_setup.slang",
+        ViewSetupPush {
+            camera,
+            view,
+            counts
+        }
+    );
+    pushes!(
+        "../shaders/cull_instances.slang",
+        CullInstancesPush {
+            scene,
+            view,
+            counts,
+            list,
+            arguments,
+            slots,
+            grid_width,
+            reserved,
+        }
+    );
+    pushes!(
+        "../shaders/cull_meshlets.slang",
+        CullMeshletsPush {
+            scene,
+            view,
+            counts,
+            instances,
+            list,
+            arguments,
+            capacity,
+            max_triangles,
+        }
+    );
+    pushes!(
+        "../shaders/raster_instances.slang",
+        RasterPush {
+            scene,
+            view,
+            instances,
+            list
+        }
+    );
+    pushes!(
+        "../shaders/shade_plain.slang",
+        ShadePush {
+            light,
+            extent,
+            scene,
+            view,
+            instances,
+            list,
+            visibility,
+            depth,
+            color,
+            reserved,
+        }
+    );
 }
 
 /// The word the constant `name` of a shader gives.
@@ -172,51 +275,131 @@ fn the_words_of_the_shaders_follow_the_structures() {
         (fields_of("ViewConstants").0, "clip_from_view", "VIEW_CLIP"),
         (fields_of("ViewConstants").0, "view_from_world", "VIEW_ROWS"),
         (fields_of("ViewConstants").0, "planes", "VIEW_PLANES"),
-        (fields_of("ViewConstants").0, "position_high", "VIEW_POSITION_HIGH"),
+        (
+            fields_of("ViewConstants").0,
+            "position_high",
+            "VIEW_POSITION_HIGH",
+        ),
         (fields_of("ViewConstants").0, "layers", "VIEW_LAYERS"),
         (tail.clone(), "position_low", "VIEW_POSITION_LOW"),
         (tail.clone(), "near_m", "VIEW_NEAR"),
         (tail.clone(), "forward", "VIEW_FORWARD"),
         (tail, "far_m", "VIEW_FAR"),
-        (fields_of("CameraBlock").0, "position_high", "CAMERA_POSITION_HIGH"),
-        (fields_of("CameraBlock").0, "position_low", "CAMERA_POSITION_LOW"),
+        (
+            fields_of("CameraBlock").0,
+            "position_high",
+            "CAMERA_POSITION_HIGH",
+        ),
+        (
+            fields_of("CameraBlock").0,
+            "position_low",
+            "CAMERA_POSITION_LOW",
+        ),
         (fields_of("CameraBlock").0, "rotation", "CAMERA_ROTATION"),
-        (fields_of("CameraBlock").0, "half_width", "CAMERA_HALF_WIDTH"),
-        (fields_of("CameraBlock").0, "half_height", "CAMERA_HALF_HEIGHT"),
+        (
+            fields_of("CameraBlock").0,
+            "half_width",
+            "CAMERA_HALF_WIDTH",
+        ),
+        (
+            fields_of("CameraBlock").0,
+            "half_height",
+            "CAMERA_HALF_HEIGHT",
+        ),
         (fields_of("CameraBlock").0, "near_m", "CAMERA_NEAR"),
         (fields_of("CameraBlock").0, "depth_m", "CAMERA_DEPTH"),
         (fields_of("CameraBlock").0, "layers", "CAMERA_LAYERS"),
-        (fields_of("TransformRecord").0, "position_high", "TRANSFORM_POSITION"),
-        (fields_of("TransformRecord").0, "rotation", "TRANSFORM_ROTATION"),
+        (
+            fields_of("TransformRecord").0,
+            "position_high",
+            "TRANSFORM_POSITION",
+        ),
+        (
+            fields_of("TransformRecord").0,
+            "rotation",
+            "TRANSFORM_ROTATION",
+        ),
         (fields_of("TransformRecord").0, "scale", "TRANSFORM_SCALE"),
         (fields_of("InstanceRecord").0, "mesh", "RECORD_MESH"),
         (fields_of("InstanceRecord").0, "layers", "RECORD_LAYERS"),
-        (fields_of("InstanceRecord").0, "flags_and_lod", "RECORD_FLAGS"),
+        (
+            fields_of("InstanceRecord").0,
+            "flags_and_lod",
+            "RECORD_FLAGS",
+        ),
         (fields_of("InstanceRecord").0, "distance", "RECORD_DISTANCE"),
         (fields_of("InstanceRecord").0, "tint", "RECORD_TINT"),
-        (fields_of("PlainLight").0, "sun_direction", "LIGHT_DIRECTION"),
+        (
+            fields_of("PlainLight").0,
+            "sun_direction",
+            "LIGHT_DIRECTION",
+        ),
         (fields_of("PlainLight").0, "exposure", "LIGHT_EXPOSURE"),
         (fields_of("PlainLight").0, "sun_color", "LIGHT_SUN"),
         (fields_of("PlainLight").0, "sky_color", "LIGHT_SKY"),
         (fields_of("PlainLight").0, "ground_color", "LIGHT_GROUND"),
-        (fields_of("CullCounts").0, "instances_kept", "COUNT_INSTANCES_KEPT"),
-        (fields_of("CullCounts").0, "instances_hidden", "COUNT_INSTANCES_HIDDEN"),
-        (fields_of("CullCounts").0, "instances_by_distance", "COUNT_INSTANCES_DISTANCE"),
-        (fields_of("CullCounts").0, "instances_by_frustum", "COUNT_INSTANCES_FRUSTUM"),
-        (fields_of("CullCounts").0, "meshlets_tested", "COUNT_MESHLETS_TESTED"),
-        (fields_of("CullCounts").0, "meshlets_kept", "COUNT_MESHLETS_KEPT"),
-        (fields_of("CullCounts").0, "meshlets_by_frustum", "COUNT_MESHLETS_FRUSTUM"),
-        (fields_of("CullCounts").0, "meshlets_overflow", "COUNT_MESHLETS_OVERFLOW"),
+        (
+            fields_of("CullCounts").0,
+            "instances_kept",
+            "COUNT_INSTANCES_KEPT",
+        ),
+        (
+            fields_of("CullCounts").0,
+            "instances_hidden",
+            "COUNT_INSTANCES_HIDDEN",
+        ),
+        (
+            fields_of("CullCounts").0,
+            "instances_by_distance",
+            "COUNT_INSTANCES_DISTANCE",
+        ),
+        (
+            fields_of("CullCounts").0,
+            "instances_by_frustum",
+            "COUNT_INSTANCES_FRUSTUM",
+        ),
+        (
+            fields_of("CullCounts").0,
+            "meshlets_tested",
+            "COUNT_MESHLETS_TESTED",
+        ),
+        (
+            fields_of("CullCounts").0,
+            "meshlets_kept",
+            "COUNT_MESHLETS_KEPT",
+        ),
+        (
+            fields_of("CullCounts").0,
+            "meshlets_by_frustum",
+            "COUNT_MESHLETS_FRUSTUM",
+        ),
+        (
+            fields_of("CullCounts").0,
+            "meshlets_overflow",
+            "COUNT_MESHLETS_OVERFLOW",
+        ),
         (fields_of("CullCounts").0, "triangles", "COUNT_TRIANGLES"),
-        (fields_of("CullCounts").0, "double_sided_as_one", "COUNT_DOUBLE_SIDED"),
-        (fields_of("CullCounts").0, "mesh_pending", "COUNT_MESH_PENDING"),
+        (
+            fields_of("CullCounts").0,
+            "double_sided_as_one",
+            "COUNT_DOUBLE_SIDED",
+        ),
+        (
+            fields_of("CullCounts").0,
+            "mesh_pending",
+            "COUNT_MESH_PENDING",
+        ),
     ];
     for (fields, field, constant) in structures {
         let offset = fields
             .iter()
             .find(|(name, _)| name == field)
             .map(|(_, offset)| *offset);
-        assert_eq!(offset, Some(word_of(constant) * size_of::<u32>()), "{constant}");
+        assert_eq!(
+            offset,
+            Some(word_of(constant) * size_of::<u32>()),
+            "{constant}"
+        );
     }
     for (structure, constant) in [
         ("SceneTable", "SCENE_TABLE_WORDS"),
@@ -228,7 +411,11 @@ fn the_words_of_the_shaders_follow_the_structures() {
         ("VisibleMeshlet", "VISIBLE_MESHLET_WORDS"),
         ("CullCounts", "COUNT_WORDS"),
     ] {
-        assert_eq!(fields_of(structure).1, word_of(constant) * size_of::<u32>(), "{constant}");
+        assert_eq!(
+            fields_of(structure).1,
+            word_of(constant) * size_of::<u32>(),
+            "{constant}"
+        );
     }
 }
 

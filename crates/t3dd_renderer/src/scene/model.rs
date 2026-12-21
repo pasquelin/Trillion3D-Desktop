@@ -741,8 +741,7 @@ impl SceneModel {
                 gone
             }),
             Place::Waiting(case) => self.waiting.get_mut(at(case)).is_some_and(|held| {
-                let gone =
-                    held.delta.entity_generation == delta.entity_generation && !held.leaving;
+                let gone = held.delta.entity_generation == delta.entity_generation && !held.leaving;
                 held.leaving |= gone;
                 gone
             }),
@@ -880,8 +879,7 @@ impl SceneModel {
             }
             if let Some(owner) = block.owners.get_mut(row) {
                 let kept = owner.state & (state::LISTED | state::FRESH);
-                owner.state =
-                    kept | state::LIVE | state::SEEN | (kind << state::KIND_SHIFT);
+                owner.state = kept | state::LIVE | state::SEEN | (kind << state::KIND_SHIFT);
             }
         }
         let record = delta.record(mesh);
