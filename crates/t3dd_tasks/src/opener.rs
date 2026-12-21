@@ -143,7 +143,7 @@ impl TaskOpener {
     /// Attaches the calling thread, the main thread of the process, in the role `Main` at the
     /// class `class`, posed and read back, as `Scheduler::attach_current_thread` does for the
     /// other roles: the loop of the system's events of the module `window` attaches itself, on
-    /// the main thread the facade gave it (`presentation.md` §3.6, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`). The attached
+    /// the main thread the facade gave it (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` §3.6, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`). The attached
     /// thread runs only the tasks bound to it, and never steals.
     ///
     /// # Errors

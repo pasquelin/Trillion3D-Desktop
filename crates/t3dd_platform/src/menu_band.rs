@@ -146,7 +146,7 @@ mod tests {
         ReservedBand { pt, source, bar_pt }
     }
 
-    /// presentation.md 16.15 (a): each step of the reserved band, in its order. Each assertion
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.15 (a): each step of the reserved band, in its order. Each assertion
     /// names the fault it catches: (1) the test of the full screen taken out; (2) the test of the
     /// safe area taken out; (3) the order of the sources changed; (4) a source of zero not
     /// skipped; (5) the room left not taken off, or the floor at zero taken out; (6) a value not

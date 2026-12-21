@@ -135,7 +135,7 @@ pub enum DedicatedRole {
     Service,
     /// A thread that waits for a device; `clock`: an outer clock that leads the loop.
     Peripheral {
-        /// Whether the device's clock leads the loop (frame.md §3.16).
+        /// Whether the device's clock leads the loop (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.16).
         clock: bool,
     },
 }
@@ -254,7 +254,7 @@ fn dedicated_class(
 pub enum ThreadKind {
     /// A worker of a family.
     Worker(Family),
-    /// A waited worker of the service family, at `task.waited_class` (`ordonnanceur.md`
+    /// A waited worker of the service family, at `task.waited_class` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// amendment 42): role `waited`.
     WaitedWorker,
     /// A thread attached, of a role.

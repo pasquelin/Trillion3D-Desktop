@@ -29,7 +29,7 @@ pub enum SystemOrder {
 }
 
 /// The name of a phase of the step: the names and their meaning are the template's
-/// (`frame.md`), never this crate's.
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), never this crate's.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PhaseName(pub &'static str);
 
@@ -141,7 +141,7 @@ pub struct SystemDecl {
     pub classes: SystemClasses,
     /// The family of systems of a cadence and a budget it is a member of
     /// (`#[system(family = "npc_decide")]`), a `NameKey` of one segment; the family, its
-    /// cadence and its budget are the template's (`frame.md`). An exclusive system is never
+    /// cadence and its budget are the template's (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`). An exclusive system is never
     /// one (`ecs.family_on_exclusive`).
     pub family: Option<&'static str>,
     /// The types it creates, adds or removes by deferred changes (`touches(A, B)`; `touches()`:
@@ -248,7 +248,7 @@ impl SystemDecl {
 
     /// The setting of the passes of the system, judged in the index of the settings of the
     /// build: what the compiler of the graph of the step calls before it reads the count
-    /// there (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (b); `frame.md` point 71). `Ok(None)`
+    /// there (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (b); `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` point 71). `Ok(None)`
     /// for a system without passes; the key of the setting otherwise, found by its name or a
     /// former one. `ecs.passes_refused` when the index holds no such setting, one whose new
     /// value does not take effect at a reload that compiles the graph again (amendment 31

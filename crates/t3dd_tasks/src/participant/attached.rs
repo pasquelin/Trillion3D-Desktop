@@ -459,7 +459,7 @@ fn attached_class(shared: &Shared, role: AttachedRole) -> Option<ThreadClass> {
 }
 
 impl AttachedThread {
-    /// The loop of the thread of the timekeeper, attached as a participant (`ordonnanceur.md`
+    /// The loop of the thread of the timekeeper, attached as a participant (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// amendment 38): at the class `task.timekeeper_class`, it sleeps until the deadline and,
     /// told of every deadline posed, once it passed,
     /// fires what is due itself — the deadline taken, the task of the timers played on its own
@@ -655,7 +655,7 @@ impl AttachedThread {
 
     /// Runs, as `pump` does, the tasks it may take, and for a `Participant` every band of the
     /// service too, whether workers of service exist or not: what a thread does while it waits
-    /// on work of the service it posted (`core.md` §3.7, the start that waits cooperatively for
+    /// on work of the service it posted (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.7, the start that waits cooperatively for
     /// its preparations), so that its wait never hangs on a worker of the
     /// service the system keeps off the cores for its class. Off every image. The shelf of the
     /// indivisible steps is one of those bands, taken only while no run of a frame band is open
@@ -1109,7 +1109,7 @@ impl AttachedThread {
         crate::sleep::prewake(&self.shared, family, count);
     }
 
-    /// The timer slack of this thread (frame.md §3.16): under Linux and Android, posed by
+    /// The timer slack of this thread (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.16): under Linux and Android, posed by
     /// `rustix`; `None` gives the thread back the slack of its process.
     ///
     /// # Errors

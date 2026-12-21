@@ -1,5 +1,5 @@
 //! The values of the settings `task.*` the scheduler runs with (§9), resolved by the facade
-//! (the settings are declared by lot L5, through `reglages.md`): a plain value, read at
+//! (the settings are declared by lot L5, through `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`): a plain value, read at
 //! start and at each change (`Scheduler::apply`), never by name on a hot path. Each default
 //! is written once, in the declaration of its setting (`TaskSettingSets`, amendment 26 point
 //! 1): `SchedulerConfig::default()` is the configuration of the declared defaults. A value
@@ -342,7 +342,7 @@ pub struct SchedulerConfig {
     /// `task.topology.same_level_ratio`: how the topology tells levels apart where it reads
     /// numbers (the dry run of `task.topology.reread` reads with it).
     pub same_level_ratio: f64,
-    /// `memory.arena.initial_bytes` (core.md §9): the arena of each participant; `None`:
+    /// `memory.arena.initial_bytes` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §9): the arena of each participant; `None`:
     /// its rule, four pages read (amendment 6, point 2).
     pub arena_initial_bytes: Option<usize>,
     /// `memory.arena.retention` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 11): what each arena of a worker

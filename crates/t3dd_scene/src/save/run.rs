@@ -508,7 +508,7 @@ impl SaveRun {
 pub trait SaveStorage {
     /// The files, to read before writing.
     fn files(&mut self) -> Result<StorageCalls<'_>, CommandError>;
-    /// Writes `files` in one batch, the previous versions kept (`commandes.md` §3.4.1).
+    /// Writes `files` in one batch, the previous versions kept (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1).
     fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError>;
 }
 

@@ -150,7 +150,7 @@ impl RollbackCopy for Roster {
     }
 }
 
-/// What the template of the step says of a family (a double of `StepQuota` of `frame.md`):
+/// What the template of the step says of a family (a double of `StepQuota` of `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`):
 /// whether it is due at this step, how many units it serves, how many passes it makes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
 #[reflect(name = "duel.cadence")]
@@ -214,7 +214,7 @@ pub static DUEL_RESOURCES: ResourceSet = ResourceSet {
     events: &[<Footstep as Event>::DECL, <Burst as Event>::DECL],
 };
 
-/// The quota of a family at a pass, a double of `StepQuota` of `frame.md`: its gate is shut off
+/// The quota of a family at a pass, a double of `StepQuota` of `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`: its gate is shut off
 /// the cadence, for a quota of zero, and for a pass the step does not make.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Quota {

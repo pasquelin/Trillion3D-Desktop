@@ -21,7 +21,7 @@ pub const ROLLBACK_BUILT: bool = cfg!(feature = "rollback");
 pub const REPLICATION_BUILT: bool = cfg!(feature = "replication");
 
 /// The marker of the option `replication`, read by its code (the freeze of a type
-/// `replicated`): in the bytes of a build if and only if that code is (frame.md §12).
+/// `replicated`): in the bytes of a build if and only if that code is (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §12).
 #[cfg(feature = "replication")]
 pub(crate) const REPLICATION_MARKER: &str = "t3dd-option:t3dd_ecs:replication";
 

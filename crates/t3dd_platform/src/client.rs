@@ -432,7 +432,7 @@ impl LoopLink {
     }
 
     /// Asks the loop to leave, from any thread: the flag, a fence, then the waker read. A loop
-    /// that has not started finds the flag as it starts and leaves at once (`core.md` amendment
+    /// that has not started finds the flag as it starts and leaves at once (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
     /// 46 point 10 (d)): it sets its waker, a fence, then reads the flag, so one of the two sides
     /// sees the other.
     pub(crate) fn ask_leave(&self) {

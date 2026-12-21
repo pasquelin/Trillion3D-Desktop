@@ -1322,7 +1322,7 @@ impl PreparationWindow {
     }
 
     /// The pressure of memory, the memory allowed to the process and its resident memory, from
-    /// the reading of the facade (`core.md` §6.3): what the bound of memory reads.
+    /// the reading of the facade (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §6.3): what the bound of memory reads.
     pub fn set_memory(&self, pressure: MemoryPressure, allowed_bytes: u64, resident_bytes: u64) {
         self.shared
             .preparation
@@ -1331,7 +1331,7 @@ impl PreparationWindow {
         refresh(&self.shared);
     }
 
-    /// Whether a track plays (neither paused nor asleep, `frame.md` §3.10): a window of the kind
+    /// Whether a track plays (neither paused nor asleep, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10): a window of the kind
     /// `LoadingScreen` takes the rule of play while one does (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 2). One word and
     /// a refresh, lock-free; the helpers of the rule that now applies are born by a task of
     /// service, never on the calling thread — the conductor's (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, round 4 M5).

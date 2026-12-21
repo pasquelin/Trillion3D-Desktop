@@ -938,7 +938,7 @@ fn push_markers(
 }
 
 /// The entities of a passage in `Move`, each moved into its row of its section of `out`:
-/// never a copy (ecs.md amendment 22 point 3), their references made local or dangling.
+/// never a copy (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md amendment 22 point 3), their references made local or dangling.
 struct MoveAll<'a> {
     placed: &'a [Placed],
     types: &'a SectionTypes,

@@ -964,7 +964,7 @@ impl Random<'_> {
     }
 }
 
-/// The players of a world (`commandes.md` §3.16) are a resource by themselves: read and
+/// The players of a world (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §3.16) are a resource by themselves: read and
 /// written at node 1 only; of a capacity fixed when it is made (`command.play.max_players`);
 /// predicted, its copy made without allocation.
 impl RollbackCopy for PlayerTable {
@@ -1002,7 +1002,7 @@ impl Resource for PlayerTable {
         .predicted_with(copy_of_rollback_copy::<PlayerTable>);
 }
 
-/// The table of the reads of the boundary of a track (`commandes.md`), a resource of its world
+/// The table of the reads of the boundary of a track (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`), a resource of its world
 /// by itself.
 impl Resource for BoundaryReads {
     const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&BOUNDARY_READS_DESC);

@@ -1,5 +1,5 @@
 //! What the first review of L5 found in the creation batches and in `World::extract`
-//! (ecs.md amendment 23 points 4 and 5): rows named by their section and their row, sections
+//! (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md amendment 23 points 4 and 5): rows named by their section and their row, sections
 //! without a column, references without a link, batches cancelled or made for other types,
 //! links given up, the budget of a service, and a passage that moves.
 

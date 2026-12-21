@@ -1,5 +1,5 @@
 //! The filling of a batch off the frame (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.11, step 3; §3.12, step 8): a
-//! job in steps of the scheduler (`ordonnanceur.md` §3.13), which owns its inputs and its
+//! job in steps of the scheduler (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.13), which owns its inputs and its
 //! outputs, never touches a world, writes one object at a time and gives way as soon as
 //! `should_yield` asks, reads `is_cancelled` between two steps. Its end goes back to the track
 //! by `WorkReturn`: the module (lot scene-L7) makes it an internal continuation, which the

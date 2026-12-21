@@ -460,7 +460,7 @@ static NEXT_FREEZE: AtomicU64 = AtomicU64::new(1);
 impl FrozenTypes {
     /// The number of this freeze, drawn from a counter at each `freeze`: a copy shares it, two
     /// freezes never have the same, whatever their types. What a cache that depends on the
-    /// types knows them by, never by their address (ecs.md amendment 19 point 3).
+    /// types knows them by, never by their address (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md amendment 19 point 3).
     pub fn stamp(&self) -> u64 {
         self.stamp
     }

@@ -3509,7 +3509,7 @@ mod tests {
         );
     }
 
-    /// The floor outweighs a class of service below it, and only then (`reglages.md`
+    /// The floor outweighs a class of service below it, and only then (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`
     /// `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`): `idle` under `economy` names the floor; a class at or above it, the floor
     /// itself and any other field name nothing. Fault seen failing: the rule that named the floor
     /// for a class equal to it.

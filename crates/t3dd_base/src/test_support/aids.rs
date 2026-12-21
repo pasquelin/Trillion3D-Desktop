@@ -161,7 +161,7 @@ pub const fn handle_at(index: u32) -> crate::RawHandle {
 }
 
 /// The handle of slot `index`, of generation `generation` (1 or more; 0 is read as 1): what a test
-/// names when the generation it writes and reads back must be another than the first (core.md
+/// names when the generation it writes and reads back must be another than the first (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub const fn handle_at_generation(index: u32, generation: u32) -> crate::RawHandle {
     crate::RawHandle::new(

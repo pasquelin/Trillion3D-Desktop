@@ -670,7 +670,7 @@ fn a_work_of_an_ended_life_is_never_handed() -> Outcome {
         "bg_ended_life"
     ));
     assert_eq!(ENDED_LIFE_SEEN.handed(), 0, "the next life took an end");
-    // Its pass came for that end alone, which it did not hand: no `serve` (`core.md` amendment
+    // Its pass came for that end alone, which it did not hand: no `serve` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
     // 88 point 8).
     assert_eq!(ENDED_LIFE_SEEN.served.load(Ordering::Acquire), 0);
     assert!(status(&bench.commands)?.background_dropped >= 1);

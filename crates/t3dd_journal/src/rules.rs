@@ -12,7 +12,7 @@ use t3dd_base::MIB;
 
 /// Setting default (journal.rings_memory_fraction): the share of the memory the process may
 /// use that the rings of the journal may take, one part in 1 024, about 0.1 %, so that the
-/// journal never weighs on the memory of the game (`core.md` §9: 96 MiB of 96 GiB, 4 MiB of
+/// journal never weighs on the memory of the game (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §9: 96 MiB of 96 GiB, 4 MiB of
 /// 4 GiB); share of `journal.rings_max_bytes`.
 pub const DEFAULT_RINGS_MEMORY_FRACTION: f64 = 1.0 / 1024.0;
 /// Setting bound (journal.rings_memory_fraction): one part in 65 536, the least share.

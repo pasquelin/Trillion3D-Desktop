@@ -1,4 +1,4 @@
-//! The share of the service lot node S3 takes (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7, `frame.md` §3.8): it
+//! The share of the service lot node S3 takes (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8): it
 //! counts from the entry in node S3, never from the start of the lot; at least one unit is done
 //! at each pass, so that the work of the modules goes on under a lot whose budget is spent; a
 //! unit past its share is said and counted; the trim of the modules, cut by the end of the lot,

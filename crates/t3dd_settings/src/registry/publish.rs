@@ -379,7 +379,7 @@ impl PublishedCopies {
     }
 
     /// Takes the copies, indexed by the rank of their set in the registry, the rank
-    /// `TrackDelta::set_rank` gives, for an owner that ranges them itself (`reglages.md` §4); a
+    /// `TrackDelta::set_rank` gives, for an owner that ranges them itself (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §4); a
     /// set the context does not receive is `None`. A world keeps the whole `PublishedCopies`
     /// instead, and applies its buffers at step 1c through `apply_run`.
     pub fn into_sets(self) -> Vec<Option<Box<dyn SettingSetValue>>> {

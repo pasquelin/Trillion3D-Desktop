@@ -236,7 +236,7 @@ impl EcsRules {
     }
 
     /// Judges the rules by the declarations of their settings (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment
-    /// 25 point 21 (a), `reglages.md` amendment 19 point 14): the first value out of the range
+    /// 25 point 21 (a), `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` amendment 19 point 14): the first value out of the range
     /// its setting declares is refused with that range (`ecs.rules_out_of_range`), a real that
     /// is not a number too, and so is a least count of rows above the most (REG-6). What a
     /// world is made with and what `World::apply_rules` takes: never brought back within its

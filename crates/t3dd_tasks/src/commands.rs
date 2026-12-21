@@ -60,7 +60,7 @@ fn quota_of(processors: f64) -> CpuQuota {
     }
 }
 
-/// The closed list of the codes of the domain `task` (`commandes.md` §3.5.3; §4, amendments
+/// The closed list of the codes of the domain `task` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.3; §4, amendments
 /// 5 point 14, 13, 14, 15, 16, 20, 21 point 16): those of the participants, of the graphs and
 /// of the topology, each declared once where it is raised.
 pub static CODE_LISTS: &[&[&ErrorCode]] = &[

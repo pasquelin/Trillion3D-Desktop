@@ -12,7 +12,7 @@ use crate::units::UnitSet;
 
 /// The values of the rule (§3.3), each a setting of the scheduler (`task.rule.*`,
 /// `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 4): a rule derived from the facts reads
-/// other settings too (`reglages.md` §3.3). This crate keeps none of them: the scheduler
+/// other settings too (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.3). This crate keeps none of them: the scheduler
 /// passes those it resolved, and a test passes others to explore a change of the rule.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct WorkerRules {

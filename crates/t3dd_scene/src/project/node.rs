@@ -1,5 +1,5 @@
 //! Node S4, « scene projection », of a track's service batch (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.11,
-//! §3.15; frame.md §3.8 and `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 184; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 125): an
+//! §3.15; docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.8 and `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 184; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 125): an
 //! exclusive node of the template of service, at the place `BeforeTrim`, rank 1, after node S3
 //! of the modules. It holds the world of its track in `&mut` while no other node runs, and does
 //! the scene's work there under the budget of the node: `ecs.apply.batch_budget_fraction` of the

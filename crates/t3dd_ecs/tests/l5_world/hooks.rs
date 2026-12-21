@@ -123,7 +123,7 @@ fn remote_world_refuses_foreign_structure() -> Outcome {
 static AIMING: t3dd_ecs::QueryFilter = t3dd_ecs::QueryFilter::new(&[Aims::DECL], &[]);
 
 /// The operations in bulk and the cascade of a world in `mode`: an entity of another machine
-/// is left as it is in `remote`, each change of it refused and counted (ecs.md amendment 23
+/// is left as it is in `remote`, each change of it refused and counted (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md amendment 23
 /// point 2).
 fn bulk_and_cascade(mode: AuthorityCheck) -> Outcome {
     let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;

@@ -2509,7 +2509,7 @@ mod tests {
 
     /// A new rate of the track moves the step the budget of the batches of a service is drawn
     /// from (the budget itself is checked by `the_budget_of_a_batch_follows_the_step_taken`),
-    /// and the window `auto` of the log (amendment 25 point 2, `frame.md` amendment 11).
+    /// and the window `auto` of the log (amendment 25 point 2, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 11).
     #[test]
     fn step_rate_change_moves_the_step_and_the_window() -> Outcome {
         let mut world = world_of(&EcsSettings::default())?;

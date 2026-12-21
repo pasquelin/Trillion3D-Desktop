@@ -1,5 +1,5 @@
 //! The files of a document, read and written only through the storage of the engine
-//! (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.13, §3.22.8; `commandes.md` §3.4.1, §3.18.7): the scene never
+//! (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.13, §3.22.8; `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.7): the scene never
 //! touches a file itself, so that the same code saves on a disk, in memory and in a browser.
 //! Every call here runs in a job of the service family, from the files of its context, never on
 //! the thread of a frame.

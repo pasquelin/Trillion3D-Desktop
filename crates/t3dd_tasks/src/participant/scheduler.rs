@@ -58,7 +58,7 @@ pub struct WorkerCounts {
     pub service: u32,
     /// The blocking tasks allowed at once.
     pub blocking_allowed: u32,
-    /// The waited workers of the service family (`task.waited_workers`, `ordonnanceur.md`
+    /// The waited workers of the service family (`task.waited_workers`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// amendment 42): counted apart from `service`, which the rule of the numbers gives.
     pub waited: u32,
 }
@@ -1900,7 +1900,7 @@ impl Scheduler {
         }
     }
 
-    /// The period of the image aimed at (from the conductor, frame.md §3.5): the budgets of
+    /// The period of the image aimed at (from the conductor, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.5): the budgets of
     /// a batch and of a background step, and the cap of the spinning, are fractions of it.
     pub fn set_target_frame_period(&self, period: NanoDuration) {
         let shared = &self.shared;
@@ -2553,7 +2553,7 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     }
 }
 
-/// The timer slack of the calling thread (frame.md §3.16): under Linux and Android, by
+/// The timer slack of the calling thread (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.16): under Linux and Android, by
 /// `rustix`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn set_current_timer_slack(ns: Option<NonZeroU64>) -> Result<(), TaskError> {

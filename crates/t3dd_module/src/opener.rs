@@ -243,7 +243,7 @@ impl ModuleOpener {
     /// Attaches the calling thread, the main thread a module was given through the door of the
     /// main thread (`MainThreadDoor`), in the role `Main` at the class `class`: called by the loop
     /// of the module on that thread, once it runs there, never in a preparation, which never
-    /// touches the main thread (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 10 (b); `presentation.md` §3.6,
+    /// touches the main thread (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 10 (b); `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` §3.6,
     /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). The attachment lives with the value it returns, on that thread.
     ///
     /// # Errors

@@ -80,7 +80,7 @@ pub(crate) use worker::WORKER_THREAD_PREFIX;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub(crate) use scheduler::SERVICE_HELD_BEFORE_CLASS_AT_BIRTH;
 pub(crate) use worker::{in_task_zone, run_pooled};
-// What a helper of preparation runs and how it leaves, as a worker (`ordonnanceur.md` amendment
+// What a helper of preparation runs and how it leaves, as a worker (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment
 // 72 point 4).
 pub(crate) use caller::WorkerThread;
 pub(crate) use scheduler::wake_waiter;
@@ -176,7 +176,7 @@ impl Occupant {
     }
 
     /// Whether it lives as a worker: one of a family, or a helper of preparation, which the
-    /// stop waits for and the inscription of a priming wakes as a worker (`ordonnanceur.md`
+    /// stop waits for and the inscription of a priming wakes as a worker (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 4 (a)).
     #[inline]
     pub(crate) fn lives_as_worker(self) -> bool {
@@ -1062,7 +1062,7 @@ impl Shared {
     }
 
     /// The place of participant kept for the conductor's player: just before the place of the
-    /// timekeeper, out of the count of `task.attached_participants_max` (`frame.md` amendment
+    /// timekeeper, out of the count of `task.attached_participants_max` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment
     /// 34).
     #[inline]
     pub(crate) fn player_slot(&self) -> usize {

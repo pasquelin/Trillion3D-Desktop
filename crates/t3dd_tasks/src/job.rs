@@ -55,7 +55,7 @@ pub struct JobConfig {
     pub job_slots: Count,
     /// `task.job_slots.*`: the rule of `Auto`.
     pub job_slots_rule: ReserveRule,
-    /// The places of the jobs of the commands: `job.max_running` of `commandes.md`, which the
+    /// The places of the jobs of the commands: `job.max_running` of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, which the
     /// facade passes — not a setting of this crate.
     pub command_places: u32,
     /// `task.step_overruns_before_demotion`.
@@ -101,10 +101,10 @@ pub struct JobTraits {
     /// `Interactive`, it goes to the waited workers first while one lives, as any job a person
     /// waits for — and waited workers live only beside workers of service —, to the shelf of the
     /// indivisible steps otherwise. Its step is not counted against the budget of a step
-    /// (`task.step_overran`), which guards the frame workers only (`ordonnanceur.md` amendments
+    /// (`task.step_overran`), which guards the frame workers only (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendments
     /// 70 and 71, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
     pub indivisible: bool,
-    /// It prepares what an image will need — a creation of a pipeline — (`ordonnanceur.md`
+    /// It prepares what an image will need — a creation of a pipeline — (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// amendment 72): with `indivisible` and without `blocking`, its steps go to the shelf of
     /// preparation, which the helpers of preparation take besides the takers of the indivisible
     /// steps while a window of preparation is open, every taker within the bound of memory; a
@@ -2302,7 +2302,7 @@ pub(crate) mod panic_tests {
     }
 
     /// A refusal because the scheduler stops says a stop; a refusal of a full table does not
-    /// (`commandes.md` §3.7.1, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
+    /// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
     #[test]
     fn a_refusal_says_a_stop_by_its_code() {
         let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));

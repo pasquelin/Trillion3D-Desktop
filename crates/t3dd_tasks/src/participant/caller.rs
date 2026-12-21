@@ -231,7 +231,7 @@ impl WorkerThread {
     }
 
     /// Marks the calling thread as the helper of preparation at `place` of `shared`: a thread
-    /// that never waits nor is attached, as a worker, of no family (`ordonnanceur.md` amendment
+    /// that never waits nor is attached, as a worker, of no family (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment
     /// 72 point 4).
     pub(crate) fn mark_helper(shared: &Arc<Shared>, place: usize) -> Self {
         Self::mark_as(None, shared, place)

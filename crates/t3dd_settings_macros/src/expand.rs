@@ -764,7 +764,7 @@ fn check_field(
     }
 }
 
-/// Checks the type of a setting: the closed list of `reglages.md` §3.3, as far as the tokens
+/// Checks the type of a setting: the closed list of `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.3, as far as the tokens
 /// tell. The rest is the bound `SettingType`, and the kind the registry reads at its freeze.
 fn check_type(field: &SettingField, refusals: &mut Refusals) {
     let name = &field.name;

@@ -1,4 +1,4 @@
-//! The settings, seen from the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.10; `reglages.md` §3.9): each set
+//! The settings, seen from the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.10; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.9): each set
 //! a system of the world reads is a resource of the world, its published copy, placed when its
 //! module is installed. A version of the settings is applied at step 1c of the step, in the
 //! node of the boundary: the changed fields of each copy are written, the version of the

@@ -368,7 +368,7 @@ impl ModuleHost {
     /// Prepares, rank by rank, the modules `initially_on` says to start, with what they
     /// require: the modules of a rank at once, as jobs of the background, each with the inputs
     /// `inputs` gives it as it is posted; while the rank is not prepared, the calling thread
-    /// waits cooperatively (`core.md` §3.7): it calls `help`, which plays a part of the work of
+    /// waits cooperatively (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.7): it calls `help`, which plays a part of the work of
     /// the background it may take — a preparation not yet taken by a worker among it — and says
     /// whether it played any; when `help` played nothing, the thread sleeps until the next
     /// outcome wakes it. A wait that never hangs on a worker of the service the system keeps off

@@ -2444,7 +2444,7 @@ impl World {
 
     /// The stable identity of `entity`, typed: `None` for an entity without one; `Stale` for
     /// an entity that is not live. Its place, then its column of identities read in shared
-    /// mode: no exclusive borrow, no walk of the reflection, no allocation (ecs.md amendment 22
+    /// mode: no exclusive borrow, no walk of the reflection, no allocation (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md amendment 22
     /// point 17).
     pub fn stable_id_of(&self, entity: EntityHandle) -> Result<Option<StableId>, EcsError> {
         let location = self.cells.entities()?.locate(entity)?;

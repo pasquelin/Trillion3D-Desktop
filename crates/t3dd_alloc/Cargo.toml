@@ -12,7 +12,7 @@ publish.workspace = true
 chantier = "P1"
 couche = 0
 design = "docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md"
-# A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
+# A central crate of the web export (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true
 
 # The engine's memory (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md): one engine dependency, the

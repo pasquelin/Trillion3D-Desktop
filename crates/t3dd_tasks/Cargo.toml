@@ -67,7 +67,7 @@ t3dd_profiling = { path = "../t3dd_profiling" }
 t3dd_topology = { path = "../t3dd_topology" }
 atomic_refcell = { workspace = true }
 
-# Linux and Android (§3.23 point 5, frame.md §3.16, amendment 6 point 5): the timer slack of
+# Linux and Android (§3.23 point 5, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.16, amendment 6 point 5): the timer slack of
 # an attached thread, by the safe `thread::set_current_timer_slack`, and the id of a thread
 # given to the performance hint, by `thread::gettid`.
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]

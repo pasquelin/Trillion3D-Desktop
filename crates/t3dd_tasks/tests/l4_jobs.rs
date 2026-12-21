@@ -1723,7 +1723,7 @@ fn a_job_paused_at_the_stop_reads_finished_and_leaves_the_paused_count() {
 /// Without a worker of service no waited worker starts, however many are asked
 /// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`): the promise « `Interactive`: the waited workers first » has
 /// no waited worker to keep there, and an indivisible step a person waits for goes to the shelf of
-/// the indivisible steps, which an attached participant takes between two runs (`core.md`
+/// the indivisible steps, which an attached participant takes between two runs (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 88 point 1). The premise the routing stands on, kept.
 #[test]
 fn no_waited_worker_lives_without_a_worker_of_service() {

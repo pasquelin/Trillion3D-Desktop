@@ -137,7 +137,7 @@ static P_HELPED: PresentModule = present("helped", &[], &HELPED);
 /// preparation of the tests takes on a loaded machine.
 const HELP_BUDGET: NanoDuration = NanoDuration(1_000_000_000);
 
-/// The launch waits cooperatively (`core.md` §3.7): the one worker of service held on the one
+/// The launch waits cooperatively (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.7): the one worker of service held on the one
 /// place of the blocking tasks — as the system holds one at `idle` off the cores under a load
 /// of other programs —, the thread that launches plays the preparation itself by its help,
 /// which takes no place of the cap, and the launch ends while the worker is still held. The

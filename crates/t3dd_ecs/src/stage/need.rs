@@ -72,7 +72,7 @@ pub trait SystemNeed {
     /// Whether the system may run at this plan: read once, before the versions are compared,
     /// so that a node whose gate is shut plans no block for the cost of this read (a family
     /// of systems off its cadence, or whose quota of the step is zero: `StepQuota` of
-    /// `frame.md`). Open by default.
+    /// `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`). Open by default.
     fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
         let _ = (state, plan);
         true

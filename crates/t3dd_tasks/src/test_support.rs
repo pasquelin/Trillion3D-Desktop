@@ -1,6 +1,6 @@
 //! What the tests of the crates that run work on a scheduler share, and nothing the crate ships
 //! (docs/regles/07-conventions-rust.md, the section on the test aids shared between crates;
-//! `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` points 1 and 2, amendment 41 point 4; core.md
+//! `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` points 1 and 2, amendment 41 point 4; docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
 //! amendment 39 point 1): the configuration and the scheduler of the tests, the scheduler without
 //! workers, the port of end that keeps what comes back, the exclusive node of a closure and the
 //! one that finishes, the parallel nodes that do nothing, always panic or panic as they bind, a

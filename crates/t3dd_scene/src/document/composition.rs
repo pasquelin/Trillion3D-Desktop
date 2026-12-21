@@ -713,7 +713,7 @@ impl Document {
     /// Makes every value of the document that names the object `from` name `to` instead,
     /// in place: found by the index of who refers to whom. The count of values changed. All or
     /// nothing: refused before any change when one of them is read only, or when the walk of
-    /// the references refuses one (a reference deeper than a path can name, `ecs.md`
+    /// the references refuses one (a reference deeper than a path can name, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
     /// amendment 34 point 13; never a value the document took, `walk::each_held_handle`):
     /// every value is read first, with fresh verdicts, which refuses exactly what the walk that
     /// writes refuses; past that, every value takes `to`, a reference written from a reference

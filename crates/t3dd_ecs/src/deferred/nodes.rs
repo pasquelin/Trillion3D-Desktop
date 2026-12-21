@@ -28,7 +28,7 @@ use crate::registry::error::{EcsError, codes};
 use crate::registry::frozen::FrozenTypes;
 
 /// A point of application in the graph of a step: after the systems of `simulate`, or after
-/// the reactions of `react` (`frame.md` §3.7).
+/// the reactions of `react` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ApplyPoint {
     /// After the systems of the phase `simulate`.

@@ -1082,7 +1082,7 @@ pub struct StatusReport {
     /// Those not played yet by every thread counted.
     pub primings_pending: u32,
     /// The threads whose class the system refused now — `refused` in `task.thread.list`, a
-    /// raise refused or a real-time class of sound in its fallback (`ordonnanceur.md`
+    /// raise refused or a real-time class of sound in its fallback (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
     pub threads_class_refused: u32,
 }
@@ -1860,7 +1860,7 @@ pub(crate) fn threads_of(scheduler: &Scheduler) -> ThreadList {
 pub struct WorkerEntry {
     /// Its place among the participants.
     pub participant: u64,
-    /// `frame`, `service`, `waited` (a waited worker of the service family, `ordonnanceur.md`
+    /// `frame`, `service`, `waited` (a waited worker of the service family, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`), `attached` or `main`.
     #[reflect(trusted)]
     pub role: String,

@@ -49,7 +49,7 @@ impl CaptureNodes {
 /// The nodes of the photo of the world `world`, of the types `types`, for the scope `scope`:
 /// compiled without the world, refused at their binding for other types (`ecs.types_changed`).
 /// The marker of the option is read here, so that a build holds it if and only if this code is
-/// (frame.md §12).
+/// (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §12).
 pub fn capture_nodes(world: WorldId, types: &FrozenTypes, scope: RollbackScope) -> CaptureNodes {
     core::hint::black_box(super::OPTION_MARKER);
     let stamp = types.stamp();

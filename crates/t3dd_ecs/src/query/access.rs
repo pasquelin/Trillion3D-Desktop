@@ -6,7 +6,7 @@
 //! The stores a query borrows are held by the query as a row of erased guards, one per type in
 //! order, never as a type the access projects: so a query is covariant in what it reads, and a
 //! query of `(&'static mut A, &'static B)` is given where `(&'w mut A, &'w B)` is asked (an
-//! alias of a parameter, `ecs.md` §3.9).
+//! alias of a parameter, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.9).
 
 use core::any::Any;
 use core::ops::Range;

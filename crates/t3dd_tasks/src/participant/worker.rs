@@ -2726,7 +2726,7 @@ pub(super) mod tests {
 
     /// A deadline nearer than the one in place reaches the timekeeper directly: the only worker
     /// of service busy with a task of its band, a timer posed before the deadline in place fires
-    /// at its due, not at the deadline the timekeeper slept until (`ordonnanceur.md` amendment
+    /// at its due, not at the deadline the timekeeper slept until (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment
     /// 38).
     #[test]
     fn a_nearer_deadline_reaches_the_timekeeper_past_a_busy_worker() -> Result<(), TaskError> {
