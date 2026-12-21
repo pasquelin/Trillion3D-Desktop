@@ -401,23 +401,26 @@ impl PresentState {
     /// What `present.path.list` answers: the lines of the clock, then those of the profiles of the
     /// final pass.
     pub(crate) fn paths() -> PathList {
-        let clocks = ClockPath::ALL
-            .iter()
-            .map(|path| {
-                let taken = *path == crate::source::CLOCK;
-                PathRow {
-                    capability: "clock".to_owned(),
-                    path: path.name().to_owned(),
-                    state: if taken { "taken" } else { "blocked" }.to_owned(),
-                    reason: if taken { TIMER_TAKEN } else { SIGNALS_LATER }.to_owned(),
-                }
-            });
+        let clocks = ClockPath::ALL.iter().map(|path| {
+            let taken = *path == crate::source::CLOCK;
+            PathRow {
+                capability: "clock".to_owned(),
+                path: path.name().to_owned(),
+                state: if taken { "taken" } else { "blocked" }.to_owned(),
+                reason: if taken { TIMER_TAKEN } else { SIGNALS_LATER }.to_owned(),
+            }
+        });
         let profiles = FinalProfile::ALL.iter().map(|profile| {
             let blocked = profile.blocked();
             PathRow {
                 capability: "final_profile".to_owned(),
                 path: profile.name().to_owned(),
-                state: if blocked.is_none() { "taken" } else { "blocked" }.to_owned(),
+                state: if blocked.is_none() {
+                    "taken"
+                } else {
+                    "blocked"
+                }
+                .to_owned(),
                 reason: blocked.unwrap_or(STANDARD_RANGE).to_owned(),
             }
         });
@@ -438,8 +441,7 @@ impl PresentState {
                     kind: "window".to_owned(),
                     content: record.shared.content().name().to_owned(),
                     profile: drawn(record).then(|| FinalProfile::OF_OUTPUTS.name().to_owned()),
-                    tone_curve: drawn(record)
-                        .then(|| record.shared.tone_curve().name().to_owned()),
+                    tone_curve: drawn(record).then(|| record.shared.tone_curve().name().to_owned()),
                     state: record.shared.state().name().to_owned(),
                     failure: record.failure.map(|code| code.as_str().to_owned()),
                     restarts: record.restarts.total,

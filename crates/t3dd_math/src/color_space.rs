@@ -72,9 +72,8 @@ fn xyz_of(space: ColorSpace) -> Option<(Lines, Chromaticity)> {
 fn adaptation(from: Chromaticity, to: Chromaticity) -> Option<Lines> {
     let before = applied(&BRADFORD, white_xyz(from));
     let after = applied(&BRADFORD, white_xyz(to));
-    let scaled: Lines = core::array::from_fn(|line| {
-        BRADFORD[line].map(|term| term * after[line] / before[line])
-    });
+    let scaled: Lines =
+        core::array::from_fn(|line| BRADFORD[line].map(|term| term * after[line] / before[line]));
     Some(product(&inverse(&BRADFORD)?, &scaled))
 }
 
@@ -117,11 +116,7 @@ fn product(a: &Lines, b: &Lines) -> Lines {
 
 /// The inverse of `m`; `None` when its lines lie in one plane.
 fn inverse(m: &Lines) -> Option<Lines> {
-    let columns = [
-        cross(m[1], m[2]),
-        cross(m[2], m[0]),
-        cross(m[0], m[1]),
-    ];
+    let columns = [cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1])];
     let determinant = dot(m[0], columns[0]);
     (determinant != 0.0)
         .then(|| transposed(&columns).map(|line| line.map(|term| term / determinant)))
