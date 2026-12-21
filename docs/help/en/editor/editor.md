@@ -399,7 +399,7 @@ says (default on). A crash never leaves it half written; synced, a cut of the po
 it empty. On a disk that keeps no lock (a network share without its service of locks), a scene
 is refused, as another editor may write it; your preferences are written anyway, without the
 lock, as no other program writes them. A folder of the preferences or of the rescue copies that
-is missing is made and synced by that writing. Started again on another project, the editor
+is missing is made by that writing, and synced with it. Started again on another project, the editor
 first says it waits for the end of the host before, at most
 `editor.engine_host.restart_wait_factor` times that bound (`--host-restart-factor <n>`, default
 4); a host that does not stop leaves the editor without a

@@ -2140,8 +2140,9 @@ pub enum NoLockKept {
     /// The temporary is written anyway, without its lock (synced per `persist.sync`), renamed onto
     /// the file, its folder synced per `persist.sync`: a file of one person that no other writer
     /// shares (the preferences of an editor). A temporary a cut write left beside it is taken for
-    /// an orphan and removed, its lock unknown. Never half written; only another writer could take
-    /// its temporary for an orphan, and none writes it.
+    /// an orphan and removed, its lock unknown. Never half written: two editors of one person that
+    /// write the same file at the same instant may take each other's temporary for an orphan, and
+    /// the one that loses says its write failed, the file whole.
     WrittenUnlocked,
 }
 
