@@ -196,6 +196,20 @@ fn wanting(lock: &Path) -> std::io::Result<Option<std::fs::File>> {
     crate::child::refused(lock, made, std::fs::TryLockError::Error(want))
 }
 
+/// The takings of locks on a disk where another editor holds the first, and that has none to give
+/// after it ([`wanting`]).
+#[cfg(unix)]
+fn held_then_wanting() -> impl FnMut(&Path) -> std::io::Result<Option<std::fs::File>> {
+    let mut first = true;
+    move |lock| {
+        if std::mem::take(&mut first) {
+            Ok(None)
+        } else {
+            wanting(lock)
+        }
+    }
+}
+
 /// What a search finds on a disk that keeps locks, but has none to give at its first `wants`
 /// takings; the waits it made, never the clock's.
 #[cfg(unix)]
@@ -251,17 +265,10 @@ fn a_disk_that_keeps_locks_is_never_taken_for_one_without() {
     let folder = HostTestFolder::new(None);
     let (rescue, project) = folders(&folder);
     let copies = ["one", "two"].map(|name| copied(&rescue, name, &project, None));
-    let mut first = true;
     let found = find_by(
         (&rescue, &project),
         crate::test_kit::rescue_bounds(),
-        &mut |lock| {
-            if std::mem::take(&mut first) {
-                Ok(None)
-            } else {
-                wanting(lock)
-            }
-        },
+        &mut held_then_wanting(),
         &mut |_| {},
     );
     assert!(found.offer.is_none(), "{found:?}");
@@ -321,17 +328,11 @@ fn the_waits_of_a_search_are_bounded_for_all_its_copies() {
         copied(&rescue, name, &project, None);
     }
     let bounds = crate::test_kit::rescue_bounds();
-    let (mut first, mut waits) = (true, 0);
+    let mut waits = 0;
     let found = find_by(
         (&rescue, &project),
         bounds,
-        &mut |lock| {
-            if std::mem::take(&mut first) {
-                Ok(None)
-            } else {
-                wanting(lock)
-            }
-        },
+        &mut held_then_wanting(),
         &mut |_| waits += 1,
     );
     assert_eq!(found.damaged.len(), 2, "both told: {found:?}");

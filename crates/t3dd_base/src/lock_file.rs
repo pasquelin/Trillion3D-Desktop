@@ -119,10 +119,14 @@ pub const NO_LOCK_ERRORS: &[i32] = &[];
 /// network shares, a system without locks): the standard library names it unsupported, or the
 /// system says so by one of [`NO_LOCK_ERRORS`]. The one answer of every crate that locks a file.
 pub fn keeps_no_lock(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::Unsupported
-        || error
-            .raw_os_error()
-            .is_some_and(|code| NO_LOCK_ERRORS.contains(&code))
+    error.kind() == std::io::ErrorKind::Unsupported || is_no_lock_code(error)
+}
+
+/// Whether `error` is one of [`NO_LOCK_ERRORS`].
+fn is_no_lock_code(error: &std::io::Error) -> bool {
+    error
+        .raw_os_error()
+        .is_some_and(|code| NO_LOCK_ERRORS.contains(&code))
 }
 
 /// Whether `error`, one [`keeps_no_lock`] names, may pass on a disk that keeps locks: `ENOLCK`, which
@@ -130,10 +134,7 @@ pub fn keeps_no_lock(error: &std::io::Error) -> bool {
 /// passing want (the table of the locks full, a server that starts again). The other errors say for
 /// good that the disk keeps none.
 pub fn lock_want_may_pass(error: &std::io::Error) -> bool {
-    cfg!(unix)
-        && error
-            .raw_os_error()
-            .is_some_and(|code| NO_LOCK_ERRORS.contains(&code))
+    cfg!(unix) && is_no_lock_code(error)
 }
 
 #[cfg(all(test, unix))]

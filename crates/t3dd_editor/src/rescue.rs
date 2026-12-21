@@ -395,10 +395,10 @@ pub(crate) struct Found {
 /// The newest copy of a scene of `project` in `folder` that no other editor holds, within `bounds`,
 /// a want of locks that may pass waited for ([`Locks::of`]), off the images. A copy damaged is put
 /// aside, never offered; one whose lock the system did not let be taken is told, never offered; one
-/// that holds what the file of its scene holds is removed, nothing being lost. On a disk that keeps no lock, a copy is read without its
-/// lock, removed as well when nothing is lost, else offered without it ([`Offer::unlocked`]):
-/// losing the work is worse than a question asked twice (point 6 of the rescue copy,
-/// `018-editeur-calibreur-et-document-de-scene.md`).
+/// that holds what the file of its scene holds is removed, nothing being lost. On a disk that keeps
+/// no lock, a copy is read without its lock, removed as well when nothing is lost, else offered
+/// without it ([`Offer::unlocked`]): losing the work is worse than a question asked twice (point 6
+/// of the rescue copy, `018-editeur-calibreur-et-document-de-scene.md`).
 pub(crate) fn find(folder: &Path, project: &Path, bounds: Bounds) -> Found {
     find_by(
         (folder, project),
@@ -481,16 +481,7 @@ fn find_by<'a>(
                 .and_then(|saved| String::from_utf8(saved).ok())
                 .is_some_and(|saved| same_scene(&saved, &text))
         });
-        if as_saved {
-            let removed = if held.is_some() {
-                remove_copy(&copy)
-            } else {
-                remove_as_read(&copy, &mark)
-            };
-            found.not_removed.extend(removed.err());
-            continue;
-        }
-        found.offer = Some(Offer {
+        let offer = Offer {
             changed: head.file.as_deref().and_then(Stamp::of) != head.stamp,
             copy,
             project: project.to_path_buf(),
@@ -499,7 +490,12 @@ fn find_by<'a>(
             unlocked,
             mark,
             _held: held,
-        });
+        };
+        if as_saved {
+            found.not_removed.extend(offer.remove().err());
+            continue;
+        }
+        found.offer = Some(offer);
         break;
     }
     found
