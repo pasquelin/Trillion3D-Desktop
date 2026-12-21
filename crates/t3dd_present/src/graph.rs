@@ -18,7 +18,6 @@ use std::sync::Arc;
 
 use t3dd_base::{ErrorCode, FrameIndex, HasErrorCode, NameKey};
 use t3dd_frame::conductor::{GraphState, ImageInput, OutputBoard, StageLease, StageRequest};
-use t3dd_frame::interp::DisplayInstant;
 use t3dd_gpu::{EXTENT_AXES, ImageAccess, TextureCopy, TextureRegion};
 use t3dd_module::ServiceRequester;
 use t3dd_platform::WindowId;
@@ -30,8 +29,8 @@ use t3dd_render_graph::{
     TextureCell, Use, UseToken,
 };
 use t3dd_tasks::{
-    BoundGraph, ExclusiveOutcome, ExclusiveTask, GraphCompiler, NodeKind, NodeOrigin, NodeSpec,
-    RunInput, TaskContext, TaskFault,
+    BoundGraph, ExclusiveOutcome, ExclusiveTask, GraphCompiler, NodeKind, NodeSpec, RunInput,
+    TaskContext, TaskFault,
 };
 
 use crate::counters::{LostReason, OutputCounters};
@@ -96,18 +95,16 @@ impl PresentHooks {
 }
 
 impl OutputHooks for PresentHooks {
-    fn head(&self, _image: &Arc<OutputImage>) -> Vec<NodeSpec> {
-        let mut root = exclusive(
+    fn head(&self, image: &Arc<OutputImage>) -> Vec<NodeSpec> {
+        vec![exclusive(
             ROOT_NODE,
             Box::new(RootTask {
                 shared: Arc::clone(&self.shared),
+                form: image.number(),
                 panic_said: AtomicBool::new(false),
+                consumer_said: AtomicBool::new(false),
             }),
-        );
-        // A node of the frame of the image, never a system a fault suspends: suspended, the head
-        // would leave the settings and the consumers of every image after it aside.
-        root.origin = NodeOrigin::Template;
-        vec![root]
+        )]
     }
 
     fn before_submit(&self, _image: &Arc<OutputImage>) -> Option<NodeSpec> {
@@ -124,6 +121,7 @@ impl OutputHooks for PresentHooks {
                 shared: Arc::clone(&self.shared),
                 slot: image.content_slot(OUTPUT_IMPORT),
                 image: Arc::clone(image),
+                panic_said: AtomicBool::new(false),
             }),
         )]
     }
@@ -134,24 +132,115 @@ fn exclusive(name: &'static str, task: Box<dyn ExclusiveTask>) -> NodeSpec {
     NodeSpec::new(name, crate::MODULE_NAME, NodeKind::Exclusive(task))
 }
 
+/// Runs `body`, what a node of the graph of a window does, and turns its panic into the fault
+/// `code`: let out of the node, it would suspend it for good, and the window would show nothing
+/// more without a word, or stop the host; it costs its image alone. `what` names who panicked in
+/// the journal, said once a series, `said` holding whether it was since the last image without one.
+///
+/// # Errors
+///
+/// `code`, when `body` panicked.
+fn caught(
+    shared: &OutputShared,
+    said: &AtomicBool,
+    (what, code): (&str, ErrorCode),
+    body: impl FnOnce(),
+) -> Result<(), TaskFault> {
+    // Unwind safe: the image is lost, and nothing `body` wrote of it is read after.
+    let Err(panic) = catch_unwind(AssertUnwindSafe(body)) else {
+        // Read first: no write of the word at each image.
+        if said.load(Ordering::Relaxed) {
+            said.store(false, Ordering::Relaxed);
+        }
+        return Ok(());
+    };
+    if !said.swap(true, Ordering::Relaxed) {
+        t3dd_journal::journal!(
+            error,
+            PRESENT_CHANNEL,
+            "{} of the window {} panicked, the image {} is lost: {}",
+            what,
+            shared.window().raw(),
+            shared.image.load(Ordering::Relaxed),
+            t3dd_base::panic_text(panic.as_ref())
+        );
+    }
+    Err(TaskFault { code })
+}
+
+/// `caught` for the node `what` of the module, whose panic counts against the form `form` its graph
+/// draws.
+fn node_caught(
+    shared: &OutputShared,
+    said: &AtomicBool,
+    form: u64,
+    what: &str,
+    body: impl FnOnce(),
+) -> Result<(), TaskFault> {
+    let ended = caught(shared, said, (what, crate::codes::NODE_PANICKED), body);
+    if ended.is_err() {
+        shared.panicked.store(form, Ordering::Relaxed);
+    }
+    ended
+}
+
 /// The head of the graph, the one node that places the image and feeds its consumers, in this
-/// order: the settings of the stage applied, the image noted, the instant it shows placed under
-/// those settings, then each consumer fed once, a new step or not. The records presented late
-/// (`ImageInput::late_mut`) are written between the note and the place.
+/// order: its form said, the settings of the stage applied, the image noted, the instant it shows
+/// placed under those settings, then each consumer fed once, a new step or not. The records
+/// presented late (`ImageInput::late_mut`) are written between the note and the place.
 struct RootTask {
     shared: Arc<OutputShared>,
-    /// Whether the panic of a consumer was said since the last image fed: a series is said once.
+    /// The number of its form.
+    form: u64,
+    /// Whether its panic was said (`caught`).
     panic_said: AtomicBool,
+    /// Whether the panic of a consumer was said (`caught`).
+    consumer_said: AtomicBool,
 }
 
 impl RootTask {
-    /// What the head does for the image of `input`, `None` outside an image of the conductor.
+    /// What the head does for the image of `input`. The panic of its own work counts against its
+    /// form; that of a consumer against none: the form drew nothing. The conductor reads which
+    /// consumer it was as the image returns (`ImageReport::consumer_fault`).
     ///
     /// # Errors
     ///
-    /// `present.consumer_panicked`: nothing after the head runs, the image is lost.
-    fn root(&self, input: Option<&mut ImageInput>) -> Result<(), TaskFault> {
-        if let Some(input) = input {
+    /// `present.node_panicked` or `present.consumer_panicked`: nothing after the head runs, the
+    /// image is lost.
+    fn place_and_feed(&self, input: &mut ImageInput) -> Result<(), TaskFault> {
+        let shared = &self.shared;
+        let mut instant = None;
+        node_caught(shared, &self.panic_said, self.form, ROOT_NODE, || {
+            input.apply_settings();
+            shared.image.store(input.image.0, Ordering::Relaxed);
+            instant = Some(input.place_image());
+        })?;
+        let Some(instant) = instant else {
+            return Ok(());
+        };
+        caught(
+            shared,
+            &self.consumer_said,
+            ("a consumer", crate::codes::CONSUMER_PANICKED),
+            || {
+                let _ = input.feed_consumers(instant);
+            },
+        )
+    }
+}
+
+impl ExclusiveTask for RootTask {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        // First: an image that ends before its plan is judged by it.
+        self.shared.drawing.store(self.form, Ordering::Release);
+        #[cfg(test)]
+        self.shared.head_fault_for_tests(self.form)?;
+        // `None` outside an image of the conductor.
+        if let Some(input) = input.as_any_mut().downcast_mut::<ImageInput>() {
             #[cfg(test)]
             self.shared.measuring(|| self.place_and_feed(input))?;
             #[cfg(not(test))]
@@ -164,61 +253,6 @@ impl RootTask {
             let out = watch.out.fetch_add(1, Ordering::AcqRel) + 1;
             watch.most.fetch_max(out, Ordering::AcqRel);
         }
-        Ok(())
-    }
-
-    /// The settings of the stage applied, the image noted, its instant placed, its consumers fed.
-    ///
-    /// # Errors
-    ///
-    /// As `root`.
-    fn place_and_feed(&self, input: &mut ImageInput) -> Result<(), TaskFault> {
-        input.apply_settings();
-        self.shared.image.store(input.image.0, Ordering::Relaxed);
-        let instant = input.place_image();
-        self.feed(input, instant)
-    }
-
-    /// Feeds the consumers of the image of `input` at `instant`. The panic of one ends here: let
-    /// out of the node, it would stop the host as a fault of the engine, when it costs its image
-    /// alone; the conductor reads which consumer it was as the image returns
-    /// (`ImageReport::consumer_fault`).
-    fn feed(&self, input: &mut ImageInput, instant: DisplayInstant) -> Result<(), TaskFault> {
-        // Unwind safe: the packages handed to the consumer at fault are thrown by the conductor,
-        // and nothing of the image is read after.
-        let fed = catch_unwind(AssertUnwindSafe(|| {
-            let _ = input.feed_consumers(instant);
-        }));
-        let Err(panic) = fed else {
-            // Read first: no write of the word at each image.
-            if self.panic_said.load(Ordering::Relaxed) {
-                self.panic_said.store(false, Ordering::Relaxed);
-            }
-            return Ok(());
-        };
-        if !self.panic_said.swap(true, Ordering::Relaxed) {
-            t3dd_journal::journal!(
-                error,
-                PRESENT_CHANNEL,
-                "a consumer of the window {} panicked, the image {} is lost: {}",
-                self.shared.window().raw(),
-                input.image.0,
-                t3dd_base::panic_text(panic.as_ref())
-            );
-        }
-        Err(TaskFault {
-            code: crate::codes::CONSUMER_PANICKED,
-        })
-    }
-}
-
-impl ExclusiveTask for RootTask {
-    fn run(
-        &self,
-        _ctx: &TaskContext<'_>,
-        input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        self.root(input.as_any_mut().downcast_mut::<ImageInput>())?;
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -230,6 +264,8 @@ struct NoticeTask {
     image: Arc<OutputImage>,
     /// The output of the window in that form; `None` when no pass of it names the output.
     slot: Option<ContentSlot>,
+    /// Whether its panic was said (`caught`).
+    panic_said: AtomicBool,
 }
 
 impl NoticeTask {
@@ -247,9 +283,14 @@ impl NoticeTask {
                     out.checked_sub(1)
                 });
         }
+        #[cfg(test)]
+        shared.notice_panic_for_tests();
         let notice = ImageSubmitted {
             image: FrameIndex(shared.image.load(Ordering::Relaxed)),
-            shown: self.slot.is_some_and(|slot| self.image.holds_content(slot)),
+            shown: self
+                .slot
+                .filter(|slot| self.image.holds_content(*slot))
+                .and_then(|slot| self.image.texture_read(slot)),
         };
         if shared.push_notice(notice) {
             shared.wake();
@@ -265,7 +306,13 @@ impl ExclusiveTask for NoticeTask {
         _ctx: &TaskContext<'_>,
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        self.notice();
+        node_caught(
+            &self.shared,
+            &self.panic_said,
+            self.image.number(),
+            NOTICE_NODE,
+            || self.notice(),
+        )?;
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -642,6 +689,14 @@ impl OutputGraph {
             return Ok(());
         }
         let window = shared.window();
+        // Read before the form is rejected: what the output fails by when none is left to draw.
+        let cause = graphs
+            .loss_code(self.id, form)
+            .or_else(|| {
+                (shared.panicked.load(Ordering::Relaxed) == form)
+                    .then_some(crate::codes::NODE_PANICKED)
+            })
+            .unwrap_or(t3dd_render_graph::codes::FORM_REJECTED);
         match graphs
             .graph_before(self.id, form, desk.compiler)
             .map_err(|error| error.code())?
@@ -650,8 +705,9 @@ impl OutputGraph {
                 t3dd_journal::journal!(
                     warn,
                     PRESENT_CHANNEL,
-                    "the new graph of the window {} lost its images: the one before draws again",
-                    window.raw()
+                    "the new graph of the window {} lost its images ({}): the one before draws again",
+                    window.raw(),
+                    cause.as_str()
                 );
                 self.restores = true;
                 self.give(graph, desk, lease);
@@ -663,16 +719,14 @@ impl OutputGraph {
                 t3dd_journal::journal!(
                     warn,
                     PRESENT_CHANNEL,
-                    "the graph of the window {} lost its images, and none drew before it",
-                    window.raw()
+                    "the graph of the window {} lost its images ({}), and none drew before it",
+                    window.raw(),
+                    cause.as_str()
                 );
-                Err(t3dd_render_graph::codes::FORM_REJECTED)
+                Err(cause)
             }
-            // A form that drew, at fault since: the code of its pass.
-            GraphBefore::NotOnTrial => Err(graphs
-                .output_facts(self.id)
-                .and_then(|facts| facts.last_fault)
-                .map_or(t3dd_render_graph::codes::FORM_REJECTED, |fault| fault.code)),
+            // A form that drew, at fault since.
+            GraphBefore::NotOnTrial => Err(cause),
         }
     }
 

@@ -260,7 +260,7 @@ impl Rig {
             access,
             slot: tapes,
             claims: Arc::default(),
-            extent: OutputExtent::new([SIDE, SIDE]),
+            extent: OutputExtent::new([SIDE, SIDE], Arc::default()),
             images_in_flight: 1,
             neutral: NeutralObjects {
                 texture,
@@ -408,7 +408,7 @@ fn image_under(
         access,
         slot: tapes,
         claims,
-        extent: OutputExtent::new([SIDE, SIDE]),
+        extent: OutputExtent::new([SIDE, SIDE], Arc::default()),
         images_in_flight: 1,
         neutral: NEUTRAL,
         switches: SWITCHES,

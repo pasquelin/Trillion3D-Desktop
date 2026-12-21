@@ -32,7 +32,7 @@ use t3dd_frame::conductor::{
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_gpu::{
     BackendChoice, BackgroundSubmit, GpuBackend, GpuDevice, GpuModule, GpuSettings, HandleKind,
-    HandleWord, PassHeader, QueueRole, Resolved, module_device,
+    HandleWord, PassHeader, QueueRole, Resolved, TextureCopy, TextureRegion, module_device,
 };
 use t3dd_module::test_support::{self, PrepareGiven, host_values, types_of};
 use t3dd_module::{
@@ -47,7 +47,7 @@ use t3dd_render_graph::graphs::{OutputFacts, TrialState};
 use t3dd_render_graph::{
     ContributionId, CurrentTexture, DeclaredResource, FirstEntry, ImageFacts, ImportedTexture,
     OutputImage, PassContext, PassRecord, PassSet, PassSetBuilder, RecordFault, RenderGraphState,
-    RenderGraphs, RenderOutputId, Stamp, TextureCell, Use,
+    RenderGraphs, RenderOutputId, Stamp, TextureCell, Use, UseToken,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service};
@@ -129,10 +129,7 @@ static PRESENT_RENDER_GRAPH: PresentModule = PresentModule::new(
 );
 static PRESENT_PRESENT: PresentModule = PresentModule::new(
     crate::MODULE_NAME,
-    &[
-        t3dd_gpu::MODULE_NAME.0,
-        t3dd_render_graph::MODULE_NAME.0,
-    ],
+    &[t3dd_gpu::MODULE_NAME.0, t3dd_render_graph::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game]),
     &crate::module::MODULE,
 );
@@ -962,7 +959,8 @@ impl Bench {
         let texture = self
             .shown_in(crate::test_support::SDR_FORMAT)
             .unwrap_or_else(|| panic!("a texture"));
-        let set = other_contribution(texture, work);
+        let source = work.copies.map(|copied| self.copied(copied));
+        let set = other_contribution(texture, source, work);
         let id = self
             .graph_of(window)
             .unwrap_or_else(|| panic!("an output of the graph"));
@@ -970,7 +968,66 @@ impl Bench {
         assert!(taken, "the contribution deposited");
     }
 
-    /// Writes `texels` into `texture`, of the size of the windows of the tests.
+    /// The texture the pass of another module copies from, destroyed already when `copied` says so.
+    fn copied(&self, copied: Copied) -> t3dd_gpu::TextureId {
+        let device = self.strong_device();
+        let source = device
+            .create_texture(
+                &test_texture_desc_in(SIZE, crate::test_support::SDR_FORMAT),
+                None,
+            )
+            .unwrap_or_else(|error| panic!("the texture copied: {error}"));
+        if copied == Copied::Gone {
+            device
+                .destroy(t3dd_gpu::DeviceObject::Texture(source))
+                .unwrap_or_else(|error| panic!("the texture destroyed: {error}"));
+        }
+        source
+    }
+
+    /// Opens a window whose first form fails at each opening of its output, `arm` called as each
+    /// output opens, before its first image: what `present.output.list` says of it once it stays
+    /// failed, after each failure was said, and the images it presented.
+    #[track_caller]
+    fn fails_from_its_first_form(
+        &mut self,
+        arm: impl Fn(&mut Self, WindowId),
+    ) -> (crate::commands::OutputEntry, u64) {
+        let mut listener = self.listen(&["present.output_failed"]);
+        let window = self
+            .client
+            .request_create(&window_spec())
+            .unwrap_or_else(|error| panic!("a window: {error}"));
+        let mut armed = None;
+        let mut heard = Vec::new();
+        let failed = self.until(|bench| {
+            // As a module that follows the outputs, before the point of service that compiles the
+            // first form of the output opened.
+            let opened = bench.graph_of(window);
+            if opened.is_some() && opened != armed {
+                arm(bench, window);
+                armed = opened;
+            }
+            heard.extend(bench.heard(&mut listener));
+            heard
+                .iter()
+                .any(|(_, words)| of_window(window, words) && words[5] == 0)
+        });
+        assert!(failed, "failed past its bound: {heard:?} {}", self.status());
+        let bound = crate::settings::PresentOutputSettings::default().max_restarts;
+        assert_eq!(
+            heard.len(),
+            usize::try_from(bound + 1).unwrap_or(usize::MAX),
+            "each failure said, not one more: {heard:?}"
+        );
+        let presented = OutputCounters::read(&self.shared_of(window).counters.presented);
+        let listed = self.listed(window);
+        assert_eq!(listed.state, "failed");
+        (listed, presented)
+    }
+
+    /// Writes `texels` into `texture`, of the size of the windows of the tests: from a thread that
+    /// is none of the image, as the card asks of a background submission.
     fn send_texels(
         &mut self,
         texture: t3dd_gpu::TextureId,
@@ -978,35 +1035,26 @@ impl Bench {
         texels: &[u8],
     ) {
         let device = self.strong_device();
-        let mut leased = None;
         // A region of the upload ring opens at a point of service.
-        assert!(
-            self.until(|_| {
-                leased = device.begin_background_region().ok();
-                leased.is_some()
-            }),
-            "a region of the upload ring"
-        );
-        let mut leased = leased.unwrap_or_else(|| panic!("a region"));
-        let mut pass = device
-            .begin_copy(&PassHeader::main(1, leased.pass_region()))
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        pass.upload_texels(texels, texture, SIZE, format)
-            .unwrap_or_else(|error| panic!("the texels: {error}"));
-        let tape = pass
-            .finish()
-            .unwrap_or_else(|error| panic!("the tape: {error}"));
-        let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
-        assert!(
-            matches!(sent, Ok(BackgroundSubmit::Submitted(_))),
-            "the texels sent"
-        );
+        let sent = self.until(|_| {
+            thread::scope(|scope| {
+                scope
+                    .spawn(|| texels_sent(&device, texture, format, texels))
+                    .join()
+                    .unwrap_or_else(|_| panic!("the texels sent"))
+            })
+        });
+        assert!(sent, "a region of the upload ring");
     }
 
     /// The bytes of `texture` on the reference device.
     fn texels_of(&self, texture: t3dd_gpu::TextureId) -> Vec<u8> {
         let device = self.strong_device();
-        let word = HandleWord::of(HandleKind::Texture, texture.raw());
+        let word = HandleWord {
+            kind: HandleKind::Texture,
+            index: texture.raw().index(),
+            generation: texture.raw().generation().get(),
+        };
         let Resolved::Live(slot) = device.handles().resolve(word) else {
             panic!("a live texture");
         };
@@ -1066,6 +1114,33 @@ impl Bench {
     }
 }
 
+/// Writes `texels` into `texture`, of the size of the windows of the tests, on `device`: `false`
+/// while no region of the upload ring is open.
+fn texels_sent(
+    device: &GpuDevice,
+    texture: t3dd_gpu::TextureId,
+    format: t3dd_gpu::TextureFormat,
+    texels: &[u8],
+) -> bool {
+    let Ok(mut leased) = device.begin_background_region() else {
+        return false;
+    };
+    let mut pass = device
+        .begin_copy(&PassHeader::main(1, leased.pass_region()))
+        .unwrap_or_else(|error| panic!("a pass: {error}"));
+    pass.upload_texels(texels, texture, SIZE, format)
+        .unwrap_or_else(|error| panic!("the texels: {error}"));
+    let tape = pass
+        .finish()
+        .unwrap_or_else(|error| panic!("the tape: {error}"));
+    let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
+    assert!(
+        matches!(sent, Ok(BackgroundSubmit::Submitted(_))),
+        "the texels sent"
+    );
+    true
+}
+
 /// What the pass of another module does, as a test asks.
 #[derive(Default)]
 struct OtherWork {
@@ -1076,6 +1151,8 @@ struct OtherWork {
     /// The output published again as each recording fails, as by its thread of presentation: the
     /// pass then draws into it, and fails for a texture gone.
     replaces: Option<Arc<OutputShared>>,
+    /// The copy it records, one the card skips.
+    copies: Option<Copied>,
     /// Whether the image carries a block of constants, which takes a place in the upload ring.
     block: bool,
     /// Called at each recording; given, the pass records at every image.
@@ -1092,25 +1169,52 @@ impl OtherWork {
     }
 }
 
+/// A copy the card skips.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Copied {
+    /// Past the edge of its textures: recorded wrong.
+    PastTheEdge,
+    /// From a texture destroyed.
+    Gone,
+}
+
 /// The pass of another module.
-struct OtherPass(Arc<OtherWork>);
+struct OtherPass {
+    work: Arc<OtherWork>,
+    /// What it copies from and into, when it copies.
+    copy: Option<[UseToken; 2]>,
+}
 
 impl PassRecord for OtherPass {
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        if self.0.recorded.is_some() {
+        if self.work.recorded.is_some() {
             return Stamp::ALWAYS;
         }
-        Stamp(self.0.stamp.load(Ordering::Acquire))
+        Stamp(self.work.stamp.load(Ordering::Acquire))
     }
 
     fn record(
         &self,
-        _ctx: &mut PassContext<'_>,
+        ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
-        let work = &self.0;
+        let work = &self.work;
         if let Some(recorded) = &work.recorded {
             recorded();
+        }
+        if let Some([Some(from), Some(into)]) =
+            self.copy.map(|copy| copy.map(|token| ctx.current(token)))
+        {
+            let times = if work.copies == Some(Copied::PastTheEdge) {
+                2
+            } else {
+                1
+            };
+            ctx.recorder().copy_texture(&TextureCopy::TextureToTexture {
+                from: TextureRegion::corner(from.texture),
+                to: TextureRegion::corner(into.texture),
+                extent: SIZE.map(|side| side * times),
+            });
         }
         let left = work.faults.load(Ordering::Acquire);
         if left == 0 {
@@ -1132,21 +1236,26 @@ impl PassRecord for OtherPass {
 }
 
 /// The contribution of another module: one pass that does `work`, into `texture` or into the output
-/// of the window it replaces.
+/// of the window it replaces, copying from `source` when it copies.
 #[track_caller]
-fn other_contribution(texture: t3dd_gpu::TextureId, work: &Arc<OtherWork>) -> PassSet {
-    let cell = work.replaces.as_ref().map_or_else(
-        || {
-            let cell = TextureCell::new(FirstEntry::AsDeclared);
-            cell.publish(Some(CurrentTexture {
-                texture,
-                extent: SIZE,
-                format: crate::test_support::SDR_FORMAT,
-            }));
-            cell
-        },
-        |shared| shared.output_cell().clone(),
-    );
+fn other_contribution(
+    texture: t3dd_gpu::TextureId,
+    source: Option<t3dd_gpu::TextureId>,
+    work: &Arc<OtherWork>,
+) -> PassSet {
+    let cell_of = |texture| {
+        let cell = TextureCell::new(FirstEntry::AsDeclared);
+        cell.publish(Some(CurrentTexture {
+            texture,
+            extent: SIZE,
+            format: crate::test_support::SDR_FORMAT,
+        }));
+        cell
+    };
+    let cell = work
+        .replaces
+        .as_ref()
+        .map_or_else(|| cell_of(texture), |shared| shared.output_cell().clone());
     let mut builder = PassSetBuilder::new(OTHER_CONTRIBUTION, 1);
     let target = builder.import_texture(
         name_key("test_target"),
@@ -1157,9 +1266,21 @@ fn other_contribution(texture: t3dd_gpu::TextureId, work: &Arc<OtherWork>) -> Pa
     if work.block {
         let _ = builder.image_block(name_key("test_block"), 64);
     }
+    let source = source.map(|source| {
+        builder.import_texture(
+            name_key("test_source"),
+            ImportedTexture::Current(cell_of(source)),
+            Use::CopySource,
+            Use::CopySource,
+        )
+    });
     let mut pass = builder.pass(name_key(OTHER_PASS));
-    let _ = pass.copy_to(DeclaredResource::Texture(target));
-    pass.record(Box::new(OtherPass(Arc::clone(work))));
+    let copy = source.map(|source| pass.copy_from(DeclaredResource::Texture(source)).token());
+    let into = pass.copy_to(DeclaredResource::Texture(target)).token();
+    pass.record(Box::new(OtherPass {
+        work: Arc::clone(work),
+        copy: copy.map(|from| [from, into]),
+    }));
     builder
         .finish()
         .unwrap_or_else(|error| panic!("the contribution: {error}"))
@@ -2854,7 +2975,7 @@ fn a_window_resized_compiles_nothing() {
         let _ = bench.timed_resize(window, &shared, size);
     }
     assert!(
-        bench.presents_more(window, &shared, 1),
+        bench.presents_more(window, &shared, IMAGES),
         "presents at its last size"
     );
     let facts = bench.graph_facts(window);
@@ -2908,16 +3029,14 @@ fn an_image_of_another_format_is_not_copied() {
     let faulty = bench.faulty_commands();
     let counters = &shared.counters;
     assert!(
-        bench.until(|_| OutputCounters::read(&counters.format_mismatch) >= IMAGES
-            && OutputCounters::read(&counters.empty) >= IMAGES),
+        bench.until(
+            |_| OutputCounters::read(&counters.format_mismatch) >= IMAGES
+                && OutputCounters::read(&counters.empty) >= IMAGES
+        ),
         "counted: {}",
         bench.status()
     );
-    assert_ne!(
-        shared.output_format(),
-        bench.shown_format,
-        "two formats"
-    );
+    assert_ne!(shared.output_format(), bench.shown_format, "two formats");
     assert_eq!(form.counts.recorded.load(Ordering::Relaxed), 0);
     assert_eq!(form.counts.faults.load(Ordering::Relaxed), 0);
     assert_eq!(form.counts.images_lost.load(Ordering::Relaxed), 0);
@@ -3115,43 +3234,205 @@ fn a_proved_form_that_loses_its_images_fails_its_output() {
 #[test]
 fn a_first_form_that_fails_fails_its_output() {
     let mut bench = Bench::new(true);
-    let mut listener = bench.listen(&["present.output_failed"]);
-    let window = bench
-        .client
-        .request_create(&window_spec())
-        .unwrap_or_else(|error| panic!("a window: {error}"));
-    let mut deposited = None;
-    let mut heard = Vec::new();
-    let failed = bench.until(|bench| {
-        // As a module that follows the outputs: its passes on each output opened, before the point
-        // of service that compiles its first form.
-        let opened = bench.graph_of(window);
-        if opened.is_some() && opened != deposited {
-            bench.deposit_other(window, &Arc::new(OtherWork::failing(ALL_FAIL)));
-            deposited = opened;
-        }
-        heard.extend(bench.heard(&mut listener));
-        heard
-            .iter()
-            .any(|(_, words)| of_window(window, words) && words[5] == 0)
+    let (listed, presented) = bench.fails_from_its_first_form(|bench, window| {
+        bench.deposit_other(window, &Arc::new(OtherWork::failing(ALL_FAIL)));
     });
-    assert!(failed, "failed past its bound: {heard:?} {}", bench.status());
-    let bound = crate::settings::PresentOutputSettings::default().max_restarts;
     assert_eq!(
-        heard.len(),
-        usize::try_from(bound + 1).unwrap_or(usize::MAX),
-        "each failure said, not one more: {heard:?}"
+        listed.failure.as_deref(),
+        Some("render_graph.unknown_resource"),
+        "the code of its pass"
     );
-    let listed = bench.listed(window);
-    assert_eq!(listed.state, "failed");
+    assert_eq!(presented, 0);
+}
+
+/// A first form whose images end before their plan, its head at fault, fails its output within the
+/// bound: the outcome says no image, never an older one judged in its place. Fault that turns it red:
+/// the outcome read whether a plan ran or not (no form named, nothing given up, the window empty
+/// and nothing said).
+#[test]
+fn a_first_image_whose_head_fails_fails_its_output() {
+    let mut bench = Bench::new(true);
+    let (listed, presented) = bench.fails_from_its_first_form(|bench, window| {
+        bench
+            .shared_of(window)
+            .head_faults
+            .store(ALL_FAIL, Ordering::Release);
+    });
     assert_eq!(
         listed.failure.as_deref(),
         Some("render_graph.form_rejected")
     );
-    assert_eq!(
-        OutputCounters::read(&bench.shared_of(window).counters.presented),
-        0
+    assert_eq!(presented, 0);
+}
+
+/// A new form whose head fails gives way to the one before at the bound, as one whose pass fails:
+/// the last image planned is of the form before, which is not blamed for it. Fault that turns it red:
+/// the outcome read whether a plan ran or not (the form before named, in force no more: the answer
+/// dropped, the window still for ever).
+#[test]
+fn a_new_form_whose_head_fails_gives_way_to_the_one_before() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    assert!(bench.proved(window), "{}", bench.status());
+    let shared = bench.shared_of(window);
+    let id = bench.graph_of(window);
+    let first = bench.form_of(window).number();
+    shared.head_after.store(first, Ordering::Release);
+    // As many as the bound: the graph of the form before, made again, runs.
+    let lost = t3dd_render_graph::settings::RenderGraphTrialSettings::default().lost_images;
+    shared.head_faults.store(lost, Ordering::Release);
+    bench.deposit_other(window, &Arc::new(OtherWork::default()));
+    assert!(
+        bench.until(|bench| bench.graph_facts(window).forms_rejected == 1),
+        "the form rejected: {}",
+        bench.status()
     );
+    assert!(bench.proved(window), "{}", bench.status());
+    assert!(bench.presents_more(window, &shared, IMAGES));
+    assert_eq!(bench.graph_of(window), id, "the same output");
+    assert_eq!(bench.form_of(window).form().pass_names().count(), 1);
+}
+
+/// The form before cannot be made again: the form rejected stays so, nothing is left to draw, and
+/// the output fails by that code, then starts again and presents. Fault that turns it red: the
+/// refusal taken for a graph given already (the window still for ever).
+#[test]
+fn a_form_before_refused_fails_the_output() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    assert!(bench.proved(window), "{}", bench.status());
+    let opened = bench.graph_of(window);
+    bench.with_graphs(|graphs| {
+        graphs.faults.no_graph_before = Some(t3dd_render_graph::codes::OVER_LIMITS);
+    });
+    bench.deposit_other(window, &Arc::new(OtherWork::failing(ALL_FAIL)));
+    assert!(
+        bench.until(|bench| bench.listed(window).restarts == 1),
+        "started again: {}",
+        bench.status()
+    );
+    assert_eq!(
+        bench.listed(window).failure.as_deref(),
+        Some("render_graph.over_limits")
+    );
+    let shared = bench.shared_of(window);
+    assert!(bench.presents_more(window, &shared, IMAGES));
+    assert_ne!(bench.graph_of(window), opened, "opened again");
+}
+
+/// A first compilation interrupted leaves no form and is not posted again of itself: the output
+/// fails, said, and opens again, whose compilation gives its form; interrupted each time, it stays
+/// failed at the bound. Fault that turns it red: the interruption only counted (no stage, no error, the
+/// window empty for ever).
+#[test]
+fn a_first_compilation_interrupted_starts_the_output_again() {
+    let mut bench = Bench::new(true);
+    bench.with_graphs(|graphs| graphs.faults.interrupted = 1);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "{}", bench.status());
+    let listed = bench.listed(window);
+    assert_eq!(listed.restarts, 1);
+    assert_eq!(
+        listed.failure.as_deref(),
+        Some("render_graph.compile_interrupted")
+    );
+    bench.with_graphs(|graphs| graphs.faults.interrupted = ALL_FAIL);
+    let (listed, presented) = bench.fails_from_its_first_form(|_, _| {});
+    assert_eq!(
+        listed.failure.as_deref(),
+        Some("render_graph.compile_interrupted")
+    );
+    assert_eq!(presented, 0);
+}
+
+/// A panic of the node of notice costs its image alone, counted: the window goes on, and nothing
+/// starts again; at each image, the output fails by its cause at the bound. Fault that turns it red:
+/// the panic let out of the node (suspended for good by the scheduler, the window presents nothing
+/// more, and nothing says it).
+#[test]
+fn a_panic_of_the_notice_loses_one_image_and_fails_at_the_bound() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    assert!(bench.proved(window), "{}", bench.status());
+    let shared = bench.shared_of(window);
+    shared.notice_panics.store(1, Ordering::Release);
+    assert!(
+        bench.until(|_| shared.notice_panics.load(Ordering::Acquire) == 0),
+        "the panic played"
+    );
+    assert!(bench.presents_more(window, &shared, IMAGES), "it goes on");
+    let aborted = LostReason::ImageAborted;
+    assert_eq!(shared.counters.lost(aborted), 1);
+    assert_eq!(bench.listed(window).restarts, 0);
+    let (listed, presented) = bench.fails_from_its_first_form(|bench, window| {
+        bench
+            .shared_of(window)
+            .notice_panics
+            .store(ALL_FAIL, Ordering::Release);
+    });
+    assert_eq!(listed.failure.as_deref(), Some("present.node_panicked"));
+    assert_eq!(presented, 0);
+}
+
+/// A command the card skips for a fault of its own is a fault of the form that recorded it: the
+/// new form never proves itself by images the card did not run whole, and gives way to the one
+/// before at the bound; first of its output, it fails it by the code of the command. Fault that turns
+/// it red: such an image taken for one that left (the form proved, the form before given back).
+#[test]
+fn a_command_at_fault_rejects_its_form() {
+    assert_copies_rejected(Copied::PastTheEdge, &["gpu.out_of_bounds"]);
+}
+
+/// A form that names a texture destroyed for good is given up at the bound instead of trying for
+/// ever, everything recorded again at each image and nothing said; first of its output, it fails it by the
+/// code of the texture. The producer of the image shown publishes at each image meanwhile, its
+/// textures kept. Faults that turn it red: such images never counted; an image not counted because
+/// any texture was published, there or not.
+#[test]
+fn a_form_that_names_a_texture_gone_for_good_is_given_up() {
+    // Destroyed, then released at a point of service: either.
+    assert_copies_rejected(Copied::Gone, &["gpu.use_after_destroy", "gpu.stale_handle"]);
+}
+
+/// Fails unless a form whose pass copies `copied` gives way to the one before, and fails its output
+/// by one of `codes` when it is the first.
+#[track_caller]
+fn assert_copies_rejected(copied: Copied, codes: &[&str]) {
+    let work = || {
+        Arc::new(OtherWork {
+            copies: Some(copied),
+            ..OtherWork::default()
+        })
+    };
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    assert!(bench.proved(window), "{}", bench.status());
+    let id = bench.graph_of(window);
+    bench.deposit_other(window, &work());
+    assert!(
+        bench.until(|bench| bench.graph_facts(window).forms_rejected == 1),
+        "the form rejected: {:?}",
+        bench.graph_facts(window)
+    );
+    assert!(bench.proved(window), "{}", bench.status());
+    assert_eq!(bench.graph_of(window), id, "the same output");
+    assert_eq!(bench.form_of(window).form().pass_names().count(), 1);
+    let (listed, presented) = bench.fails_from_its_first_form(|bench, window| {
+        bench.deposit_other(window, &work());
+    });
+    assert!(
+        listed
+            .failure
+            .as_deref()
+            .is_some_and(|code| codes.contains(&code)),
+        "{:?}",
+        listed.failure
+    );
+    assert_ne!(presented, 0, "shown without the command skipped");
 }
 
 /// `a_hidden_window_takes_its_form_and_proves_it_on_return` (P1.7): a window hidden asks no image;

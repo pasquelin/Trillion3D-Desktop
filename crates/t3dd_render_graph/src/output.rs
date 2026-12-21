@@ -4,10 +4,10 @@
 //! how the last image of the output ended, whatever form drew it (R5.4).
 
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{NameKey, PERMILLE, pair_of_word, word_of_pair};
-use t3dd_gpu::{EXTENT_AXES, ImageAccess, ImageTapesOutcome, ImageTapesReport};
+use t3dd_gpu::{EXTENT_AXES, ImageAccess, ImageShortfall, ImageTapesOutcome, ImageTapesReport};
 use t3dd_module::ServiceRequester;
 use t3dd_tasks::NodeSpec;
 
@@ -19,22 +19,36 @@ const SIDES: u64 = 2;
 /// The extent of an output: one atomic word, written by its owner at any time, read by the plan
 /// of each image.
 #[derive(Clone, Debug, Default)]
-pub struct OutputExtent(Arc<AtomicU64>);
+pub struct OutputExtent {
+    word: Arc<AtomicU64>,
+    /// The service of the module, once it is known.
+    service: Arc<OnceLock<ServiceRequester>>,
+}
 
 impl OutputExtent {
-    /// An extent of `extent`.
-    pub fn new(extent: [u32; EXTENT_AXES]) -> Self {
-        Self(Arc::new(AtomicU64::new(word_of_pair(extent))))
+    /// An extent of `extent`, that asks `service` as it changes.
+    pub fn new(extent: [u32; EXTENT_AXES], service: Arc<OnceLock<ServiceRequester>>) -> Self {
+        Self {
+            word: Arc::new(AtomicU64::new(word_of_pair(extent))),
+            service,
+        }
     }
 
-    /// Writes the extent: read at the next image.
+    /// Writes the extent: read at the next image. Another extent asks the point of service of the
+    /// module, which compiles a form past its capacity: nothing else would ask it for a window
+    /// that grows. Two atomic operations, never a wait.
     pub fn write(&self, extent: [u32; EXTENT_AXES]) {
-        self.0.store(word_of_pair(extent), Ordering::Release);
+        let extent = word_of_pair(extent);
+        if self.word.swap(extent, Ordering::AcqRel) != extent
+            && let Some(service) = self.service.get()
+        {
+            service.request();
+        }
     }
 
     /// The extent last written.
     pub fn read(&self) -> [u32; EXTENT_AXES] {
-        pair_of_word(self.0.load(Ordering::Acquire))
+        pair_of_word(self.word.load(Ordering::Acquire))
     }
 }
 
@@ -98,8 +112,18 @@ pub enum ImageLoss {
     Retaken,
     /// It went to its end, but the card refused it or skipped a command of it whose object was
     /// destroyed after its recording: what it drew is not what its passes recorded. It proves no
-    /// form and blames none.
+    /// form and blames none by itself; a form on trial whose images name an object gone one after
+    /// the other is given up (`OutputOutcome::names_gone_objects`).
     Incomplete,
+    /// It went to its end, but the card skipped a command its passes recorded wrong: skipped again
+    /// each time, it counts as a fault of a pass.
+    CommandFault,
+    /// It went to its end, but the card skipped a command on a resource not resident yet: it
+    /// proves no form and blames none.
+    NotResidentYet,
+    /// It went to its end, but the card skipped a command it does not encode: it proves no form
+    /// and blames none.
+    PathBlocked,
     /// A pass at fault, on which what leaves the graph depends.
     PassFault,
     /// It began and nothing ended it: a node that failed.
@@ -111,13 +135,32 @@ impl ImageLoss {
     /// its nodes, never a reserve taken, a device that ends, nor an object gone meanwhile.
     pub const fn blames_the_form(self) -> bool {
         match self {
-            Self::PassFault | Self::Interrupted => true,
+            Self::PassFault | Self::Interrupted | Self::CommandFault => true,
             Self::NoReserve
             | Self::DeviceEnded
             | Self::TapesLost
             | Self::LendRefused
             | Self::Retaken
-            | Self::Incomplete => false,
+            | Self::Incomplete
+            | Self::NotResidentYet
+            | Self::PathBlocked => false,
+        }
+    }
+
+    /// Whether the image went to its end all the same: its notice left, and its output shows it,
+    /// without the commands the card skipped.
+    pub const fn went_to_its_end(self) -> bool {
+        match self {
+            Self::Incomplete | Self::CommandFault | Self::NotResidentYet | Self::PathBlocked => {
+                true
+            }
+            Self::NoReserve
+            | Self::DeviceEnded
+            | Self::TapesLost
+            | Self::LendRefused
+            | Self::Retaken
+            | Self::PassFault
+            | Self::Interrupted => false,
         }
     }
 }
@@ -129,6 +172,9 @@ pub struct ImageEnd {
     pub form: u64,
     /// Why it was lost; `None` for an image that left, and before a first image.
     pub lost: Option<ImageLoss>,
+    /// How many images of the output began, this one included: the same at two readings when no
+    /// image began between them, one that ended before its plan leaving no word.
+    pub begun: u64,
 }
 
 /// Where the last image of an output stands, as its plan and its gathering wrote it.
@@ -173,6 +219,9 @@ struct OutcomeWords {
     stage: AtomicU8,
     /// The images in a row, before the last one, whose loss counts against its form.
     blamed: AtomicU32,
+    /// The images in a row, before the last one, that named an object gone, none of them its
+    /// owner replaced meanwhile.
+    gone: AtomicU32,
     /// `render_graph.trial.lost_images`, as last applied.
     bound: AtomicU32,
 }
@@ -196,6 +245,7 @@ impl OutputOutcome {
                 form: AtomicU64::new(0),
                 stage: AtomicU8::new(ImageStage::NoImageYet.byte()),
                 blamed: AtomicU32::new(0),
+                gone: AtomicU32::new(0),
                 bound: AtomicU32::new(bound),
             }),
             tapes: ImageTapesReport::default(),
@@ -208,6 +258,7 @@ impl OutputOutcome {
         ImageEnd {
             form: self.words.form.load(Ordering::Acquire),
             lost: self.ended().unwrap_or(Some(ImageLoss::Interrupted)),
+            begun: self.words.images.load(Ordering::Acquire),
         }
     }
 
@@ -226,9 +277,12 @@ impl OutputOutcome {
             ImageStage::Retaken => Some(ImageLoss::Retaken),
             ImageStage::PassFault => Some(ImageLoss::PassFault),
             ImageStage::Gathered => match self.tapes.last() {
-                ImageTapesOutcome::TakenBack => {
-                    (!self.tapes.ran_whole()).then_some(ImageLoss::Incomplete)
-                }
+                ImageTapesOutcome::TakenBack => self.tapes.shortfall().map(|short| match short {
+                    ImageShortfall::Refused | ImageShortfall::ObjectGone => ImageLoss::Incomplete,
+                    ImageShortfall::Faulty => ImageLoss::CommandFault,
+                    ImageShortfall::NotResidentYet => ImageLoss::NotResidentYet,
+                    ImageShortfall::PathBlocked => ImageLoss::PathBlocked,
+                }),
                 ImageTapesOutcome::LendRefused => Some(ImageLoss::LendRefused),
                 ImageTapesOutcome::DeviceEnded => Some(ImageLoss::DeviceEnded),
                 ImageTapesOutcome::NoList => Some(ImageLoss::TapesLost),
@@ -254,14 +308,42 @@ impl OutputOutcome {
     /// Whether its last form lost as many images in a row as `render_graph.trial.lost_images`:
     /// its owner gives it up.
     pub fn gives_up(&self) -> bool {
-        self.gives_up_after(0)
+        self.lost_images() >= self.bound()
     }
 
-    /// `gives_up`, its owner having seen `failed` images in a row whose run failed: one that failed
-    /// after the card took its tapes back, in a node of the owner, left the graph and is not in
-    /// `lost_images`. The longer of the two rows is compared: an image in both counts once.
-    pub fn gives_up_after(&self, failed: u32) -> bool {
-        self.lost_images().max(failed) >= self.words.bound.load(Ordering::Relaxed)
+    /// Whether the form `form` is given up, its owner having seen `failed` images of it in a row
+    /// whose run failed: one that failed before its plan, or after the card took its tapes back, in
+    /// a node of the owner, is not in `lost_images`. The longer of the two rows is compared: an
+    /// image in both counts once. The row of another form, the last whose plan ran, counts nothing.
+    pub fn gives_up_after(&self, form: u64, failed: u32) -> bool {
+        let lost = if self.last().form == form {
+            self.lost_images()
+        } else {
+            0
+        };
+        lost.max(failed) >= self.bound()
+    }
+
+    /// Whether as many images in a row of its last form as `render_graph.trial.lost_images` named an
+    /// object gone, and the last one again: a form on trial that names it for ever is given up. An
+    /// image whose texture is gone for its owner replaced it counts nothing (a window being resized).
+    /// Each image is judged as the next one begins, against what its cells hold then: the answer
+    /// comes one image after the row reached the bound.
+    pub fn names_gone_objects(&self) -> bool {
+        self.last().lost == Some(ImageLoss::Incomplete)
+            && self.tapes.shortfall() == Some(ImageShortfall::ObjectGone)
+            && self.words.gone.load(Ordering::Acquire) >= self.bound()
+    }
+
+    /// `render_graph.trial.lost_images`, as last applied.
+    pub fn bound(&self) -> u32 {
+        self.words.bound.load(Ordering::Relaxed)
+    }
+
+    /// The images its last form lost before it was given up, whatever for.
+    pub(crate) fn given_up_after(&self) -> u32 {
+        self.lost_images()
+            .max(self.words.gone.load(Ordering::Acquire))
     }
 
     /// The row of images lost, the last one ended as `lost` says.
@@ -290,18 +372,32 @@ impl OutputOutcome {
     }
 
     /// Begins an image of the form `form`: the first word its plan writes. How the image before
-    /// ended, which this forgets, and its number.
-    pub(crate) fn begin(&self, form: u64) -> (ImageEnd, u64) {
+    /// ended, which this forgets, and its number. `replaced`: whether a texture of the image before
+    /// is gone, its owner having published another since its plan read it, asked for an image of the same form that named an
+    /// object gone.
+    pub(crate) fn begin(&self, form: u64, replaced: impl FnOnce() -> bool) -> (ImageEnd, u64) {
         let words = &*self.words;
         let before = self.last();
-        // The row belongs to one form: another begins its own.
-        let row = if before.form == form {
-            self.lost_images()
+        // The rows belong to one form: another begins its own.
+        let (row, gone) = if before.form == form {
+            let gone = words.gone.load(Ordering::Relaxed);
+            let gone = match before.lost {
+                None => 0,
+                Some(ImageLoss::Incomplete)
+                    if self.tapes.shortfall() == Some(ImageShortfall::ObjectGone)
+                        && !replaced() =>
+                {
+                    gone.saturating_add(1)
+                }
+                Some(_) => gone,
+            };
+            (self.lost_images(), gone)
         } else {
-            0
+            (0, 0)
         };
         let image = words.images.fetch_add(1, Ordering::Relaxed);
         words.blamed.store(row, Ordering::Relaxed);
+        words.gone.store(gone, Ordering::Relaxed);
         self.tapes.begin_image();
         words.form.store(form, Ordering::Relaxed);
         words
@@ -324,10 +420,22 @@ impl OutputOutcome {
             ImageLoss::Retaken => ImageStage::Retaken,
             ImageLoss::PassFault => ImageStage::PassFault,
             // Said by the nodes of the card, never here.
-            ImageLoss::LendRefused | ImageLoss::Incomplete | ImageLoss::Interrupted => {
-                ImageStage::Interrupted
-            }
+            ImageLoss::LendRefused
+            | ImageLoss::Incomplete
+            | ImageLoss::CommandFault
+            | ImageLoss::NotResidentYet
+            | ImageLoss::PathBlocked
+            | ImageLoss::Interrupted => ImageStage::Interrupted,
         });
+    }
+
+    /// Plays an image of the form `form` to the gathering of its tapes, and gives the report its
+    /// taking back is then said in: for the tests of the owners of outputs.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn gathered_for_tests(&self, form: u64) -> &ImageTapesReport {
+        let _ = self.begin(form, || false);
+        self.gathered();
+        &self.tapes
     }
 
     /// Writes where the image stands.
@@ -353,16 +461,18 @@ pub trait OutputHooks: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_gpu::ImageShortfall;
+
     use super::{ImageLoss, OutputOutcome};
 
     /// An image of the form `form` that ends as `loss` says; `None`: it left.
     fn image(outcome: &OutputOutcome, form: u64, loss: Option<ImageLoss>) {
-        let _ = outcome.begin(form);
+        let _ = outcome.begin(form, || false);
         match loss {
             Some(loss) => outcome.lose(loss),
             None => {
                 outcome.gathered();
-                outcome.tapes().taken_back_for_tests(true);
+                outcome.tapes().taken_back_for_tests(None);
             }
         }
     }
@@ -376,7 +486,7 @@ mod tests {
         assert_eq!(outcome.last().lost, None, "no image yet");
         image(&outcome, 1, None);
         assert_eq!(outcome.last().lost, None);
-        let _ = outcome.begin(1);
+        let _ = outcome.begin(1, || false);
         assert_eq!(outcome.last().lost, Some(ImageLoss::Interrupted));
         outcome.gathered();
         assert_eq!(outcome.last().lost, Some(ImageLoss::Interrupted));
@@ -407,10 +517,10 @@ mod tests {
     fn a_run_that_fails_gives_the_form_up_too() {
         let outcome = OutputOutcome::new(2);
         image(&outcome, 1, None);
-        assert!(!outcome.gives_up_after(1));
-        assert!(outcome.gives_up_after(2));
+        assert!(!outcome.gives_up_after(1, 1));
+        assert!(outcome.gives_up_after(1, 2));
         image(&outcome, 1, Some(ImageLoss::PassFault));
-        assert!(!outcome.gives_up_after(1), "one image, in both rows");
+        assert!(!outcome.gives_up_after(1, 1), "one image, in both rows");
     }
 
     /// An image the card did not run whole proves no form: it neither ends the row nor counts in
@@ -419,9 +529,11 @@ mod tests {
     fn an_incomplete_image_proves_and_blames_nothing() {
         let outcome = OutputOutcome::new(2);
         image(&outcome, 1, Some(ImageLoss::PassFault));
-        let _ = outcome.begin(1);
+        let _ = outcome.begin(1, || false);
         outcome.gathered();
-        outcome.tapes().taken_back_for_tests(false);
+        outcome
+            .tapes()
+            .taken_back_for_tests(Some(ImageShortfall::ObjectGone));
         assert_eq!(outcome.last().lost, Some(ImageLoss::Incomplete));
         assert_eq!(outcome.lost_images(), 1);
         image(&outcome, 1, None);
@@ -435,11 +547,79 @@ mod tests {
         let outcome = OutputOutcome::new(2);
         image(&outcome, 1, Some(ImageLoss::PassFault));
         assert_eq!(outcome.lost_images_ended(), 1);
-        let _ = outcome.begin(1);
+        let _ = outcome.begin(1, || false);
         assert_eq!(outcome.lost_images_ended(), 1, "begun");
         outcome.gathered();
         assert_eq!(outcome.lost_images_ended(), 1, "gathered");
-        outcome.tapes().taken_back_for_tests(true);
+        outcome.tapes().taken_back_for_tests(None);
         assert_eq!(outcome.lost_images_ended(), 0);
+    }
+
+    /// A form that names an object gone at each of its images is told so once the images before
+    /// the last one reach the bound, never while its owner replaces its textures; a whole image
+    /// ends the row. Faults that turn it red: the images whose texture was replaced counted (a window
+    /// being resized rejects a form that is right); none counted (a form on trial records everything
+    /// again for ever, and nothing says it).
+    #[test]
+    fn a_form_that_names_an_object_gone_for_ever_is_told() {
+        let outcome = OutputOutcome::new(2);
+        let gone = |replaced: bool| {
+            let _ = outcome.begin(1, || replaced);
+            outcome.gathered();
+            outcome
+                .tapes()
+                .taken_back_for_tests(Some(ImageShortfall::ObjectGone));
+            outcome.names_gone_objects()
+        };
+        assert!(!gone(false), "the first");
+        assert!(!gone(true) && !gone(true) && !gone(true), "replaced");
+        assert!(!gone(false), "one before it");
+        assert!(gone(false), "two before it");
+        assert_eq!(outcome.lost_images(), 0, "no pass at fault");
+        image(&outcome, 1, None);
+        assert!(!gone(false) && !gone(false) && gone(false), "a new row");
+        let _ = outcome.begin(2, || false);
+        outcome.gathered();
+        outcome
+            .tapes()
+            .taken_back_for_tests(Some(ImageShortfall::ObjectGone));
+        assert!(!outcome.names_gone_objects(), "another form");
+    }
+
+    /// What the card skipped says whether the image counts against its form: a command recorded
+    /// wrong does, a resource not resident yet or a command this card does not encode does not, and
+    /// none of them proves it. Fault that turns it red: a command at fault let through as an image that
+    /// left (the form proved by commands no card ran).
+    #[test]
+    fn a_command_at_fault_blames_the_form_and_a_passing_skip_does_not() {
+        for (short, lost, row) in [
+            (ImageShortfall::Faulty, ImageLoss::CommandFault, 2),
+            (ImageShortfall::NotResidentYet, ImageLoss::NotResidentYet, 0),
+            (ImageShortfall::PathBlocked, ImageLoss::PathBlocked, 0),
+            (ImageShortfall::Refused, ImageLoss::Incomplete, 0),
+        ] {
+            let outcome = OutputOutcome::new(2);
+            for _ in 0..2 {
+                let _ = outcome.begin(1, || false);
+                outcome.gathered();
+                outcome.tapes().taken_back_for_tests(Some(short));
+            }
+            assert_eq!(outcome.last().lost, Some(lost));
+            assert!(lost.went_to_its_end());
+            assert_eq!(outcome.lost_images(), row, "{short:?}");
+        }
+    }
+
+    /// The row of the last form whose plan ran counts nothing for another whose images fail before
+    /// their plan. Fault that turns it red: the row read whatever form lost it (the form drawn again
+    /// after a rejection given up at its first failure).
+    #[test]
+    fn the_row_of_another_form_gives_nothing_up() {
+        let outcome = OutputOutcome::new(2);
+        image(&outcome, 1, Some(ImageLoss::PassFault));
+        image(&outcome, 1, Some(ImageLoss::PassFault));
+        assert!(outcome.gives_up_after(1, 0));
+        assert!(!outcome.gives_up_after(2, 1));
+        assert!(outcome.gives_up_after(2, 2));
     }
 }

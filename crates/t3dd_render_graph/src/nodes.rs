@@ -186,11 +186,21 @@ pub struct ContentSlot {
     import: usize,
 }
 
+/// One import of a form, and who writes it.
+#[derive(Debug)]
+struct WrittenImport {
+    name: NameKey,
+    /// The rank of its resource in the form.
+    resource: u32,
+    /// Its writers: their range of `ImportWriters::positions`.
+    writers: core::ops::Range<usize>,
+}
+
 /// The passes that write each import of a form, in the order of submission.
 #[derive(Debug, Default)]
 struct ImportWriters {
-    /// Each import: its name, its range of `positions`.
-    imports: Vec<(NameKey, core::ops::Range<usize>)>,
+    /// Each import, by the rank of its resource in the form.
+    imports: Vec<WrittenImport>,
     positions: Vec<usize>,
 }
 
@@ -212,7 +222,11 @@ impl ImportWriters {
                         .any(|used| used.resource == rank && used.access.writes)
                 }));
             let range = first..writers.positions.len();
-            writers.imports.push((resource.name, range));
+            writers.imports.push(WrittenImport {
+                name: resource.name,
+                resource: rank,
+                writers: range,
+            });
         }
         writers
     }
@@ -548,7 +562,7 @@ impl OutputImage {
     /// Says the image played by a test left, as the nodes of the card do.
     #[cfg(test)]
     pub(crate) fn played_out(&self) {
-        self.outcome.tapes().taken_back_for_tests(true);
+        self.outcome.tapes().taken_back_for_tests(None);
     }
 
     /// The neutral objects its refusals and its lost imports give.
@@ -648,7 +662,7 @@ impl OutputImage {
         self.writers
             .imports
             .iter()
-            .position(|(name, _)| *name == import)
+            .position(|written| written.name == import)
             .map(|import| ContentSlot { import })
     }
 
@@ -663,7 +677,7 @@ impl OutputImage {
             .writers
             .imports
             .get(slot.import)
-            .and_then(|(_, range)| self.writers.positions.get(range.clone()))
+            .and_then(|import| self.writers.positions.get(import.writers.clone()))
             .unwrap_or(&[]);
         for &position in positions.iter().rev() {
             match self.decision(position) {
@@ -680,6 +694,16 @@ impl OutputImage {
             }
         }
         false
+    }
+
+    /// The texture of the import `slot` the image being made draws into, as its plan read it:
+    /// `None` for an empty cell, and for an import whose texture is no cell. Its owner compares it
+    /// with the one it holds as it shows the image. Read as `holds_content`: three atomic loads.
+    pub fn texture_read(&self, slot: ContentSlot) -> Option<t3dd_gpu::TextureId> {
+        let import = self.writers.imports.get(slot.import)?;
+        self.current
+            .texture(import.resource)
+            .map(|current| current.texture)
     }
 
     /// Sets the switches of the plan, read at the next image.
@@ -788,11 +812,20 @@ impl OutputImage {
     /// The plan, its state held.
     fn plan_with(&self, state: &mut ImageState, image: Option<u64>) -> ExclusiveOutcome {
         // The first words of the image: how the one before ended is read, then forgotten.
-        let (before, last) = self.outcome.begin(self.number);
-        self.current.settle(before.lost.is_none().then_some(last));
+        let (before, last) = self.outcome.begin(self.number, || {
+            self.access
+                .enter()
+                .is_some_and(|device| self.current.any_replaced(&device))
+        });
+        // One the card cut for a command it does not encode ran for the rest, and lacks that one at
+        // each recording: what it noted stands.
+        let ran = before
+            .lost
+            .is_none_or(|lost| lost == ImageLoss::PathBlocked);
+        self.current.settle(ran.then_some(last));
         // An image planned that never left recorded nothing on the card: what the tables say
         // unchanged was never drawn.
-        if core::mem::take(&mut state.planned) && before.lost.is_some() {
+        if core::mem::take(&mut state.planned) && !ran {
             state.plan.forget_all();
         }
         state.images += 1;
