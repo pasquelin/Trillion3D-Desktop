@@ -108,7 +108,7 @@ pub fn image_of_currents(
         access,
         slot,
         claims: Arc::default(),
-        extent: OutputExtent::new(extent),
+        extent: OutputExtent::new(extent, Arc::default()),
         images_in_flight: 1,
         neutral: NEUTRAL,
         switches: PlanSwitches {

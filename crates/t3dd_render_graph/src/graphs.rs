@@ -1324,7 +1324,7 @@ impl RenderGraphs {
             return Err(RenderGraphError::NameTaken { name: desc.name });
         }
         let output = Output {
-            extent: OutputExtent::new(desc.extent),
+            extent: OutputExtent::new(desc.extent, Arc::clone(&self.service)),
             desc,
             hooks,
             sets: Arc::default(),

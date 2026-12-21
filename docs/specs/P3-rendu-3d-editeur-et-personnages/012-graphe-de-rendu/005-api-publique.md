@@ -387,4 +387,5 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    sans forme* (interrompue, annulée par une commande, refusée pour de bon par l'ordonnanceur) : `failure` rend
    `render_graph.compile_interrupted`, le possesseur est réveillé et `render_graph.compile_failed` part. La forme en place
    reste. Le module ne le dit pas quand il annule lui-même pour une demande plus neuve, ni quand la fenêtre de chargement
-   relance la compilation (R2.4)
+   relance la compilation (R2.4). (t) *L'étendue écrite* (`OutputExtent::write`) demande le service du module si elle
+   change : sans cela, une fenêtre agrandie garderait la capacité d'avant jusqu'à une autre demande

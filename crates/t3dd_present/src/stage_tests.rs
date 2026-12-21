@@ -2923,7 +2923,7 @@ fn a_window_resized_compiles_nothing() {
         let _ = bench.timed_resize(window, &shared, size);
     }
     assert!(
-        bench.presents_more(window, &shared, 1),
+        bench.presents_more(window, &shared, IMAGES),
         "presents at its last size"
     );
     let facts = bench.graph_facts(window);

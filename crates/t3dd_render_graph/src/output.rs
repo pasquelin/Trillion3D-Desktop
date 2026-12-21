@@ -4,7 +4,7 @@
 //! how the last image of the output ended, whatever form drew it (R5.4).
 
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{NameKey, PERMILLE, pair_of_word, word_of_pair};
 use t3dd_gpu::{EXTENT_AXES, ImageAccess, ImageShortfall, ImageTapesOutcome, ImageTapesReport};
@@ -19,22 +19,36 @@ const SIDES: u64 = 2;
 /// The extent of an output: one atomic word, written by its owner at any time, read by the plan
 /// of each image.
 #[derive(Clone, Debug, Default)]
-pub struct OutputExtent(Arc<AtomicU64>);
+pub struct OutputExtent {
+    word: Arc<AtomicU64>,
+    /// The service of the module, once it is known.
+    service: Arc<OnceLock<ServiceRequester>>,
+}
 
 impl OutputExtent {
-    /// An extent of `extent`.
-    pub fn new(extent: [u32; EXTENT_AXES]) -> Self {
-        Self(Arc::new(AtomicU64::new(word_of_pair(extent))))
+    /// An extent of `extent`, that asks `service` as it changes.
+    pub fn new(extent: [u32; EXTENT_AXES], service: Arc<OnceLock<ServiceRequester>>) -> Self {
+        Self {
+            word: Arc::new(AtomicU64::new(word_of_pair(extent))),
+            service,
+        }
     }
 
-    /// Writes the extent: read at the next image.
+    /// Writes the extent: read at the next image. Another extent asks the point of service of the
+    /// module, which compiles a form past its capacity: nothing else would ask it for a window
+    /// that grows. Two atomic operations, never a wait.
     pub fn write(&self, extent: [u32; EXTENT_AXES]) {
-        self.0.store(word_of_pair(extent), Ordering::Release);
+        let extent = word_of_pair(extent);
+        if self.word.swap(extent, Ordering::AcqRel) != extent
+            && let Some(service) = self.service.get()
+        {
+            service.request();
+        }
     }
 
     /// The extent last written.
     pub fn read(&self) -> [u32; EXTENT_AXES] {
-        pair_of_word(self.0.load(Ordering::Acquire))
+        pair_of_word(self.word.load(Ordering::Acquire))
     }
 }
 
