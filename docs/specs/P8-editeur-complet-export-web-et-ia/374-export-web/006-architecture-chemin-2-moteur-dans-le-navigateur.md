@@ -251,7 +251,7 @@ classe des limites, et un hôte sans règle qui s'applique prend le plus petit b
 - La boucle vit dans le Worker du moteur, sur son `requestAnimationFrame` (Chrome 69, Firefox 99,
   Safari 16.4, `002` R24). Repli rare : sans lui, le fil principal envoie le battement.
 - Entrées lues avant la simulation ; heure d'affichage non demandée (le navigateur cadence).
-- **D16** : quand le moteur dort (`frame.md`), l'hôte ne réarme plus la boucle ; une entrée, un message ou
+- **D16** : quand le moteur dort (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), l'hôte ne réarme plus la boucle ; une entrée, un message ou
   un minuteur du moteur la réarme. Onglet caché : boucle arrêtée, son suspendu, partie en pause selon
   `project.web.pause_when_hidden` (défaut `true`).
 - MCP et UTCP en développement : un pont de l'hôte sur le fil `t3dd.link.v1` (commandes §3.18.8), par le
