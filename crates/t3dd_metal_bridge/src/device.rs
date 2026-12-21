@@ -619,7 +619,7 @@ pub struct BridgeDevice {
     /// (§3.9; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lines 3 (f) and 5 (d)).
     access: crate::access::AccessHome,
     /// What the making of pipelines keeps: the capabilities the device carries, read once here
-    /// (P119), and the compiler of Metal 4, made at the first pipeline (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3 (a)).
+    /// (P119), the state of a draw without a state of depth, and the compiler of Metal 4, made at the first pipeline (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3 (a)).
     pipelines: crate::pipeline::PipelineHome,
 }
 
@@ -3985,8 +3985,9 @@ pub(crate) mod tests {
     /// `device_dropped_with_work_in_flight_frees_nothing_early` (F3, P4): a device destroyed while
     /// the GPU runs a batch that copies its buffers waits once for the end: done before, or
     /// during the wait, the buffers are given back, and, done before, the heap they are placed in
-    /// once its creator, which outlives the device, is let go; held past the wait, they and the
-    /// heap are kept until the end of the process, and counted: the residency set once, by the
+    /// once its creator, which outlives the device, is let go; held past the wait, they, the heap
+    /// and the state of a draw without a state of depth are kept until the end of the process, and
+    /// counted: the residency set once, by the
     /// service point let go, and the heap once, by its creator let go, nothing kept otherwise. The
     /// thread that lets the GPU go does it once it sees the watcher refused (step 1 of the
     /// destruction): no delay decides. On each path.
