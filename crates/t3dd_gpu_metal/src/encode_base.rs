@@ -269,8 +269,8 @@ struct HeldRing {
     /// For each slot, set when this realization took the command that writes it, encoded or
     /// skipped, and taken off when the slot is read, given up, or said never written: a slot
     /// the boundary holds free while its mark is set was never written, its command skipped at
-    /// the encoding or its batch thrown away. The boundary does not know either (`docs/design/
-    /// gpu.md` `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 15 (a)).
+    /// the encoding or its batch thrown away. The boundary does not know either (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
+    /// ` `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 15 (a)).
     asked: Box<[AtomicBool]>,
 }
 

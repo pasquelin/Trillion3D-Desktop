@@ -224,8 +224,8 @@ impl FixedRecord for CallRecordEntry {
 
 /// The fixed record of one job started at the gate, in the ring of the starts of its source:
 /// no size that varies, no reference, nine words. Its date is the cut it saw of the record of
-/// its track and of the global record, each in the ring that gave it (docs/design/
-/// commandes.md, §3.8.3).
+/// its track and of the global record, each in the ring that gave it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md
+/// , §3.8.3).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct JobStart {
     /// Its number in the source.

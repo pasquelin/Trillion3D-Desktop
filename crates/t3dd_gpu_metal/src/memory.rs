@@ -532,8 +532,8 @@ impl ObjectBackend for MetalDevice {
             let report = service.service(self.bridge()).ok();
             let made_ready = made_ready_by(&self.awaiting_ready, taken, report.is_some());
             self.rings.release_pending(self.bridge(), service);
-            // The reserves of image a growth of the workers asked, off the image (`docs/design/
-            // gpu.md` `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4): refused, the parts made are
+            // The reserves of image a growth of the workers asked, off the image (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
+            // ` `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4): refused, the parts made are
             // kept, the image takes those, encoded more in series, and the layer says it.
             ServiceNote {
                 growth_refused: self.image_cases.grow(

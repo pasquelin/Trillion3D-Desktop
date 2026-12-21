@@ -1,5 +1,5 @@
-//! The gate of a registry in the same process, as the MCP surface sees it (docs/design/
-//! commandes.md, §3.12.2): what a host that is never a game serves MCP
+//! The gate of a registry in the same process, as the MCP surface sees it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md
+//! , §3.12.2): what a host that is never a game serves MCP
 //! with, on its own standard input and output.
 //!
 //! A call goes through the one gate (`Registry::call`) with the source of the connection: of

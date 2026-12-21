@@ -577,8 +577,8 @@ impl Envelope {
         }
     }
 
-    /// The envelope made new for the call `invocation`, without an allocation (docs/design/
-    /// commandes.md, §3.5.1): every field takes the value [`Envelope::new`] gives
+    /// The envelope made new for the call `invocation`, without an allocation (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md
+    /// , §3.5.1): every field takes the value [`Envelope::new`] gives
     /// it; what it held goes; its kept boxes stay.
     pub(crate) fn renew(
         &mut self,

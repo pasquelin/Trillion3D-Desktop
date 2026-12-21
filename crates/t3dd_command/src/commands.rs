@@ -315,8 +315,8 @@ mod declared {
             });
         }
         // The commands the providers outside the host inscribed, after those of the host, in
-        // the order of their names: of no module, available while inscribed (docs/design/
-        // commandes.md, §3.14.1).
+        // the order of their names: of no module, available while inscribed (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md
+        // , §3.14.1).
         #[cfg(feature = "federation")]
         if page.next_cursor == 0
             && args.module.as_deref().is_none_or(str::is_empty)

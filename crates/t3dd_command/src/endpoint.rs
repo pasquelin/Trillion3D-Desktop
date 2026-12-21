@@ -1211,8 +1211,8 @@ impl CallSource {
         self.args_log.read(envelope.args_ref)
     }
 
-    /// Gives back `envelope`, read, for a call of this source to come (docs/design/
-    /// commandes.md, §3.5.1): kept with its boxes, so that a call of the same
+    /// Gives back `envelope`, read, for a call of this source to come (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md
+    /// , §3.5.1): kept with its boxes, so that a call of the same
     /// command allocates nothing. An envelope of another source, or one past the reserve, is
     /// let go and counted (`ReserveCounts::dropped`): a fault of the caller, not of the
     /// registry. A source that never gives back keeps no reserve.

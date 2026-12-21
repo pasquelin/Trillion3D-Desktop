@@ -741,8 +741,8 @@ fn subscription_of(envelope: &crate::envelope::Envelope) -> Outcome<u64> {
         .subscription)
 }
 
-/// `event.subscribe` and `event.unsubscribe` are of the class `observe` (docs/design/
-/// commandes.md, §3.12.2, DEC-244), as `command.list` says: an agent granted
+/// `event.subscribe` and `event.unsubscribe` are of the class `observe` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md
+/// , §3.12.2, DEC-244), as `command.list` says: an agent granted
 /// `observe` alone subscribes for its own reading without a person, and ends its subscription.
 /// Fault posed: either declared `control` → `command.list` says `control`, and the call waits for
 /// a person (`command.needs_confirmation`).

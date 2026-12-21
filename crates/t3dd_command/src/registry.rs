@@ -284,8 +284,8 @@ pub(crate) struct TrackInbound {
     /// that sees it leaves the queue to the opening.
     pub(crate) opening: AtomicBool,
     pub(crate) players: PublishedPlayers,
-    /// The changes of players dated for a group the track has still to apply (docs/design/
-    /// commandes.md, §5): made with the places of its players, at the
+    /// The changes of players dated for a group the track has still to apply (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/011-commandes-modele-d-execution.md
+    /// , §5): made with the places of its players, at the
     /// first opening of the place, as `players`.
     #[cfg(feature = "paired-tracks")]
     pub(crate) dated_changes: crate::play::DatedChanges,

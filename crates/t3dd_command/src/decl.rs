@@ -368,8 +368,8 @@ pub type PlayFn = fn(&dyn Reflect, &mut dyn Reflect, &mut PlayCtx<'_>) -> Handle
 /// One step of a background job: called again while it answers `JobStep::Continue`.
 pub type JobFn =
     fn(&dyn Reflect, &mut dyn Reflect, &mut JobCtx<'_>) -> Result<JobStep, CommandError>;
-/// The end of a background job applied at the boundary of its track (docs/design/
-/// commandes.md §3.7.1): what the job made, in its result, applied to the world and the
+/// The end of a background job applied at the boundary of its track (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md
+/// §3.7.1): what the job made, in its result, applied to the world and the
 /// documents; `JobStep::Continue` goes on at the next boundary, still one step.
 pub type ApplyFn =
     fn(&dyn Reflect, &mut dyn Reflect, &mut EditCtx<'_>) -> Result<JobStep, CommandError>;
