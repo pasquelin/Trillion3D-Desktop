@@ -4,7 +4,7 @@
 //! A source met for the first time is listed to be built in the background; until then its record
 //! on the card holds no meshlet, so its instances draw nothing, and are counted.
 
-use t3dd_base::ErrorCode;
+use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
 use t3dd_collections::FastMap;
 
 use crate::component::MeshShape;
@@ -22,8 +22,8 @@ pub enum MeshState {
     Unregistered,
     /// A shape to build, in the background.
     Wanted(MeshShape),
-    /// Being built.
-    Building,
+    /// This shape is being built, or its geometry is on its way to the card.
+    Building(MeshShape),
     /// On the card.
     Ready,
     /// Not built, and why.
@@ -41,9 +41,39 @@ pub struct MeshEntry {
     pub record: MeshRecord,
     /// The instances that name it, one more for a name registered.
     pub users: u32,
-    registered: bool,
+    /// The name it is registered under.
+    registered: Option<NameKey>,
     /// Whether it is listed among those nobody uses.
     idle: bool,
+}
+
+impl MeshEntry {
+    /// Whether the build of `work` is the one it waits for: a name may have been given another
+    /// shape since.
+    pub fn is_built_from(&self, work: &MeshWork) -> bool {
+        self.state == MeshState::Building(work.shape)
+    }
+}
+
+/// Why a name was not registered.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RegisterRefused {
+    /// The table is full until the next point of service: asked again there.
+    Full,
+    /// Another name has the same fingerprint: the instances of both would show one mesh.
+    SameFingerprint {
+        /// That name.
+        held: NameKey,
+    },
+}
+
+impl HasErrorCode for RegisterRefused {
+    fn code(&self) -> ErrorCode {
+        match self {
+            Self::Full => crate::codes::MESH_TABLE_FULL,
+            Self::SameFingerprint { .. } => crate::codes::MESH_NAME_FINGERPRINT,
+        }
+    }
 }
 
 /// A mesh handed to the background: its place, and the shape to build.
@@ -179,7 +209,7 @@ impl MeshTable {
                 state,
                 record: MeshRecord::default(),
                 users: 0,
-                registered: false,
+                registered: None,
                 idle: false,
             });
         }
@@ -191,23 +221,45 @@ impl MeshTable {
         Some(mesh)
     }
 
-    /// Registers `shape` under the name `key` says, or gives it another shape. Its place; `None`
-    /// when the table is full. Off the image.
-    pub fn register(&mut self, key: MeshKey, shape: MeshShape) -> Option<u32> {
-        let mesh = match self.ranks.get(&key) {
-            Some(mesh) => *mesh,
-            None => self.enter(key)?,
+    /// Registers `shape` under `name`, or gives the name another shape. Its place. Off the image.
+    ///
+    /// # Errors
+    ///
+    /// The table full; another name of the same fingerprint, nothing changed.
+    pub fn register(&mut self, name: NameKey, shape: MeshShape) -> Result<u32, RegisterRefused> {
+        self.register_at(MeshKey::of_name(name), name, shape)
+    }
+
+    /// The same, the fingerprint of the name being `key`.
+    fn register_at(
+        &mut self,
+        key: MeshKey,
+        name: NameKey,
+        shape: MeshShape,
+    ) -> Result<u32, RegisterRefused> {
+        let held = self.ranks.get(&key).copied();
+        let mesh = match held {
+            Some(mesh) => mesh,
+            None => self.enter(key).ok_or(RegisterRefused::Full)?,
         };
-        let entry = self.entries.get_mut(at(mesh))?.as_mut()?;
-        entry.state = MeshState::Wanted(shape);
-        if !entry.registered {
-            entry.registered = true;
-            entry.users = entry.users.saturating_add(1);
+        let entry = self
+            .entries
+            .get_mut(at(mesh))
+            .and_then(Option::as_mut)
+            .ok_or(RegisterRefused::Full)?;
+        match entry.registered {
+            Some(held) if held != name => return Err(RegisterRefused::SameFingerprint { held }),
+            Some(_) => {}
+            None => {
+                entry.registered = Some(name);
+                entry.users = entry.users.saturating_add(1);
+            }
         }
+        entry.state = MeshState::Wanted(shape);
         if !self.wanted.contains(&mesh) {
             self.wanted.push(mesh);
         }
-        Some(mesh)
+        Ok(mesh)
     }
 
     /// Hands the meshes to build to `f`, each now being built. Off the image.
@@ -216,7 +268,7 @@ impl MeshTable {
             if let Some(Some(entry)) = self.entries.get_mut(at(mesh))
                 && let MeshState::Wanted(shape) = entry.state
             {
-                entry.state = MeshState::Building;
+                entry.state = MeshState::Building(shape);
                 f(MeshWork { mesh, shape });
             }
         }
@@ -228,7 +280,7 @@ impl MeshTable {
         let Some(Some(entry)) = self.entries.get_mut(at(mesh)) else {
             return false;
         };
-        if entry.state != MeshState::Building {
+        if !matches!(entry.state, MeshState::Building(_)) {
             return false;
         }
         match end {
@@ -257,7 +309,7 @@ impl MeshTable {
             let Some(entry) = place else { continue };
             entry.idle = false;
             // A build under way ends in its place: it leaves at a later point of service.
-            if entry.users > 0 || entry.state == MeshState::Building {
+            if entry.users > 0 || matches!(entry.state, MeshState::Building(_)) {
                 continue;
             }
             f(mesh, entry);
@@ -357,5 +409,31 @@ mod tests {
         assert_eq!(meshes.refused(), 1);
         meshes.release_through(1);
         assert_eq!(meshes.acquire(key(2.0)), mesh);
+    }
+
+    /// Two names of one fingerprint never share a mesh; one name takes another shape. Fault to see
+    /// failing: the name not compared, the second one replacing the shape of the first.
+    #[test]
+    fn a_name_of_the_same_fingerprint_is_refused() {
+        let (Ok(first), Ok(second)) = (NameKey::new("rock"), NameKey::new("tree")) else {
+            panic!("two names");
+        };
+        let mut table = MeshTable::default();
+        table.grow(4);
+        let key = MeshKey::of_name(first);
+        let shape = MeshShape::sphere(1.0);
+        let Ok(mesh) = table.register(first, shape) else {
+            panic!("a name in an empty table");
+        };
+        assert_eq!(
+            table.register_at(key, second, MeshShape::sphere(2.0)),
+            Err(RegisterRefused::SameFingerprint { held: first })
+        );
+        assert_eq!(
+            table.get(mesh).map(|entry| entry.state),
+            Some(MeshState::Wanted(shape))
+        );
+        assert_eq!(table.register(first, MeshShape::sphere(3.0)), Ok(mesh));
+        assert_eq!(table.get(mesh).map(|entry| entry.users), Some(1));
     }
 }

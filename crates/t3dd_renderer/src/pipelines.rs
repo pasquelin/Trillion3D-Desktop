@@ -226,7 +226,10 @@ mod tests {
             let rank = RECIPES.iter().position(|held| held.name == recipe.name);
             let rank = t3dd_base::saturated_u32(rank.unwrap_or(usize::MAX));
             if rank < self.made {
-                Ok(PipelineId::from_raw(RawHandle::new(rank, core::num::NonZeroU32::MIN)))
+                Ok(PipelineId::from_raw(RawHandle::new(
+                    rank,
+                    core::num::NonZeroU32::MIN,
+                )))
             } else {
                 Err(ShaderError::UnknownRecipe)
             }

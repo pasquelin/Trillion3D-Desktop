@@ -206,11 +206,11 @@ impl StepRoom {
         self.records
     }
 
-    /// Notes what the image of `plan` lost.
-    pub fn note(&mut self, plan: &StepPlan) {
-        if plan.lost() > 0 {
-            self.lost = self.lost.saturating_add(plan.lost());
-            self.wanted = self.wanted.max(plan.wanted());
+    /// Notes that an image that asked `wanted` records lost `lost` of them.
+    pub fn note(&mut self, lost: u64, wanted: u64) {
+        if lost > 0 {
+            self.lost = self.lost.saturating_add(lost);
+            self.wanted = self.wanted.max(wanted);
         }
     }
 
@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(room.serve(10, 250, &mut |_| true).grown, Some(10));
         let plan = plan_of(&steps, 10, room.records());
         assert_eq!((plan.records(), plan.lost()), (10, 90));
-        room.note(&plan);
+        room.note(plan.lost(), plan.wanted());
         let refused = room.serve(10, 250, &mut |_| false);
         assert!(refused.over_budget && !refused.republish);
         let again = room.serve(10, 250, &mut |_| false);

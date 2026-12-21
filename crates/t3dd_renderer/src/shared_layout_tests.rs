@@ -496,6 +496,11 @@ fn the_recipes_are_those_of_the_manifest() {
             assert!(text.contains(&format!("name = \"{entry}\"")), "{entry}");
         }
         let precise = recipe.name == "render.cull_instances";
-        assert_eq!(text.contains("math = \"precise\""), precise, "{}", recipe.name);
+        assert_eq!(
+            text.contains("math = \"precise\""),
+            precise,
+            "{}",
+            recipe.name
+        );
     }
 }

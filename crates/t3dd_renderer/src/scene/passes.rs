@@ -1,0 +1,420 @@
+//! The section of the scene, once in the contribution of an output: the arrays that changed sent,
+//! then the placements of the steps written over the last state of the instances
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/003-architecture.md` §3.6,
+//! R2.11 to R2.20).
+//!
+//! Where the memory is shared, `scene_apply` reads the records in the upload ring; elsewhere
+//! `scene_upload` copies them to a buffer of the card first. One shader for both.
+
+use std::sync::Arc;
+
+use t3dd_base::ErrorCode;
+use t3dd_frame::publish::{TRANSFORM_RECORD_BYTES, TransformRecord};
+use t3dd_gpu::{AccessMask, BufferCopy, BufferRange, GpuError, PipelineId, StageMask, SyncCut};
+use t3dd_render_graph::{
+    BufferRead, BufferReadWrite, DeclaredBuffer, DeclaredBufferDesc, DeclaredResource, ImageFacts,
+    ImportedBuffer, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault, Stamp, Use,
+    UseToken,
+};
+
+use crate::codes::{SCENE_NOT_THERE, SCENE_REPLACED};
+use crate::scene::array::CardArray;
+use crate::scene::at;
+use crate::scene::card::Generation;
+use crate::scene::lot::{ImageLot, SceneLink};
+use crate::scene::step_records::StepUnit;
+use crate::shaders::generated::{PlacementMove, SceneApplyPush};
+use crate::view::passes::{SAME_COMMANDS, begin, fault, grid, names, of_rank};
+
+/// Fixed (format): the records a group of `apply_moves` and `apply_steps` writes.
+const GROUP_RECORDS: u32 = 64;
+/// Fixed (format): the bytes of a word of a shader.
+const WORD_BYTES: u32 = 4;
+
+/// What a write of a dispatch waits for before the next one reads or writes the same places.
+const AFTER_WRITES: SyncCut = SyncCut::Stages {
+    before: StageMask::COMPUTE,
+    after: StageMask::COMPUTE,
+    before_access: AccessMask::SHADER_WRITE,
+    after_access: AccessMask::SHADER_READ.with(AccessMask::SHADER_WRITE),
+};
+
+/// The pipelines of the section of the scene, made at the loading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScenePipelines {
+    /// `apply_moves`.
+    pub apply_moves: PipelineId,
+    /// `apply_steps`.
+    pub apply_steps: PipelineId,
+}
+
+/// What the section of a scene is declared with. Another one asks a new contribution, off the
+/// image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SceneShape {
+    /// The rank of the world among those its output shows.
+    pub world: u32,
+    /// Whether the memory of the card is the processor's (`gpu.unified_memory`).
+    pub unified: bool,
+    /// The records of placement an image may hold.
+    pub step_records: u32,
+    /// `render.scene.upload_unit_slots`.
+    pub unit_records: u32,
+}
+
+impl SceneShape {
+    /// The units an image may hold, at least one.
+    fn units(&self) -> u32 {
+        self.step_records.div_ceil(self.unit_records.max(1)).max(1)
+    }
+}
+
+/// The part of `units` the items `items` of a pass that declares `most` of them take: contiguous,
+/// each unit in one part whatever their count.
+fn share(items: &core::ops::Range<u32>, most: u32, units: &[StepUnit]) -> core::ops::Range<usize> {
+    let count = t3dd_base::saturated_u64(units.len());
+    let of = |item: u32| {
+        let first = count * u64::from(item.min(most)) / u64::from(most.max(1));
+        at(t3dd_base::saturated_u32_of(first))
+    };
+    of(items.start)..of(items.end)
+}
+
+/// The refusal of a code of the render.
+fn refusal(code: ErrorCode) -> RecordFault {
+    RecordFault { code }
+}
+
+/// Reads the lot of the image, which must be written for arrays the pass knows: a contribution
+/// declared with older ones shows the image before, until the graph takes the one that follows.
+fn with_lot(
+    link: &SceneLink,
+    generation: &Generation,
+    work: impl FnOnce(&ImageLot) -> Result<(), RecordFault>,
+) -> Result<(), RecordFault> {
+    let done = link.lots.read(|lot| {
+        if lot.generation > generation.serial {
+            return Err(refusal(SCENE_REPLACED));
+        }
+        work(lot)
+    });
+    done.unwrap_or(Err(refusal(SCENE_NOT_THERE)))
+}
+
+/// The bytes of `values` put in the upload ring; `None` when it has no room left.
+fn put_in_ring(
+    ctx: &mut PassContext<'_>,
+    bytes: &[u8],
+) -> Result<Option<BufferRange>, RecordFault> {
+    let mut written = Ok(());
+    let range = ctx.recorder().upload(bytes.len(), &mut |ring| {
+        written = ring.write(0, bytes);
+    });
+    match range {
+        Ok(range) => {
+            written.map_err(fault)?;
+            Ok(Some(range))
+        }
+        Err(GpuError::UploadFull { .. }) => Ok(None),
+        Err(error) => Err(fault(error)),
+    }
+}
+
+/// The arrays sent, by differences; where the memory is not shared, the records of the steps too.
+struct UploadPass {
+    link: Arc<SceneLink>,
+    generation: Arc<Generation>,
+    arrays: Box<[Arc<CardArray>]>,
+    /// The units the pass declares, and the buffer of the records, where the memory is not shared.
+    records: Option<(u32, UseToken)>,
+}
+
+impl UploadPass {
+    fn units(
+        &self,
+        ctx: &mut PassContext<'_>,
+        items: &core::ops::Range<u32>,
+        (most, records): (u32, UseToken),
+    ) -> Result<(), RecordFault> {
+        let Some(to) = ctx.buffer(records) else {
+            return Err(refusal(SCENE_NOT_THERE));
+        };
+        with_lot(&self.link, &self.generation, |lot| {
+            let units = lot.plan.units();
+            for unit in units.get(share(items, most, units)).unwrap_or(&[]) {
+                let bytes = bytemuck::cast_slice(lot.records_of(unit));
+                match put_in_ring(ctx, bytes)? {
+                    Some(from) => ctx.recorder().copy_buffer(&BufferCopy {
+                        from,
+                        to,
+                        to_offset: u64::from(unit.first)
+                            * t3dd_base::saturated_u64(TRANSFORM_RECORD_BYTES),
+                    }),
+                    None => self.link.note_refused(unit.count),
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+impl PassRecord for UploadPass {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        if self.link.uploads() || (self.records.is_some() && has_work(&self.link)) {
+            Stamp::ALWAYS
+        } else {
+            SAME_COMMANDS
+        }
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        let _zone = t3dd_profiling::cpu_zone!("render.scene.upload");
+        let arrays = t3dd_base::saturated_u32(self.arrays.len());
+        for array in items.start..items.end.min(arrays) {
+            if let Some(array) = self.arrays.get(at(array)) {
+                let sent = array.send(ctx.recorder());
+                sent.ok_or_else(|| refusal(SCENE_NOT_THERE))?
+                    .map_err(fault)?;
+            }
+        }
+        match self.records {
+            Some(records) if items.end > arrays => {
+                let items = items.start.saturating_sub(arrays)..items.end - arrays;
+                self.units(ctx, &items, records)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Whether the lot of the image has something for `scene_apply`.
+fn has_work(link: &SceneLink) -> bool {
+    // Not there: recorded, which says why.
+    link.lots.read(ImageLot::has_work).unwrap_or(true)
+}
+
+/// The placements of the steps written over the last state of the instances.
+struct ApplyPass {
+    link: Arc<SceneLink>,
+    generation: Arc<Generation>,
+    pipelines: ScenePipelines,
+    units: u32,
+    scene: BufferReadWrite,
+    /// The buffer of the records, where the memory is not shared.
+    records: Option<BufferRead>,
+}
+
+impl ApplyPass {
+    /// Records a dispatch over `count` records from the word `word` of the buffer `buffer`.
+    fn dispatch(
+        &self,
+        ctx: &mut PassContext<'_>,
+        pipeline: PipelineId,
+        [buffer, word]: [u32; 2],
+        count: u32,
+    ) -> Result<(), RecordFault> {
+        let groups = grid(count.div_ceil(GROUP_RECORDS));
+        let push = SceneApplyPush {
+            scene: ctx.bind(self.scene.token()).0,
+            records: buffer,
+            records_word: word,
+            count,
+            grid_width: groups[0],
+            ..SceneApplyPush::default()
+        };
+        begin(ctx, pipeline, &push)?;
+        ctx.recorder().dispatch(groups);
+        Ok(())
+    }
+
+    /// Where a shader reads `range` of the upload ring: its buffer, its first word.
+    fn in_ring(ctx: &mut PassContext<'_>, range: &BufferRange) -> Result<[u32; 2], RecordFault> {
+        let span = ctx.recorder().upload_span(range).map_err(fault)?;
+        Ok([span.index.0, span.offset / WORD_BYTES])
+    }
+
+    /// The moves: the places new to the card take their first placement.
+    fn moves(&self, ctx: &mut PassContext<'_>, moves: &[PlacementMove]) -> Result<(), RecordFault> {
+        if moves.is_empty() {
+            return Ok(());
+        }
+        // Without them an instance would show where another one was: the image is given up rather.
+        let range = put_in_ring(ctx, bytemuck::cast_slice(moves))?
+            .ok_or_else(|| refusal(t3dd_gpu::codes::UPLOAD_FULL))?;
+        let span = Self::in_ring(ctx, &range)?;
+        let count = t3dd_base::saturated_u32(moves.len());
+        self.dispatch(ctx, self.pipelines.apply_moves, span, count)
+    }
+
+    /// One unit of a step.
+    fn unit(
+        &self,
+        ctx: &mut PassContext<'_>,
+        unit: &StepUnit,
+        records: &[TransformRecord],
+    ) -> Result<(), RecordFault> {
+        let span = match self.records {
+            Some(buffer) => {
+                let words = t3dd_base::saturated_u32(TRANSFORM_RECORD_BYTES) / WORD_BYTES;
+                [ctx.bind(buffer.token()).0, unit.first * words]
+            }
+            None => match put_in_ring(ctx, bytemuck::cast_slice(records))? {
+                Some(range) => Self::in_ring(ctx, &range)?,
+                None => {
+                    self.link.note_refused(unit.count);
+                    return Ok(());
+                }
+            },
+        };
+        self.dispatch(ctx, self.pipelines.apply_steps, span, unit.count)
+    }
+}
+
+impl PassRecord for ApplyPass {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        // Recorded with the arrays too: it says the image carried them.
+        if self.link.uploads() || has_work(&self.link) {
+            Stamp::ALWAYS
+        } else {
+            SAME_COMMANDS
+        }
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        let _zone = t3dd_profiling::cpu_zone!("render.scene.apply");
+        with_lot(&self.link, &self.generation, |lot| {
+            if items.start == 0 {
+                self.moves(ctx, &lot.moves)?;
+            }
+            let units = lot.plan.units();
+            let part = share(&items, self.units, units);
+            for (rank, unit) in units.iter().enumerate().skip(part.start).take(part.len()) {
+                // The moves come before every step, whichever task records them.
+                if unit.cut || (rank == 0 && !lot.moves.is_empty()) {
+                    ctx.recorder().cuts(&[AFTER_WRITES]);
+                }
+                self.unit(ctx, unit, lot.records_of(unit))?;
+            }
+            if items.start == 0 {
+                self.link.note_applied(lot.serial, self.generation.serial);
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Declares the section of the scene, first of the contribution of an output: the arrays of
+/// `generation` imported, sent, then the steps applied. The table it gives stands for them all.
+/// Off the image.
+pub fn declare_scene(
+    set: &mut PassSetBuilder,
+    shape: &SceneShape,
+    generation: &Arc<Generation>,
+    link: &Arc<SceneLink>,
+    pipelines: &ScenePipelines,
+) -> DeclaredBuffer {
+    const COMPUTE: ReadStage = ReadStage::Compute;
+    // Read by the passes of the image before, in any shader; left the same way.
+    let read = Use::StorageRead(ReadStage::Any);
+    let named = |name| of_rank(name, shape.world);
+    let arrays: Box<[Arc<CardArray>]> = generation.written().map(Arc::clone).collect();
+    let mut import = |rank: usize, array: &CardArray| {
+        let from = ImportedBuffer::Fixed {
+            buffer: array.buffer(),
+            version: array.version(),
+        };
+        // From one, so that the first array of the second world has not the name of the second
+        // array of the first one.
+        let rank = t3dd_base::saturated_u32(rank).saturating_add(1);
+        let name = named(of_rank(names::SCENE_ARRAY, rank));
+        set.import_buffer(name, from, read, read)
+    };
+    let imported: Vec<DeclaredBuffer> = arrays
+        .iter()
+        .enumerate()
+        .map(|(rank, array)| import(rank, array))
+        .collect();
+    let waiting = import(arrays.len(), &generation.waiting);
+    // The table comes first among the arrays written.
+    let table = imported.first().copied().unwrap_or(waiting);
+    let units = shape.units();
+    let records = (!shape.unified).then(|| {
+        set.buffer(
+            named(names::STEP_RECORDS),
+            &DeclaredBufferDesc {
+                bytes: u64::from(shape.step_records.max(1))
+                    * t3dd_base::saturated_u64(TRANSFORM_RECORD_BYTES),
+            },
+        )
+    });
+
+    let mut pass = set.pass(named(names::SCENE_UPLOAD_PASS));
+    for buffer in &imported {
+        pass.copy_to(DeclaredResource::Buffer(*buffer));
+    }
+    let written = records.map(|records| {
+        let token = pass.copy_to(DeclaredResource::Buffer(records)).token();
+        // Only the places the units of the image fill are read.
+        pass.full_write(token);
+        (units, token)
+    });
+    let count = t3dd_base::saturated_u32(arrays.len());
+    pass.splittable(count + written.map_or(0, |(units, _)| units));
+    pass.record(Box::new(UploadPass {
+        link: Arc::clone(link),
+        generation: Arc::clone(generation),
+        arrays,
+        records: written,
+    }));
+
+    let mut pass = set.pass(named(names::SCENE_APPLY_PASS));
+    pass.pipeline(pipelines.apply_moves)
+        .pipeline(pipelines.apply_steps)
+        .splittable(units);
+    let scene = pass.storage_rw_buffer(table, COMPUTE);
+    for buffer in imported.iter().skip(1).chain(core::iter::once(&waiting)) {
+        pass.storage_rw_buffer(*buffer, COMPUTE);
+    }
+    let records = records.map(|records| pass.storage_read_buffer(records, COMPUTE));
+    pass.record(Box::new(ApplyPass {
+        link: Arc::clone(link),
+        generation: Arc::clone(generation),
+        pipelines: *pipelines,
+        units,
+        scene,
+        records,
+    }));
+    table
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every unit is recorded once whatever the parts the graph cuts, and in order. Fault to see
+    /// failing: the end of a part rounded up.
+    #[test]
+    fn each_unit_is_in_one_part() {
+        for count in [0, 1, 5, 8, 13] {
+            let units = vec![StepUnit::default(); count];
+            for parts in 1..=4_u32 {
+                let mut next = 0;
+                for part in 0..parts {
+                    let items = 8 * part / parts..8 * (part + 1) / parts;
+                    let part = share(&items, 8, &units);
+                    assert_eq!(part.start, next);
+                    next = part.end;
+                }
+                assert_eq!(next, count);
+            }
+        }
+    }
+}

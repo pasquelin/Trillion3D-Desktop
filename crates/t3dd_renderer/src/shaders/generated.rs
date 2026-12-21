@@ -429,12 +429,16 @@ pub const RENDER_VIEW_SETUP: RecipeDecl =
     compute("render.view_setup", &[(Stage::Compute, "view_setup")]);
 
 /// The recipe `render.cull_instances`.
-pub const RENDER_CULL_INSTANCES: RecipeDecl =
-    compute("render.cull_instances", &[(Stage::Compute, "cull_instances")]);
+pub const RENDER_CULL_INSTANCES: RecipeDecl = compute(
+    "render.cull_instances",
+    &[(Stage::Compute, "cull_instances")],
+);
 
 /// The recipe `render.write_meshlet_dispatch`.
-pub const RENDER_WRITE_MESHLET_DISPATCH: RecipeDecl =
-    compute("render.write_meshlet_dispatch", &[(Stage::Compute, "write_meshlet_dispatch")]);
+pub const RENDER_WRITE_MESHLET_DISPATCH: RecipeDecl = compute(
+    "render.write_meshlet_dispatch",
+    &[(Stage::Compute, "write_meshlet_dispatch")],
+);
 
 /// The recipe `render.cull_meshlets`.
 pub const RENDER_CULL_MESHLETS: RecipeDecl =

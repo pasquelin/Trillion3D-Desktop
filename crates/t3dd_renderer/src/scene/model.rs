@@ -137,6 +137,36 @@ pub struct Served {
     pub over_budget: bool,
 }
 
+/// How much the arrays of the scene hold, on the processor as on the card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneRoom {
+    /// The slots, whole blocks.
+    pub slots: u32,
+    /// The entities the table has a word for.
+    pub entities: u32,
+    /// The meshes.
+    pub meshes: u32,
+}
+
+impl SceneRoom {
+    /// Whether everything `other` asks fits.
+    pub fn holds(&self, other: &Self) -> bool {
+        self.slots >= other.slots && self.entities >= other.entities && self.meshes >= other.meshes
+    }
+}
+
+/// What the card says of a growth the scene asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Growth {
+    /// The card holds that room already: the scene takes it now.
+    Granted,
+    /// The arrays are on their way to the card: asked again at a later point of service, the scene
+    /// keeping its room until then.
+    Later,
+    /// The memory budget refuses it.
+    Refused,
+}
+
 /// The bytes the scene holds, by array.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneMemory {
@@ -239,6 +269,11 @@ impl SceneModel {
     /// What it counted.
     pub fn counts(&self) -> SceneCounts {
         self.counts
+    }
+
+    /// The last image opened.
+    pub fn image(&self) -> u64 {
+        self.image
     }
 
     /// Its meshes.
@@ -444,6 +479,11 @@ impl SceneModel {
         }
     }
 
+    /// The word of the table of the entities for the entity `index`.
+    pub fn entity_word(&self, index: u32) -> u32 {
+        self.entities.place(index).word()
+    }
+
     /// Whether the card must be told anything besides the placements.
     pub fn has_changes(&self) -> bool {
         !self.listed.is_empty()
@@ -471,18 +511,16 @@ impl SceneModel {
     /// The point of service, the card done with the images up to `done`: the slots that rested
     /// come back, the scene grows when its margin is short and `may_grow` allows the slots it
     /// asks, and the waiting instances get theirs. Off the image: the only place that allocates.
-    pub fn serve(&mut self, done: u64, may_grow: &mut dyn FnMut(u32) -> bool) -> Served {
+    pub fn serve(&mut self, done: u64, may_grow: &mut dyn FnMut(&SceneRoom) -> Growth) -> Served {
         self.slots.release_through(done);
         self.cases.release_through(done);
         self.meshes.release_through(done);
         let mut served = Served::default();
-        self.grow(&mut served, may_grow);
+        let settled = self.grow(&mut served, may_grow);
         served.placed = self.place_waiting();
-        if self.meshes_refused || self.meshes.capacity() == 0 {
-            self.grow_meshes();
-        }
-        // Refused by the budget, nothing is asked again until it grants the growth (R2.14 (e)).
-        if self.slots_lost > 0 && !self.growth_refused {
+        // Refused by the budget or on its way to the card, nothing is asked again until the room is
+        // there (R2.14 (c), (e)).
+        if self.slots_lost > 0 && settled {
             self.slots_lost = 0;
             served.republish = true;
         }
@@ -500,27 +538,63 @@ impl SceneModel {
         live + margin.max(u64::from(self.setup.block_slots))
     }
 
-    /// Adds the blocks the margin asks, the table of the entities and the waiting places.
-    fn grow(&mut self, served: &mut Served, may_grow: &mut dyn FnMut(u32) -> bool) {
-        let block = u64::from(self.setup.block_slots.max(1));
-        let blocks = self.slots_wanted().div_ceil(block);
-        let capacity = t3dd_base::saturated_u32_of(blocks * block);
-        if capacity > self.slots.capacity() {
-            let granted = may_grow(capacity);
-            let refused_before = core::mem::replace(&mut self.growth_refused, !granted);
-            if granted {
-                self.add_blocks(capacity);
-                served.grown = Some(capacity);
-            } else {
-                self.counts.growths_refused = self.counts.growths_refused.saturating_add(1);
-                served.over_budget = !refused_before;
-            }
-        } else {
-            self.growth_refused = false;
+    /// The room the scene has.
+    pub fn room(&self) -> SceneRoom {
+        SceneRoom {
+            slots: self.slots.capacity(),
+            entities: self.entities.capacity(),
+            meshes: self.meshes.capacity(),
         }
-        let entities = self.entities_wanted.max(self.slots.capacity());
-        if entities > self.entities.capacity() {
-            self.entities.grow(entities);
+    }
+
+    /// The room the scene asks: never less than what it has.
+    pub fn room_wanted(&self) -> SceneRoom {
+        let has = self.room();
+        let block = u64::from(self.setup.block_slots.max(1));
+        let slots = t3dd_base::saturated_u32_of(self.slots_wanted().div_ceil(block) * block);
+        let slots = slots.max(has.slots);
+        let meshes = if self.meshes_refused || has.meshes == 0 {
+            has.meshes
+                .saturating_add(self.setup.block_slots.max(self.meshes.refused()))
+        } else {
+            has.meshes
+        };
+        SceneRoom {
+            slots,
+            entities: self.entities_wanted.max(slots).max(has.entities),
+            meshes,
+        }
+    }
+
+    /// Takes the room the scene asks when the card has it. Whether the scene has all it asks.
+    fn grow(
+        &mut self,
+        served: &mut Served,
+        may_grow: &mut dyn FnMut(&SceneRoom) -> Growth,
+    ) -> bool {
+        let wanted = self.room_wanted();
+        let growth = if self.room().holds(&wanted) {
+            Growth::Granted
+        } else {
+            may_grow(&wanted)
+        };
+        let refused = growth == Growth::Refused;
+        let refused_before = core::mem::replace(&mut self.growth_refused, refused);
+        if refused {
+            self.counts.growths_refused = self.counts.growths_refused.saturating_add(1);
+            served.over_budget = !refused_before;
+        }
+        if growth == Growth::Granted {
+            if wanted.slots > self.slots.capacity() {
+                self.add_blocks(wanted.slots);
+                served.grown = Some(wanted.slots);
+            }
+            if wanted.entities > self.entities.capacity() {
+                self.entities.grow(wanted.entities);
+            }
+            if wanted.meshes > self.meshes.capacity() {
+                self.grow_meshes(wanted.meshes);
+            }
         }
         let cases = self.setup.waiting_capacity;
         if cases > self.cases.capacity() {
@@ -531,6 +605,7 @@ impl SceneModel {
         let leaving = at(self.slots.capacity()).saturating_add(at(self.cases.capacity()));
         self.leaving
             .reserve_exact(leaving.saturating_sub(self.leaving.len()));
+        growth == Growth::Granted
     }
 
     /// Adds blocks up to `capacity` slots, each empty.
@@ -578,13 +653,9 @@ impl SceneModel {
         placed
     }
 
-    /// Makes room for more meshes, then asks again for those refused.
-    fn grow_meshes(&mut self) {
-        let wanted = self
-            .meshes
-            .capacity()
-            .saturating_add(self.setup.block_slots.max(self.meshes.refused()));
-        self.meshes.grow(wanted);
+    /// Makes room for `capacity` meshes, then asks again for those refused.
+    fn grow_meshes(&mut self, capacity: u32) {
+        self.meshes.grow(capacity);
         if !core::mem::take(&mut self.meshes_refused) {
             return;
         }

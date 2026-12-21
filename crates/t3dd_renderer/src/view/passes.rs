@@ -15,17 +15,17 @@ use crate::shaders::generated::{CameraBlock, PlainLight};
 /// Fixed (platform): the most groups on one axis of a dispatch, on every card.
 const AXIS_GROUPS: u32 = 65_535;
 /// Fixed (format): the words of the camera, and of the light.
-pub(super) const BLOCK_WORDS: usize = 16;
+pub(crate) const BLOCK_WORDS: usize = 16;
 /// Fixed (format): the stamp of a pass whose commands follow its declaration alone.
-pub(super) const SAME_COMMANDS: Stamp = Stamp(0);
+pub(crate) const SAME_COMMANDS: Stamp = Stamp(0);
 
 /// The names of the passes and of the resources of the views.
-pub(super) mod names {
+pub(crate) mod names {
     use t3dd_base::NameKey;
 
     macro_rules! names {
         ($($name:ident = $text:literal;)+) => {
-            $(pub(in crate::view) const $name: NameKey = match NameKey::new($text) {
+            $(pub(crate) const $name: NameKey = match NameKey::new($text) {
                 Ok(name) => name,
                 Err(_) => panic!("a name of the render follows the rule of the names"),
             };)+
@@ -33,6 +33,10 @@ pub(super) mod names {
     }
 
     names! {
+        SCENE_ARRAY = "render_scene_array";
+        STEP_RECORDS = "render_step_records";
+        SCENE_UPLOAD_PASS = "render_scene_upload";
+        SCENE_APPLY_PASS = "render_scene_apply";
         VIEWS = "render_view_constants";
         COUNTS = "render_cull_counts";
         INSTANCES = "render_visible_instances";
@@ -87,12 +91,12 @@ impl ViewValues {
     }
 
     /// The camera, in words.
-    pub(super) fn camera(&self) -> [u32; BLOCK_WORDS] {
+    pub(crate) fn camera(&self) -> [u32; BLOCK_WORDS] {
         load(&self.camera)
     }
 
     /// The light, in words.
-    pub(super) fn light(&self) -> [u32; BLOCK_WORDS] {
+    pub(crate) fn light(&self) -> [u32; BLOCK_WORDS] {
         load(&self.light)
     }
 }
@@ -110,12 +114,12 @@ fn load(held: &[AtomicU32; BLOCK_WORDS]) -> [u32; BLOCK_WORDS] {
 }
 
 /// What a refusal of the card is for the graph: the pass is skipped, counted, tried again.
-pub(super) fn fault(error: impl HasErrorCode) -> RecordFault {
+pub(crate) fn fault(error: impl HasErrorCode) -> RecordFault {
     RecordFault { code: error.code() }
 }
 
 /// The groups, on a grid of two axes, that hold `groups` groups.
-pub(super) fn grid(groups: u32) -> [u32; 3] {
+pub(crate) fn grid(groups: u32) -> [u32; 3] {
     [
         groups.min(AXIS_GROUPS),
         groups.div_ceil(AXIS_GROUPS).max(1),
@@ -125,7 +129,7 @@ pub(super) fn grid(groups: u32) -> [u32; 3] {
 
 /// Writes `blocks` one after the other in the upload ring for this image: where a shader reads the
 /// first.
-pub(super) fn upload(
+pub(crate) fn upload(
     ctx: &mut PassContext<'_>,
     blocks: impl ExactSizeIterator<Item = [u32; BLOCK_WORDS]>,
 ) -> Result<[u32; 2], RecordFault> {
@@ -150,7 +154,7 @@ pub(super) fn upload(
 }
 
 /// Sets `pipeline` and pushes `block`.
-pub(super) fn begin<P: Pod>(
+pub(crate) fn begin<P: Pod>(
     ctx: &mut PassContext<'_>,
     pipeline: PipelineId,
     block: &P,
@@ -162,7 +166,7 @@ pub(super) fn begin<P: Pod>(
 }
 
 /// The range of the arguments `token` names.
-pub(super) fn arguments(
+pub(crate) fn arguments(
     ctx: &PassContext<'_>,
     token: BufferRead,
 ) -> Result<BufferRange, RecordFault> {
@@ -173,7 +177,7 @@ pub(super) fn arguments(
 
 /// `name` for the view or the world of rank `rank` in its output. A rank whose text does not fit
 /// gives the name of the first one, which the builder refuses as taken.
-pub(super) fn of_rank(name: NameKey, rank: u32) -> NameKey {
+pub(crate) fn of_rank(name: NameKey, rank: u32) -> NameKey {
     if rank == 0 {
         return name;
     }

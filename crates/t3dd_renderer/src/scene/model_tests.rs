@@ -15,7 +15,7 @@ use crate::component::{MeshShape, MeshSource, RenderedMesh};
 const BLOCK: u32 = 8;
 
 /// A budget that grants every growth.
-const GRANT: fn(u32) -> bool = |_| true;
+const GRANT: fn(&SceneRoom) -> Growth = |_| Growth::Granted;
 
 fn scene_with(headroom_permille: u32, waiting_capacity: u32) -> SceneModel {
     let (Ok(records), Ok(sources)) = (
@@ -350,13 +350,35 @@ fn a_refused_growth_is_said_once_and_loses_nothing() {
     let burst: Vec<DrawDelta> = (0..BLOCK * 2).map(add).collect();
     assert!(step(&mut scene, 1, &[], &burst, &[]));
     assert_eq!(scene.counts().lost, u64::from(BLOCK));
-    let refused = scene.serve(1, &mut |_| false);
+    let refused = scene.serve(1, &mut |_| Growth::Refused);
     assert!(refused.over_budget && !refused.republish);
-    let again = scene.serve(1, &mut |_| false);
+    let again = scene.serve(1, &mut |_| Growth::Refused);
     assert!(!again.over_budget && !again.republish);
     let granted = scene.serve(1, &mut { GRANT });
     assert!(granted.republish);
     assert!(scene.capacity() >= BLOCK * 2);
+}
+
+/// The arrays on their way to the card: the scene keeps its room, asks no publication, says no
+/// refusal, and asks once the room is there. Fault to see failing: the publication asked before the
+/// room is there, lost again at each image.
+#[test]
+fn a_growth_on_its_way_waits_without_a_word() {
+    let mut scene = scene_with(0, 0);
+    scene.begin_image(1);
+    let burst: Vec<DrawDelta> = (0..BLOCK * 2).map(add).collect();
+    assert!(step(&mut scene, 1, &[], &burst, &[]));
+    let before = scene.room();
+    let mut asked = SceneRoom::default();
+    let later = scene.serve(1, &mut |room| {
+        asked = *room;
+        Growth::Later
+    });
+    assert!(!later.over_budget && !later.republish);
+    assert_eq!(scene.room(), before);
+    assert_eq!(asked, scene.room_wanted());
+    assert!(scene.serve(1, &mut { GRANT }).republish);
+    assert_eq!(scene.room(), asked);
 }
 
 /// An instance whose mesh is not on the card draws nothing, and is counted. Fault to see failing:

@@ -3,11 +3,16 @@
 //! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/003-architecture.md` §3.4,
 //! §3.5, R2.1 to R2.20).
 
+pub mod array;
+pub mod card;
 pub mod delta;
 pub mod extract;
 pub mod intake;
+pub mod lent;
+pub mod lot;
 pub mod meshes;
 pub mod model;
+pub mod passes;
 pub mod slots;
 pub mod step_records;
 pub mod table;
