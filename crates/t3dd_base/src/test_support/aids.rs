@@ -529,9 +529,111 @@ fn raw_string_end(bytes: &[u8], at: usize) -> Option<Option<usize>> {
     })
 }
 
+/// Fixed (format, the language): what opens a module of tests, as the guards that read a source
+/// look for it.
+const TEST_MODULE_START: &str = "#[cfg(test)]\nmod ";
+
+/// The code of the Rust source `source` as the guards that read sources compare it: without its
+/// lines of comments ([`is_comment_line`]) and its modules of tests (wherever they lie, the code
+/// after them read too), without spaces, so that a call cut over several lines reads whole. The
+/// one writing of that reading, for the guards of the editor and of the tooling.
+pub fn bare_code(source: &str) -> String {
+    let mut body = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(at) = rest.find(TEST_MODULE_START) {
+        body.push_str(&rest[..at]);
+        rest = &rest[at..];
+        rest = &rest[module_end(rest)..];
+    }
+    body.push_str(rest);
+    body.lines()
+        .filter(|line| !is_comment_line(line))
+        .flat_map(|line| line.chars().filter(|one| !one.is_whitespace()))
+        .collect()
+}
+
+/// The byte just past the module that starts `module`: past its semicolon (a module in a file of
+/// its own), or past the brace that closes its first (the braces of its comments, its texts, its
+/// raw texts and its characters in quotes not counted); its end when it is never closed. What
+/// [`bare_code`] passes over, and the guards that leave the modules of tests out of a source.
+pub fn module_end(module: &str) -> usize {
+    // Every sign looked for is ASCII, which no byte of another character is: read by bytes.
+    let bytes = module.as_bytes();
+    let mut depth = 0_usize;
+    let mut at = 0;
+    while let Some(&one) = bytes.get(at) {
+        at += 1;
+        match one {
+            // A comment is not code: passed to the end of its line.
+            b'/' if bytes.get(at) == Some(&b'/') => {
+                at = bytes[at..]
+                    .iter()
+                    .position(|sign| *sign == b'\n')
+                    .map_or(bytes.len(), |end| at + end);
+            }
+            // A raw text (`r"…"`, `r#"…"#`) is not code: passed to its quote and as many `#`,
+            // its `r` included in the count of the end; nothing passed when none opens there or
+            // it is never closed.
+            b'r' => {
+                at += raw_string_end(&bytes[at - 1..], 0)
+                    .flatten()
+                    .map_or(0, |end| end - 1);
+            }
+            // A text is not code: passed to its closing quote, each sign escaped passed over.
+            b'"' => {
+                while let Some(&inner) = bytes.get(at) {
+                    at += if inner == b'\\' { 2 } else { 1 };
+                    if inner == b'"' {
+                        break;
+                    }
+                }
+            }
+            // A character in quotes (`'{'`, `'"'`, `'\''`) is not code: passed whole. A quote
+            // that opens none (a lifetime) is passed alone.
+            b'\'' => {
+                let after = &module[at..];
+                at += match after.as_bytes() {
+                    // Past the sign escaped, to the quote that closes it.
+                    [b'\\', _, rest @ ..] => rest
+                        .iter()
+                        .position(|sign| *sign == b'\'')
+                        .map_or(0, |end| end + 3),
+                    _ => after
+                        .chars()
+                        .next()
+                        .filter(|first| after[first.len_utf8()..].starts_with('\''))
+                        .map_or(0, |first| first.len_utf8() + 1),
+                };
+            }
+            b';' if depth == 0 => return at,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+    }
+    module.len()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_comment_line, without_line_comment};
+    use super::{bare_code, is_comment_line, without_line_comment};
+
+    /// The code after a module of tests in the middle of a file is read; the module, its
+    /// braces and quotes passed over, is not; nor is a comment; the spaces go.
+    #[test]
+    fn the_bare_code_leaves_out_the_comments_and_the_modules_of_tests() {
+        let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    let open = '{';\n    \
+                      let words = \"}}\";\n    let quote = '\\'';\n    // a brace } and a quote \"\n    \
+                      let raw = r#\"}\" } \"#;\n    fn b() { hidden(); }\n}\n\
+                      fn c() {\n    // a comment\n    seen(1, 2);\n}\n\
+                      #[cfg(test)]\nmod more;\nfn d() { also(); }";
+        assert_eq!(bare_code(source), "fna(){}fnc(){seen(1,2);}fnd(){also();}");
+    }
 
     /// The counter sees an allocation: a count of zero in a test of allocations means something.
     #[test]
