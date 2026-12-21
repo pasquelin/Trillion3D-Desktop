@@ -1813,6 +1813,7 @@ impl Registry {
         }
         // The calls still in its queue answer that it closed (`commandes.md` §3.9.2).
         self.answer_left(inbound, &crate::gate::track_closed(track));
+        self.wake_replays_of_closed(track);
         self.closed_main_wakes_the_service(track);
         true
     }
@@ -1832,9 +1833,12 @@ impl Registry {
         // Closed by this exchange, or closed before in this generation (the calls refused at a
         // removal): the table is this generation's, closed. Otherwise a later generation holds
         // the place, or the table never opened in this one.
-        (self.close_state(inbound, state_of(generation, true))
-            || inbound.state() == state_of(generation, false))
-        .then_some(inbound)
+        let closed_now = self.close_state(inbound, state_of(generation, true));
+        if closed_now {
+            // The replays asleep until one of its steps: none comes any more.
+            self.wake_replays_of_closed(track);
+        }
+        (closed_now || inbound.state() == state_of(generation, false)).then_some(inbound)
     }
 
     /// Closes `inbound` if its state is still `open`, the generation and the bit open, in one

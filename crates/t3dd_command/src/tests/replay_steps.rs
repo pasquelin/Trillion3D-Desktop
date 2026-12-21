@@ -306,6 +306,94 @@ fn a_pause_on_a_person_counts_on_the_steps_of_the_track_of_the_line() -> Outcome
     Ok(())
 }
 
+/// Another track closed and opened again at its number while its lines are replayed: the table
+/// born plays its steps from 0, and the lines after count from that start. Fault posed: the
+/// start read at the first line kept → the line after waits the steps the old table had played.
+#[test]
+fn a_track_opened_again_starts_its_lines_at_its_first_step() -> Outcome {
+    let registry = registry()?;
+    let main = Track::open(&registry, TrackId::MAIN)?;
+    let mut other = Track::open(&registry, OTHER)?;
+    for _ in 0..MAIN_AHEAD {
+        other.step(&registry);
+    }
+    let line = |value: u64, tick: u64| {
+        format!(r#"{{"call":"demo.set","args":{{"value":{value}}},"track":1,"tick":{tick}}}"#)
+    };
+    let mut run = replay_of(
+        REPLAY_RUN,
+        &[&line(3, 0), &line(5, GAP)],
+        crate::endpoint::Grants::interface(),
+    )?;
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    other.step(&registry);
+    for envelope in drain(&registry) {
+        run.collect(&registry, &envelope);
+    }
+    assert_eq!(other.world.value, 3);
+    assert!(registry.close_track(OTHER));
+    let mut other = Track::open(&registry, OTHER)?;
+    for _ in 0..ROUNDS {
+        let _ = run.submit_due(&registry, TickIndex(main.tick));
+        other.step(&registry);
+        for envelope in drain(&registry) {
+            run.collect(&registry, &envelope);
+        }
+        if run.is_done() {
+            break;
+        }
+    }
+    assert!(run.is_done(), "the line after waits the steps of the old table");
+    assert_eq!(other.world.value, 5);
+    run.end(&registry);
+    Ok(())
+}
+
+/// A line approved by a person on another track that stands paused, the line after it one step
+/// later: the approval moves the start of that track by the steps it played, none, and the line
+/// after it is given on the paused track. Fault posed: the pause measured at the step held back
+/// for the next line, one step past the one the track plays → the line after it waits for ever.
+#[test]
+fn a_line_after_an_approval_on_a_paused_track_is_given() -> Outcome {
+    let registry = registry()?;
+    let _main = Track::open(&registry, TrackId::MAIN)?;
+    let mut other = Track::open(&registry, OTHER)?;
+    for _ in 0..GAP {
+        other.step(&registry);
+    }
+    registry.track_paused_at(OTHER, TickIndex(other.tick));
+    let grants = Grants::NONE
+        .grant(crate::decl::Effect::Observe)
+        .under_confirmation(crate::decl::Effect::Control);
+    let first = r#"{"call":"demo.set","args":{"value":3},"track":1,"tick":0}"#;
+    let second = r#"{"call":"demo.get","args":{},"track":1,"tick":1}"#;
+    let mut run = replay_of(REPLAY_RUN, &[first, second], grants)?;
+    let _ = run.submit_due(&registry, TickIndex(0));
+    let (token, _) = run.waits_for_person().ok_or("the first line waits")?;
+    let approved = called_at_once(
+        &registry,
+        &mut interface(),
+        "confirmation.approve",
+        &format!("{{\"token\":\"{token:x}\"}}"),
+    )?;
+    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    run.take_approved(&registry);
+    for _ in 0..ROUNDS {
+        other.lot_without_step(&registry);
+        for envelope in drain(&registry) {
+            run.collect(&registry, &envelope);
+        }
+        if run.is_done() {
+            break;
+        }
+        let _ = run.submit_due(&registry, TickIndex(0));
+    }
+    assert!(run.is_done(), "the line after the approval waits for ever");
+    assert_eq!(other.world.value, 3);
+    run.end(&registry);
+    Ok(())
+}
+
 /// A pause of another track by a pass without a step: the line one step later is given on that
 /// track, which plays no step any more. Fault posed: the pause of another track left out of
 /// `ScriptRun::step_now_on` → the line after the pause waits for ever.
@@ -367,10 +455,13 @@ fn a_replay_asleep_on_a_track_that_closes_ends() -> Outcome {
             return Err("the first line is not applied".into());
         }
     }
+    // Its answer collected, the replay sleeps on `OTHER` alone, no answer awaited.
+    let mut answers = KeptAnswers::default();
+    assert!(answers.take_final(&registry, pending.invocation).is_none());
     runner.run_once(&registry);
+    assert!(answers.take_final(&registry, pending.invocation).is_none());
     assert_eq!(runner.run_once(&registry), 0, "the replay sleeps");
     assert!(registry.close_track(OTHER));
-    let mut answers = KeptAnswers::default();
     for _ in 0..ROUNDS {
         runner.run_once(&registry);
         if answers.take_final(&registry, pending.invocation).is_some() {

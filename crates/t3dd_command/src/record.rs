@@ -1475,6 +1475,9 @@ struct TrackPace {
     /// The step it played next when the answer that ended that pause was collected; `None` for
     /// a call approved, given at the next `submit_due`.
     at: Option<u64>,
+    /// The generation of its table its start was read in; `None` while it was not open. A
+    /// table born at its number since starts again at 0.
+    generation: Option<u64>,
 }
 
 /// A script being replayed, driven by its host at each step: calls given back to the queue
@@ -1735,25 +1738,36 @@ impl ScriptRun {
             if track == TrackId::MAIN || paces.iter().any(|pace| pace.track == track) {
                 continue;
             }
-            let start = self.step_now_on(registry, track).map_or(0, |step| step.0);
+            let start = played_next(registry, track).unwrap_or(0);
             paces.push(TrackPace {
                 track,
                 start,
                 since: start,
                 at: None,
+                generation: registry.track_generation(track),
             });
         }
         paces
     }
 
+    /// A table born at the number of another track since its start was read plays its steps
+    /// from 0: its lines count from 0, and a pause counts from 0 on it.
+    fn renew_paces(&mut self, registry: &Registry) {
+        for pace in &mut self.paces {
+            let generation = registry.track_generation(pace.track);
+            if generation.is_some() && generation != pace.generation {
+                pace.generation = generation;
+                pace.start = 0;
+                pace.since = 0;
+            }
+        }
+    }
+
     /// A pause of the replay begins: each other track keeps the step it plays next, which the
     /// pause counts from on its steps.
     fn pause_begins(&mut self, registry: &Registry) {
-        for rank in 0..self.paces.len() {
-            let pace = self.paces[rank];
-            self.paces[rank].since = self
-                .step_now_on(registry, pace.track)
-                .map_or(pace.start, |step| step.0);
+        for pace in &mut self.paces {
+            pace.since = played_next(registry, pace.track).unwrap_or(pace.start);
         }
     }
 
@@ -1767,15 +1781,17 @@ impl ScriptRun {
     }
 
     /// Moves the start of each other track by the length of the pause that ended, counted on
-    /// its own steps, before the main track's start moves.
+    /// its own steps, before the main track's start moves: up to the step the track plays next,
+    /// never the step held back for a line on a track paused (`step_now_on`), which no step of
+    /// the track reaches.
     fn move_paces(&mut self, registry: &Registry) {
         if self.pause_ended.is_none() {
             return;
         }
         for rank in 0..self.paces.len() {
             let track = self.paces[rank].track;
-            if let Some(step) = self.step_now_on(registry, track)
-                && let Some(start) = self.start_on(registry, track, step.0)
+            if let Some(step) = played_next(registry, track)
+                && let Some(start) = self.start_on(registry, track, step)
             {
                 self.paces[rank].start = start;
             }
@@ -1815,6 +1831,7 @@ impl ScriptRun {
             self.ended = ended_named(&self.script);
             self.paces = self.paces_started(registry);
         }
+        self.renew_paces(registry);
         self.move_paces(registry);
         let start = self
             .start_on(registry, TrackId::MAIN, tick.0)
@@ -2271,19 +2288,27 @@ impl ScriptRun {
     }
 }
 
+/// The step `track` plays next, as its boundary counts it; `None` while it is not open.
+fn played_next(registry: &Registry, track: TrackId) -> Option<u64> {
+    registry
+        .track(track)
+        .map(|inbound| inbound.next_tick.load(core::sync::atomic::Ordering::Acquire))
+}
+
 /// The track whose steps pace the call line `call`: the main one for a global command of the
 /// host, applied at node S2 on the steps of the main track whatever the track the line names;
-/// the track of the line otherwise.
+/// the track of the line otherwise. A line of the main track looks nothing up: the main track
+/// paces it either way.
 fn pace_of(registry: &Registry, call: &ScriptCall) -> TrackId {
+    let track = TrackId::from_raw(call.track);
+    if track == TrackId::MAIN {
+        return track;
+    }
     let global = registry
         .find(&call.name)
         .and_then(|id| registry.decl(id))
         .is_some_and(|decl| decl.scope == crate::decl::Scope::Global);
-    if global {
-        TrackId::MAIN
-    } else {
-        TrackId::from_raw(call.track)
-    }
+    if global { TrackId::MAIN } else { track }
 }
 
 /// The call lines of `script` a line of end names, by rank, in that order, none of their ends

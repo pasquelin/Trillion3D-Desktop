@@ -64,7 +64,8 @@ A script without a job is written exactly as before: older scripts read and writ
   keeps the steps recorded between its lines.
 - The lines play in the order of the script: a line not due yet holds back the lines after
   it, whatever their track. A line of a track that is closed is given at once, without a date,
-  and the engine answers it as any call to a closed track.
+  and the engine answers it as any call to a closed track. A replay that waits for a step of a
+  track that closes goes on at once. A track opened again at its number starts again at 0.
 - An export (`session.export_script`) covers one track, and counts the steps of that track from
   its first line. The export of the main track holds the global commands too, counted on the
   steps of the main track.

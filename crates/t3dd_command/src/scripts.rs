@@ -226,6 +226,35 @@ impl Registry {
         }
     }
 
+    /// Wakes each replay of `script.run` asleep until a step of `track`, whose table just
+    /// closed: no boundary of it comes any more, and the replay would otherwise sleep for ever
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+    /// 005-commandes-la-porte-unique-et-l-enveloppe.md, « Le pas d'une ligne rejouée »). Woken,
+    /// it gives its line at once, undated, and the gate answers it. Any other job asleep on the
+    /// track keeps its sleep: a table opened again at its place finds it (`open_track`).
+    /// Called after the closing exchange and its fence (`close_state`): a replay that sleeps
+    /// after this look reads the table closed itself (`script_run`). Off a frame; nothing
+    /// allocated when no replay sleeps on the track.
+    pub(crate) fn wake_replays_of_closed(&self, track: TrackId) {
+        if self.scripts.active.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let asleep: Vec<JobId> = {
+            let Ok(inboxes) = self.scripts.inboxes.lock() else {
+                return;
+            };
+            inboxes
+                .iter()
+                .map(|inbox| inbox.job)
+                .filter(|job| self.sleep_of(job.raw().index(), track).is_some())
+                .collect()
+        };
+        // Out of the lock of the inboxes, as an answer wakes its replay.
+        for job in asleep {
+            self.wake_job(job);
+        }
+    }
+
     /// The end of the job `job`, whatever the end, given what it keeps between its steps:
     /// for a replay of `script.run`, `close_replay`. Nothing for any other job.
     pub(crate) fn close_script_job(&self, job: JobId, state: Option<&mut (dyn Any + Send)>) {
@@ -996,6 +1025,16 @@ pub(crate) fn script_run(
         let due = state.run.next_due(registry);
         if let Some((track, due)) = due {
             registry.sleep_until(job, track, TickIndex(due.0.saturating_sub(1)));
+            // Another track closed meanwhile: no step comes, and the sweep of the closing may
+            // have missed this sleep. Against that sweep, which closes, passes a fence, then
+            // reads the sleep (`Registry::wake_replays_of_closed`): the sleep written, a fence,
+            // then the table read; one of the two sees the other. A turn more gives the line at
+            // once, undated: the gate answers it. The main track is not looked at: its lines
+            // keep their step, and a turn more would give nothing.
+            core::sync::atomic::fence(Ordering::SeqCst);
+            if track != TrackId::MAIN && registry.track(track).is_none() {
+                return Ok(JobStep::Continue);
+            }
         }
         if due.is_some() || state.run.answers_awaited() {
             // Its answers wake it too, and so does the approval of the line that waits for a

@@ -45,7 +45,15 @@ Lot `lot/commandes-rejeu-date-par-piste`, parti de `develop` `733ed7e7d` (2026-1
 | `a_line_after_a_pause_of_another_track_is_given` | le rejeu attend sans fin |
 | `a_global_line_naming_another_track_is_paced_by_the_main_track` | vu en échec en retirant seulement la règle des commandes `global` : la ligne ne part jamais |
 
-L'essai `a_replay_asleep_on_a_track_that_closes_ends`, ajouté à la relecture, tient une piste fermée pendant que le rejeu dort jusqu'à son pas : la fermeture réveille le travail, sa ligne part tout de suite et le rejeu finit. Aucun code ne change pour lui : il garde ce cas. L'essai `a_line_of_another_track_takes_the_next_step_of_its_track` est remplacé par le premier : il tenait l'ancien comportement. L'essai `a_replay_without_a_game_action_owes_no_mark` vérifie qu'un rejeu de la seule piste principale n'alloue aucune place de piste (`paces`). Aucun essai ne lit l'horloge réelle.
+**Relecture complète** : trois défauts trouvés et corrigés, chacun avec un essai vu en échec sans la correction.
+
+| Essai | Échec vu sans la correction |
+|-------|-----------------------------|
+| `a_replay_asleep_on_a_track_that_closes_ends` | le rejeu dort sans fin sur une piste fermée : rien ne le réveille |
+| `a_track_opened_again_starts_its_lines_at_its_first_step` | une piste rouverte garde l'ancien départ : la ligne suivante attend les pas de l'ancienne table |
+| `a_line_after_an_approval_on_a_paused_track_is_given` | après un accord sur une piste en pause, la pause compte un pas de trop : la ligne suivante attend sans fin |
+
+L'essai `a_line_of_another_track_takes_the_next_step_of_its_track` est remplacé par `a_line_of_another_track_is_dated_on_the_steps_of_its_track` : il tenait l'ancien comportement. L'essai `a_replay_without_a_game_action_owes_no_mark` vérifie qu'un rejeu de la seule piste principale n'alloue aucune place de piste (`paces`). Aucun essai ne lit l'horloge réelle.
 
 **Mémoire.** La liste des pistes est allouée une fois, au premier tour, et seulement si une ligne est réglée par une autre piste que la principale. Ensuite, aucun tour du rejeu n'alloue pour elle. `script.run` est un travail, pas un système de l'image.
 
