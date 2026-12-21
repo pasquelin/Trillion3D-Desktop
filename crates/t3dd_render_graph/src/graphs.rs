@@ -252,7 +252,9 @@ pub enum GraphBefore {
 pub enum TrialState {
     /// No form made.
     None,
-    /// A graph made waits: for its owner to take it, or, deposited, for its exchange.
+    /// A graph made waits: for its owner to take it, or, deposited, for its exchange. Said only
+    /// while no form is in force, or once one is deposited: a graph made behind a form in force
+    /// changes nothing said.
     Waiting,
     /// The form in force has not drawn an image that left yet.
     OnTrial,
