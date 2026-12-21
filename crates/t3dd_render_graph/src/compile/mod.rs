@@ -44,6 +44,7 @@ pub(crate) fn rank(value: usize) -> u32 {
 use t3dd_gpu::{ApiFamily, TextureFormat, TextureUsage};
 
 pub use form::{CompiledRenderGraph, PassSummary};
+pub use t3dd_gpu::Footprint;
 
 use crate::declare::PassSet;
 use crate::error::RenderGraphError;
@@ -116,21 +117,17 @@ pub enum ResourceShape {
     },
 }
 
-/// The size and the alignment of a resource placed in a heap, as the API of the device gives
-/// them.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Footprint {
-    /// Its bytes.
-    pub bytes: u64,
-    /// The alignment of its offset: a power of two.
-    pub align: u64,
-}
-
-/// What gives the footprint of a resource on the device of an output: the device itself at the
-/// point of service, a table in the tests.
+/// What gives the footprint of a resource on the device of an output: the device itself, asked by
+/// the compilation off the image, a table in the tests.
 pub trait FootprintSource {
     /// The footprint of `shape`.
-    fn footprint(&self, shape: &ResourceShape) -> Footprint;
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.device_ended` once the gate of the device is closed;
+    /// `render_graph.footprint_refused`, or the code of the card alone, which the compilation gives
+    /// the name of the resource, for a description the card refuses.
+    fn footprint(&self, shape: &ResourceShape) -> Result<Footprint, RenderGraphError>;
 }
 
 /// What the compilation of a form reads besides the contributions.
@@ -179,7 +176,8 @@ pub struct CompileInput {
 ///
 /// The first refusal of a step: a cycle, a read before a write, an import that contradicts its
 /// first pass, an export never written, an optional pass without a fallback, a first use of a
-/// shared resource that reads it, a memory past the budget, a graph past the limits.
+/// shared resource that reads it, a resource whose footprint is refused, a device that ended, a
+/// memory past the budget, a graph past the limits.
 pub fn compile(
     sets: &[PassSet],
     input: &CompileInput,
@@ -189,7 +187,7 @@ pub fn compile(
     graph.find_edges()?;
     graph.cull();
     let groups = graph.skip_groups()?;
-    let sizes = memory::footprints(&graph, input, footprints);
+    let sizes = memory::footprints(&graph, input, footprints)?;
     let order = order::order(&graph, &sizes, input.order)?;
     graph.settle_kept(&order);
     let lives = memory::lives(&graph, &order);

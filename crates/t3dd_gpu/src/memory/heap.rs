@@ -298,6 +298,17 @@ pub(crate) fn named_part(
 }
 
 impl GpuDevice {
+    /// What `resource` takes placed in a heap: its bytes, and the alignment of its offset, as the
+    /// realization reads them from its API without making anything. The description asked is the
+    /// one its creation takes: a use left out may change both. Off the frame.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.invalid_description`, `gpu.path_blocked`: what the realization refused.
+    pub fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError> {
+        self.backend_ref().footprint(resource)
+    }
+
     /// Makes a heap of `desc`, where its owner places resources at the offsets it chooses.
     /// Off the frame.
     ///
@@ -848,5 +859,54 @@ impl GpuDevice {
             Some(native) if self.backend_ref().is_ready(native) => ResourceState::Ready,
             _ => ResourceState::AwaitingResidency,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::AtomicU64;
+
+    use super::*;
+    use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
+    use crate::retire::tests::device_with_budget_in_pages;
+
+    /// The step the realization of the test rounds its footprints to, and aligns them on.
+    const PAGE: u64 = 256;
+    /// The bytes of the buffer asked, off that step.
+    const ASKED: u64 = 100;
+
+    /// The public way returns the size and the alignment the realization reads, for a buffer and
+    /// for a texture. Fault seen failing: an alignment of 1 returned.
+    #[test]
+    fn the_footprint_is_what_the_realization_reads() {
+        static BUDGET: AtomicU64 = AtomicU64::new(1 << 40);
+        let device = device_with_budget_in_pages(&BUDGET, PAGE);
+        let (account, name) = account_and_name("gpu.footprint_asked")
+            .unwrap_or_else(|error| panic!("an account: {error}"));
+        let buffer = BufferDesc {
+            bytes: ASKED,
+            kind: MemoryKind::Device,
+            usage: BufferUsage::COPY_SOURCE,
+            account,
+            name,
+        };
+        assert_eq!(
+            device.footprint(ResourceDesc::Buffer(&buffer)),
+            Ok(Footprint {
+                bytes: PAGE,
+                align: PAGE
+            })
+        );
+        let texture = TextureDesc::one_level(
+            [3, 2],
+            TextureFormat::Depth32Float,
+            TextureUsage::RENDER_TARGET,
+            account,
+            name,
+        );
+        let texture = ResourceDesc::Texture(&texture);
+        let read = device.backend_ref().footprint(texture);
+        assert_eq!(read.as_ref().map(|footprint| footprint.align), Ok(PAGE));
+        assert_eq!(device.footprint(texture), read);
     }
 }

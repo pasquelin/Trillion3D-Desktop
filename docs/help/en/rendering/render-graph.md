@@ -120,6 +120,17 @@ size of the window is never compiled again for a size; its capacity is shown as 
 number. The working memory of a graphics card that no window
 needs any more is given back after `render_graph.memory.release_after_ms`.
 
+The size of each working image and buffer is read from the graphics card of the window, when the
+graph is compiled: each API adds its own bytes and alignment to the texels. `render_graph.status`
+shows the result in `arena_bytes`. When the sum passes the budget of the card, the compilation is
+refused with `render_graph.memory_over_budget`. When the card refuses the description of a resource
+(a side of zero, too large, a format it does not take), it is refused with
+`render_graph.footprint_refused`, which names the resource and gives the code of the card. When the
+card is ending, the code is `render_graph.device_ended`. The graph in place stays in every case.
+
+A working image that no shader reads or writes (a depth that is only tested) has no index of its
+own: its token gives the index of the neutral image.
+
 ## Compiling in the background
 
 When the shape of an output changes — a contribution with other declarations, a setting that

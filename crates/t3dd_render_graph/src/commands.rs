@@ -516,16 +516,10 @@ mod set {
                         outputs: device.outputs,
                     })
                     .collect(),
-                blocked: vec![
-                    blocked(
-                        "the footprints of the resources, read from the graphics card",
-                        "not read yet: a graph with working images or buffers of its own is refused by its memory budget",
-                    ),
-                    blocked(
-                        "the measures of the table of policy of a graphics card",
-                        "not made yet: every graphics card takes the lines it takes unmeasured",
-                    ),
-                ],
+                blocked: vec![blocked(
+                    "the measures of the table of policy of a graphics card",
+                    "not made yet: every graphics card takes the lines it takes unmeasured",
+                )],
                 ..StatusResult::default()
             };
             let now = state.clock.now().0;
@@ -551,9 +545,7 @@ mod set {
                         .and_then(|error| error.resource().or_else(|| error.name()))
                         .map_or_else(String::new, |resource| resource.as_str().to_owned()),
                     failed_message: failure.map_or_else(String::new, |error| error.to_string()),
-                    trial: facts
-                        .map_or("", |facts| facts.trial.as_str())
-                        .to_owned(),
+                    trial: facts.map_or("", |facts| facts.trial.as_str()).to_owned(),
                     lost_images: facts.map_or(0, |facts| facts.lost_images),
                     forms_held: facts.map_or(0, |facts| facts.forms_held),
                     counts,
