@@ -238,6 +238,17 @@ of one output stage (`request`) or of every stage (`request_all`), from any thre
 requests that woke the loop at rest (`system_image_wakes`), and the sleeps the loop skipped
 because a lot was already back or, at rest, an image was already asked for (`sleeps_skipped`).
 
+**From a terminal or an agent.** `frame.output.request_image {output}` asks for one image of an
+output stage, by its name or its number, or of every stage without `output`, by the same route.
+It answers at once with the stages it asked (`outputs`, by their numbers); each draws its image at
+the next cycle of the loop. A dry run says what it would ask and asks nothing. A name or a number
+no stage held has gives `frame.unknown_output`.
+
+```sh
+t3dd call frame.output.request_image --args '{"output":"main"}'
+t3dd call frame.output.request_image --args '{}'
+```
+
 ### An image for a time of display
 
 A video is decoded ahead of time: asking for its image when it is decoded would show it too
@@ -1134,7 +1145,7 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.activity_modules_full` | the board of the outputs counts no more module: the activity of a module it never saw is refused |
 | `frame.unknown_activity_holder` | no place of the stage has this holder of this module (or the place was given back and taken again since): `frame.output.activity.list` names each module and holder |
 | `frame.activity_holder_taken` | the module already holds a place of the stage under this holder: a place is named by its module and its holder, once |
-| `frame.unknown_output` | no output stage has this number, or the stage of an activity left (its place may be held by another stage since); `frame.consumer.list` gives it for a stage named that does not exist, and an inscription for a stage gone |
+| `frame.unknown_output` | no output stage has this name or this number, or the stage of an activity left (its place may be held by another stage since); `frame.consumer.list` gives it for a stage named that does not exist, and an inscription for a stage gone |
 | `frame.scheduler_refused` | the scheduler refused what the loop asked: a slot of graph, the installation of a graph, the port, a thread, at its start or when a track or a stage was added; the code of the scheduler is in the message |
 | `frame.output_places_full` | every one of the 65 536 places of an output stage is held: the stage asked is refused, nothing of it kept |
 | `frame.conductor_closed` | the loop closed: the stage asked is refused, and every stage it held left |

@@ -36,9 +36,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{result_at_once, test_registry};
-use t3dd_ecs::spatial::{
-    GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES,
-};
+use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EntityHandle, Query, ReflectedValues, Resource,
     ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, World, WorldId, component_set, system,
@@ -1553,7 +1551,11 @@ fn status_counts_sheared_rows() {
         play(&mut rig, start, SHEARED_HOP / 2, SHEARED_HOP + 10);
         assert_eq!(counted(sheared), Some(2), "its jump published it again");
         play(&mut rig, start, SHEARED_HOP + 10, SHEARED_HOP + 20);
-        assert_eq!(counted(sheared), Some(2), "nothing published, nothing counted");
+        assert_eq!(
+            counted(sheared),
+            Some(2),
+            "nothing published, nothing counted"
+        );
         assert_eq!(counted(straight), Some(0), "each track counts its own rows");
     });
 }
