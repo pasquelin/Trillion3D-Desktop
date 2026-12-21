@@ -451,7 +451,7 @@ fn a_source_smaller_than_the_window_fills_it() {
     assert_eq!(pushed(SIZE).flags & FLAG_EXACT_READ, FLAG_EXACT_READ);
 
     let rig = Rig::new();
-    let drawn = OutputExtent::new(SIZE);
+    let drawn = OutputExtent::new(SIZE, Arc::default());
     let shown = rig.image_over(SourceExtent::Published(drawn.clone()));
     assert_eq!([shown.play(), shown.play()], [RECORDED, UNCHANGED]);
     drawn.write([4, 4]);

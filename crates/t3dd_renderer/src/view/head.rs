@@ -146,7 +146,7 @@ mod tests {
             layers: 1,
             size,
             values: Arc::default(),
-            extent: OutputExtent::new([1, 1]),
+            extent: OutputExtent::new([1, 1], Arc::default()),
         }
     }
 

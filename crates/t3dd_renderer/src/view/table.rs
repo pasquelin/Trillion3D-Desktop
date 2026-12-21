@@ -500,7 +500,7 @@ mod tests {
     #[test]
     fn a_view_larger_than_its_output_is_refused() {
         let board = ViewBoard::new();
-        let output = (desc().output, OutputExtent::new([64, 32]));
+        let output = (desc().output, OutputExtent::new([64, 32], Arc::default()));
         board.with(|table| table.set_outputs(vec![output]));
         let sized = |extent| ViewDesc {
             extent: ViewExtent::Pixels(extent),

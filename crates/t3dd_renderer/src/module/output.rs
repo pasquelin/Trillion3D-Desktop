@@ -259,7 +259,7 @@ impl DrawnOutput {
                         view: *view,
                         kind: desc.kind,
                         values: Arc::default(),
-                        extent: OutputExtent::new(self.place.extent.read()),
+                        extent: OutputExtent::new(self.place.extent.read(), Arc::default()),
                     },
                 });
             }
