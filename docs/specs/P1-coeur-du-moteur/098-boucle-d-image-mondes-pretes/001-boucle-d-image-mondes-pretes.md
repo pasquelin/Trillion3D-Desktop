@@ -15,6 +15,12 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **Critère de fin** : —
 - **Tests et bancs portés** : `a_move_lends_both_worlds_and_gives_them_back` ; `a_track_held_for_a_move_loses_at_most_its_bound` ; `a_track_not_home_is_lent_at_the_next_pass` ; `a_track_closed_while_held_is_let_go` ; `nothing_is_held_when_no_call_lends` ; `a_paired_running_track_is_not_lent` ; **pas lancé**
 
+## Précision (2026-12-21, vue à la relecture de `commandes-pour-le-monde`)
+
+- **Le cas.** Un hôte accepte de prêter une piste et ne la prête jamais. Le déplacement attend alors sans fin. Il bloque les appels globaux derrière lui, et `engine.stop`.
+- **Ce que ce lot fait.** L'arrêt du moteur n'attend jamais un prêt : il termine le déplacement en attente avec une erreur claire. Une piste qui ne sera pas prêtée finit l'attente avec une erreur, comme une piste fermée finit en `not_found`. L'attente ordinaire d'une piste qui rentre n'est jamais refusée : cette promesse reste.
+- **Essais.** L'arrêt demandé pendant une attente se termine. Un déplacement en attente ne retient pas les appels globaux qui n'ont pas besoin de ses mondes, sans changer l'ordre du nœud S2 entre ceux qui en ont besoin.
+
 ## Rapport
 
 (à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
