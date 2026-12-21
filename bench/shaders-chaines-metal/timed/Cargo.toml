@@ -1,0 +1,74 @@
+# The measured program of the bench `shaders-chaines-metal` (README.md of the bench): the same
+# shaders compiled for Metal by each way of the build of the shaders, sealed, made into pipelines
+# by the engine's layer and timed on the card. Built by the bench's command
+# (`bench/shaders-chaines-metal/`); launched alone, it is not a measure.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): its
+# dependencies enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "shaders-chaines-metal-timed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde_json = "=1.0.154"
+# The launch, the settings read, the orders drawn: the common side only.
+bench-runner = { path = "../../shared", default-features = false }
+
+# Metal and its compilers exist on a Mac alone: elsewhere the program says it measures nothing.
+[target.'cfg(target_os = "macos")'.dependencies]
+# The layer the pipelines are made and timed by. With `conformance` for the opening of a device
+# and the service point played outside a module.
+t3dd_gpu = { path = "../../../crates/t3dd_gpu", features = ["conformance"] }
+t3dd_gpu_metal = { path = "../../../crates/t3dd_gpu_metal" }
+# The build measured, with the key of the machine that seals what it gives.
+t3dd_shader_build = { path = "../../../crates/t3dd_shader_build", features = ["signing"] }
+# The reading of a package, the wake of a build, the account and the names of the objects, the
+# folder that holds the key.
+t3dd_shader_package = { path = "../../../crates/t3dd_shader_package" }
+t3dd_command = { path = "../../../crates/t3dd_command" }
+t3dd_alloc = { path = "../../../crates/t3dd_alloc" }
+t3dd_collections = { path = "../../../crates/t3dd_collections" }
+t3dd_user_folders = { path = "../../../crates/t3dd_user_folders" }
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of the
+# root do not apply to a project outside the workspace.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command (cargo run, no filter). A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"
