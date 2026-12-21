@@ -3,11 +3,11 @@
 //! same time on screen at any rate (DEC-224). A host that runs a conductor inscribes only the
 //! sets that code reads.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use t3dd_base::test_support::{Outcome, rust_files, without_line_comment};
 use t3dd_base::{HostKind, HostProfile, Rate};
-use t3dd_command::test_support::test_registry;
 use t3dd_frame::commands::FRAME_SET;
 use t3dd_frame::settings::{
     FAMILY_KEYS, FrameCadenceSettings, FrameChannelSettings, FrameClockSourceSettings,
@@ -251,7 +251,7 @@ const COMMANDS_LATER: [(&str, &str); 10] = [
 ];
 
 /// The topics of the surface this crate declares.
-const TOPICS_HERE: [&str; 16] = [
+const TOPICS_HERE: [&str; 23] = [
     "frame.paused",
     "frame.resumed",
     "frame.stepped",
@@ -268,6 +268,13 @@ const TOPICS_HERE: [&str; 16] = [
     "frame.clock_source_restored",
     "frame.phase_master_fallback",
     "frame.output_activity_released",
+    "frame.output_added",
+    "frame.output_removed",
+    "frame.output_graph_replaced",
+    "frame.consumer_added",
+    "frame.consumer_removed",
+    "frame.consumer_reserve_short",
+    "frame.late_overflow",
 ];
 
 /// Its other topics, each with the work that declares it.
@@ -285,7 +292,7 @@ const TOPICS_LATER: [(&str, &str); 7] = [
 ];
 
 /// The settings of the surface (`010-reglages.md`) this crate declares, by their names written.
-const SETTINGS_HERE: [&str; 66] = [
+const SETTINGS_HERE: [&str; 82] = [
     "frame.sim.rate_hz",
     "frame.sim.step_mode",
     "frame.sim.max_ticks_per_job",
@@ -352,6 +359,22 @@ const SETTINGS_HERE: [&str; 66] = [
     "frame.reload.snapshot_max_permille",
     "frame.output.activity_holders_max",
     "frame.family.*.budget_permille",
+    "frame.channels.max",
+    "frame.consumers.late_reserve",
+    "frame.consumers.max_channels",
+    "frame.consumers.max_per_stage",
+    "frame.consumers.requests_max",
+    "frame.consumers.reserve_growth_max_images",
+    "frame.consumers.reserve_margin_images",
+    "frame.output.graph_requests_max",
+    "frame.output.graph_retry_ms",
+    "frame.output.stage_requests_max",
+    "frame.service.fail_retry_max_ms",
+    "frame.service.fail_retry_ms",
+    "frame.settings.mailbox_slots",
+    "frame.wait.helper_slice_ms",
+    "frame.wait.play_slice_us",
+    "frame.wait.precision_window",
 ];
 
 /// Its other settings, each with the work that declares it.
@@ -392,42 +415,43 @@ const SETTINGS_LATER: [(&str, &str); 20] = [
 
 /// Every name of the surface of command of the loop is declared by this crate, or sent to the
 /// work that declares it (`010-reglages.md`, A17.165), never both: the day that work comes, this
-/// test asks to move its names.
+/// test asks to move its names. A name declared and placed nowhere fails too: the lists stay whole.
 #[test]
 fn frame_surface_has_a_lot_for_every_name() {
-    let registry = test_registry(&[&FRAME_SET], Vec::new()).unwrap_or_else(|said| panic!("{said}"));
-    let command = |name: &str| registry.find(name).is_some();
-    let topic = |name: &str| registry.topic(name).is_some();
-    let setting = |name: &str| {
-        SETTING_SETS
-            .iter()
-            .flat_map(|set| set.settings)
-            .any(|setting| setting.name == name)
-    };
-    each_name_is_placed("command", command, &COMMANDS_HERE, &COMMANDS_LATER);
-    each_name_is_placed("topic", topic, &TOPICS_HERE, &TOPICS_LATER);
-    each_name_is_placed("setting", setting, &SETTINGS_HERE, &SETTINGS_LATER);
+    let commands = FRAME_SET.commands.iter().map(|command| command.name);
+    let topics = FRAME_SET.topics.iter().map(|topic| topic.name);
+    let settings = SETTING_SETS
+        .iter()
+        .flat_map(|set| set.settings)
+        .map(|setting| setting.name);
+    each_name_is_placed("command", commands, &COMMANDS_HERE, &COMMANDS_LATER);
+    each_name_is_placed("topic", topics, &TOPICS_HERE, &TOPICS_LATER);
+    each_name_is_placed("setting", settings, &SETTINGS_HERE, &SETTINGS_LATER);
 }
 
-/// Each name of `here` is `declared`, and none of `later`, each with its work, is yet.
+/// The names `declared` of the loop are those of `here`, and none of `later`, each with its work.
+/// The crate declares the switch of a system too (`system.*`), of another surface.
 fn each_name_is_placed(
     sort: &str,
-    declared: impl Fn(&str) -> bool,
+    declared: impl Iterator<Item = &'static str>,
     here: &[&str],
     later: &[(&str, &str)],
 ) {
-    for name in here {
-        assert!(
-            declared(name),
-            "the {sort} {name} is neither declared nor sent to a work"
-        );
-    }
+    let declared: BTreeSet<&str> = declared.filter(|name| name.starts_with("frame.")).collect();
     for (name, work) in later {
         assert!(
-            !declared(name),
+            !declared.contains(name),
             "the {sort} {name} is declared: move it out of the names that wait for {work}"
         );
     }
+    let here: BTreeSet<&str> = here.iter().copied().collect();
+    let missing: Vec<_> = here.difference(&declared).collect();
+    let unplaced: Vec<_> = declared.difference(&here).collect();
+    assert!(
+        missing.is_empty() && unplaced.is_empty(),
+        "each {sort} is declared or sent to a work: {missing:?} are neither, {unplaced:?} are \
+         declared and in no list"
+    );
 }
 
 /// Each set of the crate with the name of its type, as its readers write it: the name made by
