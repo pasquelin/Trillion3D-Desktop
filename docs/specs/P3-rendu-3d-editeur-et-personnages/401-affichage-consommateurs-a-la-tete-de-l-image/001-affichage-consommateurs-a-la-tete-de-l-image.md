@@ -24,7 +24,7 @@ Source :
 
 - Aucune question au mainteneur : l'ordre 3 du chemin de la première image dit « Sans le mainteneur ? : oui ».
 - La demande F-R3 est « non écrite » : l'agent qui conduit l'écrit et la valide (DEC-233). `P-R3`, elle, est validée par le mainteneur (question 12 du §13.4) : elle concerne `present-passe-finale`, pas ce lot.
-- `frame-consommateurs` n'a ni dossier ni ligne dans ce plan : à vérifier au départ. `graphe-sortie` est la spec 236.
+- `frame-consommateurs` : **fusionné** (`a9925f1a0`, vérifié le 2026-12-21). `ImageInput::feed_consumers(instant)` existe ; ce lot l'appelle. `graphe-sortie` est la spec 345 (ordre 236 du plan).
 
 ## Rapport
 

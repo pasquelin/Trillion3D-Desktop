@@ -1103,6 +1103,12 @@ impl StatusReader {
             .filter(|record| record.live)
     }
 
+    /// Whether a track lives at the number `track`, as the last cycle of the conductor wrote it:
+    /// whatever its place, past `frame.tracks.limit` too. Read without a lock, nothing allocated.
+    pub fn lives(&self, track: TrackId) -> bool {
+        self.track(track).is_some()
+    }
+
     /// The newest record of the run of every view on every track it was seen on.
     pub(crate) fn views(&self, visit: impl FnMut(ViewRecord)) {
         self.shared.views.newest(visit);

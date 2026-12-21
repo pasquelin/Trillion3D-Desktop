@@ -4,6 +4,7 @@
 use super::*;
 use crate::history::Point;
 use crate::kept_files::Locking;
+use crate::scene_file::RestoredEnd;
 use crate::swarm::{EntityValues, test_id};
 use crate::test_kit::{HostTestFolder, until};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -648,7 +649,7 @@ fn found(session: &Session) -> Option<crate::rescue::Offer> {
     crate::rescue::find(
         folder,
         &session.editor.scene.project,
-        (u64::MAX, crate::test_kit::lock_tries()),
+        crate::test_kit::rescue_bounds(),
     )
     .offer
 }
@@ -847,11 +848,68 @@ fn a_copy_restored_and_gone_is_made_again_from_the_file_of_its_scene() {
         panic!("a copy is written");
     };
     assert_eq!((second.written, second.partial), (Ok(Locking::Held), None));
+    assert_eq!(second.restored, None, "one gone has done its work");
     let text = crate::rescue::text_of(&second.copy, u64::MAX);
     assert!(
         text.is_ok_and(|text| text.contains("# Of the hall")),
         "what the editor does not show kept"
     );
+}
+
+/// A copy restored without its lock that another editor wrote since stays, and the end of the
+/// copies says so, for the journal. The fault (issue #80): the work the other editor wrote was
+/// removed, or a removal that failed was said on the stream of errors alone.
+#[test]
+fn a_copy_restored_that_another_editor_wrote_since_stays_and_is_told() {
+    let folder = HostTestFolder::new(None);
+    let start = || SceneFiles::start(|| {});
+    let mut session = changed_in(&folder);
+    let Some(RescueEnd::Written(first)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    restore_unlocked(&mut session);
+    let scene = crate::rescue::text_of(&first.copy, u64::MAX).unwrap_or_default();
+    let project = folder.project();
+    let newer = format!("{scene}# Theirs\n");
+    assert!(crate::rescue::write(&first.copy, (&project, None), &newer).is_ok());
+    let Some(RescueEnd::Written(second)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    assert_eq!(second.written, Ok(Locking::Held));
+    assert!(
+        matches!(&second.restored, Some(RestoredEnd::NotRemoved(why)) if why.contains("another editor")),
+        "{second:?}"
+    );
+    assert_eq!(crate::rescue::text_of(&first.copy, u64::MAX), Ok(newer));
+}
+
+/// A copy restored that is still there and does not read at a failure is told with why, the new
+/// copy made from the file of the scene, and it stays. The fault (issue #80): the new copy was said
+/// whole, and nothing said why it was not made from the one restored.
+#[test]
+fn a_copy_restored_that_does_not_read_is_told_with_why() {
+    let folder = HostTestFolder::new(None);
+    let hall = folder.project().join("Hall.scene.toml");
+    let mut thread = SceneThread::default();
+    let start = || SceneFiles::start(|| {});
+    assert!(thread.give(saving(1, &hall), start).is_ok());
+    assert_eq!(answers(&mut thread, 1).len(), 1);
+    let mut session = changed_in(&folder);
+    session.editor.scene.shows(Some(hall));
+    let Some(RescueEnd::Written(first)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    restore_unlocked(&mut session);
+    assert!(std::fs::write(&first.copy, "unread").is_ok());
+    let Some(RescueEnd::Written(second)) = end_rescue(&mut session, true, start, later()) else {
+        panic!("a copy is written");
+    };
+    assert_eq!((second.written, second.partial), (Ok(Locking::Held), None));
+    let Some(RestoredEnd::Unread(why)) = second.restored else {
+        panic!("told: {:?}", second.restored);
+    };
+    assert!(why.contains(&first.copy.display().to_string()), "{why}");
+    assert!(first.copy.is_file(), "it stays");
 }
 
 /// A close that leaves a saving to a silent disk, at its limit or asked without waiting, keeps the

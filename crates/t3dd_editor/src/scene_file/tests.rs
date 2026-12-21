@@ -893,8 +893,7 @@ fn a_job_on_the_rescue_copies_needs_no_keeper() {
             Job::RescueCopy(CopyJob::Find {
                 folder: project.join("rescue"),
                 project: project.clone(),
-                most_bytes: u64::MAX,
-                lock_tries: crate::test_kit::lock_tries(),
+                bounds: crate::test_kit::rescue_bounds(),
             })
         };
         let found = |answer: Option<Answer>| match answer {

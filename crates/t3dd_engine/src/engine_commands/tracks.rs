@@ -66,8 +66,8 @@ pub(crate) struct TrackAsks {
     waiting: AtomicUsize,
     /// The births that may wait: `frame.tracks.limit` in force.
     room: AtomicUsize,
-    /// The places of the table of the tracks a removal may name: the highest `frame.tracks.limit`
-    /// in force since the start, since a limit lowered removes no track.
+    /// The places a track born may have: the highest `frame.tracks.limit` in force since the start,
+    /// since a limit lowered removes no track.
     places: AtomicUsize,
     tickets: AtomicU64,
     board: Arc<ModuleBoard>,
@@ -163,14 +163,15 @@ impl TrackAsks {
         Some(ask)
     }
 
-    /// The places of the table of the tracks a removal may name: the highest `frame.tracks.limit`
-    /// in force since the start. A track lives past a limit lowered, never past this.
+    /// The places a track born may have: the highest `frame.tracks.limit` in force since the start.
+    /// A track added while free places are held may live past this: the limit counts the tracks,
+    /// not the places.
     pub(crate) fn places(&self) -> usize {
         self.places.load(Ordering::SeqCst)
     }
 
     /// `frame.tracks.limit` reloaded while the loop runs: as many births may wait as `limit`
-    /// from now on, those that wait already kept; the places a removal may name grow with it,
+    /// from now on, those that wait already kept; the places a track born may have grow with it,
     /// and never shrink. Two atomic writes, nothing allocated.
     pub(crate) fn set_limit(&self, limit: NonZeroUsize) {
         self.room.store(limit.get(), Ordering::SeqCst);
@@ -247,16 +248,26 @@ mod set {
         Ok((args.rate_hz, name))
     }
 
-    /// The track `args` names, checked: one the table may hold, under `frame.tracks.limit`.
-    fn closed_track(args: &TrackCloseArgs, asks: &TrackAsks) -> Result<TrackId, CommandError> {
-        if usize::from(args.track) >= asks.places() {
+    /// The track `args` names, checked: a place under the limit, whose track the lot of service
+    /// judges — one born this very cycle is not on the board yet —, or, past it, a track the board
+    /// of the loop says living.
+    fn closed_track(
+        args: &TrackCloseArgs,
+        asks: &TrackAsks,
+        registry: &t3dd_command::Registry,
+    ) -> Result<TrackId, CommandError> {
+        let track = TrackId::from_raw(args.track);
+        let may_live = usize::from(args.track) < asks.places()
+            || published::<t3dd_frame::commands::StatusReader>(registry)
+                .is_some_and(|reader| reader.lives(track));
+        if !may_live {
             return Err(CommandError::new(
                 t3dd_frame::track::codes::UNKNOWN_TRACK,
-                t3dd_base::message!("no track {track}: the table holds fewer places", track = args.track;
+                t3dd_base::message!("no track {track} lives", track = args.track;
                     hint = "list the tracks"; hint_command = t3dd_frame::commands::FrameTrackListCommand::NAME),
             ));
         }
-        Ok(TrackId::from_raw(args.track))
+        Ok(track)
     }
 
     /// Open a new track, with a new world, beside the main track.
@@ -346,7 +357,7 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<TrackCloseResult, CommandError> {
         let asks = asks_of(ctx.registry())?;
-        let track = closed_track(args, asks)?;
+        let track = closed_track(args, asks, ctx.registry())?;
         Ok(TrackCloseResult {
             asked: asks.board().ask_track_close(track),
         })
@@ -358,8 +369,7 @@ mod set {
         args: &TrackCloseArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let asks = asks_of(ctx.registry())?;
-        closed_track(args, asks)?;
+        closed_track(args, asks_of(ctx.registry())?, ctx.registry())?;
         Ok(Plan {
             summary: format!("the track {} and its world are removed", args.track),
             ..Plan::default()
@@ -415,7 +425,7 @@ mod tests {
 
     /// A limit raised while the loop runs lets as many births wait, in queues made by the asks
     /// that need them, and the facade takes them in the order they were asked; the places a
-    /// removal may name grow with it. Faults caught: a birth refused under the limit raised; one
+    /// track born may have grow with it. Faults caught: a birth refused under the limit raised; one
     /// taken out of its order; the places left at the limit at the start.
     #[test]
     fn a_limit_raised_lets_as_many_births_wait_in_their_order() {
@@ -434,9 +444,9 @@ mod tests {
     }
 
     /// A limit lowered while the loop runs keeps the births that wait, refuses one more until
-    /// fewer wait than the limit, and leaves the places a removal may name where they were: a
+    /// fewer wait than the limit, and leaves the places a track born may have where they were: a
     /// track lives past a limit lowered. Faults caught: a birth waiting dropped; one more taken
-    /// past the limit lowered; a removal of a track past it refused.
+    /// past the limit lowered; a track born before, past it, taken for one no track may be.
     #[test]
     fn a_limit_lowered_keeps_the_births_waiting_and_the_places() {
         let asks = TrackAsks::new(board(), limit(4));
