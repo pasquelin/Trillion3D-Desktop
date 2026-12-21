@@ -396,6 +396,7 @@ fn an_origin_moved_alone_by_auto_or_in_a_world_tells_its_target() {
     registry.follow_origins(true);
     let size = key(&registry, SIZE);
     let per_world = key(&registry, "origin.per_world");
+    let in_preview = "origin.per_world@preview";
     let in_world = Some(PublishTarget::Track(world));
     let auto = |name| write_in(Source::Session, name, EntryValue::Auto);
     let mut out = VersionOut::new();
@@ -407,14 +408,14 @@ fn an_origin_moved_alone_by_auto_or_in_a_world_tells_its_target() {
         (auto(SIZE), vec![(size, None, Source::Session, true)]),
         (auto(SIZE), vec![]),
         (
-            set("origin.per_world@preview", SettingValue::Unsigned(10)),
+            set(in_preview, SettingValue::Unsigned(10)),
             vec![(per_world, in_world, Source::Session, false)],
         ),
         (
-            auto("origin.per_world@preview"),
+            auto(in_preview),
             vec![(per_world, in_world, Source::Session, true)],
         ),
-        (auto("origin.per_world@preview"), vec![]),
+        (auto(in_preview), vec![]),
     ] {
         let _outcome = registry.apply_entry(1, entry, &mut out);
         // A version may go out: it carries the origin of a value of the rule, no value.
