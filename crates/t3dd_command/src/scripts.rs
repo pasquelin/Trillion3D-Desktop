@@ -226,6 +226,38 @@ impl Registry {
         }
     }
 
+    /// Wakes each replay of `script.run` asleep until a step of `track`, whose table just
+    /// closed or was born again: no step of the table it counts comes any more, and the replay
+    /// would otherwise sleep for ever, or past its line
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+    /// 005-commandes-la-porte-unique-et-l-enveloppe.md, « Le pas d'une ligne rejouée »). Woken,
+    /// it gives its line at once, undated, on a table closed, and the gate answers it; on a
+    /// table born, it counts the line from its first step. Any other job asleep on the
+    /// track keeps its sleep: a table opened again at its place finds it (`open_track`).
+    /// Called once the table is closed for good (`close_track`, `close_track_for_good`) or born
+    /// again (`open_track`), after the exchange that changed it: a replay that sleeps after
+    /// this look reads that change itself (`script_run`). Off a frame; nothing
+    /// allocated when no replay sleeps on the track.
+    pub(crate) fn wake_replays_asleep_on(&self, track: TrackId) {
+        if self.scripts.active.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let asleep: Vec<JobId> = {
+            let Ok(inboxes) = self.scripts.inboxes.lock() else {
+                return;
+            };
+            inboxes
+                .iter()
+                .map(|inbox| inbox.job)
+                .filter(|job| self.sleep_of(job.raw().index(), track).is_some())
+                .collect()
+        };
+        // Out of the lock of the inboxes, as an answer wakes its replay.
+        for job in asleep {
+            self.wake_job(job);
+        }
+    }
+
     /// The end of the job `job`, whatever the end, given what it keeps between its steps:
     /// for a replay of `script.run`, `close_replay`. Nothing for any other job.
     pub(crate) fn close_script_job(&self, job: JobId, state: Option<&mut (dyn Any + Send)>) {
@@ -964,16 +996,18 @@ pub(crate) fn script_run(
     // A line that waits for a person: the call approved is taken again, with this source.
     state.run.take_approved(registry);
     // Read again after the answers: on a track paused, an answer is what makes the line after the
-    // pause due, and no step comes to wake this job.
-    let mut given_at = state.run.step_now(registry);
+    // pause due, and no step comes to wake this job. The main track and the track that paces the
+    // next line are both read: another track has its own pause.
+    let steps = |run: &ScriptRun| (run.step_now(registry), run.step_now_of_next_line(registry));
+    let mut given_at = steps(&state.run);
     loop {
-        while state.run.submit_due(registry, given_at).is_some() {
+        while state.run.submit_due(registry, given_at.0).is_some() {
             state.unchecked += 1;
         }
         for envelope in registry.scripts.take(state.number) {
             state.run.collect(registry, &envelope);
         }
-        let now = state.run.step_now(registry);
+        let now = steps(&state.run);
         if now == given_at {
             break;
         }
@@ -986,14 +1020,25 @@ pub(crate) fn script_run(
         state.published = wait;
     }
     if !state.run.is_done() {
-        // The step of the next line, counted as the step the main track plays next: the
-        // boundary of the step before it wakes it, the one that makes it the next, so that the
-        // line reaches its track before that step begins. Never a turn for nothing, whether
-        // answers are awaited too (the end of a job runs on beside the lines that follow it)
-        // or not.
-        let due = state.run.next_due();
-        if let Some(due) = due {
-            registry.sleep_until(job, TrackId::MAIN, TickIndex(due.saturating_sub(1)));
+        // The step of the next line, counted as the step the track that paces it plays next:
+        // the boundary of the step before it on that track wakes it, the one that makes it the
+        // next, so that the line reaches its track before that step begins. Never a turn for
+        // nothing, whether answers are awaited too (the end of a job runs on beside the lines
+        // that follow it) or not.
+        let due = state.run.next_due(registry);
+        if let Some((track, due)) = due {
+            registry.sleep_until(job, track, TickIndex(due.0.saturating_sub(1)));
+            // Another track closed or born again meanwhile: no step of the table counted comes,
+            // and the sweep of the closing or of the opening may have missed this sleep. Against
+            // that sweep, which changes the table, passes a fence, then reads the sleep
+            // (`Registry::wake_replays_asleep_on`): the sleep written, a fence, then the table
+            // read; one of the two sees the other. A turn more gives the line at once, undated,
+            // on a track closed, or counts it from the first step of the table born. The main
+            // track is not looked at: its lines keep their step, and a turn more gives nothing.
+            core::sync::atomic::fence(Ordering::SeqCst);
+            if !state.run.paces_current_table(registry, track) {
+                return Ok(JobStep::Continue);
+            }
         }
         if due.is_some() || state.run.answers_awaited() {
             // Its answers wake it too, and so does the approval of the line that waits for a

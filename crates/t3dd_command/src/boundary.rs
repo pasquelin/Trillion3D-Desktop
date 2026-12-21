@@ -1763,6 +1763,9 @@ impl Registry {
                 sleepers.set(place, due);
             }
         }
+        // A replay asleep until a step of the table before, which this opening may have closed
+        // itself: its lines count from the first step of this one, read at its next turn.
+        self.wake_replays_asleep_on(track);
         Ok(TrackCommands {
             track,
             generation,
@@ -1813,6 +1816,7 @@ impl Registry {
         }
         // The calls still in its queue answer that it closed (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
         self.answer_left(inbound, &crate::gate::track_closed(track));
+        self.wake_replays_asleep_on(track);
         self.closed_main_wakes_the_service(track);
         true
     }
@@ -1914,6 +1918,9 @@ impl Registry {
         if let Some(inbound) = inbound {
             self.wake_every_end_waiting_room(inbound);
         }
+        // The replays asleep until one of its steps: none comes any more. Here, off the frame,
+        // and not at the refusal of its calls (`close_track_of`), which takes no lock.
+        self.wake_replays_asleep_on(track);
         if let Some(reads) = reads {
             while let Some(read) = reads.pending.pop() {
                 self.answer_gone(read, &gone);
