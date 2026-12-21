@@ -443,7 +443,17 @@ pub struct RoomSettings {
               sources = "project", writer = author,
               takes_effect = reload(resource("room"), reason = "the room is reserved again"))]
     pub lots: u32,
+    /// The shelves of the room of each track.
+    #[reflect(range(1..=64), unit = "count(shelves)")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, session", writer = author,
+              takes_effect = reload(resource("room_shelves"), reason = "the shelves are reserved again"))]
+    pub shelves: u32,
 }
+
+/// The resource `room.shelves` waits for, in each track.
+pub const SHELVES_RELOAD: t3dd_settings::ReloadTarget =
+    t3dd_settings::ReloadTarget::Resource("room_shelves");
 
 /// The module of the value and its floor.
 pub const FLOOR_MODULE: ModuleName = ModuleName("floor");

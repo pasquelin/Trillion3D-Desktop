@@ -4,6 +4,7 @@
 //! anything is written, a file read again unchanged that swaps nothing.
 
 use serde_json::json;
+use t3dd_base::TrackId;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
@@ -13,7 +14,8 @@ use t3dd_settings::commands::forms::{
 };
 
 use crate::host::{
-    Host, ROOM_RELOAD, Start, project_path, queued, reloaded_unchanged, schema_path_host, value,
+    Host, ROOM_RELOAD, SHELVES_RELOAD, Start, project_path, queued, reloaded_unchanged,
+    schema_path_host, value,
 };
 use crate::plain_hosts::project_host;
 use crate::surface::{outweighing_warned, plan_changes};
@@ -566,6 +568,66 @@ fn a_value_that_waits_written_again_to_the_project_is_said_again() -> Outcome {
     host.settle();
     assert!(
         room_waits_of(&mut host, "9").is_empty(),
+        "a value in force written again asks nothing"
+    );
+    Ok(())
+}
+
+/// The values of `room.shelves` each service batch of a write of `value` to the project said
+/// waiting for the reload of the shelves of a track (`None`: its wait ended), in their order.
+#[track_caller]
+fn shelf_waits_of(host: &mut Host, value: &str) -> Vec<(TrackId, Option<u64>)> {
+    let mut said = Vec::new();
+    let written = host.run_watching(
+        ProjectSetCommand::NAME,
+        &format!(r#"{{"name":"room.shelves","value":"{value}"}}"#),
+        &mut |service| {
+            said.extend(service.pending_reloads(SHELVES_RELOAD).iter().map(|wait| {
+                (
+                    wait.track,
+                    wait.value.as_ref().and_then(SettingValue::as_unsigned),
+                )
+            }));
+        },
+    );
+    assert!(
+        matches!(written.status, Status::Done | Status::Unchanged),
+        "{written:?}"
+    );
+    said
+}
+
+/// A value of the project for a setting per track, which a track follows and which waits there
+/// for the reload of its resource, written again the same: the batch of the write says the wait
+/// of that track again, as for a common value. Once in force, the same value written again says
+/// nothing. Faults seen failing: the wait of a track said once, never again, so a reload refused
+/// for that track could be tried again only through another value.
+#[test]
+fn a_value_that_waits_in_a_track_written_again_to_the_project_is_said_again() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(ROOMLESS),
+        room: true,
+        ..Start::default()
+    });
+    host.main_world_born();
+    let main = |value| vec![(TrackId::MAIN, Some(value))];
+    assert_eq!(shelf_waits_of(&mut host, "5"), main(5), "the wait begins");
+    // The host never says the shelves reloaded, as a reload refused: written again the same.
+    assert_eq!(
+        shelf_waits_of(&mut host, "5"),
+        main(5),
+        "the wait of the track is said again"
+    );
+    // The shelves reloaded: the value in force, written again the same, waits for nothing.
+    let reloaded = SettingsEntry::Reloaded(Reloaded {
+        target: SHELVES_RELOAD,
+        module: None,
+        track: Some(TrackId::MAIN),
+    });
+    assert!(host.lent.0.push(reloaded).is_ok());
+    host.settle();
+    assert!(
+        shelf_waits_of(&mut host, "5").is_empty(),
         "a value in force written again asks nothing"
     );
     Ok(())
