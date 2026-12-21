@@ -398,14 +398,14 @@ as `editor.scene_file.durable` says; a file of your preferences, as `editor.pref
 says (default on). A crash never leaves it half written; synced, a cut of the power never leaves
 it empty. On a disk that keeps no lock (a network share without its service of locks), a scene
 is refused, as another editor may write it; your preferences are written anyway, without the
-lock, and so is a rescue copy, which only the editor that writes it ever writes: the journal of
-the events then says "rescue copy written without a lock (the disk keeps none)". At the next
-launch, such a copy is read without its lock: one that the file of its scene holds is removed;
-another is not offered, as another editor may offer it at the same time. It stays on the disk, and
-the journal and the messages name it: "rescue copy kept, not offered: the disk keeps no lock". Two
-editors of yours may write the same file of your preferences on such a disk at the same instant: the file
-stays whole, and one of the two writings says that it failed. A folder of the preferences that is
-missing is made by that writing; it is synced only when
+lock, and so is a rescue copy, as its name is new to the session of its editor and no other editor
+writes it: the journal of the events then says "rescue copy written without a lock (the disk keeps
+none)". At the next launch, such a copy is read without its lock: one that the file of its scene
+holds is removed; another is not offered, as another editor may offer it at the same time. It
+stays on the disk, and the journal and the messages name it: "rescue copy kept, not offered: the
+disk keeps no lock". Two editors of yours may write the same file of your preferences on such a
+disk at the same instant: the file stays whole, and one of the two writings says that it failed.
+A folder of the preferences that is missing is made by that writing; it is synced only when
 `editor.preferences.durable` is on. A folder of the rescue copies that is missing is made by the
 writing of a copy, and always synced, as a copy always is. An editor of an earlier version wrote
 each file of your preferences into `<file>.writing` first, without a lock, and a close cut short
