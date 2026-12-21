@@ -461,7 +461,8 @@ pub(crate) struct NeedCounts {
 /// The system of the module.
 pub struct ShaderSystem {
     config: ShaderConfig,
-    layouts: &'static [(&'static str, ContentHash)],
+    /// The shared structures compiled in the game, as the recipes declared so far read them.
+    layouts: Vec<(&'static str, ContentHash)>,
     account: MemoryAccount,
     packages: Vec<Option<LoadedPackage>>,
     package_generations: Vec<u32>,
@@ -670,13 +671,10 @@ fn queue_key(recipe: RecipeId, variant: usize) -> u64 {
 }
 
 impl ShaderSystem {
-    /// A system configured by `config`; `layouts`, the shared structures compiled in the game
-    /// (their names and the hashes of their layouts), against which each package is compared at
-    /// its loading; `account`, what the memory of its pipelines counts against; `unforeseen`, the
-    /// queue its tables deposit their cases in.
+    /// A system configured by `config`; `account`, what the memory of its pipelines counts
+    /// against; `unforeseen`, the queue its tables deposit their cases in.
     pub(crate) fn new(
         config: ShaderConfig,
-        layouts: &'static [(&'static str, ContentHash)],
         account: MemoryAccount,
         unforeseen: std::sync::Arc<UnforeseenQueue>,
         clock: MonotonicClock,
@@ -687,7 +685,7 @@ impl ShaderSystem {
                 policy: AfterLoadPolicy::Never,
                 ..config
             },
-            layouts,
+            layouts: Vec::new(),
             account,
             packages: Vec::new(),
             package_generations: Vec::new(),
@@ -775,9 +773,19 @@ impl ShaderSystem {
         }
     }
 
-    /// The shared structures compiled in the game, each package is compared with.
-    pub(crate) fn layouts(&self) -> &'static [(&'static str, ContentHash)] {
-        self.layouts
+    /// The shared structures compiled in the game, each package is compared with at its loading:
+    /// those of the recipes declared before it.
+    pub(crate) fn layouts(&self) -> &[(&'static str, ContentHash)] {
+        &self.layouts
+    }
+
+    /// Notes shared structures compiled in the game, their names and the hashes of their layouts.
+    pub(crate) fn note_layouts(&mut self, structures: &[(&'static str, ContentHash)]) {
+        for structure in structures {
+            if !self.layouts.contains(structure) {
+                self.layouts.push(*structure);
+            }
+        }
     }
 
     /// The configuration in force.
@@ -1408,7 +1416,8 @@ impl ShaderSystem {
     /// Binds the recipe `recipe` the code declares (generated from its manifest) to the recipe
     /// of the same name a loaded package declares, checked once: each entry point it names exists
     /// in a variant of the package at its stage, each shared structure it reads has the layout of
-    /// the package, and its axes, its fixed state and its targets are the package's.
+    /// the package, and its axes, its fixed state and its targets are the package's. A package
+    /// read later is compared with these structures at its loading, whatever this answers.
     ///
     /// # Errors
     ///
@@ -1419,6 +1428,7 @@ impl ShaderSystem {
     /// read, or axes, a fixed state or targets that differ.
     pub fn declare(&mut self, recipe: &RecipeDecl) -> Result<RecipeId, ShaderError> {
         let refused = |part: &'static str| ShaderError::PackageRefused { part };
+        self.note_layouts(recipe.structures);
         let found = self
             .recipe_named(recipe.name)
             .and_then(|id| self.recipe(id))
