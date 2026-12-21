@@ -5265,7 +5265,7 @@ mod tests {
     #[cfg(not(any(target_family = "wasm", windows)))]
     #[test]
     fn the_folder_of_a_link_target_is_synced_as_persist_sync_says() -> Outcome {
-        use crate::test_support::folders_synced;
+        use crate::test_support::folders_synced_count;
         let folder = TestFolder::new("t3dd-persist-link-sync");
         let project = folder.path().join("project");
         let shared = project.join("shared");
@@ -5275,7 +5275,7 @@ mod tests {
         let storage = NativeFiles::new(vec![(StorageRoot::Project, project)]);
         let file = path("link.toml")?;
         let synced = |sync: PersistSync| -> Outcome<usize> {
-            let before = folders_synced().len();
+            let before = folders_synced_count();
             let options = PersistOptions {
                 keeps_copies: false,
                 ..options(sync, None)
@@ -5285,7 +5285,7 @@ mod tests {
                 bytes: b"two",
             }];
             replace_files(&mut StorageCalls::immediate(&storage), &write, &options)?;
-            Ok(folders_synced().len() - before)
+            Ok(folders_synced_count() - before)
         };
         assert_eq!(synced(PersistSync::None)?, 0);
         // The folder of the target, then the one of the link.
@@ -5814,17 +5814,17 @@ mod tests {
     #[cfg(not(any(target_family = "wasm", windows)))]
     #[test]
     fn the_folders_a_write_makes_are_synced_in_those_that_hold_them() -> Outcome {
-        use crate::test_support::folders_synced;
+        use crate::test_support::folders_synced_count;
         let folder = TestFolder::new("t3dd-persist-folders");
         std::fs::create_dir_all(folder.path().join("project"))?;
         let storage = NativeFiles::new(vec![(StorageRoot::Project, folder.path().join("project"))]);
         let syncs = |relative: &str, sync: bool| -> Outcome<usize> {
-            let before = folders_synced().len();
+            let before = folders_synced_count();
             let file = path(relative)?;
             StorageCalls::immediate(&storage)
                 .write_holding_lock(&file, b"one", sync)
                 .map_err(io)?;
-            Ok(folders_synced().len() - before)
+            Ok(folders_synced_count() - before)
         };
         assert_eq!(syncs("one/two/a.ckpt", true)?, 2);
         assert_eq!(syncs("one/two/b.ckpt", true)?, 0);

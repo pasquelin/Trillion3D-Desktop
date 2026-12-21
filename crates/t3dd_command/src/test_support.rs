@@ -1349,7 +1349,7 @@ impl SentCommandSink for CountingSink<'_> {
 
 std::thread_local! {
     /// The folders whose entries the native files synced on this thread, in order
-    /// ([`folders_synced`]).
+    /// ([`folders_synced_count`], [`folders_synced_since`]).
     static FOLDERS_SYNCED: core::cell::RefCell<Vec<std::path::PathBuf>> =
         const { core::cell::RefCell::new(Vec::new()) };
 }
@@ -1359,11 +1359,22 @@ pub(crate) fn note_folder_synced(folder: &std::path::Path) {
     FOLDERS_SYNCED.with(|synced| synced.borrow_mut().push(folder.to_path_buf()));
 }
 
-/// The folders whose entries the native files synced on this thread since its start, in order:
-/// what a test of another crate sees of a sync that no operation of a disk asks, such as the
-/// entry of a folder a write makes, synced in the folder that holds it.
-pub fn folders_synced() -> Vec<std::path::PathBuf> {
-    FOLDERS_SYNCED.with(|synced| synced.borrow().clone())
+/// How many folders the native files synced the entries of on this thread since its start: the
+/// mark [`folders_synced_since`] takes.
+pub fn folders_synced_count() -> usize {
+    FOLDERS_SYNCED.with(|synced| synced.borrow().len())
+}
+
+/// The folders whose entries the native files synced on this thread after the `mark`-th one, in
+/// order: what a test of another crate sees of a sync that no operation of a disk asks, such as
+/// the entry of a folder a write makes, synced in the folder that holds it.
+pub fn folders_synced_since(mark: usize) -> Vec<std::path::PathBuf> {
+    FOLDERS_SYNCED.with(|synced| {
+        synced
+            .borrow()
+            .get(mark..)
+            .map_or_else(Vec::new, <[_]>::to_vec)
+    })
 }
 
 #[cfg(test)]

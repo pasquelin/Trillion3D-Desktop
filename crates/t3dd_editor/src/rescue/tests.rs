@@ -34,12 +34,12 @@ std::thread_local! {
 fn noting(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
     let folder = path.parent();
     let there = folder.is_some_and(Path::is_dir);
-    let before = t3dd_command::test_support::folders_synced().len();
+    let before = t3dd_command::test_support::folders_synced_count();
     let written = write_whole(path, bytes, durable);
     let holder = folder.and_then(Path::parent);
-    let made_synced = t3dd_command::test_support::folders_synced()
-        .get(before..)
-        .is_some_and(|synced| synced.iter().any(|one| Some(one.as_path()) == holder));
+    let made_synced = t3dd_command::test_support::folders_synced_since(before)
+        .iter()
+        .any(|one| Some(one.as_path()) == holder);
     NOTED.with(|noted| {
         let mut list = noted.take();
         list.push((there, durable, made_synced));
