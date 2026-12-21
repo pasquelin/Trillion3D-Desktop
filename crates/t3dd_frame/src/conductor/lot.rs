@@ -761,16 +761,16 @@ pub(crate) const fn asks_service(wants_service: bool, wait_retry: bool) -> bool 
 /// The room of a list of the rings, clocks and ports said reloaded, for `tracks` tracks: each of
 /// the reloads of the clock of each; a stage is never reloaded.
 pub(crate) fn reloads_for(tracks: usize) -> usize {
-    // And the rings of the history and the port of end, each said reloaded once for every
-    // track.
+    // And the rings of the history, the port of end and the window of the delays, each said
+    // reloaded once for every track.
     tracks
         .saturating_mul(CLOCK_RELOADS.len())
         .saturating_add(COMMON_RELOADS)
 }
 
 /// Fixed (structure): the reloads said once for every track, not per track: the rings of the
-/// history and the port of end.
-const COMMON_RELOADS: usize = 2;
+/// history, the port of end and the window of the delays.
+const COMMON_RELOADS: usize = 3;
 
 /// The lists of the main service state, reserved off the frame while it is out in a lot of
 /// service, when a track or a stage is added: the state that comes back
@@ -911,6 +911,22 @@ impl ImageInput {
             }
         }
         Ok(())
+    }
+
+    /// Whether the ring of the delays of the stage waits to be reserved anew off the image: its
+    /// window moved. Two reads.
+    #[inline]
+    pub(crate) fn window_moved(&self) -> bool {
+        self.placing
+            .as_deref()
+            .is_some_and(ImagePlacing::window_moved)
+    }
+
+    /// The steps the ring of the delays of the stage holds, none without a consumer yet: what the
+    /// tests read.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn delay_window_ticks(&self) -> Option<u32> {
+        self.placing.as_deref().map(ImagePlacing::window_ticks)
     }
 
     /// Places the image: the instant it shows, its start less the delay measured on the steps of

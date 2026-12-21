@@ -20,7 +20,7 @@ pub use case::{CadenceCase, CadenceChoice, CadenceInputs, CadenceLock, choose_ca
 pub use delay::{DelayMeter, DelayRules};
 pub use effect_clock::{EffectClock, EffectClockRules};
 pub use placing::ImagePlacing;
-pub(crate) use placing::UNPLACED;
+pub(crate) use placing::{DELAY_WINDOW, UNPLACED};
 
 use t3dd_base::Nanos;
 use t3dd_settings::{PublishedCopies, SettingRef, SettingSetValue, SettingType};

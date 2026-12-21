@@ -2801,8 +2801,7 @@ fn the_history_says_the_delay_once_a_consumer_is_fed() {
     within(|| {
         let (world, _, _) = scene(STILL);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, _) =
-            add_consumers_view(&mut rig, OutputRedraw::Continuous, start);
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::Continuous, start);
         trial::play(&mut rig, start, 0..6);
         let read = |rig: &Rig| -> HistoryPage {
             result_now(

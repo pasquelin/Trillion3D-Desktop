@@ -15,7 +15,9 @@ use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_profiling::{CpuZone, ZoneSite};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry};
+use t3dd_settings::{
+    Address, Lookup, PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry,
+};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, BoundGraph, CoreOccupancy, GraphError, GraphSlot,
     ModulePresence, PortId, PumpReport, RunInput, RunOutcome, RunReport, Scheduler, TaskError,
@@ -48,6 +50,7 @@ use super::request::ImageRequestHandle;
 use super::service::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
 use super::waiter_choice::WaitChange;
+use crate::cadence::DELAY_WINDOW;
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::commands::{
@@ -71,8 +74,8 @@ use crate::publish::{ConsumerTracks, FreeTask, GoneLanes, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::{
-    FrameHistorySettings, FrameOutputSettings, FrameRunSettings, FrameServiceSettings,
-    FrameSimSettings, FrameTimeSettings, OutputBoardSettings, read_copy,
+    FrameHistorySettings, FrameInterpolationSettings, FrameOutputSettings, FrameRunSettings,
+    FrameServiceSettings, FrameSimSettings, FrameTimeSettings, OutputBoardSettings, read_copy,
 };
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, GroupId, SimTrack, TrackGroup, TrackSpec, TrackState, TrackTable};
@@ -3985,6 +3988,11 @@ impl FrameConductor {
             if over > 0 {
                 input.late.grow(room(over));
             }
+            if input.window_moved()
+                && let Some(placing) = input.placing.as_deref_mut()
+            {
+                placing.reload_window();
+            }
         }
         let waiting = core::mem::take(&mut self.consumer_hall.waiting);
         for (case, request) in waiting
@@ -4087,8 +4095,8 @@ impl FrameConductor {
         let steps = self
             .main_steps()
             .map_or(FrameSimSettings::RATE_HZ_DEFAULT, |(_, steps)| steps);
-        let Some(input) = held_at_mut(&mut self.stages, place)
-            .and_then(|stage| image_input(&mut stage.carrier))
+        let Some(input) =
+            held_at_mut(&mut self.stages, place).and_then(|stage| image_input(&mut stage.carrier))
         else {
             return;
         };
@@ -6008,6 +6016,9 @@ impl FrameConductor {
             self.follow_history_waits(&mut load.history_waits);
             self.take_image_rings(&mut load.image_rings);
             self.follow_limit_wait(&mut load.limit_wait, services);
+            if let Some(settings) = load.settings.as_deref() {
+                self.follow_window_waits(settings);
+            }
             self.take_port(&mut load.port_order, scheduler, services);
         }
         let reload = lot.service.clock_reload.take();
@@ -6396,6 +6407,25 @@ impl FrameConductor {
         self.unsay_common_reloaded(FRAME_HISTORY);
         self.reserve_history_anew(target);
         self.say_history_reloaded();
+    }
+
+    /// Says the window of the delays reloaded (`frame.interpolation.delay_window_ticks`) while a
+    /// value of it waits in `settings`, the common one or that of a stage: the copies
+    /// of each stage then take its own value, and the stage reserves its ring anew off its image
+    /// (`apply_consumer_news`), the ring before measuring until then. Read as a lot of service of
+    /// the main track comes back: two values a stage, nothing said when none waits.
+    fn follow_window_waits(&mut self, settings: &SettingsService) {
+        let registry = settings.registry();
+        let name = FrameInterpolationSettings::DELAY_WINDOW_TICKS_NAME;
+        let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
+            return;
+        };
+        let waits = |at: Address| registry.effective(key, at) != registry.running(key, at);
+        let stages = self.stages.iter().flatten();
+        if waits(Address::Common) || stages.map(|stage| Address::Output(stage.name)).any(waits) {
+            self.unsay_common_reloaded(DELAY_WINDOW);
+            self.say_common_reloaded(DELAY_WINDOW);
+        }
     }
 
     /// `target`, a resource common to every track, said reloaded, for node S1 of the main track
@@ -7001,6 +7031,8 @@ impl FrameConductor {
                 }
                 self.consumer_news |= entry.short_now() || entry.reshape_now();
             }
+            // The window of its delays moved: its ring is reserved anew between two cycles.
+            self.consumer_news |= input.window_moved();
             let over = input.late.over();
             if over > 0 {
                 self.board.emit(

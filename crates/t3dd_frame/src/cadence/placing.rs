@@ -9,7 +9,7 @@
 
 use t3dd_base::{Nanos, Rate, SimInstant, TrackId};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{PublishedCopies, SettingSetDecl};
+use t3dd_settings::{PublishedCopies, ReloadTarget, SettingSetDecl};
 
 use super::{CadenceInputs, OutputCadence, StageRules, choose_cadence};
 use crate::clock::{RealAnchor, SimClock, SimStep};
@@ -29,6 +29,10 @@ pub(crate) const UNPLACED: DisplayInstant = DisplayInstant {
     tau: SimInstant(0),
     fraction: 1.0,
 };
+
+/// Fixed (format): the resource whose reload reserves the rings of the delays anew
+/// (`frame.interpolation.delay_window_ticks`), as its declaration names it.
+pub(crate) const DELAY_WINDOW: ReloadTarget = ReloadTarget::Resource("delay_window");
 
 /// Fixed (structure): the cadence of a display nobody says, a period of 0: the case is always
 /// that of the delay measured.
@@ -103,7 +107,32 @@ impl ImagePlacing {
         let rules = rules_of(copies);
         if rules != self.rules {
             self.take_rules(rules, copies, now);
+            self.reload_window();
         }
+    }
+
+    /// Whether the rules read hold another window than the ring of the delays was reserved for:
+    /// the reload of the window ran, and the ring waits to be reserved anew off the image.
+    #[inline]
+    pub(crate) fn window_moved(&self) -> bool {
+        self.rules.delay.window_ticks != self.cadence.meter().rules().window_ticks
+    }
+
+    /// Reserves the ring of the delays anew for the window of the rules read, the delay of
+    /// display kept, so that the image does not jump. Off the image: it allocates. Nothing when
+    /// the window did not move.
+    pub(crate) fn reload_window(&mut self) {
+        // The window was checked with the rules (`take_rules`): never refused here.
+        let _ = self
+            .cadence
+            .meter_mut()
+            .reload_window(self.rules.delay.window_ticks);
+    }
+
+    /// The steps the ring of the delays holds.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn window_ticks(&self) -> u32 {
+        self.cadence.meter().rules().window_ticks
     }
 
     /// Places the image that starts at the real instant `at`: the rules its buffers changed
@@ -296,8 +325,20 @@ mod tests {
             (slot.ticks() > 0).then_some(slot)
         }
 
+        /// The track runs again at `now` after a pause: its next step is due then, its simulated
+        /// time gone on from where it stopped.
+        fn resume(&mut self, now: Nanos) {
+            let tick = TickIndex(self.next);
+            self.real = RealAnchor {
+                tick,
+                sim: SimClock::of_tick(self.steps, tick).start,
+                real: now,
+                ..self.real
+            };
+        }
+
         /// The end of the newest step published.
-        fn end(&self) -> SimInstant {
+        fn published_to(&self) -> SimInstant {
             SimClock::of_tick(self.steps, TickIndex(self.next)).start
         }
     }
@@ -338,10 +379,13 @@ mod tests {
                     tau.0,
                     before.0
                 );
-                assert!(tau <= track.end(), "{hz}: image {image} past every step");
+                assert!(
+                    tau <= track.published_to(),
+                    "{hz}: image {image} past every step"
+                );
                 before = tau;
             }
-            let behind = track.end().0 - before.0;
+            let behind = track.published_to().0 - before.0;
             assert!(
                 behind < SLOT_STEPS as u64 * step_ns(STEPS),
                 "{hz}: {behind} ns behind the newest step"
@@ -374,6 +418,89 @@ mod tests {
             .count();
         assert_eq!(rises, 1, "one raise for the last step received: {delays:?}");
         assert_eq!(delays.first(), delays.last(), "the delay came back");
+    }
+
+    /// A track paused, then resumed: what the images show, the state at the instant held at the end
+    /// of the newest step, neither goes back nor jumps at the resume.
+    #[test]
+    fn what_is_shown_goes_on_evenly_after_a_pause() {
+        let copies = PublishedCopies::default();
+        let (mut track, mut placing) = (Track::new(), placing());
+        let images = Rate::whole(144);
+        let (paused, resumed) = (IMAGES / 2, IMAGES);
+        let (mut most, mut shown) = (u64::MAX, SimInstant(0));
+        let mut before = start_of(0, images);
+        let mut ahead = false;
+        for image in 0..IMAGES * 2 {
+            let at = start_of(image, images);
+            if image == paused {
+                most = track.next;
+            } else if image == resumed {
+                track.resume(at);
+                most = u64::MAX;
+            }
+            let slot = track.slot(at, most);
+            let placed = placing.place((TrackId::MAIN, STEPS), at, slot.as_slice(), &copies);
+            let Some((instant, _)) = placed else {
+                continue;
+            };
+            let now = instant.tau.min(track.published_to());
+            ahead |= instant.tau > now;
+            assert!(now >= shown, "image {image}: {} after {}", now.0, shown.0);
+            // The time between the images, what the delay may move in one, and a nanosecond.
+            let slew = step_ns(STEPS) / u64::from(placing.rules.delay.slew_fraction);
+            let span = at.0 - before.0 + slew + 1;
+            assert!(
+                now.0 - shown.0 <= span || shown.0 == 0,
+                "image {image}: from {} to {}",
+                shown.0,
+                now.0
+            );
+            (shown, before) = (now, at);
+        }
+        assert!(ahead, "the pause left the instant past the newest step");
+        let end = track.published_to().0;
+        assert!(
+            shown.0 + SLOT_STEPS as u64 * step_ns(STEPS) > end,
+            "it goes on"
+        );
+    }
+
+    /// The window written: the ring of the delays is reserved anew only when told off the image,
+    /// the delay of display kept from one ring to the next.
+    #[test]
+    fn a_new_window_keeps_the_delay() {
+        let copies = PublishedCopies::default();
+        let (mut track, mut placing) = (Track::new(), placing());
+        let images = Rate::whole(144);
+        let mut shown = |placing: &mut ImagePlacing, image| {
+            let at = start_of(image, images);
+            let slot = track.slot(at, u64::MAX);
+            placing
+                .place((TrackId::MAIN, STEPS), at, slot.as_slice(), &copies)
+                .map(|(_, shown)| shown.delay_ns)
+        };
+        let mut before = None;
+        for image in 0..IMAGES {
+            before = shown(&mut placing, image);
+        }
+        let mut rules = placing.rules;
+        rules.delay.window_ticks /= 2;
+        placing.take_rules(rules, &copies, start_of(IMAGES, images));
+        assert!(placing.window_moved(), "the ring waits for its reserve");
+        assert_ne!(placing.window_ticks(), rules.delay.window_ticks);
+        placing.reload_window();
+        assert!(!placing.window_moved());
+        assert_eq!(placing.window_ticks(), rules.delay.window_ticks);
+        let slew = step_ns(STEPS) / u64::from(rules.delay.slew_fraction);
+        let after = shown(&mut placing, IMAGES);
+        let moved = before
+            .zip(after)
+            .map(|(before, after)| after.abs_diff(before));
+        assert!(
+            moved.is_some_and(|moved| moved <= slew),
+            "the delay goes on from {before:?}: {after:?}"
+        );
     }
 
     /// A stage without a consumer holds no state of a cadence, and its image says nothing to the
