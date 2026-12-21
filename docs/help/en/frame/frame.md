@@ -418,6 +418,8 @@ is skipped, and nothing waits.
 - **The bound.** `frame.output.graph_requests_max` (16 by default, 1 to 256) bounds the graphs in
   flight: deposited, and whose answer the module has not read yet. Not in effect yet: the board
   keeps the declared value.
+- **One deposit at a time.** A lease deposits one graph at a time, from any thread. Two deposits
+  made at the same time with one lease have no order: none is the last.
 - **Two graphs in a row.** The last one wins. The one before is let go if it is not exchanged yet
   (`frame.output_graph_superseded` when the loop met both first); if it is in force already, it may
   draw an image before the second takes its place. An image is never made of two graphs.

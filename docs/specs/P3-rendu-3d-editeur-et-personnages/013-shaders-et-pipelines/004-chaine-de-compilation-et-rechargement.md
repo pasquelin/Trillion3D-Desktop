@@ -207,7 +207,7 @@ Chacun vit dans la crate de son propriétaire (sources, manifeste, structures g�
 
 | Programme | Propriétaire | Variantes |
 |-----------|-------------|-----------|
-| passe finale composée de `present` | `t3dd_present` (`presentation-L4`) | une par profil de sortie (`sdr`, `extended_linear`, `hdr10_pq`, `hlg`) : axe `program` |
+| passe finale de la fenêtre | `t3dd_screen_pass` (`present-passe-finale`, puis `presentation-L4` pour `compose` ; PF.3 de la présentation, 2026-12-21, validée) | une par profil de sortie (`sdr`, `extended_linear`, `hdr10_pq`, `hlg`) : axe `program` |
 | noyau du verrou de la caméra | `t3dd_present` | une |
 | instances et courbes de l'interface, sa part de la passe finale | `t3dd_ui_draw` (`ui-dessin-carte`) | une par forme de cibles (état du pipeline, pas un axe), ou une seule avec cibles flexibles sous Metal 4 |
 | noyaux communs | `t3dd_gpu_kernels` (`noyaux-L1`) | selon leur design |
