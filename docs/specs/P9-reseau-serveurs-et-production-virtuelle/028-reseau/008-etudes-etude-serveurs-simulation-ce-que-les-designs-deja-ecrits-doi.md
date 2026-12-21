@@ -5,19 +5,19 @@ Index : [etude-serveurs-simulation.md](006-etudes-etude-serveurs-simulation.md)
 
 Lecture des designs par recherche de mots-clés seulement : à confirmer à la lecture complète.
 
-- **`core.md`, rôles de programme (§3.12)** : la ligne `server` dit « une piste `authority` par
+- **`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, rôles de programme (§3.12)** : la ligne `server` dit « une piste `authority` par
   canal ». Prévoir : un état « prêt » et un signal d'arrêt avec délai de grâce (déjà évoqué dans
   l'étude du 2026-11-18, §8.4) ; ils entrent dans le plan de P9, pas dans P1.
-- **`ecs.md` §3.19 (`World::extract`)** : le passage d'une cellule est aujourd'hui « extraire puis
+- **`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19 (`World::extract`)** : le passage d'une cellule est aujourd'hui « extraire puis
   insérer ». Le passage en **deux temps** demande de pouvoir **annuler** : la source garde l'entité
-  tant que la cible n'a pas confirmé. À écrire au design de P9 ; à signaler à `ecs.md` comme
+  tant que la cible n'a pas confirmé. À écrire au design de P9 ; à signaler à `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` comme
   usage, pas comme changement (extraction en lecture + destruction différée).
-- **`scene.md` et `frame.md`** : la photo doit porter l'identité des entités et le format d'état
+- **`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`** : la photo doit porter l'identité des entités et le format d'état
   d'un joueur, versionné et migrable ; le serveur écrit **le même format** (DEC-137, `T-JEU-17`).
-- **`commandes.md` et `reglages.md`** : les commandes `server.*`, `session.*` et les réglages
+- **`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`** : les commandes `server.*`, `session.*` et les réglages
   `server.channel.*` sont un contrat à droits ; **quotas par commande** (DEC-302 point 3) et
   **durée de reprise** (point 4) sont des réglages.
-- **`reseau.md` (P9, à écrire)** : le jeton de connexion et la table des versions sont partagés
+- **`docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md` (P9, à écrire)** : le jeton de connexion et la table des versions sont partagés
   avec `serveurs.md` ; la pertinence par cellule doit prévoir une **avance** et un **rappel d'effet** (§2.7).
 
 ---
@@ -26,12 +26,12 @@ Lecture des designs par recherche de mots-clés seulement : à confirmer à la l
 
 | Chantier | Ce qui revient |
 |---|---|
-| **P9** (`reseau.md`) | format des paquets ; vérification du jeton ; pertinence par cellule avec avance ; compteur d'appels refusés ; **allumage par défaut** de la détection d'abus ; test de charge d'une partie pleine à chaque version |
+| **P9** (`docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md`) | format des paquets ; vérification du jeton ; pertinence par cellule avec avance ; compteur d'appels refusés ; **allumage par défaut** de la détection d'abus ; test de charge d'une partie pleine à chaque version |
 | **P9** (`serveurs.md`) | programme serveur, canal, passage en deux temps, reprise, spectateurs et rejeu, plan de contrôle gRPC, cycle de vie à la manière d'Agones, photos périodiques, banc de contention |
 | **Trillion3D Server** | annuaire, appariement, jetons signés, journal de transfert, relais, orchestrateur (au moins un mode sans Kubernetes) ; il importe `t3dd_wire` |
 | **P5** | coût du rejeu physique côté serveur, mesuré (DEC-296) |
-| **P6** | zones = ensembles de cellules (`monde.md`) |
-| **P7** | l'interface de jeu ne demande jamais « en réseau ou non » (`interface-de-jeu.md`) ; un événement d'effet doit pouvoir être rejoué à la réapparition |
+| **P6** | zones = ensembles de cellules (`docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md`) |
+| **P7** | l'interface de jeu ne demande jamais « en réseau ou non » (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md`) ; un événement d'effet doit pouvoir être rejoué à la réapparition |
 | **Conseil en brevets** | lire les cinq brevets du §2.11 avant `serveurs.md` |
 
 ---

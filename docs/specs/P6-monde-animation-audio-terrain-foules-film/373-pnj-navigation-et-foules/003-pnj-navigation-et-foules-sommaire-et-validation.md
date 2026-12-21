@@ -12,8 +12,8 @@
 Sources de ce design, lues le 2026-12-19 : la lecture `001` en entier ; la partie C de `367/004` ; la
 partie B de l'étude de Trillion3D de 367 ; l'étude de base de 023 (`008` à `011`) ; l'étude `002` ;
 les parties de 027 (§3.8, §3.13), 019 (§3.7, §3.33, §3.35.6), 020 (§3.30, demandes), 030 (`R-TV-13`,
-§3.32), 029 (§3.3, §3.13, §3.63), 028 (§3.12), 365 (§3.3.3, §3.5) et de P1 (`frame.md` §3.16,
-`ecs.md` §3.19, réglages §3.18) citées ici. Rien ne vient du source de l'app de référence : les
+§3.32), 029 (§3.3, §3.13, §3.63), 028 (§3.12), 365 (§3.3.3, §3.5) et de P1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16,
+`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19, réglages §3.18) citées ici. Rien ne vient du source de l'app de référence : les
 constats sur elle sont ceux de la lecture `001`.
 
 ## Parties du document
@@ -48,7 +48,7 @@ jeu.
 | pose, clips, foule animée sur la carte, quatre niveaux d'animation | `019-animation` (§3.7, §3.33, §3.35.6) ; ce design donne le niveau d'IA et l'intention |
 | son, propagation, mélange | `020-audio` ; ce design **fournit** le graphe de zones et de portails qu'il lit (§3.16) |
 | hauteurs, trous, matières du sol | `030-terrain-et-vegetation` (`R-TV-13`, `nav_geometry`) ; ce design les lit |
-| cellules, partition, chargement, index de cases, origine des coordonnées | `372-monde-ouvert` (en écriture) et P1 (`ecs.md` §3.19) ; ce design s'y abonne |
+| cellules, partition, chargement, index de cases, origine des coordonnées | `372-monde-ouvert` (en écriture) et P1 (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19) ; ce design s'y abonne |
 | inventaire, capacités, dialogues, quêtes, conditions de jeu, contrats | `029-script-et-code-de-jeu` (§3.13, partie 012) ; ce design les emploie |
 | transport, réplication, pertinence | `028-reseau` (§3.12) ; ce design dit quoi répliquer |
 | dessin de débogage, journal visuel, retour dans le temps, panneau des mesures | `365-outils-de-debogage` ; ce design y déclare ses vues et ses catégories |
@@ -187,7 +187,7 @@ sans marche au pas rend l'image plus vivante ; ce design ne change pas le rendu 
 
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
-| D1 | oui | PNJ, agents, liens, places d'objets : données de l'ECS ; tuiles et programmes dans des réserves à handles générationnels ; un PNJ de foule n'a pas d'entité attachée (`ecs.md` §3.12) | revue du lot L1 ; contrôle du graphe des crates |
+| D1 | oui | PNJ, agents, liens, places d'objets : données de l'ECS ; tuiles et programmes dans des réserves à handles générationnels ; un PNJ de foule n'a pas d'entité attachée (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12) | revue du lot L1 ; contrôle du graphe des crates |
 | D2 | oui | chaque famille (`npc_decide`, `npc_perceive`, `crowd_avoid`, `nav_paths`) tourne par blocs sur tous les workers ; génération des tuiles et requêtes de chemin en tâches de fond, sans verrou sur le chemin du pas | `decide_runs_on_all_workers` ; `foule-120` (1 à N cœurs) |
 | D3 | oui | le pas N+1 simule pendant la préparation du rendu N ; une tuile finie se publie à la frontière du pas ; aucune lecture de la carte attendue (foule sur la carte : résultat lu au pas suivant) | `crowd_gpu_never_read_in_same_step` |
 | D4 | oui | réserves de requêtes, de chemins, de couloirs, de traces dimensionnées au chargement ; zéro allocation dans les familles chaudes | `npc_step_allocates_nothing`, `nav_query_allocates_nothing` |

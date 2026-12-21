@@ -54,7 +54,7 @@ relaie l'option par une feature à lui. Les builds instrumentés utilisent le pr
 
 | Livré en P0 | Attend P2 |
 |-------------|-----------|
-| L'interface : `GpuTimeline` (une par file de commandes), `begin_zone`, `end_zone`, `resolve`, `resynchronize`, `GpuClock`, `GpuTimestampSlot`, `GpuTimelineError` | Tout ce que fait un backend : lire l'horloge du GPU, l'échantillonner dans le flux de commandes, relire les instants (`gpu.md`) |
+| L'interface : `GpuTimeline` (une par file de commandes), `begin_zone`, `end_zone`, `resolve`, `resynchronize`, `GpuClock`, `GpuTimestampSlot`, `GpuTimelineError` | Tout ce que fait un backend : lire l'horloge du GPU, l'échantillonner dans le flux de commandes, relire les instants (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) |
 | La tenue des numéros de requête (`TimestampRing`) : quelques compteurs, ni allocation ni verrou | Le branchement sur Metal (`t3dd_gpu_metal`) |
 | Des tests avec une horloge inventée | Une capture réelle de zones GPU dans Tracy |
 

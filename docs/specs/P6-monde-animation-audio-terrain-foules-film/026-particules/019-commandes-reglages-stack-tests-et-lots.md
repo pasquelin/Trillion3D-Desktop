@@ -174,7 +174,7 @@ immédiat (I, à la frontière d'image), rechargement (R), build (B).
 | `effects.test.cpu_gpu_ulps` | entier | 4 ; à mesurer (`cpu_gpu_same_within_ulps`) ; marque « développement seulement » | 0 à 1 024 | ulps par pas | M | I | — |
 
 **Niveaux de rendu.** Les cinq colonnes de la dernière colonne suivent l'ordre des niveaux de
-`niveaux-de-rendu.md`, du plus bas au plus haut ; leurs noms sont ceux de ce design-là. Toutes les
+`docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md`, du plus bas au plus haut ; leurs noms sont ceux de ce design-là. Toutes les
 valeurs par niveau sont **à mesurer** par `bench/particules` à chaque niveau.
 
 **Ce que ce design ne déclare pas**, parce qu'un autre le tient : `frame.effects.rate_hz`,
@@ -359,7 +359,7 @@ les modules `effects`, `effects_render`, `effects_grid`, `effects_fluid`.
 
 | Écart | Coût | Raison |
 |-------|------|--------|
-| Crates `t3dd_effects*` au lieu de `t3dd_particles` (brief, ligne `particules.md`) | sept crates au lieu d'une | DEC-349 : noms déjà réservés dans le socle (`core` §3.16 point 3) |
+| Crates `t3dd_effects*` au lieu de `t3dd_particles` (brief, ligne `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/011-particules-sommaire-et-validation.md`) | sept crates au lieu d'une | DEC-349 : noms déjà réservés dans le socle (`core` §3.16 point 3) |
 | Décalques sur personnages en espace UV (T-EFX-17) hors de ce design | — | DEC-349 : dans `019-animation` ; ce design envoie `DecalRequest` ou `anim.decal.add` (`019/016` §3.35.7) |
 | T-EFX-9 « grille de lumières » | — | DEC-346, DEC-350 : `015` n'écrit pas de grille ; l'éclairage des particules passe par l'arbre et `sample_lights` (§3.34) |
 | Exemple du chantier | — | le brief nomme un exemple commun au chantier ; ce design livre `examples/p6-effets` et donne ses effets à la scène de l'exemple commun |
@@ -400,8 +400,8 @@ Chaque demande est une précision à écrire dans le texte du design visé, sur 
 | R-PTC-8 | `018-registre-et-preparation-des-assets` | enregistrer les sortes `effect`, `effect_scaling`, `effect_cache`, `effect_screen` et les métadonnées de planche ; **extension à écrire** : la sorte `effect_channel` (§3.23 bis) ; importer `.particles.json` de Trillion3D et VDB dans l'importeur | **accordée** (`018/009` ligne 123 ; `018/016` ligne 233) : `KindTable::register_cook` ; traducteurs `I/src/translators/particles_json.rs` et `vdb.rs` à notre lot `particules-caches` ; lecteur `vdb-rs` ; OpenVDB en C++ exclu | contrat par sorte |
 | R-PTC-9 | `019-animation` | (a) décalques en espace UV par `DecalRequest`, `anim.decal.add` ; (b) sommets déformés et UV lus sur la carte ; (c) la version Slang de `evaluate_curve`, dans `t3dd_scene`, par le lot qui écrit l'évaluateur | (a), (b) **accordées** (`019/016` §3.35, §3.35.7 ; `019/020` ligne 141) ; (c) à écrire | DEC-349 ; un seul évaluateur de courbes, un seul propriétaire de sa version Slang |
 | R-PTC-10 | `020-audio` | sons nommés par lot, dans l'ordre donné ; mesure d'écoute de `effects.audio.max_per_image` | **accordée** (`AudioPlay::play_batch`, `020/016` ligne 49 ; banc B-AUD-24, `020/017` ligne 37) | EX-26 |
-| R-PTC-11 | `niveaux-de-rendu.md` | reprendre les valeurs par niveau de la partie 019 (cinq niveaux, DEC-348) | à écrire | une table unique des niveaux |
-| R-PTC-12 | `export-web.md` (P8) | accueillir la correspondance des effets écrite par notre lot en fichiers neufs de `t3dd_export_web` | à écrire | T3D-7, T3D-8 |
+| R-PTC-11 | `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` | reprendre les valeurs par niveau de la partie 019 (cinq niveaux, DEC-348) | à écrire | une table unique des niveaux |
+| R-PTC-12 | `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` (P8) | accueillir la correspondance des effets écrite par notre lot en fichiers neufs de `t3dd_export_web` | à écrire | T3D-7, T3D-8 |
 | R-PTC-13 | `core` (bibliothèque Slang du socle) | tenir, à côté du miroir de `draw` (R-TV-10 de `030`), le miroir Slang des fonctions transcendantes de `t3dd_math`, mêmes coefficients, produits non fusionnés | **accordée** par DEC-360 : le lot neuf du socle « miroir Slang de Philox » (DEC-360) porte les deux, inscrit avant nos lots | un seul générateur et un seul chemin transcendant (DEC-154, DEC-351) des deux côtés |
 
 **Ce que ce design accorde aux demandes des voisins.**

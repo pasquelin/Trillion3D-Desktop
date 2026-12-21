@@ -3,9 +3,9 @@
 Étude de recherche et développement (DEC-140, DEC-150, vague 3), écrite avant les designs de P4.
 Elle relit `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/001-etude-reference.md`, `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/001-etude-reference.md`,
 `docs/specs/P10-rendu-avance/031-textures-virtuelles/001-etude-reference.md` et `docs/specs/P4-assets-et-chargement/000-presentation-du-chantier/001-chantier-assets.md` à la lumière de ce qui se fait de
-mieux, et dit ce que `assets.md` et `io-et-streaming.md` doivent prévoir dès maintenant. Elle
+mieux, et dit ce que `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` et `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md` doivent prévoir dès maintenant. Elle
 n'écrit ni design, ni spec, ni code. Elle ne refait pas `etude-rendu.md` (cuisson et
-simplificateur, DEC-146) ni `etude-equipe.md` (identité des assets, DEC-145) : elle s'y appuie.
+simplificateur, DEC-146) ni `docs/specs/P8-editeur-complet-export-web-et-ia/366-travail-en-equipe/001-etude-equipe.md` (identité des assets, DEC-145) : elle s'y appuie.
 
 ## Parties du document
 

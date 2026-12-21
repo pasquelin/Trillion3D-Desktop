@@ -21,7 +21,7 @@ Aucune source solide d'état de l'art n'a été trouvée sur l'inventaire (étud
 | **définition d'objet** (`ItemDef`) | asset de données : nom stable, empilement maximal, poids, étiquettes (`GameTag`), modificateurs d'effet quand il est équipé (rangs de `t3dd_ability`), présentation (icône, maillage par `AssetRef`) | asset rechargeable (partie 009, §3.20) |
 | **objet** (`ItemStack`) | composant d'une entité : rang de la définition (résolu au gel), quantité, graine (affixes, butin), champs `saved` | une entité par pile |
 | **conteneur** (`ItemContainer`) | composant : nombre d'emplacements, poids maximal, filtre d'étiquettes | l'entité qui porte (personnage, coffre) |
-| **appartenance** (`InContainer`) | **lien entre entités** d'`ecs.md` §3.18 (`targets = "one"`, `on_target_destroyed = "destroy_source"` par défaut, réglable par conteneur), charge = rang d'emplacement (`u16`) | magasin de paires, hors archétype : déplacer un objet ne déplace aucune entité |
+| **appartenance** (`InContainer`) | **lien entre entités** d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.18 (`targets = "one"`, `on_target_destroyed = "destroy_source"` par défaut, réglable par conteneur), charge = rang d'emplacement (`u16`) | magasin de paires, hors archétype : déplacer un objet ne déplace aucune entité |
 
 Le sens « qui est dans ce conteneur ? » est l'**index inverse** du lien (`Related<InContainer>::sources_of`),
 sans liste à tenir à la main.
@@ -57,7 +57,7 @@ l'ordre de la porte, la seconde voit l'état laissé par la première.
   modificateurs du module `ability` (option `ability` de la crate) ; déséquiper les retire. Aucune
   logique propre à l'objet.
 - **Sauvegarde** : par clé stable et champs `saved`. Une définition disparue après une mise à jour donne
-  un objet **inconnu, gardé** (pas supprimé), comme un type retiré (`scene.md` §3.7) : `inventory.item.list
+  un objet **inconnu, gardé** (pas supprimé), comme un type retiré (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.7) : `inventory.item.list
   {unknown: true}`.
 - **Aléa** : affixes et butin tirent de la graine de la pile par le tirage à compteur (Philox, `t3dd_math`) :
   même résultat sur le serveur et le client.
@@ -89,7 +89,7 @@ par l'attribut**, puis, dans un étage, la clé `(source stable, rang)` : déter
 Un jeu déclare, par attribut, ses étages dans l'ordre qu'il veut (par exemple `add` puis `scale` puis
 `clamp_max`) : **aucune formule fixe** n'est imposée par le moteur. La valeur courante n'est recalculée
 **que** quand la pile d'un attribut change (drapeau sale, posé par l'ajout ou le retrait d'un
-modificateur ; lu par le suivi de changement d'`ecs.md` §3.6) : un attribut stable ne coûte rien (D16).
+modificateur ; lu par le suivi de changement d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.6) : un attribut stable ne coûte rien (D16).
 
 **Un exemple, pas à pas.** L'attribut `speed` déclare les étages `[add, scale, clamp_max]`, base 5,0,
 borne haute 12,0. Modificateurs posés : `add +2` (bottes), `add +1` (sort), `scale ×1,5` (sprint),
@@ -107,7 +107,7 @@ règle (un `scale` avant l'`add`) change l'ordre des étages dans sa déclaratio
 
 **Les nombres** : les valeurs sont des `f32` ; l'ordre de calcul est total et fixe, donc le résultat est
 le même sur toute machine qui compile le même binaire (« même binaire, même machine », DEC-172) ; un projet
-qui veut l'identité entre architectures prend `math.deterministic` (`core.md`), comme tout le reste.
+qui veut l'identité entre architectures prend `math.deterministic` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), comme tout le reste.
 
 **Brevets** (partie 007) : aucune table « méta » ni entraînement (familles de Sony) ; **aucune
 progression** de capacités (US 9,700,796 B2, non lu) — un projet qui en veut une l'écrit, après lecture.
@@ -186,7 +186,7 @@ bouclier, soin périodique, délai de reprise.
 ### 3.61 Un graphe de données, écrit sans programmer (Q-3)
 
 Un **dialogue** (`DialogueGraph`) est un **document de scène** (versions, migration, composition,
-fusion à trois voies : `scene.md`) : des nœuds (réplique, choix, saut, fin, action) et des arêtes. Une
+fusion à trois voies : `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) : des nœuds (réplique, choix, saut, fin, action) et des arêtes. Une
 réplique porte une **clé de texte stable** (Fluent et ICU4X, T-UI-10 : la langue du joueur ; aucune
 chaîne en dur), l'orateur (rôle), la voix (événement sonore nommé, T-AUD-12), une étiquette de jeu
 facultative. Un choix porte une **condition** (partie 008, §3.13) et des **actions** en données : poser
@@ -297,7 +297,7 @@ de jeu. Une capacité décide si l'on peut ; le contrôleur et 027 décident com
 | Sorte | Ce que c'est | Qui la porte | Ce design |
 |-------|--------------|--------------|-----------|
 | commandes | la seule entrée de changement du monde venue de l'extérieur, datée, attribuée | `commandes.md` §3.16 | toutes les opérations des mécaniques sont des commandes de jeu |
-| événements d'autorité | émis dans le pas, tamponnés par pas, typés, sans allocation, non sauvés | `ecs.md` §3.10 (`Event`, `EventInbox`, `EventOutbox`) | chaque mécanique déclare les siens (`item_moved`, `effect_applied`, `quest_advanced`, `line_said`, `ResumeFired`) |
+| événements d'autorité | émis dans le pas, tamponnés par pas, typés, sans allocation, non sauvés | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.10 (`Event`, `EventInbox`, `EventOutbox`) | chaque mécanique déclare les siens (`item_moved`, `effect_applied`, `quest_advanced`, `line_said`, `ResumeFired`) |
 | événements de présentation | à clé stable, hors de l'autorité, dédoublés après correction | audio et effets (T-AUD-14, P6) | les mécaniques les émettent pour le son et l'image ; aucun n'agit sur le monde |
 
 Aucune recherche par nom sur le chemin chaud ; les noms servent à l'outillage et aux messages. Rien ne

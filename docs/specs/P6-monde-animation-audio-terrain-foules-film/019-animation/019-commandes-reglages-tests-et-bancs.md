@@ -4,7 +4,7 @@ Index : [Sommaire et validation](009-animation-sommaire-et-validation.md)
 ## 9. Surface de commande
 
 Règle : `docs/regles/09-tout-pilotable.md`. Domaine réservé `anim` (`commandes.md` §9.3), à son module.
-Chaque commande est déclarée une fois (macro de `commandes.md`), exposée au terminal, à MCP et à UTCP
+Chaque commande est déclarée une fois (macro de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`), exposée au terminal, à MCP et à UTCP
 (PIL-2) ; l'éditeur n'appelle qu'elles (PIL-3). Les commandes qui écrivent l'état du jeu sont appliquées
 à la frontière du pas (PIL-10) ; celles qui écrivent un document passent par les transactions (PIL-9).
 Une IA qui joue s'en sert pendant une partie (PIL-13) ; les commandes marquées « test » sont absentes
@@ -89,7 +89,7 @@ uniquement par un panneau.
 Règle : `docs/regles/10-tout-reglable.md`. Domaine `anim.*` (`reglages.md` §3.3) : ce qui touche la
 classe A est `simulation` et `scope = track` ; ce qui touche la classe B est local, jamais `simulation`.
 **Aucun budget ni aucune cadence de famille ici** : ils vivent sous `frame.family.<famille>.*`, déclarés
-par `frame.md` ; ce module n'en pose que le défaut (table de §3.17 : `anim_pose` 120 ‰, `anim_solve`
+par `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ; ce module n'en pose que le défaut (table de §3.17 : `anim_pose` 120 ‰, `anim_solve`
 60 ‰, `anim_match` 30 ‰, `anim_crowd` 60 ‰ ; cadences `anim_levels` `OneIn(4)`, `anim_match` 10 Hz).
 « À mesurer » : le défaut est posé, son banc le confirme ou le change (DEC-223).
 
@@ -184,13 +184,13 @@ par `frame.md` ; ce module n'en pose que le défaut (table de §3.17 : `anim_pos
 |-----------|--------|--------|
 | `SKELETON_FORMAT_VERSION`, `CLIP_FORMAT_VERSION`, `SKIN_FORMAT_VERSION`, `FACE_FORMAT_VERSION`, `MATCH_FORMAT_VERSION`, `NETWORK_FORMAT_VERSION` | 1 | identifiants de format |
 | `BONE_POSE_FLOATS` | 10 | invariant de structure (quaternion, translation, échelle) |
-| `PARAM_VALUES` | 16 | largeur fixe de la colonne `AnimParams` (`ecs.md` : colonnes `Copy` de largeur fixe) |
+| `PARAM_VALUES` | 16 | largeur fixe de la colonne `AnimParams` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` : colonnes `Copy` de largeur fixe) |
 | `MAX_GOALS`, `MAX_FEET`, `MAX_VIEWERS`, `MAX_GAME_CURVES`, `MAX_COMBAT_BONES` | 16, 4, 8, 16, 32 | largeur fixe des colonnes ; la valeur employée est un réglage borné par elles |
 | `SKIN_WEIGHT_SUM` | 255 | format des poids (somme exacte) |
 | `SKIN_MAX_INFLUENCES` | 8 | format de la peau compacte (DEC-335) |
 | `FACE_FACTOR_MAX` | 255 | index de colonne sur 8 bits (§3.29.2) |
 | `CODEC_BIT_WIDTHS` | table de 0, 3 à 16, 23 bits | format du codec |
-| `EVENT_RECORD_BYTES` | 48 | format du message (clé de présentation d'`ecs.md` comprise) |
+| `EVENT_RECORD_BYTES` | 48 | format du message (clé de présentation d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` comprise) |
 
 ## 12. Plan de tests et de mesures
 

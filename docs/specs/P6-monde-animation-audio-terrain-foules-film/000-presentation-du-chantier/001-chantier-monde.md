@@ -3,9 +3,9 @@
 | | |
 |---|---|
 | **But** | Partition du monde, streaming de cellules sans saccade, coordonnées `f64` et rendu relatif à la caméra. |
-| **Spec d'entrée** | `monde.md` |
-| **Référence Trillion3D** | `trillion3d-geometrie-et-lod.md` (HLOD, pages et résidence) |
-| **Design à produire** | `monde.md` |
+| **Spec d'entrée** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` |
+| **Référence Trillion3D** | `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/002-etudes-trillion3d-geometrie-et-lod.md` (HLOD, pages et résidence) |
+| **Design à produire** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` |
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P5 validé ; s'appuie sur P1 (ECS prévu pour `f64`), P3 (rendu), P4 (streaming) |
 
@@ -15,26 +15,26 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
-| `etude-assets-streaming.md` | texture virtuelle de terrain produite par rendu, même producteur que les HLOD (T-IO-9) |
-| `etude-ombres.md` | ombre lointaine et calcul relatif à la caméra (T-RND-39) |
-| `etude-pnj-navigation.md` | événements d'activation de cellule exposés ; cellules = unités de tuiles de navigation (T-IA-4) |
-| `etude-matieres-eclairage.md` | océan, rivières, pluie (T-RND-26) |
-| `etude-physique.md` | cellules du monde qui portent l'origine locale de la physique et l'arbre statique (T-PHY-3) |
-| `etude-usages-hors-jeu.md` | maquettes de très grande taille : charge à la demande, projection partielle, positions `f64` (T-CAO-4, T-CAO-6) |
+| `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md` | texture virtuelle de terrain produite par rendu, même producteur que les HLOD (T-IO-9) |
+| `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` | ombre lointaine et calcul relatif à la caméra (T-RND-39) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` | événements d'activation de cellule exposés ; cellules = unités de tuiles de navigation (T-IA-4) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md` | océan, rivières, pluie (T-RND-26) |
+| `docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` | cellules du monde qui portent l'origine locale de la physique et l'arbre statique (T-PHY-3) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | maquettes de très grande taille : charge à la demande, projection partielle, positions `f64` (T-CAO-4, T-CAO-6) |
 | `etude-monde-ouvert.md` | chantier principal de l'étude : clé de cellule, sources multiples, prédiction `v × L + r`, budget en ms, deux sortes de contenu de cellule, activation par lots, temps du monde et météo déterministes, écarts de sauvegarde, option d'origine flottante (T-MON-1 à T-MON-6, T-MON-13, T-MON-15 ; DEC-195, DEC-198) |
-| `etude-effets-visuels.md` | vent et météo du monde partagés avec les effets, mise à jour des cartes du dessus à l'arrivée d'une cellule (T-EFX-20 ; DEC-202) |
-| `etude-code-de-jeu.md` | sauvegarde du monde par écarts de cellule, chargement d'une partie par le chemin de lot d'origine, cellule par cellule (T-JEU-19 ; DEC-205, DEC-195) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` | vent et météo du monde partagés avec les effets, mise à jour des cartes du dessus à l'arrivée d'une cellule (T-EFX-20 ; DEC-202) |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/002-etudes-etude-code-de-jeu.md` | sauvegarde du monde par écarts de cellule, chargement d'une partie par le chemin de lot d'origine, cellule par cellule (T-JEU-19 ; DEC-205, DEC-195) |
 
 ## Design et crates
 
 | Design | Contenu | Crates |
 |--------|---------|--------|
-| `monde.md` | Partition spatiale, sources de streaming, états de cellule, activation en parallèle et sans blocage, niveaux de détail lointains, couches de données, positions en `f64`, conversion vers l'espace de rendu relatif à la caméra, streaming côté serveur | `t3dd_world` |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` | Partition spatiale, sources de streaming, états de cellule, activation en parallèle et sans blocage, niveaux de détail lointains, couches de données, positions en `f64`, conversion vers l'espace de rendu relatif à la caméra, streaming côté serveur | `t3dd_world` |
 
 ## Notions tirées de Trillion3D (DEC-057)
 
 Le HLOD est l'un des sujets que le mainteneur dit avoir eu du mal à régler dans
-Trillion3D. `monde.md` s'en instruit — construction des groupes, critères de bascule,
+Trillion3D. `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` s'en instruit — construction des groupes, critères de bascule,
 lien avec les cellules et le streaming, journal des difficultés — sans s'y limiter : le
 monde natif vise plus haut (`docs/regles/11-trillion3d.md`, T3D-2, T3D-4).
 

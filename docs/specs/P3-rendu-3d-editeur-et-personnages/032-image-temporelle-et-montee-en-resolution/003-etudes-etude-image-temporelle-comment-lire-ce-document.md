@@ -61,7 +61,7 @@ constructeurs, la résolution dynamique et les vecteurs de mouvement ; statut : 
 mesurés, DLSS et XeSS « conçus sans être mesurés », un portage de FSR vers Metal « à évaluer ».
 Il laisse la chaîne finale (au-delà de l'agrandissement) à P3.
 
-**Le brief P3** (`P3-image-complete.md`) range dans `image-finale.md` : transparence, exposition,
+**Le brief P3** (`P3-image-complete.md`) range dans `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` : transparence, exposition,
 tonalité, bloom, effets d'image en option, composition ; techniques T-RND-16 (grande plage jusqu'à
 l'écran) et T-RND-17 (transparence indépendante de l'ordre). Il ne dit rien de la profondeur de
 champ, du flou de mouvement, du grain, de la lentille, ni d'un agrandisseur à réseau de neurones.

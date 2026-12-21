@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-12-18 (sujet neuf, DEC-360 ; DEC-034, DEC-141, DEC-146, DEC-148, DEC-323, DEC-332, DEC-348 appliquées) |
 | **Modules de l'app de référence parcourus** | Engine (scalabilité, réglages utilisateur du jeu, profils d'appareil, résolution dynamique), Core (variables de console, lecture des fichiers de configuration), RenderCore (budgets de mise à l'échelle), Renderer (banc de mesure du GPU, budgets des ombres virtuelles, de Nanite et de la translucidité), SynthBenchmark, ApplicationCore (indices de performance), Landscape, MovieSceneCapture, MovieSceneTracks, UnrealEd (surveillance de performance, panneau de scalabilité), greffons de sélection de profil d'appareil, configuration livrée (scalabilité de base, de Android et de iOS, profils d'appareil) |
-| **Design associé** | à écrire dans ce dossier (`*-sommaire-et-validation.md`) ; la crate `t3dd_render_levels` désigne `docs/design/niveaux-de-rendu.md` (chemin à aligner, section 15) |
+| **Design associé** | à écrire dans ce dossier (`*-sommaire-et-validation.md`) ; la crate `t3dd_render_levels` désigne `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` (chemin à aligner, section 15) |
 
 ## 1. Périmètre
 
@@ -390,7 +390,7 @@ Constats de lecture, aucune mesure.
 - **À vérifier.** Les unités et le sens d'une section de palier manquante sur mobile (CL-8) ; l'effet des drapeaux de changement de shader sur un changement de palier (NDR-F10) ; le sort du banc sans requêtes d'horodatage sur Vulkan et D3D12 (section 4.6) ; la version par fil des variables de console ; la taille d'une page d'ombre virtuelle.
 - **Aucune mesure.** Aucun indice, aucun coût, aucune durée n'a été mesuré. Les coûts de la section 10 sont des mécanismes lus. Les durées « moins d'une seconde » du banc et « quatre tours de 490 passes » viennent du code et d'un calcul sur ses boucles (7 séries × 70 itérations).
 - **Ne dépend pas d'un lancement de l'app de référence.** Aucun constat d'observation n'est employé.
-- **Reste à écrire.** Les valeurs par niveau des specs `015`, `024`, `032`, `026`, `030` sont des propositions à mesurer ; cette spec les réunit sans les trancher. Le chemin du design dans les métadonnées de la crate `t3dd_render_levels` (`docs/design/niveaux-de-rendu.md`) ne correspond pas au dossier de cette spec ; il se règle quand le design s'écrit.
+- **Reste à écrire.** Les valeurs par niveau des specs `015`, `024`, `032`, `026`, `030` sont des propositions à mesurer ; cette spec les réunit sans les trancher. Le chemin du design dans les métadonnées de la crate `t3dd_render_levels` (`docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md`) ne correspond pas au dossier de cette spec ; il se règle quand le design s'écrit.
 - **Dépend d'autres specs.** Les sélecteurs, profils et priorités : `163` (P1). La boucle de résolution dynamique : `032`. Le budget d'image et la cadence : `011`. Les variantes de shaders par niveau : `013`, `012` (clé de forme).
 
 ## 16. Actions et états pilotables

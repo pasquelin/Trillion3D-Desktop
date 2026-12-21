@@ -88,7 +88,7 @@ sans être mesuré » jusqu'à une machine de famille 9 ou plus (DEC-142).
 
 `mires-gi-vehicule` (cour, véhicule rouge mobile), `mires-gi-miroir-hors-champ`, `mires-gi-murs-fins`,
 `mires-gi-feuillage`, `mires-gi-foule`, `mires-gi-vallee` (4 km), `mires-gi-bascule` (traceur changé
-en boucle). Chacune déclare ses sources et sa référence (`mires.md`).
+en boucle). Chacune déclare ses sources et sa référence (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`).
 
 ### Exemple
 
@@ -102,8 +102,8 @@ champ ; le traceur et chaque terme se changent par commande.
 | Écart | Coût | Pourquoi |
 |-------|------|----------|
 | le brief cite « rééchantillonnage » pour l'éclairage global | aucun | DEC-149 l'écarte ; T-RND-9 amendé |
-| le brief demande un amendement validé de `lumiere-indirecte.md` | aucun | DEC-322 : plus d'amendement ; les précisions s'écrivent au texte de `370` par les lots nommés (§13.2) ; aucune promesse de `370` retirée |
-| le brief cite `docs/design/illumination-globale.md` | aucun | les designs vivent dans ce dossier (DEC-323) |
+| le brief demande un amendement validé de `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` | aucun | DEC-322 : plus d'amendement ; les précisions s'écrivent au texte de `370` par les lots nommés (§13.2) ; aucune promesse de `370` retirée |
+| le brief cite `docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md` | aucun | les designs vivent dans ce dossier (DEC-323) |
 | ombres tracées de lumières nombreuses hors d'ici | aucun | `P10/025` les porte ; ce design donne la bibliothèque et le mode `shadows` |
 
 ### 13.2 Demandes aux autres designs
@@ -132,8 +132,8 @@ nommé ; aucune promesse n'y est retirée (DEC-264).
 | R-EG-17 | `371` | publier, à une erreur donnée, la primitive de brins pour les rayons (sphères balayées, courbes, boîtes) ou ses cartes lointaines ; une forme englobante par chevelure (`006` §3.11) | ses sorties de rayons | L2 |
 | R-EG-18 | `P10/375` | débruiter son aperçu par le mode `path_traced` de `t3dd_denoise` ; tracer par `gi_trace.slang` sur la configuration « référence » (`006` §3.18) ; aucune crate de débruitage à part | son texte | L6, L2 |
 | — | `tools/crates.tsv`, `docs/regles/16-decoupage-en-crates.md` | lignes `t3dd_gi` (P10, couche 3), `t3dd_denoise` (P10, couche 3) et `t3dd_test_scenes_gi` | lignes neuves | L1, L6 (DEC-226) |
-| — | `core.md` | les huit modules du §3.5 | table des modules | L1, puis chaque lot |
-| — | `commandes.md` | le domaine `gi` à l'annuaire | annuaire | L1 |
+| — | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | les huit modules du §3.5 | table des modules | L1, puis chaque lot |
+| — | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | le domaine `gi` à l'annuaire | annuaire | L1 |
 
 ### 13.3 Risques
 
@@ -181,7 +181,7 @@ nommée ci-dessous. Réglages et commandes de chaque lot : `G/src/settings/<lot>
 
 | Lot | Contenu | Fichiers possédés | Lignes de déclaration ailleurs | Dépend de | Critère de fin |
 |-----|---------|-------------------|--------------------------------|-----------|----------------|
-| `eclairage-global-L1-contrat` | crate, modules, `GiModule`, état, coût, table des chemins, bascule et fondu, politique « ouvert », `gi_terms.slang` neutre, termes P10 dans le budget, mires | `G/Cargo.toml`, `G/src/lib.rs`, `G/src/status.rs`, `G/src/paths.rs`, `G/src/switch.rs`, `G/src/budget.rs`, `G/src/settings/mod.rs`, `G/src/settings/base.rs`, `G/src/commands/mod.rs`, `G/src/commands/base.rs`, `G/shaders/gi_terms.slang`, `G/tests/contract.rs`, `crates/t3dd_test_scenes_gi/**` | `tools/crates.tsv`, `members` ; modules à `core.md` ; domaine à l'annuaire ; l'import de `gi_terms.slang` dans `indirect.slang` de `370` (une ligne) ; R-EG-1, R-EG-2, R-EG-3, R-EG-6 au texte des designs visés | `370` L1 ; `010` (rayons) | `neutral_gi_matches_370_exactly`, `every_tracer_path_selects_from_simulated_caps`, `switching_tracer_keeps_probe_light` verts |
+| `eclairage-global-L1-contrat` | crate, modules, `GiModule`, état, coût, table des chemins, bascule et fondu, politique « ouvert », `gi_terms.slang` neutre, termes P10 dans le budget, mires | `G/Cargo.toml`, `G/src/lib.rs`, `G/src/status.rs`, `G/src/paths.rs`, `G/src/switch.rs`, `G/src/budget.rs`, `G/src/settings/mod.rs`, `G/src/settings/base.rs`, `G/src/commands/mod.rs`, `G/src/commands/base.rs`, `G/shaders/gi_terms.slang`, `G/tests/contract.rs`, `crates/t3dd_test_scenes_gi/**` | `tools/crates.tsv`, `members` ; modules à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; domaine à l'annuaire ; l'import de `gi_terms.slang` dans `indirect.slang` de `370` (une ligne) ; R-EG-1, R-EG-2, R-EG-3, R-EG-6 au texte des designs visés | `370` L1 ; `010` (rayons) | `neutral_gi_matches_370_exactly`, `every_tracer_path_selects_from_simulated_caps`, `switching_tracer_keeps_probe_light` verts |
 | `eclairage-global-L2-scene-tracee` | coupes (terrain et brins compris), structures de bas et de haut niveau persistantes, partitions, mobiles à part, budgets, compaction, `TraceProxy`, bits de sorte de rayon, micro-cartes d'opacité, configuration « référence », chemin matériel de `gi_trace.slang` | `G/src/scene/**`, `G/src/settings/scene.rs`, `G/src/commands/scene.rs`, `G/shaders/gi_trace.slang`, `G/tests/scene.rs` | `mod scene;` dans `G/src/lib.rs` ; lignes dans `settings/mod.rs`, `commands/mod.rs` ; R-EG-14 | L1 | `still_scene_rebuilds_no_tlas`, `ray_bias_follows_cut_error`, `ray_kind_mask_hides_without_removing`, `reference_scene_drops_no_object` verts |
 | `eclairage-global-L3-champ` | champ épars, briques de matière, champs d'objets mobiles, formes des personnages, chemin logiciel de `gi_trace.slang`, `field_sample` | `G/src/field/**`, `G/src/settings/field.rs`, `G/shaders/field_build.slang`, `G/shaders/field_trace.slang`, `G/tests/field.rs`, `bench/gi-fuites/**` | `mod field;` dans `G/src/lib.rs` ; ligne dans `settings/mod.rs` ; l'import de `field_trace.slang` dans `gi_trace.slang` (une ligne) | L2 | `full_field_falls_back_and_says_so`, `field_resize_keeps_tracing` verts ; B-eg-4 publié |
 | `eclairage-global-L4-impacts` | `gi_hit.slang` : direct par l'arbre de `015`, ombre `maps_then_rays`, rebond par les sondes, ciel, émission | `G/shaders/gi_hit.slang`, `G/src/settings/hit.rs`, `G/tests/hit.rs` | ligne dans `settings/mod.rs` ; R-EG-5 | L2, L3 | `hit_shadow_reuses_view_shadows`, `exhausted_ray_reads_sky_never_black` verts |

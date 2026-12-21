@@ -43,7 +43,7 @@ connexion, protection contre la saturation. Chaque point a sa place dans ce desi
 
 ### 3.30 Le canal de jeu
 
-**Un canal est une piste `authority`** (P1 `frame.md` §3.4 et §3.15) : son monde, son horloge, ses
+**Un canal est une piste `authority`** (P1 `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.4 et §3.15) : son monde, son horloge, ses
 connexions. Plusieurs canaux tournent en parallèle dans un processus, sans rien de global (P1 :
 `worlds_share_nothing` ; ici `two_channels_share_no_net_state`). Le fil réseau d'un processus sert
 tous ses canaux ; chaque connexion appartient à un seul canal.
@@ -151,7 +151,7 @@ confirme avant le lot.
 
 Aucun joueur perdu ni doublé, même coupé au milieu : test `move_survives_cut_in_the_middle` (banc
 `prep-serveurs-transfert`). Un groupe réserve les places de tous avant de déplacer le premier (étude
-`004-…` §9.3). Un état vers une version plus récente passe par la migration de scène (P1 `scene.md`).
+`004-…` §9.3). Un état vers une version plus récente passe par la migration de scène (P1 `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`).
 
 ### 3.33.1 Quand un passage échoue
 

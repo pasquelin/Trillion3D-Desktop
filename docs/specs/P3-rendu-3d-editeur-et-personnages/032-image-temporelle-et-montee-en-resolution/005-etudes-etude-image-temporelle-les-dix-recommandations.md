@@ -13,12 +13,12 @@ dépendre d'un matériel (DEC-148). *Mesure* : bancs B1 à B3.
 avant la sortie. *Pourquoi* : éviter un brevet actif jusqu'en 2037 et au-delà (§3). *Mesure* : B4
 (la perte de qualité de la boîte min/max contre le réseau).
 
-**R3. Vitesse universelle et masques de première classe** (P3, `renderer.md`, `upscaling.md`).
+**R3. Vitesse universelle et masques de première classe** (P3, `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md`).
 Vecteurs écrits pour tous les pixels avec delta de profondeur ; masques de réactivité, de
 translucidité, d'animation de pixel exposés à tous les agrandisseurs, ignorables par ceux qui ne
 les lisent pas. Résout TSR-F1, F5, Q-1 à Q-3. *Mesure* : bande passante en plus, mesurée.
 
-**R4. Un seul contrat d'agrandisseur** (P3, `upscaling.md`) : entrées communes (couleur linéaire
+**R4. Un seul contrat d'agrandisseur** (P3, `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md`) : entrées communes (couleur linéaire
 pré-exposée, profondeur, vitesse, jitter, exposition, masques, coupure, tailles dynamiques),
 identité de l'historique, bornes de fraction publiées, règle explicite de conflit (EX-6, EX-17,
 INV-7), adaptateurs en modules pour DLSS, FSR, XeSS, MetalFX. *Pourquoi* : chaque fabricant a ses
@@ -41,7 +41,7 @@ séparée, pas de temps ; trois voies d'interface prévues [S15, S30]. D'abord l
 fabricants en options ; la nôtre après les bancs et la relecture des brevets (§3.4). Les images
 **rendues** et **affichées** sont comptées séparément (R8 de l'étude d'affichage).
 
-**R8. Chaîne finale, ordre et coûts** (P3, `image-finale.md`) : exposition par histogramme sur copies
+**R8. Chaîne finale, ordre et coûts** (P3, `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md`) : exposition par histogramme sur copies
 réduites ; bloom pyramidal sans seuil avec pondération anti-points-brillants [S37] ; tonage et
 étalonnage par table 3D portable avec une base neutre à nous et deux ou trois courbes ; bruit de
 lissage après l'agrandisseur ; aucun effet de style (grain, éclats) dans l'historique. Chaque effet
@@ -61,17 +61,17 @@ ne recalcule rien quand rien ne change » (règle de code) ne doit pas faire exc
 
 | Document | Changement (une ligne chacun) |
 |----------|-------------------------------|
-| `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/001-etude-reference.md` | y ajouter, en observation de l'app de référence, le seuil de nombre d'échantillons de jitter selon la fraction ; ne rien changer d'autre (lecture) ; les questions Q-1 à Q-12 sont reprises par `upscaling.md` |
-| `docs/design/upscaling.md` (P3) | écrire R1 à R5, R9, R10 ; table « capacité, chemin, repli » du §6.1 ; règle R2 ; tailles dynamiques ; un état d'échantillonneur par pas de 16 ; une variante de shader par famille ; adaptateurs de fabricants en modules |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/001-etude-reference.md` | y ajouter, en observation de l'app de référence, le seuil de nombre d'échantillons de jitter selon la fraction ; ne rien changer d'autre (lecture) ; les questions Q-1 à Q-12 sont reprises par `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md` |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md` (P3) | écrire R1 à R5, R9, R10 ; table « capacité, chemin, repli » du §6.1 ; règle R2 ; tailles dynamiques ; un état d'échantillonneur par pas de 16 ; une variante de shader par famille ; adaptateurs de fabricants en modules |
 | `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` (P3) | vitesse universelle, masques, tampon de données de débruitage, indicateur de pré-exposition |
-| `docs/design/eclairage.md` (P3) | réserve de la place de l'agrandisseur après le rendu, avant le bloom ; vitesse et exposition fournies |
-| `docs/design/niveaux-de-rendu.md` (P3) | paliers A à D du §6.2 ; une valeur de chaque réglage par palier |
-| `docs/design/image-finale.md` (P3) | R6 (lot réseau), R8 ; budget de 8,33 ms du §4.12 ; modules profondeur de champ, flou, grain, éclats ; tonage par table 3D |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md` (P3) | réserve de la place de l'agrandisseur après le rendu, avant le bloom ; vitesse et exposition fournies |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` (P3) | paliers A à D du §6.2 ; une valeur de chaque réglage par palier |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` (P3) | R6 (lot réseau), R8 ; budget de 8,33 ms du §4.12 ; modules profondeur de champ, flou, grain, éclats ; tonage par table 3D |
 | `docs/design/presentation-et-latence.md` (P2) | point d'accroche de génération d'images après le tonage ; compteurs « rendues » et « affichées » |
 | `docs/regles/03-techniques-de-pointe/00-sommaire.md` | y inscrire R1 à R10 à la verrouillage de l'étude |
 | `docs/specs/P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/001-chantier-renderer.md`, `P3-image-complete.md` | inscrire cette étude comme entrée obligatoire ; P3 : ajouter profondeur de champ, flou, grain, lentille, réseau |
 | `docs/specs/000-suivi/060-risques.md` | ajouter le risque « brevets d'agrandissement et de génération d'images » (§3) |
-| `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `reglages.md` | commandes : choisir l'agrandisseur, la qualité, lire l'état de l'historique, forcer une coupure ; réglages : paliers, bornes, vitesses d'adaptation |
+| `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | commandes : choisir l'agrandisseur, la qualité, lire l'état de l'historique, forcer une coupure ; réglages : paliers, bornes, vitesses d'adaptation |
 
 ## 10. Bancs de préparation proposés
 
@@ -96,7 +96,7 @@ mesuré » (DEC-148).
 ## 11. Questions pour le mainteneur (recommandation en premier)
 
 **Q1. Ordre de construction de l'agrandisseur.** *Recommandation* : **P3 livre l'étage 1 analytique et
-le contrat ; le réseau arrive dans P3 comme lot du design `image-finale.md`, après les bancs B1 à B3.**
+le contrat ; le réseau arrive dans P3 comme lot du design `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md`, après les bancs B1 à B3.**
 Autres options : (b) réseau dès P3 ; (c) jamais de réseau à nous, seulement les produits de fabricants.
 
 **Q2. Brevets d'agrandissement et de génération d'images.** *Recommandation* : **suivre les deux règles

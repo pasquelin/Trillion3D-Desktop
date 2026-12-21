@@ -77,7 +77,7 @@ La mémoire est un composant (`NpcMemory`) répliqué selon ses marques (§3.38)
 
 Chaîne en lots, par la famille `npc_perceive`, dans l'ordre :
 
-1. **Candidats** : les cases de l'**index unique du monde** (`ecs.md` §3.19) dans le rayon de vue
+1. **Candidats** : les cases de l'**index unique du monde** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19) dans le rayon de vue
    (`npc.sight.range_m` par profil de sens) ; aucune grille propre (027 §3.8.8).
 2. **Cône et distance** : filtre vectoriel (SIMD) : angle, distance, étiquette d'équipe.
 3. **Priorité** : les couples (PNJ, cible) se trient par importance du PNJ et intérêt de la cible ;

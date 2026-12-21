@@ -5,7 +5,7 @@ Index : [core.md](001-core-sommaire-et-validation.md)
 
 `t3dd_base` n'a **aucune dépendance du moteur**, et **une seule dépendance tierce** :
 `quanta`, la source du **chronomètre rapide d'un fil** (`ThreadStopwatch`), retenue par la mesure
-(Q-D1, ci-dessous et §12 ; revue par le amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md), DEC-228 : `quanta` n'est plus la source de
+(Q-D1, ci-dessous et §12 ; revue par le amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](001-core-sommaire-et-validation.md), DEC-228 : `quanta` n'est plus la source de
 l'horloge monotone, sauf dans le navigateur, §3.16 point 8). La
 demande du banc la plaçait là (« quelle source de temps sous `t3dd_base` ? ») ; jusqu'à la
 mesure, `t3dd_base` n'avait que la bibliothèque standard. Ce que cela coûte : `quanta` 0.13.0
@@ -20,7 +20,7 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   valide (pas d'ABA), au prix d'un emplacement perdu tous les 4 milliards de réutilisations.
   Forme textuelle stable : `<index>v<génération>` en décimal (`17v3`), analysée sans
   allocation. Les handles typés se déclarent par une macro déclarative, `define_handle!`, qui
-  produit un type concret par usage (`EntityHandle` dans `ecs.md`, par exemple) : aucune API
+  produit un type concret par usage (`EntityHandle` dans `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, par exemple) : aucune API
   publique générique sur le type pointé (D14).
 - **Identifiant stable.** `StableId(u128)` : 64 bits de **graine de session**, puis 64 bits
   de rang. `t3dd_base` ne tire aucun hasard. Une source, `IdSource { seed, next }`, est une
@@ -28,9 +28,9 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   avancer, son état se sauve et se restaure. Elle ne se partage pas : deux créateurs
   parallèles reçoivent chacun une plage disjointe (`split`), dans un ordre fixé par
   l'appelant, jamais par l'horloge. Ce qui l'emploie (le contexte d'une commande, un script
-  rejoué) est dit par `commandes.md` et `scene.md` ;
+  rejoué) est dit par `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` ;
   **un script rejoué installe la sienne** (sa graine et son rang sont dans l'en-tête du
-  script, `commandes.md` §3.8.3), donc rejouer depuis le même document redonne les mêmes
+  script, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.3), donc rejouer depuis le même document redonne les mêmes
   identifiants. La graine de la session est fixée par le réglage `id.session_seed` ; à
   défaut, **la façade** la tire de l'entropie du système au démarrage (`getrandom` est une
   dépendance de `t3dd_engine`, jamais de `t3dd_base`, qui n'a que `quanta`).
@@ -41,7 +41,7 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   peuvent jamais se rencontrer : **0** pour une identité **tirée** (graine tirée de
   l'entropie ou fixée par réglage : la façade force ce bit à 0, et le réglage refuse une
   graine qui l'a à 1) ; **1** pour une identité **dérivée** (calculée à partir d'autres
-  identités, par exemple par `ContentHasher` sur une chaîne d'identifiants, `scene.md` §3.8).
+  identités, par exemple par `ContentHasher` sur une chaîne d'identifiants, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.8).
   Unique sans coordination entre machines (probabilité de collision entre deux graines
   tirées : 2⁻⁶³, puisqu'un bit est fixé), jamais réutilisé. Créer un `StableId` n'est **jamais sur le chemin d'une
   frame** : les objets du jeu en cours d'exécution ont des handles ; les identifiants
@@ -54,10 +54,10 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
 - **Temps.** Tout temps du moteur est un entier de nanosecondes : `Nanos(u64)` (instant
   depuis le démarrage, horloge monotone), `NanoDuration(u64)`, `FrameIndex(u64)`,
   `TickIndex(u64)`. **`TrackId(u16)`**, l'identifiant d'une piste, vit aussi ici (demande de
-  `commandes.md` `1a9ad54` : `t3dd_command` le nomme sans dépendre de `t3dd_frame`) ; son sens
-  et son allocation restent à `frame.md`. Aucun temps n'est accumulé en flottant : un rejeu à pas fixe reste exact
+  `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` `1a9ad54` : `t3dd_command` le nomme sans dépendre de `t3dd_frame`) ; son sens
+  et son allocation restent à `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`. Aucun temps n'est accumulé en flottant : un rejeu à pas fixe reste exact
   (EX-11 de `core-boucle-de-frame`). **Deux horloges, chacune pour ce qu'elle tient**
-  (amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md), DEC-228, Q-D1 revue) :
+  (amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](001-core-sommaire-et-validation.md), DEC-228, Q-D1 revue) :
   - **`MonotonicClock`, l'horloge des instants**, lit **`std::time::Instant`**. C'est l'horloge
     de **tout instant comparé ou trié entre fils** : l'instant d'un enregistrement du journal
     (§3.5), d'un événement, d'une image, `WallClock::sample` (§3.13), tout `Nanos`. Une lecture
@@ -100,11 +100,11 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   `quanta` retombe de lui-même sur l'horloge du système. Seul `t3dd_base` nomme `quanta` : aucune
   autre crate ne la met dans son manifeste, sans quoi un `quanta::Instant`, lui `Send`, pourrait
   passer d'un fil à l'autre (revue de conformité).
-  **L'heure du monde**, pour l'audit et les fichiers (`commandes.md`), est un autre type,
+  **L'heure du monde**, pour l'audit et les fichiers (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`), est un autre type,
   `UtcTime(i64)` (nanosecondes depuis l'époque Unix, en temps universel), lue par
   `UtcClock::now()` (`std::time::SystemTime`), forme textuelle RFC 3339. Elle ne sert jamais
   à ordonner ni à mesurer une durée, et n'est jamais lue dans une frame. Ce que les types de
-  temps signifient dans une frame (pas fixe, interpolation, pause) : `frame.md`.
+  temps signifient dans une frame (pas fixe, interpolation, pause) : `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`.
 - **Temps du film et de la vidéo** (seconde passe, DEC-181 ; détail et raisons : §3.13).
   `Rate` est une **cadence rationnelle**, numérateur et dénominateur entiers
   (`24000/1001`, `120/1`), toujours rangée sous sa forme réduite ; `RationalTime` est un
@@ -116,28 +116,28 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
 - **Couleur et lumière déclarables** (seconde passe, DEC-181 ; §3.13). `ColorSpace` nomme un
   espace colorimétrique (une étiquette, sans calcul : les conversions sont à `t3dd_math`,
   P3c) ; `PhotometricUnit` nomme une unité de lumière (lumen, candela, lux, nit,
-  exposition). La réflexion de `ecs.md` les porte sur un champ, comme elle porte déjà une
+  exposition). La réflexion de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` les porte sur un champ, comme elle porte déjà une
   unité et des bornes.
 - **Réservés, sans code en P1** (seconde passe) : `CompactHandle`, un handle de 32 bits pour
   les tables chaudes, n'entre que si le banc de pool le justifie (T-CPU-11, DEC-154, §12) ;
-  sa forme textuelle reprend `17v3`, sans casser celle de `RawHandle`. **`AssetId` n'est plus seulement réservé** (accord avec `ecs.md`, seconde passe) : l'identité
+  sa forme textuelle reprend `17v3`, sans casser celle de `RawHandle`. **`AssetId` n'est plus seulement réservé** (accord avec `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, seconde passe) : l'identité
   d'un asset indépendante de son chemin (T-IO-3, DEC-145) est un identifiant de 128 bits
   (`AssetId(u128)`, forme textuelle de 32 chiffres hexadécimaux minuscules) qui vit **ici**, dans
   `t3dd_base`, parce que l'outil (`t3dd_project`), la scène et les assets de P4 le nomment sans
   dépendre de l'ECS ; `t3dd_ecs::identity` le réexporte et garde `AssetRef` et `AssetHandle`. Sa
   création (128 bits tirés au hasard, collision testée) est à l'outil et à P4 ; où il s'écrit (fichier
   d'accompagnement ou index central) se tranche avec l'architecte de P4 (§3.15).
-- **Erreurs** (accord avec `commandes.md` §3.5.3). `ErrorCode` : un `&'static str` stable,
+- **Erreurs** (accord avec `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.3). `ErrorCode` : un `&'static str` stable,
   `domaine.raison` en `snake_case` (`memory.pool_full`) ; les codes généraux sont dans le
   domaine `command` (`command.not_found`…), possédés par `t3dd_command`. La liste des codes
   d'un domaine est **fermée et versionnée** : déclarée avec les commandes du module
   (`errors(...)`), vérifiée au gel du registre. `t3dd_base` fournit le type et le test de
   grammaire. Les fonctions chaudes rendent de petites énumérations
   `Copy` qui donnent leur `ErrorCode` sans allocation (`fn code(&self) -> ErrorCode`).
-  **L'erreur du moteur** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md), qui remplace la première forme : elle nommait un
+  **L'erreur du moteur** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](001-core-sommaire-et-validation.md), qui remplace la première forme : elle nommait un
   `FieldPath` que `t3dd_base` ne peut pas voir, un `ErrorDetails` défini nulle part, et logeait
   des textes statiques dans des valeurs de 8 octets). `EngineError` porte l'enveloppe de
-  `commandes.md` (`{code, message, hint?, field?, hint_command?, retryable, details}`) en
+  `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`{code, message, hint?, field?, hint_command?, retryable, details}`) en
   **quatre champs** : `{ code, message, field, retryable }`. Les trois autres parties de
   l'enveloppe sont **tirées du message**, sans place de plus :
   - **le gabarit** (`MessageTemplate`, un `static` que crée la macro `message!`) porte le
@@ -202,7 +202,7 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   Capacité : **au moins 6 pas de rang quelconque, jusqu'à 31 pas de rang sous 128**. Les octets
   inutilisés valent toujours zéro, donc l'égalité et le hachage dérivés sont justes. `t3dd_base`
   ne connaît que des rangs (`push`, `pop`, `steps`, et une forme textuelle en rangs, `#2/0/5`,
-  pour le journal) ; **leur sens est à la réflexion** (`ecs.md` §3.14) : rang de champ d'une
+  pour le journal) ; **leur sens est à la réflexion** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14) : rang de champ d'une
   structure ou d'un n-uplet, indice d'un élément de liste, et pour une énumération à données,
   le rang de la variante puis celui du champ ; `Option` ne prend pas de pas. La réflexion rend
   la forme en noms (`/spawn/count`) quand elle connaît le type de départ. `FIELD_PATH_BYTES`
@@ -212,7 +212,7 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   pas d'édition de la scène). Ce qu'elle laisse dehors est dit et vérifié : un type déclaré dont
   le chemin le plus long vers un champ, sans récursion et en comptant 5 octets par indice de
   liste, dépasse 31 octets est refusé par un test de déclaration de la réflexion
-  (`declared_types_fit_field_paths`, `ecs.md`), qui nomme le type et le chemin ; un chemin plus
+  (`declared_types_fit_field_paths`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`), qui nomme le type et le chemin ; un chemin plus
   long, possible seulement dans un type récursif, est refusé là où il faudrait le construire
   (`FieldPath::push` rend une erreur, la réflexion `ReflectError::PathTooLong`), et un message
   d'erreur le montre tronqué.
@@ -264,7 +264,7 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   - **SipHash** de la bibliothèque standard (`std::collections::hash_map::RandomState`, graine
     tirée du système à chaque table) pour une table exposée à un attaquant qui peut essayer
     et mesurer : les requêtes reçues du réseau quand `link` écoute au-delà de la machine
-    (`commandes.md`). Son coût est mesuré : 1,7 à 6,9 fois celui des deux autres (Q-F1, §12) ;
+    (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`). Son coût est mesuré : 1,7 à 6,9 fois celui des deux autres (Q-F1, §12) ;
     ces tables sont hors de toute frame.
   Le coût de `foldhash` avec une graine explicite n'est pas mesuré à part : seule la source de
   la graine change, le calcul est celui que Q-F1 a mesuré ; c'est une supposition, dite. La
@@ -289,11 +289,11 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   |-------|------------------------|--------------|--------|-------|
   | `BoundedQueue<T>` | plusieurs → un (ou plusieurs) | `crossbeam-queue` `ArrayQueue` | la poussée échoue ; l'appelant décide (`busy` pour les commandes) | file d'entrée et de sortie des commandes (`commandes.md` §5) |
   | `SpscRing<T>` | un → un | `rtrb` 0.4.1 | la poussée échoue, le producteur compte la perte | un anneau par thread écrivain du journal (§3.5) |
-  | `SequencedRing<R>` | un écrivain → lecteurs sans nombre, **sans verrou**, depuis n'importe quel thread | écrit chez nous en Rust sûr : chaque emplacement est fait de mots atomiques et d'un numéro de séquence ; l'écrivain pose le numéro impair, écrit, pose le numéro pair ; un lecteur copie puis vérifie le numéro et recommence s'il a changé | le plus ancien est écrasé ; un lecteur en retard l'apprend par le numéro | historique du journal (`journal.read` après un numéro), anneaux d'événements de `commandes.md`, historique des modules |
+  | `SequencedRing<R>` | un écrivain → lecteurs sans nombre, **sans verrou**, depuis n'importe quel thread | écrit chez nous en Rust sûr : chaque emplacement est fait de mots atomiques et d'un numéro de séquence ; l'écrivain pose le numéro impair, écrit, pose le numéro pair ; un lecteur copie puis vérifie le numéro et recommence s'il a changé | le plus ancien est écrasé ; un lecteur en retard l'apprend par le numéro | historique du journal (`journal.read` après un numéro), anneaux d'événements de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, historique des modules |
 
   Un enregistrement de `SequencedRing` est de taille fixe et se convertit en mots
   (`[u64; N]`) : c'est ce qui rend la lecture concurrente sûre sans `unsafe`. **Il ne porte
-  donc jamais de référence** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md)) : une référence ne se reconstruit pas depuis des
+  donc jamais de référence** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](001-core-sommaire-et-validation.md)) : une référence ne se reconstruit pas depuis des
   mots sans `unsafe`. Un texte s'y copie en octets ; un site du journal, un module, une
   commande s'y écrivent par leur **rang** dans une table en ajout seul ou fixée au démarrage
   (§3.5, §3.6).
@@ -317,7 +317,7 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   `arrayvec`) ; `BitSet` (mots de 64 bits, écrit chez nous en Rust sûr).
 - **Empreinte de contenu.** `ContentHash([u8; 32])`, BLAKE3, stable d'une machine à l'autre,
   calculable **par morceaux** sans allocation (`ContentHasher` : `update` puis `finish`, pour
-  dériver une identité d'une chaîne d'identifiants, `scene.md`) :
-  elle sert l'empreinte du catalogue des commandes (`commandes.md`), puis le document de
+  dériver une identité d'une chaîne d'identifiants, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) :
+  elle sert l'empreinte du catalogue des commandes (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`), puis le document de
   scène et les assets. La dépendance entre avec ce premier utilisateur, contrôlée ici (§10).
 

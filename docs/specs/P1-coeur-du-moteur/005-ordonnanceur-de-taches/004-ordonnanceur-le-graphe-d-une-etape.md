@@ -6,16 +6,16 @@ Index : [ordonnanceur.md](001-ordonnanceur-sommaire-et-validation.md)
 **Ce qu'on lui donne.** Un `GraphSpec` : des nœuds dans un ordre de déclaration, chacun avec
 un nom statique, le module qui le possède, sa bande, son affinité éventuelle (un thread
 attaché), son **ensemble d'accès** (`AccessKey` lus et écrits : les clés du monde, attribuées
-par `ecs.md` §3.4) et des contraintes d'ordre, et sa **sorte** :
+par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.4) et des contraintes d'ordre, et sa **sorte** :
 
 | Sorte de nœud | Ce qu'il reçoit | Combien de tâches | Exemples |
 |---------------|-----------------|-------------------|----------|
-| **parallèle** (`FrameTask`) | `TaskContext` et une plage de blocs ; il atteint le stockage par la part qu'il tient depuis la liaison du graphe (§3.7, §3.8) | autant que de lots (ci-dessous) | les systèmes de `ecs.md`, l'application des changements différés « un nœud par magasin », la publication |
-| **exclusif** (`ExclusiveTask`) | `&mut` sur l'**entrée** de l'exécution (le monde de la piste et ce qui va avec : §3.8), par un emprunt contrôlé qui n'attend jamais | une | la frontière de commandes et l'horloge, le plan d'application des changements différés, la table des entités et le journal, le bilan du pas, la création en lot, les systèmes déclarés `exclusive` par `ecs.md` |
+| **parallèle** (`FrameTask`) | `TaskContext` et une plage de blocs ; il atteint le stockage par la part qu'il tient depuis la liaison du graphe (§3.7, §3.8) | autant que de lots (ci-dessous) | les systèmes de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, l'application des changements différés « un nœud par magasin », la publication |
+| **exclusif** (`ExclusiveTask`) | `&mut` sur l'**entrée** de l'exécution (le monde de la piste et ce qui va avec : §3.8), par un emprunt contrôlé qui n'attend jamais | une | la frontière de commandes et l'horloge, le plan d'application des changements différés, la table des entités et le journal, le bilan du pas, la création en lot, les systèmes déclarés `exclusive` par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` |
 | **jalon** | rien ; il finit quand quelqu'un appelle `signal_milestone` | aucune | une fin de chargement attendue par une étape |
 
-Qui construit le `GraphSpec` (accord de ce passage avec `ecs.md` §3.9 et `frame.md` §3.7) :
-`frame.md` fixe les phases d'un pas et leurs barrières ; `ecs.md` fournit les nœuds de
+Qui construit le `GraphSpec` (accord de ce passage avec `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.9 et `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7) :
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` fixe les phases d'un pas et leurs barrières ; `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` fournit les nœuds de
 systèmes, leurs accès et `conflicts` ; ce design compile (hors de la frame), lie (dans le lot de
 service, hors d'un pas), installe (S6 pour le graphe de pas, le conducteur pour le graphe de
 service, au retour du lot) et exécute : les trois temps ci-dessous, et non « installé à la
@@ -24,7 +24,7 @@ frontière », formule d'une passe précédente (corrigée le 2026-11-19).
 **Compilation** (hors de la frame ; elle alloue) :
 
 1. arêtes : deux nœuds parallèles sont ordonnés s'ils sont en conflit (`conflicts` de
-   `ecs.md`) ; le premier déclaré passe avant ; plus les contraintes d'ordre ; **un nœud
+   `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) ; le premier déclaré passe avant ; plus les contraintes d'ordre ; **un nœud
    exclusif est une barrière** : il passe après tous les nœuds déclarés avant lui et avant
    tous ceux déclarés après lui ; deux nœuds exclusifs ne sont jamais concurrents
    (`task.graph_exclusive_unordered` sinon) ; un cycle est refusé (`task.graph_cycle`) ; un
@@ -34,7 +34,7 @@ frontière », formule d'une passe précédente (corrigée le 2026-11-19).
 3. tableaux plats : prédécesseurs, suivants, compteurs atomiques par nœud ;
 4. **rang** de chaque nœud : sa place dans l'ordre topologique où les égalités se départagent
    par l'ordre de déclaration. Le rang est stable tant que le `GraphSpec` ne change pas ; il
-   change, avec le numéro de version du graphe, quand le graphe est recompilé. `ecs.md` s'en
+   change, avec le numéro de version du graphe, quand le graphe est recompilé. `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` s'en
    sert comme version d'un système et comme clé d'ordre de ses changements différés
    (`NodeRank`, donné par `TaskContext`).
 
@@ -46,8 +46,8 @@ Le même `GraphSpec` donne toujours le même graphe.
    versions** de l'exécution (ci-dessous), et pose **une seule** tâche de départ dans la
    bande de l'exécution, ce qui réveille au plus un worker. Il n'évalue **aucun plan** et
    n'exécute rien : c'est le worker qui prend le départ qui traite les racines. Pour un pas
-   ou un lot de service de `frame.md`, la racine est un nœud exclusif, qui a toujours du
-   travail (accord de `frame.md` §3.7 : le conducteur garde sa borne, indépendante du nombre
+   ou un lot de service de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, la racine est un nœud exclusif, qui a toujours du
+   travail (accord de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7 : le conducteur garde sa borne, indépendante du nombre
    de systèmes, et une piste dont les pas ne changent rien s'endort au lieu de lancer des
    lots vides) ;
 2. **un nœud devient prêt** quand son dernier prédécesseur finit, et c'est le worker qui a
@@ -83,7 +83,7 @@ Le même `GraphSpec` donne toujours le même graphe.
    **`EndRun`**, permis à **tout** nœud exclusif : l'exécution **finit tout de suite**, sans
    jouer les nœuds qui restent (ci-dessous, « Fin anticipée »).
 
-**Fin anticipée d'une exécution** (demande de `frame.md` §3.7 : une pause appliquée par le
+**Fin anticipée d'une exécution** (demande de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7 : une pause appliquée par le
 nœud de frontière au pas k). Un nœud exclusif est une barrière : quand il tourne, aucune
 tâche de l'exécution n'est en vol, et aucun nœud qui le suit n'a été rendu prêt, donc leurs
 compteurs sont intacts. `EndRun` n'a donc rien à défaire : le nœud remet son propre
@@ -91,16 +91,16 @@ compteur, l'entrée et le bilan partent aussitôt dans le port, avec
 `RunOutcome::Ended { node, steps_completed }`. Coût : celui d'un dépôt dans le port, rien
 de plus. `EndRun` ne joue pas le bilan du propriétaire : ce que l'entrée laisse ouvert, le
 propriétaire le referme dans son port de fin (§3.8, « Qui referme… » ; pour un pas,
-`frame.md` §3.7 décide la pause avant d'ouvrir le pas). Un nœud parallèle ne peut pas finir l'exécution (il n'a pas l'entrée, et d'autres
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7 décide la pause avant d'ouvrir le pas). Un nœud parallèle ne peut pas finir l'exécution (il n'a pas l'entrée, et d'autres
 lots du même nœud peuvent tourner) ; s'il doit l'obtenir, il le dit par une donnée que le
 nœud exclusif suivant lit. Un essai compilé hors du dépôt (`chain-essai`, Rust sûr, graphe
-du pas de `frame.md`, alors compté à cinq nœuds exclusifs ; il en a au moins six, §3.8) montre que la forme s'écrit sans `unsafe` et
+du pas de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, alors compté à cinq nœuds exclusifs ; il en a au moins six, §3.8) montre que la forme s'écrit sans `unsafe` et
 tourne : une pause posée au milieu d'un lot arrête l'exécution à la frontière, aucun nœud
 suivant ne tourne, le monde revient et le lot suivant joue tous ses pas — essai, pas une
 mesure ; le test « fin anticipée » de §12 en prend la place.
 
 **Enchaîner les nœuds exclusifs sur un même worker, sans s'endormir** (demande de
-`frame.md` §3.7 : un pas a **au moins six** nœuds exclusifs, 1, 4, 6, 8a, 8b et 10, plus un par
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7 : un pas a **au moins six** nœuds exclusifs, 1, 4, 6, 8a, 8b et 10, plus un par
 système déclaré `exclusive` ; à 5 µs la barrière, un pas vide coûterait 30 µs, au-delà du seuil de
 25 µs ; compte corrigé le 2026-11-19, il était de cinq). C'est la conséquence des étapes 2 et 5, pas un mode à part :
 
@@ -121,10 +121,10 @@ Le même essai compilé (`chain-essai`) montre que l'enchaînement s'écrit en R
 tourne : sur des lots de pas où rien ne change, seul le départ passe par une file, et les
 pas se jouent sans faute ; quand des systèmes travaillent, la plage se répartit entre les
 participants — essai, pas une mesure. Ce que coûte un pas vide, avec et sans enchaînement,
-et le seuil de `frame.md` (≤ 25 µs de CPU par pas où rien ne change, tous threads), se
+et le seuil de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (≤ 25 µs de CPU par pas où rien ne change, tous threads), se
 jugent au banc `bench/ordonnanceur`, partie « pas vide » (§12).
 
-**La base de versions** (`frame.md`, demande (d) ; `ecs.md` §3.6). Une exécution ne reçoit
+**La base de versions** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, demande (d) ; `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.6). Une exécution ne reçoit
 plus d'indice d'image : elle reçoit la **base de versions de la piste**, un entier 64 bits
 que le conducteur garde d'un lot à l'autre. `TaskContext::version()` rend la base plus le
 rang du nœud (`NodeRank`) ; à chaque réarmement, l'ordonnanceur avance la base du nombre de
@@ -144,8 +144,8 @@ taille suit le nombre maximal de participants (`auto` : 16 par participant, au m
 1 024) ; la réserve de tâches à charge fixe aussi (`auto` : 64 par participant, au moins
 4 096). La suite de tests tourne à 64 et 256 participants forcés (§12).
 
-**Plages de blocs et ordre stable (`ecs.md`).** La plage d'un lot est faite de **blocs**
-contigus (l'unité de stockage de `ecs.md`) ; le découpage en lots dépend du nombre de
+**Plages de blocs et ordre stable (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`).** La plage d'un lot est faite de **blocs**
+contigus (l'unité de stockage de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) ; le découpage en lots dépend du nombre de
 participants, les blocs non : tout ce qui doit être identique d'une exécution à l'autre
 (changements différés, réductions) se range par **rang de bloc**, jamais par lot ni par
 worker (§3.18). Qu'une même plage revienne au même worker d'une frame à l'autre n'est **pas**
@@ -153,7 +153,7 @@ promis : sans épinglage, un worker n'est attaché à aucun cœur, donc ni à un
 proposé comme réglage mesuré (`task.range_affinity`, défaut `off`, §13) ; le rapprochement
 par groupe de quatre cœurs est sans objet sous macOS.
 
-**Ordre mélangé, pour les tests (`ecs.md`, attente 7).** Le réglage de développement
+**Ordre mélangé, pour les tests (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, attente 7).** Le réglage de développement
 `task.test.shuffle_seed` mélange, à graine donnée, l'ordre des nœuds prêts en même temps et
 l'ordre de prise des lots : une dépendance non déclarée change alors le résultat. Coupé, il
 ne coûte qu'une comparaison par nœud prêt ; absent d'un jeu livré.
@@ -163,7 +163,7 @@ deux graphes différents peuvent tourner ensemble (simulation N+1 et préparatio
 N, D3). Un même graphe ne tourne qu'une fois à la fois (`task.graph_busy`). Une exécution
 peut être armée pour partir à la fin d'une autre (`run_graph_after`).
 
-**Deux graphes par piste** (`frame.md` §3.4, A3). Chaque piste a son graphe de **pas** et son
+**Deux graphes par piste** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.4, A3). Chaque piste a son graphe de **pas** et son
 graphe de **service** (§3.12) ; ils ne tournent jamais en même temps (le monde de la piste
 est dans l'entrée de l'un ou de l'autre), mais les graphes de pistes différentes, oui.
 
@@ -193,9 +193,9 @@ par celui qui le tient (une boîte dans l'entrée du lot de service) : `bind` pr
 rangs, il appelle `FrameTask::bind(&mut self, binding: &mut dyn Any)` (et
 `ExclusiveTask::bind`, de même) ; la méthode a un défaut qui ne fait rien, pour un nœud qui
 n'atteint pas le stockage. Ce que contient `binding`, `t3dd_tasks` l'ignore : c'est une
-valeur de `ecs.md`, la **`StorageBinding`**, que le nœud qui lie obtient par
+valeur de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, la **`StorageBinding`**, que le nœud qui lie obtient par
 `World::storage_binding(&self) -> Result<StorageBinding, EcsError>` (hors d'un pas
-seulement, `EcsError::ShareInStep` sinon) ; un nœud de `ecs.md` la retrouve par
+seulement, `EcsError::ShareInStep` sinon) ; un nœud de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` la retrouve par
 `binding.downcast_mut::<StorageBinding>()` et y prend sa part par
 `StorageBinding::share(&mut self) -> StorageShare`. `StorageBinding` est `'static` (elle
 tient la possession privée du stockage, sans l'exposer), n'est pas `Clone`, et ne vit que le
@@ -206,7 +206,7 @@ suivant, et le journal nomme le nœud (`task.bind_failed`). Un graphe refusé es
 part par nœud qui atteint le stockage, seulement quand un graphe change ; jamais dans un
 pas.
 
-**Ce que coûte la place vide à l'exécution.** Rien de mesurable. Un nœud d'`ecs.md` tient sa
+**Ce que coûte la place vide à l'exécution.** Rien de mesurable. Un nœud d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` tient sa
 part dans un champ à lui (`Option<StorageShare>`) ; un graphe non lié n'est jamais installé,
 donc l'exécution ne voit jamais un nœud dont la place est vide : la lecture du champ est une
 comparaison toujours vraie, sur une donnée déjà dans la ligne du nœud, prédite sans faute.
@@ -216,7 +216,7 @@ un accès.
 **Qui installe quoi, et quand.**
 
 - **Le graphe de pas** d'une piste qui tourne est lié puis installé par le nœud exclusif S6
-  du **lot de service** de la piste (`frame.md` §3.8) : à ce moment, aucune exécution du
+  du **lot de service** de la piste (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8) : à ce moment, aucune exécution du
   graphe de pas de cette piste n'est en vol, puisque le monde de la piste est dans l'entrée
   du lot de service. **S6 est le seul endroit où un graphe de pas est remplacé.**
 - **Le graphe de service d'une piste est installé par le conducteur, entre deux lots de cette
@@ -229,7 +229,7 @@ un accès.
   puisque le monde de la piste est revenu chez lui et qu'aucune exécution de cet emplacement
   n'est en vol. Le graphe de service change de forme quand un magasin apparaît ou disparaît (le
   nœud S5 a **un nœud parallèle par magasin, puis un nœud exclusif** qui vide les modules servis
-  l'un après l'autre, `frame.md` §3.8 ; un module servi qui apparaît ou disparaît ne change donc
+  l'un après l'autre, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8 ; un module servi qui apparaît ou disparaît ne change donc
   pas la forme du graphe ; forme alignée le 2026-11-19, ce qui ferme le point ouvert du §13) : le lot de service le relève et le rend dans son bilan ; un travail de fond le
   recompile (temps 1). Un graphe qui n'est pas encore compilé à un lot de service attend le
   suivant ; l'ancien graphe, complet, sert d'ici là — vrai pour un **ajout** (un magasin neuf
@@ -271,7 +271,7 @@ un accès.
     compilation d'un graphe). Fonctions : `ModulePresence::new_absent() -> ModulePresence`,
     `set_present(&self)`, `set_absent(&self)`, `is_present(&self) -> bool` ; `Clone` copie la
     poignée, pas la valeur ;
-  - **qui le crée** : l'hôte des modules (`core.md`, `t3dd_module`), **une fois par module**,
+  - **qui le crée** : l'hôte des modules (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `t3dd_module`), **une fois par module**,
     à son étape `declare`, à « absent » ; il le garde toute la vie du moteur ;
   - **qui le pose** : le nœud S3, et lui seul — à « présent » quand `install` du module a
     réussi, à « absent » au début de `stop`, avant que `stop` ne rende quoi que ce soit ;
@@ -287,7 +287,7 @@ un accès.
     n'a rien à écrire pour cela ;
   - **son coût** : une lecture atomique relâchée par nœud de module et par exécution, sur une
     ligne qui n'est écrite qu'à S3 ; rien pour un nœud du socle.
-  **Un magasin, lui, ne disparaît pas d'un monde en marche** : d'après `ecs.md` (`0da3e15`, §3.2,
+  **Un magasin, lui, ne disparaît pas d'un monde en marche** : d'après `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (`0da3e15`, §3.2,
   §3.4), les types d'un module sont déclarés à `declare`, qu'il soit allumé ou non, et restent
   au registre gelé ; arrêter un module vide ses magasins `runtime` sans les retirer. La règle
   ne vaut donc, en P1, que pour les modules ; elle vaudra pour un magasin le jour où le
@@ -315,7 +315,7 @@ un accès.
 |-------|-------|---------------------|
 | emplacement de graphe | un numéro de version (`AtomicU64`, sur sa propre ligne) et `AtomicRefCell<Option<Arc<GraphBody>>>`. **L'`Arc` naît à la compilation**, dans le travail de fond qui compile (temps 1, qui alloue de toute façon) : `CompiledGraph` porte un `Arc<GraphBody>` dont il est le seul possesseur ; `CompiledGraph::bind` atteint les nœuds par `Arc::get_mut`, qui réussit toujours puisque personne d'autre ne le tient (sinon `task.bind_failed`, un défaut nommé) ; `BoundGraph` porte le même `Arc`. `install_graph` ne fait donc que **déplacer** cet `Arc` dans la cellule : un échange de pointeur, **sans allocation**, chez S6 comme chez le conducteur (corrigé le 2026-11-19 : la passe précédente mettait le graphe « sous `Arc` » à l'installation, ce qui aurait alloué chez le conducteur) | écrit seulement par `install_graph` : prise **exclusive** de la cellule, qui réussit toujours puisque aucune exécution de cet emplacement n'est en vol (si elle échoue, c'est un défaut nommé, `task.graph_busy`, jamais une attente) ; le nouveau graphe remplace l'ancien, la version avance |
 | cache d'un participant | une petite table à lui, `task.graph_cache_entries` entrées (emplacement, version, `Arc<GraphBody>`) | à chaque tâche, il compare la version de l'emplacement à celle de son entrée : **une lecture**, aucune écriture, sur une ligne qui n'est écrite qu'à l'installation. Si elle diffère (ou s'il n'a pas d'entrée), il prend la cellule en **partagé**, clone l'`Arc`, rend la cellule : trois opérations atomiques, **une fois par participant et par installation** |
-| ancien graphe | gardé par l'ordonnanceur dans une liste de retraits, avec le numéro d'installation | rendu (libéré) par une **tâche de service**, quand chaque participant a annoncé, à son passage au repos, qu'il a vidé de son cache les entrées dont la version est dépassée ; celui qui prend une place y écrit d'abord la dernière installation, avant de lire un graphe, et ne tient donc jamais un graphe que la tâche croit libre (amendement [`031-les-retouches-de-la-conformite-de-la-tache-d-amorcage`](amendements/031-les-retouches-de-la-conformite-de-la-tache-d-amorcage.md) point 36). Ainsi la dernière référence n'est jamais celle d'un participant : aucune libération sur un worker, aucune dans une frame. Il est toujours libéré : la tâche qui remet un graphe relit les annonces après une barrière et refait un tour si plus personne n'est en retard, le repos qui annonce lit la liste après une barrière, l'installation qui range un graphe lève le drapeau sans relire la liste (amendement [`031-les-retouches-de-la-conformite-de-la-tache-d-amorcage`](amendements/031-les-retouches-de-la-conformite-de-la-tache-d-amorcage.md) point 40), et la tâche efface son drapeau par un échange, une seule fois, à son début ; elle est postée comme un jeton, jamais refusé, qu'une étagère pleine garde dans sa liste des reprises (amendement [`031-les-retouches-de-la-conformite-de-la-tache-d-amorcage`](amendements/031-les-retouches-de-la-conformite-de-la-tache-d-amorcage.md) points 30, points 32 et 33) |
+| ancien graphe | gardé par l'ordonnanceur dans une liste de retraits, avec le numéro d'installation | rendu (libéré) par une **tâche de service**, quand chaque participant a annoncé, à son passage au repos, qu'il a vidé de son cache les entrées dont la version est dépassée ; celui qui prend une place y écrit d'abord la dernière installation, avant de lire un graphe, et ne tient donc jamais un graphe que la tâche croit libre (amendement [`031-les-retouches-de-la-conformite-de-la-tache-d-amorcage`](001-ordonnanceur-sommaire-et-validation.md) point 36). Ainsi la dernière référence n'est jamais celle d'un participant : aucune libération sur un worker, aucune dans une frame. Il est toujours libéré : la tâche qui remet un graphe relit les annonces après une barrière et refait un tour si plus personne n'est en retard, le repos qui annonce lit la liste après une barrière, l'installation qui range un graphe lève le drapeau sans relire la liste (amendement [`031-les-retouches-de-la-conformite-de-la-tache-d-amorcage`](001-ordonnanceur-sommaire-et-validation.md) point 40), et la tâche efface son drapeau par un échange, une seule fois, à son début ; elle est postée comme un jeton, jamais refusé, qu'une étagère pleine garde dans sa liste des reprises (amendement [`031-les-retouches-de-la-conformite-de-la-tache-d-amorcage`](001-ordonnanceur-sommaire-et-validation.md) points 30, points 32 et 33) |
 
 Ce que cela coûte, et le compte de références : en régime établi, **une lecture par tâche**
 et aucune opération sur un compte ; à une installation, chaque participant qui exécute
@@ -335,7 +335,7 @@ lot suivant part avec le nouveau graphe, un graphe pas encore compilé attend le
 l'ancien est libéré par une tâche de service ; **et une piste qui naît** : ses deux graphes,
 compilés d'avance, liés par S2, installés par le conducteur avant son premier lot ; une
 création sans ses deux graphes compilés est refusée, et aucune piste n'existe sans graphe ;
-`frame.md` a son propre test, `service_graph_installed_between_lots`, dans son lot `frame-L3`),
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` a son propre test, `service_graph_installed_between_lots`, dans son lot `frame-L3`),
 `unbound_graph_cannot_be_installed` (test de compilation qui doit échouer : `install_graph`
 avec un `CompiledGraph`), `bind_refused_returns_graph` (une liaison faite dans un pas, ou avec
 une autre valeur, rend `BindRefused` avec le graphe, nomme le nœud, et rien n'est installé).
@@ -346,7 +346,7 @@ du précédent est alloué par la tâche de compilation (hors de la frame) et aj
 La table est un tableau fixe de 32 `OnceLock<Box<[GraphSlot]>>` (un par segment possible) :
 un segment s'écrit une seule fois, et le lire ne coûte qu'une lecture. Les segments ne
 bougent jamais : une référence prise sur un emplacement reste valable, aucun participant
-n'attend, rien n'est recopié (même forme que la table des pistes de `frame.md`,
+n'attend, rien n'est recopié (même forme que la table des pistes de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`,
 qui double). Les emplacements des graphes d'une piste retirée sont repris, avec une
 génération qui invalide les anciens `RunTicket`. La seule borne, `task.graphs.limit`, est une
 garde contre une boucle qui créerait des mondes sans fin ; elle se change à chaud ; au-delà,

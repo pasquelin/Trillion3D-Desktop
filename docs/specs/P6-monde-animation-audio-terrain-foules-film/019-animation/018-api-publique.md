@@ -5,7 +5,7 @@ Index : [Sommaire et validation](009-animation-sommaire-et-validation.md)
 
 Esquisses de signatures Rust, pas du code. **Aucune générique dans une API publique entre crates** (D14) :
 les seuls paramètres de type sont ceux des conteneurs du socle (`FrameBuffer<T>`) et des canaux de
-`frame.md` (`ChannelValue`), comme le permet `core.md`. Les identifiants sont en anglais
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (`ChannelValue`), comme le permet `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`. Les identifiants sont en anglais
 (`07-conventions-rust.md`), à nous ; aucun nom ne vient de l'app de référence. Les erreurs portent un
 code stable du domaine `anim` (`t3dd_base::ErrorCode`).
 
@@ -88,7 +88,7 @@ pub struct ViewerFacts { pub position: WorldPosition, pub frustum: Frustum, pub 
 ```
 
 Les tailles maximales (`MAX_GOALS`, `MAX_FEET`, `MAX_VIEWERS`, `MAX_GAME_CURVES`, `MAX_COMBAT_BONES`)
-sont des **invariants de structure** (largeur d'une colonne fixe, `ecs.md` : colonnes `Copy` de largeur
+sont des **invariants de structure** (largeur d'une colonne fixe, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` : colonnes `Copy` de largeur
 fixe) : constantes nommées et commentées ; la valeur **utilisée** est un réglage borné par elles
 (`anim.goals.max_per_character` ≤ `MAX_GOALS`). Constantes en §9.
 

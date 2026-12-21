@@ -57,7 +57,7 @@ les trois manifestes existants vers ce design.
 
 **Ce que devient une scène qui nomme un module absent.** Elle se charge. Ses composants inconnus sont
 gardés tels quels et dits « sans module » par `settings.get` et `scene.status`, comme pour tout module
-absent (`reglages.md`). Sans `shadows`, la visibilité vaut 1 partout (variante neutre, §3.10) et
+absent (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`). Sans `shadows`, la visibilité vaut 1 partout (variante neutre, §3.10) et
 l'événement `shadows.absent` est émis une fois. Sans `weather`, le champ vaut le temps clair constant
 de la scène. Sans `fog_volume`, le voile proche est celui du brouillard de hauteur analytique. Sans
 `transparency`, les matières transparentes ne sont pas dessinées et l'événement
@@ -89,7 +89,7 @@ quelle ; ce design n'en écrit aucune autre version.
 | Le profil HDR, la marge EDR, la crête et le blanc du papier (`HdrCaps`, `present.hdr.paper_white_nits`) | `P2-…/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md` §3.13 ; `024-presentation-api-publique.md` | paramètres de la courbe `peak_adaptive` |
 | Le contrat de l'agrandisseur : couche transparente, état d'exposition, ancre `before_upscale`, coupures | `032-…/008-architecture-et-contrat.md` §3.5, §3.7 ; `009-gigue-mouvement-et-historique.md` §3.18, §3.19 | formats repris tels quels |
 | Le mode de référence (accumulation sans historique) | `014` §3.19 | les effets de caméra physiques en accumulation |
-| L'arbre de lumières de `015` (DEC-350 : seul chemin, mode exact sans tri sous 16 lumières de vue), les lumières gardées avec un numéro de version, la table GPU unique des matières | décisions DEC-325, étude `015-eclairage-et-matieres/007-…` §2.11, §2.13 ; design `eclairage.md` à venir | le brouillard et les translucides lisent cette grille ; la table des matières porte les bits de EX-20 |
+| L'arbre de lumières de `015` (DEC-350 : seul chemin, mode exact sans tri sous 16 lumières de vue), les lumières gardées avec un numéro de version, la table GPU unique des matières | décisions DEC-325, étude `015-eclairage-et-matieres/007-…` §2.11, §2.13 ; design `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md` à venir | le brouillard et les translucides lisent cette grille ; la table des matières porte les bits de EX-20 |
 | Le registre des réglages, les niveaux de rendu, les commandes | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` ; `007-commandes-et-pilotage/` | tous les réglages et commandes de ce design |
 | Le pas fixe, l'horloge du monde, le sommeil des pistes | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/` | la météo avance au pas du monde, s'endort quand rien n'évolue |
 | Le panneau « Qualité » et le panneau des propriétés de l'éditeur | `crates/t3dd_editor/src/panels.rs` (`QUALITY_SECTIONS`), `session.rs` (`PanelId`) | lignes et sections ajoutées, aucun panneau écrit à la main (DEC-265) |
@@ -198,7 +198,7 @@ scène n'a **aucune** instance transparente, ou si la dernière liste relue (ave
 
 ### 3.7 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
 
-Rien n'est supposé. Tout se lit au démarrage : capacités de la carte (`gpu.md`), largeur d'onde de
+Rien n'est supposé. Tout se lit au démarrage : capacités de la carte (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`), largeur d'onde de
 calcul, mémoire de tuile, crête de l'écran, temps de la carte mesuré. Les valeurs ci-dessous sont ce
 que la règle donne ; elles ne sont pas des seuils.
 
@@ -212,7 +212,7 @@ que la règle donne ; elles ne sont pas des seuils.
 | plusieurs écrans de crêtes différentes | chaque sortie lit sa crête ; la table d'étalonnage est partagée, la courbe de sortie est par sortie |
 
 **Largeur d'onde de calcul.** Les passes de contact, d'histogramme et de réduction lisent la largeur
-réelle (`subgroup_size` de `gpu.md`) et choisissent leur variante parmi 16, 32, 64 au chargement.
+réelle (`subgroup_size` de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) et choisissent leur variante parmi 16, 32, 64 au chargement.
 Bend Studio écrit son ombre de contact pour des groupes de 64 fils ([S22]) ; une carte d'Apple travaille
 par groupes de 32 fils : la variante se choisit, jamais une largeur supposée (**inférence**, à vérifier par le lot L5
 par le lot L4 sur la table des capacités).

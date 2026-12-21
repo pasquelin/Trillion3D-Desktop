@@ -6,7 +6,7 @@ Index : [Sommaire et validation](008-ombres-ciel-et-image-sommaire-et-validation
 Règle : `docs/regles/09-tout-pilotable.md` (PIL-1 à PIL-13). Chaque action et chaque état est une commande
 déclarée une fois, exposée au terminal, en outil MCP et dans le manuel UTCP (PIL-2). Résultats en JSON,
 codes d'erreur stables. Les commandes s'appliquent au point de service (PIL-10) : aucun client, aucun coût.
-Une commande d'écriture d'état du monde (heure, météo) passe par une commande datée du pas (`frame.md`),
+Une commande d'écriture d'état du monde (heure, météo) passe par une commande datée du pas (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`),
 pour le rejeu et le réseau. Colonne « Dév. » : présente seulement dans les builds de développement et
 l'éditeur (DEC-113).
 
@@ -91,7 +91,7 @@ d'objectif, d'obturateur, de flou, de grain, de vignette, de franges et d'éclat
 | `camera_effects.status` | `view?` | effets actifs, ordre (B7), coût | lecture | non | non | — |
 
 **Lecture des réglages.** Tous les réglages des tables ci-dessous se lisent et s'écrivent par
-`settings.get`, `settings.set`, `settings.list` (`reglages.md`), avec l'origine de la valeur effective
+`settings.get`, `settings.set`, `settings.list` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`), avec l'origine de la valeur effective
 (REG-5) et la réponse « masquée par » quand une source plus forte l'emporte (REG-14).
 
 **Une session au terminal** (forme) :

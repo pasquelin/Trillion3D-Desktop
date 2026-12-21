@@ -13,7 +13,7 @@ DEC-032, DEC-041, DEC-055, DEC-057, DEC-060, DEC-063, DEC-067, DEC-071, DEC-077,
 DEC-142, DEC-148, DEC-203, DEC-211 à DEC-215, DEC-233, DEC-256, DEC-264, DEC-296, DEC-313, DEC-323,
 DEC-343, DEC-353, DEC-355, DEC-360, DEC-361, DEC-362, DEC-363, DEC-366 (texte complet de
 les specs) ; les tables « Export web » de toutes les specs validées
-qui en ont une ; les engagements écrits pour « P8b » ou « `export-web.md` » dans les specs de P1 à P9
+qui en ont une ; les engagements écrits pour « P8b » ou « `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` » dans les specs de P1 à P9
 (partie `004`, §2.8). Trillion3D a été relu en lecture seule le 2026-12-19 pour trois faits : version du
 document de niveau (6), version des formats du moteur (13), absence de chargeur de logique en
 WebAssembly. « Unreal » nomme l'app de référence, le concurrent à battre, jamais un modèle (DEC-323).
@@ -147,7 +147,7 @@ Q-1 à Q-21, décisions, engagements reçus, existant, propriété, face à Unre
 | D13 | oui | L'export ne bloque pas l'éditeur : il est annulable et rend sa progression ; dans le navigateur, chargement en flux, rien ne bloque le fil principal | `export_is_cancellable_and_reports_progress` ; `bench/web-premier-ecran` |
 | D14 | oui | Trois crates sans générique publique ; l'outil de nuit (DEC-212) est isolé dans l'outil d'export, le reste du dépôt en stable | C-1 ; `dev.crate_graph.check` |
 | D15 | oui | Entrées lues juste avant la simulation ; aucun tampon de plus que le navigateur n'impose ; le navigateur cadence, l'heure d'affichage n'est pas demandée | `bench/web-latence` |
-| D16 | oui | Rien ne change : le jeu exporté dort comme en natif (`frame.md`) ; onglet caché, la boucle s'arrête ; un réexport sans changement ne fait rien | **C-5** : `idle_web_game_costs_nothing`, `unchanged_reexport_does_nothing` |
+| D16 | oui | Rien ne change : le jeu exporté dort comme en natif (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) ; onglet caché, la boucle s'arrête ; un réexport sans changement ne fait rien | **C-5** : `idle_web_game_costs_nothing`, `unchanged_reexport_does_nothing` |
 
 Défauts locaux relevés : `EW-F1` à `EW-F12`, chacun avec sa réponse et sa vérification, en
 [004-exigences-reponses-et-existant.md](004-exigences-reponses-et-existant.md) (§2.10).
@@ -156,7 +156,7 @@ Défauts locaux relevés : `EW-F1` à `EW-F12`, chacun avec sa réponse et sa v�
 
 | Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
-| `T-WEB-1` contrôle de `wasm32-unknown-unknown` par analyse statique | MUST | oui | l'étape `web-target` existe (`workspace.md` §15.18) ; cette spec y ajoute les crates du module de jeu et de l'hôte (§3.13, §3.21) | `web_target_rejects_std_fs_thread_clock` |
+| `T-WEB-1` contrôle de `wasm32-unknown-unknown` par analyse statique | MUST | oui | l'étape `web-target` existe (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.18) ; cette spec y ajoute les crates du module de jeu et de l'hôte (§3.13, §3.21) | `web_target_rejects_std_fs_thread_clock` |
 | `T-WEB-2` profil web à part, `panic = "abort"` | MUST | oui | §3.38 | conçu |
 | `T-WEB-3` fil fourni ; zéro fil ou réserve de Workers | MUST | oui | §3.26 ; chemin 1 §3.13 | conçu ; `bench/web-fils` |
 | `T-WEB-4` boucle appelée par l'hôte | MUST | oui | §3.37 ; chemin 1 §3.13 | conçu |
@@ -211,7 +211,7 @@ Défauts locaux relevés : `EW-F1` à `EW-F12`, chacun avec sa réponse et sa v�
 | Pages de géométrie lues par requêtes de plage ; l'hôte doit les honorer (`015` §6.3) | **retenu** comme règle d'hébergement ; le serveur de développement les sert ; la vérification d'un hôte les essaie | `host_check_tests_range_requests` |
 | Politique de sécurité de la page : `connect-src` et `'wasm-unsafe-eval'` requis, sinon refus (`015` §6.3, journal) | **retenu** : les fichiers d'en-têtes écrits par l'export les posent ; la page nomme la source manquante | `csp_without_wasm_eval_names_the_missing_source` |
 | Sans isolation, la physique tourne sur un seul worker (`015` §6.3) | **retenu** et étendu : deux binaires au chemin 2, Document-Isolation-Policy en plus | `bench/web-fils` |
-| Pas de rattrapage au-delà de 4 pas par image (`015` §7) | **dit** au rapport : au chemin 1, un ralenti au-delà se perd ; au chemin 2, notre rattrapage en durée (`frame.md` §3.6) | `catchup_limit_is_reported` |
+| Pas de rattrapage au-delà de 4 pas par image (`015` §7) | **dit** au rapport : au chemin 1, un ralenti au-delà se perd ; au chemin 2, notre rattrapage en durée (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.6) | `catchup_limit_is_reported` |
 | Le compilateur d'assets ne se construit que sur macOS arm64 (`015` §7) | **bloqué et visible** ailleurs (DEC-142) ; demande au mainteneur (§3.18) | `export_on_unsupported_host_is_blocked` |
 | Le niveau de l'éditeur est un document JSON versionné (version 6, lu le 2026-12-19) | **retenu** : l'export écrit ce document (Q-2) | `level_passes_target_reader` |
 | Compteurs de pertes par code (`unsupported`, `*-dropped`) (`015` §9, EX-19) | **retenu** dans la forme du rapport ; nos codes | `no_silent_loss` |

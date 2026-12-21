@@ -8,8 +8,8 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Designs validés** : `core.md` seul
-- **Lots qui peuvent partir** : rien : `core-L0`, qui précède tous les lots, attend aussi `commandes.md`
+- **Designs validés** : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` seul
+- **Lots qui peuvent partir** : rien : `core-L0`, qui précède tous les lots, attend aussi `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 
 ## Rapport
 

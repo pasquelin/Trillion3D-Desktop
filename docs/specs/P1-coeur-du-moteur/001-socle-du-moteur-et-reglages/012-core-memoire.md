@@ -13,7 +13,7 @@ Index : [core.md](001-core-sommaire-et-validation.md)
 | durable, chargé | types de la bibliothèque standard, `RetainedVec<T>`, `FastMap` | tas | à la destruction | **non** : interdit dans une frame en régime établi, C-2 le prouve |
 
 **Le contrat des arènes, essai à l'appui.** Ce contrat est remis tel quel à l'architecte de
-`ordonnanceur.md`. Il a été **compilé** le 2026-11-17 dans un projet d'essai hors du dépôt
+`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`. Il a été **compilé** le 2026-11-17 dans un projet d'essai hors du dépôt
 (édition 2024, toolchain 1.99.1, `unsafe_code = "forbid"`, `bumpalo` 3.20.4, `rayon`
 1.12.0) :
 
@@ -33,12 +33,12 @@ Le contrat a donc deux niveaux :
   (une lecture atomique du numéro d'étape publié par l'orchestrateur), elle remet son arène à
   zéro, avec accès exclusif. **Coût : aucun verrou, aucune opération atomique par
   allocation**, une lecture atomique par tâche pour le numéro d'étape. C'est la forme A de
-  l'essai ; `ordonnanceur.md` la retient : `t3dd_tasks` possède la boucle de ses workers et
+  l'essai ; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` la retient : `t3dd_tasks` possède la boucle de ses workers et
   honore ce niveau (son §3.16). (La forme C, arène locale au thread, ne servirait qu'avec une
   bibliothèque qui ne laisse pas posséder la boucle ; elle n'est pas retenue.)
 - **(b) Le partage entre tâches d'une même étape : non offert.** L'essai B montre qu'il ne
   serait exprimable que par une **portée** dont une tâche tient l'arène d'une voie ;
-  `ordonnanceur.md` ne l'offre pas (son §3.16), c'est un fait. Ce qui le remplace : **une
+  `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` ne l'offre pas (son §3.16), c'est un fait. Ce qui le remplace : **une
   donnée qui doit passer d'une tâche à une autre va dans un `FrameBuffer`** possédé par la
   tâche ou le système qui la produit, ou par l'emplacement de frame, à capacité gardée,
   sans allocation en régime établi.
@@ -50,14 +50,14 @@ verrou non disputé par worker et par étape reste un verrou sur le chemin d'une
 (`07-conventions-rust.md`) ; elles restent des témoins de mesure (`prep-memoire`, partie B),
 pas une solution.
 
-**L'appel interne d'une commande par un système** (`DeferredWriter::send`, `ecs.md` §3.8 ; le
+**L'appel interne d'une commande par un système** (`DeferredWriter::send`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.8 ; le
 nom `CommandSender` des premières écritures est retiré) : ses arguments vivent
 jusqu'à la frontière de commandes, au-delà de la tâche. Ils voyagent dans le
-**`DeferredWriter` de `ecs.md`**, avec la même clé d'ordre que les changements différés (rang
+**`DeferredWriter` de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`**, avec la même clé d'ordre que les changements différés (rang
 du système, rang de bloc, ligne, rang de l'enregistrement) : un seul mécanisme, un seul ordre
 déterministe, des tampons à capacité gardée, zéro allocation en régime établi (tour d'accord
 final, point 5). Un système ne peut pas envoyer une écriture de réglage : refus nommé
-(question 6 de `reglages.md`, tranchée par le mainteneur : le code du jeu ne change pas un
+(question 6 de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, tranchée par le mainteneur : le code du jeu ne change pas un
 réglage en pleine partie, DEC-108).
 
 Ce qui fait défaut chez l'app de référence et ce qui le remplace : une pile mémoire dont une donnée
@@ -81,7 +81,7 @@ demande donc plus rien au tas global, quelle que soit la taille de ses données 
 **Le pool est fait de blocs.** Un `Pool<T>` est une table de blocs de taille fixe
 (`slots_per_block`, une puissance de deux, au moins `memory.pool.min_slots_per_block`, tirée
 de `memory.pool.default_block_bytes` ; l'allocation du bloc s'arrondit à la page,
-amendement [`007-ce-que-core-l3-et-son-premier-tour-de-relecture-ont-trouve`](amendements/007-ce-que-core-l3-et-son-premier-tour-de-relecture-ont-trouve.md) point 4). La table des blocs ne contient que des pointeurs : elle est réservée pour
+amendement [`007-ce-que-core-l3-et-son-premier-tour-de-relecture-ont-trouve`](001-core-sommaire-et-validation.md) point 4). La table des blocs ne contient que des pointeurs : elle est réservée pour
 `initial_blocks` à la création et double quand elle est pleine — une copie de pointeurs, les
 objets ne bougent jamais. Un handle donne le bloc par décalage et l'emplacement par masque.
 Le nombre maximal de blocs vient du réglage `memory.pool.max_bytes` (à clé par pool), dont le
@@ -167,21 +167,21 @@ ce qui ne peut pas être autrement, et le vérifie.
 | taille de page | **lue au démarrage** par `t3dd_alloc` (voies de lecture par système : tableau ci-dessous) | 16 Kio | toute taille de bloc d'arène et de pool est un multiple de la page lue, jamais de 4 Kio supposés ; la plus petite arène coûte une page dès son premier octet (CL-2) |
 | ligne de cache | **lue au démarrage** par `t3dd_alloc` (tableau ci-dessous) | 128 octets | l'alignement de `CacheAligned<T>` est une **constante de compilation par cible**, parce qu'un alignement de type ne peut pas varier à l'exécution : 128 octets sur `aarch64` et `x86_64` (sur x86, deux lignes de 64 se chargent par paire). Au démarrage, si la ligne lue dépasse la constante, le moteur le journalise (avertissement nommé, code `memory.cache_line_larger`) et `memory.status` le dit : le moteur reste correct, seul le faux partage peut revenir. Sur une cible absente du tableau des constantes, la valeur prise est la plus grande connue (128) : un alignement trop grand coûte de la place, jamais de justesse |
 | les deux, pour l'ordonnanceur | **une seule lecture**, par `t3dd_alloc`, passée à `read_topology(line_bytes, page_bytes)` (`ordonnanceur.md` §3.3) | — | aucune crate ne relit ces clés de son côté |
-| **mémoire** | deux faits (accord avec `reglages.md` `0ccf7b2`, §3.6) : `memory.total_bytes`, la mémoire physique, lue une fois ; **`memory.allowed_bytes`**, la mémoire que **le processus** a le droit d'utiliser : la plus petite de la mémoire physique et de la limite posée au processus (groupe de contrôle sous Linux ; objet de tâche sous Windows : non lisible sans `unsafe` en P1, ci-dessous ; sous macOS, aucune limite par processus exposée, donc la mémoire physique). `memory.allowed_bytes` est lue au démarrage avec les autres, puis **relue à l'intervalle de la pression**, dans la même tâche de service (§6.4) : une limite de conteneur peut changer en marche | 96 Gio, permise = physique | **toute règle « par Gio » lit `memory.allowed_bytes`, jamais la mémoire physique** : le budget des anneaux du journal (§3.5), le plafond des pools (§6.2), les seuils de pression dérivés (§6.4), le journal de structure de `ecs.md`. Quand elle change en marche, la façade pousse le fait au registre (`setting.fact.changed`), les règles se réévaluent, et chaque propriétaire applique la nouvelle valeur à ce qu'il crée ensuite (un nouvel anneau, un nouveau bloc) ; rien d'existant n'est coupé : le vidage des caches (§6.4) est la seule réponse à une baisse |
-| niveaux de cœurs, nombre de cœurs, caches par niveau | lus par `t3dd_topology` (`ordonnanceur.md`), pour **un, deux, trois niveaux ou plus**, et pour les seuls cœurs que le processus a le droit d'utiliser ; relus quand le matériel disponible change | deux niveaux (8 + 4), L2 de 16 Mio par groupe de 4 cœurs performance, aucun cache de niveau 3 annoncé | les arènes sont **une par worker**, quel que soit leur nombre ; un worker ajouté en marche reçoit la sienne à sa création, un worker retiré rend la sienne à sa fin (étiquette `memory.arenas`) |
+| **mémoire** | deux faits (accord avec `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` `0ccf7b2`, §3.6) : `memory.total_bytes`, la mémoire physique, lue une fois ; **`memory.allowed_bytes`**, la mémoire que **le processus** a le droit d'utiliser : la plus petite de la mémoire physique et de la limite posée au processus (groupe de contrôle sous Linux ; objet de tâche sous Windows : non lisible sans `unsafe` en P1, ci-dessous ; sous macOS, aucune limite par processus exposée, donc la mémoire physique). `memory.allowed_bytes` est lue au démarrage avec les autres, puis **relue à l'intervalle de la pression**, dans la même tâche de service (§6.4) : une limite de conteneur peut changer en marche | 96 Gio, permise = physique | **toute règle « par Gio » lit `memory.allowed_bytes`, jamais la mémoire physique** : le budget des anneaux du journal (§3.5), le plafond des pools (§6.2), les seuils de pression dérivés (§6.4), le journal de structure de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`. Quand elle change en marche, la façade pousse le fait au registre (`setting.fact.changed`), les règles se réévaluent, et chaque propriétaire applique la nouvelle valeur à ce qu'il crée ensuite (un nouvel anneau, un nouveau bloc) ; rien d'existant n'est coupé : le vidage des caches (§6.4) est la seule réponse à une baisse |
+| niveaux de cœurs, nombre de cœurs, caches par niveau | lus par `t3dd_topology` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`), pour **un, deux, trois niveaux ou plus**, et pour les seuls cœurs que le processus a le droit d'utiliser ; relus quand le matériel disponible change | deux niveaux (8 + 4), L2 de 16 Mio par groupe de 4 cœurs performance, aucun cache de niveau 3 annoncé | les arènes sont **une par worker**, quel que soit leur nombre ; un worker ajouté en marche reçoit la sienne à sa création, un worker retiré rend la sienne à sa fin (étiquette `memory.arenas`) |
 | grandes pages | aucune pour un programme sur Apple Silicon : les demandes de pages de 2 Mio y échouent (forum des développeurs Apple, https://developer.apple.com/forums/thread/713579, lu le 2026-11-17) | aucune | T-CPU-7 : « spécifiée seulement » ici ; sur Linux et Windows, mimalloc sait les demander, le design qui les visera (P4) le mesurera ; depuis la seconde passe, un réglage éteint par défaut, ses chemins par système et ses tests de CI : §6.7 (DEC-154) |
 
 **Les voies de lecture, par grandeur et par système** (DEC-083 : rien ici ne demande `unsafe` ;
 recherche du 2026-11-17, bibliothèques et licences en §10). macOS est mesuré sur la machine de
 référence ; **Linux et Windows sont conçus, non mesurés** : la CI compile et exécute ces
-lectures, aucun chiffre n'en sort (DEC-105, point 4). **amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md) (DEC-148)** : la première
+lectures, aucun chiffre n'en sort (DEC-105, point 4). **amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](001-core-sommaire-et-validation.md) (DEC-148)** : la première
 colonne vaut pour **tous les systèmes d'Apple que `sysctl` porte** (macOS, iOS et iPadOS, tvOS,
 visionOS : README et `src/lib.rs` de `sysctl` 0.7.1, lus le 2026-11-19 ; le noyau est le même), la
 deuxième pour **Linux et Android** (même noyau : `page_size` lit la page par l'interface POSIX
 sur tout Unix, `src/lib.rs` de `page_size` 0.6.0 ; `sysinfo` 0.40.4 nomme Android parmi ses
 systèmes et le lit par son code Linux, README et `src/unix/mod.rs`, lus le 2026-11-19). Les
 lectures d'iOS, d'iPadOS et d'Android sont **conçues, non mesurées** ; la CI les compile (étape
-`mobile-targets`, `workspace.md` §15.17). Deux points restent `[à vérifier sur un appareil]` :
+`mobile-targets`, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.17). Deux points restent `[à vérifier sur un appareil]` :
 la clé de pression de la première colonne, lisible ou non par une application d'iOS dans son bac
 à sable, et le fichier de pression du noyau, lisible ou non par une application d'Android.
 Illisible sous Android, la règle de la mémoire disponible (`sysinfo`) prend le relais, comme sous

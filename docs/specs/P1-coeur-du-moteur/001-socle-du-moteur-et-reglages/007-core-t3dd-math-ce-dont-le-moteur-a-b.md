@@ -18,7 +18,7 @@ copie de son code, et rien de ce qu'elle tient de l'app de référence n'entre (
 qui suivent, « Trillion3D » désigne donc une **méthode mesurée**, comparée aux
 bibliothèques ; jamais une crate dont le moteur dépendrait, ni du code qu'il reprendrait.
 **L'égalité au bit près avec le moteur web n'est plus un critère du cœur** (DEC-122) : elle se
-traite à l'export (`export-web.md`, P8b ; exigence au §13).
+traite à l'export (`docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`, P8b ; exigence au §13).
 
 **Après la mesure** (`bench/resultats/P1/prep-maths.json`, §3.11.3) : la méthode de Trillion3D
 gagne hors du bruit pour quatre calculs — la rotation d'un vecteur par un quaternion (`f32` et
@@ -50,10 +50,10 @@ commit `4daee7ff4c`). « Offert » veut dire : la candidate le fait telle quelle
 | demi-flottants et formats compressés pour le GPU : `f16`, `snorm`/`unorm`, normales octaédriques, formats partagés (P3, P4) | absent | normales octaédriques sur deux octets, octet unitaire | — | absent | les conversions, chez nous ; `f16` par la crate `half` (MIT OR Apache-2.0) si la bibliothèque standard ne l'offre pas encore en stable |
 | géométrie des triangles : normales, aires, barycentriques, normale de Newell (P3, P4) | absent | **offert** | — | absent | chez nous |
 | décomposition d'une matrice, Euler, inverse (P1, P3b) | offert | offert (décomposition, ordres d'Euler) | — | partiel | — |
-| résultats identiques au bit près à ceux du moteur web (P4 cook, P8b export) | **non garanti** : ordre des opérations à lui ; l'option `libm` rend les fonctions transcendantes déterministes, pas l'ordre | **offert, par construction** | les opérations de base sont IEEE, pas les fonctions transcendantes | non garanti | **plus un besoin du cœur** (DEC-122) : l'égalité avec le web se traite à l'export (`export-web.md`, P8b ; exigence au §13) ; ligne gardée pour information |
+| résultats identiques au bit près à ceux du moteur web (P4 cook, P8b export) | **non garanti** : ordre des opérations à lui ; l'option `libm` rend les fonctions transcendantes déterministes, pas l'ordre | **offert, par construction** | les opérations de base sont IEEE, pas les fonctions transcendantes | non garanti | **plus un besoin du cœur** (DEC-122) : l'égalité avec le web se traite à l'export (`docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`, P8b ; exigence au §13) ; ligne gardée pour information |
 | mêmes résultats d'une machine à l'autre (rejeu, réseau en P9) | avec l'option `libm` | offert | opérations de base | non établi | choisir la voie déterministe dans `t3dd_math` (réglage de build) : l'option `deterministic` prend la crate `libm` (amendement 2, §3.12, §10), pour glam par son option `libm` et pour nos propres fonctions en direct |
 | cibles : x86-64 (SSE2, AVX2), aarch64 (NEON), WebAssembly (`simd128`) | SSE2, NEON, `simd128` ; pas d'AVX | scalaire ; `simd128` pour le produit de matrices | **SSE2, AVX, AVX2, NEON, `simd128`** | par `wide` 0.7 | les lots AVX2 passent par `wide` |
-| sérialisation par notre réflexion (P1 `scene.md`, P4) | options `serde`, `rkyv` | — | — | options | nos types portent notre dérivation de réflexion ; rien à demander à la bibliothèque |
+| sérialisation par notre réflexion (P1 `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, P4) | options `serde`, `rkyv` | — | — | options | nos types portent notre dérivation de réflexion ; rien à demander à la bibliothèque |
 
 **Lecture.** Aucune candidate ne couvre tout. glam couvre le plus large (types, projections,
 entiers, cibles) mais rien des volumes, des couleurs, du bruit, des formats GPU, ni de
@@ -87,20 +87,20 @@ calcul, la forme la plus rapide mesurée :
 | séries (`lanes`) de M1 (`f32`, `f64`), M5 `f32`, M6 `f32`, M7 `f32`, M8 (`f32`, `f64`) et M9 | `wide` 1.7, disposition SoA, cachée par nos types | Q-M3 et DEC-123 : plus rapide que glam en AoS **hors du bruit**, aux quatre tailles mesurées pour chacune (§3.11.3) |
 | série de rotations (M4-rotate, `f32` et `f64`) | `wide`, disposition SoA : `f32x4` en `f32`, `f64x2` en `f64` | DEC-123 : la plus rapide hors du bruit, face à la méthode réécrite (1,82 à 2,03 fois en `f32`, 1,32 à 1,36 fois en `f64`) et face à glam (3,73 à 4,11 ; 1,78 à 1,87), aux quatre tailles (§3.11.3) |
 | autres séries (M2, M3, M4-slerp, M10, M11 ; M5 et M6 en `f64`) | glam en AoS **d'ici leur mesure** | aucune forme `wide` mesurée ; DEC-123 veut `wide` partout où il gagne : chacune se mesure en `wide` à `bench/maths-enveloppe` (L9), même règle (plus rapide que glam hors du bruit, DEC-103) |
-| égalité au bit près avec le web | **aucune voie dans le cœur** ; traitée à l'export (`export-web.md`, P8b) | DEC-122 ; Q-M2 gardée comme information (§3.11.3) |
+| égalité au bit près avec le web | **aucune voie dans le cœur** ; traitée à l'export (`docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`, P8b) | DEC-122 ; Q-M2 gardée comme information (§3.11.3) |
 | volumes et intersections hors M6 et M7, couleurs, bruit, formats GPU, quaternion double | chez nous, sur les types ci-dessus | aucune candidate ne les offre (inchangé) |
 
 `ultraviolet` n'entre pas (Q-M4). Les fonctions transcendantes de la bibliothèque de
 Trillion3D (`scalar::acos`, `scalar::trig`, tirées de fdlibm) n'entrent pas (DEC-122) : le
 slerp (M4-slerp) et l'interpolation de transformations (M10) prennent ceux de glam, la forme
-la plus rapide mesurée (§3.11.3). **Sous l'option `deterministic`** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md)), les
+la plus rapide mesurée (§3.11.3). **Sous l'option `deterministic`** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](001-core-sommaire-et-validation.md)), les
 fonctions transcendantes viennent de la crate **`libm`** (§3.12, §10) : une dépendance tenue par
 l'équipe de Rust (dépôt `rust-lang/compiler-builtins`), la même source que les replis de la
 bibliothèque `core` (README de `libm` 0.2.16 : « fallback implementations for Rust's float math
 functions in `core` »), sous licence MIT ; rien n'est repris de la bibliothèque de Trillion3D.
 Sans l'option, elles restent celles de la bibliothèque standard, les plus rapides de chaque cible.
 
-**Le repère et la projection, fixés ici** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md) ; `core-L2` les avait pris sans que le
+**Le repère et la projection, fixés ici** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](001-core-sommaire-et-validation.md) ; `core-L2` les avait pris sans que le
 design les dise). Le repère du monde et de la vue est **droitier**, **y vers le haut** ; la
 caméra **regarde vers −z**. `perspective_infinite_reverse` rend une projection sans plan
 lointain et à **profondeur inversée** : le plan proche va à la profondeur 1, l'infini à 0, sur
@@ -120,7 +120,7 @@ Les questions du banc préparatoire `prep-maths` (demande versée à
 | Question | Règle de décision | Réponse de la mesure (`bench/resultats/P1/prep-maths.json`) |
 |----------|-------------------|------|
 | sous chaque famille de boucles chaudes (M1 à M11), quelle candidate ? | **parmi les candidates qui couvrent la famille** (§3.11.1) : la plus rapide au-delà du bruit, quelle que soit la taille du gain (DEC-130 ; le seuil de 10 % de la première règle tombe, sans changer aucun verdict : aucun écart hors du bruit n'y était sous 10 %) ; dans le bruit, celle qui couvre le plus de besoins (glam). Si c'est Trillion3D, hors du bruit, sa **méthode** est **réécrite** dans `t3dd_math`, sous nos noms et sur nos types (DEC-122) ; son code n'entre pas | **Q-M1, tranchée** (table « Q-M1 » ci-dessous) : **glam** pour M1 `f32`, M2, M3, M4-slerp, M5, M6 `f64`, M8 `f64`, M10, M11 ; **dans le bruit, donc glam** par repli, pour M1 `f64` et M9 ; **méthode de Trillion3D réécrite** (DEC-122), hors du bruit, pour M4-rotate (`f32` et `f64`), M6 `f32`, M7 `f32` et M8 `f32` |
-| Trillion3D est-il indispensable là où l'identité avec le web compte ? | **n'est plus un critère du cœur** (DEC-122) ; l'identité avec le web se traite à l'export (`export-web.md`, P8b) | **information seulement** (table « Q-M2 ») : glam `f64` identique au bit près à la bibliothèque du moteur web compilée en natif sur la machine de mesure pour M1, M2, M3, M6 et M9 (la cible WebAssembly reste à vérifier à l'export) ; pas pour M4-rotate, M4-slerp, M5, M8 et M10 ; sans objet pour M7 et M11. Rien n'en découle dans le cœur |
+| Trillion3D est-il indispensable là où l'identité avec le web compte ? | **n'est plus un critère du cœur** (DEC-122) ; l'identité avec le web se traite à l'export (`docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`, P8b) | **information seulement** (table « Q-M2 ») : glam `f64` identique au bit près à la bibliothèque du moteur web compilée en natif sur la machine de mesure pour M1, M2, M3, M6 et M9 (la cible WebAssembly reste à vérifier à l'export) ; pas pour M4-rotate, M4-slerp, M5, M8 et M10 ; sans objet pour M7 et M11. Rien n'en découle dans le cœur |
 | une voie SoA par `wide` dans les lots (T-CPU-2) ? | pour une boucle, dès que `wide` est plus rapide que glam AoS **hors du bruit** (DEC-123, qui remplace le seuil de 1,5 fois de la demande) ; les lots existent de toute façon (seule candidate qui couvre AVX2 et les tranches) | **Q-M3, tranchée** (table « Q-M3 ») : **lots SoA `wide`** pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9 — hors du bruit aux quatre tailles mesurées pour chacune ; et, mesurée à part (DEC-123), la rotation en série M4-rotate (`f32x4`, `f64x2`) |
 | `ultraviolet` plutôt que `wide` direct ? | seulement s'il est plus rapide au-delà du bruit (DEC-130 ; était : 10 %) **et** qu'il couvre ce que les lots demandent ; il tire `wide` 0.7 : deux versions de `wide` dans l'arbre, à peser | **Q-M4, tranchée** : `ultraviolet` **n'entre pas** ; il n'est jamais plus rapide que `wide` direct (table « Q-M4 ») |
 
@@ -222,7 +222,7 @@ Trillion3D (médianes à N = 1 024 : 0,614 contre 1,098 ; 0,970 contre 1,327 ; 0
 **Q-M2 (information seulement, DEC-122)** — exactitude de glam `f64` face à Trillion3D `f64`,
 sur les 1 048 576 éléments de la plus grande taille (variante `apple-m2` ; les mêmes chiffres
 dans les trois variantes). L'égalité au bit près avec le web n'est plus un critère du cœur :
-ces chiffres ne décident rien ici ; ils servent à l'export (`export-web.md`, P8b), qui saura
+ces chiffres ne décident rien ici ; ils servent à l'export (`docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`, P8b), qui saura
 d'avance quels calculs du cœur diffèrent. « Identique » veut dire ici : identique à la bibliothèque du moteur web compilée en natif sur la machine de mesure ; l'identité avec la cible WebAssembly reste à vérifier à l'export.
 
 | Boucle | Part identique au bit près | ULP max | Erreur relative max | glam `f64` identique à la bibliothèque du moteur web (natif, machine de mesure) ? |

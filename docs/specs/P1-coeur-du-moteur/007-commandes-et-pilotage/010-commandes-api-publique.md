@@ -140,8 +140,8 @@ pub fn cli_tree(catalog: &CatalogSnapshot) -> clap::Command;                    
 
 `Arc` n'apparaît que dans l'outil `t3dd` et le point d'entrée, jamais dans `t3dd_command`
 ni dans les données de jeu (D1). L'envoi par un système est générique sur la commande
-envoyée : c'est l'ajout à une file typée de `DeferredWriter` (`ecs.md` §3.8), la
-justification D14 des conteneurs de `core.md` ; `with_module_state` est une fonction en
+envoyée : c'est l'ajout à une file typée de `DeferredWriter` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.8), la
+justification D14 des conteneurs de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; `with_module_state` est une fonction en
 ligne qui délègue à `with_resource_mut` ; tout le reste de l'API efface le type.
 
 **Pas de boucle entre crates.** `t3dd_command` ne dépend que du socle (`t3dd_base`,

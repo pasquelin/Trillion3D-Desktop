@@ -376,7 +376,7 @@ usages : à l'import (hors ligne), à l'exécution (CPU), pour la foule (le clip
 
 **Ce que dit la décision.** Le serveur fait foi ; le client prédit et se corrige en revenant en
 arrière puis en resimulant ; le calcul identique partout (`math.deterministic`) est une option du
-projet, pas le défaut (DEC-136). `etude-multijoueur.md` classe « animation de pose » **hors de
+projet, pas le défaut (DEC-136). `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md` classe « animation de pose » **hors de
 la photo** du monde.
 
 **Le problème que cette classification ne règle pas.** Dans un jeu de tir ou de combat, l'animation

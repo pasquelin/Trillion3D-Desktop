@@ -278,7 +278,7 @@ et Xbox Series X (étude, partie 2, §4.1, [S5]).
 que la surface (le mouvement de `014` est celui de la surface) ; les ombres qui bougent sur un fond
 fixe ; les particules sans couche transparente. Ces pixels gardent la boîte min/max comme seul
 garde-fou ; l'étage 2 (partie 4) apprend à réduire le poids. Mesure : `ghost-resolve` et la mire
-`ghost-contact-shadow` de `mires.md` (P3, ombres).
+`ghost-contact-shadow` de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` (P3, ombres).
 
 ### 3.28 L'agrandisseur simple et le mode de référence (Q-9)
 

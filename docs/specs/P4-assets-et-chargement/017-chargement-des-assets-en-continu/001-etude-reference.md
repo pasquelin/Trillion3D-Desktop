@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16, complétée le 2026-12-05, puis le 2026-12-18 |
 | **Modules de l'app de référence parcourus** | Le modèle objet de l'app de référence, Core, PakFile, Engine, RHI, MetalRHI (Apple), configuration de base du moteur ; complément du 2026-12-05 : file de lecture du répartiteur, priorités de threads sur Apple, outil de mise en conteneurs (compression, chiffrement, signature) ; complément du 2026-12-18 : outil de paquetage (scripts d'automatisation) et configuration de paquetage, module de compression Oodle, format de la table des conteneurs, backend de contenu à la demande (téléchargement), chargeur d'éditeur, streaming des maillages à peau, du son et des volumes, gestionnaire expérimental de ressources sans composant |
-| **Design associé** | `docs/design/io-et-streaming.md` |
+| **Design associé** | `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md` |
 
 ## 1. Périmètre
 
@@ -421,7 +421,7 @@ Lectures du 2026-12-18 : les points `[à vérifier]` de la version du 2026-12-05
 - Le chargeur d'éditeur n'a été lu que dans sa création, sa machine à états, ses chargements d'objets et ses imports ; ni la sauvegarde ni les redirections n'ont été relues.
 - Le détail interne des pages de la géométrie virtualisée et des textures virtuelles reste dans leurs specs (`geometrie-virtualisee`, `texturing-virtuel`).
 - Les valeurs de contenu à la demande sont celles du code lu ; la configuration d'un projet réel les remplace.
-- Renvoi pour le design de la scène (P1) : le chargement d'un niveau sans bloquer la frame (étapes d'ajout au monde, budgets de temps et de nombre d'objets, collecte au retrait) est lu dans `core-modele-objet.md`, section 4.10 ; le format de propriétés étiqueté et ses règles de relecture, section 4.7. Aucune des incertitudes ci-dessus ne touche une décision de `scene.md` ou de `ecs.md`.
+- Renvoi pour le design de la scène (P1) : le chargement d'un niveau sans bloquer la frame (étapes d'ajout au monde, budgets de temps et de nombre d'objets, collecte au retrait) est lu dans `core-modele-objet.md`, section 4.10 ; le format de propriétés étiqueté et ses règles de relecture, section 4.7. Aucune des incertitudes ci-dessus ne touche une décision de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` ou de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`.
 - Aucune mesure : toutes les valeurs de coût sont des constats de lecture ; les valeurs par défaut citées sont celles du code et de la configuration de base lus, et le texte dit laquelle des deux.
 
 ## 16. Actions et états pilotables

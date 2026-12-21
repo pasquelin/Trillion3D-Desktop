@@ -143,7 +143,7 @@ une lecture atomique par point de service ; essai `disabled_cook_link_costs_noth
 2. Un travailleur ou un importeur ne possède que son dossier de dépôt, jusqu'à la fin de l'action.
 3. Les fichiers du projet (fichiers d'identité, graphes gardés, collections) ne s'écrivent que par
    des commandes de classe `persist` du service, en fichier temporaire puis renommage, avec copie
-   gardée de l'ancien (`keep_copies`, `commandes.md`).
+   gardée de l'ancien (`keep_copies`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`).
 4. L'éditeur ne possède que sa vue ; il ne l'écrit qu'en appliquant le journal reçu.
 5. Aucune donnée de jeu n'est en `Rc` ou `Arc` (D1).
 

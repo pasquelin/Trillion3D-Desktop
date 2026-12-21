@@ -6,8 +6,8 @@ Index : [Sommaire et validation](006-ombres-detaillees-sommaire-et-validation.md
 Esquisses de signatures, pas du code. Aucun générique de type dans une API publique entre crates
 (D14). Les structures partagées avec les shaders sont écrites en Slang et générées en Rust (`013`
 §3.7). Noms repris : `LightId`, `LightShadow`, `ShadowRungKind`, `DegradeReason`, `BlockedRung`,
-`InvalidateScope`, `ShadowQuery` de `024` ; `NameKey`, `define_handle!` de `core.md` ; `Component`,
-`Reflect` d'`ecs.md` ; `BindIndex`, `TextureId`, `BufferId` de `gpu.md` ; `ViewOutputId` de `012`.
+`InvalidateScope`, `ShadowQuery` de `024` ; `NameKey`, `define_handle!` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; `Component`,
+`Reflect` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; `BindIndex`, `TextureId`, `BufferId` de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` ; `ViewOutputId` de `012`.
 
 ### 4.1 `t3dd_virtual_shadows`
 

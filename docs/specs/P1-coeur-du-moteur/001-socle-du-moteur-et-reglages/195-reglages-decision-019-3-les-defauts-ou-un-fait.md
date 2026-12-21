@@ -1,5 +1,5 @@
 # reglages — amendement 19, suite 3
-Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](001-core-sommaire-et-validation.md)
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|

@@ -46,7 +46,7 @@ maillage) : aucune recherche par nom à l'exécution.
 **Pose locale** : par os, rotation (quaternion unitaire, 4 `f32`), translation (3 `f32`), échelle par
 axe (3 `f32`) : **40 octets**. L'échelle non uniforme est gardée partout (Unreal la ramène à un flottant
 sur GPU, ANI-F35) ; la cinématique directe la compose sans cisaillement dans la pose locale, et la
-matrice du modèle accepte le cisaillement qui en sort (même règle que `GlobalPlacement`, `ecs.md`
+matrice du modèle accepte le cisaillement qui en sort (même règle que `GlobalPlacement`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
 §3.12).
 
 **Lot** (`PoseBatch`) : `L` personnages, en tableaux **par composante, par os, par voie** :
@@ -274,11 +274,11 @@ visibilité. Ce choix suit la détection de front d'ozz-animation (« considère
 que Bevy a pour une animation pilotée image par image (issue n° 21122, 2025-09-18) parce que notre
 intervalle est en ticks, pas en échantillons.
 
-**Forme** (`AnimEventRecord`, 48 octets, `Copy`, déclaré `#[event(presentation)]` d'`ecs.md` §3.22.5) :
+**Forme** (`AnimEventRecord`, 48 octets, `Copy`, déclaré `#[event(presentation)]` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.5) :
 
 | Champ | Type | Sens |
 |-------|------|------|
-| `key` | `PresentationKey` d'`ecs.md` : `source: StableIdentity` (le personnage), `kind: EventKey` (le type d'événement du monde), `tick: TickIndex` (pas d'émission), `rank: u32` (rang dans le pas) | identité stable, réémise à l'identique par une resimulation |
+| `key` | `PresentationKey` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` : `source: StableIdentity` (le personnage), `kind: EventKey` (le type d'événement du monde), `tick: TickIndex` (pas d'émission), `rank: u32` (rang dans le pas) | identité stable, réémise à l'identique par une resimulation |
 | `event` | `ClipEventId` | identité de l'événement de clip |
 | `tick_in_clip` | `u32` | instant exact dans le clip (phase exacte) |
 | `player` | `u8` | lecteur (0 à 3, 4 = action) |
@@ -307,7 +307,7 @@ placement de la racine du même pas. Sans colonne de sol (module `anim_solve` no
 fenêtres sont une **table par tick** consultée comme fonction pure de (clip, tick) :
 `windows_at(clip, tick) -> WindowSet` (bits d'`ClipEventId` actifs), sans message à rejouer au retour en
 arrière (forme de la table par image d'un greffon tiers de retour en arrière et d'événements datés,
-étude 008 §16.3, option D). **Classe B** (pas sonores, particules) : la clé de présentation d'`ecs.md` (`PresentationKey`) suffit
+étude 008 §16.3, option D). **Classe B** (pas sonores, particules) : la clé de présentation d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (`PresentationKey`) suffit
 pour qu'une resimulation ne rejoue pas l'effet ; aucune clé de plus.
 
 Preuve : `prep-anim-evenements` (ns par événement émis à 1 000 et 10 000 personnages ; **perdus = 0**

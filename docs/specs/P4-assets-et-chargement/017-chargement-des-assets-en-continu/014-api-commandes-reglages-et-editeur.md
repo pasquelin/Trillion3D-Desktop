@@ -4,7 +4,7 @@ Index : [chargement](007-chargement-sommaire-et-validation.md)
 ## 4. API publique
 
 Esquisses. Aucune généricité dans les API entre crates (D14) : des identifiants, des poignées, des traits
-objets. Les erreurs portent un `ErrorCode` (`core.md`), sans allocation sur le chemin chaud.
+objets. Les erreurs portent un `ErrorCode` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), sans allocation sur le chemin chaud.
 
 ### 4.1 `t3dd_io`
 

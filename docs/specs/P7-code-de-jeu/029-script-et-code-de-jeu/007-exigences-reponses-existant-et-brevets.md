@@ -10,30 +10,30 @@ DEC-350, DEC-352, DEC-353.
 
 | Exigence | Source | Prise en compte |
 |----------|--------|-----------------|
-| `EX-1` logique d'événements sans toucher au moteur | §14 | un système Rust du jeu, déclaré par le module du jeu (`071-modules-module-propre-au-jeu`), lit les événements de l'ECS (`EventInbox`, `ecs.md` §3.10), les contacts de la physique (027 §3.9), les commandes d'entrée (P2 §3.10) et les naissances de lignes (`RowsAdded`) ; aucun point d'insertion à écrire dans le moteur ; partie 008, §3.3 |
+| `EX-1` logique d'événements sans toucher au moteur | §14 | un système Rust du jeu, déclaré par le module du jeu (`071-modules-module-propre-au-jeu`), lit les événements de l'ECS (`EventInbox`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.10), les contacts de la physique (027 §3.9), les commandes d'entrée (P2 §3.10) et les naissances de lignes (`RowsAdded`) ; aucun point d'insertion à écrire dans le moteur ; partie 008, §3.3 |
 | `EX-2` colle de gameplay, appel proche d'un appel direct | §14 | la colle est du Rust compilé : un appel du moteur est un appel de fonction Rust (aucune souche, aucune réflexion sur le chemin) ; partie 008, §3.4 ; banc `bench/code-de-jeu-appels` |
-| `EX-3` composition sans logique, héritage et surcharge | §14 | les **modèles d'objets** sont les compositions de `scene.md` §3.9 (instance, variante, surcharge champ par champ), lues à la création en jeu par `game.instance.create` ; aucune compilation ; partie 008, §3.7 |
+| `EX-3` composition sans logique, héritage et surcharge | §14 | les **modèles d'objets** sont les compositions de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.9 (instance, variante, surcharge champ par champ), lues à la création en jeu par `game.instance.create` ; aucune compilation ; partie 008, §3.7 |
 | `EX-4` calcul à la création, création contrôlée pendant ce calcul | §14 | la **passe de construction** : des systèmes déclarés `construction` lisent `RowsAdded<T>` au même pas ; une création demandée pendant la passe part au point d'application suivant, bornée par la profondeur de chaîne `game.construction.max_depth` ; partie 008, §3.8 |
 | `EX-5` s'arrêter pour reprendre, sans bloquer, annulé à la disparition | §14 | les **reprises** (`ResumeKey`, charge de 16 octets) portées par les minuteries de pas : une fonction Rust enregistrée et une charge `Copy` ; reprises dans l'autorité, rejouées, sauvées ; annulées quand l'entité meurt ; partie 008, §3.6 |
-| `EX-6` minuteries par poignée, par objet, pausables, rattrapage défini, rien en pause | §14 | `GameTimer` : poignée à génération, roue de temps par pas, annulation par entité, pause par entité et par monde, rattrapage écrit (§3.5) ; aucune échéance tant que la piste est en pause (`frame.md`) ; partie 008, §3.5 |
+| `EX-6` minuteries par poignée, par objet, pausables, rattrapage défini, rien en pause | §14 | `GameTimer` : poignée à génération, roue de temps par pas, annulation par entité, pause par entité et par monde, rattrapage écrit (§3.5) ; aucune échéance tant que la piste est en pause (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) ; partie 008, §3.5 |
 | `EX-7` chronologies pilotées par courbes | §14 | les courbes à clés vivent dans `t3dd_scene` (DEC-349) ; une chronologie de jeu est une courbe lue par un système à la date du pas, ses dates clés sont des minuteries de pas ; aucune crate neuve ; partie 008, §3.5 |
 | `EX-8` écrans en données, liaisons sans coût par image inchangée | §14 | renvoi : `016-interface-en-jeu` (liaisons typées, T-UI-1) ; ce design n'ajoute rien |
-| `EX-9` logique de niveau, sans classe | §14 | un niveau est un document de scène ; sa logique est un système du module du jeu filtré par la marque du document (`scene.md` §3.15, origine de lot) ; partie 008, §3.3 |
+| `EX-9` logique de niveau, sans classe | §14 | un niveau est un document de scène ; sa logique est un système du module du jeu filtré par la marque du document (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.15, origine de lot) ; partie 008, §3.3 |
 | `EX-10` appel par contrat, comportement défini sans contrat | §14 | un contrat est un type d'événement ciblé ou une commande ; une entité sans le composant qui l'écoute ne le lit jamais, et le moteur compte l'envoi sans lecteur (`game.contract_unread`) ; partie 008, §3.9 |
 | `EX-11` travail long, reprise sur l'autorité, plafond, durée de vie | §14 | `GameJob` : tâche de la bande de fond de l'ordonnanceur ; son résultat rentre comme **commande datée** (DEC-132) ; plafond `game.job.max_in_flight` ; annulée avec son module ; partie 008, §3.10 |
 | `EX-12` services à portée, créés seuls, dépendances, filtre | §14 | portée moteur : état du module (`RunningModule`) ; portée monde : ressource ECS déclarée par le module ; portée joueur : `PlayerScoped<T>` ; dépendances par `requires`, filtre par hôte et par faits (`needs`) du contrat des modules ; partie 008, §3.11 |
-| `EX-13` découpage des responsabilités sans réécrire le moteur | §14 | aucune hiérarchie imposée : session = hôte et pistes (`frame.md`), règles = systèmes du jeu, état partagé = autorité, joueur = `play.player.*` (`commandes.md` §3.16), personnage = entité ; partie 008, §3.12 |
+| `EX-13` découpage des responsabilités sans réécrire le moteur | §14 | aucune hiérarchie imposée : session = hôte et pistes (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), règles = systèmes du jeu, état partagé = autorité, joueur = `play.player.*` (`commandes.md` §3.16), personnage = entité ; partie 008, §3.12 |
 | `EX-14` unités de code, phase, plateformes, découverte sans parcours | §14 | le module du jeu se déclare dans son manifeste (`[package.metadata.t3dd.module]`, lot `projet-module-du-jeu` fait) ; la liste des modules est générée à la compilation ; aucun parcours au démarrage ; partie 008, §3.2 |
 | `EX-15` frontière explicite moteur / jeu | §14 | le **catalogue de l'API de jeu** (`GameApiCatalog`) : les crates que le jeu lie, et ce qu'il ne peut pas faire (écrire hors autorité, ouvrir un fil, lire l'horloge du système) ; contrôlé par `dev.crate_graph.check` et `clippy` ; partie 008, §3.4 |
 | `EX-16` itération bornée, au moins tous les systèmes de bureau | §14 | trois couches (DEC-203) ; correctif binaire sur Windows, Linux, macOS ; relance avec l'état gardé quand une disposition change ; seuils au §12 de la partie 014 ; partie 009, §3.14 à §3.20 |
-| `EX-17` points d'arrêt, pas à pas, inspection, trace, saut vers la source | §14 | le débogueur natif de la plateforme (code compilé) ; pas à pas de la simulation par les commandes de `frame.md` ; inspection par `entity.*` et `component.*` ; trace par le profilage ; faute rattachée à sa source ; partie 009, §3.25 |
+| `EX-17` points d'arrêt, pas à pas, inspection, trace, saut vers la source | §14 | le débogueur natif de la plateforme (code compilé) ; pas à pas de la simulation par les commandes de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ; inspection par `entity.*` et `component.*` ; trace par le profilage ; faute rattachée à sa source ; partie 009, §3.25 |
 | `EX-18` erreur détectée, signalée, bornée, y compris livrée | §14 | panique attrapée par système (DEC-204, existant) ; **sentinelle** par système (DEC-352) ; carburant des mods (DEC-353) ; partie 009, §3.21 à §3.24 |
 | `EX-19` l'éditeur survit ; mod aux droits restreints | §14 | « Jouer » en processus enfant (P8, DEC-340) ; mods en WebAssembly, droits = classes d'effet des commandes (aucun troisième système, `core.md` §3.16 point 6) ; partie 010 |
-| `EX-20` pas de fil unique, contrat de partage explicite | §14 | systèmes parallèles par défaut, accès déclarés (`ecs.md` §3.9) ; un mod est un nœud du graphe avec les accès de son manifeste ; partie 008, §3.3, partie 010, §3.33 |
+| `EX-20` pas de fil unique, contrat de partage explicite | §14 | systèmes parallèles par défaut, accès déclarés (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.9) ; un mod est un nœud du graphe avec les accès de son manifeste ; partie 008, §3.3, partie 010, §3.33 |
 | `EX-21` aucune allocation par appel, aucune recherche par nom, rien sans événement | §14 | poignées typées, tables par rang ; minuteries qui dorment par `WakeAt` ; essais d'allocation (C-2) ; partie 008, §3.5, §3.6 |
 | `EX-22` tout observable et déclenchable par commande | §14 | partie 013, §9 : minuteries, reprises, services, travaux, sentinelle, rechargement, mods, mécaniques |
-| `EX-23` sauvegarde jamais détruite, en fond | §17.3 | écriture durable de `scene.md` §3.13 et §3.22.6 (existant) ; emplacements et commandes `save.*` ; partie 011, §3.48 |
-| `EX-24` version du jeu et chemin de migration | §17.3 | en-tête `[save]` (version du jeu, version du format) ; migrations de `scene.md` §3.5 ; squelette généré (DEC-353) ; partie 011, §3.50 |
+| `EX-23` sauvegarde jamais détruite, en fond | §17.3 | écriture durable de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.13 et §3.22.6 (existant) ; emplacements et commandes `save.*` ; partie 011, §3.48 |
+| `EX-24` version du jeu et chemin de migration | §17.3 | en-tête `[save]` (version du jeu, version du format) ; migrations de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.5 ; squelette généré (DEC-353) ; partie 011, §3.50 |
 | `EX-25` actions nommées, états lisibles, jamais une touche | §17.3 | la carte d'entrées de P2 (`presentation.md` §3.10, validé) : la commande d'entrée **est** l'action ; ce design n'en ajoute pas ; partie 011, §3.40 |
 | `EX-26` remappage qui survit à une mise à jour | §17.3 | lignes du joueur dans un réglage de portée `user` (P2 §3.10) ; une ligne vers une commande disparue est gardée, non appliquée, signalée ; partie 011, §3.41 |
 | `EX-27` portée arrêtable : quotas, temps, mémoire, auteur, arrêt en une fois | §17.3 | `ModHost` : trois plafonds (DEC-352), carburant (DEC-353), nom de l'auteur dans chaque faute, `mods.stop` arrête tout le mod, nettoyage avec `normal` ou non ; partie 010, §3.30 à §3.32 |
@@ -41,14 +41,14 @@ DEC-350, DEC-352, DEC-353.
 | `EX-29` rechargement multi-plateforme, aucun produit fermé | §17.3 | `subsecond` (MIT OR Apache-2.0) sur Windows, Linux, macOS (x86-64 et ARM64) ; partie 009, §3.14 |
 | `EX-30` comportements qui dorment, cadence propre | §17.3 | un système peut dormir par `WakeAt` (ECS, existant) ; une quête, un dialogue, un effet n'ont aucun coût sans événement ni échéance ; partie 012 |
 | `EX-31` ordre de calcul déclaré, effets par échéance, tout rejoué | §17.3 | étages déclarés par attribut, drapeau sale ; effets durables et périodiques par minuteries de pas ; tout dans l'autorité, rejoué par le retour en arrière (DEC-136) ; partie 012, §3.57 à §3.59 |
-| `EX-32` pilotage à distance fermé par défaut | §17.3 | déjà tenu par `commandes.md` (prise locale, `mcp.grants = observe`, DEC-210, DEC-216) ; rien à ajouter |
+| `EX-32` pilotage à distance fermé par défaut | §17.3 | déjà tenu par `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (prise locale, `mcp.grants = observe`, DEC-210, DEC-216) ; rien à ajouter |
 | `EX-33` remappage durable comme la partie | §17.3 | les réglages `user` s'écrivent par `persist` (fichier à côté, renommage, copie gardée : `reglages.md`, partie 168) ; partie 011, §3.41 |
 
 ### Réponses aux questions
 
 | Question | Réponse | Où |
 |----------|---------|----|
-| `Q-1` part modifiable à chaud, cohérence d'état | DEC-203 : données partout ; code Rust sur le poste ; mods à chaud entre deux pas. L'état vit dans le monde ; il n'est jamais copié dans des objets à deux versions. Une disposition changée passe par la relance avec l'état gardé et la migration de `scene.md` | partie 009, §3.15 à §3.18 |
+| `Q-1` part modifiable à chaud, cohérence d'état | DEC-203 : données partout ; code Rust sur le poste ; mods à chaud entre deux pas. L'état vit dans le monde ; il n'est jamais copié dans des objets à deux versions. Une disposition changée passe par la relance avec l'état gardé et la migration de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | partie 009, §3.15 à §3.18 |
 | `Q-2` logique « données seules » | compositions de scène (modèles d'objets), écrans de `016`, courbes de `t3dd_scene`, graphes de dialogue et de quête en données | parties 008 (§3.7) et 012 |
 | `Q-3` écrire sans programmer | DEC-010, DEC-205, DEC-206 : aucun langage ; le non-programmeur compose des modèles, règle des réglages, écrit des graphes de dialogue et de quête avec des conditions typées en données ; tout par l'éditeur et les commandes | partie 012, §3.61 |
 | `Q-4` frontière d'un contenu tiers | DEC-203, DEC-352, DEC-353 : WebAssembly dans le processus, trois plafonds, carburant, arrêt du mod seul ; coût accepté : un appel par mod et par pas | partie 010 |
@@ -56,12 +56,12 @@ DEC-350, DEC-352, DEC-353.
 | `Q-6` reprises sans interrogation par image | roue de temps indexée par pas ; le système des minuteries dort jusqu'à la prochaine échéance (`WakeAt`) | partie 008, §3.5 |
 | `Q-7` liaisons typées ; liaison cassée | DEC-352 : poignées typées ; un nom stable ne sert qu'à l'outillage et aux fichiers ; un renommage casse la compilation ; une sauvegarde qui nomme une reprise disparue est lue sans elle, et le dit | partie 008, §3.6 |
 | `Q-8` erreur dans un jeu livré | DEC-204 : le système fautif est suspendu, signalé, le jeu continue ; sentinelle pour qui ne rend plus la main (DEC-352) | partie 009, §3.21 à §3.24 |
-| `Q-9` forme du « prefab » | DEC-352 : données lues à la création, héritage et surcharge champ par champ, sans compilation ; ce sont les compositions de `scene.md` | partie 008, §3.7 |
+| `Q-9` forme du « prefab » | DEC-352 : données lues à la création, héritage et surcharge champ par champ, sans compilation ; ce sont les compositions de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | partie 008, §3.7 |
 | `Q-10` visibilité pour l'éditeur | DEC-352 : chaque module déclare composants, commandes et réglages au registre ; l'éditeur les lit sans connaître le code | partie 013, « Dans l'éditeur » |
 | `Q-11` découverte des services | DEC-352 : déclarés par le module, liste générée à la compilation, aucun parcours | partie 008, §3.11 |
 | `Q-12` erreur d'un module de jeu | DEC-204 : le processus continue, le système seul est suspendu ; une boucle sans fin : la sentinelle suspend, puis arrête avec un rapport | partie 009, §3.22 |
 | `Q-13` entrées et remappage : un module ou deux | DEC-352 : un seul, le module `input` de P2 | partie 011, §3.40 |
-| `Q-14` sauvegarde de tous les composants marqués ou au choix | DEC-352 : seuls les composants et champs marqués (`saved`, `ecs.md` §3.15) | partie 011, §3.48 |
+| `Q-14` sauvegarde de tous les composants marqués ou au choix | DEC-352 : seuls les composants et champs marqués (`saved`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.15) | partie 011, §3.48 |
 | `Q-15` borner un système natif qui ne rend jamais la main | DEC-352 : sentinelle de fond ; elle signale, suspend au pas suivant, puis arrête avec un rapport | partie 009, §3.22 |
 
 Questions des études `002-…` (Q1 à Q10) et `005-…` (Q1 à Q7) : toutes tranchées par DEC-203 à
@@ -69,22 +69,22 @@ DEC-206, DEC-352 et DEC-353. Ce design les applique ; il n'en rouvre aucune.
 
 ### Réponses aux attendus des autres designs et des études
 
-Les designs validés de P1 et P2, et les études du dossier, ont posé des attentes sur `code-de-jeu.md` et
+Les designs validés de P1 et P2, et les études du dossier, ont posé des attentes sur `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` et
 `mecaniques-de-jeu.md` (ce design couvre les deux, comme le demande le sujet de P7). Chacune est tenue
 ici, ou dite non tenue avec sa raison.
 
 | Attendu | Source | Réponse |
 |---------|--------|---------|
-| recharger les types d'un monde en marche : `World::rekey`, puis `ModuleHost::types_changed`, avant le lot qui suit, par la façade ; essai `a_rekeyed_world_gets_a_recipe_with_its_new_types` | brief de P7, reçu de `core.md` (report de `core-L7b`, 2026-12-04) | tenu : étape (d) de l'échange (partie 009, §3.15) ; essai au lot `code-de-jeu-rechargement-correctif` |
-| le rechargeur branché au crochet du lot de service, entre deux pas, avec photo de rechargement | `frame.md` §3.17 point 5 (`ServiceHook::CodeSwap`), D10 | tenu : `CodeReloader` implémente `CodeSwap` (partie 009, §3.15) |
-| « la présentation tardive du jeu émet en P7 » la visée datée | `presentation.md` §3.10 ; `frame.md` §3.17 point 6 | tenu : `camera.aim.set` (partie 011, §3.47) |
+| recharger les types d'un monde en marche : `World::rekey`, puis `ModuleHost::types_changed`, avant le lot qui suit, par la façade ; essai `a_rekeyed_world_gets_a_recipe_with_its_new_types` | brief de P7, reçu de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (report de `core-L7b`, 2026-12-04) | tenu : étape (d) de l'échange (partie 009, §3.15) ; essai au lot `code-de-jeu-rechargement-correctif` |
+| le rechargeur branché au crochet du lot de service, entre deux pas, avec photo de rechargement | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.17 point 5 (`ServiceHook::CodeSwap`), D10 | tenu : `CodeReloader` implémente `CodeSwap` (partie 009, §3.15) |
+| « la présentation tardive du jeu émet en P7 » la visée datée | `presentation.md` §3.10 ; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.17 point 6 | tenu : `camera.aim.set` (partie 011, §3.47) |
 | créer le profil d'un joueur et le lier à lui | brief de P7 (« demandé par le design de la fenêtre ») ; `presentation.md` §13.6 ; DEC-251 | tenu : `game.player.profile.set` (partie 008, §3.11) ; D-9 |
-| les commandes d'un module rechargé retirées puis reposées sous le même nom ; une intention est une commande | `commandes.md` §3.18.4 | rien à faire : déjà tenu par le registre ; ce design n'ajoute aucune commande d'intention hors des commandes d'entrée |
-| le script `t3dd.script.v1` est le seul format de test de jeu | `commandes.md` §3.18.5 | tenu : tous les essais de jeu de ce design sont des scripts ; banc `prep-rejeu-jeu` |
-| la sauvegarde de partie : emplacements, commandes `save.*`, interface de stockage par plateforme | `scene.md` §3.22.6 (« ce qui reste à P7 ») | tenu : partie 011, §3.48 à §3.53 |
-| le même pas de migration pour le fichier et le rechargement | `scene.md` §3.22.5 | tenu : relance avec l'état gardé (partie 009, §3.17) |
-| un type qui traverse un rechargement est désigné par son nom stable ; un rechargement sans changement de disposition ne perd aucune entité | `ecs.md` §3.22.6, T-JEU-4 | tenu : regel par `World::rekey` ; essai repris |
-| photo complète sous `full-photo` comme photo de rechargement | `ecs.md` §3.22.6 | tenu : étape (a) de l'échange |
+| les commandes d'un module rechargé retirées puis reposées sous le même nom ; une intention est une commande | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.4 | rien à faire : déjà tenu par le registre ; ce design n'ajoute aucune commande d'intention hors des commandes d'entrée |
+| le script `t3dd.script.v1` est le seul format de test de jeu | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.5 | tenu : tous les essais de jeu de ce design sont des scripts ; banc `prep-rejeu-jeu` |
+| la sauvegarde de partie : emplacements, commandes `save.*`, interface de stockage par plateforme | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.6 (« ce qui reste à P7 ») | tenu : partie 011, §3.48 à §3.53 |
+| le même pas de migration pour le fichier et le rechargement | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.5 | tenu : relance avec l'état gardé (partie 009, §3.17) |
+| un type qui traverse un rechargement est désigné par son nom stable ; un rechargement sans changement de disposition ne perd aucune entité | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.6, T-JEU-4 | tenu : regel par `World::rekey` ; essai repris |
+| photo complète sous `full-photo` comme photo de rechargement | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.6 | tenu : étape (a) de l'échange |
 | le descripteur de module : `reloadable`, plateformes, empreinte de chargement | `core.md` §3.16 point 5 | tenu : le module du jeu est `reloadable` ; une empreinte différente refuse le correctif (`code_reload.refused {fingerprint_mismatch}`) |
 | les extensions isolées de l'éditeur alignées sur les mods | DEC-209, T-EDI-18, `core.md` §3.16 point 6 | tenu : `IsolatedRuntime` partagé (partie 010, §3.38) |
 | un module `ar` par plateforme derrière une interface commune | brief de P7 (T-XR-8, DEC-182) | **hors de ce design** : c'est un usage hors jeu, module au choix de P7 ou de P8 ; ce design ne le bloque pas (un module comme un autre) et le renvoie au design des usages hors jeu |
@@ -95,28 +95,28 @@ ici, ou dite non tenue avec sa raison.
 | la frontière d'API en descripteurs, exposable au web ; la liste des appels du jeu au moteur pour Trillion3D | brief de P7 (DEC-041, DEC-055, T-WEB-21) | tenu : `GameApiCatalog` (partie 008, §3.4) ; le livrable `docs/references/demande-trillion3d-module-de-jeu.md` est écrit par le lot `code-de-jeu-socle-module` à partir de lui |
 | le jeu est un `.wasm` séparé, sans fil nécessaire, `panic = "abort"` sur le web | brief de P7 (T-WEB-1 à T-WEB-4, T-WEB-11) | tenu : aucune API de ce design ne dépend d'une reprise après panique ; aucun fil n'est ouvert par le jeu (gabarit, partie 008, §3.4) ; la sentinelle est absente du chemin 1 |
 | l'hôte des mods : Pulley par défaut sous Apple, iOS et consoles ; `mods.execution` ; cache | 023, demande D-9 | tenu, avec Wasmi 2 à la place de Pulley par DEC-361, Pulley en repli (D-6 ci-dessous) |
-| une crate par mécanique, chacune un module | `workspace.md` (décision 005), T-JEU-26 | tenu : six crates aux noms imposés (partie 008, §3.2) |
+| une crate par mécanique, chacune un module | `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` (décision 005), T-JEU-26 | tenu : six crates aux noms imposés (partie 008, §3.2) |
 
 ### Les recommandations des études, et ce que ce design en fait
 
 | Recommandation | Source | Ce design |
 |----------------|--------|-----------|
 | itérer par trois couches, statique en livraison | `002-…` §10, point 1 | pris (partie 009, §3.14) |
-| état dans le monde, noms stables, migration de `scene.md` | `002-…` §10, point 2 | pris (partie 009, §3.17) |
+| état dans le monde, noms stables, migration de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | `002-…` §10, point 2 | pris (partie 009, §3.17) |
 | correctif binaire d'abord, bibliothèque dynamique en secours, dossier d'`unsafe` après le banc | `002-…` §10, point 3 | pris ; la bibliothèque dynamique n'est écrite que si `prep-recharge-code` la préfère ; la crate-frontière du correctif est accordée par DEC-359 |
 | panne bornée par système, en livraison aussi | `002-…` §10, point 4 | existant (ordonnanceur), réemployé |
 | mesurer la boucle de compilation avant de la promettre | `002-…` §10, point 5 | pris : `prep-liaison-rechargement` avant le lot du correctif |
 | couche d'intentions, commandes datées, remappage, accessibilité | `002-…` §10, point 6 | tenu par P2 ; complété (partie 011, §3.40 à §3.42) |
-| sauvegarde par photo, écriture atomique en fond, migrations, fichiers d'or, refus du futur | `002-…` §10, point 7 | existant (`scene.md`) ; module `save` (partie 011) |
+| sauvegarde par photo, écriture atomique en fond, migrations, fichiers d'or, refus du futur | `002-…` §10, point 7 | existant (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) ; module `save` (partie 011) |
 | capacités, effets, inventaire en composants compacts, sans clés de prédiction | `002-…` §10, point 8 | pris (partie 012) |
 | caméra, contrôleur, dialogues, quêtes : système en module, comportements en exemples | `002-…` §10, point 9 | pris (parties 011, 012) |
 | un seul format de test | `002-…` §10, point 10 | existant (`t3dd.script.v1`), employé |
 | mods sans état, carburant, époque en filet, travail de l'hôte facturé | `005-…` §11.1, technique 1 | pris (partie 010) |
 | rechargement sur trois systèmes, sans réinstanciation | `005-…` §11.1, technique 2 | pris, avec l'hôte monolithique tant que le mode des espaces de travail n'est pas prêt |
 | sentinelle par système, active par défaut | `005-…` §11.1, technique 3 | pris (partie 009, §3.22) |
-| enveloppe, migration à la lecture, paresseuse par cellule, squelette généré | `005-…` §11.1, technique 4 | pris ; l'enveloppe est l'en-tête `[save]` du format de `scene.md` (D-5), pas un second conteneur |
+| enveloppe, migration à la lecture, paresseuse par cellule, squelette généré | `005-…` §11.1, technique 4 | pris ; l'enveloppe est l'en-tête `[save]` du format de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (D-5), pas un second conteneur |
 | capacités et mouvement dans un seul retour en arrière | `005-…` §11.1, technique 5 | pris (partie 012, §3.58) |
-| ordre des systèmes au hasard, en option de test | `005-…` §9.3 | **non pris ici** : c'est une option de l'ordonnanceur ; proposée à `ordonnanceur.md` par son prochain lot de test, jamais dans un jeu livré |
+| ordre des systèmes au hasard, en option de test | `005-…` §9.3 | **non pris ici** : c'est une option de l'ordonnanceur ; proposée à `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` par son prochain lot de test, jamais dans un jeu livré |
 
 ### Comment ce design bat Unreal, en un tableau
 
@@ -162,29 +162,29 @@ copié ni enveloppé. Ce design les appelle.
 
 | Élément | Où il vit | Ce que ce design en fait |
 |---------|-----------|--------------------------|
-| systèmes, accès déclarés, graphe du pas | `t3dd_ecs` (`SystemDecl`, `SystemNeed`), `ecs.md` §3.9 | le code de jeu **est** fait de systèmes ; aucun autre modèle d'exécution |
+| systèmes, accès déclarés, graphe du pas | `t3dd_ecs` (`SystemDecl`, `SystemNeed`), `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.9 | le code de jeu **est** fait de systèmes ; aucun autre modèle d'exécution |
 | réveil d'un système à un pas ou après une durée | `t3dd_ecs::WakeAt` (`crates/t3dd_ecs/src/stage/need.rs`) | le système des minuteries dort jusqu'à la prochaine échéance |
-| événements par pas, sans allocation | `t3dd_ecs::{Event, EventInbox, EventOutbox}`, `ecs.md` §3.10 | événements d'autorité de toutes les mécaniques ; aucun bus neuf |
-| liens entre entités, index inverse | `ecs.md` §3.18 (`relation`, `Related<R>`) | conteneurs d'inventaire, participants d'un dialogue |
-| photo de pas, retour en arrière, ressources `predicted` | `ecs.md` §3.17.2, `crates/t3dd_ecs/src/rollback/` | minuteries, reprises, attributs, effets, quêtes : rejoués sans mécanisme propre |
-| empreintes d'état | `ecs.md` §3.16 (`fingerprint`) | points de contrôle des tests de jeu |
-| regel des types par nom stable | `World::rekey`, `world.types.reload`, `ecs.md` §3.22.6 | appelé par le rechargeur après un correctif qui ajoute des types |
-| photo complète sous l'option `full-photo` | `ecs.md` §3.22.6 | photo de rechargement |
-| crochet d'échange du code entre deux pas | `t3dd_frame::service::{CodeSwap, ServiceHook::CodeSwap, SwapReport}`, `frame.md` §3.17 point 5 | `CodeReloader` l'implémente ; plafonds `frame.reload.max_pause_steps` et `frame.reload.snapshot_max_permille` (existants) |
-| caméra et visée lues au dernier instant | `LatePresented` (`t3dd_frame::publish`), `frame.md` §3.12, §3.17 point 6 | la caméra de jeu y écrit ; la visée part en commande datée |
+| événements par pas, sans allocation | `t3dd_ecs::{Event, EventInbox, EventOutbox}`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.10 | événements d'autorité de toutes les mécaniques ; aucun bus neuf |
+| liens entre entités, index inverse | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.18 (`relation`, `Related<R>`) | conteneurs d'inventaire, participants d'un dialogue |
+| photo de pas, retour en arrière, ressources `predicted` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2, `crates/t3dd_ecs/src/rollback/` | minuteries, reprises, attributs, effets, quêtes : rejoués sans mécanisme propre |
+| empreintes d'état | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.16 (`fingerprint`) | points de contrôle des tests de jeu |
+| regel des types par nom stable | `World::rekey`, `world.types.reload`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.6 | appelé par le rechargeur après un correctif qui ajoute des types |
+| photo complète sous l'option `full-photo` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.6 | photo de rechargement |
+| crochet d'échange du code entre deux pas | `t3dd_frame::service::{CodeSwap, ServiceHook::CodeSwap, SwapReport}`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.17 point 5 | `CodeReloader` l'implémente ; plafonds `frame.reload.max_pause_steps` et `frame.reload.snapshot_max_permille` (existants) |
+| caméra et visée lues au dernier instant | `LatePresented` (`t3dd_frame::publish`), `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.12, §3.17 point 6 | la caméra de jeu y écrit ; la visée part en commande datée |
 | contrat des modules : `declare` rejouable, `stop` rend tout, `reloadable`, `LoadFingerprint` | `core.md` §3.16 point 5, `t3dd_module` | le rechargeur s'y appuie sans rien ajouter |
 | types d'extension `ExtensionApiRange`, `ExtensionTrust::IsolatedWasm` | `t3dd_base`, `core.md` §3.16 point 6 | la version de l'interface des mods et des extensions isolées de l'éditeur (DEC-209) |
 | panique attrapée par lot de système, nœud suspendu | `ordonnanceur.md` §3.24 point 1, réglage `task.panic.on_system`, sujet `task.system_suspended`, commande `task.system.resume` | la réponse de DEC-204 ; la sentinelle réemploie la même suspension |
 | minuteurs de l'hôte | `t3dd_tasks::{TimerSpec, TimerHandle}` (`crates/t3dd_tasks/src/timer.rs`) | réveil de la sentinelle et compteur d'époque des mods ; **jamais** pour le temps de jeu (horloge réelle, hors photo) |
 | bande de fond, tâches bloquantes de service | `ordonnanceur.md` §3.24 point 3 | travaux longs du jeu, écriture des sauvegardes |
-| compositions, variantes, surcharges | `scene.md` §3.9, `t3dd_scene` | les modèles d'objets (DEC-352) |
-| migration par type et par version, même pas pour fichier et mémoire | `scene.md` §3.5, §3.22.5 (`SourceTree::from_world_saved`) | relance avec état gardé ; migration des sauvegardes |
-| sauvegarde de partie, format `t3dd.save.v1`, photo bornée, fichiers d'or, refus du futur | `scene.md` §3.22.6 | le module `save` y ajoute emplacements, en-tête, commandes, stockages |
-| écriture durable et copies gardées | `t3dd_command::persist` (`replace_files`, `PersistCtx`, `backup.*`), `commandes.md` §3.4.1 | toute écriture de ce design |
-| interface de stockage | `StorageBackend`, `commandes.md` §3.18.7 ; `scene.md` §3.22.8 | stockages de sauvegarde par plateforme |
+| compositions, variantes, surcharges | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.9, `t3dd_scene` | les modèles d'objets (DEC-352) |
+| migration par type et par version, même pas pour fichier et mémoire | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.5, §3.22.5 (`SourceTree::from_world_saved`) | relance avec état gardé ; migration des sauvegardes |
+| sauvegarde de partie, format `t3dd.save.v1`, photo bornée, fichiers d'or, refus du futur | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.6 | le module `save` y ajoute emplacements, en-tête, commandes, stockages |
+| écriture durable et copies gardées | `t3dd_command::persist` (`replace_files`, `PersistCtx`, `backup.*`), `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1 | toute écriture de ce design |
+| interface de stockage | `StorageBackend`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.7 ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.8 | stockages de sauvegarde par plateforme |
 | commandes de jeu datées, estampillées, joueurs, liaisons | `commandes.md` §3.16 (`play.*`) | toute action en jeu de ce design est une commande de ce type |
-| script de test `t3dd.script.v1` avec points de contrôle | `commandes.md` §3.18.5 | **le** format de test de jeu ; banc `prep-rejeu-jeu` |
-| commandes d'un module rechargé, `CommandRef` par nom | `commandes.md` §3.18.4 | rien à ajouter |
+| script de test `t3dd.script.v1` avec points de contrôle | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.5 | **le** format de test de jeu ; banc `prep-rejeu-jeu` |
+| commandes d'un module rechargé, `CommandRef` par nom | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.4 | rien à ajouter |
 | carte d'entrées, gestes, profils de source, remappage par commandes, XAG 107 | `presentation.md` §3.10 (validé), `t3dd_input` | le module d'entrées de DEC-352 ; ce design ne crée que le lien profil ↔ joueur que P2 lui renvoie |
 | réglages du joueur, profils `setting.user.create`, écriture par `persist` | `reglages.md` (§3.4, partie 168) | remappage durable (EX-33) |
 | personnage rapide et simulé, état prédit, une action datée par pas | 027 §3.13 (`CharacterState`, `CharacterSteer`) | le contrôleur de jeu écrit l'intention ; il ne refait pas le mouvement |
@@ -194,10 +194,10 @@ copié ni enveloppé. Ce design les appelle.
 | liaisons typées de l'interface | `016-interface-en-jeu` (T-UI-1) | EX-8 |
 | commande de production, profils `game-release` et `web-release`, dossier des mods, droit d'Apple, veilleur de plantage | 023 (`t3dd_bundle`, `t3dd_crash`) | les mods lus de `<data_folder>/mods/` ; le rapport de la sentinelle écrit par le veilleur |
 | liste des modules générée, manifeste d'un module de jeu | `t3dd_project` (`generate.rs`, `game_manifest.rs`) | l'hôte de développement monolithique en est une variante (partie 009, §3.16) |
-| tirage aléatoire à compteur (Philox) | `t3dd_math` (`core.md`) | aléa déterministe des mods et du butin |
+| tirage aléatoire à compteur (Philox) | `t3dd_math` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) | aléa déterministe des mods et du butin |
 | noms internés | `t3dd_collections` | étiquettes de jeu |
 | hachage BLAKE3 | `t3dd_collections::ContentHash`, `blake3` au manifeste | empreinte d'un module de mod |
-| crates de mécanique attendues | `MECHANIC_CRATES` (`tools/conformity/src/maintainer_rules.rs` ; `workspace.md` décision 005) | noms imposés : `t3dd_camera`, `t3dd_save`, `t3dd_inventory`, `t3dd_dialogue`, `t3dd_quest`, `t3dd_ability` |
+| crates de mécanique attendues | `MECHANIC_CRATES` (`tools/conformity/src/maintainer_rules.rs` ; `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` décision 005) | noms imposés : `t3dd_camera`, `t3dd_save`, `t3dd_inventory`, `t3dd_dialogue`, `t3dd_quest`, `t3dd_ability` |
 | crates vides du plan | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` (`tools/crates.tsv`) | remplies par ce design |
 | `wasmtime` au manifeste | `Cargo.toml` racine (`wasmtime = "50"`) | montée à `51` demandée (partie 014, §10) |
 
@@ -235,19 +235,19 @@ prend `StepTimerSpec`, `PreparedMod` et `SlotError` (qui enveloppe `SaveError` s
 | modules `camera`, `save`, `inventory`, `dialogue`, `quest`, `ability`, `code_reload` | modules | **réservés** à ce design par `core.md` §3.2 |
 | domaines `game.*`, `code_reload.*`, `mods.*`, `save.*`, `inventory.*`, `ability.*`, `dialogue.*`, `quest.*` | commandes, réglages, sujets | aucune commande ni aucun réglage de ces domaines n'existe |
 | domaine `camera.*` | commandes, réglages | au module `camera` de ce design (DEC-360) ; les effets d'objectif de 024 sont sous `camera_effects.*` |
-| `game.instance.create` | commande | absente ; `scene.instance.*` (`scene.md`) vise une instance dans un **document**, pas une création en jeu : les deux ne se recouvrent pas |
+| `game.instance.create` | commande | absente ; `scene.instance.*` (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) vise une instance dans un **document**, pas une création en jeu : les deux ne se recouvrent pas |
 
 ## Qui possède quoi
 
 | Sujet | Propriétaire | Ce design |
 |-------|--------------|-----------|
-| systèmes, événements, liens, photo, retour en arrière, empreintes, regel | `ecs.md` (`t3dd_ecs`) | l'emploie ; une demande D-1 |
-| crochet d'échange, plafonds de la pause, présentation tardive | `frame.md` (`t3dd_frame`) | l'emploie |
-| panique d'un système, suspension, bande de fond, minuteurs de l'hôte | `ordonnanceur.md` (`t3dd_tasks`) | l'emploie ; une demande D-2 (cases de veille) |
-| contrat des modules, empreinte de chargement, types d'extension | `core.md` (`t3dd_module`, `t3dd_base`) | l'emploie |
-| commandes, `persist`, stockage, script de test, joueurs | `commandes.md` (`t3dd_command`) | l'emploie |
-| format des scènes et des sauvegardes, migrations, compositions | `scene.md` (`t3dd_scene`) | l'emploie ; une demande D-5 (en-tête `[save]`) |
-| carte d'entrées, gestes, remappage | `presentation.md` (`t3dd_input`) | l'emploie ; possède le lien profil ↔ joueur que P2 lui renvoie |
+| systèmes, événements, liens, photo, retour en arrière, empreintes, regel | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (`t3dd_ecs`) | l'emploie ; une demande D-1 |
+| crochet d'échange, plafonds de la pause, présentation tardive | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (`t3dd_frame`) | l'emploie |
+| panique d'un système, suspension, bande de fond, minuteurs de l'hôte | `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (`t3dd_tasks`) | l'emploie ; une demande D-2 (cases de veille) |
+| contrat des modules, empreinte de chargement, types d'extension | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`t3dd_module`, `t3dd_base`) | l'emploie |
+| commandes, `persist`, stockage, script de test, joueurs | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`t3dd_command`) | l'emploie |
+| format des scènes et des sauvegardes, migrations, compositions | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (`t3dd_scene`) | l'emploie ; une demande D-5 (en-tête `[save]`) |
+| carte d'entrées, gestes, remappage | `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` (`t3dd_input`) | l'emploie ; possède le lien profil ↔ joueur que P2 lui renvoie |
 | mouvement du personnage | 027 (`t3dd_physics_character`) | l'emploie |
 | écrans et liaisons | 016 (`t3dd_ui`) | renvoi |
 | jeu livré, dossier des mods, veilleur de plantage | 023 (`t3dd_bundle`, `t3dd_crash`) | l'emploie ; `report_hang` déjà accordé par 023 (D-3) |
@@ -266,14 +266,14 @@ retirer de promesse (DEC-264, DEC-322).
 
 | # | Design visé | Demande | Pourquoi | Lot qui la porte |
 |---|-------------|---------|----------|------------------|
-| D-1 | `ecs.md` (§3.9, `t3dd_ecs_macros`) | sous l'option `hot` de `t3dd_ecs` (jamais dans un jeu livré : `dev.shipped_build.check`), l'expansion de `#[system]` passe l'appel du corps par `t3dd_ecs::__support::hot_call(|| corps)`, qui appelle `subsecond::call` ; sans l'option, l'appel est direct et le code identique | un correctif binaire ne s'applique qu'aux appels routés par la table de sauts (doc de `subsecond` 0.7.10, « How it works ») | `code-de-jeu-rechargement-correctif` |
-| D-2 | `ordonnanceur.md` (§3.24) | une **case de veille** par worker de frame (`WatchSlot` : rang du nœud, pas, instant de début du lot, 16 octets alignés), écrite par deux écritures atomiques au début et à la fin de chaque lot de système ; lecture `Scheduler::watch_slots()` sans verrou ; `Scheduler::suspend_node(rank)` qui prend le chemin de la suspension d'une panique ; un drapeau de déclaration `SystemDecl::long_running` (dans `crates/t3dd_ecs/src/stage/decl.rs`, donc une précision aussi au texte d'`ecs.md` §3.9) | la sentinelle nomme le système, pas le fil (DEC-352) ; aucun battement par fil (T-NON-11 vise l'ordonnancement par battement) | `code-de-jeu-sentinelle` |
+| D-1 | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (§3.9, `t3dd_ecs_macros`) | sous l'option `hot` de `t3dd_ecs` (jamais dans un jeu livré : `dev.shipped_build.check`), l'expansion de `#[system]` passe l'appel du corps par `t3dd_ecs::__support::hot_call(|| corps)`, qui appelle `subsecond::call` ; sans l'option, l'appel est direct et le code identique | un correctif binaire ne s'applique qu'aux appels routés par la table de sauts (doc de `subsecond` 0.7.10, « How it works ») | `code-de-jeu-rechargement-correctif` |
+| D-2 | `ordonnanceur.md` (§3.24) | une **case de veille** par worker de frame (`WatchSlot` : rang du nœud, pas, instant de début du lot, 16 octets alignés), écrite par deux écritures atomiques au début et à la fin de chaque lot de système ; lecture `Scheduler::watch_slots()` sans verrou ; `Scheduler::suspend_node(rank)` qui prend le chemin de la suspension d'une panique ; un drapeau de déclaration `SystemDecl::long_running` (dans `crates/t3dd_ecs/src/stage/decl.rs`, donc une précision aussi au texte d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.9) | la sentinelle nomme le système, pas le fil (DEC-352) ; aucun battement par fil (T-NON-11 vise l'ordonnancement par battement) | `code-de-jeu-sentinelle` |
 | D-3 | 023 (`t3dd_crash`) | **renvoi, déjà accordé** : `t3dd_crash::report_hang(&HangContext) -> Result<ReportId, EngineError>` (023, partie 026, table des demandes reçues ; partie 031, §4.2) : minidump de tous les fils sans arrêter le jeu, avec système, pas, dernières commandes | rapport de l'étage 3 de la sentinelle, écrit par un autre processus (étude `005-…` §7.3, point 4) | lot `jeu-livre-plantage` de 023 ; appelé par `code-de-jeu-sentinelle` |
 | D-4 | 024 (`t3dd_camera_effects`) | **tenue, rien à demander** : DEC-360 donne `camera.*` au module de jeu de ce design ; 024 a pris `camera_effects.*` | « le domaine d'un module est son nom » (`commandes.md` §9.3) | — |
-| D-5 | `scene.md` (§3.22.6) | la table d'en-tête réservée `[save]` du format `t3dd.save.v1` : `game_version` (texte), `game_build` (empreinte de construction), `slot` (texte), `step` (u64), `play_time_ms` (u64), `migrations` (liste des versions de schéma traversées) ; gardée par un lecteur qui ne la connaît pas | DEC-300 point 4 ; EX-24 ; le format appartient à `scene.md` | `code-de-jeu-sauvegarde` |
+| D-5 | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (§3.22.6) | la table d'en-tête réservée `[save]` du format `t3dd.save.v1` : `game_version` (texte), `game_build` (empreinte de construction), `slot` (texte), `step` (u64), `play_time_ms` (u64), `migrations` (liste des versions de schéma traversées) ; gardée par un lecteur qui ne la connaît pas | DEC-300 point 4 ; EX-24 ; le format appartient à `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | `code-de-jeu-sauvegarde` |
 | D-6 | 023 (`t3dd_wasm_host` cité en D-9 de 023) | **accordée, précisée par DEC-361** : D-9 de 023 est tenue ici (interprétation par défaut sous Apple, iOS et consoles, par Wasmi 2, Pulley en repli ; `mods.execution` ; cache en `<cache>/<data_folder>/mods/`) | réponse | `code-de-jeu-mods-hote` |
-| D-7 | P6 (le module `world` et ses écarts de cellule) | la lecture d'un écart de cellule passe par le pas de migration de `scene.md` **à son premier chargement** (migration paresseuse par cellule) | étude `005-…` §8 point 3 (DataFixerUpper : morceau converti à son premier chargement) | lot du module `world` |
-| D-8 | 018 (registre et préparation des assets) | une sorte d'asset cuit `model` : la forme résolue d'une composition (`scene.md` §3.17), aplatie en colonnes par type, avec l'identifiant d'origine de chaque objet, prête pour un lot de création ; recette, empreinte et rechargement par poignée comme les autres sortes | `scene.md` §3.9 laisse « composition cuite » à P4 ; la création en jeu d'un jeu livré n'a pas de document (partie 008, §3.7) | `code-de-jeu-modeles-construction` (chemin livré) ; lot de 018 qui écrit les sortes |
+| D-7 | P6 (le module `world` et ses écarts de cellule) | la lecture d'un écart de cellule passe par le pas de migration de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` **à son premier chargement** (migration paresseuse par cellule) | étude `005-…` §8 point 3 (DataFixerUpper : morceau converti à son premier chargement) | lot du module `world` |
+| D-8 | 018 (registre et préparation des assets) | une sorte d'asset cuit `model` : la forme résolue d'une composition (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.17), aplatie en colonnes par type, avec l'identifiant d'origine de chaque objet, prête pour un lot de création ; recette, empreinte et rechargement par poignée comme les autres sortes | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.9 laisse « composition cuite » à P4 ; la création en jeu d'un jeu livré n'a pas de document (partie 008, §3.7) | `code-de-jeu-modeles-construction` (chemin livré) ; lot de 018 qui écrit les sortes |
 | D-9 | `presentation.md` (§3.10, `t3dd_input`) | (a) une fonction publique `InputModule::link_profile(player, profile)` que le module `game` appelle, qui remplace la règle provisoire « un seul joueur, un seul profil » ; (b) au chargement, une ligne du joueur qui vise une commande disparue ou d'un autre genre est **gardée** dans le réglage, non appliquée, listée (`input.row.list {orphaned: true}`) et signalée, au lieu d'être refusée avec la carte effective | P2 renvoie le lien au module des joueurs de P7 ; EX-26 (le remappage survit à une mise à jour) | `code-de-jeu-travaux-services` (a) ; `code-de-jeu-entrees` (b) |
 
 ## Brevets

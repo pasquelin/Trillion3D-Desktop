@@ -168,7 +168,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 - Les bancs vivent dans `bench/`, chacun avec sa fiche (`docs/regles/gabarits/banc.md`).
 - Un correctif de bug arrive avec le test qui l'aurait attrapé.
 - **Les aides d'essai partagées entre crates** (décision du conducteur du 2026-12-06, versée par
-  `commandes.md` [`010-commandes-api-publique.md` §4](../specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md), `ordonnanceur.md` amendement `040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology`, `001-socle-du-moteur-et-reglages/208-reglages-decision-029-validation.md` et
+  `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` [`010-commandes-api-publique.md` §4](../specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md), `ordonnanceur.md` amendement `040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology`, `001-socle-du-moteur-et-reglages/208-reglages-decision-029-validation.md` et
   `workspace.md` amendement [`032-audit-des-macros-et-des-aides-d-outillage`](../specs/P1-coeur-du-moteur/008-modules-et-compilation/amendements/032-audit-des-macros-et-des-aides-d-outillage.md)). Une aide d'essai qu'emploient les essais d'autres crates (ce qui
   fabrique, règle ou compte pour un essai : un constructeur, une doublure, une machine d'essai, un
   levier, un crochet, un compteur) vit une seule fois, dans la crate qui possède

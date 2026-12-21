@@ -10,7 +10,7 @@ jetées par plan, saut au début du plan, pas en avant seulement (`004` §4.2, `
 leur est propre (§3.11).
 
 **Un seul chemin (019 EX-44, `ANI-F27`, EX-16).** Toute sortie de film passe par un **travail** : une
-commande longue de `commandes.md` (`render.job.submit`), de phase `background`, `resumable = checkpoint`.
+commande longue de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`render.job.submit`), de phase `background`, `resumable = checkpoint`.
 Le travail rend un `JobId` ; sa progression est `job.progress` (ratio, étape, numéro d'image) ; son
 annulation est `job.cancel` ; sa pause et sa reprise sont `job.pause` et `job.resume`. Ce design n'écrit
 **aucun** de ces verbes ; il donne au travail ses étapes et son point de reprise.
@@ -27,7 +27,7 @@ disque. Les documents enregistrés se lisent sur le disque. L'empreinte (`Conten
 document entre dans la recette (§3.13) : ce qui est rendu est ce que la personne voit.
 
 **Les réglages du travail (EX-15, `SEQ-F2`).** Le travail porte ses réglages à la **portée `output`** de
-son étage de sortie (`frame.md` §3.16 point 5) : niveau de rendu du film, sans plafond (DEC-348) ;
+son étage de sortie (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 5) : niveau de rendu du film, sans plafond (DEC-348) ;
 résolution fixe (`upscale.fraction.mode = fixed`, DEC-336) ; mode `film` des effets (026) ; ordre stable
 partout. Aucun réglage global n'est écrit. Deux travaux aux réglages différents tournent en même temps
 sans se gêner. Essai `film_job_touches_no_global_setting`.
@@ -67,12 +67,12 @@ avertissements, lisibles. C'est la « validation avant lancement » qu'Unreal fa
 ### 3.11 Le monde isolé et les régimes d'état
 
 **Le monde isolé.** Chaque processus `film` fait naître **un** monde avec sa piste de simulation, en
-mode `lockstep` (`frame.md` §3.16 point 2). Il y projette les documents. Aucun joueur, aucun réseau,
+mode `lockstep` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 2). Il y projette les documents. Aucun joueur, aucun réseau,
 aucune entrée. La séquence y écrit par le même système qu'en jeu (§3.5), à l'instant que le film lui
 donne (`sequence.evaluate_at`), et non à l'instant d'un pas.
 
 **Les trois régimes d'état du film (la « classe d'état » de DEC-358).** Le film dit **régime** pour ne pas
-confondre cette notion avec les classes A et B du réseau (019, `ecs.md` : `predicted`, `replicated`,
+confondre cette notion avec les classes A et B du réseau (019, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` : `predicted`, `replicated`,
 `cosmetic`). Tout module qui écrit, dans le monde, un état qui dépend des pas passés déclare le
 **régime** de chacun de ses systèmes à état, à son `install`, dans le registre du film
 (`FilmStateRegime`), avec la liste des composants qui portent cet état. Un système sans état (qui ne lit que l'instant et le document) est `pure` d'office.
@@ -104,7 +104,7 @@ l'**historique propre** des effets à état (EX-13) : il remplace la réchauffe 
 Toutes les `film.state.checkpoint_every` images (K ; défaut : une seconde de film, Q-8 de `005`), la passe
 écrit un **point de contrôle** :
 
-- l'état rangé dans l'ECS, par la photo complète (`capture_full`, `ecs.md` §3.17.2) ;
+- l'état rangé dans l'ECS, par la photo complète (`capture_full`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2) ;
 - les composants des systèmes `cosmetic` à état, copiés par réflexion (ci-dessus) ;
 - l'état propre d'un module (sur la carte, par exemple), par son implémentation de `FilmCheckpoint`
   (écrire, relire), dans le même fichier ; 026 l'a **accordée** : `EffectsFilmCheckpoint`,
@@ -113,7 +113,7 @@ Toutes les `film.state.checkpoint_every` images (K ; défaut : une seconde de fi
 
 **L'image n.** Le processus restaure le point de contrôle `c ≤ n` le plus proche, avance les seuls
 systèmes `checkpointed` jusqu'au premier instant d'obturateur de l'image n, en gardant chaque pas
-(`frame.md` §3.16 point 4) ; les instants entre deux pas se lisent par `sample_at`. Le rejeu coûte au
+(`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 4) ; les instants entre deux pas se lisent par `sample_at`. Le rejeu coûte au
 plus `K − 1` images de simulation, jamais de rendu. Une image n rendue seule donne les **mêmes octets**
 que l'image n rendue après les images 0 à n−1 : essai `film_frame_n_alone_equals_frame_n_in_order`.
 
@@ -230,7 +230,7 @@ croire un fichier sur parole.
 **L'unité de reprise est l'image écrite** (DEC-357). Une image est **valide** quand son fichier et sa
 **fiche** existent et s'accordent.
 
-**L'écriture d'une image** passe par l'écriture sûre de `commandes.md` (`persist`, §3.4.1), sans copie
+**L'écriture d'une image** passe par l'écriture sûre de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`persist`, §3.4.1), sans copie
 gardée : un temporaire, verrouillé, haché en l'écrivant, synchronisé (`persist.sync = full` ;
 `File::sync_all` fait `F_FULLFSYNC` sur les systèmes d'Apple), renommé, dossier synchronisé. Ensuite
 seulement, la **fiche** de l'image (`frames/<n>.rec`, quelques centaines d'octets : n, empreinte du
@@ -238,7 +238,7 @@ contenu, empreinte de la recette, durée de rendu) part par le même chemin. Ord
 Une coupure entre les deux laisse une image sans fiche : elle n'est pas valide et se refait. Un fichier
 vide ou partiel n'est jamais pris pour une image (Blender le fait avec ses fichiers vides : `005` §2.10).
 
-**Reprendre.** Après un arrêt (plantage, coupure, `job.cancel`), `job.resume {id}` (`commandes.md`
+**Reprendre.** Après un arrêt (plantage, coupure, `job.cancel`), `job.resume {id}` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 §3.7.1) relit le point de reprise du travail (ses arguments, l'empreinte du catalogue et du projet). Le
 film relit les fiches, vérifie chaque image valide (`film.resume.verify` : `hash` par défaut, `size`
 pour aller vite), et ne rend que les images manquantes ou fausses. Une recette qui ne s'accorde plus
@@ -290,8 +290,8 @@ d'obturateur se lisent entre deux pas gardés. Le banc `bench/film-accumulation`
 |-------------------|-------------------------|---------------------------|----------------------------|-------------|--------|-----------------|------|
 | hôte `film` sans fenêtre avec carte | oui | oui | oui | celui du kit, non vérifié | — | aucun : sans carte, refus dit (`film.no_gpu`) | mesuré ici (macOS) |
 | accumulation sur la carte, 32 bits | 014 | 014 | 014 | 014 | — | — | mesurable ici |
-| lecture de la carte une fois par image | lecture différée de `gpu.md` | idem | idem | idem | — | — | mesurable ici |
-| écriture sûre d'une image | `persist` (sans synchronisation de dossier sous Windows, `commandes.md` §3.4.1) | `persist` | `persist` (`F_FULLFSYNC`) | celle du kit | — | — | mesuré ici (macOS) |
+| lecture de la carte une fois par image | lecture différée de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | idem | idem | idem | — | — | mesurable ici |
+| écriture sûre d'une image | `persist` (sans synchronisation de dossier sous Windows, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1) | `persist` | `persist` (`F_FULLFSYNC`) | celle du kit | — | — | mesuré ici (macOS) |
 | plusieurs processus, un par carte | cartes lues | cartes lues | cartes lues | non vérifié | — | un processus | conçu ; la machine de mesure n'a qu'une carte |
 | sur iOS, iPadOS, Android, consoles | — | Android : hôte `film` dans l'application, sans processus enfant si le système l'interdit | iOS : idem | non vérifié | — | rendu dans le processus, monde isolé gardé ; DEC-360 : permis, la perte de la protection contre un plantage est dite par `film.status` et l'essai à blanc | conçu sans être mesuré |
 

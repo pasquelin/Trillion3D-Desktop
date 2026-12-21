@@ -3,7 +3,7 @@ Index : [etude-herbe.md](007-etudes-etude-herbe.md)
 
 ## 3. Ce qui fera de nous les meilleurs : l'architecture recommandée
 
-Tout ce qui suit est une **recommandation** (inférence appuyée sur les sources de la partie 2) ; le design `vegetation.md` tranchera et les bancs de la partie 7 départageront. Les noms sont les nôtres : le module s'appelle **`sward`** (herbage), ses réglages `sward.*`.
+Tout ce qui suit est une **recommandation** (inférence appuyée sur les sources de la partie 2) ; le design `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/026-vegetation-arbres-placement-et-lointain.md` tranchera et les bancs de la partie 7 départageront. Les noms sont les nôtres : le module s'appelle **`sward`** (herbage), ses réglages `sward.*`.
 
 ### 3.1 Les étages
 
@@ -59,7 +59,7 @@ Raisons : Book of the Dead coupe la projection de la petite végétation vers 15
 
 ### 3.5 Le mode cinéma (inférence)
 
-Mêmes étages 0 à 8, avec : LOD verrouillé sur le plus fin (ou fondu continu à seuil de pixel très bas), amincissement coupé, tous les brins en courbes explicites ; ombres de brins sur toute la portée ; lumière indirecte par rayons (courbes ou bandes de triangles, structures par clusters là où elles existent, 2.13 ; pistes de 2.20 : BVH partitionné, LOD par clusters avec micromaps d'opacité, ou **touffes en maillage fixe déformées par une cage de vent** pour ne pas reconstruire de BVH ; aucune n'est testée sur de l'herbe) ; **flou de mouvement** par évaluation du brin à plusieurs instants de l'obturateur ; accumulation de N images avec jitter ; aucun upscaler ; export optionnel des instances en `PointInstancer` USD pour un moteur hors ligne (pari). Le séquenceur et le rendu image par image sont ceux de `etude-usages-hors-jeu.md`.
+Mêmes étages 0 à 8, avec : LOD verrouillé sur le plus fin (ou fondu continu à seuil de pixel très bas), amincissement coupé, tous les brins en courbes explicites ; ombres de brins sur toute la portée ; lumière indirecte par rayons (courbes ou bandes de triangles, structures par clusters là où elles existent, 2.13 ; pistes de 2.20 : BVH partitionné, LOD par clusters avec micromaps d'opacité, ou **touffes en maillage fixe déformées par une cage de vent** pour ne pas reconstruire de BVH ; aucune n'est testée sur de l'herbe) ; **flou de mouvement** par évaluation du brin à plusieurs instants de l'obturateur ; accumulation de N images avec jitter ; aucun upscaler ; export optionnel des instances en `PointInstancer` USD pour un moteur hors ligne (pari). Le séquenceur et le rendu image par image sont ceux de `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md`.
 
 ## 4. Budget de frame chiffré par niveau
 

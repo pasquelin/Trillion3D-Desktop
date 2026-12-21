@@ -36,7 +36,7 @@ Domaine `render_graph` (le nom du module). Tous les verbes sont de la liste ferm
 `declared_unused`, `pass_state_changed`, `policy_measured`, `import_lost`).
 
 **Ce qui n'est pas une commande, et pourquoi** : déclarer une passe ou une contribution est du code
-d'un module (un objet `PassRecord`), comme un étage de `002-boucle-d-image` A39.10) ; une
+d'un module (un objet `PassRecord`), comme un étage de `002-boucle-d-image/009-surface-de-commande.md` A39.10) ; une
 commande porte des données, pas du code. La règle 09 est tenue par les commandes des modules qui
 contribuent (`window.create`, `renderer.view.*`, `module.enable`) et par toute la lecture ci-dessus.
 **Une IA peut lire le graphe entier, l'exporter, mesurer, et voir chaque ressource** (exportation dans

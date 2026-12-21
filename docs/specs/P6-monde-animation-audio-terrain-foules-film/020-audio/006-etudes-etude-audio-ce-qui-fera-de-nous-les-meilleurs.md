@@ -11,7 +11,7 @@ Index : [etude-audio.md](002-etudes-etude-audio.md)
 2. **Étage de fond (fils auxiliaires, tâches du pool de fond).** Décodage, estimateur d'audibilité, lancer de rayons, mise à jour de la réverbération et de l'occlusion,
    génération des événements de bruit, appels GPU de fond. Tout ce qui tolère un bloc de retard.
 3. **Étage d'autorité (monde du jeu).** Les événements de bruit (pour l'ouïe des PNJ) et les événements de présentation ; l'audio ne lit jamais l'état du jeu
-   au hasard : il lit la **photo publiée par pas** (`frame.md`, publication par pas et interpolation) `[inférence]`.
+   au hasard : il lit la **photo publiée par pas** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, publication par pas et interpolation) `[inférence]`.
 
 **Pourquoi cela bat ce qui existe `[inférence]`.**
 
@@ -31,13 +31,13 @@ et vitesse des décodeurs Opus jeunes ; FDN contre convolution partielle ; rayon
 
 | Design | Section | À prévoir `[inférence]` |
 |--------|---------|--------------------------|
-| `ordonnanceur.md` | §3.4, §3.11, §3.19 | une classe « temps réel » déclarée par `audio.md` (contrainte de temps, groupe de travail, classe de service Windows), sans worker de frame sur son cœur ; le dossier d'`unsafe` est à faire en P6 (`audio_thread_priority` est refusée, MPL-2.0 ; `thread-priority` à essayer) |
-| `ordonnanceur.md` | §3.12 | une file sans attente un-à-un (`rtrb`, MIT ou Apache-2.0) offerte par le socle : réseau, audio et entrée en ont besoin |
-| `frame.md` | §3.3, §3.12 | l'horloge audio comme source d'horloge extérieure ; la dérive entre horloge image et horloge audio se corrige sur le début des sons, jamais en rééchantillonnant en jeu (B-AUD-10) |
-| `frame.md` | réglage `frame.effects.late_max_ms` | 100 ms est proche du seuil de détection (§2.1) : « à mesurer en P6 », plus un réglage du fondu de correction d'un son annulé |
-| `core.md`, `commandes.md` | temps (DEC-181) | commande datée en échantillons et sur le temps de séquence ; durée de bloc en cadence rationnelle (§2.15) |
-| `reglages.md` | types | réglages par plateforme (bloc de départ, bloc maximal, cible de sonie) ; unités décibels et échantillons |
-| `ecs.md`, `scene.md` | composants, pistes | émetteur, auditeur, zone et matériau acoustiques en données, sans `Arc` ; une piste « son » est cible + propriété + courbe |
+| `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | §3.4, §3.11, §3.19 | une classe « temps réel » déclarée par `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md` (contrainte de temps, groupe de travail, classe de service Windows), sans worker de frame sur son cœur ; le dossier d'`unsafe` est à faire en P6 (`audio_thread_priority` est refusée, MPL-2.0 ; `thread-priority` à essayer) |
+| `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | §3.12 | une file sans attente un-à-un (`rtrb`, MIT ou Apache-2.0) offerte par le socle : réseau, audio et entrée en ont besoin |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | §3.3, §3.12 | l'horloge audio comme source d'horloge extérieure ; la dérive entre horloge image et horloge audio se corrige sur le début des sons, jamais en rééchantillonnant en jeu (B-AUD-10) |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | réglage `frame.effects.late_max_ms` | 100 ms est proche du seuil de détection (§2.1) : « à mesurer en P6 », plus un réglage du fondu de correction d'un son annulé |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | temps (DEC-181) | commande datée en échantillons et sur le temps de séquence ; durée de bloc en cadence rationnelle (§2.15) |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | types | réglages par plateforme (bloc de départ, bloc maximal, cible de sonie) ; unités décibels et échantillons |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | composants, pistes | émetteur, auditeur, zone et matériau acoustiques en données, sans `Arc` ; une piste « son » est cible + propriété + courbe |
 
 ---
 
@@ -80,7 +80,7 @@ Voir §7 : la liste, chantier par chantier, tient lieu de table de rangement.
 - **P3, P10** : scène de rayons partagée avec l'acoustique.
 - **P4** : transcodage Opus au cook, segments audio dans le conteneur, sondes acoustiques cuites, paramètres modaux, matériaux acoustiques.
 - **P5** : rayons groupés pour l'audio, événements de contact (force, matériau, vitesse), matériaux acoustiques liés aux matériaux physiques.
-- **P6** : `audio.md` complet ; bancs de latence, rappel, voix, allocations, décodeurs ; dossier d'`unsafe` de la priorité temps réel ; décision rappel contre fil séparé.
+- **P6** : `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md` complet ; bancs de latence, rappel, voix, allocations, décodeurs ; dossier d'`unsafe` de la priorité temps réel ; décision rappel contre fil séparé.
 - **P6** : zones sonores d'ambiance, vent, eau.
 - **P6** : graphe de zones partagé, événements de bruit, délai de réaction (T-IA-7).
 - **P6** : mode hors temps réel, suite de longueurs de bloc, export multipiste, LTC, IAMF.

@@ -9,12 +9,12 @@ ce que le jeu livré fait **avant** et **autour** de cet ordre, et ce qu'il ne f
 | Temps | Ce qui se passe | Qui | Coût visé |
 |-------|-----------------|-----|-----------|
 | 0 | le système charge un exécutable lié statiquement : aucune bibliothèque dynamique du moteur (022 §3.1 [S10] : chaque bibliothèque allonge le lancement) | système | celui du système |
-| 1 | `main` généré : si `T3DD_CPU_LEVEL` est absent et que le niveau v3 est livré et porté, relance (partie 027, §3.9) | `core.md` seul (fonction de relance et `main` généré, précision D-16, lot `jeu-livre-precision-main` ; le comportement est fixé partie 027, §3.9) | un démarrage de processus, x86-64 seulement |
-| 2 | `main` : si l'argument `--t3dd-crash-monitor` est présent, entrée du veilleur et fin (partie 030) | `t3dd_crash::enter_monitor_if_asked`, appelée par le `main` généré de `core.md` (D-1 c) | aucun pour le jeu |
+| 1 | `main` généré : si `T3DD_CPU_LEVEL` est absent et que le niveau v3 est livré et porté, relance (partie 027, §3.9) | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` seul (fonction de relance et `main` généré, précision D-16, lot `jeu-livre-precision-main` ; le comportement est fixé partie 027, §3.9) | un démarrage de processus, x86-64 seulement |
+| 2 | `main` : si l'argument `--t3dd-crash-monitor` est présent, entrée du veilleur et fin (partie 030) | `t3dd_crash::enter_monitor_if_asked`, appelée par le `main` généré de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (D-1 c) | aucun pour le jeu |
 | 3 | le module `crash` lance le veilleur **en parallèle** de la suite ; le jeu ne l'attend pas | `t3dd_crash` | aucun sur le chemin |
 | 4 | étapes 1 à 8 de `core.md` §3.7 : faits de la machine, dossiers de la personne, déclarations, réglages (table cuite et fichier du joueur, aucun texte TOML : `reglages.md` §3.11), ordonnanceur, préparation des modules | façade | aucun fichier de configuration analysé en texte |
 | 5 | le module `streaming` monte le manifeste et le conteneur de démarrage seulement (partie 028, §3.14) | 017 | deux lectures de table |
-| 6 | la fenêtre s'ouvre et le premier écran se dessine **avant** le reste du chargement (022 §3.2 [S10] : « seulement le travail utile au premier affichage ») | `presentation.md`, jeu | — |
+| 6 | la fenêtre s'ouvre et le premier écran se dessine **avant** le reste du chargement (022 §3.2 [S10] : « seulement le travail utile au premier affichage ») | `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, jeu | — |
 | 7 | les pipelines du premier écran sont prêts : liste cuite dans le paquet de démarrage (018 §3.37), préparés avant leur premier usage, jamais compilés à l'affichage (C-3) | `013-shaders-et-pipelines` | 0 compilation à l'affichage |
 | 8 | première présentation ; l'événement `engine.boot.finished` part (D-1 a) | façade | — |
 
@@ -29,7 +29,7 @@ lit en fond, partie 028, §3.21) ; aucun parcours d'un dossier entier (le conten
 | `process_start` | instant du système de la création du processus, lu au plus tôt dans `main` par la bibliothèque standard (horloge monotone) | façade |
 | `facts_read` … `conductor_started` | fin de chacune des huit étapes de `core.md` §3.7 | façade |
 | `boot_container_mounted` | fin du montage du conteneur de démarrage | 017 |
-| `first_present` | première image présentée (`presentation.md`) | façade |
+| `first_present` | première image présentée (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`) | façade |
 
 - **Dans toute sortie** (`test` et `production`) : un tableau fixe de nombres, aucune chaîne, aucun coût
   au repos.
@@ -101,7 +101,7 @@ lance le jeu d'essai dans un dossier en lecture seule et passe.
 | `--set <nom>=<valeur>` | réglages `writer = player` seulement (`reglages.md` §3.8) | idem |
 | `--settings-file <chemin>.json` | JSON seulement (`reglages.md` §3.11) | idem |
 | `--fact` | admis (essais sur une machine forcée) | **refusé** (D-1 b) |
-| `--grant`, `--link` | admis (`link` présent, éteint) | **refusés** ; `--link` le dit au journal (`commandes.md` §3.2.3) |
+| `--grant`, `--link` | admis (`link` présent, éteint) | **refusés** ; `--link` le dit au journal (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` §3.2.3) |
 | `--t3dd-crash-monitor` | réservé au veilleur ; refusé s'il ne vient pas du jeu lui-même (jeton du canal, partie 030) | idem |
 
 **Aucun fichier d'options** n'est écrit dans le paquet (EX-17, contre `LVR-F16`) : les seules options sont
@@ -116,7 +116,7 @@ l'active chez ses joueurs (alors sous le droit de DEC-144), un fichier de comman
 - Le gel du registre vérifie que chaque nom de la liste existe (`project.bundle.player_command_unknown`
   au plan, avec les noms proches).
 - Toute autre commande appelée par du texte dans un jeu livré répond `command.not_open_to_player`
-  (code neuf du domaine `command`, demande à `commandes.md` par le lot `jeu-livre-socle-commande` : une
+  (code neuf du domaine `command`, demande à `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` par le lot `jeu-livre-socle-commande` : une
   ligne de son registre de codes, ligne partagée).
 - Mieux que l'app de référence : chez elle l'exécution de commandes par du code reste ouverte en livraison
   et la liste d'arguments approuvés est inactive (`LVR-F3`) ; chez nous la liste est fermée par défaut et
@@ -124,7 +124,7 @@ l'active chez ses joueurs (alors sous le droit de DEC-144), un fichier de comman
 
 ### 3.42 Les réglages du joueur (Q-12, DEC-343)
 
-**Rien de neuf à concevoir : la liste blanche existe.** `reglages.md` déclare pour chaque réglage
+**Rien de neuf à concevoir : la liste blanche existe.** `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` déclare pour chaque réglage
 `writer = player` ou `author`, sans défaut (§3.3) ; dans un jeu livré, seules les sources « utilisateur » et
 « session » écrivent, et seulement pour les réglages `writer = player` (§3.8, point 3,
 `setting.not_writable_by_player`) ; le fichier du joueur est en JSON, lu par notre petit lecteur, toute
@@ -139,27 +139,27 @@ Ce que ce design ajoute :
 - le rapport de production liste les réglages `writer = player` du jeu livré (ce que le joueur peut
   changer) ;
 - **écart à l'étude, voulu** : 023 §5.1 proposait de ramener une valeur hors borne à la borne ;
-  `reglages.md` (design validé) la refuse et la garde non appliquée. Le design validé l'emporte ; aucune
+  `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (design validé) la refuse et la garde non appliquée. Le design validé l'emporte ; aucune
   seconde règle n'est écrite.
 
 | L'app de référence fait | Nous faisons | Gain attendu | Essai |
 |-------------------------|--------------|--------------|-------|
-| tout réglage non marqué « triche » se règle par un fichier posé chez le joueur (`LVR-F14`) | seuls les réglages déclarés `writer = player` | un joueur ne règle que ce que l'auteur lui laisse | `player_file_cannot_raise_author_setting` ; bancs existants `prep-reglages-formats` et `prep-reglages-lecture` de `reglages.md` (réemployés, aucun banc neuf) |
+| tout réglage non marqué « triche » se règle par un fichier posé chez le joueur (`LVR-F14`) | seuls les réglages déclarés `writer = player` | un joueur ne règle que ce que l'auteur lui laisse | `player_file_cannot_raise_author_setting` ; bancs existants `prep-reglages-formats` et `prep-reglages-lecture` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (réemployés, aucun banc neuf) |
 
 ### 3.43 Les mods (Q-9, Q-16, DEC-203, DEC-343)
 
 - **Où** : `<data>/<data_folder>/mods/<nom du mod>/` ; un mod est un module WebAssembly et ses données ;
   rien d'autre n'est lu (aucun fichier libre ne remplace un asset : DEC-300 point 6).
-- **Qui les charge** : l'hôte de `code-de-jeu.md` (`t3dd_wasm_host`) ; ce design ne fixe que le dossier,
+- **Qui les charge** : l'hôte de `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` (`t3dd_wasm_host`) ; ce design ne fixe que le dossier,
   le droit d'Apple et l'interdit de code natif (T-NON-43).
-- **Forme** (DEC-353, renvoi à `code-de-jeu.md`) : composants WebAssembly décrits en WIT, liaisons générées,
+- **Forme** (DEC-353, renvoi à `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md`) : composants WebAssembly décrits en WIT, liaisons générées,
   un appel par mod et par pas ; temps compté en instructions (carburant de Wasmtime), identique sur serveur et
   clients ; aucun état propre en mémoire WebAssembly : l'état vit dans des composants du monde.
-- **Exécution** : interprétée sous Apple, iOS et consoles, par Pulley d'ici que le banc de `code-de-jeu.md`
+- **Exécution** : interprétée sous Apple, iOS et consoles, par Pulley d'ici que le banc de `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md`
   tranche entre Pulley et Wasmi (DEC-353) : ni `allow-jit` ni `allow-unsigned-executable-memory`
   (docs.wasmtime.dev, lu le 2026-12-18) ; environ 10 fois plus lente que la compilation native (même source).
   La compilation à la volée (`mods.execution = native`) est un **réglage de l'auteur, éteint par défaut**
-  (DEC-350) ; ailleurs le choix appartient à `code-de-jeu.md` (demande D-9).
+  (DEC-350) ; ailleurs le choix appartient à `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` (demande D-9).
 - **Le droit** : le choix `native` sous macOS fait assembler `com.apple.security.cs.allow-jit` à l'étape
   `sign` (§3.27 de la partie 029) et le rapport le dit (Gatekeeper plus strict envers un programme qui
   porte ce droit, 023 §2.3 [S4]).
@@ -169,7 +169,7 @@ Ce que ce design ajoute :
 ### 3.44 La sauvegarde (EX-16, DEC-300 point 4)
 
 Renvoi : le module de sauvegarde de `mecaniques-de-jeu.md` (T-JEU-26, pris par défaut) écrit dans
-`<data_folder>/saves/` par l'écriture durable de `scene.md` §3.13 (fichier à côté, synchronisation,
+`<data_folder>/saves/` par l'écriture durable de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.13 (fichier à côté, synchronisation,
 renommage, synchronisation du dossier ; `F_FULLFSYNC` sur Apple), avec la version du jeu dans le fichier.
 Ce design ne fournit que le dossier ; l'essai `save_folder_is_under_data_folder` le vérifie.
 
@@ -183,13 +183,13 @@ Ce design ne fournit que le dossier ; l'essai `save_folder_is_under_data_folder`
 - **Déclarées au système** : `CFBundleLocalizations` et `CFBundleDevelopmentRegion` (Apple, §3.30 de la
   partie 029) ; `localeConfig` (Android) ; les ressources de langue de l'exécutable (Windows, bloc
   `VarFileInfo` du `.res`).
-- **Au lancement** : l'hôte lit la table et la donne par `HostLaunch.host_offers` (`presentation.md`).
+- **Au lancement** : l'hôte lit la table et la donne par `HostLaunch.host_offers` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`).
 
 ### 3.46 La fenêtre native (EX-14)
 
 La fiche d'identité déclare la haute résolution (`NSHighResolutionCapable`) ; le manifeste de l'exécutable
 Windows déclare la conscience de la densité par écran (`PerMonitorV2`, §3.28 de la partie 029) ; sous
-Linux, la fenêtre suit `presentation.md`. Aucun interrupteur de plus : la fenêtre du jeu dessine à la
+Linux, la fenêtre suit `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`. Aucun interrupteur de plus : la fenêtre du jeu dessine à la
 résolution native par défaut. Contre `LVR-F8` (deux interrupteurs éteints chez l'app de référence). Essais
 `info_plist_declares_high_resolution`, `windows_manifest_declares_per_monitor_dpi`.
 
@@ -237,7 +237,7 @@ livrer.
 ### 3.49 Le canal et le veilleur
 
 - **Canal** : `minidumper` (client et serveur, MIT OU Apache-2.0, 0.11.0) : prise de domaine Unix sous
-  macOS et Linux, prise de domaine Unix de Windows (déjà employée par `link`, `commandes.md`) ; nom de la
+  macOS et Linux, prise de domaine Unix de Windows (déjà employée par `link`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) ; nom de la
   prise dans le dossier d'exécution de la personne (`os.user_runtime_dir`, sinon le dossier temporaire
   privé).
 - **Jeton** : 128 bits tirés au lancement, passés en argument au veilleur et présentés par le jeu à la
@@ -262,17 +262,17 @@ livrer.
 | `panic_abort` | une panique hors d'un système (le fil principal, un fil dédié) : le crochet de panique de la bibliothèque standard note le message et l'emplacement, puis le processus s'arrête et le gestionnaire écrit le rapport | toutes |
 | `panic_caught` | une panique attrapée dans un système (DEC-204) : le jeu continue ; le module ajoute une entrée au fichier `crash/caught.json` (système, message, nombre) ; **aucun dump** ; elle part avec le rapport suivant si le joueur l'accepte | toutes |
 | `vanished` | fin du jeu sans plantage signalé (§3.49) | toutes |
-| `hang` | un système ne rend plus la main : la sentinelle de `code-de-jeu.md` (DEC-352, étage 3) appelle `t3dd_crash::report_hang` ; le jeu **n'est pas arrêté** par le rapport (§3.50.1) | toutes |
+| `hang` | un système ne rend plus la main : la sentinelle de `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` (DEC-352, étage 3) appelle `t3dd_crash::report_hang` ; le jeu **n'est pas arrêté** par le rapport (§3.50.1) | toutes |
 | `unattended` | tout ce qui précède dans un jeu lancé sans fenêtre ni personne (serveur, essai automatique) : le rapport est **écrit pareil** ; seule la demande d'accord n'a pas lieu (personne pour répondre) | toutes |
 
 Contre `LVR-F12` : chez l'app de référence, un plantage sans surveillance n'écrit rien dans une version de
 titulaire de licence ; chez nous, toujours un rapport.
 
-#### 3.50.1 Le rapport de blocage (demande D-3 de `code-de-jeu.md`, accordée)
+#### 3.50.1 Le rapport de blocage (demande D-3 de `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md`, accordée)
 
 `t3dd_crash::report_hang(&HangContext) -> Result<ReportId, EngineError>` :
 
-- **appelée** par la sentinelle de `code-de-jeu.md` (fil de fond, jamais dans le contexte d'un signal) ;
+- **appelée** par la sentinelle de `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` (fil de fond, jamais dans le contexte d'un signal) ;
 - **contexte** : nom stable du système, rang du nœud, pas, durée sans rendre la main, les dernières
   commandes reçues (au plus `crash.hang.recent_commands`, défaut 32, pari fixé par
   `bench/plantage-minidump`) ;

@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | **But** | Ce qui manque à l'image de P3 pour être complète : les ombres, la lumière indirecte, l'occlusion ambiante et les reflets sans rayons matériels, le ciel et l'atmosphère, la transparence, et la chaîne qui va de la surface éclairée à l'image affichée. |
-| **Spec d'entrée** | `ombres-ciel-et-image.md` — **à écrire** au début du chantier ; à connaître : `renderer-shading-et-eclairage.md`, `ombres-virtuelles.md`, `upscaling-temporel.md`, `illumination-globale.md` (pour ce que fait l'app de référence de la lumière indirecte) |
+| **Spec d'entrée** | `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` — **à écrire** au début du chantier ; à connaître : `renderer-shading-et-eclairage.md`, `docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md`, `upscaling-temporel.md`, `docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md` (pour ce que fait l'app de référence de la lumière indirecte) |
 | **Étude d'entrée** | `docs/specs/000-etudes/014-renderer-scene-et-culling/etudes/etude-rendu.md` (état de l'art, sur le web : lumière indirecte avec et sans rayons, reflets, occlusion, précalcul, débruitage, capacités du M2 Max, ciel et atmosphère ; DEC-138) — **à écrire**, avant P2 ; elle dit ce que ce chantier doit prévoir |
-| **Référence Trillion3D** | `trillion3d-lumiere-et-reflets.md` (passes d'une frame, ombres, post-traitement, journal des difficultés), `trillion3d-niveaux-de-rendu.md` |
-| **Designs à produire** | `ombres.md`, `lumiere-indirecte.md`, `ciel-et-atmosphere.md`, `image-finale.md` |
+| **Référence Trillion3D** | `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/009-etudes-trillion3d-lumiere-et-reflets.md` (passes d'une frame, ombres, post-traitement, journal des difficultés), `trillion3d-niveaux-de-rendu.md` |
+| **Designs à produire** | `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P3b validé ; s'appuie sur P2 (render graph, pipelines) et P3 (renderer, éclairage, upscaling, niveaux de rendu) |
 
@@ -16,16 +16,16 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
-| `etude-ombres.md` | toutes les lumières portent une ombre à coût plafonné, atlas à cache, soleil mobile, visibilité en trois segments (T-RND-29 à T-RND-31, T-RND-34, T-RND-35, T-RND-38, T-RND-40, DEC-160) |
-| `etude-image-temporelle.md` | réseau d'agrandissement et son entraînement, chaîne finale, flou, profondeur de champ, grain, éclats (T-RND-42, T-RND-46 à T-RND-48, DEC-163, DEC-165) |
-| `etude-matieres-eclairage.md` | transparence sans ordre à voxels adaptatifs, vernis d'eau, décalques, brouillard local (T-RND-17, T-RND-26, T-RND-27) ; les matières de personnages passent à P3d |
+| `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` | toutes les lumières portent une ombre à coût plafonné, atlas à cache, soleil mobile, visibilité en trois segments (T-RND-29 à T-RND-31, T-RND-34, T-RND-35, T-RND-38, T-RND-40, DEC-160) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/002-etudes-etude-image-temporelle.md` | réseau d'agrandissement et son entraînement, chaîne finale, flou, profondeur de champ, grain, éclats (T-RND-42, T-RND-46 à T-RND-48, DEC-163, DEC-165) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md` | transparence sans ordre à voxels adaptatifs, vernis d'eau, décalques, brouillard local (T-RND-17, T-RND-26, T-RND-27) ; les matières de personnages passent à P3d |
 | `etude-gpu-shaders.md` | structures d'accélération comme ressource du graphe (T-GPU-17) |
 | `etude-affichage-latence.md` | sortie HDR par profil (T-LAT-12) |
-| `etude-brevets-rendu.md` | transparence, tirage de lumières et agrandissement : règles « à ne pas faire » (T-NON-5, T-NON-6) |
-| `etude-animation.md` | vecteurs de mouvement par os et passes de skinning dans l'image finale (T-ANI-11) |
-| `etude-usages-hors-jeu.md` | accumulation (obturateur, ouverture), gestion des couleurs et HDR, incrustation en direct, unités photométriques et profils IES (T-FILM-2, T-FILM-5, T-FILM-10, T-PV-9, T-CAO-9 ; DEC-182) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md` | transparence, tirage de lumières et agrandissement : règles « à ne pas faire » (T-NON-5, T-NON-6) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/002-etudes-etude-animation.md` | vecteurs de mouvement par os et passes de skinning dans l'image finale (T-ANI-11) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | accumulation (obturateur, ouverture), gestion des couleurs et HDR, incrustation en direct, unités photométriques et profils IES (T-FILM-2, T-FILM-5, T-FILM-10, T-PV-9, T-CAO-9 ; DEC-182) |
 | `etude-monde-ouvert.md` | précision des matrices en double pour la reprojection temporelle, ombres lointaines relatives à la caméra, vernis d'humidité par cellule, météo déterministe (T-MON-2, T-MON-13) |
-| `etude-effets-visuels.md` | transparence sans ordre avec WBOIT prêt et brevet d'Activision lu par le conseil avant tout, masque de réactivité et vecteurs de mouvement des effets, champ de distance et carte du dessus pour la collision, ombre portée des effets par les froxels (T-EFX-4, T-EFX-6, T-EFX-7, T-EFX-8 ; DEC-199) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` | transparence sans ordre avec WBOIT prêt et brevet d'Activision lu par le conseil avant tout, masque de réactivité et vecteurs de mouvement des effets, champ de distance et carte du dessus pour la collision, ombre portée des effets par les froxels (T-EFX-4, T-EFX-6, T-EFX-7, T-EFX-8 ; DEC-199) |
 
 ## Pourquoi ce chantier
 
@@ -40,12 +40,12 @@ comparaison tournent sans ombres ni ciel.
 
 | Design | Contenu | Crate |
 |--------|---------|-------|
-| `ombres.md` | Ombres des lumières directionnelles, des projecteurs et des lumières ponctuelles ; découpage en distance ; mise en cache de ce qui n'a pas changé ; filtrage ; ombres de contact ; raccord prévu avec les ombres virtuelles de P10 | `t3dd_shadows` |
-| `lumiere-indirecte.md` | Premier niveau de lumière indirecte dynamique, sans rayons matériels : sondes et passes à l'écran, rebonds, occlusion ambiante, reflets ; éclairage précalculé en option pour les appareils modestes et le web ; ce qui est recalculé quand un objet bouge et ce qui ne l'est pas ; raccord prévu avec le niveau à rayons de P10 | `t3dd_indirect` |
-| `ciel-et-atmosphere.md` | Moteur de ciel : atmosphère physique à diffusion multiple, perspective aérienne, nuages volumiques, heure du jour, soleil, lune et étoiles, brouillard de hauteur et volumique, et ce que l'étude retient (météo, précipitations) ; leur contribution à l'éclairage ; ce qui est recalculé quand le soleil bouge et ce qui ne l'est pas | `t3dd_sky` |
-| `image-finale.md` | Surfaces transparentes (ordre, éclairage, interaction avec le visibility buffer et l'upscaler), exposition, tonemapping, bloom, effets d'image en option ; composition de l'image affichée | `t3dd_final_image` |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` | Ombres des lumières directionnelles, des projecteurs et des lumières ponctuelles ; découpage en distance ; mise en cache de ce qui n'a pas changé ; filtrage ; ombres de contact ; raccord prévu avec les ombres virtuelles de P10 | `t3dd_shadows` |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` | Premier niveau de lumière indirecte dynamique, sans rayons matériels : sondes et passes à l'écran, rebonds, occlusion ambiante, reflets ; éclairage précalculé en option pour les appareils modestes et le web ; ce qui est recalculé quand un objet bouge et ce qui ne l'est pas ; raccord prévu avec le niveau à rayons de P10 | `t3dd_indirect` |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` | Moteur de ciel : atmosphère physique à diffusion multiple, perspective aérienne, nuages volumiques, heure du jour, soleil, lune et étoiles, brouillard de hauteur et volumique, et ce que l'étude retient (météo, précipitations) ; leur contribution à l'éclairage ; ce qui est recalculé quand le soleil bouge et ce qui ne l'est pas | `t3dd_sky` |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` | Surfaces transparentes (ordre, éclairage, interaction avec le visibility buffer et l'upscaler), exposition, tonemapping, bloom, effets d'image en option ; composition de l'image affichée | `t3dd_final_image` |
 
-Les quatre designs sont largement indépendants (`lumiere-indirecte.md` lit ce que produisent `ombres.md` et `ciel-et-atmosphere.md` : il dit ce qu'il en attend) et peuvent être rédigés en parallèle. Le
+Les quatre designs sont largement indépendants (`docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` lit ce que produisent `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` et `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` : il dit ce qu'il en attend) et peuvent être rédigés en parallèle. Le
 découpage en crates est provisoire (DEC-015) : chaque design peut l'amender, et dit si
 une part de son système vit dans une crate de P3 par amendement validé du design
 concerné.
@@ -54,11 +54,11 @@ concerné.
 
 Le GPU de la machine de référence n'a pas d'unité dédiée aux rayons : Apple ne l'a ajoutée
 qu'à partir du M3. La lumière indirecte, l'occlusion ambiante et les reflets ne peuvent donc
-pas attendre les rayons matériels de P10. `lumiere-indirecte.md` conçoit dès P3c un niveau
+pas attendre les rayons matériels de P10. `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` conçoit dès P3c un niveau
 dynamique **sans rayons matériels** : c'est le **chemin principal** sur la machine de
 référence et sur tout appareil sans unité de rayons. P10 garde le niveau supérieur (rayons,
 rééchantillonnage, débruitage) **par-dessus** et dit ce qu'il ajoute ou remplace
-(`illumination-globale.md`). Un éclairage précalculé reste une option pour les appareils
+(`docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md`). Un éclairage précalculé reste une option pour les appareils
 modestes et pour le web.
 
 Le design doit établir : la représentation de la lumière indirecte et ce qu'elle coûte
@@ -70,8 +70,8 @@ de l'app de référence, sa lumière indirecte comprise.
 
 ## Le moteur de ciel (DEC-138, point 3)
 
-`ciel-et-atmosphere.md` vise **au moins tout ce que fait Trillion3D** (études
-`trillion3d-niveaux-de-rendu.md` et `trillion3d-lumiere-et-reflets.md`), en **plus
+`docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` vise **au moins tout ce que fait Trillion3D** (études
+`trillion3d-niveaux-de-rendu.md` et `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/009-etudes-trillion3d-lumiere-et-reflets.md`), en **plus
 puissant et moins cher**. Il propose des **options de réalisme poussé**, chacune un réglage
 par niveau de rendu (T-REG-2) : diffusion multiple, perspective aérienne, nuages
 volumiques, heure du jour et position du soleil, lune et étoiles, brouillard de hauteur et
@@ -93,7 +93,7 @@ traitement des surfaces transparentes, et ce qu'elles perdent face aux surfaces 
 
 ## Notions tirées de Trillion3D (DEC-057)
 
-L'étude `trillion3d-lumiere-et-reflets.md` décrit les passes d'une frame, les ombres et
+L'étude `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/009-etudes-trillion3d-lumiere-et-reflets.md` décrit les passes d'une frame, les ombres et
 le post-traitement de Trillion3D, avec un journal de trente-huit difficultés. Huit ont
 un test nommé ; chaque difficulté qui concerne aussi le natif reçoit ici son cas de test
 ou sa scène de non-régression (T3D-4).
@@ -105,7 +105,7 @@ liste. Ils ne se reprennent pas. Ce qui sert de notion, c'est ce que le maintene
 réglé, corrigé et testé lui-même.
 
 Chaque design déclare la valeur de ses réglages pour chaque niveau de rendu
-(`niveaux-de-rendu.md`, P3), et dit ce qui est réduit à l'export web.
+(`docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md`, P3), et dit ce qui est réduit à l'export web.
 
 ## Défauts visés
 
@@ -136,7 +136,7 @@ siennes et dit par quelle mesure il fait mieux que l'app de référence.
 | C-S1 1 M d'instances | `bench/rendu-1m-instances` | remesuré avec les ombres ; le rapport dit l'écart avec P3 |
 | CMP-1, CMP-2 | `bench/cmp-objets-dynamiques`, `bench/cmp-geometrie-massive` | première comparaison avec l'app de référence **sur image complète**, des deux côtés |
 | C-10 avance sur l'app de référence | les deux bancs `cmp-*` | sur image complète : plancher, plus d'images par seconde que l'app de référence ; cible, le double (DEC-069) |
-| C-11 qualité d'image, forme complète | les deux bancs `cmp-*` | c'est ici que se dit si l'image est plus belle : écart à l'image de référence plus faible que celui de l'app de référence, stabilité d'une image à l'autre. La référence est le rendu hors temps réel de l'app de référence (DEC-075) ; `image-finale.md` arrête la mesure d'écart et la mesure de stabilité (question O-18). C-11 ne dépend pas du rendu de référence du moteur (T-RND-18), qui ne fait que vérifier nos rendus |
+| C-11 qualité d'image, forme complète | les deux bancs `cmp-*` | c'est ici que se dit si l'image est plus belle : écart à l'image de référence plus faible que celui de l'app de référence, stabilité d'une image à l'autre. La référence est le rendu hors temps réel de l'app de référence (DEC-075) ; `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` arrête la mesure d'écart et la mesure de stabilité (question O-18). C-11 ne dépend pas du rendu de référence du moteur (T-RND-18), qui ne fait que vérifier nos rendus |
 | C-1, C-2, C-3, C-6, C-8, C-9 | — | toujours mesurés |
 
 Exemple : `examples/p3c-image` — une scène éclairée par un soleil mobile, avec ciel,
@@ -167,13 +167,13 @@ sortie à grande plage dynamique sur l'écran de la machine (T-RND-16, `[à vér
 
 ## Demandé par le design de la fenêtre (`presentation.md` §13.6, DEC-251)
 
-À `image-finale.md` : remplir le contrat de la passe finale (`presentation.md` §3.13).
+À `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` : remplir le contrat de la passe finale (`presentation.md` §3.13).
 
 ## Déroulé
 
 0. Lire `docs/specs/000-etudes/014-renderer-scene-et-culling/etudes/etude-rendu.md` (DEC-138).
-1. Écrire la spec `ombres-ciel-et-image.md` ; la relire ; remettre à jour l'étude
-   `trillion3d-lumiere-et-reflets.md` (T3D-11).
+1. Écrire la spec `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` ; la relire ; remettre à jour l'étude
+   `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/009-etudes-trillion3d-lumiere-et-reflets.md` (T3D-11).
 2. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, en parallèle, mesurer, comparer avec l'app de référence.
 4. `docs/specs/000-suivi/RAPPORT-P3c.md`, puis **STOP-chantier**.

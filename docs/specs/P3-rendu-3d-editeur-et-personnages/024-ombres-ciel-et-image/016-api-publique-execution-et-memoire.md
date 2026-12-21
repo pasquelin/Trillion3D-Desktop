@@ -6,10 +6,10 @@ Index : [Sommaire et validation](008-ombres-ciel-et-image-sommaire-et-validation
 Esquisses de signatures, pas du code. Aucun générique de type dans une API publique entre crates (D14) :
 types concrets, traits objets aux frontières froides. Les structures partagées avec les shaders sont
 **écrites en Slang et générées** en Rust (`013` §3.7), leur empreinte vérifiée au chargement, comme celles
-de `014`. Les noms `NameKey`, `define_handle!`, `ErrorCode` viennent de `core.md` ; `Component`, `Reflect`,
-`EntityRef`, `AssetRef` d'`ecs.md` ; `PassSetBuilder`, `VersionCell`, `DeclaredTexture` de `012` ;
+de `014`. Les noms `NameKey`, `define_handle!`, `ErrorCode` viennent de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; `Component`, `Reflect`,
+`EntityRef`, `AssetRef` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; `PassSetBuilder`, `VersionCell`, `DeclaredTexture` de `012` ;
 `SectionHook`, `ViewFacts`, `ViewResources`, `ViewSection` de `014` ; `BindIndex`, `TextureId`, `BufferId`
-de `gpu.md` ; `DVec2`, `DVec3`, `Vec3`, `LinearRgb` de `t3dd_math`. `LightId` est **défini ici**, dans
+de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` ; `DVec2`, `DVec3`, `Vec3`, `LinearRgb` de `t3dd_math`. `LightId` est **défini ici**, dans
 `t3dd_shadows` (DEC-349 : 024 possède ce nom) ; `015` l'emploie pour indexer sa liste gardée (DEC-325 Q-5).
 
 ### 4.1 `t3dd_shadows`
@@ -241,13 +241,13 @@ impl FinalImageModule {
 
 | Travail | Où | Quand | Synchronisation |
 |---------|----|-------|-----------------|
-| systèmes de la météo (avancer les cellules, écrire les tuiles, faire évoluer le sol, retirer) | piste du monde, systèmes ECS parallèles, au pas `weather.step_s` | seulement s'il y a une cellule, une tuile humide ou une région changée | accès déclarés (`ecs.md`) ; aucune attente |
+| systèmes de la météo (avancer les cellules, écrire les tuiles, faire évoluer le sol, retirer) | piste du monde, systèmes ECS parallèles, au pas `weather.step_s` | seulement s'il y a une cellule, une tuile humide ou une région changée | accès déclarés (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) ; aucune attente |
 | horloge céleste (directions du soleil et de la lune) | piste du monde | à chaque pas où l'heure change | idem |
-| publication des tuiles changées et des directions | publication du pas (`frame.md` §3.9) | à chaque pas qui a changé quelque chose | emplacements de frame, sans verrou |
+| publication des tuiles changées et des directions | publication du pas (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9) | à chaque pas qui a changé quelque chose | emplacements de frame, sans verrou |
 | rang des lumières, échelles, budget, versions des ombres | consommateur au point de service, avant `PlanImageTask` (même place que `SceneIntake` de `014`) | si la caméra a passé son pas, si une lumière, un réglage ou une région a changé | lecture du modèle de coût (horodatages relus en différé) |
 | faits du ciel, des nuages, du brouillard, de l'exposition | même consommateur | à chaque image demandée | — |
 | construction des contributions (sections, passes) | hors de l'image, quand un réglage ou un module change | rare | `012` la recompile en fond |
-| envoi des tuiles météo, des enregistrements d'ombre changés | anneau d'envoi de `gpu.md` | seulement les octets changés | — |
+| envoi des tuiles météo, des enregistrements d'ombre changés | anneau d'envoi de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | seulement les octets changés | — |
 
 **Aucun travail par objet.** Le processeur ne parcourt aucune liste d'objets pour les ombres (EX-2) : il ne
 voit que des lumières (`L`), des tranches, des cases et des compteurs de région.

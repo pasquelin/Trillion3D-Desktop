@@ -1,14 +1,14 @@
 # frame — 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié (partie 2/2)
 Index : [frame.md](001-frame-sommaire-et-validation.md)
 
-### Réponses aux sections « Attendu de `frame.md` »
+### Réponses aux sections « Attendu de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` »
 
-**`ecs.md`** (tour d'accord, `5734fe3`) :
+**`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`** (tour d'accord, `5734fe3`) :
 
 | # | Attente | Réponse |
 |---|---------|---------|
 | 1 | phases et points d'application | **accepté** : phases `boundary`, `simulate`, `react`, `publish` ; points d'application après `simulate` et après `react` (§3.7) |
-| 2 | base des versions par frame, versions par frame | **accepté, en pas** : la base appartient à la piste et avance, à chaque pas, du nombre de nœuds et de points d'application du graphe du pas ; elle est dans l'entrée du lot. la rétention du journal de structure est `ecs.log.retained_ticks` = `auto` = 2 × `frame.sim.max_backlog_ticks` (`ecs.md` §9, `15dd586`), un segment par pas, jamais coupé dans un pas, sous le plafond `ecs.log.max_bytes`, dérivé de `memory.allowed_bytes` : pris acte. À 120 pas par seconde (DEC-116), `max_backlog_ticks = auto` vaut 16 pas, donc 32 segments retenus : la même durée qu'à 60, deux fois plus de segments ; ce que cela donne est écrit par `ecs.md` (§9) |
+| 2 | base des versions par frame, versions par frame | **accepté, en pas** : la base appartient à la piste et avance, à chaque pas, du nombre de nœuds et de points d'application du graphe du pas ; elle est dans l'entrée du lot. la rétention du journal de structure est `ecs.log.retained_ticks` = `auto` = 2 × `frame.sim.max_backlog_ticks` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §9, `15dd586`), un segment par pas, jamais coupé dans un pas, sous le plafond `ecs.log.max_bytes`, dérivé de `memory.allowed_bytes` : pris acte. À 120 pas par seconde (DEC-116), `max_backlog_ticks = auto` vaut 16 pas, donc 32 segments retenus : la même durée qu'à 60, deux fois plus de segments ; ce que cela donne est écrit par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (§9) |
 | 3 | propagation, extraction, qui garde le précédent | **accepté et fermé** : propagation en phase `react` par `set_if_changed`, extraction en `publish`, lecture des marques réelles ; personne ne garde le précédent dans le monde (§3.9) |
 | 4 | ressource d'horloge ; placement affine (l'interpolateur reçoit les deux formes) | **accepté** : `SimClock` déclarée `changes_every_step` ; le placement affine se publie en position, rotation, échelle, et une ligne cisaillée par sa décomposition polaire avec le bit « cisaillé » ; la forme matrice exacte est à P3 (§3.9) — **fermé** |
 | 5 | `DeferredWriter` porte les commandes ; « par voie » devient « par bloc, dans l'ordre des blocs » | **accepté et fermé** : §3.7 décrit les voies par participant et les cases par bloc rangées dans le monde, sans tri ni fusion, non touchées par le point d'application, lues par `World::drain_sent_commands` au nœud 1 du pas suivant |
@@ -16,17 +16,17 @@ Index : [frame.md](001-frame-sommaire-et-validation.md)
 | 7 | `World::trim` au point de service | accepté : nœud S5 du lot de service (§3.8) |
 | §3.4 | qui crée un monde et sa piste | **tranché** : la commande qui crée un monde (`scene.open {into: new_track}`, un outil de test) demande sa piste, créée au nœud S2 du lot de service ; ce design ne déclare ni `world.create` ni `frame.track.create` (§3.8) |
 
-Ce que la passe précédente demandait à `ecs.md` est fermé : « le pas a-t-il écrit ? » est
+Ce que la passe précédente demandait à `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` est fermé : « le pas a-t-il écrit ? » est
 `World::written_in(step, executed)`, en O(types écrits), sans compteur partagé, `SimClock` non
 comptée (§3.10 ; `World::change_counter` n'existe plus) ; les sorties rangées par bloc remplacent
 le compte par tranche ; `DeferredWriter` porte les commandes ; la propagation écrit par
-`set_if_changed`. La fabrique des nœuds d'application reste à `ecs.md` (`ecs-L5`).
+`set_if_changed`. La fabrique des nœuds d'application reste à `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (`ecs-L5`).
 
-**`ordonnanceur.md`** (tour d'accord, `13a337d`, son §13) :
+**`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`** (tour d'accord, `13a337d`, son §13) :
 
 | # | Attente | Réponse |
 |---|---------|---------|
-| 1 | lot possédé ; la suite des barrières d'un pas | **accepté** ; la suite est **confirmée et complétée** en §3.7 (lecture partagée de la frontière, phase `react` et son point d'application, échange des sorties rangées au bilan). Forme du port : une référence `&'static` demande une donnée statique (un seul moteur par processus) ou une fuite volontaire, interdite (`07-conventions-rust.md`) ; le port est inscrit une fois comme possession partagée d'infrastructure, `Scheduler::register_port(Arc<dyn CompletionPort>) -> PortId`, comme la part du stockage de `ecs.md` (tranché, point 9) |
+| 1 | lot possédé ; la suite des barrières d'un pas | **accepté** ; la suite est **confirmée et complétée** en §3.7 (lecture partagée de la frontière, phase `react` et son point d'application, échange des sorties rangées au bilan). Forme du port : une référence `&'static` demande une donnée statique (un seul moteur par processus) ou une fuite volontaire, interdite (`07-conventions-rust.md`) ; le port est inscrit une fois comme possession partagée d'infrastructure, `Scheduler::register_port(Arc<dyn CompletionPort>) -> PortId`, comme la part du stockage de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (tranché, point 9) |
 | 2 | le conducteur n'est pas un worker | accepté |
 | 3 | classe `Critical` | accepté |
 | 4 | bilan par le nœud de bilan, en `&mut` | accepté : c'est le nœud 10 |
@@ -40,7 +40,7 @@ le compte par tranche ; `DeferredWriter` porte les commandes ; la propagation é
 | 12 | l'emplacement de frame et ses lecteurs parallèles | accepté sous cette forme : l'emplacement reste dans l'entrée possédée ; les tâches parallèles n'y touchent pas ; elles écrivent dans un `BlockOutput` tenu depuis la construction, que le nœud exclusif de bilan échange contre les voies (§3.6, §3.9) ; dans le lot d'image, un nœud exclusif prend les emplacements, les nœuds parallèles tiennent l'état de l'interpolateur depuis leur construction |
 | §3.19 | déclaration d'occupation | le conducteur déclare `CoreOccupancy::Sleeping` (§3.5) |
 
-**Demandes faites à `ordonnanceur.md`, toutes acceptées (`13a337d`)** : (a) la fin anticipée :
+**Demandes faites à `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, toutes acceptées (`13a337d`)** : (a) la fin anticipée :
 `ExclusiveOutcome::EndRun`, permis à tout nœud exclusif, entrée rendue avec
 `RunOutcome::Ended { node, steps_completed }` (§3.7) ; (b) l'enchaînement sans sommeil par
 l'emplacement de suite du worker, `task.chain_exclusive` (§3.7) ; (c) la table de graphes qui
@@ -50,7 +50,7 @@ base de versions : `run_graph_owned(slot, band, version_base, input, port)` et
 `task.batch_budget_fraction` et `task.background_step_budget_fraction` (§3.5) ; (f)
 `Scheduler::register_port(Arc<dyn CompletionPort>) -> PortId` (point 9).
 
-**`reglages.md`** (seconde passe, `89b2829`) :
+**`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`** (seconde passe, `89b2829`) :
 
 | # | Attente | Réponse |
 |---|---------|---------|
@@ -61,16 +61,16 @@ base de versions : `run_graph_owned(slot, band, version_base, input, port)` et
 | — | le pas où une nouvelle cadence prend effet | **tranché** (§3.3), dans la forme de `reglages.md` : `frame.sim.rate_hz` se déclare `reload(resource("track_clock"))` ; le nœud S6 du lot de service de la piste pose la nouvelle ancre, recharge l'anneau avec les défauts `auto` dérivés recalculés, et la nouvelle cadence vaut **à partir du premier pas qui suit ce lot**, relevé pour le rejeu. `frame.sim.step_mode` reste `next_boundary` (ancre posée par le bilan du pas k) |
 | — | `nom@piste` n'est qu'une adresse ; `scope = track` | accepté : `frame.sim.rate_hz`, `frame.sim.step_mode`, `frame.time_scale` et les autres réglages par monde sont `scope = track` (§9) |
 
-**`commandes.md`** (troisième passe, `1125d30`) : ses huit réponses sont prises. La frontière en
+**`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`** (troisième passe, `1125d30`) : ses huit réponses sont prises. La frontière en
 deux nœuds — **écriture exclusive, puis lecture partagée** — est retenue (§3.7, nœuds 1 et 2) ;
 `applied_at_tick` et `track` dans l'enveloppe ; budget en millièmes du pas
 (`command.boundary_budget_permille`, 30) pour les seules commandes des surfaces, passé avec
 `command.busy_retry_permille` dans `BoundaryInput::budget`, que le nœud 1 remplit depuis la
 version de réglages appliquée au monde de la piste (§3.7) ; `CommandSender` =
-`DeferredWriter::send` de `ecs.md` ; script daté par numéro de pas ; `frame.set_fixed_step` retiré ;
+`DeferredWriter::send` de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; script daté par numéro de pas ; `frame.set_fixed_step` retiré ;
 commandes globales exécutées dans le lot de service, sur les workers (point 2, tranché).
 
-**`core.md`** (troisième passe, `428e254`) : **confirmé par écrit** — `start`, `stop`, `trim` et
+**`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`** (troisième passe, `428e254`) : **confirmé par écrit** — `start`, `stop`, `trim` et
 `settings_changed` acceptés à la frontière et exécutés au point de service suivant comme tâches de
 service sur les workers, jamais sur le thread du conducteur, chacune avec un `ServiceContext` qui
 prête le `&mut World` des pistes rentrées qu'elle touche ; la forme en est le lot de service de
@@ -78,7 +78,7 @@ prête le `&mut World` des pistes rentrées qu'elle touche ; la forme en est le 
 réveil du journal conditionné à « la boucle est au repos » (point 4). Accepté : la pression relue
 toutes les 10 s au repos.
 
-**`scene.md`** (seconde passe, `35b7bf8`, « Attendu de `frame.md` » et sa réponse) :
+**`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`** (seconde passe, `35b7bf8`, « Attendu de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` » et sa réponse) :
 
 | # | Attente | Réponse |
 |---|---------|---------|
@@ -86,11 +86,11 @@ toutes les 10 s au repos.
 | 2 | créer une piste à l'ouverture (`into: new_track`), la retirer à la fermeture | **accepté** : nœud S2, piste créée en pause, relancée par `scene.load.resume` (`at_end` ou `never`), jamais pour une piste d'édition ; retirée au retour de son monde (§3.8) |
 | 3 | la frontière donne `&mut World` à `EditCtx` ; une édition au pas k est visible des systèmes du pas k | **confirmé** : le nœud 1 est exclusif et tient le monde ; les petites projections s'y font ; les systèmes du pas k viennent après lui (§3.7) |
 
-**Un écrivain par donnée pour un document** (point 12) : réponse de `scene.md` prise (§3.8) — la
+**Un écrivain par donnée pour un document** (point 12) : réponse de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` prise (§3.8) — la
 frontière de la piste d'édition ou son nœud S4, jamais S2 ; les paquets vers les autres mondes
 comme suites internes dans leur file datée.
 
-**`presentation.md`, `renderer.md`, `gpu.md` (P2, P3)** : cadence de l'écran, instant de
+**`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (P2, P3)** : cadence de l'écran, instant de
 présentation prévu et événement de changement d'écran (§3.9) ; attente du conducteur sur un thread
 dédié ; entrées datées au nœud 1 ; présentation tardive ; voies allouées visibles par la carte
 graphique ; indice d'instance ; nuanceur qui interpole ; C-6, C-7 et leur banc ; le fait « fenêtre
@@ -181,12 +181,12 @@ durée de rattrapage de 67 ms, qui était une lecture à confirmer, est tranché
    7 pas pour le fondu de la présentation tardive (33 × 120 ÷ 1 000 = 3,96). La règle retenue, au §9,
    est donc l'arrondi au plus proche, au moins 1 pas, qui rend exactement les valeurs décidées.
 
-### Exigence pour `export-web.md` (P8b), DEC-116
+### Exigence pour `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` (P8b), DEC-116
 
 Le mainteneur : la cadence du web « doit s'adapter à la puissance du moteur web et du
 navigateur ». L'export web ne fixe donc ni 120 ni 60.
 
-**Ce que `export-web.md` doit faire.**
+**Ce que `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` doit faire.**
 
 1. Choisir la cadence des pas de la sortie web selon ce que tiennent le moteur web (Trillion3D,
    dont la physique avance aujourd'hui à 1/60 s, `trillion3d-export-web.md` §4.4) et le
@@ -225,7 +225,7 @@ cadence. Comment l'export le traite :
   ou rejoué à sa cadence d'origine en `as_fast_as_possible` si la cible le peut ; jamais
   converti en silence ;
 - une partie en réseau entre natif et web se joue à **une** cadence, celle de la session, que tous
-  les pairs prennent ; une sortie qui ne la tient pas le dit avant la partie (`export-web.md` et le
+  les pairs prennent ; une sortie qui ne la tient pas le dit avant la partie (`docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` et le
   design du réseau la tranchent) ;
 - le rapport d'export liste le code de jeu qui compte en pas (`WakeAt::after`, compteurs de pas)
   et conseille la durée ;
@@ -253,7 +253,7 @@ cadence. Comment l'export le traite :
   depuis DEC-224 (67 et 33 ms, convertis en pas à la cadence) ; leurs valeurs ne sont pas mesurées :
   TM-F5 (`bench/frame-pipeline`, aucun saut de τ à 60, 120, 144 et 240 Hz ; `bench/latence`,
   P2).
-- Le nœud exclusif, le réarmement, la fin anticipée et l'enchaînement sans sommeil : leur faisabilité est montrée par les essais de `ordonnanceur.md` (`r1-essai`, `chain-essai`, `13a337d`), pas par un essai de ce design ; leurs coûts, dont celui d'un pas vide, ne sont mesurés par aucun banc.
+- Le nœud exclusif, le réarmement, la fin anticipée et l'enchaînement sans sommeil : leur faisabilité est montrée par les essais de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (`r1-essai`, `chain-essai`, `13a337d`), pas par un essai de ce design ; leurs coûts, dont celui d'un pas vide, ne sont mesurés par aucun banc.
 - L'interpolation dans le nuanceur et la reconstruction des positions hautes et basses sur la carte
   graphique : conçues, non essayées (P3). Les parties haute et basse sont une technique publiée
   (§8), lue à travers sa copie archivée et des résumés, pas en entier ; l'interpolation par la
@@ -263,8 +263,8 @@ cadence. Comment l'export le traite :
 
 #### Précisions de conception
 
-- (A21.19) **Question ouverte, pour `ecs.md` : le saut des enfants.** Les enfants d'un parent qui saute changent de place sans bit de saut, et l'image les fait glisser à travers le monde (l'arme d'un personnage qui réapparaît). La propagation doit-elle transmettre le saut aux descendants qu'elle recalcule ? D'ici à une réponse, ils glissent : c'est un défaut d'affichage seulement, jamais un faux résultat de la simulation. À trancher avant le premier étage qui dessine des objets composés (P3).
+- (A21.19) **Question ouverte, pour `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` : le saut des enfants.** Les enfants d'un parent qui saute changent de place sans bit de saut, et l'image les fait glisser à travers le monde (l'arme d'un personnage qui réapparaît). La propagation doit-elle transmettre le saut aux descendants qu'elle recalcule ? D'ici à une réponse, ils glissent : c'est un défaut d'affichage seulement, jamais un faux résultat de la simulation. À trancher avant le premier étage qui dessine des objets composés (P3).
 
-- (A55.12) **Ce qui n'est pas sûr.** (a) **Les voies ne sont pas encore des tampons que la carte lit.** Le §3.9 promet deux chemins (mémoire partagée : les voies sont des tampons visibles par la carte, alloués par P2 ; mémoire séparée : une copie par pas) ; aujourd'hui les voies sont des `FrameBuffer` du processeur, et aucun lot écrit ne les fait allouer par `gpu`. Ce lot donne au consommateur **les tampons eux-mêmes, sans copie** ; tant qu'ils ne sont pas visibles par la carte, le renderer les envoie par son anneau d'envoi (une copie par pas, jamais par image, des seules fiches changées) : à dire à `renderer.md` et au lot qui branchera l'allocation des voies par `gpu`, que ce lot n'écrit pas. (b) **La forme exacte de `ChannelOut`** dépend de la façon dont un module donne ses systèmes de publication au gabarit du pas (`StepSystem`) : écrite ici par son besoin (une case par bloc, échangée au nœud 10), écrite par le lot `frame-canaux-modules` (A56.1). (c) **Plusieurs cartes et plusieurs preneurs** : refusés par conflit (A55.5 (b)) jusqu'au design qui en a besoin
+- (A55.12) **Ce qui n'est pas sûr.** (a) **Les voies ne sont pas encore des tampons que la carte lit.** Le §3.9 promet deux chemins (mémoire partagée : les voies sont des tampons visibles par la carte, alloués par P2 ; mémoire séparée : une copie par pas) ; aujourd'hui les voies sont des `FrameBuffer` du processeur, et aucun lot écrit ne les fait allouer par `gpu`. Ce lot donne au consommateur **les tampons eux-mêmes, sans copie** ; tant qu'ils ne sont pas visibles par la carte, le renderer les envoie par son anneau d'envoi (une copie par pas, jamais par image, des seules fiches changées) : à dire à `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` et au lot qui branchera l'allocation des voies par `gpu`, que ce lot n'écrit pas. (b) **La forme exacte de `ChannelOut`** dépend de la façon dont un module donne ses systèmes de publication au gabarit du pas (`StepSystem`) : écrite ici par son besoin (une case par bloc, échangée au nœud 10), écrite par le lot `frame-canaux-modules` (A56.1). (c) **Plusieurs cartes et plusieurs preneurs** : refusés par conflit (`002-architecture-conducteur-et-lots.md` A55.5 (b)) jusqu'au design qui en a besoin
 
 - (A58.21) **Le cas rare « `lane_mut` et `ChannelOut` sur un même canal dans un même pas »** est traité : la voie ouverte à la main est une voie à elle, jamais celle d'un écrivain ; elle garde le rang de son ouverture dans le pas, et les voies des écrivains gardent leur ordre

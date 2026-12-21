@@ -8,7 +8,7 @@ Index : [etude-arbres.md](002-etudes-etude-arbres.md)
 | Outil | Ce qu'il offre | Source | Limite relevée |
 |---|---|---|---|
 | L'app de référence, éditeur de végétation procédurale (PVE) | graphe de nœuds : croissance, semis de graines, maillage, palette de feuillage, export avec données de vent ; préréglages d'espèces | doc PVE 5.8 (2026-12-15) | expérimental ; assets de 5.7 illisibles en 5.8 ; « âge » en cycles, pas de taille réelle ; export figé |
-| L'app de référence, mode Foliage | peinture, effacement, règles de pente, d'altitude, de couche, de collision, remplissage | spec `terrain-et-vegetation.md` (Flux E) | un composant par type et par cellule ; aperçu du coût absent |
+| L'app de référence, mode Foliage | peinture, effacement, règles de pente, d'altitude, de couche, de collision, remplissage | spec `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/020-terrain-et-vegetation-sommaire-et-validation.md` (Flux E) | un composant par type et par cellule ; aperçu du coût absent |
 | Le PCG de l'app de référence | graphe, GPU en bêta ; interopérabilité d'assemblages | docs PCG et assemblages | instances GPU sans collision, rayons, HLOD (étude de l'herbe) |
 | SpeedTree (modeleur et SDK) | arbres paramétriques, saisons, vents, exports vers les moteurs ; Unity en a le SDK d'exécution | docs SpeedTree Runtime SDK 10 et modeleur 10 | outil payant ; le vent dépend du moteur ; aucune table de tailles réelles |
 | Unity, terrain et SpeedTree | arbres peints, groupes de niveaux de détail, GPU Resident Drawer | docs Unity 6 | fondu animé qui coûte ou ne marche pas avec le dessin GPU ; ombre coupée à la main |
@@ -77,16 +77,16 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 
 | Design (nom visé) | Section | Ce qu'il doit prévoir |
 |---|---|---|
-| `vegetation.md` | tout | le module `grove`, la **table d'espèces**, le **peuplement statistique**, les représentations R0 à R4, le **budget commun** avec `sward` |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/026-vegetation-arbres-placement-et-lointain.md` | tout | le module `grove`, la **table d'espèces**, le **peuplement statistique**, les représentations R0 à R4, le **budget commun** avec `sward` |
 | `terrain.md` | champs d'entrée | **graine par cellule**, hauteur ≥ 16 bits, poids de couche par **espèce**, pente |
-| `gpu.md`, `renderer.md` | tampon de surfaces, tri | drapeau « feuille mince », couleur de transmission, **vecteur de mouvement exact d'os**, un dessin indirect par représentation, masque « géométrie fine » |
-| `ombres.md` | couches d'ombre | couche figée **par pose de repos** pour arbres, invalidation quantifiée |
-| `vent.md` ou `monde.md` | vent du monde | un seul champ de vent, **hiérarchie** au consommateur ; rafales à l'horloge du monde |
-| `physique.md` | interaction | **champ de déformation partagé**, volume de contact du personnage, abattage (sous-squelette, souche) |
-| `assets.md`, `streaming.md` | pièces et arbres | **pièces partagées**, mémoire par arbre, import d'un arbre avec **échelle réelle déclarée** et squelette |
-| `editeur.md` | panneaux | les 16 points de la partie 6 ; **composants** (DEC-265) |
+| `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` | tampon de surfaces, tri | drapeau « feuille mince », couleur de transmission, **vecteur de mouvement exact d'os**, un dessin indirect par représentation, masque « géométrie fine » |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` | couches d'ombre | couche figée **par pose de repos** pour arbres, invalidation quantifiée |
+| `vent.md` ou `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` | vent du monde | un seul champ de vent, **hiérarchie** au consommateur ; rafales à l'horloge du monde |
+| `docs/specs/P5-physique/027-physique/009-physique-sommaire-et-validation.md` | interaction | **champ de déformation partagé**, volume de contact du personnage, abattage (sous-squelette, souche) |
+| `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md`, `streaming.md` | pièces et arbres | **pièces partagées**, mémoire par arbre, import d'un arbre avec **échelle réelle déclarée** et squelette |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` | panneaux | les 16 points de la partie 6 ; **composants** (DEC-265) |
 | `usages-hors-jeu` | cinéma | export `PointInstancer` **non aplati** ; rendu image par image |
-| `reglages.md` | profils | REG-11 pour `grove.*` ; table d'espèces comme donnée |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | profils | REG-11 pour `grove.*` ; table d'espèces comme donnée |
 
 ## 9. Où le reste se range dans le plan
 
@@ -102,7 +102,7 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 | P6 (usages hors jeu) | export USD non aplati |
 | P10 (qualité haute) | le chemin cinéma : rayons sur grappes, TLAS partitionnée, micro-cartes d'opacité, accumulation |
 
-## 10. Proposition pour la spec `terrain-et-vegetation.md`
+## 10. Proposition pour la spec `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/020-terrain-et-vegetation-sommaire-et-validation.md`
 
 Cette section est une **proposition** : la spec n'est pas modifiée. Elle est écrite pour être reprise par l'agent qui conduit. Ajouts au format de la spec ; les identifiants sont provisoires (`A` pour arbres) pour ne pas heurter la numérotation en cours.
 
@@ -145,7 +145,7 @@ Cette section est une **proposition** : la spec n'est pas modifiée. Elle est é
 
 ### 10.4 Barre à dépasser (section 13, complément)
 
-**Arbres et buissons (2026-12-15, `etude-arbres.md`).** À égaler au minimum : feuillage sans carte ni niveau à la main (voxels), assemblages (29 Mo pour un arbre de 41 millions de triangles), 100 000 os en 0,1 ms, fondu stochastique, chaîne de création de bout en bout (graphe, export, vent). À dépasser : géométrie opaque par défaut ; assemblages à deux couches partagés avec valeur par instance ; vent avec champ proche et collision ; tri GPU sans parcours processeur ; taille réelle garantie ; interface de coût en direct.
+**Arbres et buissons (2026-12-15, `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/002-etudes-etude-arbres.md`).** À égaler au minimum : feuillage sans carte ni niveau à la main (voxels), assemblages (29 Mo pour un arbre de 41 millions de triangles), 100 000 os en 0,1 ms, fondu stochastique, chaîne de création de bout en bout (graphe, export, vent). À dépasser : géométrie opaque par défaut ; assemblages à deux couches partagés avec valeur par instance ; vent avec champ proche et collision ; tri GPU sans parcours processeur ; taille réelle garantie ; interface de coût en direct.
 
 ### 10.5 Actions pilotables à ajouter (section 16)
 

@@ -4,8 +4,8 @@
 |---|---|
 | **But** | Cook incrémental adressé par contenu, génération automatique de niveaux de détail et simplification des triangles par un simplificateur à nous, formats lisibles sans désérialisation, I/O natives asynchrones, streaming par priorité, rechargement à chaud. |
 | **Specs d'entrée** | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md` |
-| **Références Trillion3D** | `trillion3d-geometrie-et-lod.md` (compilateur, format, cache, pages), `trillion3d-export-web.md` (formats que le web accepte) |
-| **Designs à produire** | `assets.md`, `io-et-streaming.md` |
+| **Références Trillion3D** | `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/002-etudes-trillion3d-geometrie-et-lod.md` (compilateur, format, cache, pages), `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/015-etudes-trillion3d-export-web.md` (formats que le web accepte) |
+| **Designs à produire** | `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md`, `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P3d validé ; s'appuie sur P1 (document de scène), P3 (rendu), P3b (éditeur) |
 
@@ -15,33 +15,33 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
-| `etude-assets-streaming.md` | identité, cuisson hermétique, cache d'équipe, conteneur à blocs de 64 Kio, textures natives avec RDO, interface de lecture unique, gestionnaire de résidence, texture virtuelle à deux chemins, rétroaction, rechargement à chaud (T-IO-3 à T-IO-11, DEC-167) |
+| `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md` | identité, cuisson hermétique, cache d'équipe, conteneur à blocs de 64 Kio, textures natives avec RDO, interface de lecture unique, gestionnaire de résidence, texture virtuelle à deux chemins, rétroaction, rechargement à chaud (T-IO-3 à T-IO-11, DEC-167) |
 | `etude-p1-commandes-reglages-scene.md` | choix du format cuit sur mesures (T-DOC-7, DEC-154) |
-| `etude-matieres-eclairage.md` | cuisson des brins de cheveux, cartes dérivées, tables de matière, décalques cuits |
-| `etude-ombres.md` | invalidation des ombres par flux de maillages |
-| `etude-pnj-navigation.md` | cuisson des tuiles de navigation avec le cuit du monde, lecture asynchrone des tuiles (T-IA-4) |
-| `etude-physique.md` | cuisson des formes (enveloppes convexes, maillages à arbre précalculé), des graphes de support de destruction et des carreaux de collision du terrain (T-PHY-3, T-PHY-13) |
-| `etude-animation.md` | cuisson du codec de clips, des os correctifs, des visèmes et des contacts de pied ; reciblage au cook (T-ANI-1, T-ANI-6, T-ANI-8, T-ANI-13) |
-| `etude-usages-hors-jeu.md` | import glTF, USD, STEP et IFC, tessellation NURBS depuis la source exacte conservée, métadonnées de BIM, 3D Tiles ; licences contre `deny.toml` (T-CAO-1 à T-CAO-6, T-NON-20 ; DEC-182, DEC-183) |
-| `etude-audio.md` | transcodage Opus au cook, segments audio dans le conteneur, sondes acoustiques cuites, paramètres modaux, matériaux acoustiques (T-AUD-5, T-AUD-8) |
-| `etude-interface-jeu.md` | polices, icônes, courbes de glyphes cuites, tables de messages de localisation (T-UI-3, T-UI-10) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md` | cuisson des brins de cheveux, cartes dérivées, tables de matière, décalques cuits |
+| `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` | invalidation des ombres par flux de maillages |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` | cuisson des tuiles de navigation avec le cuit du monde, lecture asynchrone des tuiles (T-IA-4) |
+| `docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` | cuisson des formes (enveloppes convexes, maillages à arbre précalculé), des graphes de support de destruction et des carreaux de collision du terrain (T-PHY-3, T-PHY-13) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/002-etudes-etude-animation.md` | cuisson du codec de clips, des os correctifs, des visèmes et des contacts de pied ; reciblage au cook (T-ANI-1, T-ANI-6, T-ANI-8, T-ANI-13) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | import glTF, USD, STEP et IFC, tessellation NURBS depuis la source exacte conservée, métadonnées de BIM, 3D Tiles ; licences contre `deny.toml` (T-CAO-1 à T-CAO-6, T-NON-20 ; DEC-182, DEC-183) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` | transcodage Opus au cook, segments audio dans le conteneur, sondes acoustiques cuites, paramètres modaux, matériaux acoustiques (T-AUD-5, T-AUD-8) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/025-etudes-etude-interface-jeu.md` | polices, icônes, courbes de glyphes cuites, tables de messages de localisation (T-UI-3, T-UI-10) |
 | `etude-monde-ouvert.md` | paquet par cellule, descripteurs légers en mémoire projetée, clé de contenu des règles de génération, cuisson des tuiles de hauteur et de navigation, format des écarts de sauvegarde, décodeur 3D Tiles (T-MON-6, T-MON-7, T-MON-15, T-MON-18) |
-| `etude-effets-visuels.md` | cuisson des flipbooks à textures de mouvement et cartes de lumière, des explosions héros précalculées et des décalques cuits dans la texture virtuelle (T-EFX-11, T-EFX-13, T-EFX-16 ; DEC-202) |
-| `etude-code-de-jeu.md` | rechargement par poignées des données de jeu (cartes d'entrées, définitions d'objets, graphes de dialogue et de quêtes), interface de stockage de sauvegarde par plateforme derrière un format d'octets unique (T-JEU-1, T-JEU-19 ; DEC-203, DEC-205) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` | cuisson des flipbooks à textures de mouvement et cartes de lumière, des explosions héros précalculées et des décalques cuits dans la texture virtuelle (T-EFX-11, T-EFX-13, T-EFX-16 ; DEC-202) |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/002-etudes-etude-code-de-jeu.md` | rechargement par poignées des données de jeu (cartes d'entrées, définitions d'objets, graphes de dialogue et de quêtes), interface de stockage de sauvegarde par plateforme derrière un format d'octets unique (T-JEU-1, T-JEU-19 ; DEC-203, DEC-205) |
 | `etude-editeur.md` | index persistant incrémental lu sur instantané, cache d'import partagé par empreinte, vignettes en fond, projet utilisable avant la fin de l'indexation (T-EDI-10 ; DEC-210) |
-| `etude-export-web.md` | les deux chemins : cuisson d'un jeu de textures universel (Basis) en plus du natif, manifeste lisible sans système de fichiers ; chemin 2 : unités adressées par contenu, cache reconstruisible ; brevets de chargement en flux lus par le conseil avant le design (T-WEB-5, T-WEB-15, T-WEB-16, T-NON-69, T-NON-71 ; DEC-214, DEC-215) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/002-etudes-etude-export-web.md` | les deux chemins : cuisson d'un jeu de textures universel (Basis) en plus du natif, manifeste lisible sans système de fichiers ; chemin 2 : unités adressées par contenu, cache reconstruisible ; brevets de chargement en flux lus par le conseil avant le design (T-WEB-5, T-WEB-15, T-WEB-16, T-NON-69, T-NON-71 ; DEC-214, DEC-215) |
 
 ## Designs et crates
 
 | Design | Contenu | Crates |
 |--------|---------|--------|
-| `assets.md` | Identité des assets, formats runtime, import, cook incrémental adressé par contenu, graphe de dépendances, rechargement à chaud, génération des niveaux de détail et simplification des triangles au cook | `t3dd_asset`, `t3dd_import`, `t3dd_cook` |
-| `io-et-streaming.md` | I/O asynchrones natives, décompression, chargement sans blocage, streaming par distance et visibilité, budgets mémoire | `t3dd_io`, `t3dd_streaming` |
+| `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` | Identité des assets, formats runtime, import, cook incrémental adressé par contenu, graphe de dépendances, rechargement à chaud, génération des niveaux de détail et simplification des triangles au cook | `t3dd_asset`, `t3dd_import`, `t3dd_cook` |
+| `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md` | I/O asynchrones natives, décompression, chargement sans blocage, streaming par distance et visibilité, budgets mémoire | `t3dd_io`, `t3dd_streaming` |
 
 ## Notions tirées de Trillion3D (DEC-057)
 
 Le compilateur d'assets de Trillion3D est en Rust, déterministe, à cache adressé par
-contenu : ces idées valent pour le natif, et `assets.md` dit ce qu'il en retient. Ce
+contenu : ces idées valent pour le natif, et `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` dit ce qu'il en retient. Ce
 n'est pas un plafond : le pipeline natif vise plus haut (`docs/regles/11-trillion3d.md`).
 Son code ne s'importe pas tel quel : le simplificateur de maillages et la forme de la
 hiérarchie de clusters de sa crate de géométrie sont repris de l'app de référence et se reconçoivent
@@ -57,7 +57,7 @@ préparée pour Trillion3D Desktop ne s'importe pas telle quelle dans Trillion3D
 Le cook produit, pour chaque maillage, ses **niveaux de détail classiques** : génération
 automatique d'une chaîne de maillages de plus en plus simples, et simplification des
 triangles par **un simplificateur à nous**. Celui que Trillion3D tient de l'app de référence ne se reprend
-pas (DEC-071) : `assets.md` en conçoit un, avec ses attributs (normales, coordonnées de
+pas (DEC-071) : `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` en conçoit un, avec ses attributs (normales, coordonnées de
 texture, os et poids de peau), ses arêtes verrouillées, son erreur mesurée en pixels, et le
 dit par la mesure (qualité à nombre de triangles égal, durée du cook). Il sert :
 
@@ -75,9 +75,9 @@ un défaut (règle n°4), et la chaîne produite se lit sans désérialisation.
 
 Le premier éditeur existe depuis P3b : ce chantier y livre son panneau. Ici : le navigateur d'assets, l'import par glisser-déposer, l'état du cook et du streaming, les dépendances d'un asset. Chaque design le décrit dans sa section « Dans l'éditeur », et chaque action du panneau est une commande (règle n°3).
 
-`io-et-streaming.md` et `assets.md` raccordent aussi le socle d'interface au pipeline : en P3b, `t3dd_ui` chargeait ses polices et ses images sans lui. Si ce raccord change `t3dd_ui`, il passe par un amendement validé de `interface-de-jeu.md`.
+`docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md` et `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` raccordent aussi le socle d'interface au pipeline : en P3b, `t3dd_ui` chargeait ses polices et ses images sans lui. Si ce raccord change `t3dd_ui`, il passe par un amendement validé de `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md`.
 
-Le format cuit d'une scène se conçoit ici, à partir du document de scène de P1 (`scene.md`, DEC-066).
+Le format cuit d'une scène se conçoit ici, à partir du document de scène de P1 (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, DEC-066).
 
 ## Défauts visés
 
@@ -104,7 +104,7 @@ interface.
 | Critère | Banc | Remarque |
 |---------|------|----------|
 | C-S2 chargement du niveau de référence | `bench/chargement-niveau` | < 2 s depuis le SSD interne, cache système vidé |
-| Durée d'un recook après modification d'un asset | `bench/cook-incremental` | chiffre publié ; seuil proposé dans `assets.md` |
+| Durée d'un recook après modification d'un asset | `bench/cook-incremental` | chiffre publié ; seuil proposé dans `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` |
 | C-3 zéro compilation de pipeline | `bench/chargement-niveau` | après la fin du chargement |
 | CMP-3, premier volet | `bench/cmp-traversee` | la traversée complète vient en P6 |
 | C-10 avance sur l'app de référence | `bench/cmp-traversee` | plancher : plus d'images par seconde que l'app de référence ; cible : le double. Lu face au C-11 de P3c : ce chantier ne change pas l'image (DEC-074) |
