@@ -5912,7 +5912,9 @@ mod tests {
         // A temporary a cut write left beside it, its lock unknown on this disk: an orphan, removed.
         // The fault: its lock refused, every later write of the file failed.
         let orphan_name = temporary_name("layout.toml", &batch_name_of(1, 1));
-        let orphan = file.sibling(&orphan_name).ok_or("a temporary beside the file")?;
+        let orphan = file
+            .sibling(&orphan_name)
+            .ok_or("a temporary beside the file")?;
         storage.inner.write(&orphan, b"cut").map_err(io)?;
         let mut calls = StorageCalls::immediate(&storage);
         replace_file_without_copy(

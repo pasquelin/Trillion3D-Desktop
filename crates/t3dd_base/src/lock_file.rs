@@ -69,22 +69,12 @@ const NO_LOCKS_AVAILABLE: i32 = 77;
 #[cfg(any(target_os = "illumos", target_os = "solaris"))]
 const NO_LOCKS_AVAILABLE: i32 = 46;
 
-/// Fixed (standard): `ENOTSUP`, "operation not supported", on Apple's systems: the answer of a
-/// network share (SMB, AFP, NFS without its lock service) to a lock. The standard library names
-/// unsupported only `EOPNOTSUPP` there, a number of its own on Apple's systems alone.
-#[cfg(target_vendor = "apple")]
-const NOT_SUPPORTED_HERE: i32 = 45;
-
-/// The system's errors of a lock that the file system does not keep, beside those the standard
-/// library names unsupported.
-#[cfg(target_vendor = "apple")]
-pub const NO_LOCK_ERRORS: &[i32] = &[NO_LOCKS_AVAILABLE, NOT_SUPPORTED_HERE];
-
 /// The system's errors of a lock that the file system does not keep, beside those the standard
 /// library names unsupported.
 #[cfg(any(
     target_os = "linux",
     target_os = "android",
+    target_vendor = "apple",
     target_os = "freebsd",
     target_os = "netbsd",
     target_os = "openbsd",
@@ -159,9 +149,10 @@ mod tests {
     #[cfg(target_vendor = "apple")]
     const SHARE_REFUSAL: i32 = 45;
 
-    /// On Apple's systems, the "operation not supported" of a network share to a lock says that
-    /// the disk keeps no lock. The fault: a share of the Finder without locks was taken for a
-    /// failure of the disk, and the preferences of the person were never written there.
+    /// On Apple's systems, the "operation not supported" of a network share to a lock (SMB, AFP,
+    /// NFS without its lock service) says that the disk keeps no lock: the standard library names
+    /// it unsupported. Kept should a toolchain name it otherwise: a share of the Finder without
+    /// locks would be taken for a failure of the disk, the preferences never written there.
     #[cfg(target_vendor = "apple")]
     #[test]
     fn a_share_without_locks_is_told_on_apple_systems() {
