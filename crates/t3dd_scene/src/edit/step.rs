@@ -476,10 +476,15 @@ impl UndoEntry for SceneStep {
         self.keys.as_slice()
     }
 
+    // Undone and redone whole at one boundary.
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
+
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         scene_document(target)?
             .revert(self)
@@ -490,7 +495,7 @@ impl UndoEntry for SceneStep {
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         scene_document(target)?
             .reapply(self)
@@ -553,13 +558,18 @@ impl UndoEntry for GestureGoesOn {
         &[]
     }
 
+    // Undone and redone whole at one boundary.
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
+
     // Recorded alone only when its gesture's step has left the history (a trim of the
     // history under its bound while the gesture went on): the document already holds the
     // values, and there is nothing of before to give back.
     fn revert(
         &self,
         _target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         Ok(UndoProgress::Done)
     }
@@ -567,7 +577,7 @@ impl UndoEntry for GestureGoesOn {
     fn reapply(
         &self,
         _target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         Ok(UndoProgress::Done)
     }

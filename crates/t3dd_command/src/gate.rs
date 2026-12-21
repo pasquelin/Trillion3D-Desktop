@@ -640,10 +640,15 @@ static BUSY: MessageTemplate = MessageTemplate::checked(
 
 /// `busy`, the delay advised `retry_after_ms`.
 fn busy_after(retry_after_ms: u64) -> CommandError {
+    busy_as(&BUSY, retry_after_ms)
+}
+
+/// `busy` said by `template`, whose one value is the delay advised `retry_after_ms`.
+fn busy_as(template: &'static MessageTemplate, retry_after_ms: u64) -> CommandError {
     CommandError::new(
         codes::BUSY,
         t3dd_base::ErrorMessage::Encoded {
-            template: &BUSY,
+            template,
             args: {
                 let mut args = t3dd_base::MessageArgs::EMPTY;
                 args.writer().write_all(&[&retry_after_ms]);
@@ -652,6 +657,21 @@ fn busy_after(retry_after_ms: u64) -> CommandError {
         },
     )
     .worth_retrying()
+}
+
+/// The template of `busy` for a call that would wait for a long undo, with the delay advised.
+static UNDO_LINE_FULL: MessageTemplate = MessageTemplate::checked(
+    "a long undo or redo holds a document this call touches, or that a call before it touches, and the calls that wait for it fill their share of the queue (`command.undo_wait_permille`); calls on other documents pass; retry in {retry_after_ms} ms",
+    &["retry_after_ms"],
+    None,
+    Some("history.list"),
+);
+
+/// `busy` for a call that touches a document another call undoes or redoes over several
+/// boundaries, the calls that wait for its end filling their share of the queue of the track: not
+/// applied, the delay of `budget` advised.
+pub(crate) fn undo_line_full(budget: crate::settings::BoundaryBudget) -> CommandError {
+    busy_as(&UNDO_LINE_FULL, budget.retry_after_ms())
 }
 
 /// `busy` for a key of request when every place of keys of its source holds a call still in

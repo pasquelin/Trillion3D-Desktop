@@ -2017,7 +2017,7 @@ mod tests {
         // A complete publication posed after the warmth: its cases already hold the rows of their
         // blocks.
         let (seen, allocations) = lot_of(&mut bench, &mut |lot| {
-            lot.resume = Some(PublishCursor::NEVER);
+            lot.set_resume(PublishCursor::NEVER);
             Ok(())
         })?;
         assert!(seen.first().is_some_and(StepSeen::complete), "{seen:?}");
@@ -2275,7 +2275,7 @@ mod tests {
         assert_eq!(gone, all);
         // A complete publication of the empty world: its head alone, which says « complete ».
         let (seen, _) = bench.play::<Glows>(1, |lot| {
-            lot.resume = Some(PublishCursor::NEVER);
+            lot.set_resume(PublishCursor::NEVER);
             Ok(())
         })?;
         let step = seen.first().ok_or("a step")?;
@@ -2655,7 +2655,7 @@ mod tests {
         assert_eq!(seen.first().map(StepSeen::rows), Some(vec![index]));
         // The slot that held that step was taken back: the lot carries the resume, nothing moves.
         let (seen, _) = bench.play::<Glows>(1, |lot| {
-            lot.resume = Some(PublishCursor::at(WorldVersion(resume.0.saturating_sub(1))));
+            lot.set_resume(PublishCursor::at(WorldVersion(resume.0.saturating_sub(1))));
             Ok(())
         })?;
         assert_eq!(
@@ -2917,7 +2917,7 @@ mod tests {
             StepSystem::core(&READS_SINCE),
         ])?;
         let _ = bench.play::<Glows>(1, |lot| {
-            lot.resume = Some(through);
+            lot.set_resume(through);
             Ok(())
         })?;
         assert_eq!(SINCE_SEEN.load(Ordering::Relaxed), 2, "since() is None");
@@ -2939,7 +2939,7 @@ mod tests {
         let resume = PublishCursor::at(bench.lot()?.world.version());
         bench.replace(&[StepSystem::core(&WRITE_GLOWS)])?;
         let (seen, _) = bench.play::<Glows>(1, |lot| {
-            lot.resume = Some(resume);
+            lot.set_resume(resume);
             Ok(())
         })?;
         let step = seen.first().ok_or("a step")?;

@@ -79,7 +79,7 @@ le runtime autant que l'éditeur, sûr par défaut.
 
 ## Points à trancher dans le design (pas ici)
 
-Ce fichier fixe l'exigence, pas l'architecture. Le design `commandes.md` devra trancher,
+Ce fichier fixe l'exigence, pas l'architecture. Le design de la spec `P1-coeur-du-moteur/007-commandes-et-pilotage/` devra trancher,
 documentation à jour à l'appui :
 
 - la forme de la déclaration d'une commande (macro dérivée, schéma généré) ;

@@ -8,7 +8,8 @@ model: opus
 # conformité
 
 Tu relis un document ou un lot de code face aux règles. Tu rends une liste d'écarts. Tu ne corriges pas à la place de l'auteur.
-Lis `AGENTS.md` (règles communes), puis cette fiche.
+`AGENTS.md` est déjà dans ton contexte ; s'il n'y est pas, lis-le, puis cette fiche.
+Lis chaque fichier de règles en entier : si un outil coupe la lecture, lis-le par morceaux.
 Les questions de relecture par type de document : `docs/regles/18-details-des-roles.md`, section « conformité ». Lis la partie de ton cas.
 
 ## Tu lis

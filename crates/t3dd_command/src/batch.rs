@@ -22,7 +22,7 @@ use crate::endpoint::{CallSource, Grants};
 use crate::envelope::{Envelope, Warnings};
 use crate::error::{CommandError, built};
 use crate::gate::{CallRequest, CallTicket};
-use crate::history::{HistoryStore, OpenDocuments};
+use crate::history::{HistoryStore, OpenDocuments, StepPlace};
 use crate::ids::{BatchId, DocumentId, StepGroup, StepScope};
 use crate::registry::Registry;
 use crate::settings::{LiveSettings, names};
@@ -191,6 +191,9 @@ pub struct BatchStepResult {
     /// The code of its error, when failed.
     #[reflect(trusted)]
     pub error: String,
+    /// What its error says, when failed.
+    #[reflect(untrusted)]
+    pub message: String,
     /// Its result, JSON.
     #[reflect(untrusted)]
     pub result: String,
@@ -506,6 +509,10 @@ fn check_step(
         Entry::Control(_) | Entry::Destroy(_) => !atomic,
         Entry::External(_) | Entry::Persist(_) | Entry::Background { .. } | Entry::Play(_) => false,
     };
+    // Atomic, a batch with a long edit fails whatever: refused here, before any step applies.
+    if atomic && decl.is_long_edit() {
+        return Err(too_long_in_batch(decl.name, decl.name));
+    }
     // A confirmation and `command.call` are refused by their phase, `immediate`, which
     // `commands.rs` checks at compile time.
     if !allowed
@@ -541,6 +548,18 @@ fn not_a_step(name: &str) -> CommandError {
     )
 }
 
+/// The refusal, before any effect, of a step of a batch that takes several boundaries, while a
+/// batch ends at one: `what` is the step, `alone` the command to call alone, out of the batch.
+pub(crate) fn too_long_in_batch(what: &str, alone: &str) -> CommandError {
+    // Built, not a template: a name of a command runs past the room of the values of a template.
+    built(
+        codes::INVALID_ARGUMENTS,
+        format!(
+            "{what} takes several steps of the engine and a batch ends at one: nothing was changed; call {alone} alone, out of the batch"
+        ),
+    )
+}
+
 /// An error of a step, said with its number.
 fn at_step(number: usize, error: &CommandError) -> CommandError {
     // The field at fault and the advice to retry stay.
@@ -568,10 +587,15 @@ pub(crate) fn run_batch(
         group: batch.0,
         ..BatchResult::default()
     };
+    let place = if args.atomic {
+        StepPlace::AtomicBatch
+    } else {
+        StepPlace::Batch
+    };
     for (number, step) in args.steps.iter().enumerate() {
         let number = t3dd_base::saturated_u32(number);
         let wanted = args.returned.is_empty() || args.returned.contains(&number);
-        match run_step(ctx, &scope, step, &results) {
+        match run_step(ctx, &scope, step, &results, place) {
             Ok((applied, value)) => {
                 report.applied += 1;
                 if wanted {
@@ -604,6 +628,7 @@ pub(crate) fn run_batch(
                     name: step.name.clone(),
                     status: "failed".to_owned(),
                     error: error.code().as_str().to_owned(),
+                    message: crate::envelope::message_text(&error),
                     ..BatchStepResult::default()
                 });
                 results.push(None);
@@ -617,18 +642,23 @@ pub(crate) fn run_batch(
     Ok(Applied::Done)
 }
 
-/// Runs one step of a batch on the world of the batch, under the scope of the batch.
+/// Runs one step of a batch on the world of the batch, under the scope of the batch; `place` says
+/// whether the batch is all or nothing.
 fn run_step(
     ctx: &mut EditCtx<'_>,
     scope: &StepScope,
     step: &BatchStep,
     results: &[Option<Value>],
+    place: StepPlace,
 ) -> Result<(Applied, Value), CommandError> {
     let registry = ctx.site.registry;
     let decl = registry
         .find(&step.name)
         .and_then(|id| registry.decl(id))
         .ok_or_else(|| registry.unknown(&step.name))?;
+    if decl.is_long_edit() {
+        return Err(too_long_in_batch(decl.name, decl.name));
+    }
     let text = cited_args(step, &mut |cited, pointer| {
         results
             .get(cited)
@@ -654,6 +684,10 @@ fn run_step(
         .default_value
         .ok_or_else(crate::gate::internal)?)();
     let mut warnings = Warnings::default();
+    // No deadline: a step of a batch ends at the boundary of the batch. An edit that says it may
+    // take several boundaries is refused above, before any effect; one that says no runs to its
+    // end, never stopped halfway then refused: it reads no deadline, and its `again` runs it again
+    // here, in at most `history.max_slices` runs.
     let site = CallSite::plain(
         registry,
         ctx.site.track,
@@ -688,7 +722,7 @@ fn run_step(
             },
         ),
         Entry::Edit(handler) => {
-            let mut inner = EditCtx {
+            let mut edit = EditCtx {
                 site,
                 world: &mut *ctx.world,
                 steps: &mut *ctx.steps,
@@ -699,18 +733,14 @@ fn run_step(
                 undo: None,
                 again: false,
             };
-            let applied = handler(args.as_ref(), result.as_mut(), &mut inner);
-            if inner.again {
-                put_back(ctx)?;
-                return Err(built(
-                    codes::INVALID_ARGUMENTS,
-                    format!(
-                        "{} goes on over several boundaries: it is not a step of a batch",
-                        decl.name
-                    ),
-                ));
-            }
-            applied
+            run_to_its_end(
+                handler,
+                args.as_ref(),
+                result.as_mut(),
+                &mut edit,
+                decl.name,
+                place,
+            )
         }
         _ => Err(crate::gate::internal()),
     }?;
@@ -719,6 +749,57 @@ fn run_step(
     }
     let value = serde_json::to_value(ValueToSerde(result.as_ref())).unwrap_or(Value::Null);
     Ok((applied, value))
+}
+
+/// Runs the edit `handler` of the command `name` as a step of a batch, to its end: an edit said
+/// to end at one boundary that asks to run again all the same (`EditCtx::again`) is run again
+/// here, as its boundary would, on the same arguments and result. Its declaration is false: a
+/// debug build says it once the edit is over. An edit still asking after `history.max_slices` runs
+/// fails its step, its text said at `place`.
+fn run_to_its_end(
+    handler: crate::decl::EditFn,
+    args: &dyn Reflect,
+    result: &mut dyn Reflect,
+    edit: &mut EditCtx<'_>,
+    name: &str,
+    place: StepPlace,
+) -> HandlerResult {
+    let registry = edit.site.registry;
+    let (outcome, runs) = run_while_asked(
+        || {
+            let run = handler(args, result, edit);
+            (run, core::mem::take(&mut edit.again))
+        },
+        || registry.history_bounds().max_slices,
+        place,
+    );
+    debug_assert!(
+        runs == 0,
+        "{name} says takes_several_boundaries = false, yet asked to run again {runs} times in a step of a batch"
+    );
+    outcome
+}
+
+/// Runs `run` again as long as it succeeds and asks it (its second answer), counted as the slices
+/// of an undo: once it asked `most()` times, it fails (`history::never_ends`, said at `place`).
+/// Gives its last outcome and how many times it asked. `most` is read only when it asks.
+pub(crate) fn run_while_asked(
+    mut run: impl FnMut() -> (HandlerResult, bool),
+    most: impl Fn() -> u32,
+    place: StepPlace,
+) -> (HandlerResult, u32) {
+    let mut runs: u32 = 0;
+    loop {
+        let (outcome, again) = run();
+        if outcome.is_err() || !again {
+            return (outcome, runs);
+        }
+        runs = runs.saturating_add(1);
+        let most = most();
+        if runs >= most {
+            return (Err(crate::history::never_ends(most, place)), runs);
+        }
+    }
 }
 
 /// Adds to `out` the documents the steps of a batch name, and those of the groups they name; a
@@ -746,28 +827,6 @@ fn documents_named(args: &str, store: &HistoryStore, out: &mut Vec<DocumentId>) 
     if let Some(group) = args.get("group").and_then(Value::as_u64) {
         store.documents_of_group(group, out);
     }
-}
-
-/// Puts back what a step of a batch that goes on over several boundaries undid or redid before
-/// it is refused: its documents are as before it, and free.
-fn put_back(ctx: &mut EditCtx<'_>) -> Result<(), CommandError> {
-    let (by, tick) = (ctx.scope.invocation, ctx.site.tick);
-    let EditCtx {
-        site, world, steps, ..
-    } = ctx;
-    let Some(store) = steps.store().filter(|store| store.has_cuts()) else {
-        return Ok(());
-    };
-    let (failed, changed) = with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
-        let failed = store.put_back(by, documents, tick).err();
-        let changed = failed
-            .as_ref()
-            .map_or_else(Vec::new, |failed| documents.revisions_of(&failed.changed()));
-        (failed, changed)
-    })?;
-    site.registry
-        .history_changed(site.track, tick, by, &changed);
-    failed.map_or(Ok(()), |failed| Err(failed.said()))
 }
 
 /// The refusal of a reference to a step that gave no result before this one.

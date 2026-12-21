@@ -28,8 +28,8 @@ use crate::track::FrameError;
 /// of the settings of the world of its track: the two sets that hold them, and the function that
 /// reads them, the declared defaults where the world has no copy. Given by the facade, which
 /// declares the sets (`command.boundary_budget_permille`, `command.busy_retry_permille`,
-/// `command.play.*`), to the template of the step and to that of the service, for the tracks
-/// being born.
+/// `command.undo_wait_permille`, `command.play.*`), to the template of the step and to that of
+/// the service, for the tracks being born.
 #[derive(Clone, Copy)]
 pub struct BoundarySettingsReader {
     /// The set of the budget of the boundary.
@@ -384,7 +384,7 @@ impl TrackBoundary {
 
     /// The registry the table of the commands of the track was opened in, shared; none for a table
     /// not opened.
-    pub(super) fn registry(&self) -> Option<Arc<Registry>> {
+    pub(crate) fn registry(&self) -> Option<Arc<Registry>> {
         self.open.as_ref().map(|open| Arc::clone(&open.registry))
     }
 
@@ -640,6 +640,9 @@ impl FrameConductor {
         // The table before, closed, answered the calls it held: no end of theirs is given back.
         control.forget_receipts();
         // Its players, as a track born has them: player 0 plays from its first step.
-        boundary.seat_players(world)
+        let seated = boundary.seat_players(world);
+        let registry = boundary.registry();
+        self.say_pauses_of(track, registry);
+        seated
     }
 }

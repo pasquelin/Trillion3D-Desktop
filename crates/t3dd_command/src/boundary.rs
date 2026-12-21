@@ -284,6 +284,10 @@ pub struct TrackCommands {
     /// Calls not over, run again first at the next boundary: a sliced undo and the calls that
     /// wait for its end, the end of a job applied in several slices.
     again: VecDeque<Box<Envelope>>,
+    /// Its last boundary spent its budget with an undo of `again` under way: the next one plays
+    /// it after the calls that were left, each in its turn, so that an undo whose slices each
+    /// spend the budget never holds back the calls on the other documents.
+    slices_after: bool,
     /// What the calls that wait for a sliced undo hold behind them.
     line: WaitingLine,
     #[expect(
@@ -355,6 +359,8 @@ pub struct TrackCommands {
 /// and the edits of a gesture, keep their order. Empty, and nothing looked at, while no undo is cut.
 #[derive(Default)]
 struct WaitingLine {
+    /// How many calls wait.
+    waiting: usize,
     /// The documents they touch, each once.
     documents: Vec<DocumentId>,
     /// Their edits and commands of gestures, each kind once.
@@ -364,6 +370,17 @@ struct WaitingLine {
     batches: Vec<(InvocationId, Vec<DocumentId>)>,
     /// The documents of the call looked at.
     touched: Vec<DocumentId>,
+}
+
+/// What a call does of an undo or a redo cut between two boundaries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinePlace {
+    /// It waits for none: it passes.
+    Passes,
+    /// It waits, in the line now.
+    Waits,
+    /// It would wait, but the calls that wait fill their share of the queue: not in the line.
+    Full,
 }
 
 /// A kind of call that waits: what its source may not pass.
@@ -388,6 +405,7 @@ enum GestureTurn {
 impl WaitingLine {
     /// Forgets the boundary before; the batches too when no undo is `cut` any more.
     fn begin(&mut self, cut: bool) {
+        self.waiting = 0;
         self.documents.clear();
         self.calls.clear();
         if !cut {
@@ -402,18 +420,21 @@ impl WaitingLine {
 
     /// Whether the call of `envelope` waits, then in the line: it touches a document that another
     /// call undoes over several boundaries, or that a call of the line touches; or it would pass,
-    /// in the line, a call of its source that its gestures must follow.
+    /// in the line, a call of its source that its gestures must follow. Refused a place once
+    /// `most` calls wait, but for the end of a job, whose work is done: it always has one.
     fn joins(
         &mut self,
         store: &crate::history::HistoryStore,
         envelope: &Envelope,
         decl: &'static CommandDecl,
-    ) -> bool {
+        most: usize,
+    ) -> LinePlace {
         let by = envelope.invocation;
         let Some(args) = envelope.args.as_deref().filter(|_| !store.is_cut_by(by)) else {
-            return false;
+            return LinePlace::Passes;
         };
         let Self {
+            waiting,
             documents,
             calls,
             batches,
@@ -456,10 +477,16 @@ impl WaitingLine {
             .iter()
             .any(|document| documents.contains(document) || store.is_held(*document))
             || call.is_some_and(|call| calls.iter().any(|before| call.follows(before)));
-        if !waits {
+        let full = *waiting >= most && envelope.kind != CallKind::JobEnd;
+        if !waits || full {
             batches.retain(|(of, _)| *of != by);
-            return false;
+            return if waits {
+                LinePlace::Full
+            } else {
+                LinePlace::Passes
+            };
         }
+        *waiting += 1;
         for document in touched.iter() {
             if !documents.contains(document) {
                 documents.push(*document);
@@ -468,7 +495,7 @@ impl WaitingLine {
         if let Some(call) = call.filter(|call| !calls.contains(call)) {
             calls.push(call);
         }
-        true
+        LinePlace::Waits
     }
 }
 
@@ -1742,6 +1769,7 @@ impl Registry {
             waiting: VecDeque::with_capacity(waiting_places),
             deferred: VecDeque::with_capacity(places.get()),
             again: VecDeque::with_capacity(places.get()),
+            slices_after: false,
             line: WaitingLine::default(),
             dated: Vec::with_capacity(pending),
             dated_steps: NO_DATED_STEP,
@@ -2212,9 +2240,21 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     };
     commands.reads_out = in_flight > 0;
     // 2. The calls not over at the last boundary first, then those of the surfaces: every
-    // accepted call has a place for its envelope.
+    // accepted call has a place for its envelope. An undo under way goes after the calls the
+    // budget left, when it is its turn to wait (`slices_after`): the calls on its documents wait
+    // for it wherever it is, so that no order changes. Never while a stop is followed, whose
+    // calls are counted from the head.
+    let slices_after = core::mem::take(&mut commands.slices_after) && !commands.stop.followed;
     while let Some(envelope) = commands.again.pop_back() {
-        commands.deferred.push_front(envelope);
+        let goes_after = slices_after
+            && steps
+                .store()
+                .is_some_and(|store| store.is_cut_by(envelope.invocation));
+        if goes_after {
+            commands.deferred.push_back(envelope);
+        } else {
+            commands.deferred.push_front(envelope);
+        }
     }
     // An undo or a redo whose call is over, its track closed on the way: let go, or the calls
     // that wait for it would wait for ever.
@@ -2374,6 +2414,8 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     let mut timed = false;
     // Calls before the stop not over: at the head of `deferred` at the next boundary.
     let mut again_before_stop = 0;
+    // Whether this boundary played a slice of an undo that goes on.
+    let mut undo_sliced = false;
     // Calls before the stop in its tables: those not cut by the budget move on now.
     let took_before_stop = stop_waits && commands.stop.in_tables > 0;
     while let Some(mut envelope) = commands.deferred.pop_front() {
@@ -2401,12 +2443,25 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         if decl.scope != Scope::Global
             && let Some(store) = steps.store()
             && (store.has_cuts() || commands.line.holds_any())
-            && commands.line.joins(store, &envelope, decl)
         {
-            envelope.applied_at_tick = None;
-            again_before_stop += usize::from(before_stop);
-            commands.again.push_back(envelope);
-            continue;
+            let most = budget.undo_wait_places(commands.capacity.get());
+            match commands.line.joins(store, &envelope, decl, most) {
+                LinePlace::Passes => {}
+                LinePlace::Waits => {
+                    envelope.applied_at_tick = None;
+                    again_before_stop += usize::from(before_stop);
+                    commands.again.push_back(envelope);
+                    continue;
+                }
+                // Its share of the queue is full: the other places stay to the calls on the
+                // other documents.
+                LinePlace::Full => {
+                    envelope.applied_at_tick = None;
+                    registry.fail_and_finish(&mut envelope, crate::gate::undo_line_full(budget));
+                    commands.out(registry, envelope, &mut woke);
+                    continue;
+                }
+            }
         }
         if envelope.kind == CallKind::JobEnd {
             let ran = apply_job_end(
@@ -2418,6 +2473,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 tick,
                 track,
                 &mut commands.ids,
+                report.reads_deadline.0,
             );
             report.slices += 1;
             if ran == Ran::Again {
@@ -2545,11 +2601,13 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             commands,
             owner_state.as_deref_mut(),
             call_began,
+            report.reads_deadline.0,
         );
         if ran == Ran::Again {
             again_before_stop += usize::from(before_stop);
             commands.again.push_back(envelope);
             report.applied += 1;
+            undo_sliced = true;
             continue;
         }
         if let (Some(budget_ns), Some(call_began)) = (budget_ns, call_began) {
@@ -2567,6 +2625,8 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         record_call(registry, commands, &envelope, tick);
         commands.out(registry, envelope, &mut woke);
     }
+    // A budget spent with a slice of an undo, by whichever look at it: the calls left go first.
+    commands.slices_after = undo_sliced && report.deferred_by_budget > 0;
     // The calls before the stop are handled, the global ones in the global queue; or those
     // left in the queue are held for want of room that persists: node S2 runs the stop after
     // the global calls it holds. Calls before it not over are still before it. The calls not
@@ -2636,6 +2696,12 @@ fn boundary_clock(registry: &Registry) -> u64 {
     #[cfg(test)]
     let now = now + test_clock_advance(registry);
     now
+}
+
+/// Whether the clock of `registry` passed `deadline`, the instant the budget of a boundary ends;
+/// the clock is not read when there is none (`u64::MAX`).
+pub(crate) fn past_deadline(registry: &Registry, deadline: u64) -> bool {
+    deadline != u64::MAX && boundary_clock(registry) >= deadline
 }
 
 /// For the tests: what a read of the clock by a boundary adds, then the advance raised by
@@ -3049,6 +3115,7 @@ enum Ran {
 
 /// Applies the end of a job on the world of its track: an internal continuation, one slice
 /// per boundary while it answers `Continue`, all under the scope of its call (one step).
+/// `deadline`, the instant the budget of the boundary ends.
 #[expect(
     clippy::too_many_arguments,
     reason = "the parts of node 1, each borrowed apart"
@@ -3062,6 +3129,7 @@ fn apply_job_end(
     tick: TickIndex,
     track: TrackId,
     ids: &mut IdSource,
+    deadline: u64,
 ) -> Ran {
     let Some((args, mut result)) = envelope.take_call_parts() else {
         return Ran::Over;
@@ -3081,6 +3149,7 @@ fn apply_job_end(
         site: CallSite {
             dry_run: envelope.dry_run,
             prepared: envelope.prepared.as_deref_mut(),
+            deadline,
             ..CallSite::plain(
                 registry,
                 track,
@@ -3134,9 +3203,10 @@ fn apply_job_end(
 }
 
 /// Applies one call of a surface on the world of its track; `began`, the instant node 1
-/// read as it began the call, when it timed it. The handler is lent what the holder of the
-/// boundary lends (`owner_state`) and the table of the answers held of the track: a call whose
-/// handler held its answer, and answered, is handed over to its place (`hold_its_answer`).
+/// read as it began the call, when it timed it; `deadline`, the one the budget ends at. The
+/// handler is lent what the holder of the boundary lends (`owner_state`) and the table of the
+/// answers held of the track: a call whose handler held its answer, and answered, is handed over
+/// to its place (`hold_its_answer`).
 #[expect(
     clippy::too_many_arguments,
     reason = "the parts of node 1, each borrowed apart"
@@ -3152,6 +3222,7 @@ fn apply_one(
     commands: &mut TrackCommands,
     owner_state: Option<&mut (dyn core::any::Any + Send)>,
     began: Option<u64>,
+    deadline: u64,
 ) -> Ran {
     let Some((args, mut result)) = envelope.take_call_parts() else {
         return Ran::Over;
@@ -3190,6 +3261,7 @@ fn apply_one(
                 place: &mut envelope.held_place,
                 asked: &mut asked,
             }),
+            deadline,
             ..CallSite::plain(
                 registry,
                 track,
@@ -4449,6 +4521,8 @@ impl<'w> ServicePass<'w> {
             self.tick,
             TrackId::MAIN,
             &mut *self.ids,
+            // No boundary: node S2 has no budget of a step.
+            u64::MAX,
         );
         self.report.slices += 1;
         if ran == Ran::Again {

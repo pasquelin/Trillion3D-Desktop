@@ -105,7 +105,8 @@ retenue par l'attente de l'un d'eux. Test `long_wait_blocks_no_thread`.
    (forme B), ou un octet non bloquant dans une socket de réveil (forme C, `WouldBlock`
    ignoré). L'hôte pose son réveil par `Registry::hold_waker`, qui donne une garde (`WakerHold`) :
    lâchée, elle retire ce réveil, jamais celui d'un autre hôte, et un nouvel hôte peut poser le
-   sien. Sans réveil posé, la marque de la piste est levée quand même. L'ordonnanceur prépare chacun de
+   sien. La porte de l'hôte MCP (`GateHost`) tient cette garde : elle la rend à sa fermeture, même
+   si un autre fil garde encore une poignée de la porte. Sans réveil posé, la marque de la piste est levée quand même. L'ordonnanceur prépare chacun de
    ses fils à sa naissance, ou à son attache, avant sa première tâche (`prime_this_thread`) :
    ouvrier, aide de préparation, fil dédié, conducteur, fil principal. Sans cela, la première
    lecture d'un fil alloue son nœud `arc-swap` (192 octets) dans une image. Jamais `Notify` ni un canal de `tokio` côté frame : ils prennent un verrou
@@ -143,7 +144,9 @@ le budget n'est pas dépassé ; les suivantes attendent la frontière suivante. 
 des systèmes ne sont jamais différées : les différer selon le temps réel rendrait la
 simulation dépendante de l'heure (`frame.md` §3.7).
 Une commande n'est jamais coupée, l'ordre n'est jamais changé, et le pas d'application
-réel est écrit au relevé (le rejeu le respecte). Un hôte sans fenêtre de CI peut
+réel est écrit au relevé (le rejeu le respecte). Une annulation en plusieurs tranches est le seul
+cas à part : quand sa tranche a dépensé le budget, la suivante passe après les appels laissés
+(§3.8.2 de `005`, « défaire une très grosse édition »). L'ordre reste celui de chaque document. Un hôte sans fenêtre de CI peut
 mettre le budget à « sans limite ». Une commande qui dépasse seule le budget est signalée
 au journal (avertissement « commande lente à la frontière », avec sa durée) et comptée
 (`command.status`) : c'est un défaut de cette commande, qui doit passer en `background`.

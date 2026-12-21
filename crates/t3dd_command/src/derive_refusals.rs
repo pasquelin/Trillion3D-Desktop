@@ -67,7 +67,7 @@
 ///         use t3dd_command::{CommandError, EditCtx, NoArgs, NoResult, ObserveCtx, Plan};
 ///
 ///         /// Rename the demo.
-///         #[command(name = "demo.name.set", effect = edit, undo = step, example(args = "{}"))]
+///         #[command(name = "demo.name.set", effect = edit, takes_several_boundaries = false, undo = step, example(args = "{}"))]
 ///         fn rename(_args: &NoArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
 ///             Ok(NoResult::default())
 ///         }
@@ -254,7 +254,7 @@
 ///         }
 ///
 ///         /// Drag the demo: one step for the whole gesture.
-///         #[command(name = "demo.drag.run", effect = edit, undo = step, gesture = "drag",
+///         #[command(name = "demo.drag.run", effect = edit, takes_several_boundaries = false, undo = step, gesture = "drag",
 ///                   example(args = r#"{"phase": "begin"}"#))]
 ///         fn drag(_args: &DragArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
 ///             Ok(NoResult::default())
@@ -1117,7 +1117,7 @@ mod game_action_of_another_class_refused {
     //!     }
     //!
     //!     /// Walk the player of the stamp.
-    //!     #[command(name = "demo.walk.run", play = input, effect = edit, alloc_free,
+    //!     #[command(name = "demo.walk.run", play = input, effect = edit, takes_several_boundaries = false, alloc_free,
     //!               example(args = "{}"))]
     //!     fn walk(_args: WalkArgs, _ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
     //!         Ok(NoResult::default())
@@ -1575,7 +1575,7 @@ mod gesture_without_phase_argument_refused {
     //!     }
     //!
     //!     /// Drag the demo: one step for the whole gesture.
-    //!     #[command(name = "demo.drag.run", effect = edit, undo = step, gesture = "drag",
+    //!     #[command(name = "demo.drag.run", effect = edit, takes_several_boundaries = false, undo = step, gesture = "drag",
     //!               example(args = "{}"))]
     //!     fn drag(_args: &DragArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
     //!         Ok(NoResult::default())
@@ -1618,7 +1618,7 @@ mod gesture_kind_of_two_segments_refused {
     //!     }
     //!
     //!     /// Drag the demo: one step for the whole gesture.
-    //!     #[command(name = "demo.drag.run", effect = edit, undo = step, gesture = "drag.left",
+    //!     #[command(name = "demo.drag.run", effect = edit, takes_several_boundaries = false, undo = step, gesture = "drag.left",
     //!               example(args = r#"{"phase": "begin"}"#))]
     //!     fn drag(_args: &DragArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
     //!         Ok(NoResult::default())
@@ -1920,7 +1920,7 @@ mod gesture_phase_not_a_choice_refused {
     //!     }
     //!
     //!     /// Drag the demo: one step for the whole gesture.
-    //!     #[command(name = "demo.drag.run", effect = edit, undo = step, gesture = "drag",
+    //!     #[command(name = "demo.drag.run", effect = edit, takes_several_boundaries = false, undo = step, gesture = "drag",
     //!               example(args = r#"{"phase": "begin"}"#))]
     //!     fn drag(_args: &DragArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
     //!         Ok(NoResult::default())
@@ -1963,7 +1963,7 @@ mod gesture_phase_out_of_order_refused {
     //!     }
     //!
     //!     /// Drag the demo: one step for the whole gesture.
-    //!     #[command(name = "demo.drag.run", effect = edit, undo = step, gesture = "drag",
+    //!     #[command(name = "demo.drag.run", effect = edit, takes_several_boundaries = false, undo = step, gesture = "drag",
     //!               example(args = r#"{"phase": "begin"}"#))]
     //!     fn drag(_args: &DragArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
     //!         Ok(NoResult::default())

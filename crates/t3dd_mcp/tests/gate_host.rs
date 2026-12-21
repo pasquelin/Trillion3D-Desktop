@@ -2185,6 +2185,32 @@ fn gate_host_refused_by_a_registry_that_wakes_another_endpoint_takes_nothing() -
     Ok(())
 }
 
+/// A registry serves one gate after another: the one closed, whoever keeps a handle of it, gives
+/// its place back, and the next one, accepted, hears the answers of its calls. Fault posed: the
+/// waker of the first left in the registry → the second is refused.
+#[test]
+fn a_gate_is_accepted_once_the_one_before_is_closed() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let first = gate(&registry)?;
+    assert_eq!(
+        gate(&registry).err().map(|error| error.kind()),
+        Some(io::ErrorKind::AlreadyExists),
+        "one at a time"
+    );
+    first.close();
+    let second = gate(&registry)?;
+    // The last handle of the first goes late: the waker of the second stays.
+    drop(first);
+    assert!(gate(&registry).is_err(), "the second still serves");
+    let asked = set_on_a_thread(&second, 4);
+    boundary.apply(&registry, 1)?;
+    let answer = json_of(&asked.join().map_err(|_| "the call panicked")?)?;
+    assert_eq!(answer["status"], "done", "{answer}");
+    drop(second);
+    gate(&registry)?;
+    Ok(())
+}
+
 /// Threads of a host that start none.
 struct NoThread;
 
