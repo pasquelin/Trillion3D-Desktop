@@ -7,7 +7,9 @@ use crate::backend::objects::ResourceDesc;
 use crate::backend::submit::SkipReason;
 use crate::conformance::copies::upload;
 use crate::conformance::cuts::{AFTER_COPY, layout};
-use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, tight_rows};
+use crate::conformance::{
+    CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, tight_rows,
+};
 use crate::memory::kinds::{
     DeviceObject, HeapDesc, Placement, TextureDesc, TextureFormat, TextureUsage,
 };
@@ -175,8 +177,9 @@ mod tests {
         played_on_the_reference(ConformanceCase::OwnAllocationInItsCreationImage);
     }
 
-    /// Two textures side by side in a heap keep their texels. Fault seen failing: the second
-    /// placed one alignment too early.
+    /// Two textures side by side in a heap keep their texels. Fault seen failing on the card, by
+    /// the suite of the realization: the second placed one alignment too early. The reference keeps
+    /// each resource in bytes of its own and does not show it.
     #[test]
     fn neighbours_placed_by_their_footprint_keep_their_bytes() {
         played_on_the_reference(ConformanceCase::NeighboursInAHeap);

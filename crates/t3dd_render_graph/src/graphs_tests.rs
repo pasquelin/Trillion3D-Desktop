@@ -31,8 +31,9 @@ use crate::nodes_tests::{Clear, Hooks, Log, reference, run_once, target};
 use crate::output::{ImageLoss, OutputDesc, OutputExtent, OutputHooks, OutputOutcome};
 use crate::record::{ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
 use crate::test_kit::{
-    Nothing, Owner, SWITCHES, ShownWindow, attach, clear_pass, copy_pass, declared, install, install_at,
-    owner_service, position, reserve, scaled, test_account, test_name, texel_bytes, whole,
+    Nothing, Owner, SWITCHES, ShownWindow, attach, clear_pass, copy_pass, declared, install,
+    install_at, owner_service, position, reserve, scaled, test_account, test_name, texel_bytes,
+    whole,
 };
 use crate::version::VersionCell;
 
@@ -119,11 +120,7 @@ fn settings() -> GraphSettings {
 
 /// The outputs of the tests under `settings`, their contributions through a queue of `places`,
 /// the source of the footprints of each compilation made by `footprints`.
-fn graphs_of(
-    settings: GraphSettings,
-    places: usize,
-    footprints: FootprintsOf,
-) -> RenderGraphs {
+fn graphs_of(settings: GraphSettings, places: usize, footprints: FootprintsOf) -> RenderGraphs {
     RenderGraphs::new(
         ModuleName("render_graph"),
         settings,
@@ -3576,12 +3573,7 @@ fn with_depth(device: &GpuDevice, log: &Log, extent: [u32; 2]) -> PassSet {
     );
     let mut pass = builder.pass(name_key("draw"));
     pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    pass.depth(
-        depth,
-        LoadAction::Clear([1.0; 4]),
-        StoreAction::Store,
-        true,
-    );
+    pass.depth(depth, LoadAction::Clear([1.0; 4]), StoreAction::Store, true);
     pass.record(Clear::of(log));
     declared(builder)
 }
@@ -3675,12 +3667,7 @@ fn the_question_and_the_creation_say_the_same_resource() {
     pass.record(Box::new(Nothing));
     let mut pass = builder.pass(name_key("draw"));
     pass.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    pass.depth(
-        depth,
-        LoadAction::Clear([1.0; 4]),
-        StoreAction::Store,
-        true,
-    );
+    pass.depth(depth, LoadAction::Clear([1.0; 4]), StoreAction::Store, true);
     pass.record(Box::new(Nothing));
     let mut pass = builder.pass(name_key("show"));
     pass.sample(scene, ReadStage::Fragment, None);

@@ -545,9 +545,7 @@ mod set {
                         .and_then(|error| error.resource().or_else(|| error.name()))
                         .map_or_else(String::new, |resource| resource.as_str().to_owned()),
                     failed_message: failure.map_or_else(String::new, |error| error.to_string()),
-                    trial: facts
-                        .map_or("", |facts| facts.trial.as_str())
-                        .to_owned(),
+                    trial: facts.map_or("", |facts| facts.trial.as_str()).to_owned(),
                     lost_images: facts.map_or(0, |facts| facts.lost_images),
                     forms_held: facts.map_or(0, |facts| facts.forms_held),
                     counts,
