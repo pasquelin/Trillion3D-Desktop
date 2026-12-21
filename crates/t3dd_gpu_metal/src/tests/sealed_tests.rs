@@ -1342,6 +1342,7 @@ fn a_ring_that_grows_keeps_what_the_images_in_flight_read() {
             for _ in 0..RETURN_POINTS {
                 assert!(service_point(&device).is_ok(), "{api:?} {round}");
             }
+            round += 1;
         }
         assert_eq!(device.upload_ring().switch_refused(), 0, "{api:?}");
     }
