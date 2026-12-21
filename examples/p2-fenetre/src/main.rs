@@ -1,5 +1,5 @@
 //! The first visible result of the engine: a window that shows the test pattern
-//! (`docs/design/presentation.md` §12, §14, amendment 25).
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/031-presentation-plan-de-tests-et-de-mesures.md` §12, §14, amendment 25).
 //!
 //! The facade starts a game with the modules of the engine `gpu`, `input`, `window` and
 //! `present`, `link` in a build for development, and the module of the example, `test_pattern`.

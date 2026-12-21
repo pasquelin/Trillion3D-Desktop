@@ -1,4 +1,4 @@
-//! The example run by the CI, without a window of the system (`docs/design/presentation.md`
+//! The example run by the CI, without a window of the system (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/023-presentation-la-latence-mesuree-marqueurs-er.md`
 //! §3.19, §14 line `exemple-L1`, amendment 25 lines 1 and 3): the facade starts the game of the
 //! example on the reference backend; a module of the test, served at each lot, plays a script —
 //! it calls commands, reads their answers, waits for what they say — then stops the game by

@@ -1,6 +1,6 @@
 //! The command of the preparatory bench `prep-ordonnanceur`: the libraries and platform calls
 //! that `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/` relies on, measured on the measuring machine (README.md
-//! of the bench, the demand `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md`).
+//! of the bench, the demand `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`).
 //!
 //! From the root of the repository:
 //!

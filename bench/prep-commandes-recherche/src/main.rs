@@ -2,7 +2,7 @@
 //! everyday words, does the right command come among the first three results of a lexical
 //! search (BM25, and a table of synonyms when one is given), on the catalogue of P1 drawn from
 //! the designs and on a synthetic catalogue of 2 000 commands? (README.md of the bench; demand:
-//! bench 5 of `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`.)
+//! bench 5 of `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`.)
 //!
 //! From the root of the repository:
 //!

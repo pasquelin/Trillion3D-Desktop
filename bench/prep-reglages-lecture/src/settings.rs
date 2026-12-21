@@ -9,7 +9,7 @@ use bench_runner::{
 use serde_json::{Value, json};
 
 /// The forms of the read, in the order of the demand
-/// (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/020-bancs-preparatoires-reglages.md`, « Seconde passe », « Formes »): the control
+/// (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Seconde passe », « Formes »): the control
 /// first, the published copy second, then its rivals (`rules.rs` reads them by these places).
 pub const FORMS: [&str; 6] = [
     fields::R0,

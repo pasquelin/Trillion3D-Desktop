@@ -766,7 +766,7 @@ pub fn declared_names(passed: bool, printed: &[String]) -> Result<Vec<NamedConst
 /// name, the same type of its `impl` (the part before the name, when it starts with a capital),
 /// and the same crate when the path starts with one of `crates`. A constant listed by its module
 /// (`t3dd_reflect::pattern_syntax::MOST`) and read through the re-export at the root of its
-/// crate (`t3dd_reflect::MOST`) is the same constant (`008-modules-et-compilation/amendements/015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages.md`, point 6 (d));
+/// crate (`t3dd_reflect::MOST`) is the same constant (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, point 6 (d));
 /// a path the declaration writes from within the crate (`crate::…`, a name it imported) names
 /// no crate, and the setting the constant cites tells it apart.
 fn names(written: &str, listed: &crate::hardcoded::ListedConstant, crates: &[&str]) -> bool {
@@ -1250,7 +1250,7 @@ mod tests {
     /// A constant is joined when the declaration of the setting it cites names it, for what it
     /// holds, by any path: through the re-export at the root of its crate, by its whole path,
     /// or from within its crate; the join compares the constant, never the path written
-    /// (`008-modules-et-compilation/amendements/015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages.md`, point 6 (d); `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 16).
+    /// (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, point 6 (d); `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 16).
     #[test]
     fn the_join_compares_the_constant_not_the_path() -> Result<()> {
         let constant =

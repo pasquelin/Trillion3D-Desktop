@@ -1,5 +1,5 @@
 //! The game action of the example played from end to end in the host of the game
-//! (`docs/design/commandes.md` §3.16 and §13, `docs/design/frame.md` amendment 72): the world of
+//! (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/008-commandes-les-commandes-de-jeu-une-estamp.md` §3.16 and §13, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 72): the world of
 //! the main track has its table of players and its player 0 from its opening, so `demo.move`,
 //! called by a person at the interface, bound by default to the local player 0 of the main track,
 //! is played at the boundary of a step and gives a mover its velocity, never refused as from an

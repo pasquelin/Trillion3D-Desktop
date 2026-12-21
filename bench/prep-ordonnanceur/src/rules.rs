@@ -1,4 +1,4 @@
-//! The demand's rules (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md`), as DEC-130 rewrote
+//! The demand's rules (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`), as DEC-130 rewrote
 //! them (2026-11-18), applied to what was measured: one verdict per question of the design (Q-S1
 //! to Q-S10), with the figures it reads. Between two measured options, no relative threshold: the
 //! one that wins beyond the noise of DEC-103 is taken, whatever the gain, the fallback in the

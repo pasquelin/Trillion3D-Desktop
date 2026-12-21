@@ -450,7 +450,7 @@ mod profiler_link {
 }
 
 /// A capture by Tracy's own tool, started while the example already runs, in a build that
-/// records on demand (`docs/design/workspace.md`, §15.9).
+/// records on demand (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md`, §15.9).
 #[cfg(feature = "instrumentation")]
 mod capture_after_start {
     use std::error::Error;

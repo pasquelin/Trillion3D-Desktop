@@ -1,5 +1,5 @@
 //! The demonstration of the world, written as the module of the game of the example (`demo`,
-//! docs/design/core.md amendment 49 point 4; docs/design/ecs.md amendment 44 point 9): a swarm of
+//! docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 4; docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 44 point 9): a swarm of
 //! movers born at each step, moved by their velocity and gone at the end of their span, and the
 //! game action `demo.move`, which gives a mover a new velocity.
 //!
