@@ -108,7 +108,7 @@ Méthode : pages Google Patents, texte de la revendication 1. Google marque stat
 | Axe | Unreal | Nous | Gain |
 |---|---|---|---|
 | Plateformes | Windows, produit fermé | Windows, Linux, macOS par Subsecond (MIT OR Apache-2.0) ; données partout | un outil libre sur trois systèmes (source : docs.rs ; doc Rider). À prouver par banc. |
-| Changement de structure | réinstanciation, plantage sinon | **jamais de réinstanciation** : l'état est dans le monde ; une disposition changée passe par la sérialisation et la migration de `scene.md` | pas de pointeurs d'objets à nettoyer (inférence ; doc Epic) |
+| Changement de structure | réinstanciation, plantage sinon | **jamais de réinstanciation** : l'état est dans le monde ; une disposition changée passe par la sérialisation et la migration de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | pas de pointeurs d'objets à nettoyer (inférence ; doc Epic) |
 | Appareil sans JIT | rien | **pari** : profil de développement où des systèmes du projet tournent en WebAssembly interprété (même API que les mods) sur iOS et consoles ; Rust complet, pas un sous-ensemble | Unity livre un interpréteur pour cela, limité à un sous-ensemble de C# (source) ; Subsecond ne couvre pas l'appareil iOS (source). **Inférence, à mesurer.** |
 
 **Rappel prudent.** Le correctif natif n'est pas prêt pour plusieurs crates. L'étude du 2026-11-18 le disait ; l'alpha 3 de Subsecond le confirme (ticket 6099). Le banc `prep-recharge-code` reste la porte (DEC-203).
@@ -176,7 +176,7 @@ Réglages à fixer par banc : coût par opérateur (carburant ≈ temps), `crane
 4. un mod ne fuit rien d'un appel à l'autre ;
 5. le plafond mémoire devient un plafond **par appel**, plus simple à déclarer.
 
-Coût : une migration de la forme de l'état d'un mod passe par les migrations de composants, déjà là (`scene.md`). Question Q2.
+Coût : une migration de la forme de l'état d'un mod passe par les migrations de composants, déjà là (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`). Question Q2.
 
 ### 5.5 Le travail que le mod demande à l'hôte coûte du carburant
 
@@ -277,7 +277,7 @@ Ce que l'étude du 2026-11-18 §4.5 recommandait tient. Ajouts datés :
 | Pratique 2026 (billets du 2026-07-26 et du 2026-09-06) | version dès la version 1 ; compatibilité **dirigée** (le nouveau lit l'ancien) ; migrer **avant** que le jeu voie les données ; conserver des sauvegardes anciennes comme fichiers d'essai ; migrer à la lecture et garder l'original tant que la neuve n'est pas écrite |
 | Brevets | les deux brevets d'écriture sont expirés (§3) ; un seul est vivant (vignettes sur le jeu) |
 
-**Battre Unreal.** Unreal écrit en place, sans fichier provisoire, et laisse la migration au jeu (`SCR-F15`, `SCR-F16`, `001-…` §17.3). Nous avons déjà l'écriture durable de `scene.md` §3.13 et DEC-300. **Ce que cette étude ajoute (inférence) :**
+**Battre Unreal.** Unreal écrit en place, sans fichier provisoire, et laisse la migration au jeu (`SCR-F15`, `SCR-F16`, `001-…` §17.3). Nous avons déjà l'écriture durable de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.13 et DEC-300. **Ce que cette étude ajoute (inférence) :**
 
 1. une enveloppe : marque, version du format, version du jeu, longueur, somme de contrôle, codec ;
 2. migration **à la lecture**, un pas à la fois, fonctions pures, puis validation, puis seulement alors le monde ; l'original reste intact jusqu'à l'écriture de la neuve ;
@@ -375,12 +375,12 @@ La colonne « Licence » est la chaîne de la crate seule. Les dépendances indi
 
 | Design | À prévoir | Pourquoi |
 |---|---|---|
-| `code-de-jeu.md` | un mod n'a **aucun état propre** ; l'instance est neuve par appel ; le plafond « temps par pas » est un nombre de carburant (déclaré par le mod, défaut bas) ; une minuterie d'époque sert de filet et n'agit pas sur le monde | §5.3, §5.4 |
-| `code-de-jeu.md` | l'hôte facture en carburant les commandes qu'un mod demande (objets créés, messages, octets copiés) | §5.5 |
-| `code-de-jeu.md` | **un appel par mod et par pas**, en colonnes | §5.6 |
-| `code-de-jeu.md` | versions de Wasmtime **fixées**, avis de sécurité suivis (`cargo deny` avec avis), liste de réglages (`cranelift_nan_canonicalization`, `relaxed_simd_deterministic`, `memory_init_cow`) | §5.1, §5.3 |
-| `code-de-jeu.md` | validation d'un module (`wasmparser`) avant chargement : mémoires sans maximum rejetées ou bornées par `ResourceLimiter` | doc Wasmtime, déterminisme |
-| `code-de-jeu.md` | autorisations **par mod**, accordées une à une, lues dans le registre | §6 ; DEC-352 |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` | un mod n'a **aucun état propre** ; l'instance est neuve par appel ; le plafond « temps par pas » est un nombre de carburant (déclaré par le mod, défaut bas) ; une minuterie d'époque sert de filet et n'agit pas sur le monde | §5.3, §5.4 |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` | l'hôte facture en carburant les commandes qu'un mod demande (objets créés, messages, octets copiés) | §5.5 |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` | **un appel par mod et par pas**, en colonnes | §5.6 |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` | versions de Wasmtime **fixées**, avis de sécurité suivis (`cargo deny` avec avis), liste de réglages (`cranelift_nan_canonicalization`, `relaxed_simd_deterministic`, `memory_init_cow`) | §5.1, §5.3 |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` | validation d'un module (`wasmparser`) avant chargement : mémoires sans maximum rejetées ou bornées par `ResourceLimiter` | doc Wasmtime, déterminisme |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` | autorisations **par mod**, accordées une à une, lues dans le registre | §6 ; DEC-352 |
 | Ordonnanceur et sentinelle | un battement atomique par système ; trois étages ; seuils en réglages ; exceptions déclarées ; **tests de panique sous LLVM** (Cranelift ne déroule pas sur macOS) | §7, §4.4 |
 | `scene` et sauvegarde | enveloppe ; migration à la lecture, paresseuse par cellule ; squelette généré ; refus du futur ; fichiers d'or | §8 |
 | `mecaniques-de-jeu.md` | caméra : **aucune zone d'écran** ; exemple « visée d'épaule » sans bascule automatique ; capacités et mouvement dans le même retour en arrière | §3, §9 |
@@ -430,7 +430,7 @@ Les questions de l'étude du 2026-11-18 sont tranchées (DEC-203 à DEC-206, DEC
 
 **Q6. Les migrations de sauvegarde : tout à la main ou squelette généré ?**
 - *Recommandé (A)* : **squelette généré** (types gelés de la version précédente, produits par un outil du dépôt à partir de la réflexion des types), corps écrit à la main, fichier d'or par version. Gain « moins de code » : plus de copies de types à écrire ; inspiré de `upsave` (MIT, 0.1.0, trop jeune pour dépendre) et de DataFixerUpper (MIT, schémas par version).
-- B : tout à la main, avec les pas de `scene.md` : un outil de moins à maintenir.
+- B : tout à la main, avec les pas de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` : un outil de moins à maintenir.
 
 **Q7. Un profil de développement où des systèmes du projet tournent en WebAssembly interprété sur appareil (iOS, consoles) ?**
 - *Recommandé (A)* : **oui, comme essai** derrière le banc `prep-recharge-appareil`. Gain : itérer sur appareil, où le correctif natif est impossible (Subsecond : iOS appareil non pris en charge, signature) ; Unity livre un interpréteur pour cela, limité à un sous-ensemble de C# (blog Unity, 2026-10-22) ; nous, du Rust complet, mais limité à l'API des mods. **Inférence.**
