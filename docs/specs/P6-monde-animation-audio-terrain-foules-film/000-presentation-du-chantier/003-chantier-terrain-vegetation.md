@@ -3,9 +3,9 @@
 | | |
 |---|---|
 | **But** | Un terrain à la taille d'un monde ouvert et une végétation par millions d'instances, qui tiennent dans le budget d'une frame, se modifient dans l'éditeur et se streament avec le monde. |
-| **Spec d'entrée** | `terrain-et-vegetation.md` — **à écrire** au début du chantier (lecture de l'app de référence, selon le gabarit ; elle peut être scindée en deux) ; à connaître : `monde.md`, `renderer-shading-et-eclairage.md` |
-| **Référence Trillion3D** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/013-trillion3d-terrain-et-vegetation.md` (terrain, végétation, monde découpé, journal des difficultés) ; `trillion3d-geometrie-et-lod.md` (LOD, HLOD), `trillion3d-niveaux-de-rendu.md` (groupe `foliage`) |
-| **Designs à produire** | `terrain.md`, `vegetation.md` |
+| **Spec d'entrée** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/020-terrain-et-vegetation-sommaire-et-validation.md` — **à écrire** au début du chantier (lecture de l'app de référence, selon le gabarit ; elle peut être scindée en deux) ; à connaître : `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md`, `renderer-shading-et-eclairage.md` |
+| **Référence Trillion3D** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/013-trillion3d-terrain-et-vegetation.md` (terrain, végétation, monde découpé, journal des difficultés) ; `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/002-etudes-trillion3d-geometrie-et-lod.md` (LOD, HLOD), `trillion3d-niveaux-de-rendu.md` (groupe `foliage`) |
+| **Designs à produire** | `terrain.md`, `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/026-vegetation-arbres-placement-et-lointain.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P6 validé ; s'appuie sur P3 (rendu), P3c (ombres, lumière indirecte, ciel), P4 (cook, streaming, niveaux de détail) et P6 (partition du monde, `f64`, rendu relatif à la caméra) |
 
@@ -15,16 +15,16 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
-| `etude-assets-streaming.md` | texture virtuelle de terrain et HLOD par le même producteur (T-IO-9) |
-| `etude-ombres.md` | ombre lointaine et végétation, feuillage à transmission mince (T-RND-38, T-RND-39) |
-| `etude-matieres-eclairage.md` | eau, rivières, surfaces mouillées (T-RND-26) |
-| `etude-pnj-navigation.md` | géométrie de marche exportée vers le générateur de maillage de navigation |
-| `etude-physique.md` | flottaison par hauteur d'eau, collision de terrain à carreaux (T-PHY-14) |
+| `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md` | texture virtuelle de terrain et HLOD par le même producteur (T-IO-9) |
+| `docs/specs/P10-rendu-avance/025-ombres-detaillees/002-etudes-etude-ombres.md` | ombre lointaine et végétation, feuillage à transmission mince (T-RND-38, T-RND-39) |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md` | eau, rivières, surfaces mouillées (T-RND-26) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` | géométrie de marche exportée vers le générateur de maillage de navigation |
+| `docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` | flottaison par hauteur d'eau, collision de terrain à carreaux (T-PHY-14) |
 | `etude-monde-ouvert.md` | terrain en carte de hauteurs par tuile de cellule et maillage piloté par le GPU, eau en champ de hauteur unique, océan FFT avec repli de Gerstner après lecture du brevet par le conseil, module `planete`, génération en deux étages (T-MON-7 à T-MON-12 ; DEC-196, DEC-197) |
-| `etude-audio.md` | zones sonores d'ambiance, vent, eau (T-AUD-8, T-MON-13) |
-| `etude-effets-visuels.md` | pluie, neige, éclaboussures et humidité en trois étages, partage du vent et des cartes de hauteur avec les effets (T-EFX-20 ; DEC-202) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` | zones sonores d'ambiance, vent, eau (T-AUD-8, T-MON-13) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md` | pluie, neige, éclaboussures et humidité en trois étages, partage du vent et des cartes de hauteur avec les effets (T-EFX-20 ; DEC-202) |
 | `etude-editeur.md` | pinceaux sur le GPU, annulation par différences de tuiles atomique, couches non destructives (T-EDI-4, T-EDI-23 ; DEC-210) |
-| `etude-herbe.md` | herbe : brins sans mémoire triés sur GPU, couverture constante, transmission, deux couches d'ombre, vent et interaction partagés, profils jeu/cinéma, budget par niveau, panneau de mesure |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/007-etudes-etude-herbe.md` | herbe : brins sans mémoire triés sur GPU, couverture constante, transmission, deux couches d'ombre, vent et interaction partagés, profils jeu/cinéma, budget par niveau, panneau de mesure |
 
 ## Pourquoi ce chantier
 
@@ -40,11 +40,11 @@ qui met le plus de charge sur le rendu : les mesurer tôt évite de les découvr
 
 | Design | Contenu | Crate |
 |--------|---------|-------|
-| `terrain.md` | Représentation du sol (champ de hauteurs ou maillages, ou les deux, le design tranche), résolution et étendue, couches de matière et mélange, niveaux de détail et jointures sans fissure, construction et streaming par cellule du monde, collision (raccord avec P5), trous et cavités, **texturing virtuel** (raccord prévu avec `texturing-virtuel.md` de P10), **édition dans l'éditeur** (sculpture, peinture, érosion en option) ; ce qui est recalculé quand on retouche une zone et ce qui ne l'est pas | `t3dd_terrain` |
-| `vegetation.md` | Instances par millions (arbres, buissons, herbe, rochers), peinture et règles de dispersion, **placement procédural** par règles (pente, altitude, densité, exclusion), instanciation GPU, vent, niveaux de détail classiques, **imposteurs** pour la distance, fondu entre niveaux, coupe et plafond de coût, ombres, feuillage et transparence découpée, streaming avec le monde ; raccord avec les cas difficiles de la géométrie virtualisée de P10 (feuillage) | `t3dd_vegetation` |
+| `terrain.md` | Représentation du sol (champ de hauteurs ou maillages, ou les deux, le design tranche), résolution et étendue, couches de matière et mélange, niveaux de détail et jointures sans fissure, construction et streaming par cellule du monde, collision (raccord avec P5), trous et cavités, **texturing virtuel** (raccord prévu avec `docs/specs/P10-rendu-avance/031-textures-virtuelles/003-textures-virtuelles-sommaire-et-validation.md` de P10), **édition dans l'éditeur** (sculpture, peinture, érosion en option) ; ce qui est recalculé quand on retouche une zone et ce qui ne l'est pas | `t3dd_terrain` |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/026-vegetation-arbres-placement-et-lointain.md` | Instances par millions (arbres, buissons, herbe, rochers), peinture et règles de dispersion, **placement procédural** par règles (pente, altitude, densité, exclusion), instanciation GPU, vent, niveaux de détail classiques, **imposteurs** pour la distance, fondu entre niveaux, coupe et plafond de coût, ombres, feuillage et transparence découpée, streaming avec le monde ; raccord avec les cas difficiles de la géométrie virtualisée de P10 (feuillage) | `t3dd_vegetation` |
 
 Les deux designs sont couplés (le sol porte la végétation, la végétation lit le relief et les
-couches) : valider `terrain.md` d'abord, `vegetation.md` ensuite. Le découpage en crates est
+couches) : valider `terrain.md` d'abord, `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/026-vegetation-arbres-placement-et-lointain.md` ensuite. Le découpage en crates est
 provisoire (DEC-015).
 
 ## La spec à écrire
@@ -62,7 +62,7 @@ disque, et à quelle taille pour un monde de plusieurs dizaines de kilomètres.
 
 ## Notions tirées de Trillion3D (DEC-057)
 
-L'étude `trillion3d-terrain-et-vegetation.md` décrit un terrain et une végétation très
+L'étude `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/013-trillion3d-terrain-et-vegetation.md` décrit un terrain et une végétation très
 récents dans Trillion3D (le terrain a quelques jours à la date de l'étude) : quatre
 sources de végétation, peinture et règles, herbe, fondu, coupe, vent, collision, journal
 des difficultés. Chaque difficulté qui concerne aussi le natif reçoit ici son cas de test
@@ -73,7 +73,7 @@ peser. Avant d'écrire les designs, relire Trillion3D et remettre l'étude à jo
 
 Le natif n'est pas tenu par ces limites : il vise un monde plus grand et une végétation plus
 dense que le navigateur ne le permet, et on ne bride qu'à l'export (DEC-060). Chaque design
-déclare ses réglages pour chaque niveau de rendu (`niveaux-de-rendu.md`, P3) et dit ce qui
+déclare ses réglages pour chaque niveau de rendu (`docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md`, P3) et dit ce qui
 est réduit à l'export web.
 
 ## Défauts visés
@@ -144,8 +144,8 @@ indirects et instanciation pour les millions d'instances.
 
 ## Déroulé
 
-1. Écrire la spec `terrain-et-vegetation.md` ; la relire ; remettre à jour l'étude
-   `trillion3d-terrain-et-vegetation.md` (T3D-11).
+1. Écrire la spec `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/020-terrain-et-vegetation-sommaire-et-validation.md` ; la relire ; remettre à jour l'étude
+   `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/013-trillion3d-terrain-et-vegetation.md` (T3D-11).
 2. Rédiger les deux designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer, comparer avec l'app de référence.
 4. `docs/specs/000-suivi/RAPPORT-P6c.md`, puis **STOP-chantier**.

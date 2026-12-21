@@ -144,7 +144,7 @@ Les `EX-#` sont des propositions (T3D-1) ; ce design les pèse. « Chemin 1 » s
 |---|---|---|
 | crate vide `t3dd_export_web` | `crates/` | chemin 1 et partie commune |
 | `t3dd_wasm_host` (029) | `crates/` | hôte des mods en natif ; même interface au web (§3.39) |
-| étape `web-target` de la CI | `workspace.md` §15.18 | étendue au module de jeu et à l'hôte |
+| étape `web-target` de la CI | `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.18 | étendue au module de jeu et à l'hôte |
 | `StorageBackend`, `MemoryStorage` | commandes §3.17 | `WebStorage` s'y ajoute |
 | horloge de la page par `quanta` | socle §3.3 | inchangée ; ajout de l'origine des fils |
 | profil simulé WebGPU de la CI | `010` §3.24 | essais du chemin 2 sans navigateur |

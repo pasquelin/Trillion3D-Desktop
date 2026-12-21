@@ -146,7 +146,7 @@ min/max de l'étage 1 après la décision `κ`. B4 et B13 disent s'il faut le ga
 
 | Chemin (`upscale.learned.path`) | Capacité | Calcul | Plateformes |
 |---------------------------------|----------|--------|-------------|
-| `matrix` | `cooperative_matrix` (`gpu.md`) | convolutions en produits de matrices entières 8 bits, ou 16 bits flottants si l'appareil n'a que ce type (types lus sur l'appareil) | D3D12 (modèle de shader à matrices), Vulkan (`VK_KHR_cooperative_matrix`), Metal (`tensor` en Metal 4, puis `simdgroup_matrix`) |
+| `matrix` | `cooperative_matrix` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) | convolutions en produits de matrices entières 8 bits, ou 16 bits flottants si l'appareil n'a que ce type (types lus sur l'appareil) | D3D12 (modèle de shader à matrices), Vulkan (`VK_KHR_cooperative_matrix`), Metal (`tensor` en Metal 4, puis `simdgroup_matrix`) |
 | `int8_dot` | `int8_dot` (demande G-U1) | produit scalaire de quatre entiers 8 bits empaquetés, accumulé en 32 bits | D3D12 (modèle 6.4), Vulkan (produit scalaire entier) ; Metal : bloqué (aucune instruction) |
 | `plain` | aucune | flottants 16 bits si `float16`, sinon 32 bits | partout |
 | `auto` (défaut) | — | le plus rapide des chemins présents, mesuré par `upscale.learned.calibrate` au premier lancement sur l'appareil, gardé dans le cache de l'appareil | — |
@@ -163,7 +163,7 @@ l'inférence par lots de l'animation (`019`) importe aussi (demande de `019`, ac
 Aucun moteur d'inférence tiers dans le jeu. wgpu 30.0.0 a ajouté le
 produit de matrices coopératives de Metal en f16 vers f32 (étude, partie 4, §2.8, [S66]) : c'est un
 signe que la voie Metal existe ; ce moteur passe par sa propre couche `gpu`, donc par la ligne
-`cooperative_matrix` de `gpu.md`. **Non vérifié** : ce que Slang 2026.24 expose des matrices
+`cooperative_matrix` de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`. **Non vérifié** : ce que Slang 2026.24 expose des matrices
 coopératives sur chaque API ; le lot L13 le vérifie avant tout code.
 
 ### 3.34 Le fichier des poids
@@ -206,7 +206,7 @@ un GPU loué le moment venu (DEC-165). Protocole écrit par le lot L12 :
 | perte temporelle | petite : poids 0,05 | Frozen History, README : « The final QRISP configurations use a temporal weight of 0.05 » ; un poids fort fige l'historique et perd 0,7 à 0,9 dB sur les images fixes |
 | enregistrement | les quatre règles de §3.13, vérifiées sur les données avant l'entraînement | Frozen History |
 | quantification | entraînement conscient de la quantification vers 8 bits | étude, R6 ; Arm Model Gym (QAT et PTQ, [S24]) |
-| mesures de validation | FLIP en Rust (`measure` de `mires`), part qui scintille, PSNR ; ColorVideoVDP lancé à part comme outil de contrôle (règle de `mires.md` sur les outils tiers) | `mires.md` §8, §10 |
+| mesures de validation | FLIP en Rust (`measure` de `mires`), part qui scintille, PSNR ; ColorVideoVDP lancé à part comme outil de contrôle (règle de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` sur les outils tiers) | `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` §8, §10 |
 
 **Bibliothèque d'apprentissage.** Deux candidates en Rust, lues sur crates.io le 2026-12-18 : `burn`
 0.22.1 (MIT OR Apache-2.0, 2026-11-30) et `candle-core` 0.11.1 (MIT OR Apache-2.0, 2026-10-31). Choix

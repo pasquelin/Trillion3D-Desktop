@@ -47,7 +47,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | DEC-142 | aucun effet n'est absent parce qu'une machine ne le porte pas : tous les chemins sont écrits, le choix se fait au démarrage d'après les capacités lues, un chemin sans matériel est bloqué et visible |
 | DEC-173 | un répartiteur CPU/GPU déplace le travail qui sait tourner des deux côtés ; une tâche de l'ordonnanceur peut déclarer une version GPU ; jamais de relecture d'un résultat GPU dans la même image |
 | DEC-174 | physique de jeu sur processeur ; physique d'effets (tissu, cheveux, débris, fluides) sur GPU, sans retour vers le processeur, avec repli visible |
-| DEC-139 | les particules ont un design (`particules.md`) dans P6, sous une spec à écrire |
+| DEC-139 | les particules ont un design (`docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/011-particules-sommaire-et-validation.md`) dans P6, sous une spec à écrire |
 | DEC-162 | transparence sans ordre à voxels adaptatifs en chemin principal, WBOIT en repli, après le banc B7 ; FLIP écrit par nous (BSD-3) |
 | DEC-162, DEC-167 | brevets des études lus par un conseil en propriété industrielle avant la sortie commerciale |
 | DEC-136 | retour en arrière et réplication : le jeu garde un résultat identique pour tous ; les effets sont cosmétiques |
@@ -61,17 +61,17 @@ répartiteur), T-GPU et T-NON pour les familles voisines (couche GPU, détermini
 
 ### 1.2 Ce qui existe déjà et que cette étude ne refait pas
 
-- `etude-matieres-eclairage.md` : l'OIT à extinction en voxels adaptatifs et son repli WBOIT
+- `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/005-etudes-etude-matieres-eclairage.md` : l'OIT à extinction en voxels adaptatifs et son repli WBOIT
   (§ 2.11), les décalques à grappes (§ 2.12), le brouillard volumétrique local en froxels
   (§ 2.13). Je les prends comme acquis et j'ajoute ce que les effets en demandent.
-- `etude-image-temporelle.md` : les particules sans vecteurs de mouvement posent problème à
+- `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/002-etudes-etude-image-temporelle.md` : les particules sans vecteurs de mouvement posent problème à
   l'upscaler (ligne 323 de cette étude). Je précise ce qu'un effet doit écrire.
-- `etude-physique.md` : destruction physique, fluides en particules (PBF, SPH, MPM) rangés en
+- `docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` : destruction physique, fluides en particules (PBF, SPH, MPM) rangés en
   « effets GPU » (§ 2.8, § 2.13). Je ne refais pas la physique de destruction.
 - `etude-monde-ouvert.md` : eau, océan, particules en repère monde dans un grand monde
   (origine flottante).
-- `etude-usages-hors-jeu.md` : séquenceur et rendu image par image (P6).
-- `trillion3d-particules.md` : ce que fait Trillion3D, la cible de l'export web, avec ses
+- `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` : séquenceur et rendu image par image (P6).
+- `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/005-trillion3d-particules.md` : ce que fait Trillion3D, la cible de l'export web, avec ses
   limites : pools GPU, sprites, rubans, maillages, collision avec la profondeur, tri ; **pas**
   d'éclairage par les lumières de la scène, pas d'événements, pas de sous-émetteurs, pas de
   lumière émise (état lu le 2026-11-16 par cette étude de référence). **source** (étude du dépôt).
@@ -81,7 +81,7 @@ répartiteur), T-GPU et T-NON pour les familles voisines (couche GPU, détermini
 Quelle combinaison d'effets, de formes de simulation et d'outils nous donne une image réaliste à
 120 images par seconde sur toutes les plateformes, en dépassant ce que font les moteurs connus,
 sans tomber dans un brevet actif, avec chaque chemin écrit même quand la machine du moment ne
-peut pas le mesurer ? Et quels bancs écrire avant que `particules.md` ne se valide ?
+peut pas le mesurer ? Et quels bancs écrire avant que `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/011-particules-sommaire-et-validation.md` ne se valide ?
 
 ---
 
@@ -279,7 +279,7 @@ particle »). Même sigle, deux sens ; dans les designs, écrire « FLIP-image �
 | décalques cuits dans la texture virtuelle | P4 | cuisine d'assets |
 | liste d'éclats, vents et explosions | P5 | |
 | pluie, neige, océan et rivières | P6 | partage le vent et les cartes de hauteur |
-| moteur de particules, rubans, lumières d'effets, outils | P6 | spec `particules.md` |
+| moteur de particules, rubans, lumières d'effets, outils | P6 | spec `docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/011-particules-sommaire-et-validation.md` |
 | pistes d'effets, déterminisme film | P6 | |
 | lancer de rayons, volumes de cinéma | P10 | |
 | événements d'effets réseau | P9 | |

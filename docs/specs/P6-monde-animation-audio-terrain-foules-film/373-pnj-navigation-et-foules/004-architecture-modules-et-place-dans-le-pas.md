@@ -4,7 +4,7 @@ Index : [Sommaire et validation](003-pnj-navigation-et-foules-sommaire-et-valida
 ### 3.1 Vue d'ensemble
 
 Un PNJ passe par cinq étages à chaque pas. Chaque étage est une **famille** de systèmes de P1
-(`frame.md` §3.16), avec sa cadence, sa phase par graine et son budget. Les familles tournent par
+(`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16), avec sa cadence, sa phase par graine et son budget. Les familles tournent par
 blocs sur tous les workers.
 
 ```
@@ -32,9 +32,9 @@ perception, ni évitement, ni pose.
 
 | Existant | Où | Usage ici |
 |----------|----|-----------|
-| familles à cadence, phase et budget ; quota relevé | `frame.md` §3.16, §9 | une famille par étage (§3.5) |
-| index de cases unique du monde | `ecs.md` §3.19 ; type et taille à 372 | voisins de l'évitement, candidats de la perception, bruits rangés par case |
-| `WorldSeed`, `Random` sans état, `WakeAt` | `ecs.md` §3.17.1, P1 | graines par PNJ, réveil sur échéance |
+| familles à cadence, phase et budget ; quota relevé | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16, §9 | une famille par étage (§3.5) |
+| index de cases unique du monde | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19 ; type et taille à 372 | voisins de l'évitement, candidats de la perception, bruits rangés par case |
+| `WorldSeed`, `Random` sans état, `WakeAt` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.1, P1 | graines par PNJ, réveil sur échéance |
 | porte de requêtes groupées `QueryGate`, `QueryBatch`, `HitColumns` | 027 §3.8 | rayons de la vue, sondes des liens générés |
 | personnage rapide, forme allégée pour la foule | 027 §3.13 | corps d'un PNJ aux niveaux 0 et 1 |
 | `nav_geometry(cell)` : hauteurs, trous, `walkable` | 030 `R-TV-13` | entrée de la génération des tuiles sur le terrain |
@@ -88,7 +88,7 @@ il n'a ni `crowd_gpu` ni vues de débogage.
 
 ### 3.5 La place dans le pas
 
-Les familles se rangent dans les phases de `frame.md` §3.7 par leurs accès. Ordre et cadences par
+Les familles se rangent dans les phases de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7 par leurs accès. Ordre et cadences par
 défaut (réglables par la famille, P1) :
 
 | Ordre | Famille | Phase | Cadence par défaut | Lit | Écrit |
@@ -160,8 +160,8 @@ Un PNJ est une entité. Ses composants sont à largeur fixe, en colonnes d'arch�
 | `Percepts` | cibles perçues (N cases), dernier bruit, souvenirs | 0, 1 |
 | `LanePosition` | voie, abscisse, sens | 2, 3 |
 
-Un PNJ de foule (niveaux 2 et 3) n'a aucune entité attachée (`ecs.md` §3.12). Les composants absents
-d'un niveau sont retirés à la descente et rendus à la montée, par l'opération en masse d'`ecs.md`
+Un PNJ de foule (niveaux 2 et 3) n'a aucune entité attachée (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12). Les composants absents
+d'un niveau sont retirés à la descente et rendus à la montée, par l'opération en masse d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
 (§3.26) : le changement d'archétype se fait par lots, au pas du marché.
 
 ### 3.8 La table des chemins (DEC-142, DEC-148)

@@ -206,14 +206,14 @@ signal :
 ### 3.17 La prise des événements de présentation (T-AUD-14)
 
 Un son de jeu part d'un **événement de présentation** daté au pas, avec la clé stable du monde,
-`PresentationKey { source, kind, tick, rank }` (`ecs.md` §3.22.5 : identité stable de la source, type
+`PresentationKey { source, kind, tick, rank }` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.5 : identité stable de la source, type
 d'événement, pas, rang dans le pas ; émise de nouveau avec la même clé par une resimulation). Le registre des
-clés jouées est au consommateur, ici le planificateur (`ecs.md` §3.22.5) :
+clés jouées est au consommateur, ici le planificateur (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.5) :
 
 - clé déjà jouée : rien ;
 - après une correction, clé disparue : fondu court de `audio.rollback.fade_ms` (défaut 20 ms) ;
 - événement arrivé en retard de plus de `frame.effects.late_max_ms` (100 ms) : jeté et compté ; la valeur
-  est **à mesurer** ici par l'écoute (B-AUD-22), comme `frame.md` §3.16 point 11 le demande ;
+  est **à mesurer** ici par l'écoute (B-AUD-22), comme `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 11 le demande ;
 - **délai de redéclenchement** d'un groupe : compté sur **l'horloge du jeu** (pause et dilatation comprises,
   EX-20), jamais sur l'horloge du système.
 
@@ -288,7 +288,7 @@ même budget (EX-22).
   `Ended`, `Refused` avec motif), la position, l'enveloppe (niveau quadratique de la dernière période si
   la voix est réelle), l'âge de la lecture. Deux copies échangées par un numéro atomique : le jeu lit la
   dernière complète, sans verrou, à tout moment.
-- Événements de module (`commandes.md`, abonnements) : `audio.sound_ended`, `audio.sound_refused`,
+- Événements de module (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, abonnements) : `audio.sound_ended`, `audio.sound_refused`,
   `audio.voice_stolen`, `audio.voice_starved`, `audio.underrun`, `audio.overload`. Un système du jeu peut
   aussi les lire comme événements du pas suivant, avec l'échantillon exact de l'instant.
 

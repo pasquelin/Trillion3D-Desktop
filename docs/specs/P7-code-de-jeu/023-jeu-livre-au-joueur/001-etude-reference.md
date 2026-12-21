@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-12-18 |
 | **Modules de l'app de référence parcourus** | AutomationTool (commande de production ; plateformes Mac, Apple, Windows, Linux, Android, iOS), l'outil de compilation de l'app de référence (chaîne d'outils Apple et Linux, projet Xcode généré, règles de cible), Projects (descripteurs, plugins, dossier de mods), Launch (démarrage Mac, boucle du moteur), PakFile, IoStoreUtilities, Core (conteneurs d'E/S, ligne de commande, configuration, chemins, application, divers Mac et Unix), ApplicationCore (fenêtre et résolution Mac), CrashReportCore, DeveloperToolSettings (réglages d'empaquetage), Engine (système de sauvegarde, réglages d'interface), Slate (résolution), IoStore à la demande (formats, caches, requête) |
-| **Design associé** | `docs/design/application-native.md` |
+| **Design associé** | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md` |
 
 ## 1. Périmètre
 

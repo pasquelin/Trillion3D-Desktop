@@ -76,12 +76,12 @@ Les quatre premières lignes portent presque tout le gain. Les lignes 5 à 8 son
 
 | Où | Ce qu'il faut prévoir |
 |---|---|
-| `docs/design/assets.md` (à écrire ; crates `t3dd_asset`, `t3dd_import`, `t3dd_cook`) | requêtes mémoïsées avec coupure précoce et durabilité ; classe de déterminisme par cuiseur ; mode vérifié ; index persistant en instantané immuable + journal ; démon séparé de l'éditeur (selon Q1) ; commandes de diagnostic « pourquoi recuit ? » par asset |
-| `scene.md`, §3.8, §3.10, §3.17 (P1, validé) | **aucun changement** : `AssetRef` de 128 bits, forme résolue et empreintes d'objets suffisent. Vérifier que l'empreinte d'objet exclut dates, chemins absolus et ordre non canonique (partie 007 §2) |
+| `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md` (à écrire ; crates `t3dd_asset`, `t3dd_import`, `t3dd_cook`) | requêtes mémoïsées avec coupure précoce et durabilité ; classe de déterminisme par cuiseur ; mode vérifié ; index persistant en instantané immuable + journal ; démon séparé de l'éditeur (selon Q1) ; commandes de diagnostic « pourquoi recuit ? » par asset |
+| `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, §3.8, §3.10, §3.17 (P1, validé) | **aucun changement** : `AssetRef` de 128 bits, forme résolue et empreintes d'objets suffisent. Vérifier que l'empreinte d'objet exclut dates, chemins absolus et ordre non canonique (partie 007 §2) |
 | Design des shaders (P3, validé) | la compilation d'un shader est **une action** de la cuisson : clé = sources + version de `slangc` + plateforme. Ne pas la refaire ; l'appeler. La surveillance des sources par `notify` existe : la réutiliser, pas la doubler |
-| `workspace.md` et `tools/check.sh` | lint de CI pour les crates de cuiseurs (`std::fs`, `std::time`, `std::env`, `f32::sin` interdits) ; étape « cuisson vérifiée » ; bancs `prep-*` sous `bench/` |
-| `reglages.md`, `commandes.md` | chaque seuil de ce document est un **réglage** déclaré avec défaut (règle 4) : nombre d'importeurs, taille de l'échantillon vérifié, seuil du démon, marge « racy », niveaux de texture. Toute action est une commande (règle 3) |
-| `io-et-streaming.md` (017) | le chargeur lit **en place** dans le magasin ; il ne dépend pas d'un dossier « Cooked » copié |
+| `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` et `tools/check.sh` | lint de CI pour les crates de cuiseurs (`std::fs`, `std::time`, `std::env`, `f32::sin` interdits) ; étape « cuisson vérifiée » ; bancs `prep-*` sous `bench/` |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | chaque seuil de ce document est un **réglage** déclaré avec défaut (règle 4) : nombre d'importeurs, taille de l'échantillon vérifié, seuil du démon, marge « racy », niveaux de texture. Toute action est une commande (règle 3) |
+| `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md` (017) | le chargeur lit **en place** dans le magasin ; il ne dépend pas d'un dossier « Cooked » copié |
 | `docs/regles/03-techniques-de-pointe/` | sur demande seulement : cartes T-IO-4 (ajouter « classe de déterminisme »), T-IO-5 (forme REAPI), T-IO-7 (trois niveaux, voie WebAssembly) |
 
 ---

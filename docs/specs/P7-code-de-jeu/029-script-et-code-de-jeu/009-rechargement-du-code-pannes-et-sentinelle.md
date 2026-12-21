@@ -35,9 +35,9 @@ développement**, lancé comme Cargo, jamais lié.
 2. Dans le processus du jeu, le module `code_reload` reçoit la table de sauts sur un fil de service
    (`spawn_dedicated`, classe `Economy` de `DedicatedClass`) et la **garde** : il pose `pending` (un atomique). Rien n'est
    appliqué à ce moment.
-3. Au lot de service suivant, `CodeReloader::has_pending` (une lecture) rend vrai ; `frame.md` appelle
+3. Au lot de service suivant, `CodeReloader::has_pending` (une lecture) rend vrai ; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` appelle
    `CodeReloader::swap` (crochet `ServiceHook::CodeSwap`, existant), quand aucun système ne tourne :
-   - (a) photo de rechargement (photo complète, option `full-photo` d'`ecs.md`) ;
+   - (a) photo de rechargement (photo complète, option `full-photo` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) ;
    - (b) **contrôle de disposition** : pour chaque type réfléchi du module du jeu, la fonction
      d'empreinte de forme (une fonction, donc corrigée par la table) est comparée à l'empreinte gelée ;
      une différence ⇒ la table n'est **pas** appliquée, le chemin 2 bis est pris (§3.17) ;
@@ -45,7 +45,7 @@ développement**, lancé comme Cargo, jamais lié.
      d'avant est gardée ;
    - (d) `stop`, `declare`, `prepare`, `install` du module du jeu (`core.md` §3.16 point 5) : ses
      systèmes, commandes et types ajoutés arrivent ; des types neufs ⇒ `World::rekey` puis
-     `ModuleHost::types_changed` (reçu de `core.md`, report de `core-L7b`) ;
+     `ModuleHost::types_changed` (reçu de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, report de `core-L7b`) ;
    - (e) reprise des pas.
 4. **Retour sur faute** : si un système du jeu panique dans les `code_reload.revert_window_steps` pas qui
    suivent, la table d'avant est réappliquée au lot de service suivant, la photo restaurée, et
@@ -72,8 +72,8 @@ suspension ; une seule version du code vit à la fois.
 | fenêtre de retour en arrière ouverte (monde qui prédit) | `World::rekey` refuse tant que la fenêtre n'est pas close (`ecs.md` précision 82.14) : un correctif **sans type neuf** s'applique ; un correctif avec types neufs attend, puis s'applique au premier lot de service où la fenêtre est close | `patch_with_new_types_waits_for_the_window` |
 | empreinte de chargement différente (version du compilateur, options) | refus `code_reload.refused {fingerprint_mismatch}`, le champ nommé (`core.md` §3.16) ; rien n'est appliqué | `fingerprint_mismatch_is_refused_readably` |
 | échec de compilation | l'outil ne produit pas de table ; `code_reload.refused {build_failed}` avec la sortie de `rustc` ; le jeu continue sur l'ancien code | `build_failure_keeps_the_game_running` |
-| système retiré par le correctif | son nœud sort du graphe à l'`install` rejoué ; ses entités restent ; ses commandes sont retirées (`commandes.md` §3.18.4) | `removed_system_leaves_its_entities` |
-| la pause dépasse `frame.reload.max_pause_steps` | le pas reprend en retard, `frame.reload_overran` le dit (existant) | repris de `frame.md` |
+| système retiré par le correctif | son nœud sort du graphe à l'`install` rejoué ; ses entités restent ; ses commandes sont retirées (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.4) | `removed_system_leaves_its_entities` |
+| la pause dépasse `frame.reload.max_pause_steps` | le pas reprend en retard, `frame.reload_overran` le dit (existant) | repris de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` |
 | la piste est en pause (le développeur a arrêté le temps) | l'échange se fait quand même au lot de service ; aucun pas n'est joué | `patch_applies_on_a_paused_track` |
 
 ### 3.16 L'hôte de développement monolithique
@@ -116,19 +116,19 @@ Quand une disposition change, ou quand le correctif échoue, l'outil relance le 
 partie :
 
 1. le module `code_reload` sérialise en mémoire les **champs `saved`** de l'autorité
-   (`SourceTree::from_world_saved`, `scene.md` §3.22.5) et les écrit par `persist` dans
-   `.t3dd/local/reload/<session>.save.toml` (le format `t3dd.save.v1`, `scene.md` §3.22.6) ; il y ajoute
+   (`SourceTree::from_world_saved`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.5) et les écrit par `persist` dans
+   `.t3dd/local/reload/<session>.save.toml` (le format `t3dd.save.v1`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.6) ; il y ajoute
    le pas, les joueurs et leurs liaisons, la caméra active ;
 2. l'outil rebâtit l'hôte de développement et relance le processus (`dx serve` redémarre l'enfant) ;
 3. le jeu relancé lit ce fichier au lieu de sa scène d'ouverture, **par le pas de migration de
-   `scene.md`** (le même que pour un fichier : aucun second chemin, T-NON-44) ; un champ ajouté prend
+   `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`** (le même que pour un fichier : aucun second chemin, T-NON-44) ; un champ ajouté prend
    son défaut, un champ retiré est gardé non lu, un champ retypé passe par sa migration déclarée ;
 4. les champs non `saved` se recalculent (`derived`) ou repartent de leur défaut (`runtime`) : c'est la
    frontière écrite de l'état rechargé.
 
 | Unreal fait | Nous faisons | Gain attendu | Banc ou essai |
 |-------------|--------------|--------------|---------------|
-| un changement de disposition passe par le remplacement des instances dans tout le graphe d'objets (§4.4 de `001-…`) ; Godot et Fyrox sérialisent l'état de leurs objets avant et le restaurent après (étude `005-…` §4.1) | l'état d'autorité vit déjà dans le monde ; la relance relit les champs `saved` par la migration des fichiers | une seule logique pour le fichier et le rechargement, testée par les mêmes fichiers d'or | essai repris de `scene.md` : `migration_same_from_file_and_memory` ; essai `restart_keeps_every_saved_field` (10⁵ entités, mêmes empreintes `content` avant et après, hors champs du type changé) |
+| un changement de disposition passe par le remplacement des instances dans tout le graphe d'objets (§4.4 de `001-…`) ; Godot et Fyrox sérialisent l'état de leurs objets avant et le restaurent après (étude `005-…` §4.1) | l'état d'autorité vit déjà dans le monde ; la relance relit les champs `saved` par la migration des fichiers | une seule logique pour le fichier et le rechargement, testée par les mêmes fichiers d'or | essai repris de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` : `migration_same_from_file_and_memory` ; essai `restart_keeps_every_saved_field` (10⁵ entités, mêmes empreintes `content` avant et après, hors champs du type changé) |
 
 ### 3.18 Ce que l'outil montre
 
@@ -195,14 +195,14 @@ macOS ni Windows (README de `rustc_codegen_cranelift`, étude `005-…` §4.4).
 un fil (référence de Rust, « Panic » ; étude `005-…` §7.1). Il faut donc voir le système qui ne rend
 plus la main, le nommer, empêcher qu'il reprenne, et arrêter proprement s'il ne rend jamais la main.
 
-**La donnée.** Une case de veille par worker de frame (`WatchSlot`, demande D-2 à `ordonnanceur.md`) :
-rang du nœud, pas, instant de début du lot (horloge monotone de `core.md`). Le worker l'écrit au début
+**La donnée.** Une case de veille par worker de frame (`WatchSlot`, demande D-2 à `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) :
+rang du nœud, pas, instant de début du lot (horloge monotone de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Le worker l'écrit au début
 et à la fin de chaque lot de système : deux écritures atomiques de 64 bits, sans verrou, sur une ligne
 de cache à lui. **Par système, pas par fil** : la case dit **quel** système tourne depuis quand.
 
 **La garde.** `SystemWatch` vit dans le module `game` ; elle est réveillée par un minuteur de l'hôte
 (`t3dd_tasks`, `arm_timer`) de période `game.watch.period_ms`, **armé seulement pendant que la boucle
-fait des pas** : quand la boucle dort (`frame.md`, sommeil au repos), le minuteur est désarmé, et rien
+fait des pas** : quand la boucle dort (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, sommeil au repos), le minuteur est désarmé, et rien
 ne se réveille (D16). À chaque réveil, elle lit les cases et mesure la durée de chaque lot en cours.
 
 | Étage | Seuil (réglage) | Ce que fait la sentinelle |
@@ -264,8 +264,8 @@ puis un compte.
 | Besoin | Réponse | Vérification |
 |--------|---------|--------------|
 | point d'arrêt, pas à pas dans le code | le débogueur natif de la plateforme (LLDB, GDB, débogueur de Visual Studio) sur du Rust compilé ; la sentinelle se met en veille (§3.22) | essai `watch_pauses_when_debugger_attached` (fait simulé) |
-| pas à pas de la simulation | commandes de `frame.md` (pause de la piste, un pas) ; le jeu en pause ne corrompt rien : aucun pas, aucune échéance | existant |
-| inspection | `entity.get`, `component.get`, `world.get_fingerprint` (`commandes.md`, `ecs.md`) ; `game.timer.list`, `game.service.list`, `game.job.list` | partie 013, §9 |
+| pas à pas de la simulation | commandes de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (pause de la piste, un pas) ; le jeu en pause ne corrompt rien : aucun pas, aucune échéance | existant |
+| inspection | `entity.get`, `component.get`, `world.get_fingerprint` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) ; `game.timer.list`, `game.service.list`, `game.job.list` | partie 013, §9 |
 | trace des appels | profilage (`t3dd_profiling`) ; un zone par système, existant | existant |
 | saut vers la source fautive | la faute porte fichier et ligne (§3.24) ; l'éditeur ouvre l'éditeur de texte de la personne | partie 013, « Dans l'éditeur » |
 | revenir en arrière pour voir | le retour en arrière de la boucle (`094-boucle-d-image-retour-en-arriere`) et le rejeu d'un script `t3dd.script.v1` | existant |
@@ -293,7 +293,7 @@ le retour en arrière est la photo de pas de l'ECS.
 
 | Point | Très petite machine (1 à 4 cœurs, un niveau de cœurs, pages de 4 Kio, peu de mémoire) | Très grosse machine (beaucoup de cœurs, plusieurs nœuds mémoire) | Règle |
 |-------|---------------------------------------------------------------------------------------|----------------------------------------------------------------|-------|
-| systèmes du jeu | moins de parallélisme ; même résultat (ordre déterministe) | montent avec les workers de frame (C-4) | ordonnanceur (`ordonnanceur.md`), rien de propre ici |
+| systèmes du jeu | moins de parallélisme ; même résultat (ordre déterministe) | montent avec les workers de frame (C-4) | ordonnanceur (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`), rien de propre ici |
 | minuteries | une table de `game.timer.capacity` entrées, 48 octets chacune | idem ; le système des minuteries reste un seul nœud (un pas en traite peu) | capacité réglée par le projet |
 | sentinelle | N cases = workers de frame (1 à 4) | N grand ; lecture O(N) par réveil, N ≤ quelques centaines | aucune hypothèse sur N : lu au démarrage par l'ordonnanceur |
 | mods | instances à la demande si l'espace d'adresses manque (pas de réserve de 4 Gio par mémoire) ; partie 010, §3.35 | réserve d'instances (« pooling ») | règle lue au démarrage : bits d'adresse virtuelle et mémoire du système |

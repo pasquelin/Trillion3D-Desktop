@@ -4,7 +4,7 @@
 |---|---|
 | **Sujet** | ombres classiques (cascades, lumières locales, cache, filtrage, contact), ciel et atmosphère, nuages volumétriques, brouillard, transparence, image finale (exposition, tonalité, bloom, sortie HDR) |
 | **Spec couverte** | `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/001-etude-reference.md` |
-| **Chantier** | P3 (designs `ombres.md`, `ciel-et-atmosphere.md`, `image-finale.md`) |
+| **Chantier** | P3 (designs `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md`) |
 | **Étude écrite par** | agent de recherche (DEC-140, DEC-323) |
 | **Date** | 2026-12-18 |
 | **Statut** | brouillon pour les architectes et pour le mainteneur ; ni design, ni spec, ni code |
@@ -60,7 +60,7 @@ Le texte de ce document est rangé en parties ; ce fichier garde l'en-tête, la 
 | Matières, transparence sans ordre, brouillard local, tuiles de lumières | `015/007-…` §2.11 et §2.13 | conclusion reprise sans la refaire |
 | Rendu de la scène, premier cadre | `P3-…/014-rendu-de-la-scene/` | aucun doublon |
 | Particules, fumée, météo | `P6-…/026-particules/` | météo **non cherchée** |
-| Lumière indirecte (le ciel comme source) | `lumiere-indirecte.md` (P3), `illumination-globale.md` (P10) | seulement le seuil de recapture |
+| Lumière indirecte (le ciel comme source) | `docs/specs/P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte/003-lumiere-indirecte-sommaire-et-validation.md` (P3), `docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md` (P10) | seulement le seuil de recapture |
 
 ## 4. Brevets : le résumé
 
@@ -79,20 +79,20 @@ Détail, revendications et dates : partie 5 §1. **Pas d'avis juridique.** Je n'
 
 ## 5. Ce que les designs doivent prévoir
 
-**`ombres.md`** (P3)
+**`docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md`** (P3)
 - Cache de cascade **allumé d'office**, défilement par texels entiers, compteur de version, région sale par lumière (partie 1 §3, §5).
 - Budget d'ombres : repli **ordonné par lumière**, jamais un facteur commun (P1) ; réserve de mémoire et budget de temps (DEC-294 (1)).
 - Pénombre en unités du monde ; ombres moments candidates pour le lointain ; ombre de contact stable (Bend, Apache-2.0) ; transmittance colorée des translucides.
 - Éviter les voies de P2 et P3 jusqu'à l'avis du conseil.
 
-**`ciel-et-atmosphere.md`** (P3)
+**`docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md`** (P3)
 - **Un milieu** décrit atmosphère, brouillard de hauteur et volumes locaux ; tables du milieu versionnées et étalées sur plusieurs images ; tables de vue refaites seulement au-delà d'un seuil (DEC-294 (3)).
 - Transmittance du soleil **par pixel**, **en trois canaux** ; perspective aérienne non linéaire ; phases tabulées par Mie en option de réalisme.
 - Lune, étoiles, Voie lactée composées derrière l'atmosphère avec cette transmittance. **Licence des données avant tout choix** (Q3).
 - Nuages : plusieurs couches ; 2,5D pour le lointain, voxels et grille de lumière pour les nuages « héros » (Q2) ; valeurs par niveau ; gel à l'arrêt.
 - On écrit à partir de l'**article** de Hillaire (2020), jamais du code d'Epic (DEC-071) ; le code de Bruneton (BSD-3) est admissible.
 
-**`image-finale.md`** (P3)
+**`docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md`** (P3)
 - **Écart avec DEC-294 (6)** : sur Mac, le blanc du papier est celui du système et la crête est une **marge relative**. Le réglage du moteur n'y est qu'un gain relatif. Le design décrit la crête en nits (Windows) et en marge (Mac). Une **courbe de sortie analytique** (crête en paramètre) s'ajoute à la table d'étalonnage stable.
 - Exposition dans un tampon GPU lu par l'éclairage ; valeur a priori par ciel et sondes ; l'image affichée n'a aucun retard, la marge de plage en a au plus un. **Écart avec `EX-15` de `001`** : « sans retard sur les historiques » est tenu pour l'image affichée ; une image de retard sur la marge de plage reste.
 - Bloom pyramidal normalisé ; bruit bleu après l'agrandisseur.
@@ -108,13 +108,13 @@ Détail, revendications et dates : partie 5 §1. **Pas d'avis juridique.** Je n'
 | P3 (`032`) | agrandisseur, flou, profondeur de champ, bloom, courbes, grain |
 | P3 (`024`) | ce dossier : ombres classiques, ciel, nuages, brouillard, transparence, image finale |
 | P4 | cuisson des tables et des bruits à nous ; données d'étoiles après lecture de licence |
-| P6 | météo, fumée, pluie ; éphéméride si elle n'est pas dans `ciel-et-atmosphere.md` |
+| P6 | météo, fumée, pluie ; éphéméride si elle n'est pas dans `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` |
 | P10 | ombres virtuelles, foule de lumières, rendu de référence (jackknife, `T-RND-18`) |
 
 ## 7. Questions pour le mainteneur
 
 **Q1 — Faut-il étendre la lecture des brevets (DEC-161, DEC-199) aux ombres classiques, au brouillard, aux nuages et à l'exposition de P3 ?**
-A (recommandé) : oui ; le conseil lit P1 à P7 (partie 5 §1) avant `ombres.md` et `image-finale.md` ; le design évite les voies listées en attendant.
+A (recommandé) : oui ; le conseil lit P1 à P7 (partie 5 §1) avant `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` et `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` ; le design évite les voies listées en attendant.
 B : non ; on suit seulement les voies d'évitement de l'étude, sans lecture.
 
 **Q2 — Quelle représentation des nuages en P3 ?** (DEC-294 (4) fixe plusieurs couches et des valeurs par niveau, pas la représentation.)

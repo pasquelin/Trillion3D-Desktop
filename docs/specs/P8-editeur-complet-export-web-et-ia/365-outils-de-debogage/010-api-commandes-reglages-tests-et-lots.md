@@ -45,7 +45,7 @@ Codes d'erreur : `debug.module_absent` (P1), `debug.category_unknown`, `debug.gp
 | Travail | Où | Quand | Règle |
 |---------|----|-------|-------|
 | écriture des formes, messages, valeurs | worker qui exécute le système | pendant le pas | tampon du worker, sans verrou |
-| publication des tampons | nœud de publication de `frame.md` | frontière du pas | un canal, même mécanisme que l'état affiché |
+| publication des tampons | nœud de publication de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | frontière du pas | un canal, même mécanisme que l'état affiché |
 | tests des points d'arrêt | workers, une tâche par colonne changée | frontière du pas, après le dernier système | lit les marques de changement ; aucune écriture |
 | messages des abonnés | fil de `link` | après publication | au plus un par pas et par abonné |
 | compression des photos, écriture de la capture | famille `debug_capture` | en fond, à budget | perd une photo plutôt que d'attendre |

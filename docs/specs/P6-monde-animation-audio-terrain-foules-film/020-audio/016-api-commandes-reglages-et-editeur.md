@@ -5,7 +5,7 @@ Index : [Sommaire et validation](010-audio-sommaire-et-validation.md)
 
 Esquisses de signatures. Aucun générique dans une API publique entre crates (D14) : traits objets,
 identifiants, tranches. Les types du socle (`NameKey`, `RationalTime`, `Rate`, `Nanos`, `StableId`,
-`AssetHandle`, `ErrorCode`) viennent de `core.md`, `commandes.md` et 018.
+`AssetHandle`, `ErrorCode`) viennent de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` et 018.
 
 ### 4.1 `t3dd_audio` : composants, jouer, lire l'état
 
@@ -193,11 +193,11 @@ planificateur), `input` (commande de jeu, datée, rejouable). Aucun chemin de fi
 | `audio.device.select` | `output` (nom ou `system`) | appareil ouvert | `control` : réouverture sans perte (§3.7) | non | `audio.device_opened`, `audio.device_changed` |
 | `audio.device.reopen` | `period_frames?`, `rate?` | faits relus | `control` | non | `audio.device_period_changed`, `audio.device_period_refused` |
 | `audio.latency.get` | — | budget par étage (partie 012, §3.6), centiles mesurés, latence du matériel | `observe` | non | — |
-| `audio.event.play` | `event`, `at` (date de `commandes.md`), `place`, `params` | `SoundHandle` | `input` (jeu) ou `control` (outil, aperçu) | non | `audio.sound_refused` |
+| `audio.event.play` | `event`, `at` (date de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`), `place`, `params` | `SoundHandle` | `input` (jeu) ou `control` (outil, aperçu) | non | `audio.sound_refused` |
 | `audio.sound.stop` | `sound`, `fade_ms?` | — | `input` ou `control` | non | `audio.sound_ended` |
 | `audio.sound.set_param` | `sound`, `name`, `value` | — | `input` | non | — |
 | `audio.sound.get` | `sound` | ligne de `SoundStateView` | `observe` | non | — |
-| `audio.stop_all` | `bus?`, `fade_ms?` | nombre de sons arrêtés | `control` | **oui** (confirmation de `commandes.md`) | `audio.sound_ended` × n |
+| `audio.stop_all` | `bus?`, `fade_ms?` | nombre de sons arrêtés | `control` | **oui** (confirmation de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) | `audio.sound_ended` × n |
 | `audio.voice.list` | `filter?` (sorte, bus, émetteur) | voix réelles et virtuelles, audibilité, motif | `observe` | non | — |
 | `audio.voice.why` | `sound` ou `emitter` | la cause de l'inaudibilité, avec ses chiffres (T-AUD-12) | `observe` | non | — |
 | `audio.decision.journal` | `since_cycle?`, `limit?` | entrées du journal | `observe` | non | — |
@@ -215,7 +215,7 @@ planificateur), `input` (commande de jeu, datée, rejouable). Aucun chemin de fi
 | `audio.propagation.status` | — | chemin (carte, processeur, bloqué et pourquoi), rayons par cycle, retards, échecs | `observe` | non | — |
 | `audio.propagation.path.set` | `gpu`, `cpu`, `auto` | chemin pris | `control` | non | `audio.propagation_path_changed` |
 | `audio.propagation.debug` | `emitter?`, `rays: bool`, `etc: bool` | rayons et histogrammes pour la vue | `observe` | non | — |
-| `audio.probes.bake` | `region?`, `rays?` | travail long, annulable, avec progression (`commandes.md`) | `control` (outil) | non | `audio.probes_baked` |
+| `audio.probes.bake` | `region?`, `rays?` | travail long, annulable, avec progression (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) | `control` (outil) | non | `audio.probes_baked` |
 | `audio.probes.status` | — | sondes, couverture, âge | `observe` | non | — |
 | `audio.hrtf.list` / `audio.hrtf.select` / `audio.hrtf.import` | `profile` ; `asset` d'un fichier SOFA cuit | profil courant | `control` (portée utilisateur) | non | `audio.hrtf_changed` |
 | `audio.resident.status` | `sound?` | forme cuite et courante, taille, déclenchements | `observe` | non | — |
@@ -226,7 +226,7 @@ planificateur), `input` (commande de jeu, datée, rejouable). Aucun chemin de fi
 | `audio.preview.set` | `on` | aperçu sonore de l'éditeur (interrupteur « Son en temps réel ») | `control` | non | — |
 | `audio.stats.reset` | — | — | `control` | non | — |
 
-**Événements** (abonnements de `commandes.md`) : `audio.line_started`, `audio.line_ended`,
+**Événements** (abonnements de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) : `audio.line_started`, `audio.line_ended`,
 `audio.caption` (demandes de 016 : sous-titres et légendes), `audio.sound_ended`, `audio.sound_refused`,
 `audio.voice_stolen`, `audio.voice_starved`, `audio.stream_starved`, `audio.underrun`, `audio.overload`,
 `audio.plan_over_budget`, `audio.device_opened`, `audio.device_changed`, `audio.device_period_changed`,

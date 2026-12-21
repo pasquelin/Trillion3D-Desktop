@@ -22,7 +22,7 @@ Index : [etude-multijoueur.md](002-etudes-etude-multijoueur.md)
 
 P1 porte, avant la validation de ses designs : le solo comme serveur et client locaux ; chaque commande de jeu datée du pas visé et attribuée à un joueur (DEC-132 fait déjà de toute action une commande) ; une photo du monde par pas et un retour en arrière bon marché ; l'application d'un pas tout entière ou pas du tout ; le refus de toute écriture hors de l'autorité ; le déterminisme dit là où il est exigé. **P9** garde le transport, la pertinence, la priorité, la compression et la mesure, sans second mécanisme (D12).
 
-**DEC-137.** Deux projets. **Trillion3D Desktop** (ce dépôt) garde le **serveur de simulation** (le moteur sans fenêtre, même logique de jeu que le solo, extractible et déployable à part) et le **protocole commun** avec ses interfaces. **Trillion3D Server** (dépôt séparé) porte les **services en ligne** : annuaire et service des canaux, appariement, présence, comptes, sauvegarde côté serveur, déploiement et orchestration ; un module y génère une base de services en Rust que le projet possède et modifie, chaque service ayant une interface écrite et remplaçable par un service du marché. Échelle visée : de l'ordre de 1 000 000 de joueurs simultanés, en canaux sur de nombreuses machines, jamais dans un seul processus ; PC et consoles en jeu croisé. **P9** conçoit côté Desktop le serveur de simulation, son extraction et le protocole, avec `reseau.md` de P9.
+**DEC-137.** Deux projets. **Trillion3D Desktop** (ce dépôt) garde le **serveur de simulation** (le moteur sans fenêtre, même logique de jeu que le solo, extractible et déployable à part) et le **protocole commun** avec ses interfaces. **Trillion3D Server** (dépôt séparé) porte les **services en ligne** : annuaire et service des canaux, appariement, présence, comptes, sauvegarde côté serveur, déploiement et orchestration ; un module y génère une base de services en Rust que le projet possède et modifie, chaque service ayant une interface écrite et remplaçable par un service du marché. Échelle visée : de l'ordre de 1 000 000 de joueurs simultanés, en canaux sur de nombreuses machines, jamais dans un seul processus ; PC et consoles en jeu croisé. **P9** conçoit côté Desktop le serveur de simulation, son extraction et le protocole, avec `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md` de P9.
 
 **Trois tailles d'un même serveur** (brief P9) : même programme, même logique, seule la configuration change, jamais le code.
 
@@ -45,7 +45,7 @@ Tout se pilote par commande (règle 3), tout est réglable (règle 4), aucune ma
 - **Lockstep déterministe.** On n'envoie que les **entrées** ; chaque machine simule le même jeu et, si tout est identique au bit près, obtient le même résultat. Gagne pour des milliers d'unités (stratégie), coûte : déterminisme parfait, la machine la plus lente ralentit tous, chacun détient tout l'état (lecture de carte), une désynchronisation est fatale sans reprise.
 - **Rollback à la GGPO** (jeux de combat) : on devine l'entrée de l'adversaire, on avance, et quand la vraie arrive on revient quelques images en arrière et on rejoue ; il faut un déterminisme exact et un état très petit. Ordre de grandeur : 7 à 8 images de retour au plus [non vérifié : documentation GGPO, discours de la communauté]. Photon Quantum fait de même pour l'action, en ECS déterministe [source : doc.photonengine.com/quantum].
 - **Hybrides.** Quantum : un serveur relaie les entrées et tient l'horloge, mais le calcul est chez les clients, en virgule fixe 64 bits dont 16 de décimale ; tout l'état mutable vit dans une structure copiable, donc restaurable, ce qui fait la qualité de son rollback [source : documentation Quantum]. Unity Netcode for Entities : serveur qui fait foi, objets répliqués (« fantômes ») en instantanés compressés par écart, prédiction avec resimulation, possibilité de **cesser de prédire** les lointains, déclaration par composant avec génération de code [source : docs.unity3d.com, package com.unity.netcode 1.x, « ghost snapshots », « optimizations »].
-- **L'app de référence, en comparaison.** Son système historique compare chaque objet à une copie d'ombre à chaque passage (coûteux à grande échelle) ; son système optionnel Iris garde une copie quantifiée et attend que le jeu signale ses changements [source : documentation de l'app de référence « Introduction to Iris », « Components of Iris », « Migrate to Iris »]. Le solo n'y a pas de prédiction : deux mondes [non vérifié : de mémoire ; à confirmer par `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/001-etude-reference.md`]. Nos marques de changement par ligne (`ecs.md` §3.13) jouent déjà le rôle du signalement, et le solo passe par le même chemin que le multijoueur.
+- **L'app de référence, en comparaison.** Son système historique compare chaque objet à une copie d'ombre à chaque passage (coûteux à grande échelle) ; son système optionnel Iris garde une copie quantifiée et attend que le jeu signale ses changements [source : documentation de l'app de référence « Introduction to Iris », « Components of Iris », « Migrate to Iris »]. Le solo n'y a pas de prédiction : deux mondes [non vérifié : de mémoire ; à confirmer par `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/001-etude-reference.md`]. Nos marques de changement par ligne (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.13) jouent déjà le rôle du signalement, et le solo passe par le même chemin que le multijoueur.
 
 **Notre choix** [inférence, cohérente avec DEC-136] : serveur qui fait foi + prédiction du joueur local + interpolation des autres. Le solo en est le cas à latence nulle : la prédiction se confirme à chaque pas et ne revient jamais en arrière. Le déterminisme optionnel ouvre en plus lockstep et rollback aux projets qui le choisissent, sans que le défaut en dépende.
 
@@ -57,19 +57,19 @@ Tout se pilote par commande (règle 3), tout est réglable (règle 4), aucune ma
 
 Les meilleurs prédisent **le joueur local** (mouvement, tir avec effets immédiats, capacités) et interpolent le reste. Les conséquences irréversibles (mort, dégâts, gain d'objet) sont **confirmées par le serveur** : un effet provisoire, jamais l'annonce de la mort. Unity permet de choisir par fantôme s'il est prédit [source : doc Netcode for Entities]. Piège : prédire trop explose le coût de rejeu, trop peu rend le jeu mou ; l'effet d'une chose prédite sur une chose non prédite (pousser une caisse) est la grande source de bugs.
 
-[inférence] Chaque composant déclare un **mode** dans la réflexion de l'ECS, qui étend le drapeau `replicated` (`ecs.md` §3.13, §3.14) : *local seulement*, *autoritaire répliqué*, *prédit* (copie resimulable). Un composant prédit est plat et copiable (ni `Rc` ni `Arc`).
+[inférence] Chaque composant déclare un **mode** dans la réflexion de l'ECS, qui étend le drapeau `replicated` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.13, §3.14) : *local seulement*, *autoritaire répliqué*, *prédit* (copie resimulable). Un composant prédit est plat et copiable (ni `Rc` ni `Arc`).
 
 ### 3.2 Photographier à bas coût
 
 | Méthode | Principe | Verdict [inférence] |
 |---|---|---|
 | copie complète | cloner toutes les colonnes à chaque pas | inacceptable à 120 Hz sur un grand monde |
-| **marques de changement** | ne garder, par pas, que les lignes marquées changées, avec leur ancienne valeur | **la bonne voie** : `ecs.md` §3.6 a déjà des marques de ligne ; un seul mécanisme (D12) |
+| **marques de changement** | ne garder, par pas, que les lignes marquées changées, avec leur ancienne valeur | **la bonne voie** : `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.6 a déjà des marques de ligne ; un seul mécanisme (D12) |
 | journal d'annulation | écrire chaque modification dans un journal inverse | à éviter sur le chemin chaud |
 
 **Contradiction entre les deux recherches, résolue.** La première proposait une photo « par copie de colonnes » des composants prédits, la seconde une liste (colonne, ligne, ancienne valeur) de ce qui a changé pendant le pas. Elles s'accordent sur l'essentiel : ne photographier que les composants marqués prédits, dans un anneau préalloué, sans allocation au régime établi. La seconde est retenue, parce qu'elle réutilise les marques déjà prévues et coûte comme ce qui change ; la copie de colonnes reste le repli pour une colonne qui change presque entièrement à chaque pas. Un banc de P1 tranche (cible : capture et restauration d'un joueur et de son voisinage bien sous un pas, quelques dizaines de µs ; ce n'est pas une mesure).
 
-Forme proposée [inférence] : un **anneau borné** (profondeur maximale de retour, réglage) de tampons préalloués ; restaurer au pas N défait les pas du plus récent au plus ancien. Créations et destructions passent par le **journal de structure** (`ecs.md` §3.13, `ecs.log.retained_ticks`) : sa fenêtre couvre aussi celle du retour, et les identifiants d'entités détruites ne sont pas réutilisés pendant cette fenêtre.
+Forme proposée [inférence] : un **anneau borné** (profondeur maximale de retour, réglage) de tampons préalloués ; restaurer au pas N défait les pas du plus récent au plus ancien. Créations et destructions passent par le **journal de structure** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.13, `ecs.log.retained_ticks`) : sa fenêtre couvre aussi celle du retour, et les identifiants d'entités détruites ne sont pas réutilisés pendant cette fenêtre.
 
 ### 3.3 Combien de pas à rejouer
 
@@ -87,11 +87,11 @@ Une correction brute **téléporte**. Les meilleurs séparent l'**état simulé*
 
 ### 3.6 Ce qui reste hors du retour en arrière
 
-[inférence] Tout ce qui n'influence pas la logique vue des autres machines reste hors de la photo : **son** (déclenché par un événement confirmé ; un son prédit s'estompe s'il était faux), particules, interface, caméra, animation de pose, entrées matérielles brutes (on rejoue les **commandes**), ressources GPU. Un drapeau de composant `rollback` : rien n'est photographié sans lui (un sixième consommateur de la description statique de `ecs.md` §3.14).
+[inférence] Tout ce qui n'influence pas la logique vue des autres machines reste hors de la photo : **son** (déclenché par un événement confirmé ; un son prédit s'estompe s'il était faux), particules, interface, caméra, animation de pose, entrées matérielles brutes (on rejoue les **commandes**), ressources GPU. Un drapeau de composant `rollback` : rien n'est photographié sans lui (un sixième consommateur de la description statique de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.14).
 
 ### 3.7 Physique
 
-La difficulté majeure [inférence] : le brief de P9 dit que le retour en arrière dépend du déterminisme de la physique (Jolt, P5). Rejouer la physique veut dire sauver et restaurer son état interne (corps, contacts). Si Jolt, par sa liaison Rust, en expose assez : **personne ne l'a vérifié** [non vérifié]. À établir dans `physique.md` avant de promettre.
+La difficulté majeure [inférence] : le brief de P9 dit que le retour en arrière dépend du déterminisme de la physique (Jolt, P5). Rejouer la physique veut dire sauver et restaurer son état interne (corps, contacts). Si Jolt, par sa liaison Rust, en expose assez : **personne ne l'a vérifié** [non vérifié]. À établir dans `docs/specs/P5-physique/027-physique/009-physique-sommaire-et-validation.md` avant de promettre.
 
 ---
 
@@ -107,7 +107,7 @@ Le client doit envoyer ses entrées assez tôt pour qu'elles **arrivent avant** 
 
 **Sécurité** : accepter n'importe quelle vitesse d'horloge permet le « speed hack » ; le serveur **plafonne les entrées consommées par seconde** par client.
 
-[inférence] À prévoir dans `frame.md` : numéro de pas absolu et monotone ; temps simulé séparé du temps affiché ; accumulateur de pas fixes avec plafond de rattrapage (éviter la « spirale de la mort », où le retard crée plus de pas à rejouer) ; durée de pas légèrement ajustable pour un client ; tampon d'entrées par joueur ; réglages (tampon mini et maxi, plafond d'entrées par seconde, avance cible).
+[inférence] À prévoir dans `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` : numéro de pas absolu et monotone ; temps simulé séparé du temps affiché ; accumulateur de pas fixes avec plafond de rattrapage (éviter la « spirale de la mort », où le retard crée plus de pas à rejouer) ; durée de pas légèrement ajustable pour un client ; tampon d'entrées par joueur ; réglages (tampon mini et maxi, plafond d'entrées par seconde, avance cible).
 
 ---
 
@@ -125,7 +125,7 @@ Un client n'a pas besoin de tout le monde : on lui envoie ce qui est **pertinent
 
 ### 5.2 Compression
 
-Quatre leviers [source : Gaffer on Games, « Snapshot Compression » ; Unity, « Data compression »] : (1) **quantification** (une position en entier de 16 à 20 bits dans un intervalle connu ; une rotation en 30 à 40 bits par « les trois plus petites composantes ») ; (2) **écart contre une référence acquittée** (accusés de réception ; état complet si la référence est trop vieille) ; (3) **compactage en bits** et codage entropique ; (4) **valeurs de base** : l'état par défaut d'un modèle est connu des deux côtés, et l'identité d'une entité de niveau dérive de son `StableId`, sans échange [source : `ecs.md`]. L'exemple de Gaffer (900 cubes) tombe de 25 à 36 Ko à beaucoup moins ; ses deux articles donnent des chiffres de départ discordants et le résultat final n'a pas été relu [non vérifié].
+Quatre leviers [source : Gaffer on Games, « Snapshot Compression » ; Unity, « Data compression »] : (1) **quantification** (une position en entier de 16 à 20 bits dans un intervalle connu ; une rotation en 30 à 40 bits par « les trois plus petites composantes ») ; (2) **écart contre une référence acquittée** (accusés de réception ; état complet si la référence est trop vieille) ; (3) **compactage en bits** et codage entropique ; (4) **valeurs de base** : l'état par défaut d'un modèle est connu des deux côtés, et l'identité d'une entité de niveau dérive de son `StableId`, sans échange [source : `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`]. L'exemple de Gaffer (900 cubes) tombe de 25 à 36 Ko à beaucoup moins ; ses deux articles donnent des chiffres de départ discordants et le résultat final n'a pas été relu [non vérifié].
 
 Pour descendre très bas [inférence] : sous-ensemble déclaré, bornes réglables par champ, n'envoyer que ce qui change, prédire côté client ce que le serveur ne doit pas renvoyer (une balle en ligne droite = origine + direction), événements plutôt qu'états pour le cosmétique.
 
@@ -133,7 +133,7 @@ Pour descendre très bas [inférence] : sous-ensemble déclaré, bornes réglabl
 
 ### 5.3 Reconnexion, spectateurs, persistance, bots
 
-[inférence] **Reconnexion** : le serveur garde l'entité un délai de grâce réglable ; au retour, **état complet** (prévu par `ecs.md` §3.13), par morceaux et **par priorité**, pendant que les écarts s'accumulent ; identité de session par jeton. **Spectateur** : client sans droit d'écriture. **Rejeu** : l'état initial plus les commandes datées (journal existant, `commandes.md` §3.8.3), mais cela ne redonne le même monde que si la simulation est déterministe ; par défaut, enregistrer **le flux des écarts envoyés à un spectateur**, qui rejoue à l'identique sans déterminisme. **Persistance** : le serveur seul écrit la sauvegarde, à une frontière de pas, sans bloquer la frame (tâche de fond à partir d'une photo). **Bots** : DEC-132 fait de toute action une commande ; un bot est un client sans écran, sans rien de plus à construire si l'enveloppe porte joueur et pas visé ; utile aux tests de charge. **Voix** : option, hors du chemin de jeu (Opus, BSD-3-Clause, liaisons Rust contenant du C : à étudier [non vérifié]) ; priorité basse, module `voice` (DEC-101).
+[inférence] **Reconnexion** : le serveur garde l'entité un délai de grâce réglable ; au retour, **état complet** (prévu par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.13), par morceaux et **par priorité**, pendant que les écarts s'accumulent ; identité de session par jeton. **Spectateur** : client sans droit d'écriture. **Rejeu** : l'état initial plus les commandes datées (journal existant, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.3), mais cela ne redonne le même monde que si la simulation est déterministe ; par défaut, enregistrer **le flux des écarts envoyés à un spectateur**, qui rejoue à l'identique sans déterminisme. **Persistance** : le serveur seul écrit la sauvegarde, à une frontière de pas, sans bloquer la frame (tâche de fond à partir d'une photo). **Bots** : DEC-132 fait de toute action une commande ; un bot est un client sans écran, sans rien de plus à construire si l'enveloppe porte joueur et pas visé ; utile aux tests de charge. **Voix** : option, hors du chemin de jeu (Opus, BSD-3-Clause, liaisons Rust contenant du C : à étudier [non vérifié]) ; priorité basse, module `voice` (DEC-101).
 
 ---
 
@@ -172,26 +172,26 @@ mêmes sorties, au bit près, sur toutes les machines**.
   machines identiques ; entre architectures (x86 et ARM), il faut de la discipline. La présentation
   GDC 2024 de Bradley Pollard, « Cross-Platform Determinism », traite le sujet [source : titre et
   référence trouvés ; contenu non relu]. La caisse `libm` 0.2.16 (MIT) donne les fonctions
-  mathématiques en Rust pur, identiques partout ; `core.md` la retient déjà comme option [source].
+  mathématiques en Rust pur, identiques partout ; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` la retient déjà comme option [source].
 
 **Quand cela vaut la peine** [inférence] : jeux de stratégie à milliers d'unités, jeux de combat,
 rejeu exact pour prouver un bug, validation de l'état sans le renvoyer, pair à pair sans arbitre
 (§10). **Pas nécessaire** pour serveur + prédiction : si le client dévie un peu, la correction le
 ramène. En revanche, un **déterminisme « même machine, même binaire »** est bon marché et très
 utile : il rend les tests de non-régression et la détection de désynchronisation interprétables.
-`frame.md` vise un « rejeu exact » : il faut préciser son périmètre (même binaire, même plateforme)
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` vise un « rejeu exact » : il faut préciser son périmètre (même binaire, même plateforme)
 pour ne pas promettre trop.
 
 **Stratégie en trois niveaux** [inférence].
 
 1. **Défaut (DEC-136)** : flottants ordinaires, serveur qui fait foi, aucun besoin d'égalité de bits.
 2. **Option `math.deterministic`** : `libm` pour les transcendantes, pas de FMA implicite, ordre de
-   réduction indépendant du nombre de workers (`ecs.md` §3.13 parle déjà d'ordre de parcours
+   réduction indépendant du nombre de workers (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.13 parle déjà d'ordre de parcours
    déterministe), pas de lecture des bits de NaN, NaN canonisés avant tout hachage.
 3. **Physique** : traitée à part (§3.7).
 
 L'option doit être **autorisée sans être payée** dès P1 : ordre d'itération défini ; aucune
-dépendance au nombre de threads (le design de l'ECS a un test d'invariance, DEC-105 ; `frame.md`
+dépendance au nombre de threads (le design de l'ECS a un test d'invariance, DEC-105 ; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 dit « le même monde quel que soit le nombre de workers », à **tester** sur x86, ARM et wasm, avec une
 CI qui compare les empreintes) ; pas de `HashMap` à graine aléatoire dans la simulation ;
 générateur aléatoire **dans le monde** (graine par monde, sérialisée), jamais global ; aucune
@@ -201,7 +201,7 @@ horloge système dans la simulation. Chaque système déclare s'il est « déter
 sous-ensemble de composants à un pas donné (tous les N pas, réglable) et la compare. Avec un serveur
 qui fait foi, la désynchronisation se corrige d'office par les instantanés, mais l'empreinte reste
 précieuse en test et pour les bugs de prédiction [non vérifié : pratique en lockstep, Quantum].
-Notre ECS a déjà une empreinte identique avec deux tailles de bloc (`ecs.md` §1) : on la réutilise.
+Notre ECS a déjà une empreinte identique avec deux tailles de bloc (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §1) : on la réutilise.
 [inférence] Empreinte **par composant déclaré prédit ou répliqué**, pas du monde entier, calculée
 en tâche de fond, avec un hachage stable entre machines (octets canoniques) ; une divergence produit
 un événement `net.desync` avec les composants et entités en cause et, en développement, une photo

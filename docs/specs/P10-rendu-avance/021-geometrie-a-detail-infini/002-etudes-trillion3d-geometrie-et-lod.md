@@ -471,7 +471,7 @@ Relevé dans `packages/math/rust` (lu le 2026-11-16) :
 
 Ce que cela implique, sans concevoir : elle est faite pour **l'identité des résultats** entre le moteur
 web et la préparation des assets, pas pour le débit des boucles chaudes en natif ; rien n'établit
-qu'elle batte `glam` sur la machine de référence. DEC-072 la déclare candidate : le design `core.md` la
+qu'elle batte `glam` sur la machine de référence. DEC-072 la déclare candidate : le design `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` la
 mesure face à `glam` et la retient là où elle gagne, ou là où il faut les mêmes résultats au bit près
 que le moteur web (préparation des assets, export web).
 

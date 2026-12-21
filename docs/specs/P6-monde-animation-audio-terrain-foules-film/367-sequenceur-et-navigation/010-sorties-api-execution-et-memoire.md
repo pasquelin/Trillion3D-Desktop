@@ -235,14 +235,14 @@ Les messages de ces codes sont écrits une fois, dans les tables de textes du mo
 | Travail | Où | Quand | Synchronisation |
 |---------|----|-------|-----------------|
 | compilation d'une séquence (par piste touchée) | travail de fond, famille `Deferred` | à une édition, au chargement | rend un plan possédé ; aucun accès au monde |
-| échange du plan | lot de service de la piste qui joue (`frame.md` §3.8) | entre deux pas | une écriture de poignée ; la tête reste |
+| échange du plan | lot de service de la piste qui joue (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8) | entre deux pas | une écriture de poignée ; la tête reste |
 | `sequence.write` : instants, évaluation par blocs, gagnants | workers de la piste, blocs de `sequence.eval.block_channels` | à chaque pas où un lecteur joue | accès déclarés ; aucun verrou |
 | écritures typées | systèmes parallèles ordinaires, par composant | dans le même pas, après l'évaluation | accès déclarés |
 | écritures réfléchies (repli) | un nœud exclusif | idem | `&mut World` |
 | événements, commandes datées | fin de `sequence.write` | idem | canal d'événements de l'ECS ; registre des commandes |
 | vérification d'écrasement | phase `publish` | si `sequence.verify_writes` | lecture seule |
-| projection des objets apportés | lot de service, sous budget | au départ d'une lecture | `scene.md` |
-| monde d'évaluation de l'éditeur | sa propre piste de simulation | tant que l'aperçu est ouvert | projections de `scene.md` |
+| projection des objets apportés | lot de service, sous budget | au départ d'une lecture | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` |
+| monde d'évaluation de l'éditeur | sa propre piste de simulation | tant que l'aperçu est ouvert | projections de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` |
 | hôte `film` : `prepare` | ses workers | au départ | — |
 | passe d'état | piste du monde isolé, `lockstep`, sans étage de rendu | une fois | points de contrôle par `persist` (tâche bloquante de service) |
 | image : évaluation, rendu, accumulation | piste du monde isolé, `lockstep`, étage de sortie du film ; carte | par image | l'étage de sortie attend la fin de la carte (`lockstep`) |
@@ -271,7 +271,7 @@ perdue, et `film.status` le dit.
 | Donnée | Taille | Durée de vie |
 |--------|--------|--------------|
 | canal du plan | environ 48 octets (rangs, clé de composant, chemin de 8 indices de 16 bits, tranche de courbe, application de temps, fenêtre) **[estimation, à mesurer]** | celle du plan |
-| clé de courbe | celle de `scene.md` : tick de 64 bits plus valeur et pentes | celle du plan |
+| clé de courbe | celle de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` : tick de 64 bits plus valeur et pentes | celle du plan |
 | colonne de valeurs | une valeur par canal (au plus 64 octets : la plus grande valeur animable) | celle du plan |
 | `PriorValues` | une valeur par champ piloté | de la lecture à l'arrêt |
 | anneau d'événements | `sequence.events.ring` messages de 40 octets | celle du lecteur |

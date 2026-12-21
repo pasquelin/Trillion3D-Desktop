@@ -262,13 +262,13 @@ mesure du moment (DEC-148) ; la diffusion d'image d'Unreal : chiffres de tiers s
 
 ### 13.1 Écarts au brief et aux règles
 
-- **Un design au lieu de deux.** Le brief prévoyait `export-web.md` puis `export-web-webgpu.md`. Ce design
+- **Un design au lieu de deux.** Le brief prévoyait `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` puis `export-web-webgpu.md`. Ce design
   couvre les deux chemins, en parties séparées et en lots séparés : une spec par sujet, rien promis deux
   fois. Le chemin 2 reste après le chemin 1 (DEC-215).
 - **Chemin 1 : la simulation dans notre module.** Le brief et l'étude disaient « la physique de
   Trillion3D, réglages traduits ». Ce design garde la simulation chez nous (§3.1) ; il n'ôte aucune
   promesse et réduit les demandes à Trillion3D. Question E.
-- **Métadonnée de la crate.** `crates/t3dd_export_web/Cargo.toml` pointe vers `docs/design/export-web.md`.
+- **Métadonnée de la crate.** `crates/t3dd_export_web/Cargo.toml` pointe vers `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`.
   Le conducteur la fait pointer vers ce fichier `003-…` à la validation (un sous-agent n'y écrit pas ici).
 
 ### 13.2 Risques

@@ -27,7 +27,7 @@ conformité du 2026-11-17) : ses faits restent ; la liste numérotée des source
 d'un réglage et la liste des couches de configuration disparaissent, et EX-17, EX-19,
 EX-20, EX-23 seront réécrites en garanties. Ce design ne reprend ni ces numéros ni ces
 listes, et ne prend pas les formulations actuelles de ces exigences pour acquises : il
-les renvoie à `reglages.md`, qui conçoit l'ordre de nos sources à partir de REG-5.
+les renvoie à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, qui conçoit l'ordre de nos sources à partir de REG-5.
 
 | Exigence | Prise en compte |
 |----------|-----------------|
@@ -37,7 +37,7 @@ les renvoie à `reglages.md`, qui conçoit l'ordre de nos sources à partir de R
 | `EX-4` l'interface n'appelle que des commandes | §3.10 : l'interface ne reçoit qu'un émetteur de commandes ; test de parité dans les deux sens |
 | `EX-5` sans fenêtre et sans GPU ; dire ce qui est impossible | §3.13 : capacités de l'hôte ; code `unsupported_in_mode` avec la raison |
 | `EX-6` frontière de frame définie, sans bloquer, résultat même différé | §5 ; l'appelant reçoit toujours son enveloppe, y compris après une application différée |
-| `EX-7` sources de valeur d'un réglage tracées et retirables | renvoi à `reglages.md` ; ce design fournit l'enveloppe qui porte la provenance (§3.11) |
+| `EX-7` sources de valeur d'un réglage tracées et retirables | renvoi à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` ; ce design fournit l'enveloppe qui porte la provenance (§3.11) |
 | `EX-8` destructrices marquées, essai à blanc, transaction ; client externe transactionnel par défaut | §3.4 (classes d'effet) et §3.4.1 (ce que garantissent `persist` et `destroy` ; toute commande destructrice marquée et munie d'un retour, `destroy` par un pas et une copie gardée ; ce qui ne se défait pas par nature : la marque et l'accord de DEC-270), §3.6 (essai à blanc universel), §3.7 (lots atomiques), §3.8 (un appel = un pas), §3.9 (confirmation) |
 | `EX-9` local par défaut ; distant authentifié à portées ; aucune restriction par case à cocher ; pas d'identité déclarée | §3.9 : jeton toujours exigé (constante, pas un réglage), portées par surface, identité tirée du transport |
 | `EX-10` événements abonnables numérotés sur tous les transports | §3.7.3 |
@@ -46,7 +46,7 @@ les renvoie à `reglages.md`, qui conçoit l'ordre de nos sources à partir de R
 | `EX-13` aucun coût sur le chemin chaud pour un client connecté | §5, §6 ; test d'allocation C-2 avec commandes en vol |
 | `EX-14` test de parité des surfaces | §12, `parity_*` |
 | `EX-15` code de sortie du terminal qui reflète le résultat | §3.12.1, table des statuts de sortie |
-| `EX-16` à `EX-25` (réglages : déclaration, valeur effective, inconnus, profils, niveaux, provenance, ordre, fichier utilisateur, découverte, invalidation fine) | renvoi à `reglages.md`. Ce que ce design lui fournit : §3.11 |
+| `EX-16` à `EX-25` (réglages : déclaration, valeur effective, inconnus, profils, niveaux, provenance, ordre, fichier utilisateur, découverte, invalidation fine) | renvoi à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`. Ce que ce design lui fournit : §3.11 |
 
 Questions de la spec :
 
@@ -61,22 +61,22 @@ Questions de la spec :
 | `Q-7` compatibilité avec la ligne de commande de l'app de référence | Rupture complète : nos noms, nos arguments typés, aucune syntaxe reprise |
 | `Q-8` découvrabilité dans un jeu livré | Le jeu livré garde son registre (socle). Le point d'entrée externe est un module, `link`, que la préparation d'un jeu livré garde ou retire (DEC-113, §3.2.3) : en sortie « test », il est présent, éteint au lancement, et le catalogue complet, explications comprises, se lit dès qu'on l'allume ; en sortie « production », il est retiré avec les explications, et rien ne se pilote de l'extérieur (§3.2, §3.9) |
 | `Q-9` forme des événements, garantie | Sujets abonnables, anneau par sujet, numéro de séquence global ; livraison ordonnée par sujet, au moins une fois dans la rétention ; un trou est signalé, jamais tu (§3.7.3) |
-| `Q-10` référence stable à une entité pour une IA | Union `ObjectRef` : identifiant stable du document, chemin, ou poignée de session générationnelle ; les résultats rendent l'identifiant stable et la poignée (§3.8.4) ; formes arrêtées par `scene.md` |
+| `Q-10` référence stable à une entité pour une IA | Union `ObjectRef` : identifiant stable du document, chemin, ou poignée de session générationnelle ; les résultats rendent l'identifiant stable et la poignée (§3.8.4) ; formes arrêtées par `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` |
 | `Q-11` version UTCP | **UTCP 1.1**, dernière version publiée de la spécification (instantané `versions.json` du dépôt, re-coupé le 2026-09-16) ; conçu contre les règles de sécurité de la bibliothèque de référence 1.2.0 du même jour (§3.12.3) |
 | `Q-12` essai à blanc d'un effet qui dépend de la simulation | L'essai à blanc décrit le changement immédiat (document, monde, fichiers) sans rien appliquer ; il ne simule pas les frames suivantes. Un aperçu simulé sur une copie du monde en tâche de fond est une piste, hors P1 (§13) |
 | `Q-13` niveau de qualité : profil ou axe à part ; choix de l'utilisateur face au profil | répondue par `reglages.md` §2 (réponse à `Q-13`) : un niveau est un profil, choisi par un sélecteur ; ce qu'un profil d'appareil impose devient une limite |
 | `Q-14` deux profils sur le même réglage | répondue par `reglages.md` §2 (réponse à `Q-14`) : erreur au chargement, sauf préséance écrite (`after`) |
-| `Q-15` retour en arrière d'un profil, retour au défaut | renvoi à `reglages.md` |
+| `Q-15` retour en arrière d'un profil, retour au défaut | renvoi à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` |
 | `Q-16` une préférence égale au défaut est-elle une préférence | répondue par `reglages.md` §2 (réponse à `Q-16`) : oui, si l'utilisateur l'a choisie ; confirmé par le mainteneur (DEC-108) |
-| `Q-17` place de la ligne de commande parmi les sources | renvoi à `reglages.md` |
-| `Q-18` un réglage qui change d'effet sans être réécrit | renvoi à `reglages.md` ; ce design fournit l'événement `setting.changed`, émis seulement quand la valeur effective change (§3.11) |
+| `Q-17` place de la ligne de commande parmi les sources | renvoi à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` |
+| `Q-18` un réglage qui change d'effet sans être réécrit | renvoi à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` ; ce design fournit l'événement `setting.changed`, émis seulement quand la valeur effective change (§3.11) |
 
 ### Autres specs
 
 | Point | Prise en compte |
 |-------|-----------------|
 | `core-boucle-de-frame.md`, `Q-9` : commandes aux frontières de frame sans coût sans client | §5 : une lecture atomique de file par frontière ; aucun thread, aucune socket tant que le point d'entrée est éteint |
-| `core-boucle-de-frame.md`, `FRM-F14` : pause, ralenti, pas-à-pas dépendants d'un contrôleur ou de l'éditeur | Les commandes `frame.*` (de `frame.md`) passent par ce registre, sans joueur ni objet de jeu ; une frontière « commandes seules » s'applique même en pause (§5) |
+| `core-boucle-de-frame.md`, `FRM-F14` : pause, ralenti, pas-à-pas dépendants d'un contrôleur ou de l'éditeur | Les commandes `frame.*` (de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) passent par ce registre, sans joueur ni objet de jeu ; une frontière « commandes seules » s'applique même en pause (§5) |
 | `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` §9 : rattacher l'outillage de P0 | §3.14 |
 
 ### Étude `trillion3d-actions-et-mcp.md` : `EX-1` à `EX-20`, `Q-1` à `Q-14`
@@ -93,7 +93,7 @@ table « Notions tirées de Trillion3D » (§8) donne les tests qui couvrent les
 | `EX-5` raison lisible, action d'un module éteint listée | `unavailable` avec raison et `hint_command`, `module_off` (§3.2, §3.5.3) |
 | `EX-6` un pas par action, identité du pas hors du contenu ; contexte d'édition capturé avant une attente | §3.8.1 ; le document et la piste d'un appel sont fixés à son acceptation, et une suite interne d'un travail de fond s'applique à ceux-là (§3.7.1) |
 | `EX-7` historique par commande ; **historique joint** quand un lot touche deux documents | §3.8.2 : une pile par document ; un lot qui touche deux documents d'une même piste pousse un pas dans chacun, liés par l'identité du lot, et `history.undo {group}` les défait ensemble ; test `batch_two_documents_undo_together` |
-| `EX-8` le document est la vérité, le monde sa projection | renvoi à `scene.md` (`35b7bf8`, §3.14 et §3.15), qui le porte ; ce design donne `EditCtx` et l'historique générique |
+| `EX-8` le document est la vérité, le monde sa projection | renvoi à `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (`35b7bf8`, §3.14 et §3.15), qui le porte ; ce design donne `EditCtx` et l'historique générique |
 | `EX-9` deux formes d'actions longues, annulation honnête | §3.7.1 |
 | `EX-10` lire autant qu'agir ; **l'image rendue comme une image** | lectures : §3.3, §9 ; un résultat de type image devient un bloc image en MCP, un fichier écrit au terminal (§3.12) ; la capture elle-même (sans les aides d'édition, après le chargement) est une commande du rendu (P2) et de l'éditeur (P3b), renvoyée à leurs designs |
 | `EX-11` événements ; chaque appel d'agent visible côté humain | §3.7.3 ; sujet `command.applied` et relevé des appels, qui portent l'origine ; l'indicateur dans l'éditeur : P3b |
@@ -102,13 +102,13 @@ table « Notions tirées de Trillion3D » (§8) donne les tests qui couvrent les
 | `EX-14` pas de rejeu aveugle ; fondé sur le risque | §3.9.3 : seuls les appels `observe` sont rejoués, plus la clé de requête |
 | `EX-15` parité dans les deux sens ; **test des textes en dur** ; **test de grisure par raison** | §12 : `parity_*` dans les deux sens ; `no_hardcoded_text` (chaque `title` est une clé de texte qui existe) ; `greying_follows_reason` (la disponibilité qui grise une entrée est la fonction qui rend l'erreur, même code et même raison) ; les noms interdits : le contrôle de conformité du dépôt |
 | `EX-16` textes pour un agent, bornes tirées d'un schéma | §3.3 : `summary`, `details`, `title`, schémas générés |
-| `EX-17` déterminisme du rejeu, source d'identifiants et de temps injectables | §3.8.4 ; le temps du rejeu est le numéro de pas, jamais l'horloge (`frame.md` §3.11) |
+| `EX-17` déterminisme du rejeu, source d'identifiants et de temps injectables | §3.8.4 ; le temps du rejeu est le numéro de pas, jamais l'horloge (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.11) |
 | `EX-18` essai à blanc général | §3.6 |
 | `EX-19` pas de dépendance à une fenêtre | §3.13 |
 | `EX-20` version explicite, évolution d'un nom ou d'un schéma | §3.5.3 : niveau d'API, alias déclarés, nom nouveau pour un schéma incompatible ; formats versionnés (`.v1`) |
-| `Q-1`, `Q-2` vocabulaire | nos noms (DEC-060) ; la correspondance vit dans `export-web.md` |
-| `Q-3` conventions de données des arguments | chaque champ qui a une dimension déclare son unité (`unit`, réflexion), publiée au schéma : longueurs en mètres, durées en secondes (ou en millisecondes quand le nom finit par `_ms`), **angles en degrés** dans les arguments (convertis à la lecture : un agent et une personne écrivent des degrés, comme dans les inspecteurs des éditeurs 3D courants), couleurs, repère et axe vertical selon `t3dd_math` (`core.md`) ; `session.info` publie ces conventions. Choix fait par ce design, consigné en §13 |
-| `Q-4` format de projet | export (`export-web.md`) |
+| `Q-1`, `Q-2` vocabulaire | nos noms (DEC-060) ; la correspondance vit dans `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` |
+| `Q-3` conventions de données des arguments | chaque champ qui a une dimension déclare son unité (`unit`, réflexion), publiée au schéma : longueurs en mètres, durées en secondes (ou en millisecondes quand le nom finit par `_ms`), **angles en degrés** dans les arguments (convertis à la lecture : un agent et une personne écrivent des degrés, comme dans les inspecteurs des éditeurs 3D courants), couleurs, repère et axe vertical selon `t3dd_math` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) ; `session.info` publie ces conventions. Choix fait par ce design, consigné en §13 |
+| `Q-4` format de projet | export (`docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`) |
 | `Q-5` un agent, deux serveurs | `session.info` dit l'hôte (genre, projet, processus, version) |
 | `Q-6` action absente ou indisponible | `module_absent` ou `unknown_command` (absente), `unsupported_in_mode` (capacité de l'hôte, §3.13), `unavailable` (maintenant) : trois codes distincts |
 | `Q-7` taxonomie de risque et d'erreur | six classes (§3.4) ; `external` couvre ce qui coûte ; codes §3.5.3 |

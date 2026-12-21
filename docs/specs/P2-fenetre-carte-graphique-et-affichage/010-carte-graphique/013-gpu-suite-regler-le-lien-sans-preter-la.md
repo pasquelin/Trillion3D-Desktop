@@ -1,8 +1,8 @@
 # gpu — 3.20 Surfaces de présentation : la part de la carte graphique (Q-6, CL-5, EX-5, EX-15) (partie 3/4)
 Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 
-     **Régler le lien sans prêter la surface** (demande de `presentation.md`, dépendance ferme de
-     son lot `presentation-L2` ; amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md), ligne 1). Sans cela, chaque pause, reprise,
+     **Régler le lien sans prêter la surface** (demande de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, dépendance ferme de
+     son lot `presentation-L2` ; amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 1). Sans cela, chaque pause, reprise,
      bascule de latence ou changement de plage en jeu prêterait la surface au fil principal, et
      l'image en cours attendrait son retour : une image perdue par réglage. `display_link` rend
      donc, en plus, un **`DisplayLinkControl`**, qui tient **le lien, pas la surface**, et offre
@@ -35,7 +35,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
        pour la description donnée à `display_link`.
      - **La fin du contrôle.** Le lien finit avec sa surface (hors la faute dite plus bas). La
        surface d'une fenêtre se détruit sous Apple **sur le fil principal**, ce que le retrait de
-       la vue fille exige déjà (étape 5 ci-dessus) et ce que `presentation.md` fait (la surface
+       la vue fille exige déjà (étape 5 ci-dessus) et ce que `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` fait (la surface
        prêtée au fil principal n'est pas rendue, et ce fil la détruit) : la destruction
        **invalide le lien** (`invalidate()`, « le retire de toutes les boucles, pour tous les
        modes », fiche lue), lâche le délégué, retire la vue fille (ou la sous-couche) et rend
@@ -44,13 +44,13 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
        sur la même surface finit de même le premier lien (ses contrôles sont refusés ensuite)
        avant d'en créer un neuf. `recreate` et `resize_layer` ne touchent pas le lien : il est
        posé sur la couche, que la surface garde, et le contrôle reste valide. **Une surface lâchée
-       hors du fil principal** (une faute de l'appelant, que le protocole de `presentation.md` ne
+       hors du fil principal** (une faute de l'appelant, que le protocole de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` ne
        fait pas) ne peut envoyer aucun message au lien ni à la vue : elle lève le drapeau « fini »
        de son entrée (une écriture atomique) ; dès lors le délégué ne livre plus rien, et le
        premier appel de la frontière sur le fil principal qui suit (un réglage, `display_link`,
        `create_surface`, `resize_layer`) finit d'abord les entrées dont le drapeau est levé : lien
        invalidé, vue fille retirée, entrée rendue. **Ce balayage ne dépend plus d'un appel qui peut ne
-       jamais venir** (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 10) : (1) le délégué qui voit le drapeau levé met
+       jamais venir** (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](001-gpu-sommaire-et-validation.md), ligne 10) : (1) le délégué qui voit le drapeau levé met
        lui-même son lien en pause (`setPaused(true)`, sûr dans `objc2-quartz-core`, sur le fil où
        il est appelé) : plus aucun réveil du fil principal ; (2) `Drop`, hors du fil principal,
        demande le balayage à la file principale par `DispatchQueue::main().exec_async(..)` de
@@ -63,12 +63,12 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
        la file principale par « `dispatchMain()` », par « `UIApplicationMain` (iOS) ou
        `NSApplicationMain` (macOS) », ou par « une `CFRunLoop` sur le fil principal », une seule des
        trois (fiche `DispatchQueue.main`, lue le 2026-11-28) ; la boucle de la fenêtre de
-       `presentation.md` en est une. Si la file n'est jamais servie (un outil sans boucle sur le fil
+       `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` en est une. Si la file n'est jamais servie (un outil sans boucle sur le fil
        principal), tout reste jusqu'à la fin du processus, le lien en pause, rien par image ; qu'une
        couche garde son dernier contenu : non vérifié ; qu'un message
        `setPaused` soit permis pendant l'appel du délégué : non vérifié. Essai
        `surface_dropped_off_main_thread_ends_without_a_later_call`.
-     - **Le puits** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 1, qui remplace le canal borné de la bibliothèque
+     - **Le puits** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 1, qui remplace le canal borné de la bibliothèque
        standard) est une `ArrayQueue` d'**une place** de `crossbeam-queue` 0.3.14 (déjà une
        dépendance de la frontière), créée une fois par `display_link`, hors image, partagée par le
        délégué et la surface. **L'image la plus récente gagne** : le délégué y met l'image et ses
@@ -93,23 +93,23 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
        L'image passe du fil principal au fil de présentation sous la marque `Send` de l'image
        (P177) ; `ArrayQueue` est `Sync` pour des éléments `Send` (P189). Vulkan et Direct3D 12
        n'ont pas de lien qui livre des images : sous eux, la règle « la plus récente gagne » est
-       celle du mode de présentation sans attente que `presentation.md` choisit. Essai
+       celle du mode de présentation sans attente que `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` choisit. Essai
        `late_present_thread_takes_the_newest_link_update` : deux mises à jour livrées sans lecture,
        la surface rend la seconde, la première est comptée lâchée.
      - **Le délégué**, à chaque mise à jour, ne fait que ceci, dans une réserve de libération à
        lui (P181) : lire le drapeau « fini » (s'il est levé, rien d'autre) ; prendre l'image et les
        deux heures de la mise à jour ; les mettre au puits par `force_push`, et, si une image
-       d'avant y attendait, la lâcher et la compter (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 1) ; puis **réveiller le
+       d'avant y attendait, la lâcher et la compter (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 1) ; puis **réveiller le
        fil de présentation** (ci-dessous). Aucune
        allocation, aucun verrou, aucun accès à la table (P189). Essai
        `display_link_delegate_allocates_nothing` (binaire d'essai de la surface, sous `--ignored`).
-     - **Le réveil du fil de présentation** (amendement [`004-deux-defauts-que-le-troisieme-controle-de-presentation`](amendements/004-deux-defauts-que-le-troisieme-controle-de-presentation.md), ligne 1 ; demande de `presentation.md`,
+     - **Le réveil du fil de présentation** (amendement [`004-deux-defauts-que-le-troisieme-controle-de-presentation`](001-gpu-sommaire-et-validation.md), ligne 1 ; demande de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`,
        dépendance ferme de `presentation-L2`). Le signal de l'écran **est** le réveil du fil de
        présentation : sans lui, ce fil dormirait jusqu'à sa borne. `display_link` reçoit donc de
        l'appelant un **`DisplayLinkSink`**, un type à nous, concret, `Send + Sync`, qui ne porte
        que **le fil à réveiller** (`std::thread::Thread`, la poignée de la bibliothèque standard).
        - **Ce que fait le délégué** : après son dépôt, que l'image ait trouvé la place libre ou
-         remplacé une image d'avant (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 1), il appelle `unpark()` sur ce fil, sur le fil où le système
+         remplacé une image d'avant (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 1), il appelle `unpark()` sur ce fil, sur le fil où le système
          l'appelle (le fil principal, où le lien est posé ; P189). L'appelant n'exécute **aucun
          code à lui** sur le fil principal : le réveil est celui de la bibliothèque standard, qui,
          sous Apple, fait un échange atomique, et un signal du sémaphore de `libdispatch` seulement
@@ -120,7 +120,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
          qui attende » pour du code qu'elle ne connaît pas.
        - **Comment l'image et ses heures arrivent** : par le puits, que lit
          **`GpuSurface::link_update()`** sur le fil de présentation. Elle prend la mise à jour la
-         plus récente par `pop` (la seule que le puits garde, amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 1), garde son
+         plus récente par `pop` (la seule que le puits garde, amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 1), garde son
          image dans la surface, **tenue**, et rend ses deux
          heures (`LinkUpdate` : l'échéance de rendu, `targetTimestamp`, « quand l'application doit
          avoir fini de rendre », et l'heure d'affichage estimée, `targetPresentationTimestamp`,
@@ -130,7 +130,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
          vérifié, lot `metal-L1`). `acquire` rend ensuite l'image tenue, sans attente. Une image
          tenue que remplace une mise à jour plus récente est lâchée sans présentation et comptée
          (P157, non vérifiée), comme une image remplacée dans le puits (`link_replaced`, un seul
-         compte pour les deux). **Les images présentées se lisent une fois par tour** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 2) : un tour commence à `link_update` (avec un lien) ou à `acquire` (sans lien,
+         compte pour les deux). **Les images présentées se lisent une fois par tour** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 2) : un tour commence à `link_update` (avec un lien) ou à `acquire` (sans lien,
          ou avec un lien quand `link_update` n'a pas été appelé depuis le dernier `acquire`) ; ce
          premier appel lit les images revenues et l'heure de chaque image gardée (P149) ; les
          autres appels du tour (`acquire` après `link_update`, `present`) ne les relisent pas.
@@ -164,10 +164,10 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
          aucun verrou et garde une seule attente : **retenu**, parce qu'il n'ajoute rien entre le
          signal de l'écran et le réveil, ni contention, ni second mécanisme (DEC-080). Non mesuré :
          le retard de réveil et sa régularité sont relevés par `bench/pacing` (le banc de C-6 de
-         `presentation.md`, où son B4 est fondu).
+         `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, où son B4 est fondu).
        - **Coût par image** : sur le fil principal, un échange atomique, et un signal du sémaphore
          quand le fil de présentation dort ; sur le fil de présentation, un `pop` du puits par tour
-         de boucle (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md)). Aucune allocation. Essais : `display_link_delegate_allocates_nothing` (le réveil
+         de boucle (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md)). Aucune allocation. Essais : `display_link_delegate_allocates_nothing` (le réveil
          compris) et `display_link_wakes_the_present_thread` : le fil d'essai tourne dans la
          boucle « `link_update`, se garer **sans délai** » et en sort avec la mise à jour ; un
          réveil perdu le laisserait garé, et un garde-fou de l'essai, qui n'est pas la mesure, le
@@ -178,8 +178,8 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
        « fini » par entrée de la table (une entrée par surface d'une fenêtre). **Rien par image**
        sur les fils de l'image ; sur le fil principal, par mise à jour du lien, le corps du
        délégué ci-dessus. Par surface : une entrée de la table (elle grandit hors image) et, avec
-       un lien, le puits (une place, amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md)). Gain : aucun prêt de la surface pour régler le lien, aucune
-       image retenue à une bascule ; non mesuré, `bench/pacing` (le banc de C-6 de `presentation.md`).
+       un lien, le puits (une place, amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md)). Gain : aucun prêt de la surface pour régler le lien, aucune
+       image retenue à une bascule ; non mesuré, `bench/pacing` (le banc de C-6 de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`).
      - **Lot** : la seconde partie de `metal-pont-L1`, dans `surface.rs` avec `display_link` (le
        contrôle tient dans la frontière : il ne nomme que la table et le lien) ; le type public
        de `t3dd_gpu` vient avec `gpu-L4` (bloqué, `gpu.path_blocked`, hors de Metal), et la
@@ -187,7 +187,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
        (§12) : `display_link_control_refuses_values_out_of_bounds`,
        `display_link_delegate_allocates_nothing` (sous `--ignored`),
        `display_link_wakes_the_present_thread`, `display_link_image_is_never_presented_at_a_time`
-       (amendement [`004-deux-defauts-que-le-troisieme-controle-de-presentation`](amendements/004-deux-defauts-que-le-troisieme-controle-de-presentation.md)),
+       (amendement [`004-deux-defauts-que-le-troisieme-controle-de-presentation`](001-gpu-sommaire-et-validation.md)),
        `display_link_control_ends_with_its_surface`,
        `display_link_control_survives_recreate`, `surface_dropped_off_main_thread_is_swept` ;
        et deux essais de compilation, `display_link_control_is_send_and_sync` et
@@ -232,8 +232,8 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
      attendu ? »), son mode et sa hausse de fréquence, et son rapport, pour les outils de NVIDIA et
      d'AMD (extensions de Vulkan, bibliothèques de Direct3D 12 chargées si présentes, DEC-156). Le
      sommeil bloque le fil qui l'appelle : il est **refusé sur un worker de frame**
-     (`gpu.wait_in_frame`), et `presentation.md` choisit son fil. Règles non vérifiées (P109,
-     lot du module de `presentation.md` qui les branche) ;
+     (`gpu.wait_in_frame`), et `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` choisit son fil. Règles non vérifiées (P109,
+     lot du module de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` qui les branche) ;
   7. **acceptée : le verrou de la caméra.**
      - (a) Une région de l'anneau d'envoi déjà nommée par une bande enregistrée et encodée peut
        être **réécrite par le processeur avant la soumission**, par
@@ -255,12 +255,12 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
      des morceaux, sans objet natif (§3.10) : `CommandTape` est `Send` (pas `Sync`), et le fil de
      présentation la possède et la passe à `present`, ou c'est une bande gardée ;
   9. **acceptée : l'identité des écrans.** `GpuAdapterInfo::displays` porte des `DisplayKey`, le
-     type commun que `presentation.md` demande à `core.md`. D'ici cet amendement de `core.md`,
+     type commun que `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` demande à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`. D'ici cet amendement de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
      `gpu-L1` garde `DisplayId` ; le passage au type commun est une ligne de `gpu-L1`. Lire
      l'écran que pilote chaque adaptateur : DXGI par ses sorties ; Vulkan et Metal : non vérifié,
      lots `*-L1` ;
   10. **tranchée par le mainteneur : la liaison d'OpenXR se fait dans les crates-frontière de
-      Vulkan et de Direct3D 12** (réponse 8 au design `presentation.md`, DEC-251 ; amendement 7).
+      Vulkan et de Direct3D 12** (réponse 8 au design `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, DEC-251 ; amendement 7).
       L'invariant 1 du §10 tient : aucun objet natif de la carte ne sort de la frontière. La
       voie (a), des poignées sorties comme de simples valeurs, est écartée ; la voie (b) est
       prise pour deux crates-frontière, pas trois : OpenXR ne sert pas sous Apple. Ce qui s'écrit

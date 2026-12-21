@@ -6,7 +6,7 @@ Index : [Sommaire et validation](004-niveaux-de-rendu-sommaire-et-validation.md)
 
 **Aucune dépendance tierce nouvelle.** La table de politique se lit par le lecteur TOML que `163` emploie
 déjà (`toml_parser`, `toml_edit`) ; les faits viennent de `163` et `010` ; les mesures de `032` et
-`frame.md`.
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`.
 
 | Besoin du moteur (et le chantier où il arrive) | Candidate A : lecteur de `163` | Candidate B : format à nous | Si cela manque : ce que coûte de le compléter |
 |---|---|---|---|
@@ -135,12 +135,12 @@ la classe n'est mesurée : la règle y donne `moyen` (DEC-363), et `render.level
 | R-NDR-2 | `163` | entrées **passagères** de la source session, marquées par leur auteur (`adapt`, `power`) : jamais sauvées, retirées exactement, sans effet sur une valeur dont la source effective est utilisateur ou session non passagère | L0 | étage 2 et couche d'énergie bloqués, dits |
 | R-NDR-3 | `032` | ses réglages `upscale.*` à valeur par niveau déclarent le groupe `resolution` ; les valeurs restent celles de sa table (aucun chiffre venu d'ici) ; §3.42 renvoie à ce design pour l'étage 2 | lot de `032` | `group = none` : ces réglages ne suivent pas le niveau |
 | R-NDR-4 | `010` | `gpu.mesh.mode` dans `detail`, `gpu.rays.mode` dans `indirect_light` (fin de `group = none`, amendement 10 ligne 16) | L8 | `group = none` reste ; ces deux réglages ne suivent pas le niveau |
-| R-NDR-5 | `032`, `frame.md` | publier, sans dépendance de crate, une ressource de mesures par image : temps de carte, `fraction_pinned_low_ms`, temps du processeur par pas | L5 | étage 2 bloqué, dit |
+| R-NDR-5 | `032`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | publier, sans dépendance de crate, une ressource de mesures par image : temps de carte, `fraction_pinned_low_ms`, temps du processeur par pas | L5 | étage 2 bloqué, dit |
 | R-NDR-6 | `367` | condition de séquence sur le niveau d'un groupe ; le travail de film pose `render.level = render.levels.film_level` et `render.levels.adapt.enabled = false` à son étage | L4 | la condition attend ; le film pose déjà le niveau sans plafond (DEC-348) |
 | R-NDR-7 | `013` | (1) accepter `reached_values` à l'inventaire ; (2) une requête « prêt pour ces valeurs » et une priorité haute | L4 | bascule écrite sans attente : risque de saccade, dit |
 | R-NDR-8 | `015`, `016`, `017`, `024`, `026`, `027`, `028`, `030`, `370` et les specs à venir (cheveux, foules…) | chaque réglage à valeur par niveau déclare son groupe (§3.4), `adapt(step)` s'il est adaptable, `memory(category, class)` s'il est une réserve de la carte | lot de chaque module | le réglage garde son défaut unique |
 | R-NDR-9 | `009-editeur` (lot L8) | lignes de la page « Niveaux » (« Dans l'éditeur ») | L7 | lecture par commandes seulement |
-| R-NDR-10 | conducteur | la métadonnée `design` de `crates/t3dd_render_levels/Cargo.toml` pointe vers ce sommaire, pas vers `docs/design/niveaux-de-rendu.md` | avant L1 | la porte de validation ne trouve pas le design |
+| R-NDR-10 | conducteur | la métadonnée `design` de `crates/t3dd_render_levels/Cargo.toml` pointe vers ce sommaire, pas vers `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` | avant L1 | la porte de validation ne trouve pas le design |
 | R-NDR-11 | `014` (rendu de la scène, propriétaire du tri des objets à dessiner) | champ `present_from` (niveau et groupe) dans les composants de rendu, lu par le tri : objet absent = aucun dessin, aucune ombre, aucune ressource demandée ; réglage `render.lod.min_detail` avec ses cinq valeurs dans sa table (§3.5.1) | lot de `014` | aucun contenu ne dépend du niveau ; parité avec Unreal manquante, dite |
 | R-NDR-12 | `015` (interface du programme de matière), `018` (préparation des assets), `013` (inventaire) | nœud de choix par niveau dans le programme de matière, résolu à la préparation, une variante par branche atteinte, chaque branche atteinte à l'inventaire de `013` (§3.5.2) | lots de `015`, `018`, `013` | aucun choix par niveau dans une matière ; parité manquante, dite |
 | R-NDR-13 | `163` (faits) | fait `power.on_battery` (booléen : l'appareil tourne sur batterie), relu au changement de source d'énergie, fourni par `t3dd_topology` sur chaque plateforme | L0 | réévaluation au branchement absente ; la couche d'énergie seule agit (§3.13) |
@@ -155,7 +155,7 @@ Toutes reçoivent leur réponse dans la partie 005 (§2.2). Aucune ne reste ouve
 - Comment des jeux récents choisissent leur préréglage au premier lancement (`002` §8).
 - Le coût réel de chaque niveau sur une carte séparée, Vulkan, Direct3D 12, consoles, téléphones.
 - Les noms du graphe de rendu de film récent d'Unreal (`003` §7).
-- La forme exacte des mesures par image que `frame.md` publie déjà (R-NDR-5).
+- La forme exacte des mesures par image que `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` publie déjà (R-NDR-5).
 
 ### 13.6 Questions pour le mainteneur
 
@@ -207,6 +207,6 @@ consigne d'agent les nomme (DEC-260) et rappelle la recherche de l'état de l'ar
 |---|---|---|
 | `levels(...)`, `group`, `adapt`, `memory` d'un réglage | le lot du module | `163` (profils), ce module (table, plan, régulateur) |
 | `render.levels.policy_class`, `render.levels.memory.<category>_bytes` (faits dérivés) | ce module | `163` (règles), modules (`fact_limit`) |
-| mesures par image | `032`, `frame.md` | régulateur, propositions |
+| mesures par image | `032`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | régulateur, propositions |
 | valeurs atteintes | ce module | `013` |
 | `render.level` de l'étage du film | travail de `367` | rendu du film |

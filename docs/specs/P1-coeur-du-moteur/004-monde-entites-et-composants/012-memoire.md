@@ -62,7 +62,7 @@ caches) est sous ses propres étiquettes.
 | appliquer des changements dont les blocs de destination existent ou sont en réserve | 0 |
 | emprunts des tâches, propagation | 0 (compteurs atomiques, arène de tâche) |
 | première apparition d'un archétype, croissance d'une colonne au-delà de ses blocs de réserve, croissance d'une voie au-delà de son plus haut niveau, voie de plus quand la règle des workers ajoute un participant (une voie par participant, §3.8), segment du journal de structure plus grand que son plus haut niveau, segments d'un arbre reconstruit plus grands qu'avant | quelques-unes, **comptées par C-2 et visibles** (journal, `world.status`) : pas un régime établi |
-| commandes `entity.*` et `component.*` qui rendent une liste ou une valeur réfléchie | sur le thread du point d'entrée, hors de la frame (`commandes.md` §6) |
+| commandes `entity.*` et `component.*` qui rendent une liste ou une valeur réfléchie | sur le thread du point d'entrée, hors de la frame (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §6) |
 
 ### 6.4 Ce que la machine change, et ce qu'elle ne change pas (DEC-105)
 
@@ -73,10 +73,10 @@ démarrage, recalculée quand le matériel disponible change en marche.
 |---------------------------|-------|------|------|------|
 | taille visée d'un bloc | fraction du cache L1 de données des cœurs de frame (§3.5) | 16 Kio | 64 Kio | 32 Kio (L1 de 64 Kio) |
 | page d'index du magasin par clé | une page mémoire, `page / 4` entrées | 1 024 entrées | 4 096 entrées | selon la page |
-| alignement des compteurs partagés | `CacheAligned` de `core.md` : constante de compilation, 128 octets sur `aarch64` et `x86_64`, signalée si la ligne lue la dépasse | 128 octets | 128 octets | 128 octets (signalé si la machine a plus) |
+| alignement des compteurs partagés | `CacheAligned` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : constante de compilation, 128 octets sur `aarch64` et `x86_64`, signalée si la ligne lue la dépasse | 128 octets | 128 octets | 128 octets (signalé si la machine a plus) |
 | découpage en lots | celui de l'ordonnanceur seul : une plage de blocs coupée en deux à la demande, sur le nombre de participants lu (`ordonnanceur.md` §3.7) ; le monde n'en sait rien | un ou deux lots par système ; le monde tourne en série sans rien changer d'autre | 8 workers de frame | des centaines de lots : la ligne du compteur d'emprunt d'un magasin est partagée par plus de tâches (risque, §13) |
 | voies de changements différés | une par participant et par système `Structural` (§3.8) | une ou deux | 8 à 12 | une par participant, créée quand la règle des workers en ajoute |
-| plages au même worker, plages voisines sur un cache partagé | **non promis** : sous macOS un worker n'est attaché à aucun cœur ; conçu pour Linux et Windows seulement, par le réglage mesuré `task.range_affinity` de `ordonnanceur.md` (défaut `off`) | sans objet | sans objet (macOS) | sous Linux et Windows, selon les groupes de cache lus, si la mesure le retient |
+| plages au même worker, plages voisines sur un cache partagé | **non promis** : sous macOS un worker n'est attaché à aucun cœur ; conçu pour Linux et Windows seulement, par le réglage mesuré `task.range_affinity` de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (défaut `off`) | sans objet | sans objet (macOS) | sous Linux et Windows, selon les groupes de cache lus, si la mesure le retient |
 
 Ce que la machine **ne change pas** : le monde lui-même (invariance, §3.8). Ce qui ne se
 mesure que sur la machine de mesure — la fraction du cache, le coût des emprunts — est
@@ -103,7 +103,7 @@ indépendant du nombre d'archétypes, de blocs et d'entités (§3.6). Budget pro
 du monde : **au plus 5 µs pour 200 systèmes qui lisent chacun trois types**, quel que soit le
 monde `[à mesurer : banc annoncé bench/ecs-changement]` ; le coût d'un nœud vide de
 l'ordonnanceur est dans son propre budget. Un pas immobile n'est d'ailleurs souvent pas joué :
-`frame.md` §3.10 endort la piste quand le bilan dit que rien n'a changé.
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10 endort la piste quand le bilan dit que rien n'a changé.
 
 ### 6.6 Ce qui borne le temps de compilation (D14, C-1)
 
@@ -152,4 +152,4 @@ Les octets que l'ECS dit tenir sont ceux que le tas lui a donnés, ni plus, ni m
 - **68.4** **Le manuel** : `docs/help/en/world/systems.md` (la table des clés de `#[system]`) et `docs/help/en/world/placement.md` montrent les deux formes *(`docs/help/en/world/{systems,placement}.md`)*
 - **68.5** **Ce qui change de visible** : rien ; la déclaration du système porte le même texte. **Coût** : aucun à l'exécution (une constante vérifiée à la compilation). Essais : ceux de `attribute_tests.rs` (le chemin pris tel quel et sa vérification de grammaire, la phrase du refus d'une valeur d'une autre forme) *(§6)*
 
-**État de l'art (DEC-313)** : vérifié sur internet le 2026-12-14, avec les sources de `001-socle-du-moteur-et-reglages/241-reglages-decision-061-zero-doublon-tout-verifier-sans-exception.md` (son paragraphe « État de l'art ») : une assertion de compilation sur une expression constante est la forme courante (`static_assertions`, `const_assert!` ; la référence du langage, « Constant evaluation »), et un attribut de macro procédurale qui prend un chemin plutôt qu'un littéral évite de recopier une valeur déclarée ailleurs (`syn`, `ParseNestedMeta::value`, `commandes.md` `010-commandes-api-publique.md` (« Les noms que d'autres crates lisent »)). **Défauts évités** : D14 (aucune forme générique), D16 (rien de plus calculé) ; les autres sans objet.
+**État de l'art (DEC-313)** : vérifié sur internet le 2026-12-14, avec les sources de `001-socle-du-moteur-et-reglages/241-reglages-decision-061-zero-doublon-tout-verifier-sans-exception.md` (son paragraphe « État de l'art ») : une assertion de compilation sur une expression constante est la forme courante (`static_assertions`, `const_assert!` ; la référence du langage, « Constant evaluation »), et un attribut de macro procédurale qui prend un chemin plutôt qu'un littéral évite de recopier une valeur déclarée ailleurs (`syn`, `ParseNestedMeta::value`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` `010-commandes-api-publique.md` (« Les noms que d'autres crates lisent »)). **Défauts évités** : D14 (aucune forme générique), D16 (rien de plus calculé) ; les autres sans objet.

@@ -9,14 +9,14 @@ d'une structure d'accélération, statistiques, captures). `request` enregistre 
 une bande et rend un ticket ; `try_take(ticket)` rend `Ready(&[u8])`, `NotYet` ou `Lost`,
 **sans jamais attendre**. Une case n'est reprise qu'une fois lue ou abandonnée. Toutes les
 cases prises : `request` rend `gpu.readback_full`, compté. **Les cases qu'un lot écrit**
-(amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 16) : la frontière doit, à la soumission, noter sur chacune la file et la
+(amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 16) : la frontière doit, à la soumission, noter sur chacune la file et la
 valeur de son écrivain. Elle ne les range pas dans une liste du lot, dont la capacité refuserait
 un jour un lot légitime (un lot peut écrire dans plusieurs anneaux, et un anneau peut être plus
 grand que `gpu.readback.slots` ; un anneau est un objet de la table, créé hors image par
 `create_readback_ring(slots, slot_bytes)`, compté dans la limite des tampons
 (`gpu.objects.max_buffers` : un anneau est un tampon), l'anneau de l'ouverture étant le premier, et
 rendu par `release_readback_ring` seulement quand aucune de ses cases n'est `Writing`, `Written`
-ni `Borrowed` (sinon `gpu.readback_in_use`), son rendu suivant l'époque ; amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 5) : chaque case passée à `Writing` porte un champ « suivante »
+ni `Borrowed` (sinon `gpu.readback_in_use`), son rendu suivant l'époque ; amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](001-gpu-sommaire-et-validation.md), ligne 5) : chaque case passée à `Writing` porte un champ « suivante »
 qui nomme **l'anneau et la case** suivants (un rang d'anneau de l'appareil et un indice, ou la
 marque de fin), et le lot ne garde que la tête de cette chaîne, de même forme. Une case jamais
 servie, ou rendue libre, a ce champ à la marque de fin. Tant qu'elle est `Writing`, la case
@@ -32,7 +32,7 @@ plus par case à la soumission et au jet, non mesurée (`bench/gpu-soumission`).
 une autre jetée, et une case abandonnée pendant que son lot l'écrit ; chaque case finit dans
 l'état attendu, aucune ne reste `Writing`.
 
-**Les anneaux, leur rang, et ce que le point de service en lit** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 6).
+**Les anneaux, leur rang, et ce que le point de service en lit** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 6).
 - **Le rang d'un anneau est à lui**, pas celui de son tampon dans la table des objets : une table
   des anneaux de `gpu.readback.max_rings` places (§9), réservée à l'ouverture (16 octets par
   place), l'anneau de l'ouverture au rang 0 ; un rang rendu revient avec une génération de plus.
@@ -73,7 +73,7 @@ l'invariant 2 du §10 ; tout ce qui suit est tenu **dans la crate-frontière**.
   une vue modifiable (vue d'accès non ordonné de Direct3D 12, descripteur de stockage de
   Vulkan, texture ou tampon à écriture par shader de Metal) sur une allocation de genre
   `Upload` ou `Readback`, **ou sur un tampon marqué « anneau d'envoi », quel que soit son
-  genre** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 8), et ne place jamais leur adresse GPU dans la table des ressources
+  genre** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 8), et ne place jamais leur adresse GPU dans la table des ressources
   (`gpu.view_not_allowed`). Une adresse GPU d'envoi n'est donnée qu'aux données poussées et aux
   constantes, et un pipeline dont la réflexion déclare une **écriture** par ces liaisons est
   refusé à sa création (`gpu.pipeline_writes_upload`). Une case de lecture n'est jamais que la
@@ -114,7 +114,7 @@ l'invariant 2 du §10 ; tout ce qui suit est tenu **dans la crate-frontière**.
      elle-même (au plus un atome de plus par case, en mémoire). Sous Direct3D 12, la visibilité au
      processeur après la fin du GPU sur une mémoire de lecture partagée : **non vérifiée**, lue
      par le lot `d3d12-L1` ; sous Metal, lue (P33 : il suffit que l'écriture soit finie,
-     fiche `MTLStorageMode.shared`, amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md)). Sans elle, ce serait une lecture d'anciens octets,
+     fiche `MTLStorageMode.shared`, amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md)). Sans elle, ce serait une lecture d'anciens octets,
      pas une faute de sûreté.
   4. **Abandonner** une case (son ticket est jeté sans lecture) : `Writing → WritingDropped`
      (le lot n'est pas encore soumis) ou `Written → Dropped` (il l'est). Soumettre un lot dont
@@ -154,7 +154,7 @@ l'invariant 2 du §10 ; tout ce qui suit est tenu **dans la crate-frontière**.
 - Sur une mémoire unifiée, la copie vers une case se fait par le GPU et coûte peu ; une
   ressource ordinaire n'est **jamais** lue en direct par le processeur, même visible de lui.
 
-Les usages lents (une capture d'image) passent par un travail de fond de `commandes.md` : la
+Les usages lents (une capture d'image) passent par un travail de fond de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` : la
 copie part dans une image, la lecture se fait quand le compteur est atteint, l'écriture du
 fichier se fait sur un fil qui peut bloquer, jamais sur un fil de l'image. **Aucune lecture
 synchrone n'existe** (contre la lecture directe de pixels qui vide tout, RHI-F4).
@@ -162,7 +162,7 @@ synchrone n'existe** (contre la lecture directe de pixels qui vide tout, RHI-F4)
 ### 3.14 Pipelines natifs (EX-7, EX-14, D6, C-3, RHI-F10)
 
 La couche ne compile pas de shader ; elle **crée l'objet natif** à partir des artefacts que
-`shaders-et-pipelines.md` lui donne (forme de l'API cible et réflexion), et le garde.
+`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` lui donne (forme de l'API cible et réflexion), et le garde.
 
 - `create_pipeline(desc)` rend tout de suite un `PipelineId` à l'état `Pending` ; la création
   se fait sur une tâche de fond (bande `Deferred`), ou par le compilateur de Metal 4 sur une
@@ -172,7 +172,7 @@ La couche ne compile pas de shader ; elle **crée l'objet natif** à partir des 
   calcul paresseux, RHI-F10, CL-12).
 - **Un enregistrement sur un pipeline non prêt est refusé** à l'enregistrement
   (`gpu.pipeline_not_ready`) ; ce que fait l'appelant (sauter, prendre un pipeline générique)
-  est la politique de `shaders-et-pipelines.md`. Rien n'attend.
+  est la politique de `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md`. Rien n'attend.
 - **Compteurs** (C-3) : pipelines créés au total, en attente, en échec, et **créés après la
   fin du chargement** ; la fin du chargement est un signal que l'hôte pose
   (`GpuDevice::mark_loading_done`, appelé par la façade quand la scène est prête) ; tout
@@ -228,7 +228,7 @@ La couche ne compile pas de shader ; elle **crée l'objet natif** à partir des 
     appel natif par `gpu.artifact_needs_unsupported`, qui nomme l'artefact et chaque capacité
     manquante, et dit si elle est absente de l'appareil ou seulement non activée (forçable alors
     par `gpu.path.force`, à la réouverture). La confiance est celle du sceau : la chaîne qui
-    valide l'artefact écrit aussi ce qu'il exige (demande à `shaders-et-pipelines.md`, §13.6).
+    valide l'artefact écrit aussi ce qu'il exige (demande à `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md`, §13.6).
   - **la clé publique n'est pas une valeur que l'on donne à l'exécution** : c'est un réglage de
     **build** (`gpu.shader.trust_key`, prise d'effet « build »), lu par la crate-frontière à la
     compilation du jeu (`option_env!`, sans script de build, DEC-094). Du code sûr du jeu ne
@@ -255,14 +255,14 @@ La couche ne compile pas de shader ; elle **crée l'objet natif** à partir des 
     machine du joueur).
 
   Dépendances (§10) : `ed25519-compact` pour la vérification ; `blake3`, déjà dans la pile du
-  dépôt (`[workspace.dependencies]`, `core.md` §10), pour les empreintes. Ce qui est demandé à
-  `shaders-et-pipelines.md` (§13.6) : valider, écrire la table (empreintes et capacités exigées), signer hors du jeu, le service de
+  dépôt (`[workspace.dependencies]`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §10), pour les empreintes. Ce qui est demandé à
+  `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` (§13.6) : valider, écrire la table (empreintes et capacités exigées), signer hors du jeu, le service de
   compilation de développement ; le mécanisme (format des paquets, rotation des clés) est à lui,
   la règle et le type `SealedArtifact` sont ici.
 - **Cache natif** : la couche ouvre le cache de l'API (Vulkan : cache de pipelines, et binaires
   de pipelines KHR quand ils sont lus ; Direct3D 12 : bibliothèque de pipelines ; Metal :
   archives binaires, archive Metal 4 et sérialiseur) et fournit `DriverIdentity` ; la clé,
-  l'inventaire et le préchauffage sont à `shaders-et-pipelines.md`. Deux sortes de caches :
+  l'inventaire et le préchauffage sont à `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md`. Deux sortes de caches :
   - **les archives préparées hors du jeu**, scellées comme les artefacts (signature par paquet,
     empreinte par archive) ;
   - **le cache que le pilote produit sur la machine du joueur**, **relu au lancement
@@ -315,7 +315,7 @@ La couche ne compile pas de shader ; elle **crée l'objet natif** à partir des 
 - **Pipelines en morceaux** (T-GPU-13) : la couche expose la capacité et l'objet (Vulkan :
   bibliothèques de pipelines ; Metal 4 : pipeline non spécialisé puis spécialisé, table des
   sorties des attachements ; Direct3D 12 : programmes partiels annoncés, non établis) ;
-  l'usage est à `shaders-et-pipelines.md`. Un pipeline fait de morceaux ne se crée qu'à partir de
+  l'usage est à `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md`. Un pipeline fait de morceaux ne se crée qu'à partir de
   morceaux vivants, de cet appareil et compatibles entre eux (P137).
 - Pipelines gardés : tous, tant que leur propriétaire ne les rend pas (aucune éviction par
   minuterie, contre SHD-F9) ; leur mémoire se lit par `gpu.pipeline.list`.
@@ -343,7 +343,7 @@ aucun indice négatif).
 **La borne se fait dans le noyau qui écrit déjà ces indices, sans passe de plus.** La forme des
 séquences est propre à chaque API ; elle reste dans la couche, et le renderer ne l'écrit pas
 lui-même : il donne au noyau commun des enregistrements neutres, indice de pipeline compris
-(demande faite à `renderer.md` pour P3). Sous Vulkan, c'est le noyau commun de compaction d'arguments (`noyaux-L1`), que le
+(demande faite à `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` pour P3). Sous Vulkan, c'est le noyau commun de compaction d'arguments (`noyaux-L1`), que le
 pilotage par le GPU fait déjà tourner entre le tri des visibles et l'exécution, qui écrit les
 séquences dans la forme des commandes générées. Sous Metal, c'est le noyau commun d'encodage
 du tampon indirect (le même qu'au niveau 1). Chacun lit l'indice choisi par le producteur de la
@@ -382,14 +382,14 @@ Le lancement indirect de calcul existe partout (arguments écrits par le GPU, T-
 (groupes par grille, charge, fils par groupe : §3.2 P-3), jamais supposées. Sur la machine de
 mesure (Apple8), le mesh direct existe et le mesh indirect est **écrit et bloqué** avec sa
 raison (Apple9 manque, DEC-142) ; il s'allume seul sur un M3. Le choix entre mesh et calcul
-plus dessin indirect est à `renderer.md` (P3, B1 de l'étude du rendu).
+plus dessin indirect est à `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` (P3, B1 de l'étude du rendu).
 
 **Les noyaux communs** (`t3dd_gpu_kernels`, demandée) : des noyaux de calcul écrits une fois
 en Slang, que plusieurs systèmes partagent : encodage d'un tampon de commandes indirectes
 (Metal, niveau 1), mise à zéro et compaction d'arguments indirects, somme préfixe, **tri par
 base stable** dont la clé départage par indice de naissance (le déterminisme des effets,
 T-EFX-1), remplissage. Leur forme (entrées, sorties, garanties) est fixée ici ; leur source
-et leur compilation attendent `shaders-et-pipelines.md`.
+et leur compilation attendent `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md`.
 
 ### 3.16 Mémoire de tuile (T-GPU-8, Q-10, P-4, P-5, RHI-F21)
 
@@ -403,7 +403,7 @@ phases**. La couche offre donc :
 
 - des **cibles transitoires** : sans mémoire sous Metal (dès Apple2, Mac compris), mémoire
   allouée paresseusement et usage « attachement transitoire » sous Vulkan, ressource ordinaire
-  rejetée en fin de passe sous Direct3D 12 (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 204, accordé en place le 2026-12-01, validé par DEC-233 : une texture se déclare transitoire à sa création par l'usage `TextureUsage::TRANSIENT`, pas par un champ de `TextureDesc` ; sa règle est à la ligne 204) ;
+  rejetée en fin de passe sous Direct3D 12 (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](001-gpu-sommaire-et-validation.md) ligne 204, accordé en place le 2026-12-01, validé par DEC-233 : une texture se déclare transitoire à sa création par l'usage `TextureUsage::TRANSIENT`, pas par un champ de `TextureDesc` ; sa règle est à la ligne 204) ;
 - une **passe de rendu à phases** (`RenderPassDesc` avec des phases qui partagent les
   attachements, chacune avec ses sorties et ses **lectures locales** de la tuile) : Metal, par
   le mélange programmable, les shaders de tuile et les blocs d'image ; Vulkan, par la relecture
@@ -422,7 +422,7 @@ leviers de C-10 sur la machine de mesure, où le moteur étudié ne s'en sert pa
 
 ### 3.17 Éparse, retour d'échantillonnage, lecture directe vers la carte (T-IO-8, T-IO-9)
 
-P2 lit et publie les **capacités** ; les chemins sont à P4 (`io-et-streaming.md`) et P10.
+P2 lit et publie les **capacités** ; les chemins sont à P4 (`docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md`) et P10.
 
 - **Éparse** : paliers des ressources réservées (Direct3D 12), liaison éparse (Vulkan),
   textures éparses (Apple6) et éparse à placement (Apple8, Metal 4) ; la couche offre la

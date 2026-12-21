@@ -49,7 +49,7 @@ d'un joueur y attendent leur pas. Ce design en règle la longueur par l'avance d
 | redondance | chaque datagramme d'entrées porte les 6 dernières actions (`net.input.redundancy`) | DEC-355 ; spec flux 5 point 4 |
 | seuil qui monte | une famine (aucune action du joueur au pas appliqué alors qu'il en envoie) relève la cible de 1, jusqu'à `net.input.reserve_max_steps` (6) | DEC-355 ; spec flux 5 point 4 (valeur indicative, EX-46) |
 | seuil qui redescend | après `net.input.reserve_calm_s` sans famine, la cible baisse de 1, jusqu'à la cible de départ | DEC-355 ; parité avec Unreal 5.8 (notes de version, étude `009-…` §16.2) |
-| réglage de l'avance | le serveur met l'écart de réserve dans chaque datagramme d'état ; le client change `frame.time_scale` de sa piste (P1) d'au plus `net.clock.dilation_step_permille` par seconde, borné par `net.clock.dilation_max_permille` | DEC-355 (« dilatation du client ») ; `frame.md` §3.15 |
+| réglage de l'avance | le serveur met l'écart de réserve dans chaque datagramme d'état ; le client change `frame.time_scale` de sa piste (P1) d'au plus `net.clock.dilation_step_permille` par seconde, borné par `net.clock.dilation_max_permille` | DEC-355 (« dilatation du client ») ; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15 |
 | visible | la dilatation en cours est lue par `net.connection.get` et `net.status` ; une seule, pour toute la piste (NET-F22) | EX-41 |
 | débordement | une action trop en avance est refusée par P1 (`play.too_early`, `command.play.max_lead_ms`), comptée | P1 |
 | vide | aucune action synthétisée : l'**intention** du joueur (état prédit posé par ses commandes d'intention, T-JEU-11) garde sa valeur du pas précédent ; c'est la « dernière entrée répétée » de DEC-355, sans fabriquer d'action | DEC-355 ; `029-…/012-…` |
@@ -113,7 +113,7 @@ ce qu'il tient, les corps de ses îlots (§3.27), et les copies distantes d'un t
 
 **Corriger** :
 
-- Hors des corps, une entité qui dépasse demande une **rafale** depuis N (P1 `frame.md` §3.15) : le
+- Hors des corps, une entité qui dépasse demande une **rafale** depuis N (P1 `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15) : le
   premier pas rejoué écrit l'état reçu des entités en écart, puis les systèmes `predicted` rejouent les
   actions du `PlayLog` jusqu'au pas courant ; le `TrackHook` de ce design la lance au lot suivant.
 - Les corps passent par `choose_replayed_islands` (P5) : seuls les îlots touchés rejouent (DEC-330),

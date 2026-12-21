@@ -47,7 +47,7 @@ Un jeu web n'embarque pas quinn.
 **Ce qui est du socle et ce qui est du module.** L'estampille des commandes, la photo, les rôles de
 piste, l'autorité et la paire locale sont du socle de P1 : la logique de jeu est la même avec ou sans
 `net` (DEC-136). Ce design ne met rien dans le socle, hors du type `NetIdentity` et de l'origine
-`BatchOrigin::Replica`, demandés à `ecs.md` (partie 011, §2.6).
+`BatchOrigin::Replica`, demandés à `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (partie 011, §2.6).
 
 ### 3.3 Crates
 
@@ -123,7 +123,7 @@ devient ainsi un banc du réseau.
 | flux fiable | flux QUIC | flux QUIC | flux QUIC | flux QUIC | flux WebTransport | WebSocket | idem |
 | serveur WebTransport | `wtransport` | `wtransport` | `wtransport` | sans objet (client) | sans objet (jamais hôte, T-NON-66) | WebSocket | idem |
 | découverte locale (mDNS, RFC 6762) | `mdns-sd` | `mdns-sd` ; Android : demande d'accès au réseau local | `mdns-sd` ; iOS : autorisation « réseau local » du système | adaptateur sous accord | absente | adresse ou code de partie | conçu ; iOS et Android à vérifier par lot |
-| horloge monotone pour l'aller-retour | horloge de `core.md` | idem | idem | idem | `performance.now()` | — | P1 |
+| horloge monotone pour l'aller-retour | horloge de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | idem | idem | idem | `performance.now()` | — | P1 |
 | certificat épinglé | vérificateur à nous (empreinte SHA-256) | idem | idem | idem | `serverCertificateHashes` du navigateur (ECDSA P-256, 14 jours) | certificat d'autorité pour WebSocket | conçu |
 
 Une fonction que la plateforme n'a pas est bloquée et visible : `net.transport_unavailable` nomme ce

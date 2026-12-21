@@ -7,7 +7,7 @@ Index : [Sommaire et validation](008-ombres-ciel-et-image-sommaire-et-validation
 
 | Écart | Raison | Coût |
 |-------|--------|------|
-| un design pour trois sujets du brief (`ombres.md`, `ciel-et-atmosphere.md`, `image-finale.md`) | DEC-323 : une spec, un design au format de P1, tête et parties ; la spec d'entrée couvre les trois | aucun : chaque sujet garde ses sections, ses modules et ses lots |
+| un design pour trois sujets du brief (`docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md`) | DEC-323 : une spec, un design au format de P1, tête et parties ; la spec d'entrée couvre les trois | aucun : chaque sujet garde ses sections, ses modules et ses lots |
 | cinq crates neuves (`t3dd_weather`, `t3dd_fog_volume`, `t3dd_clouds_volume`, `t3dd_transparency`, `t3dd_camera_effects`) | une crate porte un module (DEC-101) ; **accordé par DEC-348** | cinq manifestes ; l'agent qui conduit met à jour la table de `16-decoupage-en-crates.md` |
 | la météo entre en P3 | DEC-334 la place « dans le ciel de P3 » ; l'étude de `026` la rangeait en P6 | trois lots de plus (L11 à L13) |
 | la lumière directe de `015` a son design en brouillon (`015-…/016-eclairage-et-matieres-sommaire-et-validation.md`) | la visibilité se branche d'abord sur la lumière simple de `014` (`R-OCI-1`), puis sur l'éclairage de `015`, qui lit `LightId`, `LightShadow` et le soleil d'ici (DEC-349) | les ombres se voient dès L1 |
@@ -36,7 +36,7 @@ demande ne retire une promesse.
 | `R-OCI-14` | P6 (terrain) | les traces dans la neige et la boue évitent la revendication 1 de US 11,534,688 (marques gardées loin de la caméra puis rejouées) | — | — |
 | `R-OCI-15` | `026` | les particules lisent le champ météo, le vent et la carte du dessus ; la fumée s'injecte dans le volume milieu ; le ruban d'éclair suit l'événement `weather.lightning` ; les effets transparents passent par `transparency` | L11, L12, L14, L16 | — |
 | `R-OCI-16` | `014` | le mode de référence (accumulation) prend, par sous-image, un instant de l'obturateur et un point de pupille fournis par `camera_effects` | L19 | effets de caméra filtrés même en accumulation |
-| `R-OCI-17` | `gpu.md` | la capacité « ordre de tramage » (groupes d'ordre de tramage de Metal, vues ordonnées de Direct3D 12, verrou de fragment de Vulkan) et son attribut au fragment | L16 | `tile_exact` bloqué, `weighted` partout |
+| `R-OCI-17` | `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | la capacité « ordre de tramage » (groupes d'ordre de tramage de Metal, vues ordonnées de Direct3D 12, verrou de fragment de Vulkan) et son attribut au fragment | L16 | `tile_exact` bloqué, `weighted` partout |
 | `R-OCI-18` | `niveaux-de-rendu`, `032` | cinq niveaux (DEC-348) : `032` ajoute sa colonne `minimal` | L0 | — (décision prise) |
 | `R-OCI-19` | `020` audio | le tonnerre lit `weather.lightning` | L13 | éclair muet |
 | `R-OCI-20` | `present` | la passe finale déclare l'ancre `image_effects_display` entre la courbe de sortie et la fonction de transfert ; vide, la passe reste une seule passe ; pleine, elle se coupe en deux autour des effets (§3.73) | L22 | aucun effet d'utilisateur après la tonalité |
@@ -144,7 +144,7 @@ Les cinq questions de la première version sont tranchées ; il n'en reste aucun
 - Les revendications 2 et suivantes des brevets, et leur état juridique.
 - Le rendu de l'app de référence lors d'un changement de méthode d'ombre (aucun lancement).
 - Le mélange `min` sur une cible R16F et le mélange multiplicatif sur RGBA8, sur les trois API (§3.18) :
-  à vérifier dans la table des capacités de `gpu.md` par le lot L6.
+  à vérifier dans la table des capacités de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` par le lot L6.
 - Les distances de découpe dans un dessin indirect de vue d'ombre, sur Metal, Vulkan et Direct3D 12 (§3.14,
   §3.15) : à vérifier par le lot L3.
 - Le coût de 0,31 ms des tables de Hillaire (2020) est celui que cite DEC-331 ; il n'a pas été relu dans
@@ -295,7 +295,7 @@ trouve pas de place reste en couche 2,5D, dite.
 **L16 transparence.** L16 écrit l'interface des méthodes et leur liste (`TR/src/methods.rs`) ; il n'écrit
 aucun fichier de `extinction_grid`, que `026` écrit (DEC-341) ; sans le module de `026`, la méthode est
 refusée et dite. La capacité d'ordre de tramage vient de
-`gpu.md` (`R-OCI-17`).
+`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (`R-OCI-17`).
 
 **L17 exposition.** Aucune relecture sur le chemin de l'image ; la lecture par commande passe par un
 emplacement en différé. Le format de l'état est celui de `032`, vérifié par empreinte.

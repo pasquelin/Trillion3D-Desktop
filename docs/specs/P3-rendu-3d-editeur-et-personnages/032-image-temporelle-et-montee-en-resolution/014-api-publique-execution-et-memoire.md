@@ -152,7 +152,7 @@ contribution : `014` compte `render.view_section_failed` ; ce design passe la vu
 et redemande la contribution (aucune image sans couleur de vue : `simple` passe toujours).
 
 **U4.3** **`ViewUpscaleFacts` est publié par copie** dans une case par vue, échangée atomiquement au
-point de service (`t3dd_collections`, la forme des cases publiées de `frame.md`). `014` la lit sans
+point de service (`t3dd_collections`, la forme des cases publiées de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`). `014` la lit sans
 verrou. Aucun `Arc` dans les données du monde (D1) ; la case est de l'infrastructure du module.
 
 **U4.4** **La gigue s'écrit une fois.** Le renderer copie `jitter_px` dans le bloc de caméra ; aucune
@@ -213,13 +213,13 @@ par `upscale.status`.
 | résoudre la méthode, la fraction, la gigue, la coupure, le gel de chaque vue | nœud du point de service du module, avant `PlanImageTask` | chaque image demandée | aucune : écrit une copie publiée de `ViewUpscaleFacts` par vue, lue par `014` sans verrou |
 | la boucle de résolution dynamique | même nœud | chaque image demandée, si des mesures sont arrivées | aucune ; lit les temps publiés par `presentation` |
 | refaire la contribution (changer de méthode, de niveau, de format) | hors de l'image : demande au renderer (`014` §3.9), compilation en fond par le graphe | à un changement de réglage ou de méthode | échange de forme par le graphe |
-| lire un fichier de poids | travail de fond du module (`ModuleOpener::spawn_background` de `core.md`) | au chargement, à `upscale.learned.load` | rendu au point de service |
+| lire un fichier de poids | travail de fond du module (`ModuleOpener::spawn_background` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) | au chargement, à `upscale.learned.load` | rendu au point de service |
 | calibration de l'étage 2 | travail de fond, puis lancements hors de l'image | premier lancement sur un appareil | aucune avec l'image |
 | créer, détruire l'objet d'un SDK | point de service, hors de l'image | à la première demande, à `flush`, au budget | aucune |
 | `upscale_prepare` | carte, file de calcul si la politique mesurée le dit (`async_candidate`), sinon file principale | section `Resolve`, après `AfterGeometry` ; peut recouvrir `Lighting` à `Translucent` | barrières du graphe |
 | `upscale_decide` (étage 2) | carte, file principale | après `upscale_prepare` | barrières du graphe |
 | `upscale_accumulate` | carte, file principale | après les deux, et après la couche transparente | barrières du graphe |
-| la coupure par la carte | dans `upscale_accumulate`, lecture du compteur de l'image d'avant en tête de passe | chaque image | aucune ; le processeur relit le compteur plus tard (lecture différée de `gpu.md`) |
+| la coupure par la carte | dans `upscale_accumulate`, lecture du compteur de l'image d'avant en tête de passe | chaque image | aucune ; le processeur relit le compteur plus tard (lecture différée de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) |
 | écrire la capture de données | travail de fond | à `upscale.dataset.capture` | lectures différées de la carte, jamais attendues |
 
 **L'ordre dans le nœud du point de service**, pour chaque vue, avant `PlanImageTask` :
@@ -245,7 +245,7 @@ file de calcul                                    [prepare]───────
 ```
 
 Sans calcul asynchrone (repli `main_queue`, le cas par défaut tant que la politique ne mesure pas de
-gain : « le calcul asynchrone n'est jamais présumé », `gpu.md`), `prepare` se place sur la file principale juste avant
+gain : « le calcul asynchrone n'est jamais présumé », `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`), `prepare` se place sur la file principale juste avant
 `accumulate` ; l'ordre logique ne change pas.
 
 **Aucun fil créé.** Tout passe par l'ordonnanceur et ses travaux de fond. **Aucune attente dans une

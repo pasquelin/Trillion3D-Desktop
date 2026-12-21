@@ -139,14 +139,14 @@ donc des **fenêtres** dans le graphe du pas :
 
 - Les requêtes non prédites forment la famille `physics_queries` de P1, non prédite, avec son budget
   `frame.family.physics_queries.budget_permille` (défaut : 100 ‰, le défaut commun des familles de P1,
-  `frame.md` A20.197). Le régulateur de P1 le traduit en un quota de requêtes par pas, pondérées par
+  `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/010-reglages.md` A20.197). Le régulateur de P1 le traduit en un quota de requêtes par pas, pondérées par
   sorte (un balayage compte plus qu'un rayon ; poids mesurés au banc). La physique ne déclare aucun
   budget à elle.
 - Au-delà, une requête n'est **jamais jetée en silence** : elle passe au pas suivant, son résultat
   porte le drapeau `deferred`, et `physics.query.status` compte les reports. Un demandeur peut
   marquer une requête `must_run` : elle passe avant les autres et compte quand même.
 - Les requêtes prédites ne sont pas dans ce budget : leur nombre est fixe et leur coût entre dans le
-  budget de leur famille (`frame.md` §3.16 point 9).
+  budget de leur famille (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9).
 
 #### 3.8.7 Ordre canonique, déterminisme
 
@@ -162,7 +162,7 @@ donc des **fenêtres** dans le graphe du pas :
 
 La perception des PNJ en foule cherche des voisins dans un rayon, en très grand nombre, avec des
 tailles égales : une grille gagne là (étude `007-…` §5.1). Elle est le **module de perception de P6**
-(DEC-334), bâti sur l'**index de cases unique du monde** (`ecs.md`, seconde passe, `monde.md`), cases
+(DEC-334), bâti sur l'**index de cases unique du monde** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, seconde passe, `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md`), cases
 triées par clé, jamais une table de hachage standard. Elle passe par notre porte pour ses rayons de
 vue. Ce design n'écrit aucune grille.
 

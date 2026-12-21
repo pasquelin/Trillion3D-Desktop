@@ -69,7 +69,7 @@ options sont des sous-modules :
 
 | Module | Actif par défaut | Dépend de | Absent : ce qui se passe | Pris mais éteint en jeu |
 |--------|:---:|-----------|--------------------------|-------------------------|
-| `audio` | oui | `asset`, `streaming`, `frame` | ses composants, commandes, réglages n'existent pas ; une scène qui nomme `audio.emitter` le garde dans son réceptacle (`ecs.md`, essai existant `ModuleAbsent { module: "audio" }`) ; aucun fil, aucun cœur gardé ; serveur dédié : absent (T-AUD-14) | `audio.enabled = false` : le flux est fermé, le planificateur arrêté, la prise des événements jette sans copier ; coût : une comparaison par pas |
+| `audio` | oui | `asset`, `streaming`, `frame` | ses composants, commandes, réglages n'existent pas ; une scène qui nomme `audio.emitter` le garde dans son réceptacle (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, essai existant `ModuleAbsent { module: "audio" }`) ; aucun fil, aucun cœur gardé ; serveur dédié : absent (T-AUD-14) | `audio.enabled = false` : le flux est fermé, le planificateur arrêté, la prise des événements jette sans copier ; coût : une comparaison par pas |
 | `audio_propagation` | oui | `audio` ; `physics` ou les rayons du rendu, au moins un | occlusion et réverbération par zones seulement | aucun rayon lancé |
 | `audio_hrtf` | oui | `audio` | binaural structurel seul | idem |
 | `audio_ambisonics` | **non** (DEC-297 : « en option ») | `audio` | les voix légères restent en binaural structurel ; les ambiances ambisoniques se rendent en stéréo par décodage simple | aucun champ |
@@ -92,7 +92,7 @@ comparaison par pas) et mesure du poids du jeu livré avec et sans `audio` (part
 
 **Pourquoi le planificateur a son fil.** Le brief demande que « la logique de voix ne tourne pas dans la
 frame de jeu ». Un travail de fond de l'ordonnanceur passerait après les travaux de l'image ; une période du
-périphérique est de quelques millisecondes. Un fil dédié, réveillé par minuteur (`ordonnanceur.md`, voies et
+périphérique est de quelques millisecondes. Un fil dédié, réveillé par minuteur (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, voies et
 minuteurs), tient sa cadence sans dépendre de la charge de l'image. Il dort quand rien ne change (§3.8).
 
 **Le cœur gardé.** Le fil du rappel occupe un cœur pendant l'image (`CoreOccupancy::DuringFrame`) : rien à
@@ -145,15 +145,15 @@ part et `audio.status` le dit (DEC-142). Essai `realtime_refusal_is_visible` (re
   l'ouverture du flux, en `u64`, plus une **époque** qui change à chaque réouverture. Le rappel l'écrit une
   fois par période (une écriture atomique) ; chacun la lit sans verrou.
 - **Base de temps** : le module inscrit `audio.clock.<nom de l'appareil>` comme `TimeBase` de
-  `commandes.md` ; une date `AudioSample` porte un `RationalTime` à la cadence de l'appareil (par exemple
+  `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` ; une date `AudioSample` porte un `RationalTime` à la cadence de l'appareil (par exemple
   `48000/1`) ; une autre cadence est refusée (`command.sample_rate_mismatch`, existant).
 - **Correspondance du temps du jeu et du temps du son.** Le planificateur tient une droite
   `échantillon = a + b × instant monotone`, ajustée à chaque cycle sur les paires (instant du rappel donné par
   le périphérique, trames) par moindres carrés glissants sur `audio.clock.fit_window` (défaut 2 s). Un
-  événement du pas k, dont l'instant monotone est connu (`frame.md` §3.3), devient un échantillon par cette
+  événement du pas k, dont l'instant monotone est connu (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.3), devient un échantillon par cette
   droite.
 - **La dérive** entre l'horloge des images et celle du son se corrige **au départ des sons** (le départ
-  avance ou recule), jamais en rééchantillonnant la sortie (T-AUD-4, `frame.md` §3.16 point 3). B-AUD-10
+  avance ou recule), jamais en rééchantillonnant la sortie (T-AUD-4, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 3). B-AUD-10
   mesure la dérive sur 24 h.
 - **Horloge `external`.** Un jeu de rythme ou un montage peut faire diriger la boucle par l'horloge du son :
   le module offre une `ExternalClockSource` qui pousse un battement par période depuis le planificateur
@@ -164,7 +164,7 @@ part et `audio.status` le dit (DEC-142). Essai `realtime_refusal_is_visible` (re
 Un coup de feu, au pas k, à 120 pas par seconde, périphérique à 48 kHz et période de 128 trames (2,67 ms) :
 
 1. **Pas k, fil de l'image.** Le jeu émet un événement de présentation (nom `weapon.rifle.fire`, entité,
-   clé stable `PresentationKey { source, kind, tick, rank }` de `ecs.md` §3.22.5). Le système `audio.intake` le copie dans la file du planificateur à la
+   clé stable `PresentationKey { source, kind, tick, rank }` de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.22.5). Le système `audio.intake` le copie dans la file du planificateur à la
    publication du pas.
 2. **Planificateur, cycle suivant.** Il lit l'événement, calcule l'échantillon visé (`instant du pas` par la
    droite du §3.5.1, plus l'avance `audio.schedule.lead`), choisit la variante (aléa semé par la clé),
@@ -196,7 +196,7 @@ images d'attente de préparation d'un son non prêt (`CL-3`). Gain attendu : ÷ 
 
 **Synchronisation avec l'image.** Le réglage `audio.sync.target` choisit `earliest` (défaut : la plus basse
 latence) ou `image` : le départ visé est l'heure d'affichage prévue de l'image qui montre le pas, donnée par
-la présentation (`presentation.md`) ; pour les séquences et le film. Les seuils publiés de perception d'un
+la présentation (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`) ; pour les séquences et le film. Les seuils publiés de perception d'un
 décalage (45 ms d'avance, 125 ms de retard, ITU-R BT.1359, `004-…` §2.1, sources secondaires) restent loin
 dans les deux modes.
 
@@ -252,7 +252,7 @@ Essai `device_change_keeps_mix` (appareil simulé), B-AUD-11 (câble, Bluetooth,
 | plage de périodes, rafale | période `auto`, pas de croissance, mode repos |
 | forme de la sortie | binaural (casque) ou haut-parleurs |
 | latence du matériel | budget de latence publié ; avertissement Bluetooth |
-| cœurs, mémoire physique (`core.md`) | budget des sons décodés ; découpage des émetteurs nombreux |
+| cœurs, mémoire physique (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) | budget des sons décodés ; découpage des émetteurs nombreux |
 
 **Latence annoncée.** La latence du matériel se lit à chaque période ; au-delà de `audio.latency.warn_ms`
 (défaut 40 ms), l'événement `audio.latency_warning` part et l'éditeur l'affiche (T-AUD-16 ; Bluetooth : 32 à

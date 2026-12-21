@@ -62,12 +62,12 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
   « le point où se branchera le rechargement à chaud du code (P7) ».
 - `commandes.md` §3.4 : le rechargement refera le registre (nouveaux `declare`, nouveau gel,
   nouveau catalogue, `command.catalog_changed`, notification MCP).
-- `scene.md` §3.5 et 3.7 : une version de format, une version par type de composant, des pas
+- `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.5 et 3.7 : une version de format, une version par type de composant, des pas
   de migration déclarés et testés, un document plus récent refusé ou lu en partie ; les champs
   `saved` seuls entrent dans un fichier.
-- `ecs.md` : clés de composants par ordre d'inscription, `StableId`, types désignés par des
+- `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` : clés de composants par ordre d'inscription, `StableId`, types désignés par des
   noms stables hors du processus (P8, P9).
-- `reglages.md` : une prise d'effet « rechargement » déclarée avec sa cible (`module`, `scene`,
+- `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` : une prise d'effet « rechargement » déclarée avec sa cible (`module`, `scene`,
   `resource`, `host`).
 
 **La question que l'étude tranche.** Comment un jeu écrit en Rust se modifie pendant qu'il
@@ -76,9 +76,9 @@ seconde ; et quelles mécaniques de jeu le moteur doit-il offrir en systèmes po
 n'écrive que ses comportements, sans les refaire à chaque projet.
 
 **Ce que l'étude ne refait pas** : l'IA des PNJ, la navigation, la perception, les foules
-(`etude-pnj-navigation.md`, DEC-170 à DEC-172, DEC-190) ; la physique du personnage
-(`etude-physique.md`) ; le réseau (`etude-multijoueur.md`) ; l'interface en jeu
-(`etude-interface-jeu.md`) ; le débogage général (`etude-debug.md`). Je les cite quand une
+(`docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md`, DEC-170 à DEC-172, DEC-190) ; la physique du personnage
+(`docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md`) ; le réseau (`docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md`) ; l'interface en jeu
+(`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/025-etudes-etude-interface-jeu.md`) ; le débogage général (`docs/specs/P8-editeur-complet-export-web-et-ia/365-outils-de-debogage/001-etude-debug.md`). Je les cite quand une
 mécanique s'y accroche.
 
 ---
@@ -226,7 +226,7 @@ Trois points distinguent ce que nous proposons de ce qui existe.
    est une avance **documentée**, à prouver.
 2. **Un état de jeu qui ne peut pas être perdu par un rechargement**, parce qu'il vit dans
    le monde de l'ECS et passe, quand la disposition change, par la sérialisation et les pas de
-   migration que `scene.md` a déjà. Aucun des moteurs lus ne dit faire cela.
+   migration que `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` a déjà. Aucun des moteurs lus ne dit faire cela.
 3. **Des mécaniques sans second mécanisme réseau** : capacités, effets, inventaire, quêtes
    sont des composants d'autorité ; la prédiction, la correction, la sauvegarde et le rejeu
    sont ceux du moteur. Les systèmes comparables que j'ai lus portent leur propre prédiction
@@ -253,18 +253,18 @@ Lecture seule des fichiers `docs/design/*.md`. Chaque ligne dit : où, quoi, pou
 
 | Design, section | Ce qu'il doit prévoir | Pourquoi |
 |-----------------|----------------------|----------|
-| `ecs.md`, §3.3 (`StableId`) et la ligne « types désignés par des noms stables » | Dire que le **nom stable d'un type de composant** sert aussi à traverser un rechargement de code ; interdire à toute logique de rechargement de se fonder sur `TypeId` ; inscrire dans les tests : « un rechargement qui ne change pas la disposition ne perd aucune entité ». | `hot-lib-reloader` et l'exemple Bevy montrent que les `TypeId` changent et vident les requêtes (§3.1). |
-| `ecs.md`, photo du monde (`ecs-L10`, `L11`, option `rollback`) | Un chemin « tout le bloc » assez rapide pour servir de **photo de rechargement** même sans l'option `rollback` (solo sans anneau de retour) ; fixer sa durée maximale par rapport à un pas. | §3.2 : la voie de scène exige une photo ou une sérialisation à tout moment. |
-| `scene.md`, §3.5 et §3.7 | Déclarer que le **pas de migration** sert deux fois : fichier et rechargement de code ; prévoir un mode « sérialiser sans écrire un fichier » (tampon mémoire) ; garder la liste des champs `saved` comme seule frontière d'état rechargé. | §3.2 ; Fyrox sérialise dans un tampon avant de décharger. |
-| `scene.md`, §3.15 et le chemin d'écriture (`PersistCtx::replace_files`) | Nommer la **sauvegarde de partie** comme une seconde classe de document de `persist` (comme les scènes), avec les mêmes garanties d'écriture atomique ; déclarer que la photo de sauvegarde se prend à la frontière de la piste d'autorité sous une fraction du pas. | §4.5. |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, §3.3 (`StableId`) et la ligne « types désignés par des noms stables » | Dire que le **nom stable d'un type de composant** sert aussi à traverser un rechargement de code ; interdire à toute logique de rechargement de se fonder sur `TypeId` ; inscrire dans les tests : « un rechargement qui ne change pas la disposition ne perd aucune entité ». | `hot-lib-reloader` et l'exemple Bevy montrent que les `TypeId` changent et vident les requêtes (§3.1). |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, photo du monde (`ecs-L10`, `L11`, option `rollback`) | Un chemin « tout le bloc » assez rapide pour servir de **photo de rechargement** même sans l'option `rollback` (solo sans anneau de retour) ; fixer sa durée maximale par rapport à un pas. | §3.2 : la voie de scène exige une photo ou une sérialisation à tout moment. |
+| `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, §3.5 et §3.7 | Déclarer que le **pas de migration** sert deux fois : fichier et rechargement de code ; prévoir un mode « sérialiser sans écrire un fichier » (tampon mémoire) ; garder la liste des champs `saved` comme seule frontière d'état rechargé. | §3.2 ; Fyrox sérialise dans un tampon avant de décharger. |
+| `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, §3.15 et le chemin d'écriture (`PersistCtx::replace_files`) | Nommer la **sauvegarde de partie** comme une seconde classe de document de `persist` (comme les scènes), avec les mêmes garanties d'écriture atomique ; déclarer que la photo de sauvegarde se prend à la frontière de la piste d'autorité sous une fraction du pas. | §4.5. |
 | `core.md`, §3.7 (six étapes) | Écrire au même endroit que l'étape `stop` rend **tout** (abonnements de commandes, minuteries, services) et que `declare` est **rejouable** à chaud ; ajouter au descripteur de module : `reloadable` (oui/non), plateformes concernées, empreinte d'API (version du compilateur, options). | §3.5 ; EX-9 déjà posée ; `BLD-F6`. |
-| `core.md`, §10 (dépendances) et ligne « bibliothèques dynamiques chargées par nom » | Prévoir que la crate-frontière du rechargement existera ou non selon le banc ; ne rien y inscrire avant le dossier de DEC-086. | §3.8. |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, §10 (dépendances) et ligne « bibliothèques dynamiques chargées par nom » | Prévoir que la crate-frontière du rechargement existera ou non selon le banc ; ne rien y inscrire avant le dossier de DEC-086. | §3.8. |
 | `commandes.md`, §3.4 (gel du registre) | Ajouter que les commandes d'un module de jeu rechargé sont **retirées puis reposées** sous le même nom stable, que les `CommandRef` se résolvent par nom, et qu'une **intention** (§4.3) est une commande comme les autres. | §4.3, §4.8. |
-| `frame.md`, lot de service (D10, §3.8) | Dire que l'échange du code de jeu se fait **dans le lot de service entre deux pas**, après avoir fini les appels en cours, et que ce lot a un plafond de durée ; prévoir un nœud « photo de rechargement » avant l'échange. | §3.1, §3.2. |
-| `frame.md`, §3.12 (dernier geste) | Dire que l'orientation de visée et la **caméra** sont relues au dernier instant, et que l'intention de visée est une commande datée. | §4.1, §4.3. |
-| `reglages.md`, portées et prises d'effet | Déclarer la portée « joueur » pour les cartes d'entrées et l'accessibilité ; la cible `module` de `reload(...)` est celle du code de jeu ; **un jeu livré n'y expose que des réglages « au joueur »** (déjà Q4 de `reglages.md`). | §4.3, §3.1. |
-| `ordonnanceur.md` | Une bande de travail de fond sans risque pour l'image (écriture de sauvegarde) et une **faute attrapée par système** : une tâche qui panique est suspendue, signalée, et le reste du graphe continue. | §3.7, EX-18. |
-| `workspace.md` (si la structure du dépôt y est décrite) | Une crate par mécanique de jeu (`t3dd_` + nom), chaque mécanique un module (DEC-101). | §3.5 ; règle du dépôt. |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, lot de service (D10, §3.8) | Dire que l'échange du code de jeu se fait **dans le lot de service entre deux pas**, après avoir fini les appels en cours, et que ce lot a un plafond de durée ; prévoir un nœud « photo de rechargement » avant l'échange. | §3.1, §3.2. |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, §3.12 (dernier geste) | Dire que l'orientation de visée et la **caméra** sont relues au dernier instant, et que l'intention de visée est une commande datée. | §4.1, §4.3. |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, portées et prises d'effet | Déclarer la portée « joueur » pour les cartes d'entrées et l'accessibilité ; la cible `module` de `reload(...)` est celle du code de jeu ; **un jeu livré n'y expose que des réglages « au joueur »** (déjà Q4 de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`). | §4.3, §3.1. |
+| `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | Une bande de travail de fond sans risque pour l'image (écriture de sauvegarde) et une **faute attrapée par système** : une tâche qui panique est suspendue, signalée, et le reste du graphe continue. | §3.7, EX-18. |
+| `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` (si la structure du dépôt y est décrite) | Une crate par mécanique de jeu (`t3dd_` + nom), chaque mécanique un module (DEC-101). | §3.5 ; règle du dépôt. |
 
 **Ce qui n'est pas à changer en P1** : la décision d'un chargement par correctif binaire ou par
 bibliothèque (P7, après banc) ; le format de la carte d'entrées (P2 et P6) ; les graphes
@@ -283,7 +283,7 @@ de dialogue et de quêtes (P7 ou après).
 | **P4** (assets) | Le rechargement de ressources par poignées (T-IO-11, déjà verrouillé) pour les données de jeu (cartes d'entrées, définitions, graphes). |
 | **P5** (physique) | Les requêtes en lots utilisées par la caméra et les lancers de formes ; le contrôleur cinématique que la couche de jeu pilote. |
 | **P6** (animation, audio, interface, PNJ, séquenceur) | Les événements de présentation à clé stable (T-AUD-14) ; l'accessibilité d'interface (T-UI-7) déjà là ; les points d'accroche de l'IA (déjà dans le brief de P7) ; les objets intelligents s'appuient sur l'inventaire et les capacités ; la caméra cinématique comme un comportement de la pile de caméra (§4.1). |
-| **P7** | Tout le §3 : rechargement à trois couches, bornage des pannes, API de jeu par descripteurs, tests par rejeu ; le §4 : un design par mécanique ou groupe de mécaniques. **Proposition** : le brief de P7 prévoit deux designs (`code-de-jeu.md`, `application-native.md`) ; les mécaniques de §4 ne tiennent pas dedans. Un troisième design, `mecaniques-de-jeu.md` (ou plusieurs), est à décider par le mainteneur (Q2). |
+| **P7** | Tout le §3 : rechargement à trois couches, bornage des pannes, API de jeu par descripteurs, tests par rejeu ; le §4 : un design par mécanique ou groupe de mécaniques. **Proposition** : le brief de P7 prévoit deux designs (`docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md`, `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md`) ; les mécaniques de §4 ne tiennent pas dedans. Un troisième design, `mecaniques-de-jeu.md` (ou plusieurs), est à décider par le mainteneur (Q2). |
 | **P8** (éditeur, export web) | L'état du rechargement et ses erreurs ; l'éditeur de graphes de dialogue et de quêtes ; l'éditeur de cartes d'entrées ; la frontière d'API entre le jeu et le moteur en descripteurs de données ; le rechargement WASM. |
 | **P9** | Les commandes d'intention et les événements d'autorité sont ceux du réseau ; la sauvegarde côté serveur (DEC-137) utilise le même format. |
 
@@ -315,14 +315,14 @@ je défends.
    statique en livraison.** P7 ; banc `prep-recharge-code`. Un jeu livré n'embarque aucun
    rechargeur de code (DEC-101).
 2. **L'état de jeu vit dans le monde, les types sont désignés par des noms stables, et une
-   disposition qui change passe par la sérialisation et la migration de `scene.md`.**
-   P1 (`ecs.md`, `scene.md`) puis P7 ; banc `prep-etat-recharge`.
+   disposition qui change passe par la sérialisation et la migration de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`.**
+   P1 (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`) puis P7 ; banc `prep-etat-recharge`.
 3. **Pour le code natif, essayer d'abord le correctif binaire (dépendance publiée MIT ou
    Apache enfermée dans une crate-frontière si besoin), et ne garder la bibliothèque
    dynamique qu'en secours** ; le dossier de DEC-086 se fait après le banc, jamais avant.
    P7.
 4. **Borner une panne par système, y compris en livraison** (`panic=unwind`, attrapé à la
-   frontière du système, système suspendu et signalé). P1 (`ordonnanceur.md`), P7 ; banc
+   frontière du système, système suspendu et signalé). P1 (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`), P7 ; banc
    `prep-panne-systeme`.
 5. **Mesurer la boucle de compilation avant de la promettre** : éditeur de liens,
    liaison dynamique de développement, Cranelift ; ne rien choisir sur les chiffres des
@@ -332,7 +332,7 @@ je défends.
    banc `prep-entrees-intentions`.
 7. **Sauvegarde : photo de l'autorité à la frontière du pas, écriture atomique en fond,
    migrations Rust déclarées et fichiers d'or par version, refus des sauvegardes plus
-   récentes, stockage par plateforme derrière une interface.** P1 (`scene.md`), P4, P6, P7 ;
+   récentes, stockage par plateforme derrière une interface.** P1 (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`), P4, P6, P7 ;
    banc `prep-sauvegarde-fond`.
 8. **Capacités, effets, inventaire et événements d'autorité comme composants compacts, sans
    clés de prédiction, avec ordre de calcul déterministe, drapeau sale et échéancier.**

@@ -166,7 +166,7 @@ contre deux (§3.8.2). Une ligne « faire à côté » de §3.1.1 ne se gagne qu
 | `BodyMotion` | vitesse linéaire et angulaire (`Vec3`, `Vec3`) | 24 o | prédit | `physics.collect` |
 | `BodyAwake` | commutateur : éveillé | 1 bit | prédit | `physics.collect` |
 | `BodyDesc` | type, formes (identifiants d'assets cuits), matériau, profil, qualité de mouvement, masse donnée ou déduite, axes bloqués, échelle de gravité | ≈ 32 o | auteur | le jeu, par commande ou par la scène |
-| `BodyLink` | `BodyKey` : région, index et génération dans la copie de simulation | 8 o | exécution (`runtime`, `ecs.md` §3.5) | `physics.intake` |
+| `BodyLink` | `BodyKey` : région, index et génération dans la copie de simulation | 8 o | exécution (`runtime`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.5) | `physics.intake` |
 
 Un corps actif écrit donc, par pas, `Placement` (56 octets) et `BodyMotion` (24 octets) : 80 octets
 par corps actif et par pas. Un corps dynamique tient en tout environ 120 octets de données de jeu
@@ -227,7 +227,7 @@ bibliothèque est la nôtre modulo 256. Le monde de la bibliothèque est celui d
 Seules trois sources écrivent la pose d'un corps dynamique : une **téléportation** du jeu, une
 **correction réseau** (P9), un **outil de l'éditeur**. Les trois passent par une action datée
 (`physics.body.set { pose, target_tick }`). La téléportation met les vitesses à zéro sauf si elles
-sont données, et publie le drapeau de téléportation de `frame.md` §3.9 (aucun glissé à l'écran).
+sont données, et publie le drapeau de téléportation de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9 (aucun glissé à l'écran).
 
 **Une écriture de `Placement` sans action datée, sur un corps dynamique.** Un autre système peut
 écrire `Placement` (le type appartient à P1). `physics.intake` voit la ligne marquée sans action datée
@@ -237,8 +237,8 @@ réécrit au même pas, même si le corps dort. L'écriture est donc défaite au
 la même façon sur toute machine. Test : `undated_placement_write_is_undone`.
 
 **L'exception du monde `view`.** Un monde `view` (éditeur à l'arrêt, aperçu) n'a ni actions de jeu
-ni rejeu (`frame.md` §3.15) : une datation n'y a pas de sens. Une édition y passe par le document de
-scène, annulable par la scène (`scene.md`), et `physics.intake` l'applique comme une téléportation.
+ni rejeu (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15) : une datation n'y a pas de sens. Une édition y passe par le document de
+scène, annulable par la scène (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`), et `physics.intake` l'applique comme une téléportation.
 
 ### 3.5 Régions de simulation : 32 bits dedans, 64 bits pour les placer (DEC-330)
 
@@ -293,7 +293,7 @@ parallèle. **Gain attendu** : précision bornée partout, montée en cœurs par
 
 **Quand le projet ne prend pas `physics`** : ses composants, réglages et commandes n'existent pas
 (`core.md` §3.2). Une scène qui nomme `physics.body_desc` se charge avec le composant « absent » de
-`ecs.md` (la donnée gardée, non projetée) et le dit à l'ouverture. Les modules `vehicle`,
+`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (la donnée gardée, non projetée) et le dit à l'ouverture. Les modules `vehicle`,
 `destruction`, `cloth` et `fluids` sont refusés à la prise sans `physics` (`requires`).
 
 **Pris mais éteint pendant le jeu** (`module.disable physics`) : ses systèmes ne sont plus dans le
@@ -313,7 +313,7 @@ lisent au démarrage par `t3dd_topology` et `t3dd_alloc`.
 | cœurs | un seul participant : la bibliothèque tourne en série, les lots de requêtes aussi ; même résultat, au bit près | les tâches de Jolt, enfants du nœud, se répartissent par domaine de cache ; plusieurs régions en parallèle (D-1) | nombre de tâches lu de l'ordonnanceur et donné à la bibliothèque (`jolt_concurrency`, D-2), jamais écrit |
 | mémoire | capacités `auto` déduites du contenu ; budget de poupées et de débris plus bas par niveau | capacités plus hautes, mêmes règles | réglages `auto` et valeurs par niveau |
 | caches | colonnes Rust alignées sur la ligne lue au démarrage ; l'arbre de Jolt garde sa forme | idem | taille lue sur la ligne de cache |
-| vecteurs | ceux de Jolt (SSE, NEON, WASM SIMD) ; les calculs Rust passent par `t3dd_math` | idem | largeur fixée à la compilation sous `deterministic` (`core.md`) |
+| vecteurs | ceux de Jolt (SSE, NEON, WASM SIMD) ; les calculs Rust passent par `t3dd_math` | idem | largeur fixée à la compilation sous `deterministic` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) |
 | GPU | aucun calcul libre : effets en repli processeur, visibles | un GPU de calcul : effets dessus ; plusieurs GPU : aucun usage physique (étude `006-…` §4) | répartiteur de DEC-173 |
 | cadence d'écran | rien ne dépend de l'écran : le pas est celui de la piste | idem, jusqu'à 480 Hz d'affichage | interpolation de P1 |
 
@@ -333,7 +333,7 @@ que la règle donne.
 | plusieurs GPU | aucun usage physique | idem | idem | idem | — | — | — |
 | mémoire unifiée | non supposée : la liste des collisionneurs d'effets est copiée par le chemin de P2 | idem | idem | idem | idem | — | conçu |
 
-Une fonction que le matériel ne porte pas est **bloquée et visible** (module bloqué de `core.md`),
+Une fonction que le matériel ne porte pas est **bloquée et visible** (module bloqué de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`),
 jamais absente : un effet sur GPU sans calcul libre tourne en repli processeur, et `physics.status`
 le dit.
 

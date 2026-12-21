@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-12-18 (relecture : passes et shaders lus en entier, points ouverts levés) |
 | **Modules de l'app de référence parcourus** | Renderer, Engine, RenderCore, greffon de profondeur de champ par accumulation (exemple d'upscaler tiers), configuration de scalabilité et d'informations de plateforme |
-| **Design associé** | `docs/design/upscaling.md` |
+| **Design associé** | `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md` |
 
 ## 1. Périmètre
 

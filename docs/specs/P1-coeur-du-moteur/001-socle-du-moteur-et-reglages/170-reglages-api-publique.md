@@ -101,7 +101,7 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
 ```
 
 Une structure de réglages publiée se lit dans un système par l'accès aux ressources de
-l'ECS (`ecs.md` §3.10) ; un code d'interface, un outil ou un test **écrit** un réglage
+l'ECS (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.10) ; un code d'interface, un outil ou un test **écrit** un réglage
 seulement par une commande (`setting.set`, avec un `SettingRef` et une valeur typée) : il
 n'existe pas d'autre chemin d'écriture (REG-4), et un système de simulation n'en a aucun
 (§3.10). `t3dd_settings` ne dépend pas de `t3dd_ecs` : la publication passe par le trait

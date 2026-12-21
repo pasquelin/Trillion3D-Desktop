@@ -4,13 +4,13 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 **La surface ne peut pas survivre à sa fenêtre, par construction.** `create_surface` ne prend
 pas des poignées empruntées : il prend un objet `SurfaceWindow` (un trait objet qui donne les
 poignées de fenêtre et d'écran de `raw-window-handle` 0.6), **possédé par la surface** tant
-qu'elle vit. `presentation.md` y met sa fenêtre, ou un objet de sa fenêtre qui la garde en
+qu'elle vit. `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` y met sa fenêtre, ou un objet de sa fenêtre qui la garde en
 vie (demande au §13.6). La fenêtre native ne peut donc être détruite qu'après la surface : ce
 n'est plus un contrat écrit, c'est la possession, que le compilateur vérifie. Les poignées
 natives ne sont lues par la frontière que pendant les appels où l'objet est prêté. **Ce que la
 possession ne couvre pas** : un système qui retire lui-même la fenêtre native (Android, quand
 l'application passe en arrière-plan ; `raw-window-handle` rend alors une poignée
-« indisponible »). Dans ce cas la surface est **détruite** par `presentation.md` dès l'avis du
+« indisponible »). Dans ce cas la surface est **détruite** par `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` dès l'avis du
 système, avant de rendre la main, et **recréée** quand la fenêtre revient ; un appel sur une
 surface dont la poignée est indisponible est refusé (`gpu.surface.window_unavailable`), jamais
 exécuté.
@@ -18,7 +18,7 @@ exécuté.
 La couche offre :
 
 - les formats, espaces de couleur (SDR, scRGB ou EDR, PQ, HLG) et modes que l'API annonce ;
-  **les métadonnées HDR suivent l'espace** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 11) : `configure` qui change
+  **les métadonnées HDR suivent l'espace** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 11) : `configure` qui change
   l'espace de couleur ou la plage étendue **retire** les métadonnées posées avant (sous Metal,
   `setEDRMetadata(None)`, sûre ; le défaut d'Apple est nul, « le système n'applique aucune
   adaptation de tonalité », fiche `edrMetadata` de `CAMetalLayer`, lue le 2026-11-29), avant de
@@ -33,10 +33,10 @@ La couche offre :
   d'attente déjà signalé), à délai borné sous Metal, où l'acquisition attend (§3.2 P-12) ;
   **jamais pendant l'encodage natif ni le rendu** : l'image se rend dans une **image de sortie du
   moteur**, et `present(output)` la fait entrer dans l'image acquise, en une petite soumission
-  à part, au dernier moment, sur le fil que `presentation.md` choisit. Trois chemins, choisis
+  à part, au dernier moment, sur le fil que `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` choisit. Trois chemins, choisis
   par `gpu.surface.final_copy` :
   - `compose` : une **passe de rendu** dont l'image acquise est la cible, qui lit l'image de
-    sortie et applique la passe finale que `presentation.md` décrit (tonalité, espace,
+    sortie et applique la passe finale que `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` décrit (tonalité, espace,
     transfert, interface) ; demande un shader ; sous Metal, la couche reste en **cible de rendu
     seule** (`framebufferOnly` vrai, son réglage le plus rapide, A12) ;
   - `copy` : une **copie** de l'image de sortie dans l'image acquise, sans shader. Sous Metal,
@@ -124,7 +124,7 @@ La couche offre :
 - les **horodatages** de présentation que l'API rapporte (Metal : heure de présentation d'une
   image ; DXGI : statistiques d'images et objet d'attente ; Vulkan : identifiants et attente de
   présentation, horloge de présentation quand les extensions sont lues), ramenés à l'horloge
-  monotone du moteur : `presentation.md` en fait son `PresentationClock` (`frame.md`) ;
+  monotone du moteur : `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` en fait son `PresentationClock` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) ;
 - les **comptes** : acquisitions manquées ou expirées, présentations rejetées, surface perdue
   (EX-15 de la spec de présentation) ;
 - la recréation sur changement de taille ou d'écran, sur chaîne périmée ou après une image
@@ -147,7 +147,7 @@ La couche offre :
   génération et reste **retiré** : il n'est jamais tenu ni présenté.
 
   **Recréer, sur quel fil, sans attente.** La recréation se fait sur le **fil de présentation**
-  que `presentation.md` déclare à l'ordonnanceur (§13.6), entre deux présentations, jamais sur
+  que `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` déclare à l'ordonnanceur (§13.6), entre deux présentations, jamais sur
   un worker de frame ni dans l'encodage : une `GpuSurface` n'est pas `Sync` et ses méthodes
   prennent `&mut self`. Sous Vulkan, la chaîne neuve est créée avec l'ancienne en « ancienne
   chaîne » : l'ancienne est alors **retirée**, ses images non prises peuvent être libérées par
@@ -212,9 +212,9 @@ La couche offre :
   `direct` par un lot jeté après la recréation ; la chaîne
   neuve présente, aucune attente sur un worker de frame, l'ancienne chaîne et ses sémaphores
   sont rendus, aucune image comptée ne reste) ;
-- **ce que `presentation.md` demande, et ce que la couche offre** (amendement 1 : ses dix
+- **ce que `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` demande, et ce que la couche offre** (amendement 1 : ses dix
   demandes, §13.6 de ce design-là). La politique (quand acquérir, quel mode, quelle heure
-  viser) reste à `presentation.md` ; la couche offre le moyen et en tient la sûreté :
+  viser) reste à `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` ; la couche offre le moyen et en tient la sûreté :
   1. **acceptée : la surface passe d'un fil à l'autre.** `GpuSurface` est `Send`, et reste non
      `Sync`. Sous Apple, ce qui touche la couche d'affichage (sa création attachée à la vue, sa
      taille, son échelle, et le lien d'affichage) demande **le fil principal**, et la frontière
@@ -243,7 +243,7 @@ La couche offre :
      « indisponible » rend `gpu.surface.window_unavailable`.
      - Sous macOS, seule la sorte AppKit est acceptée : un pointeur vers un `NSView`, que la crate
        dit accessible « seulement depuis le fil principal » (fiche `AppKitWindowHandle`, lue).
-     - Sous iOS, iPadOS, tvOS et visionOS (ces deux derniers depuis le amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), DEC-252),
+     - Sous iOS, iPadOS, tvOS et visionOS (ces deux derniers depuis le amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md), DEC-252),
        seule la sorte UIKit est acceptée : un pointeur vers un `UIView`, même règle (fiche
        `UiKitWindowHandle`, lue), avec la même attache en sous-couche ; les quatre systèmes
        prennent le même code (`cfg` des systèmes d'Apple autres que macOS).
@@ -251,12 +251,12 @@ La couche offre :
        sorte reçue), avant tout message.
      - **L'attache de la couche à la vue** se fait sur le fil principal (P154 ; `NSView` et `UIView`
        sont déclarées `@MainActor`, fiches lues le 2026-11-27), **par les liaisons sûres des deux
-       bibliothèques de vues** : `objc2-app-kit` 0.3.2 sous AppKit (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 9) et
-       `objc2-ui-kit` 0.3.2 sous UIKit (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md) : `UIView` y est une classe réservée au fil
+       bibliothèques de vues** : `objc2-app-kit` 0.3.2 sous AppKit (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](001-gpu-sommaire-et-validation.md), ligne 9) et
+       `objc2-ui-kit` 0.3.2 sous UIKit (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md) : `UIView` y est une classe réservée au fil
        principal, et `layer` y est une méthode sûre, source généré lu sur docs.rs le 2026-11-29).
        Avant tout autre message, la frontière vérifie la classe de la vue par une conversion typée,
        sûre (`downcast_ref` d'`objc2` vers `NSView` ou `UIView`) ; seule reste `unsafe` la
-       conversion du pointeur de la poignée en référence (P169). Puis, **sans jamais toucher la couche de la vue reçue** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md),
+       conversion du pointeur de la poignée en référence (P169). Puis, **sans jamais toucher la couche de la vue reçue** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md),
        ligne 17 ; P170) :
        - **sous AppKit**, la frontière crée **sa propre vue fille**, qui héberge la couche de
          Metal. La procédure, sur le fil principal, une fois à la création de la surface :
@@ -293,7 +293,7 @@ La couche offre :
          posée sur la vue reçue dans un essai de comparaison. **Ce que voit l'éditeur** dans sa
          hiérarchie : une sous-vue de plus sous la vue reçue, la première de ses sous-vues
          (`subviews[0]`), à la taille de la vue. Cette voie couvre **la vue déjà adossée à une
-         couche** : `winit` 0.30.13, la bibliothèque retenue par `presentation.md`, pose
+         couche** : `winit` 0.30.13, la bibliothèque retenue par `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, pose
          `wantsLayer` à vrai sur sa vue de contenu, sans lui donner de couche
          (`src/platform_impl/macos/window_delegate.rs`, code lu le 2026-11-27) : c'est une vue
          adossée, pas une vue qui héberge. La voie écartée, faire de la vue reçue elle-même la
@@ -316,7 +316,7 @@ La couche offre :
          `layer_resize_closes_its_transaction`) ; elle est retirée de sa
          couche mère à la destruction de la surface.
 
-       **Qui tient la vue fille** (amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md), ligne 7). **La table du fil principal** de la
+       **Qui tient la vue fille** (amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 7). **La table du fil principal** de la
        frontière (demande 2, « où vit le lien »), sans marque : l'entrée de la surface y garde la
        vue fille (AppKit) ou la référence de la sous-couche à retirer (UIKit), créée à
        `create_surface`, recadrée par `resize_layer` et retirée à la destruction, tout sur le fil
@@ -333,9 +333,9 @@ La couche offre :
        attente sur le chemin de chaque image, écartés. Avec le lien, l'image vient du délégué, sur
        le fil principal, et passe au fil de présentation par le puits, sous la marque de l'image
        (P177). Lâchée hors du fil principal, la surface lève son drapeau « fini » et demande sa fin
-       à la file principale (`exec_async` de `dispatch2`, sans attente ; amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 10) :
+       à la file principale (`exec_async` de `dispatch2`, sans attente ; amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](001-gpu-sommaire-et-validation.md), ligne 10) :
        sa vue fille, sa dernière image visible et son lien, mis en pause par le délégué, vivent
-       jusqu'au tour suivant de la file principale, sans attendre un autre appel (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)).
+       jusqu'au tour suivant de la file principale, sans attendre un autre appel (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](001-gpu-sommaire-et-validation.md)).
 
        `CAMetalLayer` est déclarée `Sendable` et n'est pas `@MainActor`. `nextDrawable` se fait
        dans une réserve de libération (P181), comme la fiche de `CAMetalLayer` le demande.
@@ -349,7 +349,7 @@ La couche offre :
        `child_view_passes_events_to_its_parent`, `child_view_stays_under_existing_subviews` (une
        sous-vue posée avant la surface reste visible et reçoit ses clics) ;
   2. **acceptée : le lien d'affichage de Metal** (macOS 14, iOS 17 ; fiche `CAMetalDisplayLink`
-     d'Apple, relue le 2026-11-28, amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md), ligne 1). La couche le crée sur la couche de la
+     d'Apple, relue le 2026-11-28, amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](001-gpu-sommaire-et-validation.md), ligne 1). La couche le crée sur la couche de la
      surface (`init(metalLayer:)`), le pose sur la boucle du fil principal dans les modes
      communs (`add(to:forMode:)`), règle sa latence (le nombre d'images en vol : « les seules
      valeurs admises sont 1.0 et 2.0 », fiche `preferredFrameLatency`, lue ; P155) et sa plage de
@@ -362,7 +362,7 @@ La couche offre :
      présentée** suit la table ci-dessus (tenue, reprise à la mise à jour suivante) ; ce que Metal
      en ferait autrement n'est pas vérifié (P157, lot `metal-L1`). Sans lien : la présentation à
      une heure, ou après une durée minimale, que Metal offre au command buffer (non relue, P158).
-     **Jamais une présentation à une heure tant qu'un lien sert la surface** (amendement [`004-deux-defauts-que-le-troisieme-controle-de-presentation`](amendements/004-deux-defauts-que-le-troisieme-controle-de-presentation.md),
+     **Jamais une présentation à une heure tant qu'un lien sert la surface** (amendement [`004-deux-defauts-que-le-troisieme-controle-de-presentation`](001-gpu-sommaire-et-validation.md),
      ligne 2) : la fiche de `metalDisplayLink(_:needsUpdate:)`
      (https://developer.apple.com/documentation/quartzcore/cametaldisplaylinkdelegate/metaldisplaylink(_:needsupdate:),
      lue le 2026-11-28) dit, en avertissement : « employer, à la place de `present()`, des méthodes
@@ -377,7 +377,7 @@ La couche offre :
      `gpu.surface.target_time_with_link`. Coût : une comparaison par présentation. Du code sûr ne
      peut donc pas provoquer cette assertion. Essai `display_link_image_is_never_presented_at_a_time`
      (P158). Ignorer l'heure et présenter tout de suite (la règle de la demande 5 là où rien ne
-     porte l'heure) est écarté ici : `presentation.md` ne passe jamais d'heure avec le lien, donc
+     porte l'heure) est écarté ici : `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` ne passe jamais d'heure avec le lien, donc
      une heure reçue est une faute, qui se voit à son nom au lieu d'être cachée.
      Coût : sur le fil principal, une écriture de case et un réveil par rafraîchissement de
      l'écran tant que le lien n'est pas en pause ; rien sur un worker de frame ; non mesuré,

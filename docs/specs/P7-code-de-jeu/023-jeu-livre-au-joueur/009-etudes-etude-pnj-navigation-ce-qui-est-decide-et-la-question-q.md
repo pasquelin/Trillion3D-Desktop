@@ -33,7 +33,7 @@ de l'IA décidés par un budget et non par une distance (section 3.7).
   temps de calcul par pas, réparti sur les cœurs `[inférence]`. C'est ce que j'appelle « budget
   IA » plus bas ; ce n'est pas une mesure, c'est une cible à fixer par banc.
 - Conséquence : **personne ne décide à 120 Hz**. Les jeux livrés étalent le travail dans le
-  temps (voir 3.7). La simulation à 120 Hz de `frame.md` reste le cadre pour le mouvement et la
+  temps (voir 3.7). La simulation à 120 Hz de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` reste le cadre pour le mouvement et la
   physique ; la décision tourne à 5-20 Hz, étalée `[inférence, cohérente avec « un système peut
   demander d'être rappelé après un délai », frame.md, introduction]`.
 
@@ -41,12 +41,12 @@ de l'IA décidés par un budget et non par une distance (section 3.7).
 
 | Sujet | Où | Ce qui est prévu | Écart pour les PNJ |
 |-------|----|------------------|--------------------|
-| Pas fixe 120 Hz, rattrapage borné, rappel après délai | `frame.md` §3.3-3.6, §3.14 | oui | un système PNJ à cadence propre doit s'y inscrire ; rien de dit sur un budget IA |
+| Pas fixe 120 Hz, rattrapage borné, rappel après délai | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.3-3.6, §3.14 | oui | un système PNJ à cadence propre doit s'y inscrire ; rien de dit sur un budget IA |
 | Travail étalé, priorités, workers sur tous les cœurs | `ordonnanceur.md` §3.6 | quatre bandes de priorité, aucun verrou | pas de « travail à budget » qui s'arrête de lui-même à une durée |
-| Positions `f64`, copies `f32` « pour le rendu, l'audio, la navigation » | `ecs.md` EX-24 ; `monde.md` EX-24, Q-13 | oui (spec) | la navigation n'a pas de design ; la règle « sommets locaux à la tuile » est dans la spec seulement |
-| Hiérarchie : une foule attachée paie le pire prix | `ecs.md` §3.12 (10 000 personnages × 20 entités = 200 000 nœuds) | la table en ordre de parcours | un PNJ ne doit pas porter 20 entités attachées ; à écrire dans le design de P6 |
-| Photo du monde, retour en arrière, `predicted` | `ecs.md` §3.17, `frame.md` §3.15, DEC-136 | oui, option `rollback` | l'état IA doit tenir dans la photo : colonnes compactes |
-| Foule animée sur GPU, continuité avec le chemin « héros » | `animation.md` EX-19, Q-10, ANI-F12 ; P6 banc `animation-foule` | à concevoir en P6 | le lien décision → animation n'est pas défini |
-| Mouvement de personnage synchrone, coût sériel | `physique.md` PHY-F8 ; contrôleur de personnage de Jolt prévu en P5 | oui | un PNJ conduit par la physique coûte trop cher pour une foule : il faut un chemin sans physique |
+| Positions `f64`, copies `f32` « pour le rendu, l'audio, la navigation » | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` EX-24 ; `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` EX-24, Q-13 | oui (spec) | la navigation n'a pas de design ; la règle « sommets locaux à la tuile » est dans la spec seulement |
+| Hiérarchie : une foule attachée paie le pire prix | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12 (10 000 personnages × 20 entités = 200 000 nœuds) | la table en ordre de parcours | un PNJ ne doit pas porter 20 entités attachées ; à écrire dans le design de P6 |
+| Photo du monde, retour en arrière, `predicted` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15, DEC-136 | oui, option `rollback` | l'état IA doit tenir dans la photo : colonnes compactes |
+| Foule animée sur GPU, continuité avec le chemin « héros » | `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-animation-sommaire-et-validation.md` EX-19, Q-10, ANI-F12 ; P6 banc `animation-foule` | à concevoir en P6 | le lien décision → animation n'est pas défini |
+| Mouvement de personnage synchrone, coût sériel | `docs/specs/P5-physique/027-physique/009-physique-sommaire-et-validation.md` PHY-F8 ; contrôleur de personnage de Jolt prévu en P5 | oui | un PNJ conduit par la physique coûte trop cher pour une foule : il faut un chemin sans physique |
 | Navigation, IA | `core-modele-objet.md` : la lecture du module de foule de l'ECS de l'app de référence n'a pas lu ses modules de mouvement ni de navigation | rien | aucune spec de l'app de référence sur la navigation : l'étude est la seule base |
 

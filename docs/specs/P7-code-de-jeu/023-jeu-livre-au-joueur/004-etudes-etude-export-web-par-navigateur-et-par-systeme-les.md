@@ -60,27 +60,27 @@ qualité du WGSL produit par Slang, le coût de transcodage des textures, le gai
 
 ## 6. Ce que les designs de P1 doivent prévoir dès maintenant
 
-Valent pour les deux chemins (§0). Lus en lecture seule : `core.md`, `ecs.md`, `frame.md`, `ordonnanceur.md`, `scene.md`,
-`workspace.md`, `commandes.md`, `reglages.md`.
+Valent pour les deux chemins (§0). Lus en lecture seule : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`,
+`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`.
 
 Ce que ces designs disent aujourd'hui :
-- `core.md` : « `wasm32` est conçu sans être prouvé en P1 » ; le calcul identique d'une architecture
+- `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : « `wasm32` est conçu sans être prouvé en P1 » ; le calcul identique d'une architecture
   à l'autre est joué sur arm64, x86-64 et **`wasm32-wasip1`** sous `wasmtime`, et « wasm32 entre à
   P8 » pour les valeurs figées.
-- `ecs.md` (B5, `prep-ecs-xarch`) et `workspace.md` §15.17 : étape de CI `xarch-identity` sur
+- `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (B5, `prep-ecs-xarch`) et `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.17 : étape de CI `xarch-identity` sur
   `wasm32-wasip1`, `wasmtime` en exécuteur, outil de CI jamais lié.
-- `frame.md` : table « Export web » (§ « Export web ») : pas fixe gardé à la cadence que l'export
-  choisit ; pistes appariées et rembobinage perdus ; exigence pour `export-web.md` (§13).
+- `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` : table « Export web » (§ « Export web ») : pas fixe gardé à la cadence que l'export
+  choisit ; pistes appariées et rembobinage perdus ; exigence pour `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` (§13).
 
 | # | Ce que le design doit prévoir | Design et section | Pourquoi |
 |---|-------------------------------|-------------------|----------|
-| P1-1 (les deux) | **La cible navigateur est `wasm32-unknown-unknown`, pas `wasm32-wasip1`.** Ajouter à `xarch-identity` (ou à une étape voisine) un contrôle des crates de l'ensemble d'export pour `wasm32-unknown-unknown` : compilation, **et analyse statique** (`disallowed_methods` de clippy, configuration propre à l'étape) qui refuse fils, système de fichiers et horloge système. Un profil Cargo web à part, avec `panic = "abort"`. | `workspace.md` §15.17 ; `core.md` (tableau de l'identité d'architecture) | Un test réussi sous `wasip1` ne prouve pas que le navigateur compile. Ces appels se compilent sur cette cible et échouent à l'exécution (§0) : seule l'analyse statique évite de découvrir à P8 que `std::fs`, `std::time::Instant` ou `std::thread` ont été utilisés dans un crate central. |
-| P1-2 (les deux ; réserve de Workers : chemin 2) | **Le fil d'exécution est un fournisseur.** `ordonnanceur.md` doit pouvoir tourner avec **zéro fil de travail** (tout sur le fil appelant, en tranches) et avec une **réserve de Workers** sans attente bloquante. Aucune attente de tâche ne bloque le fil principal. | `ordonnanceur.md` (modèle de tâches, §« Export web »), `core.md` (tâches et fils) | Sans en-têtes COOP/COEP, pas de mémoire partagée (§3.6). `Atomics.wait` est interdit sur le fil principal. |
-| P1-3 (les deux) | **La boucle de frame est appelée par l'hôte.** Sur le web, c'est `requestAnimationFrame` qui appelle le moteur ; le moteur ne possède pas une boucle `loop {}`. `frame.md` doit exposer un point d'entrée « avance d'une image avec cette heure externe » (les « horloges externes » de la seconde passe existent déjà) et un mode où l'entrée est lue avant la simulation. | `frame.md` §« Export web » et §13 ; `core.md` (vocabulaire du temps) | Le navigateur cadence ; l'heure d'affichage n'est pas demandable (`etude-affichage-latence.md`). |
-| P1-5 (les deux) | **Aucun accès direct au système de fichiers dans le cœur.** Tout passe par une interface « stockage » (lecture asynchrone, écriture, liste) avec réalisations : fichiers natifs, OPFS, mémoire. `reglages.md` (fichiers TOML) et `scene.md` (fichiers de scène) lisent par cette interface. | `reglages.md` (lecture/écriture des fichiers), `scene.md` (écrivain/lecteur), `workspace.md` | `wasm32-unknown-unknown` n'a pas de système de fichiers ; OPFS est asynchrone et en Worker. |
-| P1-6 (les deux) | **Mémoire : un budget et un allocateur interchangeable.** Le design du socle mémoire (`core.md`) doit dire que la mémoire WebAssembly **ne diminue pas** (connu de la spécification, non relu ici) : arènes réutilisées plutôt que rendues, budgets déclarés par classe d'appareil, aucune hypothèse de 4 Gio. | `core.md` (mémoire, arènes), `ecs.md` (stockage de composants) | iOS : quelques centaines de Mo fiables (§3.6). |
-| P1-7 (les deux) | **Pas de panique rattrapée sur le web.** Le profil web est à part, en `panic = "abort"` (Cargo règle la panique pour tout l'exécutable, `game-release` garde l'attrape par système, DEC-204) ; aucune API de P1 ne dépend d'une reprise après panique. Les erreurs sont des valeurs. | `core.md` (erreurs) | Les exceptions WebAssembly sont incertaines (§3.6). |
-| P1-8 (les deux) | **Le fil principal du navigateur n'est pas un fil de travail.** `commandes.md` : une commande lancée depuis la page (console, MCP, UTCP) passe par un canal asynchrone, jamais par un verrou. | `commandes.md` (exécution des commandes), `ordonnanceur.md` | Règle d'AGENTS : « rien ne bloque une frame ». |
+| P1-1 (les deux) | **La cible navigateur est `wasm32-unknown-unknown`, pas `wasm32-wasip1`.** Ajouter à `xarch-identity` (ou à une étape voisine) un contrôle des crates de l'ensemble d'export pour `wasm32-unknown-unknown` : compilation, **et analyse statique** (`disallowed_methods` de clippy, configuration propre à l'étape) qui refuse fils, système de fichiers et horloge système. Un profil Cargo web à part, avec `panic = "abort"`. | `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.17 ; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (tableau de l'identité d'architecture) | Un test réussi sous `wasip1` ne prouve pas que le navigateur compile. Ces appels se compilent sur cette cible et échouent à l'exécution (§0) : seule l'analyse statique évite de découvrir à P8 que `std::fs`, `std::time::Instant` ou `std::thread` ont été utilisés dans un crate central. |
+| P1-2 (les deux ; réserve de Workers : chemin 2) | **Le fil d'exécution est un fournisseur.** `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` doit pouvoir tourner avec **zéro fil de travail** (tout sur le fil appelant, en tranches) et avec une **réserve de Workers** sans attente bloquante. Aucune attente de tâche ne bloque le fil principal. | `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (modèle de tâches, §« Export web »), `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (tâches et fils) | Sans en-têtes COOP/COEP, pas de mémoire partagée (§3.6). `Atomics.wait` est interdit sur le fil principal. |
+| P1-3 (les deux) | **La boucle de frame est appelée par l'hôte.** Sur le web, c'est `requestAnimationFrame` qui appelle le moteur ; le moteur ne possède pas une boucle `loop {}`. `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` doit exposer un point d'entrée « avance d'une image avec cette heure externe » (les « horloges externes » de la seconde passe existent déjà) et un mode où l'entrée est lue avant la simulation. | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §« Export web » et §13 ; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (vocabulaire du temps) | Le navigateur cadence ; l'heure d'affichage n'est pas demandable (`etude-affichage-latence.md`). |
+| P1-5 (les deux) | **Aucun accès direct au système de fichiers dans le cœur.** Tout passe par une interface « stockage » (lecture asynchrone, écriture, liste) avec réalisations : fichiers natifs, OPFS, mémoire. `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (fichiers TOML) et `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (fichiers de scène) lisent par cette interface. | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (lecture/écriture des fichiers), `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (écrivain/lecteur), `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` | `wasm32-unknown-unknown` n'a pas de système de fichiers ; OPFS est asynchrone et en Worker. |
+| P1-6 (les deux) | **Mémoire : un budget et un allocateur interchangeable.** Le design du socle mémoire (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) doit dire que la mémoire WebAssembly **ne diminue pas** (connu de la spécification, non relu ici) : arènes réutilisées plutôt que rendues, budgets déclarés par classe d'appareil, aucune hypothèse de 4 Gio. | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (mémoire, arènes), `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (stockage de composants) | iOS : quelques centaines de Mo fiables (§3.6). |
+| P1-7 (les deux) | **Pas de panique rattrapée sur le web.** Le profil web est à part, en `panic = "abort"` (Cargo règle la panique pour tout l'exécutable, `game-release` garde l'attrape par système, DEC-204) ; aucune API de P1 ne dépend d'une reprise après panique. Les erreurs sont des valeurs. | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (erreurs) | Les exceptions WebAssembly sont incertaines (§3.6). |
+| P1-8 (les deux) | **Le fil principal du navigateur n'est pas un fil de travail.** `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` : une commande lancée depuis la page (console, MCP, UTCP) passe par un canal asynchrone, jamais par un verrou. | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (exécution des commandes), `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | Règle d'AGENTS : « rien ne bloque une frame ». |
 
 **Ce qui n'est pas à changer en P1** : aucune limite du web ne doit entrer dans le natif
 (T3D-3) ; ces points demandent des **interfaces**, pas des plafonds.
@@ -89,7 +89,7 @@ Ce que ces designs disent aujourd'hui :
 
 ## 7. Où le reste se range dans le plan
 
-- **P2** (chemin 2 ; `rhi.md`, `shaders-et-pipelines.md`, `render-graph.md`) : une réalisation WebGPU de la couche d'accès, même non
+- **P2** (chemin 2 ; `rhi.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`) : une réalisation WebGPU de la couche d'accès, même non
   mesurée avant P8 (DEC-142) ; limites demandées à l'ouverture ; liaison bornée (§3.2) ; une seule file ; extensions
   lues comme capacités, une famille de pipelines par capacité ; Slang vers WGSL en CI avec le rapport des capacités
   interdites (§3.5) ; coût d'un lancement d'API dans le profileur.
@@ -103,7 +103,7 @@ Ce que ces designs disent aujourd'hui :
 - **P6** (les deux) : plafond de PNJ lié aux budgets d'export.
 - **P7** (les deux) : frontière d'API jeu-moteur en descripteurs (T-JEU-3) ; le jeu est un `.wasm` séparé, chargeable à la demande ;
   mêmes interfaces de mods (DEC-203).
-- **P8** : deux designs. `export-web.md` (chemin 1) : conversion, liste des demandes à Trillion3D, rapport.
+- **P8** : deux designs. `docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md` (chemin 1) : conversion, liste des demandes à Trillion3D, rapport.
   `export-web-webgpu.md` (chemin 2) : tout le reste de ce chapitre, serveur de développement avec en-têtes,
   deux binaires, bancs `prep-web-*`.
 - **P9** (les deux) : transports WebTransport et WebSocket ; client web seulement (DEC-168) ; certificat par empreinte.
@@ -160,15 +160,15 @@ Aucun de ces bancs n'a été lancé ici.
    navigateur ; le mode de compatibilité de Chrome comme palier à décider après banc (P2, P8,
    `prep-web-shaders`).
 2. *(les deux)* **Compiler tôt pour `wasm32-unknown-unknown`** : un contrôle de compilation en CI pour les crates
-   de l'ensemble d'export dès `workspace.md` §15.17 (étape voisine de `xarch-identity`), avec une analyse
+   de l'ensemble d'export dès `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md` §15.17 (étape voisine de `xarch-identity`), avec une analyse
    statique (compiler ne prouve rien, §0) ; aucun `std::fs`, `std::thread` ni horloge système dans les
    crates centrales ; un profil web à part en `panic = "abort"`
    (P1, `prep-web-wasm-compile`).
 3. *(les deux)* **Le fil d'exécution est un fournisseur** : l'ordonnanceur tourne avec zéro fil de travail ou
-   avec une réserve de Workers, sans jamais bloquer le fil principal (P1 `ordonnanceur.md`,
-   `core.md`).
+   avec une réserve de Workers, sans jamais bloquer le fil principal (P1 `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`,
+   `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 4. *(les deux)* **La boucle de frame est appelée par l'hôte** (`requestAnimationFrame`) : un point d'entrée
-   « une image, heure externe » dans `frame.md` (P1, P8).
+   « une image, heure externe » dans `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (P1, P8).
 5. *(les deux)* **Deux binaires** : « fils + SIMD » quand la page est isolée, « un fil » sinon ; budget de mémoire
    par classe d'appareil (iOS : quelques centaines de Mo) ; ne jamais fonder le design sur Memory64
    (P1, P8, `prep-web-threads`, `prep-web-memory`).
@@ -221,5 +221,5 @@ SharedArrayBuffer et AudioWorklet ; blogs SpiderMonkey, Rust (rustwasm), V8 ; do
 WebKit Bugzilla 269777, 255103, 221530 ; wasi.dev ; MDN ; Can I Use ; web.dev ; web3dsurvey.com ; README Basis
 Universal v2.0 ; arXiv 2604.02344 ; documentation Godot ; billets Cinevva, PlayCanvas, Bevy ; documentation Pixel
 Streaming ; agrégateur de brevets ; bibliothèque standard de Rust 1.100.0 ; documents du dépôt : les études
-`trillion3d-export-web.md`, `etude-multijoueur.md`, `etude-gpu-shaders.md`, `etude-assets-streaming.md`,
-`etude-audio.md`, `etude-affichage-latence.md`, `etude-code-de-jeu.md`, `etude-editeur.md` et les designs de P1.
+`docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/015-etudes-trillion3d-export-web.md`, `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md`, `etude-gpu-shaders.md`, `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md`,
+`docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md`, `etude-affichage-latence.md`, `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/002-etudes-etude-code-de-jeu.md`, `etude-editeur.md` et les designs de P1.

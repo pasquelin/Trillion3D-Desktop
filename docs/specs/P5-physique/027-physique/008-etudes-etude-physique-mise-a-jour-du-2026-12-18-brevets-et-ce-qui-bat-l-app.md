@@ -50,7 +50,7 @@ Les sources du point 4 viennent de la partie 2, section 2.5 ; le point 5 de `001
 
 | Chantier | Ce qui change |
 |---|---|
-| P1 (`ecs.md`) | Ressource « ensemble de paires en contact » dans la photo ; flux d'événements de contact avec capacité et compteur de pertes ; table de matériaux comme ressource versionnée. Aucun index spatial dans le monde : il vit dans la physique (précision 27 point 17). |
+| P1 (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) | Ressource « ensemble de paires en contact » dans la photo ; flux d'événements de contact avec capacité et compteur de pertes ; table de matériaux comme ressource versionnée. Aucun index spatial dans le monde : il vit dans la physique (précision 27 point 17). |
 | P4 | Cuisson des identifiants de matériau par triangle, par cellule de champ de hauteur et par zone de surface ; cuisson des arbres statiques par cellule. |
 | P5 | La porte de requêtes à structure interchangeable ; les trois bancs ci-dessous ; le design des matériaux et du flux d'événements. |
 | P6, P6 | Arbres statiques par cellule ; grille triée de perception pour la foule, au-dessus de la porte. |

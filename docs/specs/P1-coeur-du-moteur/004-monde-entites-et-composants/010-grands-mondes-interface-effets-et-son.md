@@ -4,8 +4,8 @@ Index : [sommaire et validation](001-ecs-sommaire-et-validation.md)
 ### 3.22 Troisième passe : grands mondes, interface, effets, son et code de jeu (DEC-185 à DEC-206)
 
 Les études de l'audio, de l'interface en jeu, des grands mondes, des effets visuels et du code de
-jeu (`docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md`, `etude-interface-jeu.md`, `etude-monde-ouvert.md`,
-`etude-effets-visuels.md`, `etude-code-de-jeu.md`) demandent au monde des **places** : un type, une
+jeu (`docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md`, `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/025-etudes-etude-interface-jeu.md`, `etude-monde-ouvert.md`,
+`docs/specs/P6-monde-animation-audio-terrain-foules-film/026-particules/002-etudes-etude-effets-visuels.md`, `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/002-etudes-etude-code-de-jeu.md`) demandent au monde des **places** : un type, une
 origine de lot, un attribut, une forme de photo. P1 les pose pour que P6, P6b, P6c, P3b, P7 et P9
 n'aient rien à casser ; le reste est nommé avec son chantier. Chaque ligne dit ce qu'elle coûte à
 un jeu solo livré qui n'a pas le module (DEC-101).
@@ -48,7 +48,7 @@ cases emboîtées : **(niveau, x, y, z)**, entiers signés, rangés dans un seul
   la même dans un document, une commande et un journal ; tests `cell_key_text_roundtrip`,
   `cell_key_orders_same_any_machine` (L3).
 - **Ce que la clé n'est pas** : une origine qui bouge. Les positions restent en `f64` absolues
-  (§3.12) ; la seule réduction vers `f32` relative à la caméra est celle de `t3dd_math` (`core.md`,
+  (§3.12) ; la seule réduction vers `f32` relative à la caméra est celle de `t3dd_math` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
   T-MON-2) ; la clé ne sert qu'à ranger, chercher et nommer.
 - **Coût éteint** : un type de 8 octets ; sans composant de case, aucun groupe, aucun index (test
   `groups_cost_nothing_when_unused`, inchangé). Banc `prep-monde-cle` (64 contre 128 bits, table
@@ -65,10 +65,10 @@ BatchOrigin::Cell { cell: CellKey, version: ContentHash }
 
 - **Ce qu'elle promet.** Le contenu du lot est une **fonction pure** de `(empreinte de la cellule,
   écart)` : `version` est l'empreinte du contenu cuit de la cellule et de son écart sauvegardé
-  (`scene.md` §3.22) ; deux machines qui ont la même `version` bâtissent le même lot, octet pour
+  (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22) ; deux machines qui ont la même `version` bâtissent le même lot, octet pour
   octet, mêmes groupes et même ordre (le lot est bâti par le service de cellules de P6, hors du pas,
-  à partir de la fonction de projection pure de `scene.md` §3.22).
-- **Comment il entre.** Par l'événement daté de `frame.md` (« la cellule X, version H, entre au pas
+  à partir de la fonction de projection pure de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22).
+- **Comment il entre.** Par l'événement daté de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (« la cellule X, version H, entre au pas
   N », DEC-169) : une entrée de simulation **comme une commande**, relevée et rejouée. Le lot
   s'applique au nœud 1 du pas N, à l'étape des entrées datées, par `apply_creation_batch(batch,
   BatchOrigin::Cell { … })`. Le déchargement est de même un événement daté, appliqué comme une
@@ -124,9 +124,9 @@ L'arbre d'interface est **retenu** dans un monde (DEC-192) ; P3b le conçoit, P1
   liaisons dont 1 % changent).
 - **Hors de la photo du monde** : aucun type d'interface n'est `predicted` (la dérivation refuse
   `predicted` sur un type déclaré par le module `ui`, `ecs.ui_type_predicted`) ; l'interface vit dans
-  le monde de sa piste de présentation (`frame.md`, étape « interface » après la simulation), si
+  le monde de sa piste de présentation (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, étape « interface » après la simulation), si
   bien que le retour en arrière ne la voit pas.
-- **Créer ou détruire un écran entier, en masse** : un écran est un document (`scene.md` §3.22) dont
+- **Créer ou détruire un écran entier, en masse** : un écran est un document (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22) dont
   la projection est un `CreationBatch` (§3.8) ; le fermer est **une** destruction de sa racine, que
   le nettoyage `destroy_source` du lien ordonné propage à tout l'arbre au même point d'application,
   dans l'ordre fixé (§3.18). Le banc `prep-ecs-masse` (B2) prend un cas de plus : un arbre de 10 000
@@ -139,7 +139,7 @@ L'arbre d'interface est **retenu** dans un monde (DEC-192) ; P3b le conçoit, P1
 L'**identité stable** d'un objet généré (un arbre placé par une règle, une maison d'une ville
 générée) est **une empreinte des mêmes valeurs que le tirage de la génération** (`core.md` §3.16
 point 2 : clé = `key_from_seed(WorldSeed)`, compteur = empreinte de la clé de cellule, règle, index), et ce design
-la définit, `core.md` y renvoyant :
+la définit, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` y renvoyant :
 
 ```text
 generated_id(seed, cell, rule, index) = StableId(les quatre mots de 32 bits de
@@ -156,9 +156,9 @@ generated_id(seed, cell, rule, index) = StableId(les quatre mots de 32 bits de
   est refusée comme tout doublon d'identité (§3.3 : `EcsError::IdentityTaken` à l'application d'un lot,
   `world.identity_refused` pour un changement différé).
 - Le monde la range comme tout `StableIdentity` (§3.3) ; `find_stable` retrouve un objet généré comme
-  un objet écrit à la main, et l'écart d'une cellule (`scene.md` §3.22.1) le désigne par elle.
+  un objet écrit à la main, et l'écart d'une cellule (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22.1) le désigne par elle.
 - Test `generated_id_same_any_machine` (L3 : valeurs publiées comparées sur arm64, x86-64 et
-  WebAssembly, avec `counter_random_matches_fixture` de `core.md`). Coût éteint : une fonction.
+  WebAssembly, avec `counter_random_matches_fixture` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Coût éteint : une fonction.
 
 #### 3.22.5 Les effets visuels (T-EFX-2, T-EFX-25, T-NON-37)
 
@@ -167,7 +167,7 @@ generated_id(seed, cell, rule, index) = StableId(les quatre mots de 32 bits de
 - **Un effet est une entité** qui porte un composant `effects.instance` (déclaré par le module
   `effects`, P6b) : **type** (un `AssetRef` vers l'effet), **graine** (`u64`), **pas de naissance**
   (`TickIndex`) et ses paramètres, en composants à lui. L'âge n'est **pas** rangé : il se déduit de
-  l'horloge d'effet de `frame.md` et du pas de naissance, donc aucune écriture par pas. La graine
+  l'horloge d'effet de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` et du pas de naissance, donc aucune écriture par pas. La graine
   d'un enfant est celle du parent plus un indice stable (fonction du socle). Le composant n'est ni
   `predicted` ni `replicated` : un effet n'a aucune autorité (T-EFX-27).
 - **La naissance est un événement de présentation daté**, l'attribut neuf
@@ -182,7 +182,7 @@ generated_id(seed, cell, rule, index) = StableId(les quatre mots de 32 bits de
 
 #### 3.22.6 Le code de jeu rechargé (T-JEU-3, T-JEU-4, T-JEU-5, T-JEU-6)
 
-Le rechargement du code de jeu est à P7 (`code-de-jeu.md`), sur le poste de développement seulement :
+Le rechargement du code de jeu est à P7 (`docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md`), sur le poste de développement seulement :
 le jeu livré est statique (DEC-203). P1 rend le monde **regelable** (§3.4) sans rien perdre :
 
 - **Un type se désigne par son nom stable, jamais par `TypeId`** : c'est déjà la règle des clés (§3.4,
@@ -196,14 +196,14 @@ le jeu livré est statique (DEC-203). P1 rend le monde **regelable** (§3.4) san
   types sous de nouvelles clés, 10⁵ entités ; même empreinte `content` et `layout` avant et après,
   aucune requête vide).
 - **Disposition changée** : les seuls champs `saved` des types changés sont sérialisés **en mémoire**
-  par la réflexion, le code est remplacé, puis relus par **le pas de migration de `scene.md`** (le
-  même qui sert au fichier, `scene.md` §3.22 : aucun second chemin) ; les autres types restent en
+  par la réflexion, le code est remplacé, puis relus par **le pas de migration de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`** (le
+  même qui sert au fichier, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.22 : aucun second chemin) ; les autres types restent en
   place.
 - **La photo de rechargement** : la photo complète (`capture_full`, `restore_full`, §3.17.2), qui
   copie les blocs entiers, sert aussi de photo de rechargement **sans l'option `rollback`** : elle
   vit sous l'option **`full-photo`**, que `rollback` active et que le rechargeur de P7 active sur le
   poste de développement ; un jeu livré n'a ni l'une ni l'autre. Sa durée se mesure **par rapport au pas** (T-JEU-5) et se compare à
-  `frame.reload.snapshot_max_permille` de `frame.md` (la durée maximale de la photo de rechargement, en
+  `frame.reload.snapshot_max_permille` de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (la durée maximale de la photo de rechargement, en
   millièmes d'un pas nominal ; défaut 1 000 ‰, un pas) : la photo du monde **est** cette photo, ce
   design n'ajoute aucun réglage ; la pause entière, photo comprise, a son plafond
   `frame.reload.max_pause_steps`. Au-delà, un avertissement le dit, la photo est faite quand même (un
@@ -220,7 +220,7 @@ Seuls les points qui servent d'accroche dès P1 sont pris ; l'éditeur est à P3
 | Point d'accroche | Ce que P1 offre | Coût éteint | Test (lot) |
 |------------------|-----------------|-------------|------------|
 | l'inspecteur : édition de plusieurs objets, ordre, sections, catégories | quatre attributs de réflexion, au niveau « textes » (absents d'un jeu livré sans textes) : `editor(multi_edit = false)` sur un champ dont une valeur commune à N objets n'a pas de sens (une identité, un lien, une clé de groupe ; vrai par défaut pour les autres), `editor(order = n)` (rang d'affichage, sinon l'ordre des champs), `editor(group = "…")` (une section repliable) sur un champ, et `editor(category = "…")` sur un type de composant (le classement du menu « ajouter un composant ») ; **les genres `entity_ref`, `relation`, `group_key` et `StableIdentity` sont `multi_edit = false` d'office** | rien sans le niveau « textes » | `editor_attributes_in_descriptor` (L2) |
-| des descripteurs de type **hors du processus** (extensions isolées de DEC-209, processus de jeu enfant de DEC-207) | `t3dd_reflect::export_catalog(&FrozenTypes, out)` écrit les descripteurs du registre gelé (nom stable, version, alias, genres, bornes, unités, drapeaux, empreinte de forme, attributs de l'éditeur) en JSON par notre écrivain, avec l'empreinte du tout ; c'est **la donnée** dont l'interface d'extension de `core.md` (`ExtensionApiRange`) et la liaison WIT de P8 se tirent, et que le processus enfant compare à la sienne avant d'ouvrir l'instantané de la scène ; aucune clé de type n'y entre (§3.4) | une fonction | `exported_catalog_round_trips`, `exported_catalog_ignores_keys` (L2) |
+| des descripteurs de type **hors du processus** (extensions isolées de DEC-209, processus de jeu enfant de DEC-207) | `t3dd_reflect::export_catalog(&FrozenTypes, out)` écrit les descripteurs du registre gelé (nom stable, version, alias, genres, bornes, unités, drapeaux, empreinte de forme, attributs de l'éditeur) en JSON par notre écrivain, avec l'empreinte du tout ; c'est **la donnée** dont l'interface d'extension de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`ExtensionApiRange`) et la liaison WIT de P8 se tirent, et que le processus enfant compare à la sienne avant d'ouvrir l'instantané de la scène ; aucune clé de type n'y entre (§3.4) | une fonction | `exported_catalog_round_trips`, `exported_catalog_ignores_keys` (L2) |
 | plusieurs mondes d'aperçu à côté du monde de la scène | rien de neuf : un processus tient plusieurs mondes sans rien de global (§3.17.1, « plusieurs mondes par processus ») ; l'éditeur en crée autant qu'il lui faut (aperçu de matière, d'effet, de personnage, vignettes), chacun sur sa piste, **sans partage d'identités** avec le monde de la scène (un `StableId` n'est unique que dans un monde) ; un monde d'aperçu n'est ni `predicted` ni photographié | rien | `preview_worlds_share_nothing` (L3 : trois mondes, mêmes `StableId` dans chacun, aucune collision ni lecture croisée) |
 
 Les structures persistantes `rpds` et `imbl` (MPL-2.0) sont refusées (DEC-061) ; le monde n'en a pas
@@ -236,10 +236,10 @@ n'avoir aucun fil de travail ; P1 tient ces deux traits sans rien coûter à un 
 - **La mémoire de WebAssembly ne rétrécit jamais.** Les blocs de colonnes, les pages du magasin par
   clé, les voies et les segments sont déjà **réutilisés** : un bloc vidé retourne à la réserve de sa
   colonne (§3.5), jamais au système sur le chemin d'une image. Les réserves suivent **le budget mémoire
-  par classe d'appareil** de `core.md` : leurs défauts ne supposent aucune machine
+  par classe d'appareil** de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` : leurs défauts ne supposent aucune machine
   (`ecs.chunk.spare_per_column` garde un bloc par colonne), et leurs octets comptent sous les étiquettes
   mémoire du socle, donc dans **`memory.budget_bytes`** (tiré de `memory.allowed_bytes` et du plafond de
-  la classe `device.class`, `core.md`). Là où la mémoire ne se rend pas (le fait
+  la classe `device.class`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Là où la mémoire ne se rend pas (le fait
   **`memory.returns_to_system`**, publié par `t3dd_alloc`, faux), `World::trim` garde ce qu'il viderait ailleurs dans la réserve, puisque rien ne
   reviendrait au système, et ne vide que ce qui dépasse le budget ; il le dit dans `world.status`.
   Test `trim_keeps_reserve_when_memory_never_shrinks` (L3, avec le fait synthétique).

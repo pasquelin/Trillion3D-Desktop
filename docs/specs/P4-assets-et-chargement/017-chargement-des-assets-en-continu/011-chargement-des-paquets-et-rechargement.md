@@ -53,7 +53,7 @@ Pour chaque asset, quand ses étendues en ligne sont décodées, une tâche de f
   `stream.format_version_unknown`), créer les objets du processeur (tables, listes), demander les objets de
   la carte **déjà décrits** (descriptions de tampons et de textures) au module GPU, et réserver leur place
   dans un tas de streaming ; préparer les pipelines que le paquet liste (F-14, D6) par le compilateur de
-  `gpu.md` en tâche de fond ;
+  `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` en tâche de fond ;
 - **ce qu'elle ne fait pas** : toucher un monde, publier quoi que ce soit, bloquer (aucune lecture de
   fichier, aucun verrou), dépasser son pas (`should_yield` consulté au moins à chaque objet ou chaque
   millier d'octets décodés, règle de `ordonnanceur.md` §3.13) ;
@@ -68,7 +68,7 @@ Au nœud exclusif « installation » du lot de service de la piste (`ordonnanceu
 de la clôture, `RuntimeKind::install(prepared, ctx)` :
 
 - pose l'asset dans la `ResidentTable` (poignée, version, mémoire par genre) ;
-- crée les objets de la carte dans leur place réservée (création sur la frontière de `gpu.md`, aucune
+- crée les objets de la carte dans leur place réservée (création sur la frontière de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, aucune
   allocation de mémoire du système : le tas est déjà là), lance leurs copies sur la file de copie par
   l'anneau d'envoi, et note la valeur du compteur de fin ;
 - n'est **publié** qu'au point de service où la copie est finie (lecture du compteur, sans attente) ;
@@ -87,7 +87,7 @@ de service est servi par la famille d'image, borné.
 
 - **Détenteurs** : un compte par entrée de la `ResidentTable` (u32). Le prennent : un ticket de chargement
   publié, une entité dont un composant porte l'`AssetRef` résolu (le compte bouge quand le composant est
-  ajouté ou retiré, par les changements différés de l'ECS, `ecs.md`), un autre asset qui le référence (sa
+  ajouté ou retiré, par les changements différés de l'ECS, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`), un autre asset qui le référence (sa
   clôture), une demande de résidence forcée.
 - **Libération** : `release(handle)` décrémente ; à zéro, l'asset entre dans la **liste des non tenus**,
   ordonnée par dernier usage. Il reste servi (un nouveau détenteur le reprend sans lecture). Il part :
@@ -96,7 +96,7 @@ de service est servi par la famille d'image, borné.
   du joueur dans les secondes qui suivent ne relit rien ; `to_measure: bench/stream-pression`), ou au
   `trim` du module sous pression (`core.md` §6.4).
 - **Ordre de départ** : `RuntimeKind::release` au nœud exclusif ; la mémoire du processeur se rend tout de
-  suite ; la mémoire de la carte part après la dernière image en vol qui la lit (`gpu.md`, durée de vie).
+  suite ; la mémoire de la carte part après la dernière image en vol qui la lit (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, durée de vie).
 - **Déterministe** : le même déroulé de demandes et de libérations donne le même ordre et les mêmes
   points de service de départ (essai `unload_is_deterministic`, rejoué deux fois, sorties comparées).
 
@@ -135,7 +135,7 @@ taire l'erreur : DEC-327 veut un chargement bloquant journalisé comme erreur.
   service : `stream.loaded {ticket, asset, handle, version}`, `stream.load_failed {ticket, asset, code,
   requester}`, `stream.load_cancelled`, `stream.unloaded`, `stream.reloaded`. Un système de jeu lit
   `AssetLoader::state(ticket)` (lecture sans verrou de la copie publiée de la table) ou s'abonne par
-  `commandes.md`.
+  `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`.
 - **Annulation** (`cancel(ticket)`) : la demande quitte la clôture ; chaque paquet de la clôture qui n'a
   plus de demande attachée annule ses lectures en attente (celles qu'une autre demande partage restent,
   §3.10 de la partie 010), sa préparation s'arrête au pas suivant (`is_cancelled`), ses réservations se
@@ -162,7 +162,7 @@ la commande de rechargement de `t3dd_cook` (018), qui appelle `stream.replace` ;
    entrée d'attente de la `ResidentTable` (l'ancien reste servi).
 3. À un point de service, **permuter** : `RuntimeKind::swap(old, new, ctx)` ; la poignée (`AssetHandle`)
    **ne change pas** ; sa `version` monte de un ; les détenteurs restent ; les objets de la carte de
-   l'ancien exemplaire partent après les images en vol (`gpu.md`).
+   l'ancien exemplaire partent après les images en vol (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
 4. Émettre `stream.reloaded {asset, handle, old_version, new_version}` ; un système qui garde une donnée
    dérivée la compare à la version (une lecture), sans balayage de la mémoire (DEC-328 : « aucun balayage
    de la mémoire »).
@@ -209,10 +209,10 @@ Chaque état garde l'instant d'entrée (horloge monotone) : `stream.request.get`
 
 ### 3.24.2 Le raccord avec la scène et le monde
 
-- **Scène** (`scene.md` §3.10, §3.12) : `t3dd_scene` est en couche 1 et ne dépend ni de `t3dd_io` ni de
+- **Scène** (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.10, §3.12) : `t3dd_scene` est en couche 1 et ne dépend ni de `t3dd_io` ni de
   `t3dd_streaming`. Deux raccords, sans toucher la scène : (1) **lecture** : la lecture d'un document est l'**étape 2 du §3.12 de `scene.md`** (« lire le fichier ») : un travail de fond qui lit par les fichiers de son contexte, donc par `StorageBackend` de `t3dd_command` (couche 1, `crates/t3dd_command/src/persist.rs`), une interface **déjà asynchrone** (`begin` rend tout de suite `Ready` ou un ticket, `woken` annonce la fin, le travail qui l'attend est repris par l'ordonnanceur ; rien n'attend sur un fil d'image) ; **le module `io` la remplit** par `IoStorageBackend` (fichier `crates/t3dd_io/src/storage_backend.rs`) : `Read` et `ReadAtMost` deviennent des demandes de classe `Visible`, la fin réveille le ticket ; les écritures, renommages et verrous passent au backend que l'hôte tenait avant, enveloppé ; la façade l'installe quand le module `io` est pris. `DocumentFiles` (le trait synchrone `list`, `read_head` de l'index des documents) reste à l'hôte : c'est l'index de l'éditeur, pas le chargement ; aucune ligne de `t3dd_scene` ne change; (2) **poignées** : un système
   du module `streaming` (`AssetRefTracker`) lit dans le monde les composants `AssetRef` ajoutés et retirés
-  (changements différés de l'ECS, `ecs.md`), dépose une demande (classe `Visible` pour le niveau ouvert,
+  (changements différés de l'ECS, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`), dépose une demande (classe `Visible` pour le niveau ouvert,
   `Soon` pour une charge différée), et pose l'`AssetHandle` dans son composant `ResolvedAsset`, à l'état
   « non chargé » jusqu'à la publication (jamais une erreur) ; retirer l'`AssetRef` rend le détenteur.
 - **Monde** (P6) : une cellule est un paquet ; son chargement suit le même chemin ; la priorité d'une

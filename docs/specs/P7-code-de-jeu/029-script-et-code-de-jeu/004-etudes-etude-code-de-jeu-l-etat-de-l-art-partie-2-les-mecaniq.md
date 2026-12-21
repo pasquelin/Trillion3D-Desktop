@@ -42,7 +42,7 @@ imposé. Chaque mécanique est un module au sens de DEC-101.
    physique (T-PHY-10) sur la photo publiée du pas précédent, pas sur l'état en train de
    changer ; un seul lancer par caméra et par pas, interpolé à l'image.
 3. **La caméra est de la présentation**, mais son *orientation de visée* alimente la
-   commande du joueur (autorité). La règle de `frame.md` Q4 (« caméra et objets marqués
+   commande du joueur (autorité). La règle de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` Q4 (« caméra et objets marqués
    affichés depuis le dernier geste ») s'y applique : l'orientation est relue au dernier
    instant avant l'affichage.
 4. **Cadrage sans zone double** : voir le brevet CA 3056269. Une alternative qui n'emploie pas
@@ -60,7 +60,7 @@ d'épaule, rail, plan fixe.
 ### 4.2 Contrôleur de personnage côté jeu
 
 La physique du déplacement (capsule, marches, pentes, plateformes mobiles) est dans
-`etude-physique.md` (T-PHY). Ici, la couche *du jeu* au-dessus.
+`docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` (T-PHY). Ici, la couche *du jeu* au-dessus.
 
 - **Source (de mémoire)** : les talks de GDC sur la « sensation » du saut (temps de grâce
   après avoir quitté un bord, mise en mémoire de la touche de saut, hauteur variable)
@@ -111,14 +111,14 @@ La physique du déplacement (capsule, marches, pentes, plateformes mobiles) est 
    nommées ; les intentions deviennent des **commandes datées par pas** attribuées au joueur
    (DEC-132, DEC-136). Ainsi le code de jeu ne lit jamais une touche, et le multijoueur, le
    rejeu et le solo suivent le même chemin.
-2. **Le remappage est un réglage du joueur** (`reglages.md` : portée « joueur », « tout choix
+2. **Le remappage est un réglage du joueur** (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` : portée « joueur », « tout choix
    du joueur est gardé », fichier texte lisible), par menu, fichier et ligne de commande ;
    la carte livrée par le jeu est un défaut.
 3. **L'accessibilité dans le modèle** (T-UI-7 le fait déjà pour l'interface) : bascule et
    maintien automatique par intention, sensibilité, zones mortes, double pression comme
    alternative au geste long, tout paramétrable.
 4. **Latence d'entrée** : l'échantillon d'entrée est lu au dernier moment avant le pas ou
-   l'affichage (`frame.md` §3.12) ; la couche d'intentions coûte un nombre borné
+   l'affichage (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.12) ; la couche d'intentions coûte un nombre borné
    d'évaluations par pas et ne boucle sur rien au repos (D16).
 5. **Plateformes** : une interface par plateforme derrière la couche (clavier-souris,
    manettes, tactile, mouvement, périphériques adaptatifs, gâchettes à retour d'effort) ;
@@ -145,7 +145,7 @@ est de l'**inférence** à partir de nos designs.
   une logique propre à l'objet.
 - Sauvegarde : un objet est sauvé par sa clé stable et ses champs `saved` ; une définition
   disparue donne un objet « inconnu » conservé (pas supprimé), comme un type retiré dans
-  `scene.md` §3.7.
+  `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.7.
 - Les objets aléatoires (affixes, butin) tirent d'une graine par entité (T-IA-8, T-MON-7) :
   même graine, même résultat sur serveur et client.
 
@@ -182,12 +182,12 @@ précis) :
 
 1. **Une sauvegarde est une photo de l'autorité à une frontière de pas** (le mécanisme de
    photo existe, DEC-136), restreinte aux composants marqués pour la sauvegarde et à leurs
-   champs `saved` (`scene.md` §3.15), écrite par une **tâche de fond** (bande de travail de
+   champs `saved` (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.15), écrite par une **tâche de fond** (bande de travail de
    fond de l'ordonnanceur) via le mécanisme d'écriture atomique existant
    (`PersistCtx::replace_files`, `persist.sync`, `persist.backups_kept`). L'image n'est jamais
    retardée par l'écriture ; seule la photo, bornée par fraction du pas, est sur le chemin.
 2. **Les migrations sont des fonctions Rust déclarées**, versionnées par type comme
-   `scene.md`, testées chacune sur un fichier d'or d'une sauvegarde par version publiée
+   `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, testées chacune sur un fichier d'or d'une sauvegarde par version publiée
    (T-DOC-6), et un test « sauvegarde récente refusée » est obligatoire.
 3. **Par écarts de cellule** pour les mondes ouverts (T-MON-15) : la sauvegarde ne contient
    que ce qui a changé par rapport à la génération, avec la version de génération.
@@ -328,7 +328,7 @@ messages d'erreur. Le coût est **nul quand personne n'écoute** (DEC-101).
 
 ### 4.9 L'IA de jeu
 
-Déjà couverte par `etude-pnj-navigation.md` et DEC-190 ; je ne la refais pas. Seul rappel :
+Déjà couverte par `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` et DEC-190 ; je ne la refais pas. Seul rappel :
 les points d'accroche de l'IA (ordres, source de répliques, objets intelligents) sont des
 entrées obligatoires de P7 (brief de P7), et les dialogues de §4.6 sont la source des
 répliques.

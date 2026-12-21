@@ -47,7 +47,7 @@ choisie. Trois réalisations, choisies par niveau et par densité :
 | léger | niveau 2 peu dense | séparation des voisins de la case seule | `crowd` |
 | aucun | niveau 3 | — | — |
 
-- **Voisins** : lus dans l'**index de cases unique du monde** (`ecs.md` §3.19), jamais une grille à
+- **Voisins** : lus dans l'**index de cases unique du monde** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.19), jamais une grille à
   nous ; au plus `crowd.avoid.max_neighbors` par agent, les plus proches en temps de collision.
 - **Par blocs** : colonnes SoA, SIMD de `t3dd_math` ; tous les workers ; aucun verrou ; écriture dans
   un tampon double, appliqué dans l'ordre des identifiants (déterminisme, §3.38).

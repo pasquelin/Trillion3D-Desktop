@@ -322,7 +322,7 @@ Raison : une dépendance bêta ne doit pas porter le chemin qui doit rester pres
   de deux valeurs et d'une heure (aucune réécriture du tampon par image : le CPU ne travaille
   que quand une animation démarre ou finit). *Animations de mise en page* : rares, bornées,
   comptées dans le budget. Courbes et ressorts à nous ; l'horloge de l'interface est la
-  sienne (`frame.md`, horloge d'interface), le temps ne vient pas de la simulation
+  sienne (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, horloge d'interface), le temps ne vient pas de la simulation
   (DEC-136). Un réglage **réduit les mouvements**, lu au démarrage depuis la plateforme
   [inférence ; [non vérifié] détail des réglages de chaque système].
 
@@ -515,7 +515,7 @@ condition commune de l'accessibilité, de la capture, du pilotage et de la liais
 **Multijoueur (DEC-136).** L'interface lit des **vues en lecture seule** de l'état répliqué ou
 prédit, et n'agit que par des commandes datées et attribuées comme les autres entrées du
 joueur. Aucun temps, aucun état d'élément, aucun focus n'entre dans la photo du monde ni dans
-le retour en arrière (`frame.md`, ce qui est local et ne revient pas) [source : `etude-multijoueur.md`
+le retour en arrière (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, ce qui est local et ne revient pas) [source : `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md`
 § « hors de la photo : interface »]. Les valeurs prédites peuvent s'afficher marquées
 comme telles (une barre de vie prédite, corrigée plus tard) [inférence]. Écran partagé :
 plusieurs racines d'interface, un focus par joueur, des réglages d'accessibilité par profil.
