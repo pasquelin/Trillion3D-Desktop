@@ -117,7 +117,7 @@ fn refusal(
 /// `ecs.relation.on_target_destroyed.*`, the types of link of `world_sets` (the sets of
 /// components of the main world: the socle's, the step's and each module present's), declared
 /// with their set, which is never inscribed without them (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point
-/// 4, `core.md` amendment 49 point 2).
+/// 4, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 49 point 2).
 pub(crate) fn inscribe_every_set(
     builder: &mut SettingsBuilder,
     host_sets: &[&'static SettingSetDecl],

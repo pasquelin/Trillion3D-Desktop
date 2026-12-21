@@ -30,7 +30,7 @@ const LISTENED_UNLESS_IGNORED: &[i32] = &[SIGINT, SIGHUP];
 pub(super) const LISTENED: &str =
     "SIGTERM, and SIGINT and SIGHUP unless the launcher of the program ignores them";
 
-/// Fixed (format): the name of the thread of the signals, outside the scheduler (`core.md`
+/// Fixed (format): the name of the thread of the signals, outside the scheduler (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 53): it outlives the stop of the scheduler.
 const THREAD_NAME: &str = "t3dd-stop-signals";
 

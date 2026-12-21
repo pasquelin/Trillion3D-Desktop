@@ -973,7 +973,7 @@ mod tests {
 
     /// A host launched with the former name of the delay, `engine.service_only.drain_retry_us`:
     /// the value goes to `engine.post_retry_us`, and to the loop without a track; the start is
-    /// not refused (`core.md` amendment 35 point 3 (e)).
+    /// not refused (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 3 (e)).
     #[test]
     fn the_post_retry_reads_its_former_name() {
         let test = crate::service_only::test_host::host(&[
@@ -992,7 +992,7 @@ mod tests {
 
     /// The channels of the journal are frozen at the start, those of the foundation among them:
     /// `journal.level.<channel>` is a key, written on the command line, read back resolved, and
-    /// put in force on its channel (`core.md` §3.5).
+    /// put in force on its channel (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.5).
     #[test]
     fn a_key_of_the_journal_levels_is_read() {
         let test = crate::service_only::test_host::host(&["--set=journal.level.frame=warning"]);

@@ -500,7 +500,7 @@ impl UpkeepOut {
 }
 
 /// What the task of the pump owns: held in a cell of the process, one conductor per process
-/// (`core.md` amendment 25 point 205), which only the tasks of the scheduler, the start and the
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 205), which only the tasks of the scheduler, the start and the
 /// stop take.
 struct Pump {
     upkeep: SchedulerUpkeep,

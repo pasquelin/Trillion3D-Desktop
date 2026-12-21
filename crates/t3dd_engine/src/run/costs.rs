@@ -1,5 +1,5 @@
 //! The measure of the costs of the propagation of the placement on this machine
-//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 15, `frame.md` amendment 12 point 71): a task on the
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 15, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 12 point 71): a task on the
 //! workers of the frame, off every step, once per process and again at each change of the
 //! topology the scheduler runs on (`task.topology.changed`); kept by the process, so that a
 //! second host on the same machine takes it without measuring, and handed to the conductor at
@@ -147,7 +147,7 @@ impl PropagationMeasure {
         board: Arc<ModuleBoard>,
         scheduler: &Scheduler,
     ) -> Result<Self, EngineError> {
-        // The types of every world, which hold the module `spatial` (`ecs.md` amendment 27
+        // The types of every world, which hold the module `spatial` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` amendment 27
         // point 6).
         let types = TypeRegistry::new().freeze().map_err(|refused| {
             error::part("the types of the measure of the propagation", &refused)

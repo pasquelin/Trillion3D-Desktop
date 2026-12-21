@@ -1325,7 +1325,7 @@ fn common_start(
         })?;
     }
     // `engine.stop` has a place of its own on its way to node S2: a caller that never reads its
-    // answers cannot hold the stop back (`commandes.md` §5, `core.md` amendment 60).
+    // answers cannot hold the stop back (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §5, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 60).
     builder.stop_command(STOP_COMMAND);
     // The table of the codes of the host, and the refusal of a code of a module the foundation
     // holds (point 173), before the registry freezes.
@@ -1480,7 +1480,7 @@ fn common_start(
     // A first drain of the journal here, on the thread of the start, off every image: it makes
     // the history and enters the rings, the sites and the channels met so far. Left to the first
     // drain of a worker of service, they would be made at its turn, which on a machine whose low
-    // classes wait for a core comes after the warm-up, inside the steady state (`core.md`
+    // classes wait for a core comes after the warm-up, inside the steady state (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
     // amendment 35 point 9). Busy, another drain makes them at the same moment.
     let _first_drain = t3dd_journal::drain();
     Ok(StartParts {

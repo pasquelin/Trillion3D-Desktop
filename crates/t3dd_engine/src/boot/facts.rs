@@ -1,4 +1,4 @@
-//! The facts of the machine (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7 step 1, §6.3; reglages.md §3.6), read
+//! The facts of the machine (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7 step 1, §6.3; docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.6), read
 //! once at the start: the memory, the topology of the cores, the energy, the four folders of
 //! the user, the resolution of the clock, the host. Facts given (`--fact`,
 //! `setting.facts_override`) replace what is read, and the topology the scheduler starts on is

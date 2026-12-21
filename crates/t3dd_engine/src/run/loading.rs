@@ -8,7 +8,7 @@
 //!
 //! With each window of loading it opens the window of preparation of the scheduler, of the same
 //! kind, gives it the memory the reading of the pressure last read, and closes it with the window
-//! (`core.md` amendment 90 point 2 (f), `ordonnanceur.md` amendment 72): the whole machine prepares
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 90 point 2 (f), `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 72): the whole machine prepares
 //! during a loading, and not after.
 
 use std::fmt::Write as _;

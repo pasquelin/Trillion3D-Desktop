@@ -57,7 +57,7 @@ use crate::settings::FACADE_MODULE;
 const ONE_PLACE: NonZeroUsize = NonZeroUsize::MIN;
 
 /// How a compilation in the background ended: always one of these, which the facade reads at
-/// the next lot (`core.md` amendment 35 point 3 (d)).
+/// the next lot (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 3 (d)).
 pub(crate) enum CompileEnd {
     /// The graphs of the recipe.
     Graphs(CompiledTrackGraphs),
@@ -100,9 +100,9 @@ fn out_of_date(recipe: RecipeId, generation: u64, renews: bool, in_force: u64) -
 }
 
 /// What the facade holds of graphs of one track: their generation, the identity of their
-/// recipe, given back to the host with their installation or their refusal (`core.md`
+/// recipe, given back to the host with their installation or their refusal (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 51), whether they are already carried again after a binding refused, the lots that
-/// carried them back with the mode of authority the world waits for, unbound (`core.md`
+/// carried them back with the mode of authority the world waits for, unbound (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 25 point 133), and the graphs, `None` while the lot of the track carries them.
 struct Carried {
     track: TrackId,
@@ -178,7 +178,7 @@ pub(crate) struct RecipeCompiler {
     /// The cases of the publication of a step: the places of the participants of the scheduler.
     pub(crate) cases: NonZeroU32,
     /// The board of the outputs of the conductor: the registry the channels the systems of the
-    /// modules write are declared in, and the consumers that take them (`frame.md` amendment 57
+    /// modules write are declared in, and the consumers that take them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57
     /// point 3).
     pub(crate) outputs: OutputBoard,
 }
@@ -332,7 +332,7 @@ const RUNNING: u8 = 1;
 const STOPPED: u8 = 2;
 
 /// What the facade, the jobs that apply `task.*` and the stop share, made once with the facade
-/// (`core.md` amendment 35 point 3 (c)): one state, at most one application in flight, the stop
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 3 (c)): one state, at most one application in flight, the stop
 /// that waits for it.
 pub(crate) struct TaskApplying {
     state: AtomicU8,
@@ -516,7 +516,7 @@ static POST_RETRY: TaskKind = TaskKind {
 
 /// The mark of the post again of the facade of the host that runs a conductor: taken by the task
 /// of its timer, the start and the stop of the facade, never a thread of the frame. One facade
-/// per process (`core.md` amendment 25 point 205).
+/// per process (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 205).
 static RETRY: Mutex<Option<Arc<RetryMark>>> = Mutex::new(None);
 
 /// Whether a timer of the post again is armed, and the board its task raises.
@@ -932,7 +932,7 @@ impl FacadeServices {
                 }
             }
             // Nothing compiled — no recipe, or one out of date — or graphs out of date: the
-            // host is told the recipe dropped, so that waits it held are not lost (`core.md`
+            // host is told the recipe dropped, so that waits it held are not lost (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
             // amendment 51); with no recipe taken, the identity is the default one, which names
             // no recipe, and the host does nothing with it.
             CompileEnd::Nothing | CompileEnd::Graphs(_) => self.tell(Fate::Dropped(recipe)),
@@ -2234,7 +2234,7 @@ mod tests {
 
     /// A host with a conductor and no module applies a setting of the foundation written in
     /// play, by the one path of the foundation, node S3 of the main track handing it to the sink
-    /// (`core.md` amendment 25 points 70 and 127): the page of `command.list` follows
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 points 70 and 127): the page of `command.list` follows
     /// `command.list_limit`.
     #[test]
     fn the_facade_without_modules_applies_a_core_setting() {
@@ -2248,7 +2248,7 @@ mod tests {
 
     /// Lots of the main track that come without the host lose no set: node S3 takes the sets
     /// changed meanwhile and notes them missed; the first lot that carries the host again tells
-    /// the foundation all its sets, and the setting written meanwhile takes effect (`core.md`
+    /// the foundation all its sets, and the setting written meanwhile takes effect (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
     /// amendment 25 points 70 and 223 (1)), played by real lots of the conductor.
     #[test]
     fn a_facade_lot_without_the_host_loses_no_set() {
@@ -2281,7 +2281,7 @@ mod tests {
 
     /// A binding refused at node S6 — the mode set, the graphs still there — is carried again by
     /// the next lot of the main track, which asks for it, once; refused again, the generation is
-    /// said failed to the host (`core.md` amendment 25 point 117 (b), point 221).
+    /// said failed to the host (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 117 (b), point 221).
     #[test]
     fn a_refused_binding_is_carried_again_once() {
         let mut harness = harness();
@@ -2322,7 +2322,7 @@ mod tests {
 
     /// An installation the scheduler refused (`ServiceBundle::step_graph_refused`, outside a
     /// mode of authority) fails the generation at the return of the lot, with its code: the
-    /// starts that wait for it fail (`core.md` amendment 25 point 117 (c), point 221).
+    /// starts that wait for it fail (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 117 (c), point 221).
     #[test]
     fn a_refused_installation_fails_its_starts() {
         let mut harness = harness();
@@ -2355,7 +2355,7 @@ mod tests {
     /// Graphs that come back with their mode of authority — the world still bound to the graph
     /// before — are not refused: carried again as they are, without a lot asked by the facade
     /// (the conductor tries the track again at its pace), never counted as a refusal, the board
-    /// told of each carry (`core.md` amendment 25 points 133 and 223 (2)).
+    /// told of each carry (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 points 133 and 223 (2)).
     #[test]
     fn graphs_back_with_their_mode_are_carried_again_uncounted() {
         let mut harness = harness();
@@ -2430,7 +2430,7 @@ mod tests {
     }
 
     /// Graphs of a mode of authority carried again come in force once a lot binds them and the
-    /// conductor installs their graph of steps: the generation in force is theirs (`core.md`
+    /// conductor installs their graph of steps: the generation in force is theirs (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
     /// amendment 25 point 117 (d), point 221).
     #[test]
     fn a_retried_authority_graph_comes_in_force_when_installed() {
@@ -2453,7 +2453,7 @@ mod tests {
         );
     }
 
-    /// A track other than the main one runs no system of a module (`core.md` amendment 25 point
+    /// A track other than the main one runs no system of a module (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point
     /// 74): its lots of service carry neither the host nor the graphs the modules compiled, and
     /// the facade asks nothing for it; the main track takes them.
     #[test]
@@ -2575,7 +2575,7 @@ mod tests {
         }
     }
 
-    /// The graph of steps of a world other than the main one the host holds (`core.md`
+    /// The graph of steps of a world other than the main one the host holds (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
     /// amendment 54 point 3): its recipe, built at node S3 for a mode written to its track, is
     /// compiled at the return of the main lot; the end is taken by the main lot, which the bit
     /// asks; its graphs go to the lot of their track alone, never to a third; their
@@ -2836,7 +2836,7 @@ mod tests {
     /// authority — the world, still bound to its graph before, refused the mode — are kept and
     /// carried again at the next lot of that track, without asking one (the conductor tries the
     /// track again, never in a loop), and never said refused; once installed, the mode written
-    /// runs in that world (`core.md` amendment 54 point 3).
+    /// runs in that world (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 54 point 3).
     #[test]
     fn world_graphs_back_with_their_mode_are_carried_again() {
         let mut harness = harness();
@@ -2870,7 +2870,7 @@ mod tests {
         assert_eq!(harness.running_mode(OTHER), Some(written.to_value()));
     }
 
-    /// No value of `task.*` is applied during the stop (`core.md` amendment 25 point 162): the
+    /// No value of `task.*` is applied during the stop (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 162): the
     /// stop awaits the application in flight, and no application is posted once it began.
     #[test]
     fn task_settings_never_apply_during_stop() {
@@ -2908,7 +2908,7 @@ mod tests {
     }
 
     /// The return of a lot of another track, which does not carry the host, keeps the loan: a
-    /// bit raised then wakes nobody; the return of the lot of the main track ends it (`core.md`
+    /// bit raised then wakes nobody; the return of the lot of the main track ends it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
     /// amendment 35 point 2 (g)).
     #[test]
     fn a_lot_of_another_track_keeps_the_host_lent() {
@@ -3013,7 +3013,7 @@ mod tests {
     /// Values of `task.*` deposited while an application runs are applied by the same job: the
     /// second while the first is held, the facade's return finding the state taken; the third at
     /// the stop between the state given back and the bit read again. The state ends at rest, the
-    /// bit down (`core.md` amendment 35 point 3 (e)).
+    /// bit down (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 3 (e)).
     #[test]
     fn a_task_value_set_during_an_application_is_applied() {
         let mut harness = harness();
@@ -3053,7 +3053,7 @@ mod tests {
     }
 
     /// The application of the values of `task.*` is played by the waited worker, while the one
-    /// worker of service is held (`ordonnanceur.md` amendment 51, `core.md` amendment 50): the
+    /// worker of service is held (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 51, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 50): the
     /// name of its thread, noted in its body, is the waited worker's. Fault posed: the
     /// application posted without the mark `waited` — it waits for the worker of service held,
     /// never applied.
@@ -3103,7 +3103,7 @@ mod tests {
 
     /// A post refused is posted again at rest, without a lot: the work raised within the delay
     /// and the margin, the recipe still on the board, and the next return posts it. Twice in a
-    /// row, each refusal taken up. Then the same for the values of `task.*` (`core.md`
+    /// row, each refusal taken up. Then the same for the values of `task.*` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
     /// amendment 35 point 3 (e)).
     #[test]
     fn a_refused_post_is_posted_again_at_rest() {
@@ -3157,7 +3157,7 @@ mod tests {
 
     /// The timer of the post again refused twice in a row: the work raised once at once, then
     /// nothing for a second; the return of a lot that came for another reason posts and ends
-    /// (`core.md` amendment 35 point 3 (e)).
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 3 (e)).
     #[test]
     fn a_refused_timer_retries_once() {
         let mut harness = harness();
@@ -3182,7 +3182,7 @@ mod tests {
     /// `frame.wait.method` follows the system in play: new facts of the machine that change its
     /// rule — the system named another — reach node S3, which deposits the new wait, which the
     /// facade hands to the conductor at the return of the lot, once; a pass that changes
-    /// neither the method nor the margin deposits nothing (`frame.md` §9, « next boundary »).
+    /// neither the method nor the margin deposits nothing (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §9, « next boundary »).
     #[test]
     fn a_wait_changed_in_play_goes_to_the_conductor_once() {
         let mut harness = harness();
@@ -3237,7 +3237,7 @@ mod tests {
 
     /// `engine.post_retry_us` written while the host runs, by the path of a pass of the settings:
     /// a short delay, the work raised within the margin; the highest, not raised within half a
-    /// second; the stop disarms the timer (`core.md` amendment 35 point 3 (e)).
+    /// second; the stop disarms the timer (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 3 (e)).
     #[test]
     fn the_post_retry_follows_its_setting() {
         let mut harness = harness();
@@ -3275,7 +3275,7 @@ mod tests {
 
     /// A compilation with nothing to compile — a recipe not above the generation in force,
     /// then an empty place — ends with nothing: the recipe given back, the compilation no
-    /// longer in flight, and the next recipe compiled (`core.md` amendment 35 point 3 (e)).
+    /// longer in flight, and the next recipe compiled (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 3 (e)).
     #[test]
     fn a_compilation_with_nothing_to_compile_frees_the_next() {
         let mut harness = harness();
@@ -3353,7 +3353,7 @@ mod tests {
     }
 
     /// The return of a lot of the main track posts the pump of the scheduler; a post refused
-    /// lowers its flag, so that the next return posts it again, and it runs (`core.md`
+    /// lowers its flag, so that the next return posts it again, and it runs (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
     /// amendment 30 point 2 (c)).
     #[test]
     fn a_refused_upkeep_post_is_tried_again() {
@@ -3486,7 +3486,7 @@ mod tests {
 
     /// While a topology read again waits for the scheduler, an application of `task.*` that does
     /// not take it says no frame worker over its levels: the application that takes it says them
-    /// (`core.md` amendment 118 point 2 (c)).
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 118 point 2 (c)).
     #[test]
     fn a_waiting_reread_is_not_told_over() {
         let harness = harness();
@@ -3508,7 +3508,7 @@ mod tests {
 
     /// A rereading taken after one the scheduler refused, its facts not pushed yet (the passage
     /// full): its state is in the pump alone, the shared one still says the refusal; an
-    /// application of `task.*` meanwhile says no frame worker over its facts (`core.md`
+    /// application of `task.*` meanwhile says no frame worker over its facts (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
     /// amendment 118 point 2 (c)).
     #[test]
     fn facts_read_again_after_a_refusal_are_not_told_over() {
@@ -3527,7 +3527,7 @@ mod tests {
 
     /// A topology read again that the scheduler refused may wait for ever: an application of
     /// `task.*` meanwhile says the frame workers on the topology the scheduler runs on
-    /// (`core.md` amendment 118 point 2 (c)).
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 118 point 2 (c)).
     #[test]
     fn a_refused_reread_lets_the_frame_workers_be_told() {
         let harness = harness();
@@ -3544,7 +3544,7 @@ mod tests {
     }
 
     /// A rereading of the same machine leaves the frame workers of `cpu.levels` as they are: its
-    /// facts carry the workers the scheduler placed, never 0 for a while (`core.md` amendment
+    /// facts carry the workers the scheduler placed, never 0 for a while (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
     /// 118 point 2).
     #[test]
     fn a_reread_of_the_same_machine_keeps_the_frame_workers() {
@@ -3569,7 +3569,7 @@ mod tests {
     const SETTLE_MS: u64 = 600;
 
     /// A topology read again reaches the scheduler of a host with a conductor only once its facts
-    /// are resolved and settled (`core.md` amendment 30 point 2 (c), (f)): the rereading reads a
+    /// are resolved and settled (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30 point 2 (c), (f)): the rereading reads a
     /// machine of one unit more than the one the scheduler runs on (fed by the aid of the pump),
     /// whose facts give means back and wait `setting.fact_settle_ms`; the scheduler takes the
     /// topology read only then. The workers written, so that a machine of one more unit makes no
@@ -3734,7 +3734,7 @@ mod tests {
     }
 
     /// The return of a lot of the main track that posts the pump of the scheduler allocates
-    /// nothing: a task of fixed payload, its flag exchanged (`core.md` amendment 30 point 2
+    /// nothing: a task of fixed payload, its flag exchanged (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30 point 2
     /// (e), (f)); measured on a warm return, the pump of the first ended.
     #[test]
     fn the_upkeep_post_allocates_nothing() {
@@ -3817,7 +3817,7 @@ mod tests {
 
     /// The passes of the sorter the facade makes — at the return of a lot of service, at the end
     /// of a cycle at rest, at the look before a wait — and the word of the wait an emitter reads
-    /// allocate nothing once the ring of the topic is made (`core.md` amendment 64 point 5,
+    /// allocate nothing once the ring of the topic is made (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 64 point 5,
     /// amendment 66). Fault posed: a table made again at each pass → counted.
     #[test]
     fn the_passes_of_the_facade_allocate_nothing_once_the_ring_is_made() {
@@ -3885,7 +3885,7 @@ mod tests {
 
     /// In play, an emitter of events on another thread costs the conductor no cycle: the
     /// conductor waits less than an interval at each of its waits, and sorts at its end of
-    /// cycle, so that no emitter wakes it (`core.md` amendment 66); every event is sorted all the
+    /// cycle, so that no emitter wakes it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 66); every event is sorted all the
     /// same. Fault posed: the emitter that wakes the conductor whenever it waits → woken for
     /// events, a cycle each.
     #[test]
@@ -3936,7 +3936,7 @@ mod tests {
     /// Without a worker of service, the conductor plays the tasks of the service itself, between
     /// its cycle and its wait; what one of them emits on its thread — `task.workers.changed`, as
     /// the pump of the scheduler tells it — wakes nobody: the conductor looks at the events once
-    /// more before it waits, and does not wait past their pass (`core.md` amendment 66). A read
+    /// more before it waits, and does not wait past their pass (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 66). A read
     /// of the topic that waits, the conductor at rest, is served with the event before its
     /// deadline. Fault posed: no look at the events before the wait → the conductor waits for a
     /// wake alone, the read answered at its deadline without its event; seen with the whole
@@ -4107,7 +4107,7 @@ mod tests {
     /// The drain of the stop, while a lot is out and an emitter on another thread keeps the mark
     /// « something waits for the sorter » raised, waits between its turns: the pass due is made
     /// at the look before the wait, never asked of a cycle that the drain does not run
-    /// (`core.md` amendment 66). Fault posed: the look before the wait that asks a cycle for a
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 66). Fault posed: the look before the wait that asks a cycle for a
     /// pass due → each turn of the drain skips its wait, a core at work until the lot is back.
     #[test]
     fn a_stop_with_a_lot_out_and_events_waiting_never_turns_empty() {
@@ -4256,7 +4256,7 @@ mod tests {
     /// A wait until an instant at rest, while the interval of the last pass runs, is said to the
     /// emitters as it is: an event emitted just after the look before that wait, when the wait
     /// ends past an interval from it, wakes the conductor, so that the event is sorted within
-    /// an interval at rest (`core.md` amendment 66 point 6). Fault posed: the word « not
+    /// an interval at rest (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 66 point 6). Fault posed: the word « not
     /// waiting » for a wait that ends within an interval of the end of the interval of the last
     /// pass → no wake, the event sorted at the end of the wait, past an interval.
     #[test]
@@ -4339,7 +4339,7 @@ mod tests {
     /// A panic of a node of the template of the main track stops the engine: the run that
     /// failed on it, given back to the facade by the conductor, tells `engine.stopped_on_panic`
     /// with the source `template_node` and asks the stop on the panic; a run of another track,
-    /// or one that failed on another fault, asks nothing (`core.md` amendment 25 point 278 (n),
+    /// or one that failed on another fault, asks nothing (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 278 (n),
     /// amendment 30 point 5).
     #[test]
     fn engine_stops_in_order_on_a_template_node_panic() {
@@ -4378,7 +4378,7 @@ mod tests {
     /// A panic of a node of the template of the graph of an image of an output stage stops the
     /// engine as one of the main track does: `engine.stopped_on_panic` says the source
     /// `template_node`, and the stop on the panic is asked; a panic of the image is never
-    /// swallowed (DEC-090, `core.md` amendment 25 point 278 (n)).
+    /// swallowed (DEC-090, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 278 (n)).
     #[test]
     fn engine_stops_on_a_template_node_panic_of_an_image() {
         let mut harness = harness();
@@ -4402,7 +4402,7 @@ mod tests {
 
     /// A panic of a system of the main track under `task.panic.on_system = stop` stops the
     /// engine: its run failed on it, `engine.stopped_on_panic` says the source `system`, of the
-    /// application (`core.md` amendment 25 point 278 (n), amendment 30 point 5).
+    /// application (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 278 (n), amendment 30 point 5).
     #[test]
     fn engine_stops_in_order_on_a_system_panic_when_on_system_is_stop() {
         let mut harness = harness();
@@ -4432,7 +4432,7 @@ mod tests {
     /// A panic of a worker under `task.panic.on_system = stop` wakes the conductor at rest, and
     /// its next look at what the main track waits for reads it and stops the engine: told once,
     /// from a worker, the stop on the panic asked; a look after reads nothing more. No lot comes
-    /// back, so that the pump of the scheduler is never posted (`core.md` amendment 55, decision
+    /// back, so that the pump of the scheduler is never posted (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 55, decision
     /// of the maintainer of 2026-12-10). Faults posed: the panic not read at the look → nothing
     /// told; no wake for a panic → the conductor asleep is never woken.
     #[test]
@@ -4510,7 +4510,7 @@ mod tests {
 
     /// The body of a compilation and of an application that panic still end: the compilation
     /// posts its end (`task.job_panicked`), gives its recipe back and raises `COMPILED`; the
-    /// application gives the state back, and the stop returns (`core.md` amendment 35 point 3
+    /// application gives the state back, and the stop returns (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 3
     /// (e)).
     #[test]
     fn a_job_that_ends_badly_still_ends() {
@@ -4915,7 +4915,7 @@ mod tests {
     }
 
     /// Two births asked before the recipe of the launch — the host builds no graph — are both
-    /// answered refused: the first refused never leaves the next one waiting (`core.md`
+    /// answered refused: the first refused never leaves the next one waiting (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
     /// amendment 59).
     #[test]
     fn births_asked_before_the_launch_are_all_answered() {
@@ -4944,7 +4944,7 @@ mod tests {
     }
 
     /// A birth a lot refused before it ran gives back untouched — no place, no refusal — goes
-    /// with the next lot of the main track, never said refused (`core.md` amendment 59).
+    /// with the next lot of the main track, never said refused (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     #[test]
     fn a_birth_given_back_untouched_goes_again() {
         let mut harness = harness();
@@ -4977,7 +4977,7 @@ mod tests {
     /// A world held at its birth is compared once with the registry: a mode of authority its
     /// track resolves that is not the one its graphs were compiled for — a value written before
     /// it was held — makes its recipe due at the next node S3, as a count of passes moved since
-    /// its target was copied would (`core.md` amendment 59).
+    /// its target was copied would (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     #[test]
     fn a_world_held_at_its_birth_is_compared_once() {
         let mut harness = harness();
@@ -4996,7 +4996,7 @@ mod tests {
     }
 
     /// A preparation whose post the scheduler refuses for a while gives its birth back: it is
-    /// prepared at the next post, never lost (`core.md` amendment 59).
+    /// prepared at the next post, never lost (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     #[test]
     fn a_preparation_refused_for_a_while_is_posted_again() {
         let mut harness = harness();
@@ -5022,7 +5022,7 @@ mod tests {
     }
 
     /// The births a lot of the main track carried, back without the host, are answered — the
-    /// world born, not held — and nothing is kept for them (`core.md` amendment 59).
+    /// world born, not held — and nothing is kept for them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     #[test]
     fn births_back_without_the_host_are_answered() {
         let mut harness = harness();
@@ -5046,7 +5046,7 @@ mod tests {
     }
 
     /// A removal asked twice before it ends is handed to one lot and answered once; ended, it may
-    /// be asked again (`core.md` amendment 59).
+    /// be asked again (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     #[test]
     fn a_close_asked_twice_is_answered_once() {
         let mut harness = harness();
@@ -5073,7 +5073,7 @@ mod tests {
 
     /// A birth a lot of the main track brings back without the host, and without having
     /// reached node S2 — no place, no refusal — goes with the next lot, never said refused
-    /// (`core.md` amendment 59).
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     #[test]
     fn a_birth_back_untouched_without_the_host_goes_again() {
         let mut harness = harness();
@@ -5090,7 +5090,7 @@ mod tests {
     }
 
     /// A track born in a lot back without the host holds its name: a birth asked under that
-    /// name is refused (`core.md` amendment 59).
+    /// name is refused (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     #[test]
     fn a_name_born_without_the_host_is_taken() {
         let mut harness = harness();
@@ -5119,7 +5119,7 @@ mod tests {
 
     /// A removal a lot brings back neither accepted nor refused — a lot that never reached the
     /// look of the conductor — is handed to the next lot, never left asked for ever
-    /// (`core.md` amendment 59).
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     #[test]
     fn a_removal_back_unlooked_at_goes_again() {
         let mut harness = harness();
@@ -5134,7 +5134,7 @@ mod tests {
     }
 
     /// The removals of tracks the conductor said while the host was lent are said in the order
-    /// it said them (`core.md` amendment 59).
+    /// it said them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     #[test]
     fn removals_are_said_in_their_order() {
         let mut harness = harness();

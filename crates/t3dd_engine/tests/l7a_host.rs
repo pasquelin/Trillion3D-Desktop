@@ -658,7 +658,7 @@ fn build_settings_read_and_refused_on_write() {
 }
 
 /// A host without frames whose project writes `idle` for its workers of service: under the
-/// systems of Apple, the floor of the class (`task.service_class_floor`, `ordonnanceur.md`
+/// systems of Apple, the floor of the class (`task.service_class_floor`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
 /// amendment 64), which holds for every kind of host there, lifts them to `economy`; elsewhere
 /// the class written is the class asked. Fault seen failing: the floor read from whether the
 /// host plays images — a host of the kind tool kept `idle`.
@@ -688,7 +688,7 @@ fn a_host_without_frames_lifts_a_written_idle_to_the_floor() {
 }
 
 /// A class of service written below its floor is lifted to it: the answer says so and names
-/// the floor and its value (`setting.masked`, REG-14, `reglages.md` amendment 45); a class at
+/// the floor and its value (`setting.masked`, REG-14, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` amendment 45); a class at
 /// or above the floor answers without warning; a floor written above the class set says that
 /// it outweighs it (`setting.outweighs`). The floor is written by the project, so that the
 /// test reads the same on every system.
@@ -904,7 +904,7 @@ fn a_thread_that_ends_at_rest_leaves_the_loop_at_rest() {
     let before = counts_at_rest(&served.state, "the rest of the loop");
     // A thread that makes its ring and ends without a record, as a worker of a host stopped
     // earlier that ends late, at a rest of the host that runs now: its end marks its ring,
-    // wakes nothing, and the loop rests on (`core.md` amendment 35 point 13).
+    // wakes nothing, and the loop rests on (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 13).
     let ending = std::thread::spawn(|| {
         t3dd_journal::register_current_thread()
             .ok()
@@ -1757,7 +1757,7 @@ fn registry_ends_on_facade_thread() {
     let _alone = alone();
     let project = Project::new(None);
     let host = project.launch(&[], &[]);
-    // The waited workers of the service family (`ordonnanceur.md` amendment 42) rest as those of
+    // The waited workers of the service family (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 42) rest as those of
     // service do; read at the last moment the scheduler is reachable, as the serve stops it.
     let counts = host.scheduler().worker_counts();
     let service_workers = counts.service + counts.waited;
@@ -1818,7 +1818,7 @@ fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
     );
     assert!(posted.is_ok(), "{posted:?}");
     // Read at the last moment the scheduler is held here: the waited workers of the service
-    // family (`ordonnanceur.md` amendment 42) rest as those of service do.
+    // family (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 42) rest as those of service do.
     let counts = scheduler.worker_counts();
     let service_workers = counts.service + counts.waited;
     drop(scheduler);

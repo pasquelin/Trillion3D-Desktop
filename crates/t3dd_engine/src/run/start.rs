@@ -307,7 +307,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     // any module reads the facts or the main world is made (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49
     // point 3). Frame workers the person gives in `cpu.levels` (one level at least with
     // `frame_workers` above 0) win: none is written; levels given without them are filled, on
-    // those levels (`LevelsGiven`, core.md amendment 118 point 2 (d)).
+    // those levels (`LevelsGiven`, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 118 point 2 (d)).
     let levels_given = LevelsGiven::of(&given);
     let frame_units = match levels_given {
         LevelsGiven::WithFrameWorkers => None,
@@ -404,7 +404,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     // included — is read at the first cycle of the conductor.
     let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
     // The pump of the scheduler: a task of the service, posted at the return of the lots of
-    // service of the main track (`core.md` amendment 30 point 2 (c)).
+    // service of the main track (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30 point 2 (c)).
     let upkeep = crate::tasks::upkeep::start_pump(PumpParts {
         commands: &commands,
         scheduler: &scheduler,
@@ -462,7 +462,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         },
     );
     let mut world = main_world(&types, &rules)?;
-    // The costs of the propagation on this machine, every main world propagating (`ecs.md`
+    // The costs of the propagation on this machine, every main world propagating (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
     // amendment 27 point 6): the measure the process keeps, or one posted on the workers of the
     // frame now, off every step.
     let measure =
@@ -569,7 +569,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     services.events = Some(FacadeSorter { sorter, rest });
     // Every world born on a track of its own is made with the rules of the main world, on a
     // track of the step mode of the main track, at its rate unless the birth asks another
-    // (`core.md` amendment 59).
+    // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     if let Some(asks) = t3dd_command::published::<Arc<TrackAsks>>(&commands) {
         let unnamed = t3dd_collections::intern(UNNAMED_TRACK_NAME)
             .map_err(|refused| error::part("the tracks born", &refused))?;

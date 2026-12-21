@@ -1,4 +1,4 @@
-//! The settings of `t3dd_command` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4; core.md §9):
+//! The settings of `t3dd_command` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4; docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §9):
 //! `t3dd_settings` depends on `t3dd_command`, so the facade declares them, in its own sets,
 //! each default and each bound named by the constants `t3dd_command` publishes for them.
 //! `CommandCoreSettings` gathers them; its values become `CommandSettingsValues` at the
