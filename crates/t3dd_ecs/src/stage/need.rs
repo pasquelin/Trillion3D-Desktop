@@ -257,7 +257,9 @@ impl<'s> NeedBuild<'s> {
     /// The parameter may narrow, at a plan, the query that gives the blocks of the node to a
     /// window of its rows (`NeedPlan::narrow_rows`): the node keeps the ranks of the archetypes
     /// of that query in a vector of its own, written only when the query sums its archetypes
-    /// again. Refused, once every parameter is built, to a system whose blocks no query gives
+    /// again. Refused, once every parameter is built, to a system whose blocks no query gives,
+    /// and to one a parameter of which reads the rows per block of the plan (`want_block_runs`):
+    /// its outputs are by block of the plan, its tasks by block of the window
     /// (`ecs.declaration_refused`). A system whose parameters do not ask pays nothing.
     pub fn want_row_window(&mut self) {
         self.row_window = true;
@@ -387,7 +389,8 @@ impl NeedPlan<'_> {
 
     /// Narrows the query that gives the blocks of the node (its first query) to `len` of its rows
     /// from the rank `start` in its order — archetypes in their order of creation, then their
-    /// groups by key, then their rows, the same for any size of block — for this run: `start` is
+    /// groups by key, then their rows, the same for any size of block — for this run; the rows are counted before the filters of
+    /// rows of the query, which then apply inside the window. `start` is
     /// taken modulo the rows of the query, and the window runs on past its last row to its first,
     /// one lap at most. The node finds the window after the plans of all its parameters: it plans
     /// the blocks the window touches and no other, and each task walks its range of them, the

@@ -191,6 +191,39 @@ impl<'w> SystemNeed for Undeclared<'w> {
     }
 }
 
+/// A parameter that reserves an output per block of the plan.
+struct PerBlock<'w>(PhantomData<&'w ()>);
+
+impl<'w> SystemNeed for PerBlock<'w> {
+    type State = ();
+    type Item<'a, 'b>
+        = PerBlock<'a>
+    where
+        'b: 'a;
+
+    fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
+        need.want_block_runs();
+        Ok(())
+    }
+
+    fn fetch<'a, 'c: 'a, 'b: 'c>(
+        _state: &'a Self::State,
+        _ctx: &'a RunCtx<'c, 'b>,
+    ) -> Result<Self::Item<'a, 'b>, EcsError> {
+        Ok(PerBlock(PhantomData))
+    }
+}
+
+/// A system that reserves an output per block and asks a window: refused at its building.
+#[system(module = "window", always)]
+fn window_with_outputs(
+    mut served: Query<'_, &mut Served>,
+    _output: PerBlock<'_>,
+    _window: Window<'_, 6>,
+) -> Result<(), EcsError> {
+    served.for_each(|mut served| served.0 += 1)
+}
+
 /// Serves each row of its window once.
 #[system(module = "window", always)]
 fn serve(mut served: Query<'_, &mut Served>, _window: Window<'_, 0>) -> Result<(), EcsError> {
@@ -592,14 +625,16 @@ fn the_window_of_a_plan_allocates_nothing() -> Outcome {
 }
 
 #[test]
-fn a_window_without_a_query_is_refused_at_the_building() -> Outcome {
+fn a_window_with_nothing_to_narrow_or_an_output_per_block_is_refused_at_the_building() -> Outcome {
     let mut world = TestWorld::new(&[&WINDOW_TYPES], &[], &machine::rules())?;
-    let refused = world
-        .run_alone_at(&WINDOW_WITHOUT_QUERY, NodeRank(0))
-        .err()
-        .ok_or("built")?;
-    assert_eq!(refused.code(), t3dd_ecs::codes::DECLARATION_REFUSED);
-    assert!(refused.to_string().contains("window"), "{refused}");
+    for (decl, why) in [
+        (&WINDOW_WITHOUT_QUERY, "has no query"),
+        (&WINDOW_WITH_OUTPUTS, "output per block"),
+    ] {
+        let refused = world.run_alone_at(decl, NodeRank(0)).err().ok_or("built")?;
+        assert_eq!(refused.code(), t3dd_ecs::codes::DECLARATION_REFUSED);
+        assert!(refused.to_string().contains(why), "{refused}");
+    }
     Ok(())
 }
 

@@ -17,6 +17,11 @@ use crate::registry::ArchetypeId;
 use crate::registry::error::EcsError;
 use crate::storage::LayoutsGuard;
 
+/// Fixed (structure): the stretches a window makes of a line it runs on past the end of: up to
+/// the end, then from the start. The blocks of a range of the window, and the rows of the block
+/// it started in and comes back to, are never in more.
+const STRETCHES: usize = 2;
+
 /// One archetype the query that gives the blocks of a node matched, in the order of the query,
 /// with the ranks, in that order, past its last block and past its last row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,7 +49,7 @@ pub(crate) struct RowCut {
 impl RowCut {
     /// The ranks of the plan of the query the blocks `blocks` of the window are, in one or two
     /// stretches: the second when the range runs past the last block of the plan.
-    pub(crate) fn plan_ranks(&self, blocks: Range<u32>) -> [Range<u32>; 2] {
+    pub(crate) fn plan_ranks(&self, blocks: Range<u32>) -> [Range<u32>; STRETCHES] {
         let start = self.first.saturating_add(blocks.start);
         let end = self.first.saturating_add(blocks.end);
         if start >= self.blocks {
@@ -59,7 +64,7 @@ impl RowCut {
 
     /// The rows of the block of rank `rank` in the plan of the query, of `rows` rows, that the
     /// window keeps: one stretch, or two when the window ran on to the block it started in.
-    pub(crate) fn rows_of(&self, rank: u32, rows: u32) -> [Range<u32>; 2] {
+    pub(crate) fn rows_of(&self, rank: u32, rows: u32) -> [Range<u32>; STRETCHES] {
         match (rank == self.first, rank == self.last) {
             (true, true) if self.from < self.to => [self.from..self.to, 0..0],
             (true, true) => [0..self.to, self.from..rows],

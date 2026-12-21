@@ -615,12 +615,17 @@ const WITHOUT_BLOCKS_REFUSED: &str = "a system that changes the structure is not
 /// (`NeedBuild::want_row_window`), with what to do instead.
 const WINDOW_WITHOUT_QUERY: &str = "a window of rows narrows the first query of a system, and this system has no query: give it the query the window narrows";
 
+/// Why a system one parameter of which reads the rows per block of the plan
+/// (`NeedBuild::want_block_runs`) is refused a window of rows, with what to do instead.
+const WINDOW_WITH_BLOCK_RUNS: &str = "a window of rows is refused to a system that reserves an output per block of its query: the blocks of its tasks would be those of the window; write the output in another system";
+
 /// Builds the system of body `B` for `setup`: what `#[system]` writes as its `build`.
 ///
 /// # Errors
 ///
 /// A parameter cannot be built, two contradict each other (`ecs.access_contradiction`), a
-/// parameter asks a call without blocks of a system that changes the structure
+/// parameter asks a call without blocks of a system that changes the structure, or a window of
+/// rows of a system without a query or that reserves an output per block
 /// (`ecs.declaration_refused`), or
 /// its accesses, the shape of its queries or what it touches break the rules of its classes
 /// (`ecs.cosmetic_read_by_predicted`, `ecs.cosmetic_write_refused`,
@@ -657,6 +662,14 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         return Err(EcsError::DeclarationRefused {
             ty: decl.name,
             reason: WINDOW_WITHOUT_QUERY,
+        });
+    }
+    // The outputs reserved by block of the whole plan are named by the ranks of that plan, and
+    // the blocks of a task are then those of the window: what a task writes would be lost.
+    if row_window && block_runs {
+        return Err(EcsError::DeclarationRefused {
+            ty: decl.name,
+            reason: WINDOW_WITH_BLOCK_RUNS,
         });
     }
     // What it touches is set before its classes are checked: they read it.

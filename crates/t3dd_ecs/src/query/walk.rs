@@ -724,7 +724,6 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
     where
         V: for<'r, 'c> FnMut(&'r mut D::Chunks<'c>, Range<usize>, bool, &'r [EntityHandle], u32),
     {
-        let walker = self;
         let (state, walk, cut, layout_changes) =
             (self.state, self.walk, self.cut, self.layout_changes);
         // The archetypes wholly before the range are passed over by halves in the ranks of the
@@ -741,7 +740,7 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
             if first <= blocks.start
                 || count == 0
                 || (walk.group.is_some() && !matched.grouped)
-                || !walker.archetype_kept(archetype)
+                || !self.archetype_kept(archetype)
             {
                 continue;
             }
@@ -769,7 +768,7 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
                     .chunk_entities(archetype, block)
                     .and_then(|entities| {
                         for keep in kept.into_iter().filter(|keep| !keep.is_empty()) {
-                            walker.chunk(
+                            self.chunk(
                                 &mut columns,
                                 (ChunkAt { archetype, block }, plan_rank),
                                 (rows, keep),
