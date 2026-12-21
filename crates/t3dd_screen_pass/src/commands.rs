@@ -37,8 +37,7 @@ mod set {
         pub rows: Vec<StatusRow>,
     }
 
-    /// The pipelines of the final pass: one line per profile and format, whether it draws, and why
-    /// it does not.
+    /// The pipelines of the final pass, by profile and format: ready or not, and why.
     #[command(name = "screen_pass.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn screen_pass_status(
         _args: &NoArgs,

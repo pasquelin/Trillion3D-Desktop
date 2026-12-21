@@ -3515,6 +3515,7 @@ dependencies = [
  "t3dd_reflect",
  "t3dd_render_graph",
  "t3dd_scene",
+ "t3dd_screen_pass",
  "t3dd_settings",
  "t3dd_shader",
  "t3dd_tasks",
