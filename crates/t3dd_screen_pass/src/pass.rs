@@ -192,7 +192,11 @@ impl FinalPass {
             ToneCurve::Neutral => FLAG_NEUTRAL_CURVE,
             ToneCurve::None => 0,
         };
-        let dither = if self.shared.dithers() { FLAG_DITHER } else { 0 };
+        let dither = if self.shared.dithers() {
+            FLAG_DITHER
+        } else {
+            0
+        };
         curve | dither
     }
 

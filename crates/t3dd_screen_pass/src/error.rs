@@ -62,11 +62,9 @@ impl fmt::Display for ScreenPassError {
             Self::NotReady => {
                 f.write_str("the output has no surface yet, or its pipeline is not made yet")
             }
-            Self::FormatUnserved { format } => write!(
-                f,
-                "the final pass writes no output in {}",
-                format.as_str()
-            ),
+            Self::FormatUnserved { format } => {
+                write!(f, "the final pass writes no output in {}", format.as_str())
+            }
             Self::ColorSpaceUnserved { color_space } => write!(
                 f,
                 "the final pass reads no source in {color_space}: a known linear space is needed"

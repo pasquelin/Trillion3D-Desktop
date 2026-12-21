@@ -3,6 +3,7 @@
 //! PF.20), on the reference device: what it declares, when it records, what it pushes, the pipelines
 //! it asks. Each says the fault that turns it red. What the shader writes is held by the sealed tests.
 
+use core::mem::offset_of;
 use std::sync::Arc;
 
 use t3dd_base::test_support::{allocations_of, handle_at, name_key};
@@ -15,7 +16,9 @@ use t3dd_gpu::{
 };
 use t3dd_platform::WindowId;
 use t3dd_present::test_support::set_final;
-use t3dd_present::{DRAWN_OUTPUT, FinalProfile, OutputCounters, OutputShared, SDR_FORMATS, ToneCurve};
+use t3dd_present::{
+    DRAWN_OUTPUT, FinalProfile, OutputCounters, OutputShared, SDR_FORMATS, ToneCurve,
+};
 use t3dd_render_graph::nodes_by_hand::{CURRENT, image_by_hand, input_by_hand, play_by_hand};
 use t3dd_render_graph::{
     CardObject, ContributionId, Footprint, FootprintSource, ImportedTexture, OutputExtent,
@@ -30,8 +33,10 @@ use crate::error::ScreenPassError;
 use crate::pass::{FINAL_PASS, ScreenPassPlan, ScreenSource, SourceExtent, SourceSpace, push_of};
 use crate::pipelines::{Supply, Unavailable};
 use crate::reference::neutral_curve;
-use crate::shaders::FLAG_EXACT_READ;
-use crate::shaders::generated::FinalPassPush;
+use crate::shaders::generated::{
+    FinalPassPush, SCREEN_PASS_FINAL_BGRA8, SCREEN_PASS_FINAL_RGBA8, SCREEN_PASS_FINAL_RGBA16F,
+};
+use crate::shaders::{FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE};
 use crate::state::ScreenPass;
 
 /// Fixed (test): the size of the output of the tests.
@@ -289,7 +294,10 @@ struct Shown<'a> {
 impl Shown<'_> {
     /// Plays one image: what it decided for the final pass.
     fn play(&self) -> Option<PassDecision> {
-        assert!(play_by_hand(&self.image, &self.rig.device), "the image left");
+        assert!(
+            play_by_hand(&self.image, &self.rig.device),
+            "the image left"
+        );
         let position = self
             .image
             .form()
@@ -375,7 +383,11 @@ fn a_curve_changed_creates_no_pipeline() {
     let shown = rig.image();
     let _ = shown.play();
     set_final(&rig.output, ToneCurve::None, true);
-    assert_eq!(shown.play(), RECORDED, "the same form draws the other curve");
+    assert_eq!(
+        shown.play(),
+        RECORDED,
+        "the same form draws the other curve"
+    );
     let _ = rig.serve(&mut given);
     assert_eq!(given.asked.len(), asked);
     assert_eq!(rig.plan().pipeline, before);
@@ -431,7 +443,10 @@ fn a_source_smaller_than_the_window_fills_it() {
             let half_step = 0.5 * push.source_scale[axis];
             assert!((at(0) - half_step).abs() <= NEAR, "from its first edge");
             let last = at(SIZE[axis] - 1);
-            assert!((last + half_step - side).abs() <= NEAR * side, "to its last edge");
+            assert!(
+                (last + half_step - side).abs() <= NEAR * side,
+                "to its last edge"
+            );
         }
     }
     assert_eq!(pushed(SIZE).flags & FLAG_EXACT_READ, FLAG_EXACT_READ);
@@ -516,7 +531,9 @@ fn no_final_pipeline_is_created_after_the_loading() {
     let rig = Rig::unserved();
     let mut given = Given::all(&rig.device);
     let _ = rig.serve(&mut given);
-    let sdr = AxisValues(u64::from(t3dd_base::saturated_u32(FinalProfile::Sdr.rank())));
+    let sdr = AxisValues(u64::from(t3dd_base::saturated_u32(
+        FinalProfile::Sdr.rank(),
+    )));
     assert!(given.asked.iter().all(|(_, values)| *values == sdr));
     assert_eq!(given.asked.len(), SDR_FORMATS.len());
     given.loading_done = true;
@@ -547,4 +564,112 @@ fn a_source_not_in_linear_light_is_refused() {
     );
     // The name of the output is still free.
     assert_eq!(rig.plan().declare(&mut set, source), Ok(()));
+}
+
+/// The block of pushed data and the flags are those of the Slang source, in its order; the recipes are
+/// those of the manifest, one for each format an output of the standard range may take. Fault to be seen:
+/// two fields exchanged on one side alone.
+#[test]
+fn the_block_follows_its_slang_source() {
+    let source = include_str!("../shaders/final_pass.slang");
+    let block = source
+        .split_once("struct FinalPassPush\n{")
+        .and_then(|(_, after)| after.split_once("};"))
+        .map(|(block, _)| block)
+        .unwrap_or_else(|| panic!("the source declares its block"));
+    let declared: Vec<(&str, &str)> = block
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix(';')?.split_once(' '))
+        .collect();
+    let mirrored = [
+        (
+            "float4",
+            "to_srgb_red",
+            offset_of!(FinalPassPush, to_srgb_red),
+        ),
+        (
+            "float4",
+            "to_srgb_green",
+            offset_of!(FinalPassPush, to_srgb_green),
+        ),
+        (
+            "float4",
+            "to_srgb_blue",
+            offset_of!(FinalPassPush, to_srgb_blue),
+        ),
+        (
+            "float2",
+            "source_scale",
+            offset_of!(FinalPassPush, source_scale),
+        ),
+        (
+            "uint2",
+            "source_size",
+            offset_of!(FinalPassPush, source_size),
+        ),
+        ("uint", "source", offset_of!(FinalPassPush, source)),
+        ("uint", "sampler", offset_of!(FinalPassPush, sampler)),
+        ("uint", "flags", offset_of!(FinalPassPush, flags)),
+        (
+            "float",
+            "paper_white",
+            offset_of!(FinalPassPush, paper_white),
+        ),
+    ];
+    assert_eq!(declared, mirrored.map(|(sort, field, _)| (sort, field)));
+    let mut end = 0;
+    for (sort, field, at) in mirrored {
+        assert_eq!(at, end, "{field}");
+        let parts = sort.trim_start_matches(char::is_alphabetic);
+        end += size_of::<u32>() * parts.parse::<usize>().unwrap_or(1);
+    }
+    assert_eq!(end, size_of::<FinalPassPush>());
+    assert_eq!(end, 80, "the bytes the specification counts");
+
+    let flags = [
+        ("FLAG_NEUTRAL_CURVE", FLAG_NEUTRAL_CURVE),
+        ("FLAG_EXACT_READ", FLAG_EXACT_READ),
+        ("FLAG_DITHER", FLAG_DITHER),
+    ];
+    for (name, bit) in flags {
+        assert!(
+            source.contains(&format!("static const uint {name} = {bit};")),
+            "{name}"
+        );
+    }
+    let ranks = FinalProfile::ALL.iter().map(|profile| {
+        let name = profile.name().to_ascii_uppercase();
+        format!("#define PROFILE_{name} {}\n", profile.rank())
+    });
+    for rank in ranks {
+        assert!(source.contains(&rank), "{rank}");
+    }
+
+    let manifest = include_str!("../shaders/manifest.toml");
+    let recipes = [
+        &SCREEN_PASS_FINAL_BGRA8,
+        &SCREEN_PASS_FINAL_RGBA8,
+        &SCREEN_PASS_FINAL_RGBA16F,
+    ];
+    for recipe in recipes {
+        let format = target_of(recipe).as_str();
+        let (_, after) = manifest
+            .split_once(&format!("name = \"{}\"", recipe.name))
+            .unwrap_or_else(|| panic!("the manifest declares {}", recipe.name));
+        let declared = after.split("[[recipe]]").next().unwrap_or_default();
+        assert!(
+            declared.contains(&format!("targets = {{ colors = [\"{format}\"] }}")),
+            "{} writes {format}",
+            recipe.name
+        );
+        assert_eq!(declared.contains("axes = "), !recipe.axes.is_empty());
+    }
+    for format in SDR_FORMATS {
+        assert!(
+            recipes
+                .iter()
+                .any(|recipe| recipe.axes.is_empty() && target_of(recipe) == format),
+            "a recipe of the standard range writes {format:?}"
+        );
+    }
 }
