@@ -2,7 +2,7 @@
 Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 
 **`t3dd_gpu_kernels` n'a pas de script de build** (DEC-094) : ses noyaux sont compilés par
-l'outillage de `shaders-et-pipelines.md` (la même voie que tous les shaders du moteur), et la
+l'outillage de `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` (la même voie que tous les shaders du moteur), et la
 crate n'embarque que leurs artefacts et leur forme ; si ce design-là exige un script de build,
 il le justifie chez lui.
 
@@ -53,7 +53,7 @@ montre une image d'essai dans une fenêtre sur la machine de mesure, il faut, de
 3. `gpu-L4` (les surfaces) ;
 4. `metal-L1` : `p2-image-d-essai` tourne sur Metal, hors écran.
 
-Puis, de `presentation.md` : la fenêtre (`t3dd_platform`), le fil de présentation et l'exemple
+Puis, de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` : la fenêtre (`t3dd_platform`), le fil de présentation et l'exemple
 `p2-fenetre`, qui présente la mire par `GpuSurface::present`. **Six lots de ce design** (dont un
 en parallèle dès le départ), **aucun shader requis**, parce que la mire entre dans l'image de
 la couche par le chemin `copy` : envoyée, effacée et **copiée** (une copie d'encodeur de copie,
@@ -62,7 +62,7 @@ et tenues par `metal-L1` : la couche est réglée avec `framebufferOnly` faux (A
 coûte, `bench/gpu-presentation-copie` le chiffrera), et l'image de sortie a **le même format de
 pixels** et le même nombre d'échantillons que la couche (elle est créée au format de la couche).
 Le premier triangle demande en plus `gpu-L6`, `gpu-L7`, `metal-pont-L2`, `metal-L2` et le
-premier lot de `shaders-et-pipelines.md` ; il permet aussi le chemin `compose`, qui rend à la
+premier lot de `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` ; il permet aussi le chemin `compose`, qui rend à la
 couche son réglage le plus rapide.
 
 **Les deux autres réalisations suivent le même contrat, lot par lot** : `vulkan-pont-L1` et

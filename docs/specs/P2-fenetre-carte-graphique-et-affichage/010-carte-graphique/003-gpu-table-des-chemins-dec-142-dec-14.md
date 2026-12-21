@@ -28,7 +28,7 @@ où la ligne dit « à mesurer ici ».
 | pilotage niveau 1 (T-GPU-11) | exécution indirecte à compte | dessin indirect à compte ; sinon multiple sans compte, zéros GPU | Metal 4 : tampon indirect encodé par le GPU, plage lue à une adresse GPU (A8) ; **Metal 3** : le même tampon, plage lue dans un tampon à un décalage, 16 384 commandes au plus par plage, une plage par tranche (A11) | kit | dessin indirect seul | boucle de dessins indirects | Metal 4 et Metal 3 : à mesurer ici (B-GPU-6) ; conçu sans être mesuré ailleurs | `gpu.indirect.max_level` |
 | pilotage niveau 2 (T-GPU-12) | exécution indirecte avec constantes et tampons | commandes générées EXT (changement de shader) | tampon indirect dont chaque commande pose son pipeline (Metal 4 et Metal 3) | kit | absent | niveau 1 | Metal : à mesurer ici (B-GPU-6, partie niveau 2) ; conçu sans être mesuré ailleurs | `gpu.indirect.max_level` |
 | pilotage niveau 3 (T-GPU-12, T-RND-13) | graphes de travail, module `gpu_work_graphs` éteint | `VK_AMDX_shader_enqueue`, expérience seulement | absent | — | absent | niveau 1 ou 2 | conçu sans être mesuré, bloqué sans le matériel | le module `gpu_work_graphs`, puis `gpu.indirect.max_level` |
-| mesh et amplification | modèle 6.5, lancement indirect par exécution indirecte | `VK_EXT_mesh_shader`, indirect à compte | Apple7 ; indirect et dans un tampon indirect : Apple9 | kit | refusé à l'export, nommé (T-WEB-13) | calcul + dessin indirect (P3) | mesh direct : à mesurer ici en P3 (B1 de l'étude du rendu, `renderer.md`) ; indirect **bloqué ici** (Apple8) ; conçu sans être mesuré ailleurs | `gpu.mesh.mode` |
+| mesh et amplification | modèle 6.5, lancement indirect par exécution indirecte | `VK_EXT_mesh_shader`, indirect à compte | Apple7 ; indirect et dans un tampon indirect : Apple9 | kit | refusé à l'export, nommé (T-WEB-13) | calcul + dessin indirect (P3) | mesh direct : à mesurer ici en P3 (B1 de l'étude du rendu, `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md`) ; indirect **bloqué ici** (Apple8) ; conçu sans être mesuré ailleurs | `gpu.mesh.mode` |
 | mémoire de tuile (T-GPU-8) | passes de rendu toujours employées (actions de début et de fin, rejet ; suspension et reprise d'une liste à l'autre, M6) ; GPU à tuiles lu par l'architecture de l'adaptateur (M9) ; pas de relecture locale : les phases deviennent des passes successives | mémoire allouée paresseusement, relecture locale de rendu dynamique | cibles sans mémoire, mélange programmable, shaders de tuile | kit | fusion par l'export si permis | passes séparées | Metal : à mesurer ici (B-GPU-4) ; Vulkan et Direct3D 12 à tuiles : conçus sans être mesurés | `gpu.tile.mode` |
 | alias des transitoires (T-GPU-10) `[alias]` | ressources placées | mémoire liée à un décalage | tas de placement | kit | absent | une ressource par transitoire | Metal : à mesurer ici (B-GPU-5) ; conçu sans être mesuré ailleurs | `gpu.path.force` (`placed`, `off`) |
 | éparse (T-IO-9) `[sparse]` | ressources réservées, paliers lus | liaison éparse | textures éparses (Apple6), éparse à placement (Apple8, Metal 4) | kit | absent | table logicielle (P4) | capacité lue ; chemins en P4 : conçus sans être mesurés en P2 | `gpu.path.force` (`native`, `off`) |
@@ -45,8 +45,8 @@ où la ligne dit « à mesurer ici ».
 | vues multiples, amplification (T-XR-3) `[multiview]` | instanciation de vues | multivue (noyau 1.1) | amplification de sommets (Apple6, 8 au plus) | kit | absent | une passe par vue | capacité lue ; usage P3, conçu sans être mesuré en P2 | `gpu.path.force` (`native`, `off`) |
 | atomiques 64 bits `[atomic64]` | modèle 6.6 | `shaderInt64` et atomiques | complètes dès Apple9 ; min et max sur Apple8, macOS seulement (A1, note 7) | kit | absent | plan B en deux écritures 32 bits (DEC-146) | capacité lue ; conçu sans être mesuré | `gpu.path.force` (`native`, `off`) |
 | progression garantie des fils de calcul `[forward_progress]` | non lue | non lue | Apple11 (A1) | kit | absent | algorithmes sans attente active | capacité lue ; conçu sans être mesuré | `gpu.path.force` (`native`, `off`) |
-| HDR jusqu'à l'écran (T-LAT-12) `[hdr_output]` | espaces de couleur DXGI | `VK_EXT_swapchain_colorspace` | contenu à plage étendue, espace de la couche | kit | selon le navigateur | SDR visible | Metal : vérifié ici à l'écran par `examples/p2-fenetre` (`presentation.md`) ; conçu sans être mesuré ailleurs | `gpu.path.force` (`native`, `off`) |
-| session d'un casque (T-XR-1, amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) `[xr_session]` | `XR_KHR_D3D12_enable` (appareil et file) | `XR_KHR_vulkan_enable` si l'instance d'OpenXR l'a, sinon `XR_KHR_vulkan_enable2` (instance, appareil physique, appareil, famille et rang de la file) | OpenXR ne sert pas sous Apple (DEC-251) ; **visionOS** : les services de composition, F34 (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)), sur l'appareil et, sous Metal 4, la file que la couche impose ; macOS, iOS, iPadOS, tvOS : aucun casque, bloqué par son nom | kit | absent | aucun (le module `xr` reste bloqué) | **bloqué**, pour chaque carte, tant qu'une ligne d'audit que sa fonction engage n'est pas lue (Vulkan : P113, P196, P197, P199, et P202, P203 pour la voie `XR_KHR_vulkan_enable2` ; Direct3D 12 : P113, P196, P197, P200, P201 ; Metal : P204 à P206), puis conçu sans être mesuré, bloqué sans casque | le module `xr` (`presentation.md`) ; rien à forcer |
+| HDR jusqu'à l'écran (T-LAT-12) `[hdr_output]` | espaces de couleur DXGI | `VK_EXT_swapchain_colorspace` | contenu à plage étendue, espace de la couche | kit | selon le navigateur | SDR visible | Metal : vérifié ici à l'écran par `examples/p2-fenetre` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`) ; conçu sans être mesuré ailleurs | `gpu.path.force` (`native`, `off`) |
+| session d'un casque (T-XR-1, amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) `[xr_session]` | `XR_KHR_D3D12_enable` (appareil et file) | `XR_KHR_vulkan_enable` si l'instance d'OpenXR l'a, sinon `XR_KHR_vulkan_enable2` (instance, appareil physique, appareil, famille et rang de la file) | OpenXR ne sert pas sous Apple (DEC-251) ; **visionOS** : les services de composition, F34 (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)), sur l'appareil et, sous Metal 4, la file que la couche impose ; macOS, iOS, iPadOS, tvOS : aucun casque, bloqué par son nom | kit | absent | aucun (le module `xr` reste bloqué) | **bloqué**, pour chaque carte, tant qu'une ligne d'audit que sa fonction engage n'est pas lue (Vulkan : P113, P196, P197, P199, et P202, P203 pour la voie `XR_KHR_vulkan_enable2` ; Direct3D 12 : P113, P196, P197, P200, P201 ; Metal : P204 à P206), puis conçu sans être mesuré, bloqué sans casque | le module `xr` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`) ; rien à forcer |
 
 ### 3.6 Appareils, adaptateurs, capacités, faits
 
@@ -82,7 +82,7 @@ où la ligne dit « à mesurer ici ».
   rayons, tailles de descripteurs Vulkan lues), files, mémoire, et pour chaque technique de la
   table des chemins : `PathState::{Taken(path), Blocked { reason }, Forced(path)}`.
 - **`DriverIdentity`** : fabricant, appareil, version du pilote, version du système, version
-  de l'API ; c'est la clé que `shaders-et-pipelines.md` met dans son cache (EX-15 de sa spec).
+  de l'API ; c'est la clé que `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` met dans son cache (EX-15 de sa spec).
   La version du système (`os_version`) vient, sous toutes les API, du fait `os.version` de la
   façade, lu une fois au démarrage, rangé par `t3dd_gpu` à la liste des adaptateurs : majeur,
   mineur et correctif sur 16 bits chacun, dans l'ordre de comparaison (`Fixed (format)`) ; une
@@ -157,7 +157,7 @@ où la ligne dit « à mesurer ici ».
   compilation écrirait les nombres une seconde fois, hors de la crate : non fait. **La crate-frontière
   ne lit ni ne publie de version** : `available!` n'en donne pas. Ce qui la demande,
   `DriverIdentity.os_version` (clé du cache des pipelines, §3.14), la prend au fait `os.version`
-  que la façade lit une fois au démarrage (`reglages.md`, faits du socle) : `t3dd_gpu` la range
+  que la façade lit une fois au démarrage (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, faits du socle) : `t3dd_gpu` la range
   dans l'identité de chaque adaptateur quand il les liste, hors image, sous **toutes** les API
   (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 35) ; aucune fonction de la frontière n'est demandée, et les nombres du
   plancher ne sont écrits nulle part ailleurs. Le même fait la dit à toute commande ;
@@ -175,7 +175,7 @@ où la ligne dit « à mesurer ici ».
 - **Choix de l'adaptateur** (`gpu.adapter.choice`, défaut `auto`) : l'adaptateur qui pilote
   l'écran de la fenêtre s'il est « haute performance » ; sinon l'adaptateur haute performance,
   et le coût de la copie de présentation entre adaptateurs se mesure par les marqueurs de
-  latence (`presentation.md`). Le choix se force par identifiant ou par rang.
+  latence (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`). Le choix se force par identifiant ou par rang.
 
 
 ### 3.7 Le modèle de liaison unique (T-GPU-1, R1, EX-6, Q-4, Q-11)
@@ -192,7 +192,7 @@ constantes poussées (`standard:`) ; un appareil qui offre moins est sous le pla
 vue ; rien d'autre. Ni jeu, ni disposition, ni emplacement, ni table d'arguments.
 
 **Écriture d'une case, sans copie ni rendez-vous (Q-11, RHI-F17, CL-3, CL-15).** Une case
-libre est prise dans une file de cases libres sans verrou (`BoundedQueue<u32>` de `core.md`,
+libre est prise dans une file de cases libres sans verrou (`BoundedQueue<u32>` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
 remplie à l'ouverture) ; son descripteur s'écrit **directement dans la mémoire de la table
 visible du GPU**. Une case n'est rendue à la file qu'après le retrait au compteur (§3.12) : le
 GPU ne lit donc jamais une case pendant qu'on l'écrit, et aucune copie du tas n'est jamais

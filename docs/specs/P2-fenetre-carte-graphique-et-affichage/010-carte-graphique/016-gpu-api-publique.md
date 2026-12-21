@@ -254,9 +254,9 @@ pub trait OffloadSink: Send { fn submit_job(&mut self, job: GpuJob) -> Result<Jo
 ```
 
 `WakeHandle`, `FrameLoad` et `ImageRequestHandle` (`002-boucle-d-image` A13.91 ; ici, amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md),
-ligne 5) viennent de `frame.md` ; `MemoryAccount`, `NameId`,
-`NanoDuration`, `define_handle!` de `core.md` ; `ExclusiveTask`, `FrameTask`,
-`WorkerLocal` d'`ordonnanceur.md`. `GpuAdapterInfo` est rendu dans un `Vec` par le backend au
+ligne 5) viennent de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ; `MemoryAccount`, `NameId`,
+`NanoDuration`, `define_handle!` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; `ExclusiveTask`, `FrameTask`,
+`WorkerLocal` d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`. `GpuAdapterInfo` est rendu dans un `Vec` par le backend au
 démarrage seulement (hors image), avec la liste de ses écrans sans plafond. `SurfaceWindow`
 est réalisé par le type de fenêtre de `presentation.md` (§13.6). `HandleTable` est un type
 concret de `t3dd_gpu`, que les réalisations reçoivent par référence : elles dépendent déjà de

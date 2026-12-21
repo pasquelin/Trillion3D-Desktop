@@ -8,7 +8,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 | C-2 zéro allocation | allocateur qui compte, après l'amorçage des workers (le premier `load()` d'`arc-swap` de chaque fil, §10 invariant 5), fenêtre d'images en régime : enregistrer, encoder, soumettre, veiller, lire, retirer | `tape_records_without_allocation`, `submission_without_allocation`, `retire_without_allocation` (backend de référence et Metal) | 0 |
 | C-3 zéro pipeline après le chargement | compteur `created_after_load` après `mark_loading_done` | test bloquant `no_pipeline_created_after_load` ; `bench/pipelines-chargement` | 0 |
 | C-5 scène immobile, côté GPU | aucune entrée, aucun mouvement, présentation qui ne redessine pas ; puis présentation à la cadence de l'écran | `bench/scene-immobile-gpu` | **fixé par le mainteneur** (DEC-241, règle 05, C-5, question 7 du §13.4) : sans redessin, 0 soumission, 0 réveil du fil de veille, 0 µs de GPU par seconde ; avec redessin à la cadence de l'écran, au plus une soumission par image présentée et un temps GPU ≤ 2 % de la période (la copie de sortie) |
-| C-6, C-7 | à `presentation.md` ; la couche fournit horodatages et comptes | `bench/pacing`, `bench/latence` | — |
+| C-6, C-7 | à `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` ; la couche fournit horodatages et comptes | `bench/pacing`, `bench/latence` | — |
 | C-1 | build incrémental après une ligne changée dans `t3dd_gpu_metal` | mesure « crate feuille » | < 5 s |
 | C-8, C-9 | parité des commandes `gpu.*` et `offload.*` ; couverture des réglages | tests du socle | 100 % |
 | C-10 (sa part) | coût processeur d'une image, tuiles, barrières | `bench/gpu-enregistrement`, B-GPU-2, B-GPU-4 | publié ; le plancher de C-10 se lit en P3 |
@@ -34,8 +34,8 @@ préparatoire ne peut pas contenir d'`unsafe` : ceux qui appellent une API non s
 | `bench/gpu-sceau-shaders` (annoncé) | temps de chargement de N artefacts en P paquets avec et sans le sceau (P signatures, N empreintes), à 1 et à tous les workers de service ; latence ajoutée au rechargement à chaud d'un artefact | la forme du sceau (§3.14) ; la boucle d'un auteur de shaders | M2 Max |
 | `bench/gpu-presentation-copie` (annoncé) | coût de l'entrée de l'image de sortie dans l'image acquise, à la résolution native : passe de rendu (couche en cible seule) contre copie (couche avec `framebufferOnly` faux, A12) ; amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md) : sous AppKit, couche dans la vue fille contre couche posée sur la vue reçue (composition, latence de présentation) | `gpu.surface.final_copy` | M2 Max |
 | `bench/offload` (annoncé) | stabilité du temps d'image avec et sans travaux de fond ; hystérésis | `offload.*` | M2 Max |
-| B-GPU-7, B-GPU-8 | pipelines et shaders | à `shaders-et-pipelines.md` | — |
-| B-GPU-9 | graphe immobile | à `render-graph.md` | — |
+| B-GPU-7, B-GPU-8 | pipelines et shaders | à `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` | — |
+| B-GPU-9 | graphe immobile | à `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md` | — |
 | B-GPU-10 | second GPU | **bloqué** : exige deux GPU | — |
 | B-GPU-12 | rayons | P3c, P10 | — |
 

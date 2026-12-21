@@ -197,7 +197,7 @@ voir ce que l'allocateur qui compte de C-2 ne voit pas, `bench/gpu-enregistremen
 `bench/gpu-soumission` **relèvent les allocations du système** par l'outil d'Apple sur une
 fenêtre d'images en régime, comme pour les notifications : une allocation par appel y serait
 vue, et la réserve englobante d'un fil (ouverte par sa boucle, demandée alors à
-`ordonnanceur.md`) deviendrait la forme retenue. Essai
+`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) deviendrait la forme retenue. Essai
 `autoreleased_objects_end_with_their_call` : une référence faible (`objc2::rc::Weak`) vers
 chaque encodeur et command buffer créé est morte dès que la fonction de la frontière a rendu,
 sur un grand nombre de lots.
@@ -208,7 +208,7 @@ sur un grand nombre de lots.
 **armées** soit atteinte, avec un délai égal à l'échéance de panne la plus proche :
 Direct3D 12, un événement posé sur plusieurs fences (« l'une d'elles ») ; Vulkan, l'attente
 de plusieurs sémaphores à compteur (« l'un d'eux ») ; Metal, voir ci-dessous. Au réveil : il publie les valeurs atteintes (un atomique par file), met en file
-la lecture des horodatages, et réveille le conducteur de `frame.md` par son `WakeHandle` (sans
+la lecture des horodatages, et réveille le conducteur de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` par son `WakeHandle` (sans
 verrou ni allocation) **seulement** si quelqu'un l'a demandé (une place d'image en vol
 libérée, une lecture prête). **Rien d'armé, il dort sans délai** : zéro réveil quand rien
 n'est en vol (D16). *(porté en place le 2026-12-03 depuis le amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 228, validée ; le report écrit par l'architecte, validé par DEC-233 après deux lectures de sa conformité, ses écarts versés)* Une attache ou une attente d'outil plus basse que la valeur qu'il attend, ou d'échéance plus proche, le réveille par `wake_wait`, non final ; son échéance de panne ne recule pas (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 228). **« Délai passé » veut dire l'échéance atteinte** (retouches du amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md),

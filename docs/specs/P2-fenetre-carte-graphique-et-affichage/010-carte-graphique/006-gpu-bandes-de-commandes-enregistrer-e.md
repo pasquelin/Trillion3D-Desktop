@@ -37,7 +37,7 @@ bandes de l'image. Le partage en blocs est fait pour nos bandes :
    données poussées comprises) ; une bande dont l'encodage est gardé (ci-dessous) compte pour
    zéro et n'entre dans aucun bloc ;
 2. la **cible d'un bloc** est la somme des mots de l'image divisée par le nombre de workers de
-   frame **réellement appliqué** à cet instant (`Scheduler::worker_counts()`, `ordonnanceur.md`
+   frame **réellement appliqué** à cet instant (`Scheduler::worker_counts()`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
    §4 ; jamais le réglage `task.frame_workers`, qui peut valoir 0 et différer du nombre
    appliqué), compté au moins 1, sans descendre sous `gpu.encode.min_block_words` ;
 3. les bandes sont prises **dans l'ordre de soumission** et ajoutées au bloc courant tant qu'il
@@ -221,7 +221,7 @@ lignes 1, 2 et 10) :
   perdu sont gardés jusqu'à la fin du processus ; avec `gpu.lost.policy = reopen`, cela fait au
   plus les objets de `gpu.lost.max_reopens` + 1 appareils, dits par `gpu.device.closed`. Essai
   `device_dropped_with_work_in_flight_frees_nothing_early`. **Une surface encore vivante**
-  (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 6 ; demandé par `presentation.md`, dont l'arrêt n'attend plus la fin de ses
+  (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 6 ; demandé par `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, dont l'arrêt n'attend plus la fin de ses
   surfaces) : F3 **n'attend pas** la surface. Le cœur natif de l'appareil (l'appareil, ses files,
   et ce qu'une surface emploie à sa fin) est possédé ensemble par l'appareil et ses surfaces
   vivantes (une possession partagée, comptée) ; F3 fait son attente unique, refuse toute soumission

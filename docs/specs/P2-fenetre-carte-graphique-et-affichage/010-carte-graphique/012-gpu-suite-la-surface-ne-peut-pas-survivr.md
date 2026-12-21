@@ -4,13 +4,13 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 **La surface ne peut pas survivre à sa fenêtre, par construction.** `create_surface` ne prend
 pas des poignées empruntées : il prend un objet `SurfaceWindow` (un trait objet qui donne les
 poignées de fenêtre et d'écran de `raw-window-handle` 0.6), **possédé par la surface** tant
-qu'elle vit. `presentation.md` y met sa fenêtre, ou un objet de sa fenêtre qui la garde en
+qu'elle vit. `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` y met sa fenêtre, ou un objet de sa fenêtre qui la garde en
 vie (demande au §13.6). La fenêtre native ne peut donc être détruite qu'après la surface : ce
 n'est plus un contrat écrit, c'est la possession, que le compilateur vérifie. Les poignées
 natives ne sont lues par la frontière que pendant les appels où l'objet est prêté. **Ce que la
 possession ne couvre pas** : un système qui retire lui-même la fenêtre native (Android, quand
 l'application passe en arrière-plan ; `raw-window-handle` rend alors une poignée
-« indisponible »). Dans ce cas la surface est **détruite** par `presentation.md` dès l'avis du
+« indisponible »). Dans ce cas la surface est **détruite** par `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` dès l'avis du
 système, avant de rendre la main, et **recréée** quand la fenêtre revient ; un appel sur une
 surface dont la poignée est indisponible est refusé (`gpu.surface.window_unavailable`), jamais
 exécuté.
@@ -33,10 +33,10 @@ La couche offre :
   d'attente déjà signalé), à délai borné sous Metal, où l'acquisition attend (§3.2 P-12) ;
   **jamais pendant l'encodage natif ni le rendu** : l'image se rend dans une **image de sortie du
   moteur**, et `present(output)` la fait entrer dans l'image acquise, en une petite soumission
-  à part, au dernier moment, sur le fil que `presentation.md` choisit. Trois chemins, choisis
+  à part, au dernier moment, sur le fil que `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` choisit. Trois chemins, choisis
   par `gpu.surface.final_copy` :
   - `compose` : une **passe de rendu** dont l'image acquise est la cible, qui lit l'image de
-    sortie et applique la passe finale que `presentation.md` décrit (tonalité, espace,
+    sortie et applique la passe finale que `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` décrit (tonalité, espace,
     transfert, interface) ; demande un shader ; sous Metal, la couche reste en **cible de rendu
     seule** (`framebufferOnly` vrai, son réglage le plus rapide, A12) ;
   - `copy` : une **copie** de l'image de sortie dans l'image acquise, sans shader. Sous Metal,
@@ -124,7 +124,7 @@ La couche offre :
 - les **horodatages** de présentation que l'API rapporte (Metal : heure de présentation d'une
   image ; DXGI : statistiques d'images et objet d'attente ; Vulkan : identifiants et attente de
   présentation, horloge de présentation quand les extensions sont lues), ramenés à l'horloge
-  monotone du moteur : `presentation.md` en fait son `PresentationClock` (`frame.md`) ;
+  monotone du moteur : `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` en fait son `PresentationClock` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) ;
 - les **comptes** : acquisitions manquées ou expirées, présentations rejetées, surface perdue
   (EX-15 de la spec de présentation) ;
 - la recréation sur changement de taille ou d'écran, sur chaîne périmée ou après une image
@@ -147,7 +147,7 @@ La couche offre :
   génération et reste **retiré** : il n'est jamais tenu ni présenté.
 
   **Recréer, sur quel fil, sans attente.** La recréation se fait sur le **fil de présentation**
-  que `presentation.md` déclare à l'ordonnanceur (§13.6), entre deux présentations, jamais sur
+  que `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` déclare à l'ordonnanceur (§13.6), entre deux présentations, jamais sur
   un worker de frame ni dans l'encodage : une `GpuSurface` n'est pas `Sync` et ses méthodes
   prennent `&mut self`. Sous Vulkan, la chaîne neuve est créée avec l'ancienne en « ancienne
   chaîne » : l'ancienne est alors **retirée**, ses images non prises peuvent être libérées par
@@ -212,9 +212,9 @@ La couche offre :
   `direct` par un lot jeté après la recréation ; la chaîne
   neuve présente, aucune attente sur un worker de frame, l'ancienne chaîne et ses sémaphores
   sont rendus, aucune image comptée ne reste) ;
-- **ce que `presentation.md` demande, et ce que la couche offre** (amendement 1 : ses dix
+- **ce que `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` demande, et ce que la couche offre** (amendement 1 : ses dix
   demandes, §13.6 de ce design-là). La politique (quand acquérir, quel mode, quelle heure
-  viser) reste à `presentation.md` ; la couche offre le moyen et en tient la sûreté :
+  viser) reste à `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` ; la couche offre le moyen et en tient la sûreté :
   1. **acceptée : la surface passe d'un fil à l'autre.** `GpuSurface` est `Send`, et reste non
      `Sync`. Sous Apple, ce qui touche la couche d'affichage (sa création attachée à la vue, sa
      taille, son échelle, et le lien d'affichage) demande **le fil principal**, et la frontière
@@ -293,7 +293,7 @@ La couche offre :
          posée sur la vue reçue dans un essai de comparaison. **Ce que voit l'éditeur** dans sa
          hiérarchie : une sous-vue de plus sous la vue reçue, la première de ses sous-vues
          (`subviews[0]`), à la taille de la vue. Cette voie couvre **la vue déjà adossée à une
-         couche** : `winit` 0.30.13, la bibliothèque retenue par `presentation.md`, pose
+         couche** : `winit` 0.30.13, la bibliothèque retenue par `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, pose
          `wantsLayer` à vrai sur sa vue de contenu, sans lui donner de couche
          (`src/platform_impl/macos/window_delegate.rs`, code lu le 2026-11-27) : c'est une vue
          adossée, pas une vue qui héberge. La voie écartée, faire de la vue reçue elle-même la
@@ -377,7 +377,7 @@ La couche offre :
      `gpu.surface.target_time_with_link`. Coût : une comparaison par présentation. Du code sûr ne
      peut donc pas provoquer cette assertion. Essai `display_link_image_is_never_presented_at_a_time`
      (P158). Ignorer l'heure et présenter tout de suite (la règle de la demande 5 là où rien ne
-     porte l'heure) est écarté ici : `presentation.md` ne passe jamais d'heure avec le lien, donc
+     porte l'heure) est écarté ici : `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` ne passe jamais d'heure avec le lien, donc
      une heure reçue est une faute, qui se voit à son nom au lieu d'être cachée.
      Coût : sur le fil principal, une écriture de case et un réveil par rafraîchissement de
      l'écran tant que le lien n'est pas en pause ; rien sur un worker de frame ; non mesuré,

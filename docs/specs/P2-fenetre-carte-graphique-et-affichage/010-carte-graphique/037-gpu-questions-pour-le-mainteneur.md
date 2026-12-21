@@ -73,7 +73,7 @@ choix change pour vous.
    éteint, il ne coûte rien, et sans tâche à double version il ne lit que deux compteurs par
    image ; il faut alors amender `core.md` (§13.6). (b) Non : l'auteur le prend quand il a du
    travail à déplacer.
-   **Réponse du mainteneur (DEC-241)** : (a), actif par défaut ; l'amendement de `core.md` est demandé mot pour mot (§13.6).
+   **Réponse du mainteneur (DEC-241)** : (a), actif par défaut ; l'amendement de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` est demandé mot pour mot (§13.6).
 7. **Quel seuil pour C-5, la scène immobile, côté carte graphique ?** La règle 05 vous le fait
    fixer. Ce que ça change pour vous : quand rien ne bouge, la carte graphique ne travaille
    (presque) pas, ce qui économise la batterie et la chaleur, et le banc le vérifie à chaque
@@ -114,7 +114,7 @@ choix change pour vous.
    plan, et la soumission vérifie que la suite soumise est celle du plan : une comparaison par
    bande en régime. Ce n'est pas tout à fait sans coût : un graphe qui change à chaque image se
    recompile à chaque image, et ce coût entre alors dans l'image ; il ne voit pas non plus un
-   accès non déclaré ; et il demande l'accord de `render-graph.md`, qui cède le calcul des
+   accès non déclaré ; et il demande l'accord de `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`, qui cède le calcul des
    coupures. **Elle demande aussi une seconde exception, à une autre règle** : les
    crates-frontière n'ont « aucune logique du moteur » (`07-conventions-rust.md`) ; déduire les
    coupures des accès déclarés, c'est le calcul du render graph, qui entrerait dans les trois
@@ -122,7 +122,7 @@ choix change pour vous.
    **Ce que la voie (c) changerait dans ce design**, si elle était choisie : `PassRecorder::cuts`
    et le type `SyncCut` (§4) cessent d'être publics ; le format des bandes (§3.10) n'a plus de
    mots de coupures écrits par l'appelant, mais le rang de la passe dans le plan validé ; le
-   §13.6 ne demande plus à `render-graph.md` d'émettre les coupures, mais de donner à la couche
+   §13.6 ne demande plus à `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md` d'émettre les coupures, mais de donner à la couche
    son graphe compilé (passes, ressources, accès déclarés, ordre) et de recevoir le plan validé ;
    la chaîne des dispositions du §3.9 devient une partie du plan ; les lots touchés sont
    `gpu-L3` (format des bandes, vérification du plan à la soumission), `gpu-L5` (le
@@ -194,9 +194,9 @@ choix change pour vous.
     de telles vues.
     (a) **Recommandé** : accepter la limite, dite au §3.20 et au §13.2. Raison : la bibliothèque
     retenue n'en fait pas, et un éditeur pose ses vues à côté de celle du moteur. Coût : rien.
-    (b) Demander à `presentation.md` que la couche des fenêtres crée, pour chaque surface, une vue
+    (b) Demander à `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` que la couche des fenêtres crée, pour chaque surface, une vue
     faite pour elle, que le moteur reçoit : la limite disparaît. Coût : une vue de plus que
-    `presentation.md` crée et tient, et un amendement de ce design-là.
+    `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` crée et tient, et un amendement de ce design-là.
     **Avant la réponse** : (a) s'appliquait.
     **Réponse du mainteneur (2026-11-29, DEC-252)** : (a), la limite est acceptée, dite au §3.20 et au §13.2 ; (b) est écartée.
 12. **(Tranchée le 2026-11-29, DEC-252 ; posée par le amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 11.) Sous Metal, une ressource neuve peut-elle montrer une

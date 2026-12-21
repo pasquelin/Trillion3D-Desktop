@@ -43,8 +43,8 @@ les systèmes où il est compilé), de ses retouches.
   `metal-pont-xr`, toutes dans la liste du verrou de leur carte, et P207, la relecture message par
   message des frontières d'Apple, `metal-pont-L1`) : P36 (la mémoire projetée après une
   perte, lots `*-L4`), P88 (le fil qu'impose le système pour la surface, Vulkan et Direct3D 12 : lots `*-L1` et
-  `presentation.md` ; Metal, lu), P91 (la validité d'une poignée importée, `gpu-L9` et lots `*-L4`), P109
-  (les marqueurs de faible latence, lot de `presentation.md`), P146 (la validité d'un compteur importé, `gpu-L9` et lots `*-L4`), P148 (les transferts de la
+  `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` ; Metal, lu), P91 (la validité d'une poignée importée, `gpu-L9` et lots `*-L4`), P109
+  (les marqueurs de faible latence, lot de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`), P146 (la validité d'un compteur importé, `gpu-L9` et lots `*-L4`), P148 (les transferts de la
   surface partagée et la confiance entre les deux processus, `gpu-L9` et `vulkan-L4`), P157 (l'image
   du lien d'affichage non présentée, `metal-L1`), P161 (la chaîne de composition, `d3d12-L4`), P165
   (la libération d'une image sans présentation, `vulkan-L4`), P167 (la boîte aux lettres, lots

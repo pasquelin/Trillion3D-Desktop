@@ -1,7 +1,7 @@
 # gpu — 3.20 Surfaces de présentation : la part de la carte graphique (Q-6, CL-5, EX-5, EX-15) (partie 4/4)
 Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 
-**La session d'un casque (OpenXR ; amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), DEC-251).** Le module `xr` de `presentation.md`
+**La session d'un casque (OpenXR ; amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), DEC-251).** Le module `xr` de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`
 (crate `t3dd_xr`, éteint par défaut, DEC-182) tient le chargeur et l'instance d'OpenXR par
 `t3dd_openxr_bridge` ; tout ce qui nomme un objet natif de la carte vit ici.
 
@@ -101,7 +101,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
      sommeil ni verrou) et refait l'appel, jusqu'à une borne qu'il tient de l'échéance que le
      runtime lui a donnée (l'heure d'affichage prédite, moins une marge) ; la borne passée,
      l'image est perdue et comptée. La marge et le compte sont des réglages et des comptes de
-     `presentation.md`, demandés au §13.6 ; rien n'est ajouté au chemin d'une soumission, donc
+     `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`, demandés au §13.6 ; rien n'est ajouté au chemin d'une soumission, donc
      rien à un jeu sans casque. La même reprise vaut pour `acquire` et `present` d'une surface de
      runtime ;
    - `surface: GpuSurface`, de `SurfaceTarget::Runtime` : les images du runtime, vues au pluriel ;
@@ -148,7 +148,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
    des **textures Metal natives** (`cp_drawable_get_color_texture` et
    `cp_drawable_get_depth_texture` rendent un `id<MTLTexture>`, en-tête des images des services de composition, dans le SDK
    visionOS 27.2 de la machine, lu le 2026-11-29). Comme pour OpenXR, les objets natifs de la
-   carte restent dans la frontière de `gpu.md` (invariant 1 du §10) : la fonction **F34** est à
+   carte restent dans la frontière de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (invariant 1 du §10) : la fonction **F34** est à
    `t3dd_metal_bridge`, sous son option `xr`, avec la liaison `objc2-compositor-services` 0.3.2
    (Zlib OR Apache-2.0 OR MIT, crates.io lu le 2026-11-29 ; toutes ses fonctions sont non sûres :
    elles prennent des pointeurs bruts, docs.rs lu). Ce qu'elle fait :
@@ -163,7 +163,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
      couche et `CompositorFrameGate`, qui tient la boucle d'une image de la couche (prendre
      l'image suivante, commencer et finir sa mise à jour et sa soumission, demander ses
      images), un fil à la fois (« isn't safe to be called concurrently », en-tête de l'image des services de composition, lu) ; elle
-     rend à `presentation.md` les heures prédites et les vues comme de simples valeurs ;
+     rend à `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` les heures prédites et les vues comme de simples valeurs ;
    - `acquire` d'une telle surface inscrit les textures de l'image dans la table comme des
      images de runtime ; `present` encode la présentation dans le dernier command buffer de la
      file principale avant sa validation (Metal 3 : `cp_drawable_encode_present`, qui « aborts

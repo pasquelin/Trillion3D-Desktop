@@ -5,7 +5,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 offscreen`), envoie une mire, l'efface et la copie, la lit par l'anneau de lecture et l'écrit
 en PNG par `gpu.texture.export` ; pilotable par le terminal, lançable sans fenêtre ; il prouve
 la couche Metal avant que la fenêtre existe. L'exemple à fenêtre du brief
-(`examples/p2-fenetre`) est à `presentation.md`.
+(`examples/p2-fenetre`) est à `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`.
 
 **Étapes de `tools/check.sh`.** La CI joue le jeu de conformité sur lavapipe (Linux) et WARP
 (Windows) ; une étape nommée, `gpu-metal`, le joue sur la machine de mesure (elle n'est pas

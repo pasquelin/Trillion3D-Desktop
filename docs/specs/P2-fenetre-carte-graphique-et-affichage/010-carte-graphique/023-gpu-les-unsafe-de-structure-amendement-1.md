@@ -73,7 +73,7 @@ image se traduirait en série, sur un fil, ce qui est le défaut que ce design c
 il resterait de toute façon une marque `Send` pour passer les lots à la soumission.
 
 **Le contrôle du lien d'affichage, sans marque** (amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md), ligne 1 ; §3.20 demande 2).
-`presentation.md` demande un contrôle `Send + Sync` qui tient le lien pendant que la surface est
+`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` demande un contrôle `Send + Sync` qui tient le lien pendant que la surface est
 sur un autre fil. Une marque posée par nous n'est pas prise : **la recherche, le 2026-11-28**
 (fiches d'Apple et de docs.rs ; requêtes sans nom de projet) :
 

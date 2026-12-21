@@ -6,7 +6,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 **Un seul mécanisme pour tout ce qui a une vie sur le GPU** : ressources, vues et leurs cases
 de table, échantillonneurs, pipelines, structures d'accélération, tas, morceaux de bandes,
 régions de l'anneau d'envoi, cases des anneaux de lecture, images de surface. Les poignées
-sont générationnelles (`Pool` de `core.md`), jamais comptées. Le mécanisme a deux moitiés, qui
+sont générationnelles (`Pool` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`), jamais comptées. Le mécanisme a deux moitiés, qui
 ne vérifient pas la même chose : **`t3dd_gpu` tient l'ordre** (qui demander, quand), **la
 crate-frontière tient la preuve** (l'objet natif ne peut plus être vu par le GPU). Une
 poignée en retrait est refusée deux fois, à deux fins différentes : par `t3dd_gpu` à
@@ -110,7 +110,7 @@ trompait). Le premier contrôle peut manquer sans danger ; le second, jamais.
      ferme un lot : `SubmitTask` soumet ou jette tous les lots de son image (§3.11) ;
      `resubmit_kept` referme son jeton avant de rendre ; un lot de chargement, soumis hors d'une
      image par le jeton de soumission (§3.11), se referme à sa soumission, qui suit son encodage
-     sans attente. Le lot d'image et le lot de service étant lancés séparément (`frame.md`
+     sans attente. Le lot d'image et le lot de service étant lancés séparément (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
      §3.1), une image peut enjamber un point de service : l'avance attend alors le point de
      service suivant, rien de plus. Sous une charge continue, chaque image finit et chaque
      époque se clôt ; rien ne s'accumule. Le seul blocage possible est un jeton gardé hors de
@@ -214,7 +214,7 @@ trompait). Le premier contrôle peut manquer sans danger ; le second, jamais.
    tâche de fond (le tampon indirect de Metal) **ouvre un jeton et le jette** à la fin de
    l'encodage, puisque ce lot n'est jamais soumis : seule la valeur du compteur de retraits lue
    dans ce jeton est gardée (§3.10) ; un lot de chargement encodé hors d'une image se referme à sa
-   soumission. Un lot de fond (chargement, travail de fond de `commandes.md`) est marqué comme
+   soumission. Un lot de fond (chargement, travail de fond de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) est marqué comme
    tel à son ouverture : `gpu.epoch.stall_ms` ne compte que les lots d'image, et les lots de
    fond ont leur propre délai, `gpu.epoch.background_stall_ms` ; aucun des deux n'est une
    alerte de sûreté, seulement un signal.

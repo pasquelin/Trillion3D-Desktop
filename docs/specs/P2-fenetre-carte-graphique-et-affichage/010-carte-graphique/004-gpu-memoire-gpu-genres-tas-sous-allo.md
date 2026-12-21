@@ -21,10 +21,10 @@ et à la libération, fragmentation bornée), dont les métadonnées sont dans u
 GPU**. Au-delà de `gpu.heap.dedicated_min_bytes`, une ressource a son allocation propre. Les
 classes de tas suivent ce que l'appareil permet (Direct3D 12 au palier 1 sépare tampons,
 cibles et autres textures ; le palier 2 les mêle). Chaque allocation porte un
-`MemoryAccount` déclaré par le module qui la demande (`core.md`) : la mémoire GPU se lit par
+`MemoryAccount` déclaré par le module qui la demande (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) : la mémoire GPU se lit par
 module.
 
-**Placement et alias (pour `render-graph.md`, Q-5 de la spec).** Une ressource se **place** à
+**Placement et alias (pour `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`, Q-5 de la spec).** Une ressource se **place** à
 un décalage d'un tas (Direct3D 12 : ressource placée ; Vulkan : liaison de mémoire à un
 décalage ; Metal : tas de placement, dès Apple2, A1, §3.2 P-6). Deux ressources dont les vies ne se
 recouvrent pas partagent la même plage ; la coupure `Alias` les sépare (§3.9). Une ressource
@@ -244,7 +244,7 @@ vidé sous le jeton de soumission, qui lève tout). D'ici sa réponse :
     le réveil n'ajoute rien ;
   - **le point de service qui rend prête au moins une ressource créée depuis le précédent demande
     l'image suivante**, que la ressource ait été nommée ou non, par la demande d'image du système
-    que `frame.md` écrit à son amendement 13, point 91 : **`ImageRequestHandle::request_all()`**,
+    que `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` écrit à son amendement 13, point 91 : **`ImageRequestHandle::request_all()`**,
     appelée **au plus une fois par point de service** qui a rendu une ressource prête (amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md), ligne 5). Le module `gpu` reçoit la poignée à son installation, hors image
     (`FrameConductor::image_requests`), et la garde dans son `GpuDevice` ; c'est `gpu-L3` qui
     l'appelle, au point de service, et le lot `frame-demande-image` qui l'écrit se fusionne avant
@@ -256,7 +256,7 @@ vidé sous le jeton de soumission, qui lève tout). D'ici sa réponse :
     la ressource est nommable à l'image suivante, quand elle vient ;
   - coût : un réveil par création propre sous Metal, et au plus une demande d'image par point de
     service qui a rendu une ressource prête, rien sinon (sans demande, la boucle ne paie qu'une
-    lecture atomique par cycle, `frame.md` point 91) ; non mesuré, `bench/scene-immobile-gpu`
+    lecture atomique par cycle, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` point 91) ; non mesuré, `bench/scene-immobile-gpu`
     le compte (réveils et images). Essai `readiness_requests_the_next_image` : un éditeur au
     repos, une texture sans vue créée par une tâche de fond, son état lu `AwaitingResidency`,
     puis, sans autre événement, un point de service et une image où elle paraît ;

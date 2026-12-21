@@ -45,7 +45,7 @@ qui ne fait que croître.
   priorité basse lue et acceptée, sinon tranches.
 - **L'asynchrone n'est jamais présumé** (B-GPU-3) : `gpu.queue.compute` vaut `auto`, dont la
   règle est « réelle si l'appareil a une file de calcul distincte et que la table de
-  politique mesurée de `render-graph.md` a au moins une paire gagnante ; repliée sinon » ;
+  politique mesurée de `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md` a au moins une paire gagnante ; repliée sinon » ;
   sur Metal, repliée tant que B-GPU-3 n'a pas montré de gain (§3.2 P-7).
 
 **Les coupures de synchronisation** (`SyncCut`), émises par le render graph, groupées par
@@ -302,7 +302,7 @@ natif respecte une règle de l'API.
     - Après une écriture : l'écrivain devient A, et les lectrices sont vidées.
 - **Quelle coupure compte : celle de la passe qui accède.** Le design exige que la coupure soit
   posée **à la frontière de la passe qui lit ou écrit**, du côté de celle qui attend, et le
-  §13.6 le demande à `render-graph.md`. C'est aussi la place qui laisse le plus de travail se
+  §13.6 le demande à `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`. C'est aussi la place qui laisse le plus de travail se
   recouvrir. Le contrôle ne compare donc qu'aux coupures de la frontière de p : rien à retenir
   entre deux passes, et rien de plus par image. **Écartée, par écrit** : se souvenir de toutes
   les coupures vues depuis le dernier accès de chaque ressource. Il faudrait, à chaque coupure,
