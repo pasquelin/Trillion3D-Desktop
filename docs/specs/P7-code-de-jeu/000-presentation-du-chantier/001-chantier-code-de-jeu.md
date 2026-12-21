@@ -4,7 +4,7 @@
 |---|---|
 | **But** | Écrire un jeu entièrement en Rust avec le moteur, itérer vite grâce au rechargement à chaud, isoler le code de jeu quand il le faut, et produire l'application native du jeu par une seule commande. |
 | **Spec d'entrée** | `script-et-code-de-jeu.md` ; à connaître : `modules-et-build.md` |
-| **Designs à produire** | `code-de-jeu.md`, `application-native.md`, `mecaniques-de-jeu.md` (DEC-205) |
+| **Designs à produire** | `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md`, `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md`, `mecaniques-de-jeu.md` (DEC-205) |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P6e validé (qui suit P6d) ; s'appuie sur P0 (itération), P1 (ECS, réflexion, commandes) et P6e (points d'accroche du séquenceur) |
 
@@ -14,15 +14,15 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
-| `etude-pnj-navigation.md` | points d'accroche de l'IA dans l'interface de code de jeu : ordres, source de répliques, objets intelligents ; P7 dépend de P6d |
-| `etude-assets-streaming.md` | rechargement à chaud par poignées et permutation à la frontière d'image (T-IO-11) |
-| `etude-physique.md` | interface de code de jeu pour la physique : événements, requêtes en lots, commandes de corps (T-PHY-10) |
-| `etude-usages-hors-jeu.md` | réalité augmentée sur téléphone : module `ar` par plateforme derrière une interface commune (T-XR-8 ; DEC-182) |
-| `etude-audio.md` | jouer par événement nommé, jamais par fichier (T-AUD-12) |
-| `etude-interface-jeu.md` | liaisons typées de l'interface au code de jeu, sans script (T-UI-1) |
-| `etude-code-de-jeu.md` | chantier principal de l'étude : trois couches d'itération (données partout, code natif sur poste par correctif binaire avec bibliothèque dynamique en secours, mods en WebAssembly seulement), jeu livré statique sans rechargeur, dossier d'`unsafe` seulement après `prep-recharge-code`, noms stables et pas de migration de `scene.md` au rechargement, panique attrapée par système, couche d'intentions et accessibilité XAG 107, caméra à ressort amorti sans zone double, sauvegarde atomique en fond, capacités et événements sans clés de prédiction, dialogues et quêtes en données sans script, test par rejeu ; brevets lus par le conseil avant les designs ; troisième design `mecaniques-de-jeu.md` (T-JEU-1 à T-JEU-27, T-NON-42 à T-NON-51 ; DEC-203 à DEC-206) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-etudes-etude-pnj-navigation.md` | points d'accroche de l'IA dans l'interface de code de jeu : ordres, source de répliques, objets intelligents ; P7 dépend de P6d |
+| `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/002-etudes-etude-assets-streaming.md` | rechargement à chaud par poignées et permutation à la frontière d'image (T-IO-11) |
+| `docs/specs/P5-physique/027-physique/002-etudes-etude-physique.md` | interface de code de jeu pour la physique : événements, requêtes en lots, commandes de corps (T-PHY-10) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` | réalité augmentée sur téléphone : module `ar` par plateforme derrière une interface commune (T-XR-8 ; DEC-182) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` | jouer par événement nommé, jamais par fichier (T-AUD-12) |
+| `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/025-etudes-etude-interface-jeu.md` | liaisons typées de l'interface au code de jeu, sans script (T-UI-1) |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/002-etudes-etude-code-de-jeu.md` | chantier principal de l'étude : trois couches d'itération (données partout, code natif sur poste par correctif binaire avec bibliothèque dynamique en secours, mods en WebAssembly seulement), jeu livré statique sans rechargeur, dossier d'`unsafe` seulement après `prep-recharge-code`, noms stables et pas de migration de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` au rechargement, panique attrapée par système, couche d'intentions et accessibilité XAG 107, caméra à ressort amorti sans zone double, sauvegarde atomique en fond, capacités et événements sans clés de prédiction, dialogues et quêtes en données sans script, test par rejeu ; brevets lus par le conseil avant les designs ; troisième design `mecaniques-de-jeu.md` (T-JEU-1 à T-JEU-27, T-NON-42 à T-NON-51 ; DEC-203 à DEC-206) |
 | `etude-editeur.md` | interface WebAssembly des extensions de l'éditeur alignée sur celle des mods (T-EDI-18 ; DEC-209, DEC-203) |
-| `etude-export-web.md` | les deux chemins : le jeu est un `.wasm` séparé chargeable à la demande, sans fil nécessaire, sous le profil web `panic = "abort"`, frontière d'API en descripteurs, mêmes interfaces de mods ; chemin 1 : liste des demandes à Trillion3D (chargeur de module, appels au moteur) (T-WEB-1 à T-WEB-4, T-WEB-11, T-WEB-21 ; DEC-212, DEC-215) |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/002-etudes-etude-export-web.md` | les deux chemins : le jeu est un `.wasm` séparé chargeable à la demande, sans fil nécessaire, sous le profil web `panic = "abort"`, frontière d'API en descripteurs, mêmes interfaces de mods ; chemin 1 : liste des demandes à Trillion3D (chargeur de module, appels au moteur) (T-WEB-1 à T-WEB-4, T-WEB-11, T-WEB-21 ; DEC-212, DEC-215) |
 
 ## Ce que DEC-010 change
 
@@ -43,7 +43,7 @@ qu'il couvre et que l'approche tout-Rust doit couvrir autrement.
 
 ## Reçu de P0
 
-Deux décisions du mainteneur à la porte de P0, que `application-native.md` porte :
+Deux décisions du mainteneur à la porte de P0, que `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md` porte :
 
 - **Les chemins de fichiers sources du build livré (DEC-095).** L'exécutable `release` de
   P0 garde 68 chemins de fichiers sources, dont 3 sous le dossier personnel de qui l'a
@@ -59,9 +59,9 @@ Deux décisions du mainteneur à la porte de P0, que `application-native.md` por
 
 | Design | Contenu | Crates |
 |--------|---------|--------|
-| `code-de-jeu.md` | API de jeu, structure et gabarit d'un projet de jeu, rechargement à chaud du code Rust avec migration d'état, isolation du code de jeu, composition de données sans logique (prefabs), actions étalées dans le temps, débogage ; **reçu de `core.md` amendement [`027-les-arrets-de-l-auteur-de-core-l7b-le-reste-de-la-facade`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/027-les-arrets-de-l-auteur-de-core-l7b-le-reste-de-la-facade.md) point 6** (report de `core-L7b`, 2026-12-04) : le rechargement des types d'un monde en marche, l'appel de `World::rekey` sur le monde principal puis de `ModuleHost::types_changed`, avant le lot qui suit, par la façade, et l'essai `a_rekeyed_world_gets_a_recipe_with_its_new_types` | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` |
+| `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` | API de jeu, structure et gabarit d'un projet de jeu, rechargement à chaud du code Rust avec migration d'état, isolation du code de jeu, composition de données sans logique (prefabs), actions étalées dans le temps, débogage ; **reçu de `core.md` amendement [`027-les-arrets-de-l-auteur-de-core-l7b-le-reste-de-la-facade`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/027-les-arrets-de-l-auteur-de-core-l7b-le-reste-de-la-facade.md) point 6** (report de `core-L7b`, 2026-12-04) : le rechargement des types d'un monde en marche, l'appel de `World::rekey` sur le monde principal puis de `ModuleHost::types_changed`, avant le lot qui suit, par la façade, et l'essai `a_rekeyed_world_gets_a_recipe_with_its_new_types` | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` |
 | `mecaniques-de-jeu.md` | Mécaniques courantes fournies comme systèmes, sur le modèle de DEC-190 (le moteur fournit les systèmes, le jeu écrit les comportements, des exemples sont livrés éteints) : entrées et accessibilité, caméra, contrôleur de jeu, inventaire, sauvegarde, dialogues et quêtes, capacités et effets de jeu, événements ; test de jeu par rejeu. Modules **allumés par défaut** dans un nouveau projet : entrées, caméra de base, sauvegarde. Modules **éteints par défaut**, proposés par le moteur quand une scène en a besoin : inventaire, dialogues, quêtes, capacités. La sauvegarde et les entrées peuvent avoir leur propre design si elles grossissent. Les brevets relevés (rechargement à chaud, sauvegarde, caméra) sont lus par le conseil avant ces designs (DEC-206) | une crate par mécanique, noms `t3dd_` fixés par le design |
-| `application-native.md` | Ce qu'est un jeu livré, la commande qui le produit (compiler, cuire les assets, préparer le cache de pipelines, retirer les symboles, assembler, signer), les cibles, le lancement, les réglages d'un jeu livré | `t3dd_bundle` |
+| `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md` | Ce qu'est un jeu livré, la commande qui le produit (compiler, cuire les assets, préparer le cache de pipelines, retirer les symboles, assembler, signer), les cibles, le lancement, les réglages d'un jeu livré | `t3dd_bundle` |
 
 ## Construire et lancer un jeu (DEC-020, DEC-021)
 
@@ -78,7 +78,7 @@ interpréteur. Les assets cuits l'accompagnent dans des fichiers de données.
 | Web | un jeu Trillion3D | chantier P8b |
 
 **Le code livré n'est pas lisible (DEC-067).** Un jeu livré ne contient ni source, ni
-script, ni code intermédiaire interprété : seulement du code machine. `application-native.md`
+script, ni code intermédiaire interprété : seulement du code machine. `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md`
 établit ce que le build de livraison retire et garde :
 
 | Élément | Dans un jeu livré |
@@ -101,7 +101,7 @@ build externe à tenir à jour. Cette commande est une commande comme les autres
 lance depuis le terminal, par MCP et par UTCP, rend sa progression, et s'annule.
 
 **Le même jeu pour le web (DEC-041).** Pour l'export par Trillion3D (P8b), la logique de
-jeu en Rust est compilée en WebAssembly, pas traduite. `code-de-jeu.md` conçoit donc
+jeu en Rust est compilée en WebAssembly, pas traduite. `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` conçoit donc
 l'interface entre le jeu et le moteur pour qu'elle existe des deux côtés : la liste des
 appels qu'un jeu fait au moteur, et ceux que le moteur fait au jeu à chaque image. Il
 dit quelle part de cette interface est portable vers le web, et ce qui ne l'est pas.
@@ -115,7 +115,7 @@ l'export (DEC-060).
 **Frontière non Rust (DEC-042).** Charger du code à chaud impose `unsafe` : le design
 demande une crate-frontière pour cela, ou choisit une voie qui s'en passe.
 
-Ce que `application-native.md` doit établir :
+Ce que `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md` doit établir :
 
 - les étapes du build, ce que chacune produit, et ce qui est réutilisé d'un build à
   l'autre (rien n'est refait si rien n'a changé) ;
