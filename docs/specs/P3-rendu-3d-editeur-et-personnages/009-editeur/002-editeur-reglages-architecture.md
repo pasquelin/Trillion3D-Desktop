@@ -78,11 +78,13 @@ l'export et la comparaison ; la version d'avant de chaque fichier écrit (`backu
   pendant qu'elle est ouverte. `setting.origin.changed` dit une origine qui change seule, la valeur
   restée (une valeur écrite égale au défaut, un niveau retiré qui la tenait) : `setting.changed` ne
   part pas alors, et la ligne garderait sa marque de niveau d'avant (issue #22). La fenêtre relit la
-  ligne par un `setting.get`, pour un autre auteur seulement : la réponse d'un appel de la fenêtre
-  tient déjà l'état. La version que tient la ligne ne bouge pas : aucune valeur d'un autre auteur
+  ligne par un `setting.get` et oublie la provenance gardée pour l'origine d'avant. Elle laisse
+  seulement la ligne qu'un de ses appels a écrite ou retirée : la réponse de cet appel tient déjà
+  son état. Une autre ligne que cet appel déplace (un sélecteur de profil écrit) est relue. La version que tient la ligne ne bouge pas : aucune valeur d'un autre auteur
   n'est venue, et ce que la fenêtre garde à la fin d'un geste n'est pas dit changé par un autre
-  (essai `the_same_value_applied_again_is_kept_as_written`) ; essai
-  `an_origin_moved_alone_by_another_caller_shows_in_the_open_window`.
+  (essai `the_same_value_applied_again_is_kept_as_written`) ; essais
+  `an_origin_moved_alone_by_another_caller_shows_in_the_open_window` et
+  `an_origin_moved_alone_reads_the_line_again_unless_the_window_wrote_it`.
 - **Elle ne lit pas la mémoire du registre.** Pas de référence partagée, donc pas de verrou : ce qu'un
   agent voit par MCP est exactement ce que voit la fenêtre (même commande, même réponse).
 - **Ce que l'éditeur passe à l'hôte** : ses propres ensembles (`editor.*`, `controls.look.*`, déclarés aux
