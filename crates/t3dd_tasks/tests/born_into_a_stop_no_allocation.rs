@@ -15,6 +15,7 @@
 #[path = "l2_common/machine.rs"]
 mod machine;
 mod poll;
+mod wait;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,7 +24,7 @@ use std::thread::JoinHandle;
 use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
+use t3dd_base::test_support::{Lift, held_until};
 use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig, TaskError, ThreadProvider};
 
@@ -49,9 +50,7 @@ struct Held {
 /// panic. Joined only once they ended, so that no join waits without a bound: the join then waits
 /// for the destructors of their thread-locals, run after their body.
 fn joined_within_bound(threads: Vec<JoinHandle<()>>) -> bool {
-    let ended = poll::until_within(TEST_WAIT_LIMIT, || {
-        threads.iter().all(JoinHandle::is_finished)
-    });
+    let ended = wait::until(|| threads.iter().all(JoinHandle::is_finished));
     ended && threads.into_iter().all(|thread| thread.join().is_ok())
 }
 
@@ -120,8 +119,7 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
     let report = scheduler.stop();
     assert_eq!(report.workers_left, SERVICE_WORKERS);
     assert!(
-        poll::until_within(TEST_WAIT_LIMIT, || held.arrived.load(Ordering::Acquire)
-            == u64::from(SERVICE_WORKERS)),
+        wait::until(|| held.arrived.load(Ordering::Acquire) == u64::from(SERVICE_WORKERS)),
         "a thread of a worker of service never began"
     );
     // Taken out of their locks before the window opens: a lock's first use may allocate.
