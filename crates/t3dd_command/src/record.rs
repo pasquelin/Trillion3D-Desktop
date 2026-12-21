@@ -1865,20 +1865,26 @@ impl ScriptRun {
     /// paused (`step_now_on`), which no step of the track reaches. The one rule of every track,
     /// the main one included. A track not open counts up to `not_open`; `None` there, before
     /// the first line, or for a track that paces no line. For a host that holds the main track,
-    /// the pause of that track counts up to the first step no lot planned, when a lot out planned
-    /// further (`Registry::planned_next`): the line due then goes to that step, never to one a
-    /// lot may open before the line comes.
+    /// the pause of that track counts past the steps a lot out planned (`past_lots_out`).
     fn start_after_pause(
         &self,
         registry: &Registry,
         track: TrackId,
         not_open: Option<u64>,
     ) -> Option<u64> {
-        let mut step = played_next(registry, track).or(not_open)?;
+        let step = played_next(registry, track).or(not_open)?;
+        self.start_on(registry, track, self.past_lots_out(registry, track, step))
+    }
+
+    /// `step`, or, for a host that holds the main track, the first step no lot planned when a lot
+    /// out planned further (`Registry::planned_next`): that lot may open its steps before the
+    /// line comes. Any other track, or a host that holds nothing: `step`.
+    fn past_lots_out(&self, registry: &Registry, track: TrackId, step: u64) -> u64 {
         if track == TrackId::MAIN && self.holds_main {
-            step = step.max(registry.planned_next(track));
+            step.max(registry.planned_next(track))
+        } else {
+            step
         }
-        self.start_on(registry, track, step)
     }
 
     /// Moves the start of each other track by the length of the pause that ended
@@ -1936,13 +1942,7 @@ impl ScriptRun {
         // before the line comes, and the host holds the track from the first step no lot planned.
         let start = self
             .start_after_pause(registry, TrackId::MAIN, Some(tick.0))
-            .unwrap_or_else(|| {
-                if self.holds_main {
-                    tick.0.max(registry.planned_next(TrackId::MAIN))
-                } else {
-                    tick.0
-                }
-            });
+            .unwrap_or_else(|| self.past_lots_out(registry, TrackId::MAIN, tick.0));
         self.start = Some(start);
         self.pause_ended = None;
         let elapsed = tick.0.saturating_sub(start);
