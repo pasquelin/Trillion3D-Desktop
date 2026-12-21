@@ -79,7 +79,7 @@ il se souvient de la dernière position vue.
 perception par PNJ `[non vérifié]`.
 
 **Nos documents.** Les requêtes de scène (rayon, balayage, recouvrement) viennent de la physique
-(P5, Jolt) ; la spec `audio.md` existe, mais le lien « le bruit devient un événement de
+(P5, Jolt) ; la spec `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md` existe, mais le lien « le bruit devient un événement de
 perception » n'y est pas `[inférence]`.
 
 **Recommandation.** Perception **en lots et à budget** : (a) un index spatial de cases donne les
@@ -132,7 +132,7 @@ seulement quand sa géométrie change, sur un travailleur de fond, puis publiée
 bloque une frame). Aucun chiffre de durée par tuile n'a été trouvé qui soit publié avec son
 matériel `[non vérifié]`.
 
-**Nos documents.** `monde.md` dit que la navigation de l'app de référence garde les sommets en simple
+**Nos documents.** `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md` dit que la navigation de l'app de référence garde les sommets en simple
 précision *relativement au coin de la tuile* et la position en double `[source : docs/specs/000-etudes/006-monde/etude-reference.md,
 §4.4 étape 5]` : c'est exactement la bonne forme pour notre `f64` canonique (ecs.md EX-24).
 Rien n'est conçu.
@@ -288,7 +288,7 @@ PNJ un *niveau de détail d'IA* : proche = tout, moyen = simplifié, lointain = 
   forum, non vérifié ; ne sert qu'à dire que le chemin « acteur complet » ne passe pas à
   l'échelle]`.
 
-**Nos documents.** Chemin foule GPU prévu en animation (`animation.md` EX-19) ; les niveaux de
+**Nos documents.** Chemin foule GPU prévu en animation (`docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-animation-sommaire-et-validation.md` EX-19) ; les niveaux de
 détail d'animation « hors champ » (CL-16) ; rien pour l'IA.
 
 **Recommandation : quatre niveaux, décidés par un budget.**
@@ -310,7 +310,7 @@ détail d'animation « hors champ » (CL-16) ; rien pour l'IA.
 - **Le coût d'un PNJ est donné par un compteur** : « temps IA par pas » visible, avec **plafond**
   réglable ; un dépassement rétrograde, il ne ralentit pas le pas.
 - **Données** : colonnes compactes par famille (position, vitesse, but, état), hors hiérarchie
-  d'entités attachées (leçon de `ecs.md` §3.12).
+  d'entités attachées (leçon de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.12).
 - **Montée en charge** (DEC-141) : sur une machine puissante, plus de PNJ aux niveaux hauts ; sur
   une machine modeste, moins. Le plafond *monte* avec le nombre de cœurs lus au démarrage
   (DEC-105).
@@ -340,7 +340,7 @@ morceau de mouvement qui colle le mieux à la trajectoire voulue.
   accélération et vitesse de virage `[inférence ; chapitre « A Unified Theory of Locomotion »,
   Game AI Pro 3, ch. 18, titre lu]`.
 
-**Nos documents.** `animation.md` prévoit des clips, un graphe, un chemin foule GPU (EX-19), un
+**Nos documents.** `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-animation-sommaire-et-validation.md` prévoit des clips, un graphe, un chemin foule GPU (EX-19), un
 continuum héros/foule (Q-10, ANI-F12). Rien sur la commande venue de l'IA.
 
 **Recommandation.** Une interface **unique et stable** entre décision et animation : la
@@ -362,7 +362,7 @@ partagée avec l'évitement.
 - **Personnages à besoins** (Les Sims) : Highrise a abandonné ces états internes à grande échelle
   `[source : GAP 3, ch. 34]`.
 - **Dialogues et quêtes** : hors du périmètre ici ; ils relèvent du code de jeu (P7) et de
-  `etude-code-de-jeu.md` (vague 4).
+  `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/002-etudes-etude-code-de-jeu.md` (vague 4).
 - **Émergence** : la meilleure émergence « à bas prix » vient de règles simples (utilité,
   routines, rôles de groupe) plutôt que d'un esprit général `[inférence, d'après Horizon, DAI,
   Highrise]`.
@@ -410,7 +410,7 @@ dialogue généré par un modèle en 3.10.
   recherche, non vérifiés ; la licence de ACE n'a pas été lue]`. **Écartés** (DEC-061).
 
 **Ce qui tourne en local.** Moteurs d'inférence Rust : `candle-core` 0.11.1 (MIT OU Apache-2.0,
-2026-10-31) et `mistralrs` 0.8.1 (MIT, 2026-04-02) `[source : crates.io]` ; l'étude `etude-modeles-ia.md`
+2026-10-31) et `mistralrs` 0.8.1 (MIT, 2026-04-02) `[source : crates.io]` ; l'étude `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/005-etudes-etude-modeles-ia.md`
 recommande un **processus enfant sans réseau** pour tout modèle de l'éditeur : même principe ici.
 
 **Pièges.**
@@ -445,7 +445,7 @@ facultatif ; le moteur ne dépend pas d'un service, un projet peut en brancher u
 Les clients reçoivent des positions et des états, pas des décisions.
 
 **Meilleur connu et recoupements.**
-- **Rejeu exact** : `frame.md` §3.11 vise le même monde à pas fixe sur le même binaire et la même
+- **Rejeu exact** : `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.11 vise le même monde à pas fixe sur le même binaire et la même
   plateforme `[source : docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md]`. `etude-multijoueur.md` §6 dit que le déterminisme
   « même machine, même binaire » est bon marché, le bit-à-bit entre plateformes cher `[source :
   docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md]`.

@@ -57,7 +57,7 @@ n'est mesurée** par cette étude.
 2. **Quatre niveaux d'IA décidés par un budget** (LOD Trader), non par la distance ; rétrogradation
    plutôt que ralentissement.
 3. **Décision à 5-20 Hz étalée** au-dessus d'un mouvement à 120 Hz ; le rendu interpole (le pas
-   fixe et l'interpolation de `frame.md` s'en chargent).
+   fixe et l'interpolation de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` s'en chargent).
 4. **Navigation en tuiles** du monde, générée et mise à jour au niveau de la tuile, chemins
    hiérarchiques, champs de flux pour les groupes, liens à état pour portes, ascenseurs et sauts.
 5. **Évitement ORCA à nous**, trois niveaux, avec chemin GPU écrit et choisi par banc.
@@ -84,15 +84,15 @@ Aucune réécriture ; des *amendements de place* (les designs de P1 ne sont pas 
 
 | Design | Section | À prévoir |
 |--------|---------|-----------|
-| `ecs.md` | §3.12 (hiérarchie) | écrire noir sur blanc : « un PNJ de foule n'a pas d'entités attachées » ; prévoir des colonnes à largeur fixe par famille d'IA |
-| `ecs.md` | §3.17 (photo, retour en arrière) | compter la photo d'un grand nombre de PNJ ; marquer ce qui n'est *pas* prédit (niveaux 2-3) |
-| `ecs.md` | EX-24 | dire que la copie `f32` de navigation est *locale à la tuile*, pas globale |
-| `frame.md` | §3.4-3.6 | une **famille de systèmes à cadence propre et à budget** (décision, perception, chemins) qui s'arrête à un temps donné, rappelée au pas suivant |
-| `frame.md` | §3.15 | l'IA des PNJ est un système d'**autorité** (écrit l'état), pas un émetteur de commandes ; les ordres, eux, sont des commandes |
-| `ordonnanceur.md` | §3.6 | une bande de priorité pour le travail de fond « tuiles et chemins », annulable ; requêtes asynchrones qui rendent un résultat à un pas suivant |
-| `scene.md` | placement spatial | un **index de cases** commun (perception, évitement, pertinence réseau) plutôt que trois |
-| `reglages.md` / `commandes.md` | familles | les familles `pnj.*`, `nav.*`, `foule.*` (défauts de budget, cadences, niveaux) et leurs commandes de diagnostic |
-| `core.md` | modules par défaut (DEC-101, DEC-147) | modules `nav`, `pnj`, `foule`, `pnj-langage`, **tous au choix** ; nouveau projet : `nav` et `pnj` actifs, `pnj-langage` éteint |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | §3.12 (hiérarchie) | écrire noir sur blanc : « un PNJ de foule n'a pas d'entités attachées » ; prévoir des colonnes à largeur fixe par famille d'IA |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | §3.17 (photo, retour en arrière) | compter la photo d'un grand nombre de PNJ ; marquer ce qui n'est *pas* prédit (niveaux 2-3) |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | EX-24 | dire que la copie `f32` de navigation est *locale à la tuile*, pas globale |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | §3.4-3.6 | une **famille de systèmes à cadence propre et à budget** (décision, perception, chemins) qui s'arrête à un temps donné, rappelée au pas suivant |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | §3.15 | l'IA des PNJ est un système d'**autorité** (écrit l'état), pas un émetteur de commandes ; les ordres, eux, sont des commandes |
+| `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | §3.6 | une bande de priorité pour le travail de fond « tuiles et chemins », annulable ; requêtes asynchrones qui rendent un résultat à un pas suivant |
+| `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | placement spatial | un **index de cases** commun (perception, évitement, pertinence réseau) plutôt que trois |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` / `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | familles | les familles `pnj.*`, `nav.*`, `foule.*` (défauts de budget, cadences, niveaux) et leurs commandes de diagnostic |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | modules par défaut (DEC-101, DEC-147) | modules `nav`, `pnj`, `foule`, `pnj-langage`, **tous au choix** ; nouveau projet : `nav` et `pnj` actifs, `pnj-langage` éteint |
 
 ## 9. Où placer le chantier, et ce qu'il demande avant lui
 
@@ -115,7 +115,7 @@ Pourquoi là, et pas ailleurs `[inférence]` :
   perception) partagent un budget et des données ; les disperser recrée le défaut « plusieurs
   systèmes aux budgets incomparables ».
 
-**Contenu proposé** (quatre designs, comme P6 en a deux) : `navigation.md` (maillage, tuiles,
+**Contenu proposé** (quatre designs, comme P6 en a deux) : `docs/specs/P6-monde-animation-audio-terrain-foules-film/373-pnj-navigation-et-foules/005-navigation-maillage-tuiles-chemins-et-liens.md` (maillage, tuiles,
 chemins, liens), `foules-et-detail-ia.md` (niveaux, budget, évitement, simulation à distance),
 `decision-et-perception.md` (arbres, utilité, HTN, perception, mémoire, débogage), et l'interface
 `pnj-langage.md` écrite mais mise en œuvre après P8. Dépend de P1 (ECS, ordonnanceur, frame,
