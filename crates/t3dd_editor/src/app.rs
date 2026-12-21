@@ -2466,7 +2466,7 @@ impl Running {
     }
 
     /// The window of the picker got the focus back: the field of a channel that held the keys
-    /// keeps them, all its text selected (`docs/specs/editeur.md`, 18.15).
+    /// keeps them, all its text selected (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.15).
     fn picker_focus_back(&mut self) {
         let Some(window) = self.picker.as_mut() else {
             return;
@@ -2663,7 +2663,7 @@ impl Running {
     }
 
     /// Validates what is typed in the fields that edit the world, as leaving them does
-    /// (`docs/specs/editeur.md`, 18.5), as a world is asked: the name in the properties or over a
+    /// (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.5), as a world is asked: the name in the properties or over a
     /// row of the tree, the position, the colour in hexadecimal or in a channel of its picker, the
     /// picker then closed keeping its colour, as its button that keeps does. Each by its own
     /// command, for the entity it was typed for, called before the world's: the boundary applies
@@ -9086,8 +9086,8 @@ fn camera_step(
 /// Sends the command of `action` through `host` (`paused`, as [`Action::with_args`] reads it), called by
 /// `source`, a step of a gesture or not (`step`): the journal of the events and the log of the
 /// commands told ([`note_sent`]). Its name, and whether it waits for the boundary. Once its command
-/// has its envelope kept, a step of a continuous gesture allocates nothing (docs/design/
-/// editeur.md, step 1b).
+/// has its envelope kept, a step of a continuous gesture allocates nothing (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md
+/// , step 1b).
 fn send_action(
     (host, log, events): (&mut Host, &mut Log, &mut EventsLog),
     (action, paused): (Action, bool),

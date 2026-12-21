@@ -462,7 +462,7 @@ pub struct LookValues {
     pub gap: f64,
 
     /// The band along the edges of a window with no frame of the system that resizes it
-    /// (`docs/specs/editeur.md` §17.1 gives no figure, « une marge réglable »: the space between
+    /// (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` §17.1 gives no figure, « une marge réglable »: the space between
     /// two controls until one is chosen).
     #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Band that resizes a window", category = "appearance"))]
     #[setting(default = theme::WINDOW_GRIP, machine = none, origin = "trillion3d: the chart of the web editor, kept to the value (docs/references/trillion3d-interface.md)",

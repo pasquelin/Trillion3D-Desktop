@@ -257,7 +257,7 @@ pub const WINDOW_TITLE_ROOM: f64 = 84.0;
 pub const GAP: f64 = 8.0;
 
 /// Setting default (controls.look.window_grip): the band along the edges of a window with no frame
-/// of the system that resizes it (`docs/specs/editeur.md` §17.1 gives no figure, « une marge
+/// of the system that resizes it (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` §17.1 gives no figure, « une marge
 /// réglable »: the space between two controls until one is chosen).
 pub const WINDOW_GRIP: f64 = GAP;
 

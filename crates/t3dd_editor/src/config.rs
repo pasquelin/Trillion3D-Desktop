@@ -2456,7 +2456,7 @@ impl Config {
     }
 
     /// Its window lost the keys to another window or application: a capture that waits ends, its
-    /// place as it was (`docs/specs/editeur.md`, 18.4); a field edited keeps its edit, given back
+    /// place as it was (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.4); a field edited keeps its edit, given back
     /// with the focus (18.15); a gesture of the pointer under way ends ([`Self::end_gesture`]). A
     /// line a reading of `session` skipped under the gesture ended shows its value at once.
     /// Whether a capture waited or a gesture ended: the window shows it ended.
@@ -3150,7 +3150,7 @@ impl Config {
 
     /// A key or a text, to what has the focus; the arrows move along the pages otherwise. Tab
     /// passes from a field typed in to the next one (Shift and Tab, the one before), the field
-    /// left validated as a press away validates it (`docs/specs/editeur.md`, 18.5); with no field
+    /// left validated as a press away validates it (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.5); with no field
     /// typed in, to the first (the one before: the last).
     fn key_event(&mut self, event: Event<'_>, text: &Text, look: &Look) -> ConfigIntent {
         // The line the pointer holds takes no key until its gesture ends: nothing else talks to
@@ -3220,7 +3220,7 @@ impl Config {
     }
 
     /// The window got the focus back, after an alert or from another application: the field that
-    /// held the keys keeps them, all its text selected (`docs/specs/editeur.md`, 18.15).
+    /// held the keys keeps them, all its text selected (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.15).
     pub(crate) fn focus_back(&mut self) {
         match self.focus {
             Some(Focus::Search) => self.search.focus_back(),
