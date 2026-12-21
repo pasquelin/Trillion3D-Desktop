@@ -11,6 +11,10 @@
 //! into it. Every other thread of the scheduler is joined before the window opens, and the
 //! workers of service are joined before it is read, so that their whole end, destructors
 //! included, is counted.
+//!
+//! The load is played in full: the other threads of the program keep what they hold on their
+//! thread while the workers come back — every node `arc-swap` gives a thread for its reads is
+//! held —, so that a worker that took one would make it by an allocation (issue #57).
 
 #[path = "l2_common/machine.rs"]
 mod machine;
@@ -18,13 +22,13 @@ mod poll;
 mod wait;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 
 use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{Lift, held_until};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
 use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig, TaskError, ThreadProvider};
 
@@ -32,6 +36,11 @@ t3dd_alloc::install_counting_allocator!();
 
 /// The workers of service of the test.
 const SERVICE_WORKERS: u32 = 2;
+
+/// Fixed (test): the threads the test makes to hold every node of the reads of a command
+/// (`t3dd_command::prime_this_thread`): far above the threads of the program ever alive at once,
+/// the most nodes there may be free.
+const HOLDERS: u32 = 64;
 
 /// What the test and the provider share.
 #[derive(Default)]
@@ -44,6 +53,8 @@ struct Held {
     service_threads: Mutex<Vec<JoinHandle<()>>>,
     /// Every other thread of the scheduler.
     other_threads: Mutex<Vec<JoinHandle<()>>>,
+    /// Whether the holders of the nodes may end.
+    holders_released: AtomicBool,
 }
 
 /// Whether every thread of `threads` ended within the bound of a wait and was joined without a
@@ -129,6 +140,8 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
         joined_within_bound(other_threads),
         "a thread of the scheduler never ended after the stop"
     );
+    let holders_released = Lift::releasing(&held.holders_released);
+    let holders = hold_every_node(&held);
     let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
     drop(released);
     let left = joined_within_bound(service_threads);
@@ -138,4 +151,33 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
         allocated, 0,
         "bytes allocated by the workers of service born into the stop"
     );
+    drop(holders_released);
+    for holder in holders {
+        assert!(holder.join().is_ok(), "a holder of a node fell");
+    }
+}
+
+/// Makes threads that each take a node of the reads of a command and hold it: more of them than
+/// nodes may be free, so that no node is free once each took its own. Their handles.
+fn hold_every_node(held: &Arc<Held>) -> Vec<JoinHandle<()>> {
+    // Said by each holder once it took its node.
+    let (says, took) = mpsc::channel();
+    let holders = (0..HOLDERS)
+        .map(|_| {
+            let says = says.clone();
+            let held_by_it = Arc::clone(held);
+            std::thread::spawn(move || {
+                t3dd_command::prime_this_thread();
+                let _ = says.send(());
+                held_until(&held_by_it.holders_released);
+            })
+        })
+        .collect();
+    for _ in 0..HOLDERS {
+        assert!(
+            took.recv_timeout(TEST_WAIT_LIMIT).is_ok(),
+            "a holder of a node never took it"
+        );
+    }
+    holders
 }

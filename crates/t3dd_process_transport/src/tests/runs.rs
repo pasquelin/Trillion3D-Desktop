@@ -17,7 +17,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::grammar::{ARGS_OPTION, CALL_ENTRY};
 
 use super::roles::{SEVEN, TRIAL_COMMAND, TRIAL_VARIABLE, args_of, lead};
-use super::{Outcome, TEST_WAIT_LIMIT, TrialDir, TrialWake, WakeOf, holds, wait_until};
+use super::{Outcome, TEST_WAIT_LIMIT, TrialDir, TrialWake, WakeOf, holds, looks_held, wait_until};
 use crate::{RunDeadline, RunOutputs, ToolLaunch, ToolRunEnd, ToolRunId, ToolRunRefused, ToolRuns};
 
 /// Fixed (test): the capacity of the launches of the tests.
@@ -326,6 +326,35 @@ fn grandchild_left_after_a_normal_end_is_stopped() -> Outcome {
     assert!(exited_with(&trial.end_of(run)?, 0));
     trial.dir.ended("grandchild")?;
     assert!(!trial.dir.lives("grandchild"));
+    Ok(())
+}
+
+/// The look at the lock of a process of the trials (`holds`) never reads held a lock no
+/// process holds, even when another process keeps a copy of the descriptor of an earlier look:
+/// a launch by another thread of the program keeps that copy until its exec, and a look that
+/// took the lock alone would leave it held that long. The test makes the copy certain, never a
+/// matter of timing: the earlier look stays open, a child keeps its descriptor as its standard
+/// input for its whole life, then the next look runs.
+#[test]
+fn a_free_lock_never_reads_held() -> Outcome {
+    let dir = TrialDir::made()?;
+    let earlier = std::fs::File::create(dir.0.join("free.lock"))?;
+    assert!(!looks_held(&earlier), "no process holds the lock");
+    let mut keeper = std::process::Command::new(std::env::current_exe()?)
+        .args(lead("plain"))
+        .args([CALL_ENTRY, TRIAL_COMMAND, ARGS_OPTION])
+        .arg(args_of("hold", &dir.0, "keeper"))
+        .stdin(earlier)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let next = dir.ready("keeper").map(|()| dir.lives("free"));
+    let _stopped = keeper.kill();
+    let _ended = keeper.wait();
+    assert!(
+        !next?,
+        "a free lock read held while a child keeps the descriptor of an earlier look"
+    );
     Ok(())
 }
 
