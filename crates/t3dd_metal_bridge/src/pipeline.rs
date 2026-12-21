@@ -205,6 +205,13 @@ impl PipelineHome {
         &self.no_depth
     }
 
+    /// Keeps the state of a draw without a state of depth, which work the GPU did not end may
+    /// still name, until the end of the process (P4); how many objects are kept.
+    pub(crate) fn keep(&self) -> usize {
+        crate::keep_forever(&self.no_depth);
+        1
+    }
+
     /// The capabilities the device carries.
     pub(crate) fn carried(&self) -> t3dd_gpu_words::PathSet {
         self.carried

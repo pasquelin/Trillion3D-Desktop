@@ -1365,6 +1365,7 @@ impl Drop for BridgeDevice {
             return;
         }
         kept += self.table.keep_all(NativeObject::holds_native);
+        kept += self.pipelines.keep();
         kept += self.readback.keep_memory();
         kept += self.bind.keep();
         kept += self.events.keep();
@@ -4028,6 +4029,7 @@ pub(crate) mod tests {
                         _ => None,
                     })
                     .must();
+                let no_depth = objc2::rc::Weak::new(device.pipeline_home().no_depth());
                 let (queue, pool, mut batch) = image_batch(device);
                 let held = (at_close != AtClose::Done).then(|| batch.hold_on_gpu(device));
                 batch.copy_buffer(device, &whole_copy(from, to)).must();
@@ -4078,6 +4080,8 @@ pub(crate) mod tests {
                     // The heap stays with the objects kept, which the GPU still reads.
                     assert!(heap.load().is_some(), "{api:?}");
                     assert!(watched.load().is_some(), "{api:?}");
+                    // Of no table: a draw in flight may name it all the same.
+                    assert!(no_depth.load().is_some(), "{api:?}: the state of no depth");
                     if let Some(held) = held {
                         held.setSignaledValue(1);
                         // Nothing written says a queue of Metal 4 retains the event it waits on,

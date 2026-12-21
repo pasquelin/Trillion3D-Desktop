@@ -828,6 +828,13 @@ fn live_of(device: &GpuDevice, sort: Option<t3dd_gpu::ResourceSort>) -> usize {
     }
 }
 
+/// Whether the device holds `texture` and does not retire it.
+fn alive(device: &GpuDevice, texture: TextureId) -> bool {
+    device
+        .resource(t3dd_gpu::DeviceObject::Texture(texture))
+        .is_some_and(|entry| !entry.retiring)
+}
+
 /// The objects of the card of the tests' account the device holds and does not retire.
 fn live(device: &GpuDevice) -> usize {
     live_of(device, None)
@@ -924,20 +931,15 @@ fn a_replaced_form_keeps_its_objects_until_the_new_graph_is_taken() {
     // last hold of its image.
     let first = opened.image();
     let scene = first_texture(&first, 0).unwrap_or_else(|| panic!("the scene"));
-    let alive = |device: &GpuDevice| {
-        device
-            .resource(t3dd_gpu::DeviceObject::Texture(scene))
-            .is_some_and(|entry| !entry.retiring)
-    };
     opened.deposit(500);
     assert_eq!(opened.serve(0).compiled, 1);
     assert!(
-        alive(&opened.device),
+        alive(&opened.device, scene),
         "kept while the old graph is in the stage"
     );
     assert!(opened.graphs.take_ready_graph(opened.id).is_some());
     assert!(
-        !alive(&opened.device),
+        !alive(&opened.device, scene),
         "given back once the new graph is taken"
     );
 }
@@ -958,11 +960,6 @@ fn a_code_then_a_form_keep_the_objects_of_the_graph_that_runs() {
     opened.take_into(slot);
     run_once(&mut me, slot);
     let scene = first_texture(&opened.image(), 0).unwrap_or_else(|| panic!("the scene"));
-    let alive = |device: &GpuDevice| {
-        device
-            .resource(t3dd_gpu::DeviceObject::Texture(scene))
-            .is_some_and(|entry| !entry.retiring)
-    };
     opened.deposit_set(id, window.scene(&opened.log, "new"));
     assert_eq!(opened.serve(0).codes_taken, 1, "its code alone");
     let _: Vec<_> = opened.graphs.take_said().collect();
@@ -975,7 +972,10 @@ fn a_code_then_a_form_keep_the_objects_of_the_graph_that_runs() {
         };
         opened.deposit_set(id, other.scene(&opened.log, "other"));
         opened.compile_once();
-        assert!(alive(&opened.device), "change {change}: its graph runs");
+        assert!(
+            alive(&opened.device, scene),
+            "change {change}: its graph runs"
+        );
         let now = live(&opened.device);
         assert_eq!(*held.get_or_insert(now), now, "change {change}: no leak");
         run_once(&mut me, slot);
@@ -990,7 +990,7 @@ fn a_code_then_a_form_keep_the_objects_of_the_graph_that_runs() {
     );
     opened.take_into(slot);
     assert!(
-        !alive(&opened.device),
+        !alive(&opened.device, scene),
         "given back once a new graph is taken"
     );
 }
