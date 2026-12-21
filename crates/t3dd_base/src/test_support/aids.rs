@@ -185,10 +185,19 @@ macro_rules! allocations_of {
 }
 pub use crate::allocations_of;
 
+/// The blocks a measure of the allocations saw freed, whoever allocated them: the `count_total`
+/// allocations it counted, less the `count_current` it still holds (a free is an allocation less
+/// in the count held). The one writing of the frees of the tests: [`allocations_and_frees_of!`]
+/// takes it, and a test that reads a measure it made itself (several counts of one run) calls it.
+#[must_use]
+pub const fn frees_counted(count_total: u64, count_current: i64) -> u64 {
+    count_total.saturating_add_signed(count_current.saturating_neg())
+}
+
 /// The allocations `work` makes on this thread and the blocks it frees there, whoever allocated
-/// them, counted by `allocation-counter` as [`allocations_of!`] counts: a free is an allocation
-/// less in the count held. For a test that must see nothing dropped on a thread either. A macro,
-/// for the reason [`allocations_of!`] is one. Named by its place,
+/// them, by one measure of `allocation-counter`, as [`allocations_of!`] counts, the frees by
+/// [`frees_counted`]. For a test that must see nothing dropped on a thread either. A macro, for
+/// the reason [`allocations_of!`] is one. Named by its place,
 /// `t3dd_base::test_support::allocations_and_frees_of!`.
 #[doc(hidden)]
 #[macro_export]
@@ -197,9 +206,7 @@ macro_rules! allocations_and_frees_of {
         let counted = ::allocation_counter::measure($work);
         (
             counted.count_total,
-            counted
-                .count_total
-                .saturating_add_signed(counted.count_current.saturating_neg()),
+            $crate::test_support::frees_counted(counted.count_total, counted.count_current),
         )
     }};
 }

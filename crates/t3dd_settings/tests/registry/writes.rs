@@ -11,10 +11,9 @@ use t3dd_settings::{
     prepare_source,
 };
 
-use t3dd_settings::test_support::frees_counted;
 
 use crate::{builder, dry_runs, file, freeze, key, prepared, run, set, value, write, write_in};
-use t3dd_base::test_support::name_key;
+use t3dd_base::test_support::{frees_counted, name_key};
 
 #[test]
 fn identical_write_notifies_nobody() {

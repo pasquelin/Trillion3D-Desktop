@@ -8,8 +8,9 @@
 //! the waits of a reload a lot said, the rows of `setting.pending.list`, a list of notes long
 //! enough to meet a cap of lists, a path of the project, the settings service of a registry of
 //! the tests (`001-socle-du-moteur-et-reglages/221-reglages-decision-043-le-service-des-reglages-des-essais-ecrit-une.md`), a chain of derived defaults under a check, the entry that
-//! swaps in a project file, and the frees a measure of the allocations counted (`frees_counted`,
-//! `001-socle-du-moteur-et-reglages/247-reglages-decision-067-les-liberations-comptees-par-une-mesure-des-e.md`).
+//! swaps in a project file. The frees a measure of the allocations counted are written once, in
+//! `t3dd_base::test_support::frees_counted`
+//! (`001-socle-du-moteur-et-reglages/247-reglages-decision-067-les-liberations-comptees-par-une-mesure-des-e.md`).
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
@@ -418,14 +419,4 @@ fn low_of_half(view: &FactView<'_>) -> SettingValue {
             .and_then(SettingValue::as_unsigned)
             .unwrap_or_default(),
     )
-}
-
-/// The frees a measure of the allocations counted: the `count_total` allocations it made, less
-/// the `count_current` it still holds (a count past what `i64` holds saturates). The one writing
-/// of the frees the tests of the settings prove absent (`001-socle-du-moteur-et-reglages/247-reglages-decision-067-les-liberations-comptees-par-une-mesure-des-e.md`).
-#[must_use]
-pub fn frees_counted(count_total: u64, count_current: i64) -> i64 {
-    i64::try_from(count_total)
-        .unwrap_or(i64::MAX)
-        .saturating_sub(count_current)
 }

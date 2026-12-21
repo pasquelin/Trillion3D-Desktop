@@ -16,8 +16,7 @@ use t3dd_settings::{
 
 use crate::sets::base;
 use crate::{builder, file, freeze, key, main_delta, run, set, value, write};
-use t3dd_base::test_support::name_key;
-use t3dd_settings::test_support::frees_counted;
+use t3dd_base::test_support::{frees_counted, name_key};
 
 /// The set of keys of the kit's levels.
 pub const KIT_CHANNELS: &str = "kit_channels";
