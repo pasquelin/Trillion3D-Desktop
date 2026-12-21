@@ -374,8 +374,8 @@ impl Locks<'_> {
 }
 
 /// The bounds of a search for a copy: the most bytes of the scene of one; the most takings
-/// (`editor.lock_tries_most`) of a lock removed under them, and of the locks of the whole search when
-/// the system has none to give; the wait before each of these (`editor.lock_pause_ms`).
+/// (`editor.lock_tries_most`) of a lock removed under them, one more than the waits of the whole
+/// search when the system has none to give; and how long each wait is (`editor.lock_pause_ms`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Bounds {
     pub(crate) most_bytes: u64,
