@@ -19,6 +19,7 @@ use t3dd_base::{EngineError, ModuleName};
 use t3dd_command::{
     CallRequest, CallTicket, CommandDecl, CommandSet, Registry, RegistryBuilder, Status,
 };
+use t3dd_ecs::RoomToFree;
 use t3dd_module::commands::SwitchOutcomeEntry;
 use t3dd_module::commands::{ModuleEnableCommand, ModuleGetSwitchOutcomeCommand};
 use t3dd_module::{
@@ -372,7 +373,12 @@ fn enable_while_the_host_stops_a_module_starts_it_again() -> Outcome {
         ModuleState::On
     ));
     let mut trimmed = TrimReport::new();
-    bench.host.trim(TrimScope::All, &mut trimmed, None);
+    bench.host.trim(
+        TrimScope::All,
+        &mut trimmed,
+        &mut RoomToFree::default(),
+        None,
+    );
     send_during_a_pass(
         &mut bench.host,
         &mut ctx,
@@ -1522,7 +1528,12 @@ fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
             assert!(serve_until(host, ctx, "torn_top", ModuleState::On));
             assert!(rest(host, ctx));
             let mut trimmed = TrimReport::new();
-            host.trim(TrimScope::All, &mut trimmed, None);
+            host.trim(
+                TrimScope::All,
+                &mut trimmed,
+                &mut RoomToFree::default(),
+                None,
+            );
             let counted = allocations_of!(|| {
                 serve(host, ctx);
             });
@@ -1601,7 +1612,12 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
             .request("asked_off_base", switch_of(false, true, 252))?,
     );
     let mut trimmed = TrimReport::new();
-    bench.host.trim(TrimScope::All, &mut trimmed, None);
+    bench.host.trim(
+        TrimScope::All,
+        &mut trimmed,
+        &mut RoomToFree::default(),
+        None,
+    );
     serve(&mut bench.host, &mut ctx);
     assert_eq!(
         bench.host.board().state_of("asked_off_top"),

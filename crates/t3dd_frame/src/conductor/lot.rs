@@ -12,7 +12,7 @@ use t3dd_collections::{InlineVec, SequencedRing};
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
 use t3dd_ecs::change::{NodeSet, UnnamedWrites};
 use t3dd_ecs::spatial::PropagationCosts;
-use t3dd_ecs::{AuthorityCheck, World};
+use t3dd_ecs::{AuthorityCheck, RoomToFree, World};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishedCopies, SettingsEntry, SettingsPublisher};
 use t3dd_tasks::{BoundGraph, RunInput};
@@ -320,6 +320,25 @@ pub struct ServiceLoad {
     /// The reserve anew of the rings of the history of the track the conductor asks: node S6
     /// reserves them (`docs/design/frame.md` amendment 67 point 8).
     pub(crate) history_reserve: Option<HistoryReserve>,
+}
+
+impl ServiceLoad {
+    /// Hands `room`, what a node of the lot gave up (the trim of the modules), to the worker of
+    /// the background that frees what node S5 gave up, after it: the lot frees nothing of it, nor
+    /// of the task node S5 made, which the new task holds and runs first. One box made, off the
+    /// steady state; nothing for an empty `room`.
+    pub fn free_apart(&mut self, room: RoomToFree) {
+        if room.is_empty() {
+            return;
+        }
+        let before = self.gone.take();
+        self.gone = Some(Box::new(move |context| {
+            if let Some(before) = before {
+                before(context);
+            }
+            drop(room);
+        }));
+    }
 }
 
 /// A reserve anew of the rings of the history of a track, made by node S6 of its lot of

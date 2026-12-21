@@ -13,13 +13,15 @@
 //! - `t3dd_module::stops_nothing!();` in `impl RunningModule`: it took nothing to give back.
 //!
 //! What they expand to names its types through this module, so that a crate which writes them
-//! needs neither `t3dd_alloc` nor `t3dd_base` for it; these names are hidden from the
+//! needs neither `t3dd_alloc`, `t3dd_base` nor `t3dd_ecs` for it; these names are hidden from the
 //! documentation, the types keep their one public path in their own crate.
 
 #[doc(hidden)]
 pub use t3dd_alloc::{TrimReport, TrimScope};
 #[doc(hidden)]
 pub use t3dd_base::EngineError;
+#[doc(hidden)]
+pub use t3dd_ecs::RoomToFree;
 
 /// The step `declare` of a module that declares nothing: an empty `ModuleDeclarations`. Written
 /// inside `impl ModuleDefinition for …`, in place of `fn declare`.
@@ -63,6 +65,7 @@ macro_rules! trims_nothing {
             &mut self,
             _scope: $crate::skeleton::TrimScope,
             _report: &mut $crate::skeleton::TrimReport,
+            _gone: &mut $crate::skeleton::RoomToFree,
         ) {
         }
     };

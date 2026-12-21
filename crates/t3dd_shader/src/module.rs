@@ -23,7 +23,7 @@ use std::sync::{Arc, Weak};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NS_PER_MS, Nanos};
-use t3dd_ecs::{Resource, ResourceSet};
+use t3dd_ecs::{Resource, ResourceSet, RoomToFree};
 use t3dd_gpu::{DeviceId, GpuDevice, PipelineEnds, PipelineId};
 use t3dd_module::{
     BackgroundContext, BackgroundDone, BackgroundEnd, BackgroundStep, BackgroundTicket,
@@ -996,7 +996,7 @@ impl Running {
 impl RunningModule for Running {
     /// The pipelines stay resident (Q-10): giving them back under a pressure of the memory would
     /// create them again after the loading; `shader.trim` gives back those no content asks.
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport, _gone: &mut RoomToFree) {}
 
     fn settings_changed(
         &mut self,
