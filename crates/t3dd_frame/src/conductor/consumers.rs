@@ -1195,6 +1195,7 @@ mod tests {
     use crate::clock::SimClock;
     use crate::conductor::lot::ImageInput;
     use crate::publish::{ConsumerReserve, FamilyShape};
+    use crate::ring::{FrameRing, RingOrder};
 
     /// A consumer that panics in its call while `panics` is set.
     struct Panicky {
@@ -1416,15 +1417,15 @@ mod tests {
     };
 
     /// A ring of two views, the first before the second.
-    fn two_views() -> crate::ring::FrameRing {
-        let order = crate::ring::RingOrder::new(2, 0);
-        crate::ring::FrameRing::new(TrackId::MAIN, 4, 4, order)
+    fn two_views() -> FrameRing {
+        let order = RingOrder::new(2, 0);
+        FrameRing::new(TrackId::MAIN, 4, 4, order)
             .unwrap_or_else(|error| panic!("a ring: {error}"))
     }
 
     /// A step of one record published from `first` and read by the first view, lent to the key
     /// of the tests or not.
-    fn publish_read(ring: &mut crate::ring::FrameRing, first: u64, lent: bool) {
+    fn publish_read(ring: &mut FrameRing, first: u64, lent: bool) {
         let Some(mut slot) = ring.take_for_steps(t3dd_base::TickIndex(first)) else {
             panic!("a slot for steps");
         };
@@ -1503,7 +1504,7 @@ mod tests {
     fn a_slot_joined_after_its_key_stopped_gives_it_the_steps_it_lacks() {
         let mut ring = two_views();
         let (mut input, counts) = counting_input();
-        let mut feed = |ring: &mut crate::ring::FrameRing| {
+        let mut feed = |ring: &mut FrameRing| {
             ring.take_for_image(1, false, |slot| {
                 input.taken.push(slot);
                 Ok(())

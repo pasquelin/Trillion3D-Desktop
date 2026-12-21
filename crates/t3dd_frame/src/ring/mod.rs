@@ -465,13 +465,6 @@ impl FrameSlot {
         Ok(())
     }
 
-    /// Whether `newer` may be joined to it: it comes after this one, the steps a sleep skipped
-    /// between them or not. Whatever consumers took them, their marks join (`Marks::joined`,
-    /// `frame.md` amendment 38 point 14 (c)).
-    fn joins(&self, newer: &Self) -> bool {
-        self.end <= newer.first
-    }
-
     /// Whether a join or a consumer left it a vector with room past its own: its index past its
     /// steps, or a vector of its publication (`SlotPublication::roomy`). Three tests at most.
     #[inline]
@@ -1279,16 +1272,15 @@ impl FrameRing {
         !self.free.is_empty() || self.continued(first).is_some() || self.joinable(None).is_some()
     }
 
-    /// Two slots next to each other that wait for a view, which may be joined: the place of the
-    /// older. `but`: a stage whose slots do not count.
+    /// Two slots next to each other that wait for a view that may skip, which may be joined: the
+    /// place of the older. `but`: a stage whose slots do not count. Any two such slots join: the
+    /// slots wait in the order of their steps, which never overlap (`place_of`), and their marks
+    /// join whatever consumers took them (`Marks::joined`, `frame.md` amendment 38 point 14 (c)).
     fn joinable(&self, but: Option<u16>) -> Option<usize> {
         let order = self.order;
         let newer = self.waiting.iter().skip(1);
         self.waiting.iter().zip(newer).position(|(older, newer)| {
-            older.stage == newer.stage
-                && order.skips(older.stage)
-                && Some(older.stage) != but
-                && older.slot.joins(&newer.slot)
+            older.stage == newer.stage && order.skips(older.stage) && Some(older.stage) != but
         })
     }
 
@@ -1297,6 +1289,7 @@ impl FrameRing {
     fn join_at(&mut self, at: usize) -> Option<FrameSlot> {
         let mut newer = self.waiting.remove(at + 1)?.slot;
         let older = self.waiting.get_mut(at)?;
+        debug_assert!(older.slot.end <= newer.first, "the slots wait in step order");
         older.slot.join(&mut newer, &mut self.room);
         // The join left in the room the vectors it replaced.
         self.room.moved();
@@ -1357,11 +1350,12 @@ impl FrameRing {
                     .get(at)
                     .filter(|waiting| waiting.stage == stage)
             };
-            let Some(older) = waits(at) else {
+            if waits(at).is_none() {
                 at += 1;
                 continue;
-            };
-            if waits(at + 1).is_some_and(|newer| older.slot.joins(&newer.slot)) {
+            }
+            // Any two slots of the view join (`joinable`).
+            if waits(at + 1).is_some() {
                 if let Some(freed) = self.join_at(at) {
                     self.free.push(freed);
                 }
@@ -1474,21 +1468,12 @@ impl FrameRing {
     }
 
     /// The place of the slot the steps to come join for the view of rank `stage` (`gather`): the
-    /// oldest that waits for it. Whatever consumers took them, the slots of a view join
-    /// (`FrameSlot::joins`, `frame.md` amendment 38 point 14 (c)); only a slot whose steps do not
-    /// come after those of the one before it would start again from itself, which the order of the
-    /// steps never lets happen. None when no slot waits for it. A walk of the slots that wait.
+    /// oldest that waits for it: any two slots of a view join (`joinable`). None when no slot
+    /// waits for it. A walk of the slots that wait, to the first for it.
     fn join_target(&self, stage: u16) -> Option<usize> {
-        let mut target = None;
-        let mut before: Option<&FrameSlot> = None;
-        let waits = self.waiting.iter().enumerate();
-        for (at, waiting) in waits.filter(|(_, waiting)| waiting.stage == stage) {
-            if !before.is_some_and(|older| older.joins(&waiting.slot)) {
-                target = Some(at);
-            }
-            before = Some(&waiting.slot);
-        }
-        target
+        self.waiting
+            .iter()
+            .position(|waiting| waiting.stage == stage)
     }
 
     /// Whether as many steps wait for the views as an image slides between: one may be late. One
@@ -3611,6 +3596,7 @@ mod tests {
             channels,
         };
         let mut ring = ring_of(6, RingOrder::new(2, 0));
+        let mut out = Vec::new();
         // The key takes the first two steps on the first view, the second empty; not the next two.
         for (first, moved, lent) in [
             (0, true, true),
@@ -3626,7 +3612,6 @@ mod tests {
             }
             assert!(slot.close_tick(SimClock::default()).is_ok());
             ring.publish(slot, &[]);
-            let mut out = Vec::new();
             ring.take_for_image(0, false, |mut slot| {
                 if lent {
                     slot.publication_mut().mark_lent(&taking);
@@ -3634,9 +3619,7 @@ mod tests {
                 out.push(slot);
                 Ok(())
             });
-            for slot in out {
-                ring.read_by(slot, 0, &[]);
-            }
+            read_all(&mut ring, 0, &[], &mut out);
         }
         let Some(waiting) = ring.waiting.front() else {
             panic!("a slot waits for the second view");
