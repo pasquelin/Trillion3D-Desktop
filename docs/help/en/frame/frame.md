@@ -1137,7 +1137,8 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.unknown_output` | no output stage has this number, or the stage of an activity left (its place may be held by another stage since); `frame.consumer.list` gives it for a stage named that does not exist, and an inscription for a stage gone |
 | `frame.scheduler_refused` | the scheduler refused what the loop asked: a slot of graph, the installation of a graph, the port, a thread, at its start or when a track or a stage was added; the code of the scheduler is in the message |
 | `frame.output_places_full` | every one of the 65 536 places of an output stage is held: the stage asked is refused, nothing of it kept |
-| `frame.conductor_closed` | the loop closed: the stage asked is refused, and every stage it held left |
+| `frame.conductor_closed` | the loop closed: the stage asked, or the graph that waited to replace the one of a stage, is refused, and every stage it held left |
+| `frame.output_graph_superseded` | the graph a module deposited for its stage gave way, before its exchange, to one deposited after it: the last one draws |
 | `frame.board_of_another_wait` | the board of the outputs given to the loop was made with the wake of another wait: its requests would never wake the loop |
 | `frame.board_served` | the board of the outputs given to the loop was served by another loop already: a board serves one loop, its requests closed with it; make one board per loop |
 | `frame.consumer_conflict` | a consumer of another key already takes the same lanes on a track the consumer follows, or the same channel; or a consumer of its own key takes other lanes or other channels (a key takes the same on every stage): the inscription is refused, and the journal names the key. A consumer whose lease dropped holds nothing any more |

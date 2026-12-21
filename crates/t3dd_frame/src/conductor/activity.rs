@@ -932,9 +932,10 @@ impl OutputBoard {
     /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1). The conductor takes it when the load of the main
     /// track is home, exchanges it between two images of the stage, then asks one image; the graph
     /// before draws until then, and an image out ends with it. `StageLease::graph_state` says the
-    /// answer. A second graph deposited before the exchange takes the place of the first. Off the
-    /// image, from any thread: no wait; the names of its nodes new to the process are kept here,
-    /// which locks the table of names and allocates.
+    /// answer. A second graph deposited before the exchange takes the place of the first; an answer
+    /// not read gives its case back here. Off the image, from any thread, the deposits of one lease
+    /// one after the other: made at once, none is the last. No wait; the names of its nodes new to
+    /// the process are kept here, which locks the table of names and allocates.
     ///
     /// # Errors
     ///
@@ -949,6 +950,7 @@ impl OutputBoard {
             return Err(desk.counted_refused(graph));
         };
         graph.keep_names();
+        lease.give_answer_back();
         let request = GraphRequest {
             output,
             generation,
@@ -2084,6 +2086,25 @@ impl StageLease {
         };
         *word = NO_GRAPH_CASE;
         answer
+    }
+
+    /// Gives back the case of an answer final and not read, before the next deposit takes its own:
+    /// with every case taken by such answers, a deposit would come back without end. A graph that
+    /// waits keeps its case.
+    fn give_answer_back(&self) {
+        let word = self.graph_case.load(Ordering::Acquire);
+        let Some(held) = graph_case_of(word).map(LeaseHold::Case) else {
+            return;
+        };
+        let desk = &self.board.graphs;
+        if desk.peek(held) != held
+            && self
+                .graph_case
+                .compare_exchange(word, NO_GRAPH_CASE, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        {
+            let _ = desk.let_go(held);
+        }
     }
 
     /// Holds the case of the word `next` from now on, and lets the one it held go: a graph not

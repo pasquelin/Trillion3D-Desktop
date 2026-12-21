@@ -1665,8 +1665,9 @@ mod set {
     /// effect, the time it dropped, the steps it played and slept, the slots of its ring asked
     /// and in effect, its lots, and when its next step is due. Per stage: the generation of its
     /// place, whether it leaves, its group of images, the times its graph was replaced and whether
-    /// a new one waits, its images, the steps it skipped, the load of its last image, and, for a stage that may skip, whether it counts as hidden and its run
-    /// of publications on each track with the complete publications it opened on. The
+    /// a new one waits, its images, the steps it skipped, the load of its last image, and, for a
+    /// stage that may skip, whether it counts as hidden and its run of publications on each track
+    /// with the complete publications it opened on. The
     /// conductor: its cycles and wakes, the lots it had refused or failed, what held back its
     /// service, the main track, the phase master and whether its name fell back, the precision of
     /// its wait, the external source, the swaps of the game code, the stages added and removed,
