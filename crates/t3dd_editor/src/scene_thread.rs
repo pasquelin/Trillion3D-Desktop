@@ -10,7 +10,7 @@ use std::time::Instant;
 use t3dd_base::StableId;
 
 use crate::closing::{CloseLimits, of_saving};
-use crate::scene_file::{Answer, Job, RescueJob, Rescued, SceneFiles};
+use crate::scene_file::{Answer, Job, RescueJob, Rescued, RestoredFrom, SceneFiles};
 use crate::session::{SaveAsk, Session};
 
 /// Why a job was not given.
@@ -500,11 +500,11 @@ fn rescue_job(
         project: editor.scene.project.clone(),
         file: aimed.map(|refused| &refused.path).or(opened).cloned(),
         opened_from: opened.map(|file| (file.clone(), most_bytes)),
-        restored: editor
-            .rescue
-            .restored
-            .as_ref()
-            .map(|offer| (offer.copy.clone(), most_bytes)),
+        restored: editor.rescue.restored.as_ref().map(|offer| RestoredFrom {
+            copy: offer.copy.clone(),
+            most_bytes,
+            mark: offer.mark,
+        }),
     })))
 }
 
@@ -514,6 +514,7 @@ fn not_written(copy: PathBuf, why: String) -> RescueEnd {
         copy,
         partial: None,
         written: Err(why),
+        restored: None,
     })
 }
 

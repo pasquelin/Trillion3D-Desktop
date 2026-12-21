@@ -232,7 +232,9 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   refusé vient d'un disque qui n'en garde aucun. `keeps_no_lock` répond oui quand la bibliothèque
   standard nomme l'échec « non pris en charge ». Il répond oui aussi pour une des erreurs du
   système de `NO_LOCK_ERRORS` : `ENOLCK` sous Unix, les erreurs d'un partage sous Windows. Toute
-  autre erreur répond non. Ce que fait une écriture sur ce disque : règle « Disque sans verrou »
+  autre erreur répond non. `lock_want_may_pass` dit si cette réponse peut passer (issue #80) : oui
+  pour `ENOLCK` sous Unix, qu'un disque à verrous donne aussi quand il en manque un moment ; non pour
+  les autres, qui sont définitives. L'appelant choisit alors de redemander. Ce que fait une écriture sur ce disque : règle « Disque sans verrou »
   de la spec des commandes
   (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
 

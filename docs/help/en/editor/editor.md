@@ -404,7 +404,14 @@ none)". At the next launch, such a copy is read without its lock: one that the f
 holds is removed; another is offered all the same, as losing your work is worse than a question
 asked twice. Its question warns you: "This disk keeps no lock: another editor open may offer the
 same copy." The journal and the messages name it: "rescue copy offered without a lock: the disk
-keeps none", and `editor.rescue.get` answers `unlocked`. A copy restored without its lock is never written over: another editor may have restored it too, so a later rescue copy of that scene gets a name of its own. Once that copy is written whole, the copy restored is removed: the new one holds all it held. Two editors of yours may write the same file of your preferences on such a
+keeps none", and `editor.rescue.get` answers `unlocked`. A copy restored without its lock is never written over: another editor may have restored it too, so a later rescue copy of that scene gets a name of its own. Once that copy is written whole, the copy restored is removed: the new one holds all it held.
+A copy read without its lock is removed only if nothing changed it since: written by another editor, it
+stays, and the journal says "rescue copy not removed" with why. A copy restored that is still there
+but does not read any more is said in the journal too, with why. Some disks that keep locks have none
+to give for a moment ("no locks available"): the editor asks again, at most `editor.lock_tries_most`
+times, `editor.lock_pause_ms` apart (default 25), before it takes the disk for one that keeps no
+lock. When that disk already gave a lock, or another editor holds one there, the copy is not offered:
+it stays for the next launch, and the log says why. Two editors of yours may write the same file of your preferences on such a
 disk at the same instant: the file stays whole, and one of the two writings says that it failed.
 A folder of the preferences that is missing is made by that writing; it is synced only when
 `editor.preferences.durable` is on. A folder of the rescue copies that is missing is made by the

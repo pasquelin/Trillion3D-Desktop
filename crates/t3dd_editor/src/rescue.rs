@@ -53,6 +53,22 @@ impl Stamp {
     }
 }
 
+/// What a copy held as it was read: the hash of its bytes, and how many.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mark {
+    hash: ContentHash,
+    bytes: u64,
+}
+
+impl Mark {
+    fn of(bytes: &[u8]) -> Self {
+        Self {
+            hash: ContentHash::of(bytes),
+            bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        }
+    }
+}
+
 /// The head of a copy: the folder of the project, the file of the scene (none: never saved), and
 /// the state of that file as the copy was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,11 +152,15 @@ fn project_of(path: &Path) -> Option<PathBuf> {
 
 /// The bytes of the copy at `path`, up to `most_bytes` of scene and its head.
 fn bytes_of(path: &Path, most_bytes: u64) -> std::io::Result<Vec<u8>> {
+    bytes_past(path, room(most_bytes))
+}
+
+/// The bytes of the file at `path`, up to one past `most`: one too large is then known as such.
+fn bytes_past(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    // One byte past the most: a copy too large is then known as such ([`read`]).
     std::fs::File::open(path)?
-        .take(room(most_bytes).saturating_add(1))
+        .take(most.saturating_add(1))
         .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
@@ -198,14 +218,21 @@ pub(crate) struct Offer {
     /// What the system said of its lock, on a disk that keeps none: offered without it, another
     /// editor may offer it at the same time. None when it is held.
     pub(crate) unlocked: Option<String>,
+    /// What the copy held as it was read.
+    pub(crate) mark: Mark,
     /// Its lock, let go with it; none on a disk that keeps no lock.
     _held: Option<Held>,
 }
 
 impl Offer {
-    /// Removes the copy, held meanwhile.
+    /// Removes the copy, held meanwhile; one offered without its lock, only as it was read
+    /// ([`remove_as_read`]).
     pub(crate) fn remove(self) -> Result<(), String> {
-        remove_copy(&self.copy)
+        if self.unlocked.is_some() {
+            remove_as_read(&self.copy, &self.mark)
+        } else {
+            remove_copy(&self.copy)
+        }
     }
 
     /// The message of the question about it, in `language`: why it was kept, or that the file of
@@ -227,8 +254,31 @@ impl Offer {
     }
 }
 
+/// Removes the copy at `copy`, read without its lock, if it still holds what it held then (`mark`);
+/// one already gone is no error. Changed since, another editor holds it and wrote its own work in
+/// it: it is kept, and that is said. The file of the lock a want of locks left goes with it: it
+/// guards no copy any more. A writing between the last reading and the removal is not seen: no
+/// system removes a file by what it holds.
+pub(crate) fn remove_as_read(copy: &Path, mark: &Mark) -> Result<(), String> {
+    match bytes_past(copy, mark.bytes) {
+        Ok(bytes) if Mark::of(&bytes) == *mark => {}
+        Ok(_) => {
+            return Err(format!(
+                "{}: another editor changed it since it was read: kept",
+                copy.display()
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: {error}", copy.display())),
+    }
+    remove_copy(copy)?;
+    // One that stays is an empty file no search reads.
+    let _ = std::fs::remove_file(with_end(copy, LOCK_AFTER));
+    Ok(())
+}
+
 /// Removes the copy at `copy`; one already gone is no error.
-pub(crate) fn remove_copy(copy: &Path) -> Result<(), String> {
+fn remove_copy(copy: &Path) -> Result<(), String> {
     match std::fs::remove_file(copy) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("{}: {error}", copy.display()))
@@ -245,12 +295,11 @@ struct Held {
 }
 
 impl Held {
-    /// The lock of the copy at `copy`, if no other editor holds it, taken within `tries_most`
-    /// takings by `take_lock` (`crate::child::take_lock_where_kept`); why, when the system did not
-    /// let it be taken, a disk that keeps no lock comprised.
-    fn take(copy: &Path, tries_most: u32, take_lock: TakeLock) -> std::io::Result<Option<Self>> {
+    /// The lock of the copy at `copy`, if no other editor holds it, taken by `take_lock`; why, when
+    /// the system did not let it be taken, a disk that keeps no lock comprised.
+    fn take(copy: &Path, take_lock: &mut TakeLock<'_>) -> std::io::Result<Option<Self>> {
         let lock = with_end(copy, LOCK_AFTER);
-        let file = take_lock(&lock, tries_most)?;
+        let file = take_lock(&lock)?;
         Ok(file.map(|file| Self { lock, _file: file }))
     }
 }
@@ -261,36 +310,116 @@ impl Drop for Held {
     }
 }
 
+/// How the lock of a copy is asked: `crate::child::take_lock_where_kept`, or a disk of a test.
+type TakeLock<'a> = dyn FnMut(&Path) -> std::io::Result<Option<std::fs::File>> + 'a;
+
+/// What the lock of a copy came to.
+enum Taken {
+    Held(Held),
+    /// Another editor holds it, or its file cannot be made.
+    Others,
+    /// The disk keeps no lock: what the system said.
+    Unkept(String),
+}
+
+/// The locks of the copies of one search, all in one folder, so on one disk: whether that disk
+/// keeps locks, once one of them said it.
+struct Locks<'a> {
+    take: &'a mut TakeLock<'a>,
+    /// Waits before a lock is asked again.
+    rest: &'a mut dyn FnMut(Duration),
+    bounds: Bounds,
+    kept: Option<bool>,
+}
+
+impl Locks<'_> {
+    /// The lock of the copy at `copy`. A want of locks that may pass
+    /// (`t3dd_base::lock_want_may_pass`) is asked again, after a rest, within the bound of the
+    /// takings; past it, the disk is taken for one that keeps no lock, and no other copy waits. But
+    /// a disk that already gave a lock, or held another editor's, keeps them: the want is then told
+    /// as an error, as the copy may be another editor's.
+    fn of(&mut self, copy: &Path) -> std::io::Result<Taken> {
+        let mut tries = 1;
+        loop {
+            let error = match Held::take(copy, self.take) {
+                Ok(held) => {
+                    self.kept = Some(true);
+                    return Ok(held.map_or(Taken::Others, Taken::Held));
+                }
+                Err(error) => error,
+            };
+            if !t3dd_base::keeps_no_lock(&error) {
+                return Err(error);
+            }
+            if t3dd_base::lock_want_may_pass(&error)
+                && self.kept != Some(false)
+                && tries < self.bounds.lock_tries
+            {
+                tries += 1;
+                (self.rest)(self.bounds.lock_pause);
+                continue;
+            }
+            if self.kept == Some(true) {
+                return Err(std::io::Error::other(format!(
+                    "{error}: the disk keeps locks, and gave none within {tries} takings \
+                     (editor.lock_tries_most, editor.lock_pause_ms)"
+                )));
+            }
+            self.kept = Some(false);
+            return Ok(Taken::Unkept(error.to_string()));
+        }
+    }
+}
+
+/// The bounds of a search for a copy: the most bytes of the scene of one, the most takings of the
+/// lock of each (`editor.lock_tries_most`), and the wait before a lock the system had none to give
+/// for is asked again (`editor.lock_pause_ms`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Bounds {
+    pub(crate) most_bytes: u64,
+    pub(crate) lock_tries: u32,
+    pub(crate) lock_pause: Duration,
+}
+
 /// What a search for a copy found: the one to offer, and what is to be told: the copies damaged
-/// and put aside, or that could not be read, each with why.
+/// and put aside, or that could not be read, each with why; and why a copy as saved is not removed.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
     pub(crate) offer: Option<Offer>,
     pub(crate) damaged: Vec<(PathBuf, String)>,
+    pub(crate) not_removed: Vec<String>,
 }
 
-/// The newest copy of a scene of `project` in `folder` that no other editor holds, of `most_bytes`
-/// of scene at most, the lock of each taken within `lock_tries` takings
-/// (`editor.lock_tries_most`). A copy damaged is put aside, never offered; one whose lock the
+/// The newest copy of a scene of `project` in `folder` that no other editor holds, within `bounds`,
+/// a want of locks that may pass waited for ([`Locks::of`]), off the images. A copy damaged is put aside, never offered; one whose lock the
 /// system did not let be taken is told, never offered; one that holds what the file of its scene
 /// holds is removed, nothing being lost. On a disk that keeps no lock, a copy is read without its
 /// lock, removed as well when nothing is lost, else offered without it ([`Offer::unlocked`]):
 /// losing the work is worse than a question asked twice (point 6 of the rescue copy,
 /// `018-editeur-calibreur-et-document-de-scene.md`).
-pub(crate) fn find(folder: &Path, project: &Path, bounds: (u64, u32)) -> Found {
-    find_by(folder, project, bounds, crate::child::take_lock_where_kept)
+pub(crate) fn find(folder: &Path, project: &Path, bounds: Bounds) -> Found {
+    find_by(
+        (folder, project),
+        bounds,
+        &mut |lock| crate::child::take_lock_where_kept(lock, bounds.lock_tries),
+        &mut std::thread::sleep,
+    )
 }
 
-/// How the lock of a copy is taken: `crate::child::take_lock_where_kept`, or a disk of a test.
-type TakeLock = fn(&Path, u32) -> std::io::Result<Option<std::fs::File>>;
-
-/// [`find`], each lock taken by `take_lock`.
-fn find_by(
-    folder: &Path,
-    project: &Path,
-    (most_bytes, lock_tries): (u64, u32),
-    take_lock: TakeLock,
+/// [`find`], each lock taken by `take`, each wait made by `rest`.
+fn find_by<'a>(
+    (folder, project): (&Path, &Path),
+    bounds: Bounds,
+    take: &'a mut TakeLock<'a>,
+    rest: &'a mut dyn FnMut(Duration),
 ) -> Found {
+    let most_bytes = bounds.most_bytes;
+    let mut locks = Locks {
+        take,
+        rest,
+        bounds,
+        kept: None,
+    };
     let mut found = Found::default();
     let Ok(entries) = std::fs::read_dir(folder) else {
         return found;
@@ -308,12 +437,11 @@ fn find_by(
             continue;
         }
         // Held, then read: an editor that just removed it leaves nothing to read.
-        let (held, unlocked) = match Held::take(&copy, lock_tries, take_lock) {
-            Ok(Some(held)) => (Some(held), None),
-            Ok(None) => continue,
-            // A disk that keeps no lock: read and offered without it. A passing want of locks on a
-            // disk that keeps them may say so too: a copy then removed as saved loses nothing.
-            Err(error) if t3dd_base::keeps_no_lock(&error) => (None, Some(error.to_string())),
+        let (held, unlocked) = match locks.of(&copy) {
+            Ok(Taken::Held(held)) => (Some(held), None),
+            Ok(Taken::Others) => continue,
+            // Read and offered without it.
+            Ok(Taken::Unkept(why)) => (None, Some(why)),
             Err(error) => {
                 found.damaged.push((copy, error.to_string()));
                 continue;
@@ -327,6 +455,7 @@ fn find_by(
                 continue;
             }
         };
+        let mark = Mark::of(&bytes);
         let (head, text) = match read(bytes, most_bytes) {
             Ok(read) => read,
             Err(why) => {
@@ -346,9 +475,12 @@ fn find_by(
                 .is_some_and(|saved| same_scene(&saved, &text))
         });
         if as_saved {
-            if let Err(why) = remove_copy(&copy) {
-                eprintln!("t3dd-editor: a rescue copy is not removed: {why}");
-            }
+            let removed = if held.is_some() {
+                remove_copy(&copy)
+            } else {
+                remove_as_read(&copy, &mark)
+            };
+            found.not_removed.extend(removed.err());
             continue;
         }
         found.offer = Some(Offer {
@@ -358,6 +490,7 @@ fn find_by(
             file: head.file,
             asked: false,
             unlocked,
+            mark,
             _held: held,
         });
         break;

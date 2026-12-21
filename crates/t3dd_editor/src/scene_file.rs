@@ -565,9 +565,10 @@ impl SceneKeeper {
         // Whether the document holds all the copy restored held: kept since its restoring, or read
         // from it now.
         let mut holds_restored = ask.restored.is_some() && self.document.is_some();
+        let mut told = None;
         let recovered = match (&ask.restored, &ask.opened_from) {
-            (Some((copy, most_bytes)), opened_from) if self.document.is_none() => {
-                match self.read_rescue(copy, *most_bytes) {
+            (Some(from), opened_from) if self.document.is_none() => {
+                match self.read_rescue(&from.copy, from.most_bytes) {
                     Ok(read) => {
                         self.adopt(read, ask.file.as_deref());
                         holds_restored = true;
@@ -576,7 +577,13 @@ impl SceneKeeper {
                     // Gone or unread (on a disk that keeps no lock, another editor that restored
                     // it too may have removed it): the file of the scene keeps what is not shown.
                     Err(why) => match opened_from {
-                        Some(_) => self.recover(opened_from.as_ref()),
+                        Some(_) => {
+                            // One gone has done its work; one still there is told.
+                            if !matches!(from.copy.try_exists(), Ok(false)) {
+                                told = Some(RestoredEnd::Unread(why));
+                            }
+                            self.recover(opened_from.as_ref())
+                        }
                         None => Err(why),
                     },
                 }
@@ -595,19 +602,21 @@ impl SceneKeeper {
         // A copy restored without its lock is never written over (`Rescue::target`): the new one,
         // written whole from it, holds all it held, and it goes, never offered again with older
         // work; a new copy partial, or not made from it, keeps it.
-        // `holds_restored` implies `recovered` is whole: a document held, or the copy read.
+        // `holds_restored` implies `recovered` is whole: a document held, or the copy read. One
+        // another editor wrote since it was restored holds work of its own: it stays, and is told.
         if written.is_ok()
             && holds_restored
-            && let Some((restored, _)) = &ask.restored
-            && restored != &ask.copy
-            && let Err(why) = crate::rescue::remove_copy(restored)
+            && let Some(from) = &ask.restored
+            && from.copy != ask.copy
+            && let Err(why) = crate::rescue::remove_as_read(&from.copy, &from.mark)
         {
-            eprintln!("t3dd-editor: a rescue copy is not removed: {why}");
+            told = Some(RestoredEnd::NotRemoved(why));
         }
         Rescued {
             copy: ask.copy,
             partial: recovered.err(),
             written,
+            restored: told,
         }
     }
 }
@@ -743,13 +752,11 @@ pub(crate) enum Job {
     Forget,
     /// Write the rescue copy of the scene, as the editor closes on a failure.
     Rescue(Box<RescueJob>),
-    /// Look for a rescue copy of the project `project` in `folder`, of `most_bytes` of scene, the
-    /// lock of each taken within `lock_tries` takings (`editor.lock_tries_most`).
+    /// Look for a rescue copy of the project `project` in `folder`, within `bounds`.
     FindRescue {
         folder: PathBuf,
         project: PathBuf,
-        most_bytes: u64,
-        lock_tries: u32,
+        bounds: crate::rescue::Bounds,
     },
     /// Remove a rescue copy restored and saved, or refused.
     RemoveRescue(Box<crate::rescue::Offer>),
@@ -770,16 +777,35 @@ pub(crate) struct RescueJob {
     /// saving that names it did not finish.
     pub(crate) opened_from: Option<(PathBuf, u64)>,
     /// The copy the scene was restored from, read in place of that file.
-    pub(crate) restored: Option<(PathBuf, u64)>,
+    pub(crate) restored: Option<RestoredFrom>,
+}
+
+/// The copy a scene was restored from: its file, the most bytes of scene it is read with, and what
+/// it held then.
+pub(crate) struct RestoredFrom {
+    pub(crate) copy: PathBuf,
+    pub(crate) most_bytes: u64,
+    pub(crate) mark: crate::rescue::Mark,
+}
+
+/// What is to be told of the copy a scene was restored from, once a new one is asked.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RestoredEnd {
+    /// It is still there and does not read, and why: the new copy is made from the file of the
+    /// scene.
+    Unread(String),
+    /// The new copy holds all it held, and it is not removed: why.
+    NotRemoved(String),
 }
 
 /// What came of a rescue copy: its file, why it lacks what the editor does not show, if it does,
-/// and how it is written, or why not.
+/// how it is written, or why not, and what is to be told of the one the scene was restored from.
 #[derive(Debug)]
 pub(crate) struct Rescued {
     pub(crate) copy: PathBuf,
     pub(crate) partial: Option<String>,
     pub(crate) written: Result<Locking, String>,
+    pub(crate) restored: Option<RestoredEnd>,
 }
 
 impl Job {
@@ -1102,10 +1128,9 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
         Job::FindRescue {
             folder,
             project,
-            most_bytes,
-            lock_tries,
+            bounds,
         } => {
-            let found = crate::rescue::find(&folder, &project, (most_bytes, lock_tries));
+            let found = crate::rescue::find(&folder, &project, bounds);
             Answer::RescueFound(Box::new(found))
         }
         Job::RemoveRescue(offer) => Answer::RescueRemoved(offer.remove()),
@@ -1144,15 +1169,15 @@ fn refused(job: Job, why: String) -> Option<Answer> {
             copy: ask.copy,
             partial: None,
             written: Err(why),
+            restored: None,
         }),
         // Neither needs a keeper.
         Job::FindRescue {
             folder,
             project,
-            most_bytes,
-            lock_tries,
+            bounds,
         } => {
-            let found = crate::rescue::find(&folder, &project, (most_bytes, lock_tries));
+            let found = crate::rescue::find(&folder, &project, bounds);
             Answer::RescueFound(Box::new(found))
         }
         Job::RemoveRescue(offer) => Answer::RescueRemoved(offer.remove()),

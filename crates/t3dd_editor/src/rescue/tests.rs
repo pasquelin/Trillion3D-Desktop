@@ -23,7 +23,7 @@ fn copied(rescue: &Path, name: &str, project: &Path, file: Option<&Path>) -> Pat
 /// What [`find`] finds in `rescue` for `project`, any size of scene read, each lock taken within
 /// the default bound of its takings (`editor.lock_tries_most`).
 fn found_in(rescue: &Path, project: &Path) -> Found {
-    find(rescue, project, (u64::MAX, crate::test_kit::lock_tries()))
+    find(rescue, project, crate::test_kit::rescue_bounds())
 }
 
 /// A copy in a folder of copies not made yet is given whole, synced, to the safe writing, which
@@ -89,8 +89,7 @@ fn a_copy_kept_on_a_disk_without_locks_is_offered_with_a_warning() {
     let folder = HostTestFolder::new(None);
     let (rescue, project) = folders(&folder);
     let copy = copied(&rescue, "unlocked", &project, None);
-    let bounds = (u64::MAX, crate::test_kit::lock_tries());
-    let found = find_by(&rescue, &project, bounds, no_lock_kept);
+    let found = find_unkept(&rescue, &project);
     assert!(found.damaged.is_empty(), "not damaged: {found:?}");
     let Some(offer) = found.offer else {
         panic!("the copy kept is offered: {found:?}");
@@ -140,8 +139,7 @@ fn a_copy_as_saved_goes_on_a_disk_without_locks() {
     let file = project.join("hall.scene");
     assert!(std::fs::write(&file, TEXT).is_ok());
     let copy = copied(&rescue, "saved", &project, Some(&file));
-    let bounds = (u64::MAX, crate::test_kit::lock_tries());
-    let found = find_by(&rescue, &project, bounds, no_lock_kept);
+    let found = find_unkept(&rescue, &project);
     assert!(found.offer.is_none(), "{found:?}");
     assert!(!copy.exists(), "nothing lost, the copy removed");
     assert!(!with_end(&copy, LOCK_AFTER).exists(), "no lock file left");
@@ -155,10 +153,9 @@ fn a_copy_restored_without_its_lock_is_never_written_over() {
     let folder = HostTestFolder::new(None);
     let (rescue, project) = folders(&folder);
     let copy = copied(&rescue, "unlocked", &project, None);
-    let bounds = (u64::MAX, crate::test_kit::lock_tries());
     let followed = Rescue {
         folder: Some(rescue.clone()),
-        restored: find_by(&rescue, &project, bounds, no_lock_kept).offer,
+        restored: find_unkept(&rescue, &project).offer,
         ..Rescue::default()
     };
     assert!(
@@ -174,13 +171,199 @@ fn a_copy_restored_without_its_lock_is_never_written_over() {
     assert_eq!(followed.target(id), Some(own));
 }
 
+/// What a search finds on a disk that keeps no lock: said for good, it is never waited for.
+fn find_unkept(rescue: &Path, project: &Path) -> Found {
+    let mut rest = |_| panic!("no wait for a lock the disk never keeps");
+    let bounds = crate::test_kit::rescue_bounds();
+    find_by((rescue, project), bounds, &mut no_lock_kept, &mut rest)
+}
+
 /// The taking of a lock on a disk that keeps none (`crate::child::refused`): its file made, then
 /// refused.
-fn no_lock_kept(lock: &Path, _tries_most: u32) -> std::io::Result<Option<std::fs::File>> {
+fn no_lock_kept(lock: &Path) -> std::io::Result<Option<std::fs::File>> {
     let made = std::fs::File::create_new(lock);
     assert!(made.is_ok(), "{made:?}");
     let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
     crate::child::refused(lock, true, std::fs::TryLockError::Error(unsupported))
+}
+
+/// The system's "no locks available" to the taking of `lock`, its file made if need be
+/// (`crate::child::refused`): a disk that keeps locks may answer it for a moment.
+#[cfg(unix)]
+fn wanting(lock: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let made = std::fs::File::create_new(lock).is_ok();
+    let want = std::io::Error::from_raw_os_error(t3dd_base::NO_LOCK_ERRORS[0]);
+    crate::child::refused(lock, made, std::fs::TryLockError::Error(want))
+}
+
+/// What a search finds on a disk that keeps locks, but has none to give at its first `wants`
+/// takings; the waits it made, never the clock's.
+#[cfg(unix)]
+fn find_wanting(rescue: &Path, project: &Path, wants: u32) -> (Found, Vec<Duration>) {
+    let bounds = crate::test_kit::rescue_bounds();
+    let (mut asked, mut waits) = (0, Vec::new());
+    let found = find_by(
+        (rescue, project),
+        bounds,
+        &mut |lock| {
+            asked += 1;
+            if asked <= wants {
+                wanting(lock)
+            } else {
+                crate::child::take_lock_where_kept(lock, bounds.lock_tries)
+            }
+        },
+        &mut |wait| waits.push(wait),
+    );
+    (found, waits)
+}
+
+/// A want of locks that passes is waited for: the copy is offered held, without a warning; held by
+/// another editor, it is not offered, and that editor's lock stays. The fault (issue #80): the want
+/// was taken for a disk without locks, and the copy of another editor was offered.
+#[cfg(unix)]
+#[test]
+fn a_passing_want_of_locks_is_waited_for() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let copy = copied(&rescue, "wanting", &project, None);
+    let pause = crate::test_kit::rescue_bounds().lock_pause;
+    let (found, waits) = find_wanting(&rescue, &project, 2);
+    assert_eq!(waits, [pause; 2], "a wait before each new asking");
+    let Some(held) = found.offer else {
+        panic!("the copy is offered: {found:?}");
+    };
+    assert!(held.unlocked.is_none(), "held: {held:?}");
+
+    let (found, _) = find_wanting(&rescue, &project, 2);
+    assert!(found.offer.is_none(), "another editor's: {found:?}");
+    assert!(found.damaged.is_empty(), "{found:?}");
+    assert!(with_end(&copy, LOCK_AFTER).is_file(), "its lock stays");
+    assert!(copy.is_file());
+}
+
+/// A disk that held another editor's lock keeps locks: a want of locks past its bound is told,
+/// never taken for a disk without locks. The fault (issue #80): the copy was offered, though
+/// another editor could hold it.
+#[cfg(unix)]
+#[test]
+fn a_disk_that_keeps_locks_is_never_taken_for_one_without() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let copies = ["one", "two"].map(|name| copied(&rescue, name, &project, None));
+    let mut first = true;
+    let found = find_by(
+        (&rescue, &project),
+        crate::test_kit::rescue_bounds(),
+        &mut |lock| {
+            if std::mem::take(&mut first) {
+                Ok(None)
+            } else {
+                wanting(lock)
+            }
+        },
+        &mut |_| {},
+    );
+    assert!(found.offer.is_none(), "{found:?}");
+    let [(_, why)] = found.damaged.as_slice() else {
+        panic!("the want is told: {found:?}");
+    };
+    assert!(
+        why.contains("editor.lock_tries_most") && why.contains("editor.lock_pause_ms"),
+        "its bound named: {why}"
+    );
+    assert!(copies.iter().all(|copy| copy.is_file()), "both kept");
+}
+
+/// A want of locks that never passes is a disk without locks: past the bound of its takings the
+/// copies are read without their locks, and only the first waits. The files of the locks go with
+/// their copies. The fault: a share that answers so held each copy for the whole bound, or left a
+/// file for each.
+#[cfg(unix)]
+#[test]
+fn a_want_of_locks_that_stays_is_a_disk_without_locks() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let file = project.join("hall.scene");
+    assert!(std::fs::write(&file, TEXT).is_ok());
+    let copies = ["one", "two"].map(|name| copied(&rescue, name, &project, Some(&file)));
+    let (found, waits) = find_wanting(&rescue, &project, u32::MAX);
+    let bounds = crate::test_kit::rescue_bounds();
+    assert_eq!(
+        waits,
+        vec![bounds.lock_pause; bounds.lock_tries as usize - 1]
+    );
+    assert!(found.damaged.is_empty() && found.not_removed.is_empty());
+    for copy in &copies {
+        assert!(!copy.exists(), "as saved, removed");
+        assert!(!with_end(copy, LOCK_AFTER).exists(), "its lock with it");
+    }
+
+    let copy = copied(&rescue, "three", &project, None);
+    let (found, _) = find_wanting(&rescue, &project, u32::MAX);
+    let Some(offer) = found.offer else {
+        panic!("offered without its lock: {found:?}");
+    };
+    assert!(offer.unlocked.is_some());
+    assert_eq!(offer.remove(), Ok(()));
+    assert!(!copy.exists() && !with_end(&copy, LOCK_AFTER).exists());
+}
+
+/// A copy offered without its lock and written by another editor since is not removed, and that is
+/// said; one gone is no error. The fault (issue #80): the work the other editor wrote went.
+#[test]
+fn a_copy_another_editor_wrote_since_is_not_removed() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let copy = copied(&rescue, "unlocked", &project, None);
+    let offered = || {
+        let found = find_unkept(&rescue, &project);
+        match found.offer {
+            Some(offer) => offer,
+            None => panic!("the copy is offered: {found:?}"),
+        }
+    };
+    let offer = offered();
+    let newer = format!("{TEXT}# Of the other editor\n");
+    assert_eq!(write(&copy, (&project, None), &newer), Ok(Locking::Held));
+    let removed = offer.remove();
+    assert!(
+        removed
+            .as_ref()
+            .is_err_and(|why| why.contains("another editor")),
+        "{removed:?}"
+    );
+    assert_eq!(text_of(&copy, u64::MAX), Ok(newer), "its work kept");
+    let offer = offered();
+    assert!(std::fs::remove_file(&copy).is_ok());
+    assert_eq!(offer.remove(), Ok(()), "gone already");
+}
+
+/// A copy as saved that the disk does not let go is said with what the search found, for the
+/// journal. The fault (issue #80): only the stream of errors said it.
+#[cfg(unix)]
+#[test]
+fn a_copy_as_saved_and_not_removed_is_told() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let file = project.join("hall.scene");
+    assert!(std::fs::write(&file, TEXT).is_ok());
+    let copy = copied(&rescue, "saved", &project, Some(&file));
+    let allow = |mode| std::fs::set_permissions(&rescue, std::fs::Permissions::from_mode(mode));
+    // A folder that lets nothing be removed from it.
+    assert!(allow(0o555).is_ok());
+    let found = find_by(
+        (&rescue, &project),
+        crate::test_kit::rescue_bounds(),
+        &mut |_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported)),
+        &mut |_| {},
+    );
+    assert!(allow(0o755).is_ok());
+    let [why] = found.not_removed.as_slice() else {
+        panic!("told: {found:?}");
+    };
+    assert!(why.contains(&copy.display().to_string()), "{why}");
 }
 
 /// A copy is found again with its scene's file and its text; a scene never saved too. The fault:
@@ -350,7 +533,14 @@ fn a_copy_too_large_says_why_it_is_not_offered() {
         write(&copy, (&project, None), &"x".repeat(head)),
         Ok(Locking::Held)
     );
-    let found = find(&rescue, &project, (0, crate::test_kit::lock_tries()));
+    let found = find(
+        &rescue,
+        &project,
+        Bounds {
+            most_bytes: 0,
+            ..crate::test_kit::rescue_bounds()
+        },
+    );
     assert!(found.offer.is_none() && found.damaged.len() == 1);
     assert!(found.damaged[0].1.contains("most_bytes"), "{found:?}");
 }

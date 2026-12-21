@@ -424,6 +424,17 @@ pub(crate) fn lock_tries() -> u32 {
     crate::settings::EditorSettings::default().lock_tries_most
 }
 
+/// The bounds of a search of a rescue copy of a test: any size of scene, the defaults of the
+/// settings of its locks.
+pub(crate) fn rescue_bounds() -> crate::rescue::Bounds {
+    let settings = crate::settings::EditorSettings::default();
+    crate::rescue::Bounds {
+        most_bytes: u64::MAX,
+        lock_tries: settings.lock_tries_most,
+        lock_pause: std::time::Duration::from_millis(u64::from(settings.lock_pause_ms)),
+    }
+}
+
 /// The lock at `lock`, made and held ([`crate::child::take_lock`]). The cleaning of another
 /// program ([`remove_leftovers`]) may hold it a moment, or remove it while it holds it, between its
 /// making and its taking: the lock is then made and taken again, past the bound of its takings too.

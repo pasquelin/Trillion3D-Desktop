@@ -176,6 +176,15 @@ pub(crate) struct EditorSettings {
               scope = user, sources = "user, session", writer = author)]
     pub(crate) lock_tries_most: u32,
 
+    /// The time the search of a rescue copy waits before it asks a lock again, when the system
+    /// says it has no lock to give: a want that may pass on a disk that keeps locks. Asked at most
+    /// `editor.lock_tries_most` times; past them, the disk is taken for one that keeps no lock.
+    #[reflect(range(0..=1000), unit = "ms", editor(title = "Wait before a lock is asked again", category = "debug"))]
+    #[setting(default = 25, machine = none,
+              origin = "reasoning: sixteen takings wait less than half a second in all, off the images, once a launch",
+              scope = user, sources = "user, session", writer = author)]
+    pub(crate) lock_pause_ms: u32,
+
     /// The language of the window, by its code (`fr`, `en`…); empty, the language of the system.
     /// `--language` writes it for the session.
     #[reflect(editor(title = "Language", category = "general"))]

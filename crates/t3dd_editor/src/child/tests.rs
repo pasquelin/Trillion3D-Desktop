@@ -729,3 +729,19 @@ fn a_disk_without_locks_is_told_from_a_lock_held() {
     assert!(matches!(held, Ok(None)), "held by another: {held:?}");
     assert!(lock.exists(), "another's lock kept");
 }
+
+/// The file of a lock the system had none to give for is left, though this taking made it: another
+/// editor may have taken it since, the want passed. The fault (issue #80): its lock was removed
+/// under it.
+#[test]
+fn the_file_of_a_lock_wanted_for_a_moment_is_left() {
+    let folder = TestFolder::new("lock-wanted");
+    let lock = folder.path().join("held");
+    let Ok(Some(_theirs)) = take_lock(&lock, lock_tries()) else {
+        panic!("the lock is taken by the other editor");
+    };
+    let want = std::io::Error::from_raw_os_error(t3dd_base::NO_LOCK_ERRORS[0]);
+    let told = refused(&lock, true, std::fs::TryLockError::Error(want));
+    assert!(told.as_ref().is_err_and(t3dd_base::keeps_no_lock));
+    assert!(lock.is_file(), "the other editor's lock stays");
+}

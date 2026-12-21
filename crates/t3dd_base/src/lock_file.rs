@@ -125,6 +125,17 @@ pub fn keeps_no_lock(error: &std::io::Error) -> bool {
             .is_some_and(|code| NO_LOCK_ERRORS.contains(&code))
 }
 
+/// Whether `error`, one [`keeps_no_lock`] names, may pass on a disk that keeps locks: `ENOLCK`, which
+/// the systems of the Unix family answer both for a share without its service of locks and for a
+/// passing want (the table of the locks full, a server that starts again). The other errors say for
+/// good that the disk keeps none.
+pub fn lock_want_may_pass(error: &std::io::Error) -> bool {
+    cfg!(unix)
+        && error
+            .raw_os_error()
+            .is_some_and(|code| NO_LOCK_ERRORS.contains(&code))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -143,6 +154,26 @@ mod tests {
         assert!(!keeps_no_lock(&std::io::Error::from(
             std::io::ErrorKind::PermissionDenied
         )));
+    }
+
+    /// "No locks available" may pass; a lock unsupported, or another failure, does not. The fault
+    /// (issue #80): a passing want was taken for a disk that keeps no lock.
+    #[test]
+    fn a_passing_want_of_locks_is_told_from_a_disk_without_locks() {
+        for &code in NO_LOCK_ERRORS {
+            assert!(lock_want_may_pass(&std::io::Error::from_raw_os_error(code)));
+        }
+        for kind in [
+            std::io::ErrorKind::Unsupported,
+            std::io::ErrorKind::PermissionDenied,
+        ] {
+            assert!(!lock_want_may_pass(&std::io::Error::from(kind)), "{kind}");
+        }
+        for &code in SHARE_REFUSALS {
+            assert!(!lock_want_may_pass(&std::io::Error::from_raw_os_error(
+                code
+            )));
+        }
     }
 
     /// Fixed (standard): `ENOTSUP` and `EOPNOTSUPP`, "operation not supported", the answer of a
