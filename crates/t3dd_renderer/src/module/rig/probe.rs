@@ -76,6 +76,15 @@ impl Seen {
         Some(self.instances[crate::scene::at(instance)][SLOT_WORD])
     }
 
+    /// The visible instances as the elimination wrote them, by slot.
+    #[cfg(target_os = "macos")]
+    pub(in crate::module) fn instances(&self) -> Vec<[u32; INSTANCE_WORDS]> {
+        let kept = crate::scene::at(self.counts.instances_kept);
+        let mut instances: Vec<_> = self.instances.iter().take(kept).copied().collect();
+        instances.sort_by_key(|words| words[SLOT_WORD]);
+        instances
+    }
+
     /// Its pixels.
     pub(in crate::module) fn pixels(&self) -> impl Iterator<Item = [u32; EXTENT_AXES]> + use<> {
         let [width, height] = self.extent;

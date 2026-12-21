@@ -36,7 +36,7 @@ use crate::view::table::ViewBoard;
 
 /// Fixed (structure): the slots an image takes with a package of its own: the steps published since
 /// the image before, and one more. Past them a slot is lent, and copied as the others are.
-const SLOTS_PER_IMAGE: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
+pub(super) const SLOTS_PER_IMAGE: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
 
 /// A view of an output, for its whole life there.
 struct HeldView {

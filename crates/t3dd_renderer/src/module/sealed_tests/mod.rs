@@ -1,0 +1,654 @@
+//! The images on the card: the scenes, the views and the passes of the render, drawn by the package
+//! of the sealed test shaders the tooling makes (`dev.test_shaders.generate`), which compiles the
+//! sources of `tests/shaders/`, and read back. Each test is ignored by default and run by the step
+//! `sealed-draw` of `tools/check.sh`; without the package or without an adapter at the floor it says
+//! it is skipped, never fails.
+
+mod ray_casting;
+
+use std::path::PathBuf;
+
+use t3dd_base::test_support::within_limit;
+use t3dd_collections::{ContentHash, NameId};
+use t3dd_gpu::conformance::{
+    NO_ADAPTER_AT_THE_FLOOR, NO_TEST_SHADERS, TEST_SHADERS_VARIABLE, open_auto_device,
+};
+use t3dd_gpu::{
+    DeviceOptions, EXTENT_AXES, GpuDevice, PieceUse, PipelineDesc, PipelineFallbacks, PipelineId,
+    PipelineKind, PipelineReads, PipelineState, SIGNATURE_BYTES, SealedArtifact, StageEntry,
+};
+use t3dd_gpu_words::SealTable;
+use t3dd_math::{AXES, Quat, Vec3, WorldPosition};
+use t3dd_shader::{RecipeDecl, ShaderError};
+
+use super::rig::probe::Seen;
+use super::rig::{Object, Pipes, Rig, Rules, Step, named};
+use crate::component::{DrawFlags, MeshShape, MeshSource, RenderedMesh};
+use crate::pipelines::{PipelineTable, Pipelines, Supply};
+use crate::settings::RenderSceneSettings;
+use crate::shaders::generated::{
+    CullInstancesPush, CullMeshletsPush, RasterPush, SceneApplyPush, ShadePush, ViewSetupPush,
+};
+use crate::view::camera::{CameraPlace, Projection};
+use crate::view::desc::{ViewKind, ViewOutputId};
+
+/// Fixed (format): the file of the signed table of the package, and of its signature.
+const TABLE_FILE: &str = "table";
+const SIGNATURE_FILE: &str = "signature";
+/// Fixed (test): the vertical field of view of the views of the tests, a third of a half turn.
+const FOV: f32 = core::f32::consts::FRAC_PI_3;
+/// Fixed (test): how far a colour of the card may be from that of the processor: a step of the ten
+/// bits of a tint, and the sixteen bits of a channel.
+const COLOR_TOLERANCE: f32 = 0.004;
+
+/// What compiles a recipe of the tests: its source in `tests/shaders/`, the threads of its groups,
+/// the bytes pushed.
+fn source_of(recipe: &RecipeDecl) -> (&'static str, [u32; 3], usize) {
+    const ONE: [u32; 3] = [1, 1, 1];
+    const SLOTS: [u32; 3] = [64, 1, 1];
+    match recipe.name {
+        "render.apply_moves" | "render.apply_steps" => {
+            ("render_scene_apply", SLOTS, size_of::<SceneApplyPush>())
+        }
+        "render.view_setup" => ("render_view_setup", ONE, size_of::<ViewSetupPush>()),
+        "render.cull_instances" => {
+            let push = size_of::<CullInstancesPush>();
+            ("render_cull_instances", SLOTS, push)
+        }
+        "render.write_meshlet_dispatch" => {
+            let push = size_of::<CullInstancesPush>();
+            ("render_cull_instances", ONE, push)
+        }
+        "render.cull_meshlets" => {
+            let push = size_of::<CullMeshletsPush>();
+            ("render_cull_meshlets", SLOTS, push)
+        }
+        "render.write_draw" => {
+            let push = size_of::<CullMeshletsPush>();
+            ("render_cull_meshlets", ONE, push)
+        }
+        "render.raster_instances" => ("render_raster_instances", ONE, size_of::<RasterPush>()),
+        "render.shade_plain" => ("render_shade_plain", [8, 8, 1], size_of::<ShadePush>()),
+        other => panic!("{other} has a source of the sealed tests"),
+    }
+}
+
+/// The package of the sealed test shaders.
+struct Package {
+    folder: PathBuf,
+    table: Vec<u8>,
+    signature: [u8; SIGNATURE_BYTES],
+}
+
+impl Package {
+    /// `None`, said "skipped", without the variable.
+    fn read() -> Option<Self> {
+        let Some(folder) = std::env::var_os(TEST_SHADERS_VARIABLE) else {
+            eprintln!("skipped: {NO_TEST_SHADERS}");
+            return None;
+        };
+        let folder = PathBuf::from(folder);
+        let signature = <[u8; SIGNATURE_BYTES]>::try_from(Self::file(&folder, SIGNATURE_FILE))
+            .unwrap_or_else(|_| panic!("a signature of {SIGNATURE_BYTES} bytes"));
+        Some(Self {
+            table: Self::file(&folder, TABLE_FILE),
+            signature,
+            folder,
+        })
+    }
+
+    fn file(folder: &std::path::Path, name: &str) -> Vec<u8> {
+        std::fs::read(folder.join(name)).unwrap_or_else(|error| {
+            panic!("{TEST_SHADERS_VARIABLE} names {folder:?}, whose {name} is unreadable: {error}")
+        })
+    }
+
+    /// The bytes of the artifact of `source` and its rank in the signed table.
+    fn artifact(&self, source: &str) -> (Vec<u8>, u32) {
+        let bytes = Self::file(&self.folder, &format!("{source}.metallib"));
+        let hash = ContentHash::of(&bytes);
+        let mut hashes = Vec::new();
+        let read = SealTable::open(&self.table)
+            .and_then(|table| table.read(&mut |entry| hashes.push(entry.hash)));
+        assert!(read.is_some(), "the signed table reads");
+        let rank = hashes
+            .iter()
+            .position(|listed| *listed == hash)
+            .unwrap_or_else(|| panic!("{source} is in the signed table"));
+        (bytes, t3dd_base::saturated_u32(rank))
+    }
+
+    /// The pipelines of the render on `device`.
+    fn pipelines(&self, device: &GpuDevice) -> Pipelines {
+        let mut table = PipelineTable::default();
+        let _ = table.serve(&mut Sealed {
+            package: self,
+            device,
+        });
+        table
+            .ready()
+            .unwrap_or_else(|| panic!("every pipeline is made"))
+    }
+}
+
+/// The package on a device: each pipeline made at once.
+struct Sealed<'p> {
+    package: &'p Package,
+    device: &'p GpuDevice,
+}
+
+impl Supply for Sealed<'_> {
+    fn prepare(&mut self, recipe: &RecipeDecl) -> Result<PipelineId, ShaderError> {
+        let (source, group, push) = source_of(recipe);
+        let (bytes, index) = self.package.artifact(source);
+        let package = self
+            .device
+            .verify_package(&self.package.table, &self.package.signature)
+            .unwrap_or_else(|error| panic!("the package verifies: {error:?}"));
+        let artifact = SealedArtifact {
+            bytes: &bytes,
+            package: &package,
+            index,
+        };
+        let entry = |name: &str| {
+            let entry: NameId = named(name);
+            StageEntry { artifact, entry }
+        };
+        let kind = match recipe.entries {
+            [(_, kernel)] => PipelineKind::Compute {
+                kernel: entry(kernel),
+                group,
+            },
+            [(_, vertex), (_, fragment)] => PipelineKind::Render {
+                vertex: entry(vertex),
+                fragment: Some(entry(fragment)),
+            },
+            entries => panic!("one kernel, or two stages: {}", entries.len()),
+        };
+        Ok(self.device.create_pipeline_now(&PipelineDesc {
+            name: named("render.tests.sealed"),
+            kind,
+            constants: &[],
+            fixed: recipe.fixed,
+            targets: recipe.targets,
+            push_bytes: t3dd_base::saturated_u32(push),
+            reads: PipelineReads::default(),
+            pieces: PieceUse::Whole,
+            fallbacks: PipelineFallbacks::default(),
+            account: super::rig::account("render.tests.pipelines"),
+        }))
+    }
+
+    fn state(&self, pipeline: PipelineId) -> PipelineState {
+        self.device.pipeline_state(pipeline)
+    }
+
+    fn loading_done(&self) -> bool {
+        false
+    }
+}
+
+/// The rig on the card, its views read back; `None`, said "skipped", without a card or a package.
+fn open(rules: Rules) -> Option<Rig> {
+    let package = Package::read()?;
+    let open = || open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default());
+    let pipes: Pipes = Box::new(move |device: &GpuDevice| package.pipelines(device));
+    let rig = Rig::on(rules, &open, &pipes);
+    if rig.is_none() {
+        eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
+    }
+    let mut rig = rig?;
+    rig.watch();
+    Some(rig)
+}
+
+/// An image large enough that every object of the tests fills whole pixels.
+fn wide() -> Rules {
+    Rules {
+        extent: [320, 240],
+        ..Rules::default()
+    }
+}
+
+fn perspective() -> Projection {
+    Projection::Perspective {
+        vertical_fov_rad: FOV,
+        near_m: 0.0,
+    }
+}
+
+/// Opens the main view of the output `rank`, at the origin along `-z`.
+fn main_view(rig: &mut Rig, rank: usize) -> ViewOutputId {
+    rig.open_view(rank, ViewKind::Main, perspective(), CameraPlace::default())
+}
+
+/// A box of `half` metres and of the linear colour `tint`.
+fn cuboid(half: [f32; AXES], tint: [f32; AXES]) -> RenderedMesh {
+    RenderedMesh {
+        mesh: MeshSource::Shape(MeshShape::Box { half }),
+        tint,
+        ..RenderedMesh::default()
+    }
+}
+
+/// A cube of one metre at `position`.
+fn cube(position: [f64; AXES]) -> Object {
+    Object::new(cuboid([0.5; AXES], [1.0; AXES]), position)
+}
+
+/// The entities `seen` shows, each with its pixels and the mean of their columns.
+fn shown(rig: &Rig, seen: &Seen) -> std::collections::BTreeMap<u32, (u32, f32)> {
+    let mut sums = std::collections::BTreeMap::<u32, (u32, f32)>::new();
+    for at in seen.pixels() {
+        let Some(slot) = seen.slot(at) else { continue };
+        let entity = rig
+            .entity_of(slot)
+            .unwrap_or_else(|| panic!("the slot {slot} shown is held"));
+        let sum = sums.entry(entity).or_default();
+        *sum = (sum.0 + 1, sum.1 + at[0] as f32);
+    }
+    for sum in sums.values_mut() {
+        sum.1 /= sum.0 as f32;
+    }
+    sums
+}
+
+/// The objects of the first image: boxes turned, stretched and mirrored, one behind another, and a
+/// sphere.
+fn first_scene() -> Vec<Object> {
+    let turned =
+        |axis: [f32; AXES], angle| Quat::from_axis_angle(Vec3::from_array(axis).normalize(), angle);
+    let sphere = RenderedMesh {
+        mesh: MeshSource::Shape(MeshShape::Sphere {
+            radius: 0.8,
+            segments: 128,
+        }),
+        tint: [0.2, 0.9, 0.4],
+        ..RenderedMesh::default()
+    };
+    vec![
+        Object {
+            rotation: turned([1.0, 2.0, 0.5], 0.7),
+            ..Object::new(cuboid([0.6, 0.4, 0.5], [0.9, 0.3, 0.2]), [-1.8, 0.7, -6.0])
+        },
+        Object {
+            rotation: turned([0.0, 1.0, 1.0], 1.9),
+            scale: Vec3::new(2.0, 0.5, 1.2),
+            ..Object::new(cuboid([0.5; AXES], [0.2, 0.4, 0.9]), [1.5, 1.0, -7.0])
+        },
+        Object {
+            rotation: turned([1.0, 0.0, 0.3], -0.8),
+            // Mirrored: its faces turn the other way.
+            scale: Vec3::new(-1.0, 1.4, 0.8),
+            ..Object::new(cuboid([0.7, 0.5, 0.4], [1.0, 1.0, 1.0]), [0.2, -1.2, -5.0])
+        },
+        // Behind the first one, wider: seen around it.
+        Object::new(cuboid([2.5, 1.0, 0.3], [0.5, 0.5, 0.1]), [-1.0, 0.4, -10.0]),
+        Object::new(sphere, [2.2, -0.9, -6.0]),
+    ]
+}
+
+/// Compares what the card shows of `rig` with the picture of the processor, its camera turned by
+/// `rotation`: the object of each pixel, the borders of the objects left out, then the colour of
+/// each pixel of a flat face and of the sky.
+#[track_caller]
+fn assert_is_the_picture(rig: &Rig, seen: &Seen, rotation: Quat) {
+    let picture = ray_casting::cast(&rig.objects, &rig.light, (rotation, FOV), seen.extent);
+    let (mut compared, mut colored) = (0_usize, 0_usize);
+    let mut met = std::collections::BTreeSet::new();
+    for at in seen.pixels() {
+        if !picture.is_inside(at) {
+            continue;
+        }
+        compared += 1;
+        let wanted = picture.pixel(at);
+        let entity = seen.slot(at).and_then(|slot| rig.entity_of(slot));
+        assert_eq!(entity, wanted.entity, "the object of the pixel {at:?}");
+        met.extend(entity);
+        // The facets of a sphere are not its surface; the sky has another direction per pixel.
+        if entity.is_some() && !picture.is_in_a_face(at) {
+            continue;
+        }
+        colored += 1;
+        let [red, green, blue, alpha] = seen.color[seen.rank(at)];
+        for (channel, wanted) in [red, green, blue].into_iter().zip(wanted.color) {
+            assert!(
+                (channel - wanted).abs() <= COLOR_TOLERANCE,
+                "the pixel {at:?}: {channel}, not {wanted}"
+            );
+        }
+        assert_eq!(alpha, 1.0);
+    }
+    let all = seen.visibility.len();
+    assert!(
+        compared * 10 > all * 8,
+        "{compared} pixels compared of {all}"
+    );
+    assert!(
+        colored * 10 > all * 7,
+        "{colored} colours compared of {all}"
+    );
+    assert_eq!(met.len(), rig.objects.len(), "every object is seen");
+}
+
+/// The first image: the object at each pixel is that of a rasterizer of the processor, borders left
+/// out, and its colour that of the plain light. Fault to see failing: the depth compared the other
+/// way; the mirrored box drawn inside out.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn first_image_matches_the_reference_rasterizer() {
+    within_limit(|| {
+        let Some(mut rig) = open(wide()) else { return };
+        for (index, object) in (0..).zip(first_scene()) {
+            let _ = rig.add(index, object);
+        }
+        let view = main_view(&mut rig, 0);
+        rig.settle();
+        let seen = rig.seen(0, view);
+        assert_eq!(seen.extent, [320, 240]);
+        assert_is_the_picture(&rig, &seen, Quat::default());
+        assert_eq!(seen.counts.instances_kept, 5);
+        assert_eq!(seen.counts.meshlets_overflow, 0);
+    });
+}
+
+/// Ten thousand kilometres from the origin of the world, the image is the same: every position is
+/// taken relative to the camera in two parts. Fault to see failing: the low part of a position
+/// forgotten.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn the_image_is_the_same_far_from_the_origin() {
+    within_limit(|| {
+        const FAR: [f64; AXES] = [1.0e7, -2.0e6, 1.0e7];
+        let picture = |far: bool| {
+            let mut rig = open(wide())?;
+            let away = if far { FAR } else { [0.0; AXES] };
+            for (index, object) in (0..).zip(first_scene()) {
+                let [x, y, z] = object.position.to_array();
+                let position = [x + away[0], y + away[1], z + away[2]];
+                let position = WorldPosition::from_array(position);
+                let _ = rig.add(index, Object { position, ..object });
+            }
+            let place = CameraPlace::new(WorldPosition::from_array(away), Quat::default());
+            let view = rig.open_view(0, ViewKind::Main, perspective(), place);
+            rig.settle();
+            let seen = rig.seen(0, view);
+            Some((shown(&rig, &seen), seen))
+        };
+        let (Some((near, _)), Some((far, seen))) = (picture(false), picture(true)) else {
+            return;
+        };
+        assert!(seen.covered() > 0);
+        assert_eq!(near.len(), far.len());
+        for (entity, (pixels, column)) in near {
+            let (others, other) = far[&entity];
+            // A border may round to its neighbour.
+            assert!(
+                pixels.abs_diff(others) * 100 <= pixels,
+                "{pixels}, {others}"
+            );
+            assert!((column - other).abs() < 0.1, "{column}, {other}");
+        }
+    });
+}
+
+/// An instance removed is not drawn at the next image, and the others stay. Fault to see failing:
+/// the record of a slot freed left as it was.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn vanished_instance_stops_drawing() {
+    within_limit(|| {
+        let Some(mut rig) = open(wide()) else { return };
+        let _ = rig.add(0, cube([-1.0, 0.0, -6.0]));
+        let _ = rig.add(1, cube([1.0, 0.0, -6.0]));
+        let view = main_view(&mut rig, 0);
+        rig.settle();
+        let seen = rig.seen(0, view);
+        assert_eq!(shown(&rig, &seen).len(), 2);
+        let gone = rig.remove(0);
+        assert!(rig.image(0, &[gone]).is_some_and(|end| end.lost.is_none()));
+        let seen = rig.seen(0, view);
+        let left: Vec<u32> = shown(&rig, &seen).into_keys().collect();
+        assert_eq!(left, [1]);
+        assert_eq!(seen.counts.instances_kept, 1);
+    });
+}
+
+/// A complete publication replaces the whole scene at once: an instance is where it says from the
+/// first image, and one it does not name is gone. Fault to see failing: the absent instances kept.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn complete_publication_replaces_without_interpolating() {
+    within_limit(|| {
+        let Some(mut rig) = open(wide()) else { return };
+        let _ = rig.add(0, cube([-2.0, 0.0, -6.0]));
+        let _ = rig.add(1, cube([0.0, 0.0, -6.0]));
+        let view = main_view(&mut rig, 0);
+        rig.settle();
+        let before = rig.seen(0, view);
+        let before = shown(&rig, &before);
+        let _ = rig.remove(1);
+        let _ = rig.move_to(0, [2.0, 0.0, -6.0]);
+        let whole = rig.whole();
+        assert!(rig.image(0, &[whole]).is_some_and(|end| end.lost.is_none()));
+        let after = rig.seen(0, view);
+        let after = shown(&rig, &after);
+        assert_eq!(after.len(), 1);
+        // Symmetrical about the middle of the image: there already, not on its way.
+        let (left, right) = (before[&0].1, after[&0].1);
+        assert!((left + right - 319.0).abs() < 1.0, "{left}, {right}");
+    });
+}
+
+/// An index destroyed and taken again in one step: its new owner is drawn, where it is. Fault to see
+/// failing: the cut after the disappearances removed, the disappearance applied last.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn a_vanished_index_and_its_new_owner_in_one_step_keep_their_order() {
+    within_limit(|| {
+        let Some(mut rig) = open(wide()) else { return };
+        for index in 0..32 {
+            let _ = rig.add(index, cube([-2.0, 0.0, -6.0]));
+        }
+        let view = main_view(&mut rig, 0);
+        rig.settle();
+        let mut step = Step::default();
+        for index in 0..32 {
+            let gone = rig.remove(index);
+            step.head.extend(gone.head);
+            step.placements.extend(gone.placements);
+            let born = rig.add(
+                index,
+                Object {
+                    generation: 2,
+                    ..cube([f64::from(index % 8) - 3.5, f64::from(index / 8) - 1.5, -9.0])
+                },
+            );
+            step.rows.extend(born.rows);
+            step.added.extend(born.added);
+        }
+        assert!(rig.image(0, &[step]).is_some_and(|end| end.lost.is_none()));
+        let seen = rig.seen(0, view);
+        assert_eq!(shown(&rig, &seen).len(), 32);
+        assert_is_the_picture(&rig, &seen, Quat::default());
+    });
+}
+
+/// The steps read in the memory of the processor and those copied on the card first give the same
+/// state, to the bit, two steps of an image that move the same objects included. Fault to see
+/// failing: the offset of a unit forgotten on one of the two ways.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn both_memories_apply_the_same_step() {
+    within_limit(|| {
+        const OBJECTS: u32 = 200;
+        let state = |unified: bool| {
+            let mut rig = open(Rules {
+                unified: Some(unified),
+                ..wide()
+            })?;
+            let place = |index: u32, down: f64| {
+                let across = f64::from(index % 20) * 0.4 - 3.8;
+                [across, f64::from(index / 20) * 0.4 - down, -9.0]
+            };
+            for index in 0..OBJECTS {
+                let small = cuboid([0.12; AXES], [1.0; AXES]);
+                let _ = rig.add(index, Object::new(small, place(index, 0.0)));
+            }
+            let view = main_view(&mut rig, 0);
+            rig.settle();
+            let mut steps = [Step::default(), Step::default()];
+            for (step, down) in steps.iter_mut().zip([1.0, 1.7]) {
+                for index in (0..OBJECTS).filter(|index| index % 3 != 0) {
+                    let moved = rig.move_to(index, place(index, down));
+                    step.placements.extend(moved.placements);
+                }
+            }
+            assert!(rig.image(0, &steps).is_some_and(|end| end.lost.is_none()));
+            let seen = rig.seen(0, view);
+            assert_eq!(shown(&rig, &seen).len(), 200);
+            let bits: Vec<u32> = seen.depth.iter().map(|depth| depth.to_bits()).collect();
+            Some((seen.instances(), bits))
+        };
+        let read = state(true);
+        let copied = state(false);
+        assert_eq!(read, copied);
+    });
+}
+
+/// The camera is read by its place at each image, by the elimination, the visibility buffer and the
+/// light: another camera, and all three follow, no form compiled. Fault to see failing: the camera
+/// of the first image kept by one of them.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn camera_is_read_by_address_in_every_pass() {
+    within_limit(|| {
+        let Some(mut rig) = open(wide()) else { return };
+        for (index, object) in (0..).zip(first_scene()) {
+            let _ = rig.add(index, object);
+        }
+        let view = main_view(&mut rig, 0);
+        rig.settle();
+        let compiled = rig.compiled(0);
+        let look = |rig: &mut Rig, angle: f32| {
+            let rotation = Quat::from_axis_angle(Vec3::Y, angle);
+            let place = CameraPlace::new(WorldPosition::default(), rotation);
+            rig.cameras.insert(view.raw().to_word(), place);
+            let seen = rig.seen(0, view);
+            (rotation, seen)
+        };
+        // A little to the side: every object at its new pixel, the sky of its new direction.
+        let (rotation, seen) = look(&mut rig, 0.05);
+        assert_is_the_picture(&rig, &seen, rotation);
+        // Behind: the elimination leaves everything out, the sky stays.
+        let (_, seen) = look(&mut rig, core::f32::consts::PI);
+        assert_eq!(seen.covered(), 0);
+        assert_eq!(seen.counts.instances_by_frustum, 5);
+        assert_eq!(seen.counts.triangles, 0);
+        assert_eq!(rig.compiled(0), compiled);
+    });
+}
+
+/// A surface with two sides draws the side its triangles face, and is counted; its back shows
+/// nothing. Fault to see failing: the count left out.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn double_sided_surface_draws_one_sided_and_counts() {
+    within_limit(|| {
+        let Some(mut rig) = open(wide()) else { return };
+        let plane = RenderedMesh {
+            mesh: MeshSource::Shape(MeshShape::Plane {
+                half: [0.8, 0.8],
+                cells: 4,
+            }),
+            flags: DrawFlags {
+                two_sided: true,
+                ..DrawFlags::default()
+            },
+            ..RenderedMesh::default()
+        };
+        // A plane faces +y: turned towards the camera, then away from it.
+        let quarter = core::f32::consts::FRAC_PI_2;
+        for (index, (x, angle)) in (0..).zip([(-1.2, quarter), (1.2, -quarter)]) {
+            let rotation = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), angle);
+            let object = Object::new(plane, [x, 0.0, -5.0]);
+            let _ = rig.add(index, Object { rotation, ..object });
+        }
+        let view = main_view(&mut rig, 0);
+        rig.settle();
+        let seen = rig.seen(0, view);
+        let drawn: Vec<u32> = shown(&rig, &seen).into_keys().collect();
+        assert_eq!(drawn, [0]);
+        assert_eq!(seen.counts.double_sided_as_one, 2);
+    });
+}
+
+/// Two outputs drawn at different instants each show the scene of their own image, and a step is
+/// given to the scene once. Fault to see failing: the step applied again by the second output.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn two_outputs_at_different_instants_each_show_their_own() {
+    within_limit(|| {
+        let Some(mut rig) = open(Rules {
+            outputs: 2,
+            ..wide()
+        }) else {
+            return;
+        };
+        let _ = rig.add(0, cube([-1.5, 0.0, -6.0]));
+        let views = [main_view(&mut rig, 0), main_view(&mut rig, 1)];
+        rig.settle();
+        let first = rig.seen(0, views[0]);
+        let number = rig.last_step() + 1;
+        let steps = [rig.move_to(0, [1.5, 0.0, -6.0])];
+        assert!(rig.image(1, &steps).is_some_and(|end| end.lost.is_none()));
+        let second = rig.seen(1, views[1]);
+        let columns = |rig: &Rig, seen: &Seen| shown(rig, seen)[&0].1;
+        let (left, right) = (columns(&rig, &first), columns(&rig, &second));
+        assert!(left < 160.0 && right > 160.0, "{left}, {right}");
+        // The first output meets the step in turn: applied already, its next image shows it.
+        rig.head_from(0, number, &steps);
+        let carried = rig.shared().link.lots.read(|lot| lot.plan.records());
+        assert_eq!(carried, Some(0));
+        assert!(rig.passes(0).is_some_and(|end| end.lost.is_none()));
+        let third = rig.seen(0, views[0]);
+        assert_eq!(columns(&rig, &third), right);
+    });
+}
+
+/// More visible meshlets than the list holds: those over are counted, the point of service reads the
+/// count, and what is in the list is drawn. Fault to see failing: a meshlet written past the list;
+/// the count stopped at its room.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn visible_overflow_is_counted_and_said() {
+    within_limit(|| {
+        const ROOM: u32 = 1_024;
+        const OBJECTS: u32 = 4_096;
+        let Some(mut rig) = open(Rules {
+            visible_meshlets: Some(ROOM),
+            scene: RenderSceneSettings::default(),
+            ..wide()
+        }) else {
+            return;
+        };
+        for index in 0..OBJECTS {
+            let place = |rank: u32| f64::from(rank) * 0.4 - 12.6;
+            let small = cuboid([0.15; AXES], [1.0; AXES]);
+            let position = [place(index % 64), place(index / 64), -40.0];
+            let _ = rig.add(index, Object::new(small, position));
+        }
+        let view = main_view(&mut rig, 0);
+        rig.settle();
+        let seen = rig.seen(0, view);
+        assert_eq!(seen.counts.instances_kept, OBJECTS);
+        assert_eq!(seen.counts.meshlets_kept, OBJECTS);
+        assert_eq!(seen.counts.meshlets_overflow, OBJECTS - ROOM);
+        let drawn = t3dd_base::saturated_u32(shown(&rig, &seen).len());
+        assert!(drawn > 0 && drawn <= ROOM, "{drawn} objects drawn");
+        rig.serve();
+        let read = rig.counts.iter().find(|(held, ..)| *held == view);
+        let over = read.map(|(_, _, counts)| counts.meshlets_overflow);
+        assert_eq!(over, Some(OBJECTS - ROOM));
+    });
+}

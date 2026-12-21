@@ -13,9 +13,15 @@ mod scene;
 #[cfg(test)]
 mod image_tests;
 #[cfg(test)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "what only the tests on the card read of an image")
+)]
 mod rig;
 #[cfg(all(test, target_os = "macos"))]
 mod sealed_tests;
+#[cfg(test)]
+mod step_tests;
 
 use core::num::NonZeroUsize;
 use std::sync::{Arc, Weak};

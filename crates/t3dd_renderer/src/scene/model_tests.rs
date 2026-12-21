@@ -445,3 +445,31 @@ fn image_allocates_nothing_once_warm() {
     });
     assert_eq!(made, 0);
 }
+
+/// An entity that enters or leaves what the processor interpolates, at the place it was, changes
+/// nothing of the scene: no record, no slot, no copy of a placement. Fault to see failing: the
+/// record of an instance sent again for a flag of the processor.
+#[test]
+fn cpu_membership_change_does_not_make_a_mover() {
+    use t3dd_frame::publish::flags::{CPU_IN, CPU_MEMBER, CPU_OUT};
+
+    let mut scene = scene();
+    scene.begin_image(1);
+    assert!(step(&mut scene, 1, &[], &[add(3)], &[]));
+    scene.sent();
+    let place = scene.place(3);
+    for (number, flags) in (2..).zip([CPU_IN | CPU_MEMBER, CPU_MEMBER, CPU_OUT]) {
+        let said = TransformRecord::new(
+            3,
+            flags,
+            WorldPosition::default(),
+            Quat::IDENTITY,
+            Vec3::ONE,
+        );
+        scene.begin_image(number);
+        assert!(step(&mut scene, number, &[], &[], &[said]));
+        assert!(!scene.has_changes());
+        assert_eq!(scene.moves_to_send().count(), 0);
+        assert_eq!(scene.place(3), place);
+    }
+}

@@ -1,0 +1,400 @@
+//! The images on the reference device: what the processor decides, records and sends. What a shader
+//! writes is tested by `sealed_tests`.
+
+use core::ops::Range;
+use std::sync::Arc;
+
+use t3dd_base::test_support::{allocations_of, name_key, within_limit};
+use t3dd_frame::publish::TransformRecord;
+use t3dd_gpu::reference::ReferenceDevice;
+use t3dd_gpu::{GpuDevice, QueueRole};
+use t3dd_render_graph::{
+    DeclaredResource, PassContext, PassDecision, PassRecord, PassSetBuilder, RecordFault,
+};
+
+use super::output::BoundView;
+use super::rig::{Object, Rig, Rules, Step};
+use crate::component::RenderedMesh;
+use crate::error::RenderError;
+use crate::scene::model::SceneCounts;
+use crate::scene::table::Place;
+use crate::settings::RenderSceneSettings;
+use crate::view::camera::{CameraPlace, Projection};
+use crate::view::desc::{ViewKind, ViewOutputId};
+use crate::view::hooks::{SectionHook, ViewFacts, ViewSection};
+use crate::view::resources::ViewResources;
+
+/// Fixed (test): the pass of the plain light of the first view.
+const PLAIN_LIGHT: &str = "render_shade_plain";
+/// Fixed (test): the pass that copies the records of the steps.
+const UPLOAD: &str = "render_scene_upload";
+
+/// The object of index `index`, one metre from the one before.
+fn object(index: u32) -> Object {
+    Object::new(RenderedMesh::default(), [f64::from(index), 0.0, -8.0])
+}
+
+/// Fills the world with `count` objects.
+fn fill(rig: &mut Rig, count: u32) {
+    for index in 0..count {
+        let _ = rig.add(index, object(index));
+    }
+}
+
+/// Opens a view of `kind` on the output `rank`, at the origin.
+fn open(rig: &mut Rig, rank: usize, kind: ViewKind) -> ViewOutputId {
+    rig.open_view(rank, kind, Projection::default(), CameraPlace::default())
+}
+
+/// The passes of the output `rank` whose name begins by `name`.
+fn passes(rig: &Rig, rank: usize, name: &str) -> Vec<Option<PassDecision>> {
+    rig.decisions(rank)
+        .into_iter()
+        .filter(|(pass, _)| pass.starts_with(name))
+        .map(|(_, decision)| decision)
+        .collect()
+}
+
+/// The records of placement the image under way carries.
+fn carried(rig: &Rig) -> u32 {
+    rig.shared()
+        .link
+        .lots
+        .read(|lot| lot.plan.records())
+        .unwrap_or_else(|| panic!("nobody changes the lot"))
+}
+
+/// Four views on two outputs take one copy of a record of 64 bytes: the first output that shows the
+/// step carries it, the other finds it applied, and each output has one pass that copies. Fault to
+/// see failing: the copy made for each view.
+#[test]
+fn a_step_is_copied_once_whatever_the_views() {
+    within_limit(|| {
+        const MOVED: u32 = 10;
+        let mut rig = Rig::reference(Rules {
+            outputs: 2,
+            ..Rules::default()
+        });
+        fill(&mut rig, 16);
+        for rank in 0..2 {
+            open(&mut rig, rank, ViewKind::Main);
+            open(&mut rig, rank, ViewKind::Editor);
+        }
+        rig.settle();
+        let mut step = Step::default();
+        for index in 0..MOVED {
+            let moved = rig.move_to(index, [f64::from(index), 1.0, -8.0]);
+            step.placements.extend(moved.placements);
+        }
+        let number = rig.last_step() + 1;
+        let steps = [step];
+        rig.head(0, &steps);
+        let first = carried(&rig);
+        assert!(rig.passes(0).is_some_and(|end| end.lost.is_none()));
+        rig.head_from(1, number, &steps);
+        let second = carried(&rig);
+        assert!(rig.passes(1).is_some_and(|end| end.lost.is_none()));
+        assert_eq!((first, second), (MOVED, 0));
+        assert_eq!(size_of::<TransformRecord>(), 64);
+        for rank in 0..2 {
+            assert_eq!(passes(&rig, rank, UPLOAD).len(), 1);
+        }
+    });
+}
+
+/// A step larger than the room of an image loses records; the complete publication it asks puts
+/// every object in its place once the room has grown, and an object destroyed during the lost step
+/// is not in the scene. Fault to see failing: the publication not asked, the wait ends at its limit.
+#[test]
+fn a_step_too_large_is_repaired_by_a_complete_publication() {
+    within_limit(|| {
+        const OBJECTS: u32 = 20_000;
+        const GONE: u32 = 3;
+        let mut rig = Rig::reference(Rules {
+            // The smallest units; blocks that a graph of tests holds.
+            scene: RenderSceneSettings {
+                block_slots: 4_096,
+                upload_unit_slots: 256,
+                ..RenderSceneSettings::default()
+            },
+            ..Rules::default()
+        });
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let before = rig.republished;
+        let mut step = rig.remove(GONE);
+        for index in 8..OBJECTS {
+            let mut added = rig.add(index, object(index));
+            step.rows.append(&mut added.rows);
+            step.added.append(&mut added.added);
+        }
+        rig.head(0, core::slice::from_ref(&step));
+        let lost = rig.shared().link.lots.read(|lot| lot.plan.lost());
+        assert!(lost.is_some_and(|lost| lost > 0), "the step is too large");
+        let _ = rig.passes(0);
+        rig.settle();
+        assert!(rig.republished > before, "published again, whole");
+        assert_eq!(rig.whole_sent, Some((OBJECTS - 1, 0)));
+        rig.with_scene(|scene| {
+            assert_eq!(scene.model.instances(), OBJECTS - 1);
+            assert!(!matches!(scene.model.place(GONE), Place::Slot(_)));
+            for index in (0..OBJECTS).filter(|index| *index != GONE) {
+                assert!(matches!(scene.model.place(index), Place::Slot(_)));
+            }
+        });
+    });
+}
+
+/// A slot the reserve only lent is gone after its image: that image lost, the next one still carries
+/// its records, copied in the lot by the head that read them, and no complete publication is asked.
+/// Fault to see failing: the lot emptied by an image that did not leave.
+#[test]
+fn a_step_of_a_lost_image_is_carried_by_the_next_one() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let before = rig.republished;
+        let moved = rig.move_to(5, [0.0, 3.0, -8.0]);
+        // The head runs, the image never leaves; the step is given back with its slot.
+        rig.head(0, &[moved]);
+        assert_eq!(carried(&rig), 1);
+        rig.head(0, &[]);
+        assert_eq!(carried(&rig), 1, "kept for the image that leaves");
+        assert!(rig.passes(0).is_some_and(|end| end.lost.is_none()));
+        rig.head(0, &[]);
+        assert_eq!(carried(&rig), 0, "the card has it");
+        rig.serve();
+        assert_eq!(rig.republished, before);
+        assert_eq!(rig.scene_counts().lost, SceneCounts::default().lost);
+    });
+}
+
+/// Another size of the output under its capacity compiles nothing: the views read it at each image.
+/// Fault to see failing: the size in the declaration of the passes.
+#[test]
+fn extent_change_under_capacity_recompiles_nothing() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let (compiled, given) = (rig.compiled(0), rig.given);
+        for extent in [[32, 48], [64, 16], [64, 48]] {
+            rig.resize(0, extent);
+            rig.serve();
+            assert!(rig.image(0, &[]).is_some_and(|end| end.lost.is_none()));
+        }
+        assert_eq!((rig.compiled(0), rig.given), (compiled, given));
+    });
+}
+
+/// A pass that records nothing.
+struct NoCommand;
+
+impl PassRecord for NoCommand {
+    fn record(&self, _: &mut PassContext<'_>, _: Range<u32>) -> Result<(), RecordFault> {
+        Ok(())
+    }
+}
+
+/// A hook of a test: its section, whether its declaration is refused, and the name of its pass.
+struct TestHook {
+    section: ViewSection,
+    refused: bool,
+}
+
+impl SectionHook for TestHook {
+    fn section(&self) -> ViewSection {
+        self.section
+    }
+
+    fn declare(
+        &self,
+        view: &ViewFacts,
+        resources: &ViewResources,
+        set: &mut PassSetBuilder,
+    ) -> Result<(), RenderError> {
+        let name = crate::view::passes::of_rank(name_key("test_hook"), view.rank);
+        let mut pass = set.pass(name);
+        let color = pass
+            .copy_to(DeclaredResource::Texture(resources.color))
+            .token();
+        pass.full_write(color);
+        pass.record(Box::new(NoCommand));
+        if self.refused {
+            return Err(RenderError::CapabilityMissing { what: "a test" });
+        }
+        Ok(())
+    }
+}
+
+/// A hook that fails is left out and said; the view is drawn with its own passes and with the hooks
+/// that hold. Fault to see failing: the error returned, and no image at all.
+#[test]
+fn failed_section_hook_keeps_the_view() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        rig.watch();
+        let refused = rig.hooks.add(Box::new(TestHook {
+            section: ViewSection::Helpers,
+            refused: true,
+        }));
+        let view = open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        assert_eq!(passes(&rig, 0, PLAIN_LIGHT).len(), 1);
+        assert_eq!(passes(&rig, 0, "test_probe").len(), 1);
+        assert!(passes(&rig, 0, "test_hook").is_empty());
+        let said = rig.left_out.first();
+        assert!(said.is_some_and(|left| {
+            left.view == view && left.hook == refused && left.section == ViewSection::Helpers
+        }));
+        // Said once: nothing changed since.
+        let count = rig.left_out.len();
+        rig.serve();
+        assert_eq!(rig.left_out.len(), count);
+    });
+}
+
+/// The plain light is declared while nobody fills the section of the light, and comes back when
+/// the hook that did leaves. Fault to see failing: the plain light declared beside the hook.
+#[test]
+fn plain_light_is_declared_only_without_the_lighting_module() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        assert_eq!(passes(&rig, 0, PLAIN_LIGHT).len(), 1);
+        let hook = rig.hooks.add(Box::new(TestHook {
+            section: ViewSection::Lighting,
+            refused: false,
+        }));
+        rig.settle();
+        assert!(passes(&rig, 0, PLAIN_LIGHT).is_empty());
+        assert_eq!(passes(&rig, 0, "test_hook").len(), 1);
+        assert_eq!(rig.hooks.remove(hook), Ok(()));
+        rig.settle();
+        assert_eq!(passes(&rig, 0, PLAIN_LIGHT).len(), 1);
+    });
+}
+
+/// Views opened, resized, closed, objects that come and move: no pipeline is asked once the loading
+/// ended. Fault to see failing: a pipeline asked by the first view of a kind.
+#[test]
+fn render_creates_no_pipeline_after_load() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        rig.device.mark_loading_done();
+        let asked = rig.device.pipeline_counts().asked;
+        fill(&mut rig, 4);
+        let view = open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        open(&mut rig, 0, ViewKind::Editor);
+        let added = rig.add(100, object(100));
+        let _ = rig.image(0, &[added]);
+        rig.resize(0, [32, 32]);
+        rig.settle();
+        assert_eq!(rig.board.close(view), Ok(()));
+        rig.settle();
+        let counts = rig.device.pipeline_counts();
+        assert_eq!((counts.asked, counts.after_load), (asked, 0));
+    });
+}
+
+/// The realization of the reference device `device`.
+fn reference(device: &GpuDevice) -> &ReferenceDevice {
+    device
+        .realization()
+        .downcast_ref::<ReferenceDevice>()
+        .unwrap_or_else(|| panic!("the reference device"))
+}
+
+/// The card held, the heads, the images and the points of service all return; the card let go, an
+/// image leaves with every step given meanwhile. Fault to see failing: a wait for the card anywhere,
+/// the test ends at its limit.
+#[test]
+fn render_image_never_waits_on_the_gpu() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let before = rig.republished;
+        let device = Arc::clone(&rig.device);
+        let main = device.queues().native(QueueRole::Main);
+        reference(&device).hold_queue(main, true);
+        for turn in 0..6_u32 {
+            let moved = rig.move_to(turn, [0.0, f64::from(turn), -8.0]);
+            let _ = rig.image(0, &[moved]);
+            rig.serve();
+        }
+        reference(&device).hold_queue(main, false);
+        reference(&device).simulate_progress(main, u64::MAX);
+        rig.settle();
+        rig.head(0, &[]);
+        assert_eq!(carried(&rig), 0, "everything left");
+        assert_eq!(rig.republished, before, "nothing was lost");
+    });
+}
+
+/// Without a view, no output has a pass, a consumer nor a scene, and a point of service allocates
+/// nothing; the last view closed gives everything back. Fault to see failing: the scene made with
+/// the module.
+#[test]
+fn render_without_views_costs_one_word_per_image() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        rig.serve();
+        assert_eq!(rig.work(0), (false, 0, 0));
+        assert_eq!(rig.given, 0);
+        let word = allocations_of!(|| {
+            assert_eq!(rig.board.with(|table| table.iter().count()), 0);
+        });
+        assert_eq!(word, 0);
+        let view = open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        assert_eq!(rig.work(0), (true, 1, 1));
+        assert_eq!(rig.board.close(view), Ok(()));
+        rig.serve();
+        assert_eq!(rig.work(0).1, 0, "no consumer any more");
+        assert!(!rig.work(0).0, "no pass any more");
+    });
+}
+
+/// What shows the image of a view is asked to draw again when that image is another texture, once,
+/// and never because an image was drawn: the interface has nothing to redo. Fault to see failing:
+/// the texture named again at each image.
+#[test]
+fn view_image_change_requests_a_redraw_without_dirtying_the_ui() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        let view = open(&mut rig, 0, ViewKind::Editor);
+        let mut bound = BoundView::new(view);
+        assert!(!bound.serve(&rig.device, &rig.board), "nothing to show yet");
+        rig.settle();
+        assert!(bound.serve(&rig.device, &rig.board));
+        let Some(first) = rig.board.image(view) else {
+            panic!("the view has an image");
+        };
+        for _ in 0..3 {
+            assert!(rig.image(0, &[]).is_some_and(|end| end.lost.is_none()));
+            rig.serve();
+            assert!(!bound.serve(&rig.device, &rig.board));
+        }
+        let Some(last) = rig.board.image(view) else {
+            panic!("the view keeps its image");
+        };
+        assert_eq!(last.bind, first.bind);
+        assert!(
+            last.timeline > first.timeline,
+            "a new image, at the same place"
+        );
+        bound.give_back(&rig.device);
+    });
+}

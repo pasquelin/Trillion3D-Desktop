@@ -40,5 +40,13 @@ pub mod shaders {
     pub mod generated;
 }
 
+/// The conductor, the stages and the settings of the tests of the frame loop, shared whole.
+#[cfg(test)]
+#[expect(
+    dead_code,
+    reason = "the helpers of the tests of the frame loop, shared whole: the tests of a step use their scheduler, their conductor and their stages only"
+)]
+#[path = "../../t3dd_frame/tests/l2_common/mod.rs"]
+mod l2_common;
 #[cfg(test)]
 mod shared_layout_tests;

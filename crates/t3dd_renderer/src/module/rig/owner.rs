@@ -8,9 +8,8 @@ use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, MonotonicClock, NO_M
 use t3dd_frame::conductor::OutputId;
 use t3dd_module::test_support::{PrepareGiven, TEST_DEDICATED_THREADS, host_values, prepare};
 use t3dd_module::{
-    ModuleBoard, ModuleDeclarations, ModuleDefinition, ModuleDemand, ModuleHost, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, ServiceRequester, StartOutput,
-    StopContext,
+    ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
+    PresentModule, RunningModule, ServiceContext, ServiceRequester, StartOutput, StopContext,
 };
 use t3dd_settings::FactSet;
 use t3dd_tasks::Scheduler;
@@ -64,7 +63,6 @@ impl RunningModule for OwnerModule {
 /// An owner of outputs: its service, and its host, held so that its life goes on.
 pub(super) struct Owner {
     pub(super) service: ServiceRequester,
-    board: Arc<ModuleBoard>,
     _host: ModuleHost,
 }
 
@@ -89,14 +87,8 @@ impl Owner {
         drop(one);
         Self {
             service: service.unwrap_or_else(|| panic!("the service of the owner")),
-            board: host.board(),
             _host: host,
         }
-    }
-
-    /// Whether its service was asked since the last call.
-    pub(super) fn asked(&self) -> bool {
-        self.board.take(ModuleDemand::WORK)
     }
 }
 

@@ -19,7 +19,7 @@ use t3dd_base::test_support::{TEST_WAIT_LIMIT, handle_at, name_key, until_within
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, RawHandle, TrackId};
 use t3dd_collections::{NameId, intern};
 use t3dd_ecs::EntityHandle;
-use t3dd_frame::publish::TransformRecord;
+use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_geometry::build_shape;
 use t3dd_gpu::conformance::{open_reference_with, service_point, unrun_pipeline};
 use t3dd_gpu::test_support::watched_device;
@@ -42,12 +42,12 @@ use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
 use self::owner::Owner;
 use self::probe::{Probe, Seen};
-use super::output::{DrawnOutput, LeavingWorld, Making, OutputPlace};
+use super::output::{DrawnOutput, LeavingWorld, Making, OutputPlace, SLOTS_PER_IMAGE, scene_key};
 use super::scene::{Accounts, SceneMaking, WorldScene, array_names};
 use crate::component::RenderedMesh;
 use crate::pipelines::Pipelines;
 use crate::scene::delta::DeltaKind;
-use crate::scene::intake::{ImagesMade, SceneStep};
+use crate::scene::intake::{ImagesMade, IntakeSetup, SceneChannels, SceneIntake, SceneStep};
 use crate::scene::model::SceneCounts;
 use crate::scene::passes::ScenePipelines;
 use crate::scene::table::Place;
@@ -258,6 +258,8 @@ pub(super) struct Rig {
     pub(super) given: u32,
     /// The complete publications the scene asked.
     pub(super) republished: u32,
+    /// The records of placement the last complete publication sent, and those it had no room for.
+    pub(super) whole_sent: Option<(u32, u64)>,
     /// The last counts read of each view, by the number of their image.
     pub(super) counts: Vec<(ViewOutputId, u64, CullCounts)>,
     /// What the light is.
@@ -281,7 +283,7 @@ pub(super) struct Rig {
     scheduler: Scheduler,
 }
 
-fn account(name: &'static str) -> MemoryAccount {
+pub(super) fn account(name: &'static str) -> MemoryAccount {
     declare_account(name).unwrap_or_else(|error| panic!("the account {name}: {error:?}"))
 }
 
@@ -401,6 +403,7 @@ impl Rig {
             left_out: Vec::new(),
             given: 0,
             republished: 0,
+            whole_sent: None,
             counts: Vec::new(),
             light: plain_light(&RenderPlainLightSettings::default()),
             probe,
@@ -472,11 +475,20 @@ impl Rig {
             .objects
             .remove(&index)
             .unwrap_or_else(|| panic!("the entity {index} is there"));
+        let [position, scale] = [gone.position, gone.scale];
         Step {
             head: vec![
                 DrawDelta::header(false),
                 DrawDelta::removed(gone.handle(index)),
             ],
+            // The frame loop says it too, in the head lane of the placements.
+            placements: vec![TransformRecord::new(
+                index,
+                flags::VANISHED,
+                position,
+                gone.rotation,
+                scale,
+            )],
             ..Step::default()
         }
     }
@@ -495,7 +507,7 @@ impl Rig {
     }
 
     /// The complete publication of the world as it is.
-    fn whole(&self) -> Step {
+    pub(super) fn whole(&self) -> Step {
         Step {
             complete: true,
             head: vec![DrawDelta::header(true)],
@@ -551,6 +563,9 @@ impl Rig {
     }
 
     fn read_counts(&mut self) {
+        let device = &self.device;
+        self.leaving
+            .retain_mut(|leaving| leaving.serve(device, &mut |_| {}));
         let counts = &mut self.counts;
         for output in &mut self.outputs {
             let _ = output.drawn.read_counts(&self.device, &mut |read| {
@@ -720,9 +735,27 @@ impl Rig {
         }
     }
 
-    /// Whether the point of service was asked since the last call.
-    pub(super) fn service_asked(&self) -> bool {
-        self.owner.asked()
+    /// What makes the consumer of the first world of the output `rank`, given the channels and the
+    /// track it reads.
+    pub(super) fn consumer(
+        &self,
+        rank: usize,
+    ) -> impl FnOnce(SceneChannels, TrackId) -> SceneIntake + Send + 'static + use<> {
+        let shared = self.scenes.first().map(|scene| Arc::clone(&scene.shared));
+        let mut intakes = self.outputs[rank].drawn.intakes(&self.owner.service);
+        move |channels, track| {
+            let (Some(shared), Some((world, output))) = (shared, intakes.pop()) else {
+                panic!("a view shows a world");
+            };
+            let setup = IntakeSetup {
+                key: scene_key(world),
+                module: super::MODULE_NAME,
+                track,
+                slots_per_image: SLOTS_PER_IMAGE,
+            };
+            SceneIntake::new(&setup, channels, shared, output)
+                .unwrap_or_else(|error| panic!("the consumer of the scene: {error}"))
+        }
     }
 
     /// The number of the last step published.
@@ -761,6 +794,11 @@ impl Rig {
             if core::mem::take(&mut self.republish) {
                 let whole = self.whole();
                 self.head(0, core::slice::from_ref(&whole));
+                self.whole_sent = self
+                    .shared()
+                    .link
+                    .lots
+                    .read(|lot| (lot.plan.records(), lot.plan.lost()));
                 let _ = self.passes(0);
                 quiet = 0;
             }
@@ -838,6 +876,12 @@ impl Rig {
             .enumerate()
             .map(|(position, name)| (name.as_str().to_owned(), image.decision(position)))
             .collect()
+    }
+
+    /// Whether the output `rank` was given its passes, its consumers, and the scenes there are.
+    pub(super) fn work(&self, rank: usize) -> (bool, usize, usize) {
+        let drawn = &self.outputs[rank].drawn;
+        (drawn.is_given(), drawn.worlds().count(), self.scenes.len())
     }
 
     /// The forms compiled for the output `rank` since it opened.
