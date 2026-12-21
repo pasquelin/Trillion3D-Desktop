@@ -474,6 +474,49 @@ fn a_replay_asleep_on_a_track_that_closes_ends() -> Outcome {
     Err("the replay waits for ever on a track closed".into())
 }
 
+/// The track that paces the next line is opened again, its table still open, while the replay
+/// sleeps until a step of the table before: the opening wakes it, and the line after counts from
+/// the first step of the table born. Fault posed: no wake at the opening → the replay sleeps until
+/// the step of the old start on the table born, far past its line.
+#[test]
+fn a_replay_asleep_on_a_track_opened_again_counts_from_its_first_step() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let mut other = Track::open(&registry, OTHER)?;
+    for _ in 0..MAIN_AHEAD {
+        other.step(&registry);
+    }
+    let script = script_text(&[&set_line(OTHER, 3, 0), &set_line(OTHER, 5, GAP)]);
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    while other.world.value != 3 {
+        runner.run_once(&registry);
+        main.step(&registry);
+        other.step(&registry);
+        if other.tick > MAIN_AHEAD + GAP {
+            return Err("the first line is not applied".into());
+        }
+    }
+    // Its answer collected, the replay sleeps on `OTHER` alone, no answer awaited.
+    let mut answers = KeptAnswers::default();
+    assert!(answers.take_final(&registry, pending.invocation).is_none());
+    runner.run_once(&registry);
+    assert!(answers.take_final(&registry, pending.invocation).is_none());
+    assert_eq!(runner.run_once(&registry), 0, "the replay sleeps");
+    let mut other = Track::open(&registry, OTHER)?;
+    for _ in 0..ROUNDS {
+        runner.run_once(&registry);
+        other.step(&registry);
+        if let Some(envelope) = answers.take_final(&registry, pending.invocation) {
+            let report = done_report(&envelope)?;
+            assert_eq!(applied_steps(&report)?.last(), Some(&GAP), "{report:?}");
+            return Ok(());
+        }
+    }
+    Err("the replay sleeps until the old start on the table born".into())
+}
+
 /// A pause recorded at a step, the line after it one step later, replayed on a track whose pause
 /// comes by a pass that opens no step: no step comes any more, and the replay ends all the same.
 /// Fault posed: the step the pause was said at left out of `ScriptRun::step_now` → the line after

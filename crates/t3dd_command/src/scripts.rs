@@ -232,10 +232,11 @@ impl Registry {
     /// 005-commandes-la-porte-unique-et-l-enveloppe.md, « Le pas d'une ligne rejouée »). Woken,
     /// it gives its line at once, undated, and the gate answers it. Any other job asleep on the
     /// track keeps its sleep: a table opened again at its place finds it (`open_track`).
-    /// Called after the closing exchange and its fence (`close_state`): a replay that sleeps
-    /// after this look reads the table closed itself (`script_run`). Off a frame; nothing
+    /// Called once the table is closed for good (`close_track`, `close_track_for_good`) or born
+    /// again (`open_track`), after the exchange that changed it: a replay that sleeps after
+    /// this look reads that change itself (`script_run`). Off a frame; nothing
     /// allocated when no replay sleeps on the track.
-    pub(crate) fn wake_replays_of_closed(&self, track: TrackId) {
+    pub(crate) fn wake_replays_asleep_on(&self, track: TrackId) {
         if self.scripts.active.load(Ordering::Acquire) == 0 {
             return;
         }
@@ -1025,14 +1026,15 @@ pub(crate) fn script_run(
         let due = state.run.next_due(registry);
         if let Some((track, due)) = due {
             registry.sleep_until(job, track, TickIndex(due.0.saturating_sub(1)));
-            // Another track closed meanwhile: no step comes, and the sweep of the closing may
-            // have missed this sleep. Against that sweep, which closes, passes a fence, then
-            // reads the sleep (`Registry::wake_replays_of_closed`): the sleep written, a fence,
-            // then the table read; one of the two sees the other. A turn more gives the line at
-            // once, undated: the gate answers it. The main track is not looked at: its lines
-            // keep their step, and a turn more would give nothing.
+            // Another track closed or born again meanwhile: no step of the table counted comes,
+            // and the sweep of the closing or of the opening may have missed this sleep. Against
+            // that sweep, which changes the table, passes a fence, then reads the sleep
+            // (`Registry::wake_replays_asleep_on`): the sleep written, a fence, then the table
+            // read; one of the two sees the other. A turn more gives the line at once, undated,
+            // on a track closed, or counts it from the first step of the table born. The main
+            // track is not looked at: its lines keep their step, and a turn more gives nothing.
             core::sync::atomic::fence(Ordering::SeqCst);
-            if track != TrackId::MAIN && registry.track(track).is_none() {
+            if !state.run.paces_current_table(registry, track) {
                 return Ok(JobStep::Continue);
             }
         }

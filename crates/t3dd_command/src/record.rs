@@ -1738,20 +1738,25 @@ impl ScriptRun {
             if track == TrackId::MAIN || paces.iter().any(|pace| pace.track == track) {
                 continue;
             }
+            // The generation first: a table born meanwhile set its step to 0 before its
+            // generation, so the step read after is of that generation or a later one, which
+            // `renew_paces` starts again at 0.
+            let generation = registry.track_generation(track);
             let start = played_next(registry, track).unwrap_or(0);
             paces.push(TrackPace {
                 track,
                 start,
                 since: start,
                 at: None,
-                generation: registry.track_generation(track),
+                generation,
             });
         }
         paces
     }
 
     /// A table born at the number of another track since its start was read plays its steps
-    /// from 0: its lines count from 0, and a pause counts from 0 on it.
+    /// from 0: its lines count from 0, and a pause counts from 0 on it; an answer that ended a
+    /// pause on the table before held back none of its steps.
     fn renew_paces(&mut self, registry: &Registry) {
         for pace in &mut self.paces {
             let generation = registry.track_generation(pace.track);
@@ -1759,8 +1764,24 @@ impl ScriptRun {
                 pace.generation = generation;
                 pace.start = 0;
                 pace.since = 0;
+                pace.at = pace.at.map(|_| 0);
             }
         }
+    }
+
+    /// Whether `track` is open in the generation of its table the replay counts its steps in:
+    /// always for the main track; false for another track closed, or born again since.
+    pub fn paces_current_table(&self, registry: &Registry, track: TrackId) -> bool {
+        if track == TrackId::MAIN {
+            return true;
+        }
+        let generation = registry.track_generation(track);
+        generation.is_some()
+            && self
+                .paces
+                .iter()
+                .find(|pace| pace.track == track)
+                .is_some_and(|pace| pace.generation == generation)
     }
 
     /// A pause of the replay begins: each other track keeps the step it plays next, which the
