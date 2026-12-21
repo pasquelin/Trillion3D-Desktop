@@ -10,7 +10,8 @@ use t3dd_math::half::F16_MAX;
 use t3dd_math::{AXES, Vec3};
 use t3dd_present::FinalProfile;
 
-use crate::shaders::generated::{FLAG_DITHER, FLAG_NEUTRAL_CURVE, FinalPassPush};
+use crate::shaders::generated::FinalPassPush;
+use crate::shaders::{FLAG_DITHER, FLAG_NEUTRAL_CURVE};
 
 /// Fixed (standard): the reflection at normal incidence of a common matter, which the neutral curve
 /// takes off, and the darkest colour it takes it whole from (Khronos PBR Neutral).
@@ -75,9 +76,9 @@ pub(crate) fn written(
     pixel: [u32; 2],
 ) -> [f32; AXES] {
     let source = source.map(cleaned);
-    let linear = push.to_srgb.map(|line| {
-        (line[0] * source[0] + line[1] * source[1] + line[2] * source[2]).max(0.0)
-    });
+    let lines = [push.to_srgb_red, push.to_srgb_green, push.to_srgb_blue];
+    let linear = lines
+        .map(|line| (line[0] * source[0] + line[1] * source[1] + line[2] * source[2]).max(0.0));
     let toned = if push.flags & FLAG_NEUTRAL_CURVE == 0 {
         linear.map(|part| part.min(1.0))
     } else {

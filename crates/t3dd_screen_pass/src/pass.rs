@@ -23,9 +23,8 @@ use t3dd_render_graph::{
 };
 
 use crate::error::ScreenPassError;
-use crate::shaders::generated::{
-    FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE, FinalPassPush,
-};
+use crate::shaders::generated::FinalPassPush;
+use crate::shaders::{FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE};
 
 /// Fixed (format): the name of the pass, as `render_graph.pass.list` says it.
 pub const FINAL_PASS: NameKey = match NameKey::new("present_final") {
@@ -230,8 +229,11 @@ pub(crate) fn push_of(
     } else {
         0
     };
+    let [to_srgb_red, to_srgb_green, to_srgb_blue] = space.to_srgb;
     FinalPassPush {
-        to_srgb: space.to_srgb,
+        to_srgb_red,
+        to_srgb_green,
+        to_srgb_blue,
         source_scale: core::array::from_fn(|axis| {
             source_size[axis] as f32 / output_size[axis].max(1) as f32
         }),

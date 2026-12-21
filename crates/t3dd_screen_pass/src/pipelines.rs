@@ -13,7 +13,9 @@ use t3dd_shader::{
 
 use crate::codes;
 use crate::error::ScreenPassError;
-use crate::shaders::generated::{FINAL_BGRA8, FINAL_RGBA8, FINAL_RGBA16F};
+use crate::shaders::generated::{
+    SCREEN_PASS_FINAL_BGRA8, SCREEN_PASS_FINAL_RGBA8, SCREEN_PASS_FINAL_RGBA16F,
+};
 
 /// Fixed (structure): the owner of the pipelines of the pass in `shader`: a head of eight bits of
 /// its own, as the render graph gives its forms theirs, so that two modules never share an owner.
@@ -147,7 +149,7 @@ impl Line {
         }
     }
 
-    /// Its value of the axis `profile`.
+    /// Its value of the axis `profile`: 0, the standard range, for a recipe without that axis.
     fn values(&self) -> AxisValues {
         AxisValues(u64::from(t3dd_base::saturated_u32(self.profile.rank())))
     }
@@ -187,9 +189,9 @@ impl Line {
 /// The recipe that writes `format`; `None` for a format the pass does not write.
 fn recipe_for(format: TextureFormat) -> Option<&'static RecipeDecl> {
     match format {
-        TextureFormat::Bgra8Unorm => Some(&FINAL_BGRA8),
-        TextureFormat::Rgba8Unorm => Some(&FINAL_RGBA8),
-        HIGH_RANGE_FORMAT => Some(&FINAL_RGBA16F),
+        TextureFormat::Bgra8Unorm => Some(&SCREEN_PASS_FINAL_BGRA8),
+        TextureFormat::Rgba8Unorm => Some(&SCREEN_PASS_FINAL_RGBA8),
+        HIGH_RANGE_FORMAT => Some(&SCREEN_PASS_FINAL_RGBA16F),
         _ => None,
     }
 }

@@ -30,7 +30,8 @@ use crate::error::ScreenPassError;
 use crate::pass::{FINAL_PASS, ScreenPassPlan, ScreenSource, SourceExtent, SourceSpace, push_of};
 use crate::pipelines::{Supply, Unavailable};
 use crate::reference::neutral_curve;
-use crate::shaders::generated::{FLAG_EXACT_READ, FinalPassPush};
+use crate::shaders::FLAG_EXACT_READ;
+use crate::shaders::generated::FinalPassPush;
 use crate::state::ScreenPass;
 
 /// Fixed (test): the size of the output of the tests.
