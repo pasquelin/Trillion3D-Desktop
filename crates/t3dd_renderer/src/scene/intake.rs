@@ -9,7 +9,7 @@
 //! until an image that left carried it.
 
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::{ErrorCode, FrameIndex, ModuleName, NameKey, TrackId};
@@ -71,7 +71,7 @@ pub struct DeviceScene {
     /// Whether steps were left out, the card having no array yet: they are published again.
     left_out: bool,
     /// Where the cameras of its views are.
-    pub cameras: WatchedCameras,
+    pub(crate) cameras: WatchedCameras,
 }
 
 /// What a point of service did of a scene, for the module to follow.
@@ -115,9 +115,13 @@ impl DeviceScene {
         self.upload_unit
     }
 
-    /// Takes a new value of `render.scene.upload_unit_slots`: the units of the next steps.
-    pub fn set_upload_unit(&mut self, records: u32) {
-        self.upload_unit = records.max(1);
+    /// Takes new values of `render.scene.upload_unit_slots`, for the units of the next steps, and of
+    /// `render.scene.headroom_permille`, for the next growths.
+    pub fn set_rules(&mut self, upload_unit: u32, headroom_permille: u32) {
+        self.upload_unit = upload_unit.max(1);
+        self.headroom_permille = headroom_permille;
+        self.model.set_headroom(headroom_permille);
+        self.card.set_headroom(headroom_permille);
     }
 
     /// Reads how the image that carried `lot` ended. One that left with everything: the card has
@@ -312,6 +316,8 @@ pub struct SharedScene {
 /// reads is given to nobody.
 #[derive(Debug, Default)]
 pub struct ImagesMade {
+    /// Whether passes of the output read the scene.
+    read: AtomicBool,
     begun: AtomicU64,
     done: AtomicU64,
 }
@@ -332,15 +338,21 @@ impl ImagesMade {
         self.done.fetch_max(image, Ordering::Relaxed);
     }
 
-    /// Nothing of this output reads the scene past what it noted: its passes left.
-    pub fn end(&self) {
-        self.note_done(self.begun());
+    /// Passes that read the scene are given to the output: its images count from now on. At a point
+    /// of service, before the passes are given.
+    pub fn begin_reading(&self) {
+        self.read.store(true, Ordering::Release);
     }
 
     /// The last image the card is done with, when one after it is not.
     fn behind(&self) -> Option<u64> {
         let done = self.done.load(Ordering::Relaxed);
-        (done < self.begun()).then_some(done)
+        (self.read.load(Ordering::Acquire) && done < self.begun()).then_some(done)
+    }
+
+    /// Whether the card is not known to be done with an image begun.
+    pub(crate) fn is_behind(&self) -> bool {
+        self.behind().is_some()
     }
 
     /// The images the card is done with, for all the outputs `outputs` of a scene.
@@ -483,7 +495,12 @@ mod tests {
         let [still, moving] = [ImagesMade::default(), ImagesMade::default()];
         let done = || ImagesMade::done([&still, &moving].into_iter());
         assert_eq!(done(), 0);
+        // Without a pass, nothing is read.
         still.begin(1);
+        assert_eq!(done(), 1);
+        still.begin_reading();
+        moving.begin_reading();
+        assert_eq!(done(), 0);
         moving.begin(2);
         assert_eq!(done(), 0);
         still.note_done(1);
@@ -495,8 +512,5 @@ mod tests {
         assert_eq!(done(), 3);
         moving.begin(4);
         assert_eq!(done(), 3);
-        // Its passes left, whatever became of its last image.
-        moving.end();
-        assert_eq!(done(), 4);
     }
 }

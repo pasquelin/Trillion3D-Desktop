@@ -17,14 +17,14 @@ use crate::view::passes::ViewValues;
 /// Where the cameras of a world are: found among the placements of each step by the consumer that
 /// takes it, for the views of every output.
 #[derive(Debug, Default)]
-pub struct WatchedCameras {
+pub(crate) struct WatchedCameras {
     held: Vec<(EntityHandle, CameraPlace)>,
 }
 
 impl WatchedCameras {
     /// Takes the placements `records` of one lane, the last one of an entity winning. In the head of
     /// an image: one comparison per placement and camera.
-    pub fn follow(&mut self, records: &[TransformRecord]) {
+    pub(crate) fn follow(&mut self, records: &[TransformRecord]) {
         for (entity, place) in &mut self.held {
             let index = entity.raw().index();
             if let Some(record) = records.iter().rev().find(|held| held.instance == index) {
@@ -43,7 +43,7 @@ impl WatchedCameras {
 
     /// Watches the cameras `next`: one watched already stays where the steps put it, another begins
     /// where it is told. Off the image.
-    pub fn replace(&mut self, mut next: Vec<(EntityHandle, CameraPlace)>) {
+    pub(crate) fn replace(&mut self, mut next: Vec<(EntityHandle, CameraPlace)>) {
         for (entity, place) in &mut next {
             if let Some(before) = self.place(*entity) {
                 *place = before;

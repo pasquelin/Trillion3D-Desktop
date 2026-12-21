@@ -53,6 +53,22 @@ pub struct CullShape {
     pub max_triangles: u32,
 }
 
+/// Fixed (format): the hundredth of the memory of the card the state of the views holds in, by the
+/// rule of `render.views.max_per_image`.
+const BUDGET_PART: u64 = 100;
+
+/// The most views whose state holds in a hundredth of `budget_bytes`, each with room for `slots`
+/// instances and `visible_meshlets` meshlets; at least one.
+pub fn most_views(budget_bytes: u64, slots: u32, visible_meshlets: u32) -> u32 {
+    let state = VIEW_BYTES
+        + saturated_u64(size_of::<CullCounts>())
+        + DRAW_BYTES
+        + DISPATCH_BYTES
+        + u64::from(slots) * VISIBLE_INSTANCE_BYTES
+        + u64::from(visible_meshlets) * VISIBLE_MESHLET_BYTES;
+    t3dd_base::saturated_u32_of(budget_bytes / BUDGET_PART / state).max(1)
+}
+
 /// How far the slots of a scene are used, written in the head of the image, read by the recording
 /// of the elimination, which the order of the nodes puts after.
 #[derive(Debug, Default)]
@@ -382,5 +398,24 @@ pub fn declare_culling(
         meshlets,
         draws,
         shape,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The state of the views holds in a hundredth of the memory of the card, and one view is always
+    /// there. Fault to see failing: the whole budget divided.
+    #[test]
+    fn the_views_hold_in_a_hundredth_of_the_card() {
+        let state = |slots, meshlets| {
+            u64::from(slots) * VISIBLE_INSTANCE_BYTES + u64::from(meshlets) * VISIBLE_MESHLET_BYTES
+        };
+        let budget = 8_u64 << 30;
+        let most = most_views(budget, 100_000, 1_000_000);
+        assert!(u64::from(most) * state(100_000, 1_000_000) <= budget / 100);
+        assert_eq!(most, 6);
+        assert_eq!(most_views(0, 1, 1), 1);
     }
 }

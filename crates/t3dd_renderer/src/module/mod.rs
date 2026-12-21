@@ -1,0 +1,1117 @@
+//! The module `render`: a module a project chooses, which requires `present`, `render_graph`,
+//! `screen_pass` and `shader`
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/003-architecture.md` §3.5,
+//! `…/004-vues-et-niveaux-de-detail.md` §3.8, §3.9). Its point of service does all that allocates or
+//! asks the card for something: it makes the scene of each world a view shows, builds the meshes in
+//! the background, inscribes a consumer per output, and gives each output one contribution. Without
+//! a view it holds nothing on the card and no image calls it.
+
+mod builds;
+mod output;
+mod scene;
+
+use core::num::NonZeroUsize;
+use std::sync::{Arc, Weak};
+
+use t3dd_base::{
+    EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NS_PER_MS, Nanos, TrackId,
+};
+use t3dd_collections::NameId;
+use t3dd_command::EVENT_PAYLOAD_WORDS;
+use t3dd_ecs::spatial::GlobalPlacement;
+use t3dd_ecs::{EntityHandle, Resource, World};
+use t3dd_frame::conductor::{ImageRequestHandle, OutputBoard};
+use t3dd_gpu::{DeviceId, GpuDevice, PipelineEnds, PipelineId};
+use t3dd_module::{
+    BackgroundDone, FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener,
+    PrepareContext, PreparedModule, RunningModule, ServiceContext, ServiceRequester, StartOutput,
+    StopContext, TopicEmitter,
+};
+use t3dd_present::{OutputFollow, PresentShared};
+use t3dd_reflect::value_as;
+use t3dd_render_graph::{ContributionSink, RenderGraphState};
+use t3dd_screen_pass::{ScreenPass, ScreenPassFollow};
+use t3dd_settings::{FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
+use t3dd_shader::ShaderState;
+
+use crate::commands;
+use crate::component::RenderedMesh;
+use crate::error::RenderError;
+use crate::module::builds::{Builds, Built};
+use crate::module::output::{BoundView, DrawnOutput, HeadParts, LeavingWorld, Making, OutputPlace};
+use crate::module::scene::{Accounts, SceneMaking, WorldScene, array_names};
+use crate::pipelines::{OWNER, PipelineTable, Shaders};
+use crate::scene::card::ArrayName;
+use crate::scene::extract::{
+    AddedPlacements, DrawDeltas, EXTRACT_RENDERED_MESHES, PublishedRows, RENDER_RESOURCES,
+    placement_record,
+};
+use crate::scene::intake::{ImagesMade, SceneChannels};
+use crate::settings::{
+    RenderMeshSettings, RenderMeshletSettings, RenderPlainLightSettings, RenderSceneSettings,
+    RenderViewSettings, RenderViewsSettings, SETTING_SETS, build_params,
+};
+use crate::shaders::generated::PlainLight;
+use crate::state::{ModuleReport, RenderModule, ViewCounts};
+use crate::view::camera::CameraPlace;
+use crate::view::contribution::{LeftOut, WORKING_COLOR_SPACE};
+use crate::view::counts::CountsRead;
+use crate::view::culling::most_views;
+use crate::view::desc::{ViewDesc, ViewOutputId};
+use crate::view::head::HeadView;
+use crate::view::hooks::SectionHooks;
+use crate::view::light::plain_light;
+use crate::view::table::{RenderViews, ViewBoard};
+
+/// Fixed (format): the name a project takes the module under, its domain of commands.
+pub const MODULE_NAME: ModuleName = ModuleName("render");
+
+// The provider the settings know the facts of this module by.
+t3dd_base::named_below! {
+    MODULE_NAME.0 => t3dd_settings::fact_providers::RENDER,
+}
+
+/// Fixed (format): the journal channel of the module.
+const RENDER_CHANNEL: &str = "render";
+
+/// Setting default (journal.level.render): what the module could not draw, and why.
+pub const RENDER_CHANNEL_LEVEL: t3dd_journal::JournalLevel = t3dd_journal::JournalLevel::Info;
+
+/// Fixed (format): the accounts of the memory of the scenes: the records and the sources on the
+/// processor, the arrays and the geometry on the card.
+mod accounts {
+    pub(super) const RECORDS: &str = "render.scene.records";
+    pub(super) const SOURCES: &str = "render.scene.mesh_sources";
+    pub(super) const CARD: &str = "render.scene.card";
+    pub(super) const GEOMETRY: &str = "render.scene.geometry";
+}
+
+/// Fixed (structure): how soon the module comes back for what the card has not finished: the host
+/// never serves it more than once per nominal step (`module.service_min_gap_us`).
+const COME_BACK_AFTER_NS: u64 = NS_PER_MS;
+
+/// The module `render`, which the generated list of a game names.
+pub static MODULE: RenderModuleDefinition = RenderModuleDefinition;
+
+/// The definition of the module `render`.
+#[derive(Debug)]
+pub struct RenderModuleDefinition;
+
+impl ModuleDefinition for RenderModuleDefinition {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        for set in SETTING_SETS {
+            declared.settings(set);
+        }
+        declared.error_codes(&crate::codes::LIST);
+        declared.resources(&RENDER_RESOURCES);
+        declared.commands(&commands::SET);
+        declared.system(&EXTRACT_RENDERED_MESHES);
+        declared.journal_channel(
+            RENDER_CHANNEL,
+            t3dd_module::channel_level!(RENDER_CHANNEL_LEVEL),
+        );
+        declared.fact(t3dd_settings::fact_names::RENDER_WORKING_COLOR_SPACE);
+        declared.reads_fact(t3dd_settings::fact_names::GPU_UNIFIED_MEMORY);
+        for account in [
+            accounts::RECORDS,
+            accounts::SOURCES,
+            accounts::CARD,
+            accounts::GEOMETRY,
+        ] {
+            let _ = declared.memory_account(account)?;
+        }
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let account =
+            |name| t3dd_alloc::declare_account(name).map_err(|error| refused(error.code()));
+        let accounts = Accounts {
+            records: account(accounts::RECORDS)?,
+            sources: account(accounts::SOURCES)?,
+            card: account(accounts::CARD)?,
+            geometry: account(accounts::GEOMETRY)?,
+        };
+        let emitters = Emitters {
+            view_opened: context.emitter(commands::VIEW_OPENED.name)?,
+            view_closed: context.emitter(commands::VIEW_CLOSED.name)?,
+            mesh_ready: context.emitter(commands::MESH_READY.name)?,
+            mesh_failed: context.emitter(commands::MESH_FAILED.name)?,
+            over_budget: context.emitter(commands::SCENE_OVER_BUDGET.name)?,
+            overflow: context.emitter(commands::CULL_OVERFLOW.name)?,
+            section_failed: context.emitter(commands::VIEW_SECTION_FAILED.name)?,
+            republished: context.emitter(commands::SCENE_REPUBLISHED.name)?,
+        };
+        let light: RenderPlainLightSettings =
+            context.settings_or_default(RenderPlainLightSettings::DECL);
+        let opener = context.opener().clone();
+        let views = RenderViews::new(Arc::new(ViewBoard::new()), opener.service_requester());
+        Ok(Box::new(Prepared {
+            running: Running {
+                rules: Rules {
+                    scene: context.settings_or_default(RenderSceneSettings::DECL),
+                    meshlet: context.settings_or_default(RenderMeshletSettings::DECL),
+                    mesh: context.settings_or_default(RenderMeshSettings::DECL),
+                    view: context.settings_or_default(RenderViewSettings::DECL),
+                    views: context.settings_or_default(RenderViewsSettings::DECL),
+                    light: plain_light(&light),
+                    unified: is_unified(context.facts()),
+                },
+                clock: context.clock(),
+                accounts,
+                names: array_names().map_err(|error| refused(error.code()))?,
+                emitters,
+                facts: context.facts_out().clone(),
+                service: opener.service_requester(),
+                opener,
+                views,
+                known: Vec::new(),
+                channels: None,
+                requests: None,
+                present: None,
+                screen: None,
+                device: None,
+                builds: Builds::default(),
+                seen: Seen::default(),
+                sections_failed: 0,
+                images: 0,
+                reading: false,
+                come_back: false,
+            },
+        }))
+    }
+}
+
+/// A step of the module refused by `code`.
+fn refused(code: t3dd_base::ErrorCode) -> EngineError {
+    EngineError::new(
+        code,
+        t3dd_base::message!(
+            "the module render could not take what it needs: {code}",
+            code = code.as_str()
+        ),
+    )
+}
+
+/// Whether the memory of the card is the processor's; without a word of it, no: a copy too many is
+/// only slower.
+fn is_unified(facts: &FactSet) -> bool {
+    matches!(
+        facts.get(t3dd_settings::fact_names::GPU_UNIFIED_MEMORY),
+        FactValue::Bool(true)
+    )
+}
+
+/// The module prepared: placed in the world at its installation.
+struct Prepared {
+    running: Running,
+}
+
+impl PreparedModule for Prepared {
+    fn install(
+        self: Box<Self>,
+        ctx: &mut ServiceContext<'_>,
+        output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        let running = self.running;
+        ctx.world
+            .insert_resource(PublishedRows::default())
+            .map_err(|error| refused(error.code()))?;
+        output.resource(HeldResource::of::<PublishedRows>(PUBLISHED_ROWS));
+        ctx.world
+            .insert_resource(RenderModule::new(running.views.clone()))
+            .map_err(|error| refused(error.code()))?;
+        output.resource(HeldResource::of::<RenderModule>(STATE_RESOURCE));
+        let space = WORKING_COLOR_SPACE.known_text().unwrap_or_default();
+        running.facts.publish(
+            t3dd_settings::fact_names::RENDER_WORKING_COLOR_SPACE,
+            FactValue::Text(space.into()),
+        )?;
+        running.opener.request_service();
+        Ok(Box::new(running))
+    }
+}
+
+/// The names of the resources, as the installation registers them.
+const STATE_RESOURCE: &str = <RenderModule as Resource>::DECL.desc.stable_name;
+const PUBLISHED_ROWS: &str = <PublishedRows as Resource>::DECL.desc.stable_name;
+
+/// The settings as last given, and what the module reads of the machine.
+struct Rules {
+    scene: RenderSceneSettings,
+    meshlet: RenderMeshletSettings,
+    mesh: RenderMeshSettings,
+    view: RenderViewSettings,
+    views: RenderViewsSettings,
+    light: PlainLight,
+    unified: bool,
+}
+
+/// The events of the module.
+struct Emitters {
+    view_opened: TopicEmitter,
+    view_closed: TopicEmitter,
+    mesh_ready: TopicEmitter,
+    mesh_failed: TopicEmitter,
+    over_budget: TopicEmitter,
+    overflow: TopicEmitter,
+    section_failed: TopicEmitter,
+    republished: TopicEmitter,
+}
+
+/// The words `said` of an event, the rest at zero.
+fn words<const N: usize>(said: [u64; N]) -> [u64; EVENT_PAYLOAD_WORDS] {
+    let mut words = [0; EVENT_PAYLOAD_WORDS];
+    for (word, said) in words.iter_mut().zip(said) {
+        *word = said;
+    }
+    words
+}
+
+/// The device served, and all that lives on it.
+struct Served {
+    device: Weak<GpuDevice>,
+    id: DeviceId,
+    /// The memory it allows itself.
+    budget_bytes: u64,
+    ends: PipelineEnds,
+    /// The creations that ended: emptied in place, its room kept.
+    ended: Vec<PipelineId>,
+    pipelines: PipelineTable,
+    scenes: Vec<WorldScene>,
+    /// The scenes no view shows any more, until their arrays are given back.
+    scenes_leaving: Vec<WorldScene>,
+    outputs: Vec<DrawnOutput>,
+    /// What outputs showed and show no more, until their last images are done.
+    leaving: Vec<LeavingWorld>,
+    bound: Vec<BoundView>,
+}
+
+/// What the heads were last written with: written again when it changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Seen {
+    /// The version of the table of the views.
+    views: Option<u64>,
+    /// Whether the light, the near plane or an output changed since.
+    due: bool,
+}
+
+/// The outputs of `present`, and the lease of who follows them.
+struct Followed<S, L> {
+    shared: Arc<S>,
+    _lease: L,
+}
+
+/// The module running.
+struct Running {
+    rules: Rules,
+    clock: MonotonicClock,
+    accounts: Accounts,
+    names: [NameId; ArrayName::ALL.len()],
+    emitters: Emitters,
+    facts: FactOutbox,
+    service: ServiceRequester,
+    opener: ModuleOpener,
+    views: RenderViews,
+    /// The views open at the last point of service, those the events said.
+    known: Vec<ViewOutputId>,
+    channels: Option<SceneChannels>,
+    requests: Option<ImageRequestHandle>,
+    present: Option<Followed<PresentShared, OutputFollow>>,
+    screen: Option<Followed<ScreenPass, ScreenPassFollow>>,
+    device: Option<Served>,
+    builds: Builds,
+    seen: Seen,
+    sections_failed: u64,
+    /// The number of the last image of the scenes that left.
+    images: u64,
+    /// Whether an image is on its way back from the card.
+    reading: bool,
+    /// Whether the card has not finished something the module waits for.
+    come_back: bool,
+}
+
+/// Where the camera of `entity` is in `world` now; at the origin until it has a placement, which the
+/// steps then bring.
+fn camera_place(world: &World, entity: EntityHandle) -> CameraPlace {
+    let tolerance = world.spatial_rules().unwrap_or_default().shear_tolerance;
+    placement_of(world, entity)
+        .map(|placement| CameraPlace::from(&placement_record(0, &placement, tolerance)))
+        .unwrap_or_default()
+}
+
+/// The placement of `entity` in `world`.
+pub(crate) fn placement_of(world: &World, entity: EntityHandle) -> Option<GlobalPlacement> {
+    let key = world.types().key_of::<GlobalPlacement>()?;
+    let value = world.read_reflected(entity, key).ok()?;
+    value_as::<GlobalPlacement>(&*value).copied()
+}
+
+impl Served {
+    fn new(device: &Arc<GpuDevice>, service: ServiceRequester) -> Self {
+        Self {
+            device: Arc::downgrade(device),
+            id: device.id(),
+            budget_bytes: device.capabilities().profile().memory.budget_bytes,
+            ends: device.watch_pipeline_ends_for(service),
+            ended: Vec::new(),
+            pipelines: PipelineTable::default(),
+            scenes: Vec::new(),
+            scenes_leaving: Vec::new(),
+            outputs: Vec::new(),
+            leaving: Vec::new(),
+            bound: Vec::new(),
+        }
+    }
+
+    /// Follows the outputs of `present` as they are now. The views of one made again follow it; those
+    /// of a window gone are closed.
+    fn follow_outputs(
+        &mut self,
+        present: Option<&PresentShared>,
+        world: &World,
+        board: &ViewBoard,
+    ) {
+        let places: Vec<(t3dd_platform::WindowId, Option<OutputPlace>)> = present
+            .map(|present| {
+                let graphs = world.resource::<RenderGraphState>().ok();
+                present
+                    .outputs()
+                    .iter()
+                    .map(|record| {
+                        let place = record.graph.zip(record.stage).and_then(|(graph, stage)| {
+                            let graphs = &graphs.as_ref()?.graphs;
+                            Some(OutputPlace {
+                                shared: Arc::clone(&record.shared),
+                                graph,
+                                stage,
+                                extent: graphs.extent_handle(graph).ok()?,
+                                outcome: graphs.outcome_handle(graph).ok()?,
+                            })
+                        });
+                        (record.window, place)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut gone = Vec::new();
+        let mut kept = Vec::with_capacity(self.outputs.len());
+        for mut output in self.outputs.drain(..) {
+            match places.iter().find(|(window, _)| *window == output.window) {
+                Some((_, place)) => {
+                    // Without a place yet, it is being made again: its views wait.
+                    if let Some(place) = place
+                        && (place.graph, place.stage) != (output.place.graph, output.place.stage)
+                    {
+                        let (from, to) = (output.place.graph, place.graph);
+                        board.with(|table| table.move_output(from, to));
+                        output.moved(place.clone(), &mut self.leaving);
+                    }
+                    kept.push(output);
+                }
+                None => {
+                    gone.push(output.place.graph);
+                    output.end(None, &mut self.leaving);
+                }
+            }
+        }
+        for (window, place) in places {
+            if let Some(place) = place
+                && !kept.iter().any(|held| held.window == window)
+            {
+                kept.push(DrawnOutput::new(window, place));
+            }
+        }
+        self.outputs = kept;
+        let open = self
+            .outputs
+            .iter()
+            .map(|held| (held.place.graph, held.place.extent.clone()))
+            .collect();
+        board.with(|table| table.set_outputs(open));
+        for graph in gone {
+            board.close_all(graph);
+        }
+    }
+
+    /// Makes the scenes the outputs show and lets go those none does.
+    fn follow_worlds(
+        &mut self,
+        images: &mut u64,
+        make: &mut dyn FnMut(TrackId, u64) -> WorldScene,
+        builds: &mut Builds,
+    ) {
+        let (outputs, leaving) = (&self.outputs, &self.leaving);
+        let shown = |world: TrackId| {
+            outputs
+                .iter()
+                .any(|output| output.worlds().any(|held| held == world))
+                || leaving.iter().any(|held| held.images_of(world).is_some())
+        };
+        let gone = &mut self.scenes_leaving;
+        let mut rank = 0;
+        while let Some(scene) = self.scenes.get(rank) {
+            if shown(scene.world) {
+                rank += 1;
+            } else {
+                builds.forget(scene.world);
+                *images = scene.images().max(*images);
+                gone.push(self.scenes.swap_remove(rank));
+            }
+        }
+        for world in outputs.iter().flat_map(DrawnOutput::worlds) {
+            if !self.scenes.iter().any(|scene| scene.world == world) {
+                self.scenes.push(make(world, *images));
+            }
+        }
+    }
+
+    /// Lets everything go. `at_once`: the module stops, or the device left.
+    fn end(mut self, sink: Option<&ContributionSink>, device: Option<&GpuDevice>) {
+        for output in self.outputs.drain(..) {
+            output.end(sink, &mut self.leaving);
+        }
+        let Some(device) = device else {
+            // The card left with all it held.
+            return;
+        };
+        for bound in &mut self.bound {
+            bound.give_back(device);
+        }
+        for leaving in &mut self.leaving {
+            let _ = leaving.serve(device, &mut |_| {});
+        }
+        for scene in self.scenes.iter_mut().chain(&mut self.scenes_leaving) {
+            let _ = scene.give_back(device, true);
+        }
+    }
+}
+
+impl Running {
+    /// Serves `device`: another one takes nothing of the one before.
+    fn follow_device(&mut self, device: Option<&Arc<GpuDevice>>, sink: Option<&ContributionSink>) {
+        let same = match (&self.device, device) {
+            (Some(served), Some(device)) => {
+                core::ptr::eq(served.device.as_ptr(), Arc::as_ptr(device))
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        if let Some(served) = self.device.take() {
+            let before = served.device.upgrade();
+            for scene in &served.scenes {
+                self.builds.forget(scene.world);
+                self.images = scene.images().max(self.images);
+            }
+            served.end(sink, before.as_deref());
+        }
+        self.device = device.map(|device| Served::new(device, self.service.clone()));
+        self.seen.due = true;
+    }
+
+    /// Follows the outputs of `present` and the plans of the final pass.
+    fn follow_modules(&mut self, world: &World) {
+        let present = t3dd_present::present_outputs(world);
+        if self.present.as_ref().map(|held| Arc::as_ptr(&held.shared))
+            != present.as_ref().map(Arc::as_ptr)
+        {
+            self.present = present.map(|shared| Followed {
+                _lease: shared.follow_outputs(self.service.clone()),
+                shared,
+            });
+        }
+        let screen = t3dd_screen_pass::screen_pass(world);
+        if self.screen.as_ref().map(|held| Arc::as_ptr(&held.shared))
+            != screen.as_ref().map(Arc::as_ptr)
+        {
+            self.screen = screen.map(|shared| Followed {
+                _lease: shared.follow(self.service.clone()),
+                shared,
+            });
+        }
+    }
+
+    /// The channels of the scene, declared once in the registry of `board`.
+    fn channels(&mut self, board: &OutputBoard) -> Option<SceneChannels> {
+        if self.channels.is_none() {
+            let registry = board.channels();
+            let declared = registry
+                .declare_value::<DrawDeltas>(MODULE_NAME)
+                .and_then(|deltas| {
+                    let added = registry.declare_value::<AddedPlacements>(MODULE_NAME)?;
+                    Ok(SceneChannels { deltas, added })
+                });
+            match declared {
+                Ok(channels) => self.channels = Some(channels),
+                Err(error) => {
+                    let code = error.code();
+                    t3dd_journal::journal!(
+                        warn,
+                        RENDER_CHANNEL,
+                        "the channels of the scene could not be declared ({}): nothing is drawn",
+                        code.as_str()
+                    );
+                }
+            }
+        }
+        self.channels
+    }
+
+    /// Says the views opened and closed since the last point of service.
+    fn say_views(&mut self, open: &[(ViewOutputId, ViewDesc)]) {
+        let is_open = |view: ViewOutputId| open.iter().any(|(held, _)| *held == view);
+        for (view, _) in open {
+            if !self.known.contains(view) {
+                let _ = self
+                    .emitters
+                    .view_opened
+                    .emit(words([view.raw().to_word()]));
+            }
+        }
+        for view in self.known.iter().filter(|view| !is_open(**view)) {
+            let _ = self
+                .emitters
+                .view_closed
+                .emit(words([view.raw().to_word()]));
+        }
+        self.known.clear();
+        self.known.extend(open.iter().map(|(view, _)| *view));
+    }
+
+    /// Says a mesh that could not be built.
+    fn say_failed(&self, (asked, end): &Built) {
+        let Err(code) = end else {
+            return;
+        };
+        let (mesh, number) = (asked.work.mesh, crate::codes::number_of(*code));
+        let _ = self.emitters.mesh_failed.emit(words([mesh.into(), number]));
+        t3dd_journal::journal!(
+            warn,
+            RENDER_CHANNEL,
+            "the mesh {} could not be built ({}): what names it is not drawn",
+            mesh,
+            code.as_str()
+        );
+    }
+
+    /// Says a section another module fills that failed.
+    fn say_left_out(&mut self, left_out: &LeftOut) {
+        self.sections_failed = self.sections_failed.saturating_add(1);
+        let code = match left_out.error {
+            RenderError::PassesRefused { cause } => cause,
+            error => error.code(),
+        };
+        let _ = self.emitters.section_failed.emit(words([
+            left_out.view.raw().to_word(),
+            left_out.section as u64,
+            left_out.hook.number(),
+            crate::codes::number_of(code),
+        ]));
+        t3dd_journal::journal!(
+            warn,
+            RENDER_CHANNEL,
+            "a section {} added to the view {} failed ({}): the view is drawn without it",
+            left_out.section.name(),
+            left_out.view,
+            code.as_str()
+        );
+    }
+
+    /// Gives `served` the meshes built in the background, and says those that failed.
+    fn take_built(&mut self, built: Vec<Built>) {
+        for ended in &built {
+            self.say_failed(ended);
+        }
+        let Some(served) = &self.device else {
+            return;
+        };
+        let mut left = Vec::new();
+        for (asked, end) in built {
+            let scene = served
+                .scenes
+                .iter()
+                .find(|scene| scene.world == asked.world);
+            // A scene given back since: its meshes left with it.
+            let Some(scene) = scene else {
+                continue;
+            };
+            let mut end = Some(end);
+            let given = scene.shared.scene.with(|scene| {
+                if let Some(end) = end.take() {
+                    scene.built(&asked.work, end);
+                }
+            });
+            if given.is_none() {
+                left.push((asked.world, asked.work));
+            }
+        }
+        // Held by the head of an image, a fault of the order of the nodes: built again.
+        for (world, work) in left {
+            self.builds.ask(world, &[work]);
+        }
+    }
+
+    /// The scenes: their room, their meshes, their repairs. Whether an image is wanted.
+    fn serve_scenes(
+        &mut self,
+        device: &GpuDevice,
+        cameras: &[(TrackId, EntityHandle, CameraPlace)],
+    ) -> bool {
+        let Some(served) = &mut self.device else {
+            return false;
+        };
+        let mut wants_image = false;
+        let (outputs, leaving) = (&mut served.outputs, &served.leaving);
+        let rules = (
+            self.rules.scene.upload_unit_slots,
+            self.rules.scene.headroom_permille,
+        );
+        for scene in &mut served.scenes {
+            let world = scene.world;
+            let images: Vec<&ImagesMade> = outputs
+                .iter()
+                .filter_map(|output| output.images_of(world))
+                .chain(leaving.iter().filter_map(|held| held.images_of(world)))
+                .collect();
+            // The last image never said it was over, lost or without a case left: another one will.
+            let silent = !self.reading && images.iter().any(|images| images.is_behind());
+            let done = ImagesMade::done(images.into_iter());
+            let result = scene.serve(device, done, &mut |scene| {
+                scene.set_rules(rules.0, rules.1);
+                let watched = cameras.iter().filter(|(held, ..)| *held == world);
+                scene.cameras.replace(
+                    watched
+                        .map(|(_, entity, place)| (*entity, *place))
+                        .collect(),
+                );
+            });
+            let Some(did) = result.scene else {
+                self.come_back = true;
+                continue;
+            };
+            self.builds.ask(world, &did.wanted);
+            for mesh in &did.ready {
+                let _ = self.emitters.mesh_ready.emit(words([(*mesh).into()]));
+            }
+            if did.over_budget {
+                let _ = self
+                    .emitters
+                    .over_budget
+                    .emit(words([device.id().0.into(), served.budget_bytes]));
+                t3dd_journal::journal!(
+                    warn,
+                    RENDER_CHANNEL,
+                    "the memory of the graphics card {} has no room for the scene to grow: the instances past it wait",
+                    device.id().0
+                );
+            }
+            if did.republish {
+                for output in outputs.iter_mut() {
+                    output.publish_again(world);
+                }
+                let wanted = scene.report().map_or(0, |report| report.step_records_bytes);
+                let _ = self.emitters.republished.emit(words([
+                    device.id().0.into(),
+                    result.lost,
+                    wanted,
+                ]));
+            }
+            wants_image |= did.wants_image || (did.again && silent);
+            self.come_back |= did.again;
+        }
+        wants_image
+    }
+
+    /// Writes what the heads read, when it changed. The cameras to watch.
+    fn write_heads(&mut self, world: &World, open: &[(ViewOutputId, ViewDesc)]) {
+        let near_m = self.rules.view.near_m;
+        let Some(served) = &self.device else {
+            return;
+        };
+        let mut missed = false;
+        for output in &served.outputs {
+            missed |= output.write_heads(
+                &mut |_, view, parts: HeadParts| {
+                    let (_, desc) = open.iter().find(|(held, _)| *held == view)?;
+                    let entity = desc.camera_entity();
+                    Some(HeadView {
+                        entity,
+                        place: entity
+                            .map(|entity| camera_place(world, entity))
+                            .unwrap_or_default(),
+                        projection: desc.projection.with_near(near_m),
+                        layers: desc.layers,
+                        size: desc.extent,
+                        values: parts.values,
+                        extent: parts.extent,
+                    })
+                },
+                &self.rules.light,
+            );
+        }
+        self.seen.due = missed;
+        self.come_back |= missed;
+    }
+
+    /// Reads what the images counted, and names the textures the views were written in.
+    fn read_views(
+        &mut self,
+        device: &GpuDevice,
+        board: &ViewBoard,
+        state: Option<&mut RenderModule>,
+    ) -> bool {
+        let Some(served) = &mut self.device else {
+            return false;
+        };
+        let overflow = &self.emitters.overflow;
+        let mut state = state;
+        let mut read = |read: &CountsRead<'_>| {
+            for (view, counts) in read.views.iter().zip(read.counts) {
+                let Some(state) = state.as_deref_mut() else {
+                    continue;
+                };
+                let before = state.counts().iter().find(|held| held.view == *view);
+                let overflowed = before.is_some_and(|held| held.counts.meshlets_overflow > 0);
+                if counts.meshlets_overflow > 0 && !overflowed {
+                    // Said as it begins, not at each image.
+                    let _ = overflow.emit(words([
+                        view.raw().to_word(),
+                        counts.meshlets_overflow.into(),
+                    ]));
+                }
+                state.note_view(ViewCounts {
+                    view: *view,
+                    image: read.image,
+                    counts: *counts,
+                });
+            }
+        };
+        let mut under_way = false;
+        for output in &mut served.outputs {
+            under_way |= output.read_counts(device, &mut read);
+        }
+        served
+            .leaving
+            .retain_mut(|leaving| leaving.serve(device, &mut read));
+        self.reading = under_way;
+        under_way |= !served.leaving.is_empty();
+        let mut shown = false;
+        served.bound.retain_mut(|bound| {
+            let open = self.known.contains(&bound.view);
+            if !open {
+                bound.give_back(device);
+            }
+            open
+        });
+        for view in &self.known {
+            if !served.bound.iter().any(|held| held.view == *view) {
+                served.bound.push(BoundView::new(*view));
+            }
+        }
+        for bound in &mut served.bound {
+            shown |= bound.serve(device, board);
+        }
+        served
+            .scenes_leaving
+            .retain_mut(|scene| !scene.give_back(device, false));
+        self.come_back |= under_way || !served.scenes_leaving.is_empty();
+        shown
+    }
+
+    /// Gives each output the contribution it needs.
+    fn give_contributions(
+        &mut self,
+        device: &GpuDevice,
+        sink: &ContributionSink,
+        hooks: &SectionHooks,
+        board: &ViewBoard,
+    ) {
+        let Some(served) = &mut self.device else {
+            return;
+        };
+        let making = Making {
+            device,
+            sink,
+            pipelines: served.pipelines.ready(),
+            hooks,
+            screen: self.screen.as_ref().map(|held| &held.shared),
+            board,
+            unified: self.rules.unified,
+            max_triangles: self.rules.meshlet.max_triangles,
+        };
+        let mut left_out = Vec::new();
+        for output in &mut served.outputs {
+            let mut made = output.give(&making, &served.scenes);
+            left_out.append(&mut made.left_out);
+            self.come_back |= made.again;
+        }
+        for left_out in &left_out {
+            self.say_left_out(left_out);
+        }
+    }
+
+    /// Notes what the commands read.
+    fn note(&self, state: &mut RenderModule) {
+        let Some(served) = &self.device else {
+            state.note_scenes(core::iter::empty());
+            state.note_meshes(Vec::new());
+            state.note_report(ModuleReport {
+                sections_failed: self.sections_failed,
+                ..ModuleReport::default()
+            });
+            return;
+        };
+        state.keep_views(|view| self.known.contains(&view));
+        state.note_scenes(served.scenes.iter().filter_map(WorldScene::report));
+        state.note_meshes(
+            served
+                .scenes
+                .iter()
+                .flat_map(WorldScene::meshes)
+                .copied()
+                .collect(),
+        );
+        state.note_report(ModuleReport {
+            device: Some(served.id),
+            pipelines: served.pipelines.lines().collect(),
+            outputs: served.outputs.iter().map(DrawnOutput::report).collect(),
+            meshes_building: t3dd_base::saturated_u32(self.builds.len()),
+            sections_failed: self.sections_failed,
+        });
+    }
+
+    /// The most views there may be, by the setting or by its rule.
+    fn most_views(&self) -> u32 {
+        self.rules.views.max_per_image.unwrap_or_else(|| {
+            let Some(served) = &self.device else {
+                return 1;
+            };
+            let rooms = served.scenes.iter().map(WorldScene::view_room);
+            let (slots, visible) = rooms.max().unwrap_or_default();
+            most_views(served.budget_bytes, slots, visible)
+        })
+    }
+}
+
+impl RunningModule for Running {
+    // Its scenes are what its views show: they leave with the last view.
+    t3dd_module::trims_nothing!();
+
+    fn settings_changed(
+        &mut self,
+        _set: &'static SettingSetDecl,
+        _changed: &FieldBits,
+        values: &dyn SettingSetValue,
+        _ctx: &mut ServiceContext<'_>,
+    ) {
+        if let Some(scene) = value_as::<RenderSceneSettings>(values) {
+            let waiting = self.rules.scene.waiting_capacity;
+            self.rules.scene = scene.clone();
+            // The waiting places are an array of the scene: it is made again, and published whole.
+            if waiting != scene.waiting_capacity
+                && let Some(served) = &mut self.device
+            {
+                for scene in served.scenes.drain(..) {
+                    self.builds.forget(scene.world);
+                    self.images = scene.images().max(self.images);
+                    for output in &mut served.outputs {
+                        output.publish_again(scene.world);
+                    }
+                    served.scenes_leaving.push(scene);
+                }
+            }
+        } else if let Some(meshlet) = value_as::<RenderMeshletSettings>(values) {
+            self.rules.meshlet = meshlet.clone();
+        } else if let Some(mesh) = value_as::<RenderMeshSettings>(values) {
+            self.rules.mesh = mesh.clone();
+        } else if let Some(view) = value_as::<RenderViewSettings>(values) {
+            self.rules.view = view.clone();
+            self.seen.due = true;
+        } else if let Some(views) = value_as::<RenderViewsSettings>(values) {
+            self.rules.views = views.clone();
+        } else if let Some(light) = value_as::<RenderPlainLightSettings>(values) {
+            self.rules.light = plain_light(light);
+            self.seen.due = true;
+        }
+        self.opener.request_service();
+    }
+
+    fn facts_changed(
+        &mut self,
+        _changed: &[&'static str],
+        facts: &FactSet,
+        _ctx: &mut ServiceContext<'_>,
+    ) {
+        self.rules.unified = is_unified(facts);
+        self.opener.request_service();
+    }
+
+    fn background_done(&mut self, done: BackgroundDone, _ctx: &mut ServiceContext<'_>) {
+        let built = self.builds.ended(done);
+        self.take_built(built);
+        self.opener.request_service();
+    }
+
+    fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
+        let _zone = t3dd_profiling::cpu_zone!("render.serve");
+        self.come_back = false;
+        let board = Arc::clone(self.views.board());
+        let device = t3dd_gpu::module_device(ctx.world).and_then(|device| device.upgrade());
+        let sink = ctx
+            .world
+            .resource::<RenderGraphState>()
+            .ok()
+            .map(|state| state.graphs.sink());
+        self.follow_device(device.as_ref(), sink.as_ref());
+        self.follow_modules(ctx.world);
+
+        // What the extraction reads in the world.
+        let key = ctx.world.types().key_of::<RenderedMesh>();
+        let tolerance = ctx
+            .world
+            .spatial_rules()
+            .unwrap_or_default()
+            .shear_tolerance;
+        if let Ok(mut rows) = ctx.world.resource_mut::<PublishedRows>() {
+            rows.serve(key, tolerance);
+        }
+
+        if let (Some(served), Some(device)) = (&mut self.device, &device)
+            && let Ok(mut state) = ctx.world.resource_mut::<ShaderState>()
+        {
+            let _ = served.ends.take(&mut served.ended);
+            served.ended.clear();
+            let mut shaders = Shaders {
+                system: &mut state.system,
+                device,
+                unserved: false,
+            };
+            let _ = served.pipelines.serve(&mut shaders);
+            // A cause that passes: `shader` takes the device at its own next service.
+            self.come_back |= shaders.unserved;
+        }
+
+        // The outputs first: a window gone closes its views.
+        if let Some(served) = &mut self.device {
+            let present = self.present.as_ref().map(|held| &*held.shared);
+            served.follow_outputs(present, ctx.world, &board);
+        }
+        let (version, open) = board.with(|table| {
+            let open: Vec<(ViewOutputId, ViewDesc)> =
+                table.iter().map(|(view, desc)| (view, *desc)).collect();
+            (table.version(), open)
+        });
+        self.say_views(&open);
+        let changed = self.seen.views.replace(version) != Some(version);
+
+        let mut wants_image = changed || self.seen.due;
+        if let Some(device) = &device {
+            let (settings, accounts, names) = (&self.rules.scene, &self.accounts, self.names);
+            if let Some(served) = &mut self.device {
+                for output in &mut served.outputs {
+                    output.set_views(&open, &mut served.leaving);
+                }
+                // As many tasks as the machine has units may read the lot of an image at once.
+                let readers = t3dd_base::processing_units_seen()
+                    .and_then(|units| NonZeroUsize::new(units as usize))
+                    .unwrap_or(NonZeroUsize::MIN);
+                served.follow_worlds(
+                    &mut self.images,
+                    &mut |world, images| {
+                        let making = SceneMaking {
+                            settings,
+                            accounts,
+                            names,
+                            readers,
+                            images,
+                        };
+                        WorldScene::new(world, &making)
+                    },
+                    &mut self.builds,
+                );
+            }
+            // Before the scenes: what an image is done with is given to another at once.
+            let mut state = ctx.world.resource_mut::<RenderModule>().ok();
+            wants_image |= self.read_views(device, &board, state.as_deref_mut());
+            drop(state);
+            if changed || self.seen.due {
+                self.write_heads(ctx.world, &open);
+            }
+            let cameras: Vec<(TrackId, EntityHandle, CameraPlace)> = open
+                .iter()
+                .filter_map(|(_, desc)| {
+                    let entity = desc.camera_entity()?;
+                    Some((desc.world, entity, camera_place(ctx.world, entity)))
+                })
+                .collect();
+            wants_image |= self.serve_scenes(device, &cameras);
+            let params = build_params(&self.rules.meshlet, &self.rules.mesh);
+            let mut refused = Vec::new();
+            self.builds
+                .post(&self.opener, &params, &mut |built| refused.push(built));
+            self.take_built(refused);
+            if let Some(output) = ctx.output
+                && let Some(channels) = self.channels(output)
+                && let Some(served) = &mut self.device
+            {
+                for drawn in &mut served.outputs {
+                    self.come_back |=
+                        drawn.inscribe(output, channels, &served.scenes, &self.service);
+                }
+            }
+            let hooks = ctx
+                .world
+                .resource::<RenderModule>()
+                .ok()
+                .map(|state| state.hooks().clone());
+            if let (Some(sink), Some(hooks)) = (&sink, &hooks) {
+                self.give_contributions(device, sink, hooks, &board);
+            }
+        }
+        board.set_most(self.most_views());
+        if let Ok(mut state) = ctx.world.resource_mut::<RenderModule>() {
+            self.note(&mut state);
+        }
+        if wants_image && let Some(output) = ctx.output {
+            self.requests
+                .get_or_insert_with(|| output.image_requests())
+                .request_all();
+        }
+    }
+
+    fn service_due(&self) -> Option<Nanos> {
+        self.come_back
+            .then(|| Nanos(self.clock.now().0.saturating_add(COME_BACK_AFTER_NS)))
+    }
+
+    /// Its passes withdrawn, its consumers taken out, its arrays, its views and its pipelines given
+    /// back. It never waits: an image recorded meanwhile is given up, and its window keeps the one
+    /// before.
+    fn stop(mut self: Box<Self>, context: &mut StopContext<'_>) {
+        let sink = context
+            .world()
+            .resource::<RenderGraphState>()
+            .ok()
+            .map(|state| state.graphs.sink());
+        if let Some(served) = self.device.take() {
+            let device = served.device.upgrade();
+            if let Some(device) = &device
+                && let Ok(mut state) = context.world().resource_mut::<ShaderState>()
+            {
+                let _ = state.system.release(device.id(), OWNER);
+            }
+            served.end(sink.as_ref(), device.as_deref());
+        }
+        context.remove_resource(STATE_RESOURCE);
+        context.remove_resource(PUBLISHED_ROWS);
+        let absent = t3dd_settings::fact_names::RENDER_WORKING_COLOR_SPACE;
+        let _ = self.facts.publish(absent, FactValue::Absent);
+    }
+}

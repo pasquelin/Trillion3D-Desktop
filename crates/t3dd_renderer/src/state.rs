@@ -1,19 +1,31 @@
-//! What the commands of the render read: the scene of each device and the counts of each view, as
-//! the last point of service noted them. A command never waits for the head of an image nor for
-//! the card.
+//! The state of the module in the world: how another module asks views and adds passes, and what the
+//! commands read, as the last point of service noted it. A command never waits for the head of an
+//! image nor for the card.
 
+use t3dd_base::{ErrorCode, TrackId};
 use t3dd_ecs::Resource;
+use t3dd_gpu::DeviceId;
 use t3dd_reflect::Reflect;
+use t3dd_render_graph::RenderOutputId;
 
+use crate::error::RenderError;
+use crate::pipelines::LineState;
+use crate::scene::delta::MeshKey;
 use crate::scene::intake::DeviceScene;
+use crate::scene::meshes::{MeshEntry, MeshState};
 use crate::scene::model::{SceneCounts, SceneFacts, SceneMemory};
 use crate::shaders::generated::CullCounts;
+use crate::view::desc::ViewOutputId;
+use crate::view::hooks::{HookId, SectionHook, SectionHooks};
+use crate::view::table::RenderViews;
 
-/// The scene of a device, as last noted.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The scene of a world on a device, as last noted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SceneReport {
-    /// The device, by its group.
-    pub device: u32,
+    /// The device.
+    pub device: DeviceId,
+    /// The world, by its track.
+    pub world: TrackId,
     /// The instances that hold a slot.
     pub instances: u32,
     /// Those that wait for one.
@@ -28,6 +40,8 @@ pub struct SceneReport {
     pub meshlets: u64,
     /// The bytes, by array.
     pub memory: SceneMemory,
+    /// The bytes of the geometry on the card.
+    pub geometry_bytes: u64,
     /// What it knows before an image is planned.
     pub facts: SceneFacts,
     /// What it counted.
@@ -41,22 +55,21 @@ pub struct SceneReport {
 }
 
 impl SceneReport {
-    /// The report of `scene`, on `device`.
-    pub fn of(device: u32, scene: &DeviceScene) -> Self {
+    /// The report of `scene`, that of `world` on `device`, its meshes on the card of `meshlets`
+    /// meshlets.
+    pub fn of(device: DeviceId, world: TrackId, scene: &DeviceScene, meshlets: u64) -> Self {
         let model = &scene.model;
         Self {
             device,
+            world,
             instances: model.instances(),
             waiting: model.waiting(),
             mesh_pending: model.mesh_pending(),
             capacity: model.capacity(),
             meshes: model.meshes().len(),
-            meshlets: model
-                .meshes()
-                .iter()
-                .map(|(_, entry)| u64::from(entry.record.meshlet_count))
-                .sum(),
+            meshlets,
             memory: model.memory(),
+            geometry_bytes: scene.card.geometry_bytes(),
             facts: model.facts(),
             counts: model.counts(),
             placements_lost: scene.room.lost,
@@ -68,93 +81,257 @@ impl SceneReport {
 }
 
 /// The counts of a view, read from the card some images later.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ViewReport {
-    /// The view, by its identifier.
-    pub view: String,
-    /// The image the counts are of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewCounts {
+    /// The view.
+    pub view: ViewOutputId,
+    /// The image the counts are of, by the number its scene gave it.
     pub image: u64,
     /// The counts.
     pub counts: CullCounts,
 }
 
-/// The state the commands of the render read.
-#[derive(Debug, Default, Reflect, Resource)]
+/// The counts of the views that drew an image, one per view.
+#[derive(Debug, Default)]
+struct CountsBook(Vec<ViewCounts>);
+
+impl CountsBook {
+    /// Notes `next`: an older image never replaces a newer one.
+    fn note(&mut self, next: ViewCounts) {
+        match self.0.iter_mut().find(|held| held.view == next.view) {
+            Some(held) if held.image <= next.image => *held = next,
+            Some(_) => {}
+            None => self.0.push(next),
+        }
+    }
+}
+
+/// A mesh of a scene, as last noted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshReport {
+    /// Its place in the table of the scene.
+    pub mesh: u32,
+    /// Its source.
+    pub key: MeshKey,
+    /// Its state.
+    pub state: MeshState,
+    /// The meshlets of its finest level; zero before it is on the card.
+    pub meshlets: u32,
+    /// The instances that name it.
+    pub users: u32,
+}
+
+impl MeshReport {
+    /// The report of the mesh at `mesh`.
+    pub fn of(mesh: u32, entry: &MeshEntry) -> Self {
+        Self {
+            mesh,
+            key: entry.key,
+            state: entry.state,
+            meshlets: entry.record.meshlet_count,
+            users: entry.users,
+        }
+    }
+}
+
+/// Where the contribution of an output stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OutputDrawing {
+    /// No view shows it.
+    #[default]
+    WithoutView,
+    /// Its passes wait for the pipelines, or for the first arrays of the scene.
+    Waiting,
+    /// Its passes are given to the graph.
+    Given,
+    /// The graph refused its passes, by this code.
+    Refused(ErrorCode),
+}
+
+impl OutputDrawing {
+    /// Its name, as `render.status` says it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::WithoutView => "without_view",
+            Self::Waiting => "waiting",
+            Self::Given => "given",
+            Self::Refused(_) => "refused",
+        }
+    }
+}
+
+/// An output of a window, as last noted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputReport {
+    /// Its identifier in the graph.
+    pub output: RenderOutputId,
+    /// The views it shows.
+    pub views: u32,
+    /// Where its passes stand.
+    pub drawing: OutputDrawing,
+}
+
+/// What `render.status` reads besides the scenes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ModuleReport {
+    /// The device served.
+    pub(crate) device: Option<DeviceId>,
+    /// The pipelines, by the name of their recipe.
+    pub(crate) pipelines: Vec<(&'static str, LineState)>,
+    /// The outputs.
+    pub(crate) outputs: Vec<OutputReport>,
+    /// The meshes being built in the background, or waiting to be.
+    pub(crate) meshes_building: u32,
+    /// The sections another module fills that failed, all together.
+    pub(crate) sections_failed: u64,
+}
+
+/// The render, as another module reaches it in the world: its views, the passes added to their
+/// sections, and what it says of itself.
+#[derive(Debug, Reflect, Resource)]
 #[reflect(name = "render.state")]
-pub struct RenderState {
+pub struct RenderModule {
+    #[reflect(skip)]
+    views: RenderViews,
+    #[reflect(skip)]
+    hooks: SectionHooks,
     #[reflect(skip)]
     scenes: Vec<SceneReport>,
     #[reflect(skip)]
-    views: Vec<ViewReport>,
+    counts: CountsBook,
+    #[reflect(skip)]
+    meshes: Vec<MeshReport>,
+    #[reflect(skip)]
+    report: ModuleReport,
 }
 
-impl RenderState {
-    /// Notes `report` in the place of that of its device. Off the image.
-    pub fn note_scene(&mut self, report: SceneReport) {
-        match self
-            .scenes
-            .iter_mut()
-            .find(|held| held.device == report.device)
-        {
-            Some(held) => *held = report,
-            None => self.scenes.push(report),
+impl RenderModule {
+    /// The render whose views are `views`.
+    pub(crate) fn new(views: RenderViews) -> Self {
+        Self {
+            views,
+            hooks: SectionHooks::default(),
+            scenes: Vec::new(),
+            counts: CountsBook::default(),
+            meshes: Vec::new(),
+            report: ModuleReport::default(),
         }
     }
 
-    /// Notes `counts`, those of the image `image` of `view`. Off the image; an older image never
-    /// replaces a newer one.
-    pub fn note_view(&mut self, view: &str, image: u64, counts: CullCounts) {
-        match self.views.iter_mut().find(|held| held.view == view) {
-            Some(held) if held.image <= image => {
-                held.image = image;
-                held.counts = counts;
-            }
-            Some(_) => {}
-            None => self.views.push(ViewReport {
-                view: view.to_owned(),
-                image,
-                counts,
-            }),
-        }
+    /// The views: a module that asks some clones them.
+    pub fn views(&self) -> &RenderViews {
+        &self.views
     }
 
-    /// Forgets a view closed.
-    pub fn forget_view(&mut self, view: &str) {
-        self.views.retain(|held| held.view != view);
+    /// Adds the passes of `hook` to its section, in every view: the contributions are made again,
+    /// compiled in the background.
+    ///
+    /// # Errors
+    ///
+    /// None today: the refusal of its passes is said when they are declared.
+    pub fn add_section_hook(&mut self, hook: Box<dyn SectionHook>) -> Result<HookId, RenderError> {
+        let added = self.hooks.add(hook);
+        self.views.ask();
+        Ok(added)
     }
 
-    /// The scenes, by device.
+    /// Takes the passes of a hook out of every view.
+    ///
+    /// # Errors
+    ///
+    /// `render.unknown_hook`.
+    pub fn remove_section_hook(&mut self, hook: HookId) -> Result<(), RenderError> {
+        self.hooks.remove(hook)?;
+        self.views.ask();
+        Ok(())
+    }
+
+    /// The hooks in place.
+    pub(crate) fn hooks(&self) -> &SectionHooks {
+        &self.hooks
+    }
+
+    /// Notes the scenes there are.
+    pub(crate) fn note_scenes(&mut self, scenes: impl Iterator<Item = SceneReport>) {
+        self.scenes.clear();
+        self.scenes.extend(scenes);
+    }
+
+    /// Notes the meshes of the scenes.
+    pub(crate) fn note_meshes(&mut self, meshes: Vec<MeshReport>) {
+        self.meshes = meshes;
+    }
+
+    /// Notes the rest.
+    pub(crate) fn note_report(&mut self, report: ModuleReport) {
+        self.report = report;
+    }
+
+    /// Notes the counts of a view. Off the image.
+    pub(crate) fn note_view(&mut self, counts: ViewCounts) {
+        self.counts.note(counts);
+    }
+
+    /// Keeps the counts of the views `open` says open.
+    pub(crate) fn keep_views(&mut self, open: impl Fn(ViewOutputId) -> bool) {
+        self.counts.0.retain(|held| open(held.view));
+    }
+
+    /// The scenes, by device and world.
     pub fn scenes(&self) -> &[SceneReport] {
         &self.scenes
     }
 
-    /// The views that have counts.
-    pub fn views(&self) -> &[ViewReport] {
-        &self.views
+    /// The meshes of the scenes, in the order of their places.
+    pub fn meshes(&self) -> &[MeshReport] {
+        &self.meshes
     }
+
+    /// The counts of the views that drew an image.
+    pub fn counts(&self) -> &[ViewCounts] {
+        &self.counts.0
+    }
+
+    /// What the module says of itself.
+    pub(crate) fn report(&self) -> &ModuleReport {
+        &self.report
+    }
+}
+
+/// The render of the world `world`; `None` when the module `render` is absent, off, or not
+/// installed there. Its views are asked by [`RenderModule::views`].
+pub fn render_views(world: &t3dd_ecs::World) -> Option<RenderViews> {
+    world
+        .resource::<RenderModule>()
+        .ok()
+        .map(|render| render.views().clone())
 }
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU32;
+
+    use t3dd_base::RawHandle;
+
     use super::*;
 
     /// A late reading of an old image never hides a newer one. Fault to see failing: the numbers of
     /// the images not compared.
     #[test]
     fn the_newest_counts_of_a_view_stay() {
-        let kept = |instances_kept| CullCounts {
-            instances_kept,
-            ..CullCounts::default()
+        let view = ViewOutputId::from_raw(RawHandle::new(0, NonZeroU32::MIN));
+        let of = |image, instances_kept| ViewCounts {
+            view,
+            image,
+            counts: CullCounts {
+                instances_kept,
+                ..CullCounts::default()
+            },
         };
-        let mut state = RenderState::default();
-        state.note_view("0v1", 4, kept(4));
-        state.note_view("0v1", 6, kept(6));
-        state.note_view("0v1", 5, kept(5));
-        let [view] = state.views() else {
-            panic!("one view");
-        };
-        assert_eq!((view.image, view.counts.instances_kept), (6, 6));
-        state.forget_view("0v1");
-        assert!(state.views().is_empty());
+        let mut book = CountsBook::default();
+        book.note(of(4, 4));
+        book.note(of(6, 6));
+        book.note(of(5, 5));
+        assert_eq!(book.0, [of(6, 6)]);
     }
 }

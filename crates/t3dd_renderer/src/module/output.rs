@@ -1,0 +1,593 @@
+//! One output of a window: its views, what the head of its images writes, the consumers that feed the
+//! scenes it shows, and the contribution given to its graph.
+
+use core::num::NonZeroU32;
+use std::sync::{Arc, Weak};
+
+use t3dd_base::{ErrorCode, HasErrorCode as _, NameKey, TrackId};
+use t3dd_frame::conductor::{ConsumerLease, ConsumerState, OutputBoard, OutputId};
+use t3dd_gpu::{
+    DeviceObject, GpuDevice, GpuError, TextureFormat, ViewDesc as TextureViewDesc, ViewId,
+    ViewResource,
+};
+use t3dd_module::ServiceRequester;
+use t3dd_platform::WindowId;
+use t3dd_present::OutputShared;
+use t3dd_render_graph::{ContributionSink, OutputExtent, OutputOutcome, RenderOutputId};
+use t3dd_screen_pass::ScreenPass;
+
+use crate::error::RenderError;
+use crate::module::scene::WorldScene;
+use crate::pipelines::Pipelines;
+use crate::scene::card::Generation;
+use crate::scene::intake::{ImagesMade, IntakeOutput, IntakeSetup, SceneChannels, SceneIntake};
+use crate::scene::lent::Lent;
+use crate::scene::passes::SceneShape;
+use crate::shaders::generated::PlainLight;
+use crate::state::{OutputDrawing, OutputReport};
+use crate::view::contribution::{CONTRIBUTION, Contribution, LeftOut, ShownPart, ShownWorld};
+use crate::view::counts::{CountsRead, CountsReader};
+use crate::view::culling::CullShape;
+use crate::view::desc::{ViewDesc, ViewKind, ViewOutputId};
+use crate::view::head::{HeadView, HeadViews};
+use crate::view::hooks::SectionHooks;
+use crate::view::passes::{ViewValues, names, of_rank};
+use crate::view::table::ViewBoard;
+
+/// Fixed (structure): the slots an image takes with a package of its own: the steps published since
+/// the image before, and one more. Past them a slot is lent, and copied as the others are.
+const SLOTS_PER_IMAGE: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
+
+/// A view of an output, for its whole life there.
+struct HeldView {
+    view: ViewOutputId,
+    kind: ViewKind,
+    values: Arc<ViewValues>,
+    extent: OutputExtent,
+}
+
+/// The passes of a world given to a graph until its last image is done.
+pub(super) struct LeavingWorld {
+    world: TrackId,
+    images: Arc<ImagesMade>,
+    readers: Vec<Arc<CountsReader>>,
+}
+
+impl LeavingWorld {
+    /// The images of `world` they count; `None` for another world.
+    pub(super) fn images_of(&self, world: TrackId) -> Option<&ImagesMade> {
+        (self.world == world).then_some(&*self.images)
+    }
+
+    /// Reads what the images still under way counted, then gives the rings back. Whether something
+    /// is left for a later point of service.
+    pub(super) fn serve(
+        &mut self,
+        device: &GpuDevice,
+        read: &mut dyn FnMut(&CountsRead<'_>),
+    ) -> bool {
+        read_counts(&mut self.readers, None, &self.images, device, read);
+        !self.readers.is_empty()
+    }
+}
+
+/// Reads the counts of `readers`, and gives back those a contribution no longer holds, `current`
+/// apart. Whether a reading is under way.
+fn read_counts(
+    readers: &mut Vec<Arc<CountsReader>>,
+    current: Option<&Arc<CountsReader>>,
+    images: &ImagesMade,
+    device: &GpuDevice,
+    read: &mut dyn FnMut(&CountsRead<'_>),
+) -> bool {
+    let mut under_way = false;
+    readers.retain(|reader| {
+        let waits = reader.serve(device, &mut |counts| {
+            images.note_done(counts.image);
+            read(counts);
+        });
+        under_way |= waits;
+        let held = current.is_some_and(|current| Arc::ptr_eq(current, reader));
+        if held || waits || Arc::strong_count(reader) > 1 {
+            return true;
+        }
+        reader.give_back(device);
+        false
+    });
+    under_way
+}
+
+/// What an output does with one world.
+struct OutputWorld {
+    world: TrackId,
+    views: Vec<HeldView>,
+    head: Arc<Lent<HeadViews>>,
+    images: Arc<ImagesMade>,
+    /// The consumer of its images; none until the conductor has a place for it.
+    lease: Option<ConsumerLease>,
+    /// Why its consumer was refused: asked again with another stage only.
+    refused: Option<ErrorCode>,
+    /// The reader of the contribution to come, and those before it.
+    reader: Option<Arc<CountsReader>>,
+    readers: Vec<Arc<CountsReader>>,
+}
+
+/// The arrays a contribution names, compared by what they are: two scenes number theirs alike. Held
+/// weakly: the arrays leave with the contribution.
+struct SameArrays(Weak<Generation>);
+
+impl PartialEq for SameArrays {
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// What the contribution given was made of: another one is given when this changes.
+#[derive(PartialEq)]
+struct Given {
+    worlds: Vec<(SameArrays, SceneShape, CullShape)>,
+    views: Vec<(ViewOutputId, ViewKind)>,
+    hooks: u64,
+    pipelines: Pipelines,
+    format: Option<TextureFormat>,
+    screen: bool,
+}
+
+/// Where an output is reached.
+#[derive(Clone)]
+pub(super) struct OutputPlace {
+    pub(super) shared: Arc<OutputShared>,
+    pub(super) graph: RenderOutputId,
+    pub(super) stage: (OutputId, u32),
+    pub(super) extent: OutputExtent,
+    pub(super) outcome: OutputOutcome,
+}
+
+/// What a contribution is made with, whatever the output.
+pub(super) struct Making<'m> {
+    pub(super) device: &'m GpuDevice,
+    pub(super) sink: &'m ContributionSink,
+    pub(super) pipelines: Option<Pipelines>,
+    pub(super) hooks: &'m SectionHooks,
+    pub(super) screen: Option<&'m Arc<ScreenPass>>,
+    pub(super) board: &'m ViewBoard,
+    pub(super) unified: bool,
+    pub(super) max_triangles: u32,
+}
+
+/// What a point of service did of the contribution of an output.
+#[derive(Default)]
+pub(super) struct Made {
+    /// The hooks left out.
+    pub(super) left_out: Vec<LeftOut>,
+    /// Whether to come back: the queue of the graph is full.
+    pub(super) again: bool,
+}
+
+/// An output of a window.
+pub(super) struct DrawnOutput {
+    pub(super) window: WindowId,
+    pub(super) place: OutputPlace,
+    worlds: Vec<OutputWorld>,
+    given: Option<Given>,
+    /// Whether the graph holds a contribution.
+    deposited: bool,
+    drawing: OutputDrawing,
+}
+
+impl DrawnOutput {
+    pub(super) fn new(window: WindowId, place: OutputPlace) -> Self {
+        Self {
+            window,
+            place,
+            worlds: Vec::new(),
+            given: None,
+            deposited: false,
+            drawing: OutputDrawing::WithoutView,
+        }
+    }
+
+    /// The output was made again elsewhere: its passes and its consumers left with the one before.
+    pub(super) fn moved(&mut self, place: OutputPlace, leaving: &mut Vec<LeavingWorld>) {
+        for world in &mut self.worlds {
+            world.lease = None;
+            world.refused = None;
+            world.reader = None;
+            leaving.push(LeavingWorld {
+                world: world.world,
+                images: core::mem::take(&mut world.images),
+                readers: core::mem::take(&mut world.readers),
+            });
+        }
+        self.place = place;
+        self.given = None;
+        self.deposited = false;
+    }
+
+    /// Takes the views `views` of the table that name this output, those there already kept with
+    /// their values. Whether it shows something else than before.
+    pub(super) fn set_views(
+        &mut self,
+        views: &[(ViewOutputId, ViewDesc)],
+        leaving: &mut Vec<LeavingWorld>,
+    ) {
+        let mine = || {
+            views
+                .iter()
+                .filter(|(_, desc)| desc.output == self.place.graph)
+        };
+        let mut worlds: Vec<TrackId> = mine().map(|(_, desc)| desc.world).collect();
+        worlds.sort_unstable();
+        worlds.dedup();
+        let mut before = core::mem::take(&mut self.worlds);
+        let mut next = Vec::with_capacity(worlds.len());
+        for track in worlds {
+            let mut world = match before.iter().position(|held| held.world == track) {
+                Some(rank) => before.swap_remove(rank),
+                None => OutputWorld {
+                    world: track,
+                    views: Vec::new(),
+                    head: Arc::new(Lent::new(HeadViews::default())),
+                    images: Arc::default(),
+                    lease: None,
+                    refused: None,
+                    reader: None,
+                    readers: Vec::new(),
+                },
+            };
+            let mut held = core::mem::take(&mut world.views);
+            let same = held.len();
+            let mut kept = 0;
+            for (view, desc) in mine().filter(|(_, desc)| desc.world == track) {
+                let rank = held.iter().position(|held| held.view == *view);
+                world.views.push(match rank {
+                    Some(rank) => {
+                        kept += 1;
+                        held.swap_remove(rank)
+                    }
+                    None => HeldView {
+                        view: *view,
+                        kind: desc.kind,
+                        values: Arc::default(),
+                        extent: OutputExtent::new(self.place.extent.read()),
+                    },
+                });
+            }
+            if kept != same || kept != world.views.len() {
+                // The counts are read by view: another reader for other views.
+                world.reader = None;
+            }
+            next.push(world);
+        }
+        for gone in before {
+            leaving.push(LeavingWorld {
+                world: gone.world,
+                images: gone.images,
+                readers: gone.readers,
+            });
+        }
+        self.worlds = next;
+    }
+
+    /// Lets everything go: the window is gone, or the module stops.
+    pub(super) fn end(mut self, sink: Option<&ContributionSink>, leaving: &mut Vec<LeavingWorld>) {
+        self.set_views(&[], leaving);
+        if let Some(sink) = sink.filter(|_| self.deposited) {
+            // A full queue at a stop: the graph drops the contribution with its output.
+            let _ = sink.withdraw(self.place.graph, CONTRIBUTION);
+        }
+    }
+
+    /// Writes what the head of the next images reads: `head_of` gives the views of a world. Whether
+    /// a head held one at this instant, asked again then.
+    pub(super) fn write_heads(
+        &self,
+        head_of: &mut dyn FnMut(TrackId, ViewOutputId, HeadParts) -> Option<HeadView>,
+        light: &PlainLight,
+    ) -> bool {
+        let mut missed = false;
+        for world in &self.worlds {
+            let views = world
+                .views
+                .iter()
+                .filter_map(|held| {
+                    let parts = HeadParts {
+                        values: Arc::clone(&held.values),
+                        extent: held.extent.clone(),
+                    };
+                    head_of(world.world, held.view, parts)
+                })
+                .collect();
+            let taken = world.head.with(|head| {
+                head.views = views;
+                head.light = *light;
+            });
+            missed |= taken.is_none();
+        }
+        missed
+    }
+
+    /// The worlds it shows.
+    pub(super) fn worlds(&self) -> impl Iterator<Item = TrackId> + '_ {
+        self.worlds.iter().map(|world| world.world)
+    }
+
+    /// How far it is with the images of `world`; `None` when it does not show it.
+    pub(super) fn images_of(&self, world: TrackId) -> Option<&ImagesMade> {
+        self.worlds
+            .iter()
+            .find(|held| held.world == world)
+            .map(|held| &*held.images)
+    }
+
+    /// Asks a complete publication of `world`: a consumer inscribed again receives one.
+    pub(super) fn publish_again(&mut self, world: TrackId) {
+        for held in self.worlds.iter_mut().filter(|held| held.world == world) {
+            held.lease = None;
+        }
+    }
+
+    /// Inscribes the consumers that miss, one per world. Whether the queue of the conductor is full.
+    pub(super) fn inscribe(
+        &mut self,
+        board: &OutputBoard,
+        channels: SceneChannels,
+        scenes: &[WorldScene],
+        service: &ServiceRequester,
+    ) -> bool {
+        let mut full = false;
+        for held in &mut self.worlds {
+            if let Some(lease) = &mut held.lease {
+                if let ConsumerState::Refused(code) = lease.state() {
+                    held.lease = None;
+                    held.refused = Some(code);
+                }
+                continue;
+            }
+            let scene = scenes.iter().find(|scene| scene.world == held.world);
+            let Some(scene) = scene.filter(|_| held.refused.is_none()) else {
+                continue;
+            };
+            let setup = IntakeSetup {
+                key: scene.key,
+                module: super::MODULE_NAME,
+                track: held.world,
+                slots_per_image: SLOTS_PER_IMAGE,
+            };
+            let output = IntakeOutput {
+                outcome: self.place.outcome.clone(),
+                extent: self.place.extent.clone(),
+                images: Arc::clone(&held.images),
+                views: Arc::clone(&held.head),
+                service: service.clone(),
+            };
+            let (stage, generation) = self.place.stage;
+            match SceneIntake::new(&setup, channels, Arc::clone(&scene.shared), output) {
+                Ok(intake) => match board.add_consumer(stage, generation, Box::new(intake)) {
+                    Ok(lease) => held.lease = Some(lease),
+                    Err(_) => full = true,
+                },
+                Err(error) => held.refused = Some(error.code()),
+            }
+        }
+        full
+    }
+
+    /// Gives its graph the contribution it needs, when what it is made of changed. Off the image.
+    pub(super) fn give(&mut self, making: &Making<'_>, scenes: &[WorldScene]) -> Made {
+        let mut made = Made::default();
+        if self.worlds.is_empty() {
+            if self.deposited {
+                made.again = making
+                    .sink
+                    .withdraw(self.place.graph, CONTRIBUTION)
+                    .is_err();
+                self.deposited = made.again;
+            }
+            self.given = None;
+            self.drawing = OutputDrawing::WithoutView;
+            return made;
+        }
+        let shapes: Option<Vec<(Arc<Generation>, SceneShape, CullShape)>> = (0_u32..)
+            .zip(&self.worlds)
+            .map(|(rank, world)| {
+                let scene = scenes.iter().find(|scene| scene.world == world.world)?;
+                scene.shapes(rank, making.unified, making.max_triangles)
+            })
+            .collect();
+        let (Some(shapes), Some(pipelines)) = (shapes, making.pipelines) else {
+            // The image before stays, whatever was given.
+            if self.given.is_none() {
+                self.drawing = OutputDrawing::Waiting;
+            }
+            return made;
+        };
+        let mut plan = || making.screen?.plan(&self.place.shared).ok();
+        let given = Given {
+            worlds: shapes
+                .iter()
+                .map(|(generation, scene, cull)| {
+                    (SameArrays(Arc::downgrade(generation)), *scene, *cull)
+                })
+                .collect(),
+            views: self
+                .worlds
+                .iter()
+                .flat_map(|world| &world.views)
+                .map(|held| (held.view, held.kind))
+                .collect(),
+            hooks: making.hooks.version(),
+            pipelines,
+            format: self.place.shared.output_format(),
+            screen: plan().is_some(),
+        };
+        if self.given.as_ref() == Some(&given) {
+            return made;
+        }
+        let worlds = match shown_worlds(&mut self.worlds, shapes, scenes, making) {
+            Ok(worlds) => worlds,
+            Err(error) => {
+                self.drawing = OutputDrawing::Refused(error.code());
+                self.given = Some(given);
+                return made;
+            }
+        };
+        let contribution = Contribution {
+            worlds: &worlds,
+            hooks: making.hooks,
+            pipelines: &pipelines,
+        };
+        let (set, left_out) = match contribution.build(&mut plan) {
+            Ok(built) => built,
+            Err(error) => {
+                let code = match error {
+                    RenderError::PassesRefused { cause } => cause,
+                    error => error.code(),
+                };
+                self.drawing = OutputDrawing::Refused(code);
+                // Not made again until something it is made of changes.
+                self.given = Some(given);
+                return made;
+            }
+        };
+        for world in &self.worlds {
+            world.images.begin_reading();
+        }
+        if making.sink.deposit(self.place.graph, set).is_err() {
+            made.again = true;
+            return made;
+        }
+        self.deposited = true;
+        self.given = Some(given);
+        self.drawing = OutputDrawing::Given;
+        made.left_out = left_out;
+        made
+    }
+
+    /// Reads what its images counted. Whether a reading is under way.
+    pub(super) fn read_counts(
+        &mut self,
+        device: &GpuDevice,
+        read: &mut dyn FnMut(&CountsRead<'_>),
+    ) -> bool {
+        let mut under_way = false;
+        for world in &mut self.worlds {
+            let current = world.reader.as_ref();
+            under_way |= read_counts(&mut world.readers, current, &world.images, device, read);
+        }
+        under_way
+    }
+
+    /// What `render.status` says of it.
+    pub(super) fn report(&self) -> OutputReport {
+        let views = self.worlds.iter().map(|world| world.views.len()).sum();
+        let refused = self.worlds.iter().find_map(|world| world.refused);
+        OutputReport {
+            output: self.place.graph,
+            views: t3dd_base::saturated_u32(views),
+            drawing: refused.map_or(self.drawing, OutputDrawing::Refused),
+        }
+    }
+}
+
+/// The parts of a view its passes share with the head.
+pub(super) struct HeadParts {
+    pub(super) values: Arc<ViewValues>,
+    pub(super) extent: OutputExtent,
+}
+
+/// The worlds of an output as its contribution takes them, a reader of the counts made for those
+/// without one.
+fn shown_worlds(
+    worlds: &mut [OutputWorld],
+    shapes: Vec<(Arc<Generation>, SceneShape, CullShape)>,
+    scenes: &[WorldScene],
+    making: &Making<'_>,
+) -> Result<Vec<ShownWorld>, GpuError> {
+    let mut shown = Vec::with_capacity(worlds.len());
+    for (world, (generation, scene, cull)) in worlds.iter_mut().zip(shapes) {
+        let reader = match &world.reader {
+            Some(reader) => Arc::clone(reader),
+            None => {
+                let views = world.views.iter().map(|held| held.view).collect();
+                let reader = Arc::new(CountsReader::new(making.device, views)?);
+                world.readers.push(Arc::clone(&reader));
+                world.reader = Some(Arc::clone(&reader));
+                reader
+            }
+        };
+        let views = world.views.iter().filter_map(|held| {
+            Some(ShownPart {
+                view: held.view,
+                kind: held.kind,
+                values: Arc::clone(&held.values),
+                extent: held.extent.clone(),
+                shown: Arc::clone(making.board.shown(held.view)?),
+            })
+        });
+        let link = scenes
+            .iter()
+            .find(|held| held.world == world.world)
+            .map(|held| Arc::clone(&held.shared.link));
+        let Some(link) = link else {
+            continue;
+        };
+        shown.push(ShownWorld {
+            scene,
+            cull,
+            generation,
+            link,
+            reader,
+            views: views.collect(),
+        });
+    }
+    Ok(shown)
+}
+
+/// The view a shader reads the image of a view by, made when its texture changes.
+pub(super) struct BoundView {
+    pub(super) view: ViewOutputId,
+    bound: Option<ViewId>,
+}
+
+impl BoundView {
+    pub(super) fn new(view: ViewOutputId) -> Self {
+        Self { view, bound: None }
+    }
+
+    /// Names the texture its last image wrote, when it is another one. Whether the image of the view
+    /// is to be drawn again by what shows it.
+    pub(super) fn serve(&mut self, device: &GpuDevice, board: &ViewBoard) -> bool {
+        let Some(shown) = board.shown(self.view) else {
+            return false;
+        };
+        let Some(texture) = shown.unbound() else {
+            return false;
+        };
+        let made = device.create_view(&TextureViewDesc {
+            resource: ViewResource::Texture(texture),
+            writable: false,
+        });
+        // Refused for a texture not resident yet, or gone since: the next image says it again.
+        let Ok(view) = made else {
+            return false;
+        };
+        shown.bind(texture, view.index());
+        self.give_back(device);
+        self.bound = Some(view);
+        true
+    }
+
+    /// Gives its place back.
+    pub(super) fn give_back(&mut self, device: &GpuDevice) {
+        if let Some(view) = self.bound.take() {
+            // Refused by a device that ends only: it ends with it.
+            let _ = device.destroy(DeviceObject::View(view));
+        }
+    }
+}
+
+/// The key every consumer of the scene of `world` shares.
+pub(super) fn scene_key(world: TrackId) -> NameKey {
+    of_rank(names::SCENE_KEY, world.to_raw().into())
+}

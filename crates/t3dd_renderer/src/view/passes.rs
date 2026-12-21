@@ -33,6 +33,7 @@ pub(crate) mod names {
     }
 
     names! {
+        SCENE_KEY = "render_scene";
         SCENE_ARRAY = "render_scene_array";
         STEP_RECORDS = "render_step_records";
         SCENE_UPLOAD_PASS = "render_scene_upload";

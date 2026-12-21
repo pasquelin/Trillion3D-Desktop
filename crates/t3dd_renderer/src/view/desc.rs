@@ -31,6 +31,16 @@ pub enum ViewKind {
     Editor,
 }
 
+impl ViewKind {
+    /// Its name, as the commands say it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Editor => "editor",
+        }
+    }
+}
+
 /// What moves the camera of a view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CameraSource {
@@ -156,6 +166,11 @@ impl ViewDesc {
         }
         if matches!(self.camera, CameraSource::Block(_)) {
             return missing("camera read in a block of the image");
+        }
+        // The host serves the modules for the main track alone: nothing would fill the scene of
+        // another one.
+        if self.world != TrackId::MAIN {
+            return missing("scene of a world other than the main one");
         }
         let rules = &self.rules;
         if rules.lod_error_px.is_some() || rules.lod_bias_eighths != 0 || rules.forced_lod.is_some()

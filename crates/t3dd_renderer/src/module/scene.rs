@@ -1,0 +1,261 @@
+//! The scene of a world on the device served: made when a view shows the world, given back when none
+//! does.
+
+use core::num::NonZeroUsize;
+use std::sync::Arc;
+
+use t3dd_alloc::MemoryAccount;
+use t3dd_base::{NameKey, TrackId};
+use t3dd_collections::{NameError, NameId, intern};
+use t3dd_gpu::{DeviceId, GpuDevice};
+
+use crate::cull::{MOST_VISIBLE, visible_capacity};
+use crate::module::output::scene_key;
+use crate::scene::card::{ArrayName, CardScene, CardSetup, Generation};
+use crate::scene::intake::{DeviceScene, SceneServed, SharedScene};
+use crate::scene::lent::Lent;
+use crate::scene::lot::SceneLink;
+use crate::scene::model::SceneSetup;
+use crate::scene::passes::SceneShape;
+use crate::settings::RenderSceneSettings;
+use crate::state::{MeshReport, SceneReport};
+use crate::view::culling::CullShape;
+
+/// Fixed (structure): how many times under its room the list of the visible meshlets falls before it
+/// is made smaller: a scene that comes and goes does not compile its passes again each time.
+const SHRINKS_UNDER: u32 = 4;
+
+/// The accounts of the memory of the scenes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Accounts {
+    /// `render.scene.records`.
+    pub(super) records: MemoryAccount,
+    /// `render.scene.mesh_sources`.
+    pub(super) sources: MemoryAccount,
+    /// `render.scene.card`.
+    pub(super) card: MemoryAccount,
+    /// `render.scene.geometry`.
+    pub(super) geometry: MemoryAccount,
+}
+
+/// What the arrays of the card are named.
+pub(super) fn array_names() -> Result<[NameId; ArrayName::ALL.len()], NameError> {
+    let [table, meshes, entities, waiting, block, geometry] =
+        ArrayName::ALL.map(|name| intern(name.text()));
+    Ok([table?, meshes?, entities?, waiting?, block?, geometry?])
+}
+
+/// The room of the list of the visible meshlets for `wanted` of them, that of now being `room`:
+/// doubled, so that a scene that grows compiles its passes a few times only.
+fn visible_room(room: u32, wanted: u32) -> u32 {
+    if wanted > room || wanted < room / SHRINKS_UNDER {
+        wanted
+            .checked_next_power_of_two()
+            .unwrap_or(MOST_VISIBLE)
+            .min(MOST_VISIBLE)
+    } else {
+        room
+    }
+}
+
+/// The scene of a world.
+pub(super) struct WorldScene {
+    pub(super) world: TrackId,
+    /// The key its consumers share.
+    pub(super) key: NameKey,
+    pub(super) shared: Arc<SharedScene>,
+    /// The arrays the contributions declare, as last read.
+    declared: Option<Arc<Generation>>,
+    /// The records an image may hold, and those of a unit of the upload.
+    step_records: u32,
+    unit_records: u32,
+    /// The room of the list of the visible meshlets.
+    visible: u32,
+    /// The version of the scene `meshes` and `meshlets` were read at.
+    seen: Option<u64>,
+    meshlets: u64,
+    meshes: Vec<MeshReport>,
+    report: Option<SceneReport>,
+}
+
+/// What a point of service did of the scene of a world.
+#[derive(Default)]
+pub(super) struct WorldServed {
+    /// What the scene did; `None` when the head of an image held it.
+    pub(super) scene: Option<SceneServed>,
+    /// The records lost since the last one.
+    pub(super) lost: u64,
+}
+
+/// What every scene is made with.
+pub(super) struct SceneMaking<'m> {
+    pub(super) settings: &'m RenderSceneSettings,
+    pub(super) accounts: &'m Accounts,
+    pub(super) names: [NameId; ArrayName::ALL.len()],
+    /// The tasks that read the lot of an image at once.
+    pub(super) readers: NonZeroUsize,
+    /// The number of the last image of the scenes before: two scenes never number an image alike.
+    pub(super) images: u64,
+}
+
+impl WorldScene {
+    pub(super) fn new(world: TrackId, making: &SceneMaking<'_>) -> Self {
+        let SceneMaking {
+            settings, accounts, ..
+        } = making;
+        let setup = SceneSetup {
+            block_slots: settings.block_slots,
+            headroom_permille: settings.headroom_permille,
+            waiting_capacity: settings.waiting_capacity,
+            records: accounts.records,
+            sources: accounts.sources,
+        };
+        let card = CardScene::new(CardSetup {
+            scene: accounts.card,
+            geometry: accounts.geometry,
+            names: making.names,
+            block_slots: settings.block_slots,
+            waiting_capacity: settings.waiting_capacity,
+            headroom_permille: settings.headroom_permille,
+        });
+        let link = SceneLink::new(making.readers);
+        // Just made: nobody reads it.
+        let _ = link.lots.change(|lot| lot.serial = making.images);
+        Self {
+            world,
+            key: scene_key(world),
+            shared: Arc::new(SharedScene {
+                scene: Lent::new(DeviceScene::new(setup, card, settings.upload_unit_slots)),
+                link: Arc::new(link),
+            }),
+            declared: None,
+            step_records: 0,
+            unit_records: settings.upload_unit_slots,
+            visible: 0,
+            seen: None,
+            meshlets: 0,
+            meshes: Vec::new(),
+            report: None,
+        }
+    }
+
+    /// The point of service, the card done with the images up to `done`; `before` changes the scene
+    /// first. Off the image.
+    pub(super) fn serve(
+        &mut self,
+        device: &GpuDevice,
+        done: u64,
+        before: &mut dyn FnMut(&mut DeviceScene),
+    ) -> WorldServed {
+        let shared = Arc::clone(&self.shared);
+        let lost = self.report.map_or(0, |report| report.placements_lost);
+        let served = shared.scene.with(|scene| {
+            before(scene);
+            let served = scene.serve(device, &shared.link, done);
+            self.note(device.id(), scene, !served.ready.is_empty());
+            served
+        });
+        WorldServed {
+            scene: served,
+            lost: self
+                .report
+                .map_or(0, |report| report.placements_lost)
+                .saturating_sub(lost),
+        }
+    }
+
+    /// Notes what the contributions and the commands read of the scene; its meshes when it changed.
+    fn note(&mut self, device: DeviceId, scene: &DeviceScene, meshes_moved: bool) {
+        let version = scene.model.facts().scene_version;
+        if self.seen != Some(version) || meshes_moved {
+            self.seen = Some(version);
+            let meshes = scene.model.meshes();
+            self.meshes.clear();
+            self.meshes.extend(
+                meshes
+                    .iter()
+                    .map(|(mesh, entry)| MeshReport::of(mesh, entry)),
+            );
+            self.meshlets = self
+                .meshes
+                .iter()
+                .map(|held| u64::from(held.meshlets))
+                .sum();
+            self.visible = visible_room(self.visible, visible_capacity(&scene.model));
+        }
+        self.declared = scene.card.declared().map(Arc::clone);
+        self.step_records = scene.room.records();
+        self.unit_records = scene.upload_unit();
+        self.report = Some(SceneReport::of(device, self.world, scene, self.meshlets));
+    }
+
+    /// What an output that shows it in its rank `rank` declares; `None` before the card has its
+    /// first arrays.
+    pub(super) fn shapes(
+        &self,
+        rank: u32,
+        unified: bool,
+        max_triangles: u32,
+    ) -> Option<(Arc<Generation>, SceneShape, CullShape)> {
+        let generation = Arc::clone(self.declared.as_ref()?);
+        let cull = CullShape {
+            world: rank,
+            slots: generation.room.slots,
+            visible_meshlets: self.visible,
+            max_triangles,
+        };
+        let scene = SceneShape {
+            world: rank,
+            unified,
+            step_records: self.step_records,
+            unit_records: self.unit_records,
+        };
+        Some((generation, scene, cull))
+    }
+
+    /// The slots and the visible meshlets a view of it keeps room for.
+    pub(super) fn view_room(&self) -> (u32, u32) {
+        let slots = self.declared.as_ref().map_or(0, |held| held.room.slots);
+        (slots, self.visible)
+    }
+
+    /// The number of its last image.
+    pub(super) fn images(&self) -> u64 {
+        self.shared.link.lots.read(|lot| lot.serial).unwrap_or(0)
+    }
+
+    pub(super) fn report(&self) -> Option<SceneReport> {
+        self.report
+    }
+
+    pub(super) fn meshes(&self) -> &[MeshReport] {
+        &self.meshes
+    }
+
+    /// Gives its arrays back to the device, `at_once` or as the contributions let them go. Whether it
+    /// is done.
+    pub(super) fn give_back(&mut self, device: &GpuDevice, at_once: bool) -> bool {
+        self.declared = None;
+        self.shared
+            .scene
+            .with(|scene| scene.card.give_back(device, at_once))
+            .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The room of the list follows the scene by doublings, and falls only far under it. Fault to
+    /// see failing: the room of each instance added, which compiles the passes at each.
+    #[test]
+    fn the_visible_room_moves_by_doublings() {
+        let room = visible_room(0, 1_025);
+        assert_eq!(room, 2_048);
+        assert_eq!(visible_room(room, 2_048), room);
+        assert_eq!(visible_room(room, 512), room);
+        assert_eq!(visible_room(room, 511), 512);
+        assert_eq!(visible_room(room, MOST_VISIBLE), MOST_VISIBLE);
+    }
+}

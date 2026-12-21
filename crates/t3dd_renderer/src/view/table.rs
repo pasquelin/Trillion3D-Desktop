@@ -11,10 +11,11 @@ use t3dd_base::RawHandle;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_gpu::{BindIndex, TextureId};
 use t3dd_module::ServiceRequester;
+use t3dd_render_graph::{OutputExtent, RenderOutputId};
 
 use crate::error::RenderError;
 use crate::scene::at;
-use crate::view::desc::{ViewChange, ViewDesc, ViewOutputId};
+use crate::view::desc::{ViewChange, ViewDesc, ViewExtent, ViewOutputId};
 
 /// Fixed (structure): the places of views, the highest bound of `render.views.max_per_image`: the
 /// words of each are made once, so that they are read without a lock.
@@ -116,6 +117,8 @@ pub(crate) struct ViewTable {
     most: u32,
     /// Raised by every change.
     version: u64,
+    /// The outputs open at the last point of service, and their sizes.
+    outputs: Vec<(RenderOutputId, OutputExtent)>,
 }
 
 impl ViewTable {
@@ -124,7 +127,34 @@ impl ViewTable {
             places: Vec::new(),
             most: 1,
             version: 0,
+            outputs: Vec::new(),
         }
+    }
+
+    /// The outputs open now.
+    pub(crate) fn set_outputs(&mut self, outputs: Vec<(RenderOutputId, OutputExtent)>) {
+        self.outputs = outputs;
+    }
+
+    /// Whether `desc` may be drawn: a view larger than its output is refused, one of an output not
+    /// open yet waits for it.
+    fn check(&self, desc: &ViewDesc) -> Result<(), RenderError> {
+        desc.check()?;
+        let ViewExtent::Pixels(asked) = desc.extent else {
+            return Ok(());
+        };
+        let over = self
+            .outputs
+            .iter()
+            .find(|(output, _)| *output == desc.output)
+            .is_some_and(|(_, extent)| {
+                let room = extent.read();
+                asked.iter().zip(room).any(|(asked, room)| *asked > room)
+            });
+        if over {
+            return Err(RenderError::ViewOverCapacity);
+        }
+        Ok(())
     }
 
     /// The views open.
@@ -135,11 +165,16 @@ impl ViewTable {
         })
     }
 
-    /// The views open, to follow an output made again.
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut ViewDesc> {
-        self.places
+    /// The output `from` was made again under the identifier `to`: its views follow it.
+    pub(crate) fn move_output(&mut self, from: RenderOutputId, to: RenderOutputId) {
+        let descs = self
+            .places
             .iter_mut()
-            .filter_map(|place| place.desc.as_mut())
+            .filter_map(|place| place.desc.as_mut());
+        for desc in descs.filter(|desc| desc.output == from) {
+            desc.output = to;
+            self.version += 1;
+        }
     }
 
     /// Raised by every change of the table.
@@ -157,7 +192,7 @@ impl ViewTable {
     }
 
     fn open(&mut self, desc: ViewDesc) -> Result<ViewOutputId, RenderError> {
-        desc.check()?;
+        self.check(&desc)?;
         let most = self.most;
         if t3dd_base::saturated_u32(self.iter().count()) >= most {
             return Err(RenderError::ViewsFull { most });
@@ -190,7 +225,7 @@ impl ViewTable {
 
     fn set(&mut self, view: ViewOutputId, change: &ViewChange) -> Result<ViewDesc, RenderError> {
         let desc = self.get(view)?.with(change);
-        desc.check()?;
+        self.check(&desc)?;
         self.places[at(view.raw().index())].desc = Some(desc);
         self.version += 1;
         Ok(desc)
@@ -247,6 +282,18 @@ impl ViewBoard {
         })
     }
 
+    /// Closes the views of `output`, whose window is gone.
+    pub(crate) fn close_all(&self, output: RenderOutputId) {
+        let views: Vec<ViewOutputId> = self.with(|table| {
+            let views = table.iter().filter(|(_, desc)| desc.output == output);
+            views.map(|(view, _)| view).collect()
+        });
+        for view in views {
+            // Closed by another meanwhile: nothing is left to close.
+            let _ = self.close(view);
+        }
+    }
+
     pub(crate) fn set(
         &self,
         view: ViewOutputId,
@@ -283,14 +330,20 @@ impl RenderViews {
         &self.board
     }
 
+    /// Asks the point of service of the render.
+    pub(crate) fn ask(&self) {
+        self.service.request();
+    }
+
     /// Opens a view: the contribution of its output is made again, compiled in the background.
     ///
     /// # Errors
     ///
-    /// `render.views_full`, `render.view_invalid`, `render.capability_missing`.
+    /// `render.views_full`, `render.view_invalid`, `render.view_over_capacity`,
+    /// `render.capability_missing`.
     pub fn open_view(&self, desc: ViewDesc) -> Result<ViewOutputId, RenderError> {
         let opened = self.board.open(desc)?;
-        self.service.request();
+        self.ask();
         Ok(opened)
     }
 
@@ -301,7 +354,7 @@ impl RenderViews {
     /// `render.unknown_view`.
     pub fn close_view(&self, view: ViewOutputId) -> Result<(), RenderError> {
         self.board.close(view)?;
-        self.service.request();
+        self.ask();
         Ok(())
     }
 
@@ -313,7 +366,7 @@ impl RenderViews {
     /// `render.unknown_view`, and those of `open_view`: the view then stays as it was.
     pub fn set_view(&self, view: ViewOutputId, change: ViewChange) -> Result<(), RenderError> {
         self.board.set(view, &change)?;
-        self.service.request();
+        self.ask();
         Ok(())
     }
 
@@ -331,7 +384,7 @@ mod tests {
 
     use super::*;
     use crate::view::camera::Projection;
-    use crate::view::desc::{ALL_LAYERS, CameraSource, ViewExtent, ViewKind, ViewRules};
+    use crate::view::desc::{ALL_LAYERS, CameraSource, ViewKind, ViewRules};
 
     /// A view of the main world on an output that need not be open.
     pub(crate) fn desc() -> ViewDesc {
@@ -424,5 +477,44 @@ mod tests {
         };
         assert_eq!(board.set(view, &empty), Err(RenderError::ViewInvalid));
         assert_eq!(board.with(|table| table.get(view).copied()), Ok(desc()));
+    }
+
+    /// A view larger than its output is refused; as large, it is not. Fault to see failing: one side
+    /// alone compared.
+    #[test]
+    fn a_view_larger_than_its_output_is_refused() {
+        let board = ViewBoard::new();
+        let output = (desc().output, OutputExtent::new([64, 32]));
+        board.with(|table| table.set_outputs(vec![output]));
+        let sized = |extent| ViewDesc {
+            extent: ViewExtent::Pixels(extent),
+            ..desc()
+        };
+        assert_eq!(
+            board.open(sized([64, 33])),
+            Err(RenderError::ViewOverCapacity)
+        );
+        assert!(board.open(sized([64, 32])).is_ok());
+    }
+
+    /// The views of an output made again follow it, and those of a window gone are closed, no other.
+    /// Fault to see failing: every view of the table moved.
+    #[test]
+    fn views_follow_their_output() {
+        let board = ViewBoard::new();
+        board.set_most(3);
+        let output = t3dd_render_graph::test_support::output_id;
+        let on = |rank| ViewDesc {
+            output: output(rank),
+            ..desc()
+        };
+        let [first, second] = [0, 1].map(|rank| board.open(on(rank)).expect("a view"));
+        board.with(|table| table.move_output(output(0), output(2)));
+        let of = |view| board.with(|table| table.get(view).map(|desc| desc.output));
+        assert_eq!(of(first), Ok(output(2)));
+        assert_eq!(of(second), Ok(output(1)));
+        board.close_all(output(2));
+        assert_eq!(of(first), Err(RenderError::UnknownView));
+        assert_eq!(of(second), Ok(output(1)));
     }
 }

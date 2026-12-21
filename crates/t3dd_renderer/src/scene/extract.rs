@@ -64,6 +64,9 @@ const NOBODY: u32 = 0;
 pub struct PublishedRows {
     #[reflect(skip)]
     generations: Vec<AtomicU32>,
+    /// The room the entities published so far ask, when it is more than there is.
+    #[reflect(skip)]
+    wanted: AtomicU32,
     /// The key of `RenderedMesh` in this world: a removal of another type is no removal here.
     #[reflect(skip)]
     key: Option<ComponentKey>,
@@ -75,21 +78,22 @@ pub struct PublishedRows {
 /// The resources of the module in the world of a game.
 pub static RENDER_RESOURCES: ResourceSet = ResourceSet {
     module: "render",
-    resources: &[PublishedRows::DECL, crate::state::RenderState::DECL],
+    resources: &[PublishedRows::DECL, crate::state::RenderModule::DECL],
     events: &[],
 };
 
 impl PublishedRows {
-    /// Makes room for `capacity` entities, and notes the key of the component in the world and
-    /// its tolerance of a shear. Off the image and off the steps.
-    pub fn serve(&mut self, capacity: u32, key: Option<ComponentKey>, shear_tolerance: f64) {
+    /// Makes room for the entities published so far, and notes the key of the component in the
+    /// world and its tolerance of a shear. Off the image and off the steps.
+    pub fn serve(&mut self, key: Option<ComponentKey>, shear_tolerance: f64) {
         self.key = key;
         self.shear_tolerance = shear_tolerance;
-        let capacity = at(capacity);
-        if capacity > self.generations.len() {
-            self.generations
-                .reserve_exact(capacity - self.generations.len());
-            self.generations.resize_with(capacity, AtomicU32::default);
+        let wanted = at(*self.wanted.get_mut());
+        if wanted > self.generations.len() {
+            // More than asked, in proportion: a world that grows is not moved at each step.
+            self.generations.reserve(wanted - self.generations.len());
+            let room = self.generations.capacity();
+            self.generations.resize_with(room, AtomicU32::default);
         }
     }
 
@@ -97,10 +101,14 @@ impl PublishedRows {
     fn publish(&self, entity: RawHandle, complete: bool) -> DeltaKind {
         let generation = entity.generation().get();
         // Relaxed: a word per entity, written by the one task that walks its row.
-        let before = self
-            .generations
-            .get(at(entity.index()))
-            .map_or(NOBODY, |held| held.swap(generation, Ordering::Relaxed));
+        let before = self.generations.get(at(entity.index())).map_or_else(
+            || {
+                let wanted = entity.index().saturating_add(1);
+                self.wanted.fetch_max(wanted, Ordering::Relaxed);
+                NOBODY
+            },
+            |held| held.swap(generation, Ordering::Relaxed),
+        );
         if complete || before != generation {
             DeltaKind::Add
         } else {
@@ -132,7 +140,7 @@ impl PublishedRows {
 /// Writes the head of the step and the removals, then one value per row of `RenderedMesh` that
 /// changed, and the placement of each row new to the render.
 #[system(module = "render", phase = "publish")]
-fn extract_rendered_meshes(
+pub(crate) fn extract_rendered_meshes(
     mut rows: Query<
         '_,
         (
@@ -191,7 +199,7 @@ fn extract_rendered_meshes(
 
 /// The record of the placement of the entity `index`, as the frame loop writes it: the nearest
 /// rotation and scale, and the flag that says a shear was lost.
-fn placement_record(
+pub(crate) fn placement_record(
     index: u32,
     placement: &GlobalPlacement,
     shear_tolerance: f64,
@@ -219,16 +227,23 @@ mod tests {
     #[test]
     fn a_row_is_new_once() {
         let mut rows = PublishedRows::default();
-        rows.serve(4, None, 0.0);
         let first = RawHandle::new(2, NonZeroU32::MIN);
+        assert_eq!(rows.publish(first, false), DeltaKind::Add);
+        rows.serve(None, 0.0);
+        assert_eq!(rows.generations.len(), rows.generations.capacity());
         let second = RawHandle::new(2, NonZeroU32::MIN.saturating_add(1));
         assert_eq!(rows.publish(first, false), DeltaKind::Add);
         assert_eq!(rows.publish(first, false), DeltaKind::Changed);
         assert_eq!(rows.publish(first, true), DeltaKind::Add);
         assert_eq!(rows.publish(second, false), DeltaKind::Add);
         // Past its room, always new: never lost.
-        let far = RawHandle::new(9, NonZeroU32::MIN);
+        let past = t3dd_base::saturated_u32(rows.generations.len());
+        let far = RawHandle::new(past, NonZeroU32::MIN);
         assert_eq!(rows.publish(far, false), DeltaKind::Add);
         assert_eq!(rows.publish(far, false), DeltaKind::Add);
+        // Until the point of service gives it a place.
+        rows.serve(None, 0.0);
+        assert_eq!(rows.publish(far, false), DeltaKind::Add);
+        assert_eq!(rows.publish(far, false), DeltaKind::Changed);
     }
 }

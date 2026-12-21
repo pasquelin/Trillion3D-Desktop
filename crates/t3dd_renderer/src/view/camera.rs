@@ -106,6 +106,13 @@ impl CameraPlace {
     }
 }
 
+impl Default for CameraPlace {
+    /// At the origin, along `-z`.
+    fn default() -> Self {
+        Self::new(WorldPosition::default(), Quat::IDENTITY)
+    }
+}
+
 impl From<&TransformRecord> for CameraPlace {
     fn from(record: &TransformRecord) -> Self {
         Self {

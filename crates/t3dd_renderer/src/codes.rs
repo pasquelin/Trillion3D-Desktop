@@ -3,6 +3,7 @@
 //! §9).
 
 t3dd_base::error_codes! {
+    list LIST;
     /// No view has this identifier, or it is closed.
     pub UNKNOWN_VIEW = "render.unknown_view";
     /// No output of a window has this identifier.
@@ -31,6 +32,17 @@ t3dd_base::error_codes! {
     pub SCENE_REPLACED = "render.scene_replaced";
     /// The table of the meshes has no place left until the next point of service.
     pub MESH_TABLE_FULL = "render.mesh_table_full";
+    /// The work that built this mesh was interrupted.
+    pub MESH_BUILD_LOST = "render.mesh_build_lost";
     /// Another name registered has the same fingerprint: choose another one.
     pub MESH_NAME_FINGERPRINT = "render.mesh_name_fingerprint";
+}
+
+/// The number of `code` in the events of the module: its place in the list plus one, 0 for a code of
+/// another list. A new code goes to the end of the list: no number published moves.
+pub(crate) fn number_of(code: t3dd_base::ErrorCode) -> u64 {
+    LIST.codes
+        .iter()
+        .position(|known| **known == code)
+        .map_or(0, |rank| u64::from(t3dd_base::saturated_u32(rank)) + 1)
 }

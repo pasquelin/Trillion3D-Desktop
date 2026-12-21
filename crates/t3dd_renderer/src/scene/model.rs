@@ -261,6 +261,11 @@ impl SceneModel {
         }
     }
 
+    /// Takes a new value of `render.scene.headroom_permille`.
+    pub fn set_headroom(&mut self, permille: u32) {
+        self.setup.headroom_permille = permille;
+    }
+
     /// What it knows before an image is planned.
     pub fn facts(&self) -> SceneFacts {
         self.facts

@@ -288,6 +288,11 @@ impl CardScene {
         }
     }
 
+    /// Takes a new value of `render.scene.headroom_permille`.
+    pub fn set_headroom(&mut self, permille: u32) {
+        self.setup.headroom_permille = permille;
+    }
+
     /// The arrays the scene is written for; `None` before the first ones are on the card.
     pub fn current(&self) -> Option<&Arc<Generation>> {
         self.current.as_ref()
@@ -643,8 +648,10 @@ impl CardScene {
             .any(|held| held.written().any(|array| array.waits()))
     }
 
-    /// Gives everything back to the device. Whether it is done.
-    pub fn give_back(&mut self, device: &GpuDevice) -> bool {
+    /// Gives everything back to the device: what a contribution still holds once it lets it go, or
+    /// at once when the module stops, `at_once`; an image recorded meanwhile is then given up.
+    /// Whether it is done.
+    pub fn give_back(&mut self, device: &GpuDevice, at_once: bool) -> bool {
         self.places.clear();
         self.leaving.clear();
         for held in [self.current.take(), self.next.take()]
@@ -657,7 +664,10 @@ impl CardScene {
                 }
             }
         }
-        self.retired.retain(|array| !array.destroy(device));
+        self.retired.retain(|array| {
+            let held = !at_once && Arc::strong_count(array) > 1;
+            held || !array.destroy(device)
+        });
         self.retired.is_empty()
     }
 }

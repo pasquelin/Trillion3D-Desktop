@@ -1,14 +1,100 @@
 //! The commands of the domain `render`
 //! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/008-surface-de-commande.md`
-//! §9): the reads of the scene of the card and of the culling. Each reads what the last point of
-//! service noted.
+//! §9): the reads of the module, of the scene of the card, of its meshes and of the culling, and the
+//! views. A read gives what the last point of service noted; a view opened, changed or closed is
+//! drawn so from the next one.
+
+mod forms;
+
+use t3dd_base::{HasErrorCode as _, StableId};
+use t3dd_command::{CommandError, WorldRead};
+use t3dd_ecs::{EntityHandle, World};
+use t3dd_render_graph::RenderOutputId;
+
+use crate::codes::{UNKNOWN_ENTITY, UNKNOWN_OUTPUT, UNKNOWN_VIEW};
+use crate::error::RenderError;
+use crate::state::RenderModule;
+use crate::view::desc::ViewOutputId;
+
+/// The refusal `error` of the render as a command gives it: its code, and what it says.
+fn refusal(error: RenderError) -> CommandError {
+    CommandError::new(
+        error.code(),
+        t3dd_base::message!("{why}", why = error.to_string()),
+    )
+}
+
+/// The view `text` names.
+fn view_of(text: &str) -> Result<ViewOutputId, CommandError> {
+    ViewOutputId::parse(text).map_err(|_| {
+        CommandError::new(
+            UNKNOWN_VIEW,
+            t3dd_base::message!("a view is its identifier `<slot>v<generation>`, not {text}"; hint = "render.view.list gives the views open"),
+        )
+    })
+}
+
+/// The output `text` names, or the first one when it names none.
+fn output_of(render: &RenderModule, text: Option<&str>) -> Result<RenderOutputId, CommandError> {
+    let mut outputs = render.report().outputs.iter().map(|held| held.output);
+    let found = match text {
+        Some(text) => outputs.find(|output| output.to_text() == text),
+        None => outputs.next(),
+    };
+    found.ok_or_else(|| {
+        CommandError::new(
+            UNKNOWN_OUTPUT,
+            t3dd_base::message!("no output of a window is {asked}", asked = text.unwrap_or("open"); hint = "render.status gives the outputs, render.view.list what each shows"),
+        )
+    })
+}
+
+/// The entity `text` names in `world`, which has a placement there.
+fn camera_of(world: &World, text: &str) -> Result<EntityHandle, CommandError> {
+    let entity = match StableId::parse(text) {
+        Ok(id) => world.find_stable(id),
+        Err(_) => EntityHandle::parse(text).ok(),
+    };
+    entity
+        .filter(|entity| crate::module::placement_of(world, *entity).is_some())
+        .ok_or_else(|| {
+            CommandError::new(
+                UNKNOWN_ENTITY,
+                t3dd_base::message!("no entity {text} has a placement in the world of the view"; hint = "an entity is its handle `<index>v<generation>` or its stable identity; give it a placement to see from it"),
+            )
+        })
+}
+
+/// The world a command is played in.
+fn world_of(world: &dyn WorldRead) -> Result<&World, CommandError> {
+    world.as_any().downcast_ref::<World>().ok_or_else(|| {
+        CommandError::new(
+            UNKNOWN_ENTITY,
+            t3dd_base::message!("this command reads the world of the program: it has none here"),
+        )
+    })
+}
 
 #[t3dd_command::command_set(module = "render")]
 mod set {
-    use t3dd_command::{CommandError, ObserveCtx};
+    use t3dd_base::NameKey;
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, DestroyCtx, HandlerResult, ObserveCtx, Plan,
+    };
 
-    use crate::codes::UNKNOWN_VIEW;
-    use crate::state::{RenderState, SceneReport, ViewReport};
+    use super::forms::{
+        DrawnOutputEntry, MeshEntry, MeshListArgs, MeshListResult, PathEntry, PipelineEntry,
+        StatusArgs, StatusResult, ViewArgs, ViewEntry, ViewListArgs, ViewListResult, ViewOpenArgs,
+        ViewSetArgs,
+    };
+    use super::{camera_of, output_of, refusal, view_of, world_of};
+    use crate::codes::{
+        CAPABILITY_MISSING, UNKNOWN_ENTITY, UNKNOWN_OUTPUT, UNKNOWN_VIEW, VIEW_INVALID,
+        VIEW_OVER_CAPACITY, VIEWS_FULL,
+    };
+    use crate::scene::at;
+    use crate::state::{RenderModule, SceneReport, ViewCounts};
+    use crate::view::desc::{CameraSource, ViewChange, ViewDesc, ViewOutputId};
 
     /// The arguments of `render.scene.get`.
     #[t3dd_command::command_args]
@@ -26,6 +112,8 @@ mod set {
     pub(crate) struct SceneEntry {
         /// The device, by its group.
         pub device: u32,
+        /// The world, by its track.
+        pub world: u32,
         /// The instances the card holds.
         pub instances: u32,
         /// The instances that wait for a slot.
@@ -50,6 +138,8 @@ mod set {
         pub card_ranks_bytes: u64,
         /// The bytes on the card: the places of the entities.
         pub card_entities_bytes: u64,
+        /// The bytes on the card: the geometry of the meshes.
+        pub card_geometry_bytes: u64,
         /// The bytes on the processor: the records and who holds each slot.
         pub records_bytes: u64,
         /// The bytes on the processor: the sources of the meshes.
@@ -73,7 +163,8 @@ mod set {
     impl SceneEntry {
         fn of(report: &SceneReport) -> Self {
             Self {
-                device: report.device,
+                device: report.device.0,
+                world: report.world.to_raw().into(),
                 instances: report.instances,
                 waiting: report.waiting,
                 mesh_pending: report.mesh_pending,
@@ -86,6 +177,7 @@ mod set {
                 card_placements_bytes: report.memory.card_placements,
                 card_ranks_bytes: report.memory.card_ranks,
                 card_entities_bytes: report.memory.card_entities,
+                card_geometry_bytes: report.geometry_bytes,
                 records_bytes: report.memory.records,
                 mesh_sources_bytes: report.memory.sources,
                 tables_bytes: report.memory.tables,
@@ -114,11 +206,11 @@ mod set {
         args: &SceneGetArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<SceneGetResult, CommandError> {
-        ctx.with_module_state::<RenderState, _>(|state| SceneGetResult {
+        ctx.with_module_state::<RenderModule, _>(|state| SceneGetResult {
             scenes: state
                 .scenes()
                 .iter()
-                .filter(|scene| args.device.is_none_or(|device| device == scene.device))
+                .filter(|scene| args.device.is_none_or(|device| device == scene.device.0))
                 .map(SceneEntry::of)
                 .collect(),
         })
@@ -176,10 +268,10 @@ mod set {
     const DRAWS_PER_VIEW: u32 = 1;
 
     impl CullEntry {
-        fn of(report: &ViewReport) -> Self {
+        fn of(report: &ViewCounts) -> Self {
             let counts = &report.counts;
             Self {
-                view: report.view.clone(),
+                view: report.view.to_string(),
                 image: report.image,
                 instances_tested: counts.instances_tested,
                 instances_kept: counts.instances_kept,
@@ -216,11 +308,11 @@ mod set {
         args: &CullStatsArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<CullStatsResult, CommandError> {
-        ctx.with_module_state::<RenderState, _>(|state| {
+        ctx.with_module_state::<RenderModule, _>(|state| {
             let views: Vec<CullEntry> = state
-                .views()
+                .counts()
                 .iter()
-                .filter(|held| args.view.as_ref().is_none_or(|view| *view == held.view))
+                .filter(|held| args.view.as_ref().is_none_or(|view| *view == held.view.to_string()))
                 .map(CullEntry::of)
                 .collect();
             if let (Some(view), true) = (&args.view, views.is_empty()) {
@@ -232,7 +324,329 @@ mod set {
             Ok(CullStatsResult { views })
         })?
     }
+
+    /// The state of the render: its device, its pipelines, its paths, its outputs.
+    #[command(name = "render.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
+    fn render_status(
+        _args: &StatusArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<StatusResult, CommandError> {
+        ctx.with_module_state::<RenderModule, _>(|render| {
+            let report = render.report();
+            let sum = |count: fn(&SceneReport) -> u64| render.scenes().iter().map(count).sum();
+            StatusResult {
+                device: report.device.map(|device| device.0),
+                working_color_space: crate::view::contribution::WORKING_COLOR_SPACE
+                    .known_text()
+                    .unwrap_or_default()
+                    .to_owned(),
+                pipelines: report
+                    .pipelines
+                    .iter()
+                    .map(|(recipe, line)| PipelineEntry::of(recipe, *line))
+                    .collect(),
+                paths: PathEntry::all(),
+                outputs: report.outputs.iter().map(DrawnOutputEntry::of).collect(),
+                always_recorded: super::forms::always_recorded(),
+                instances: sum(|scene| scene.instances.into()),
+                waiting: sum(|scene| scene.waiting.into()),
+                mesh_pending: sum(|scene| scene.mesh_pending.into()),
+                meshes_building: report.meshes_building,
+                overflow: render
+                    .counts()
+                    .iter()
+                    .map(|held| u64::from(held.counts.meshlets_overflow))
+                    .sum(),
+                sections_failed: report.sections_failed,
+            }
+        })
+    }
+
+    /// The meshes of the scenes: their source, their state, how many instances name each.
+    #[command(name = "render.mesh.list", effect = observe, scope = global, idempotent, example(args = "{}"), example(args = "{\"cursor\":16,\"limit\":16}"))]
+    fn render_mesh_list(
+        args: &MeshListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<MeshListResult, CommandError> {
+        ctx.with_module_state::<RenderModule, _>(|render| {
+            let meshes = render.meshes();
+            let first = at(args.cursor).min(meshes.len());
+            let most = if args.limit == 0 {
+                meshes.len()
+            } else {
+                at(args.limit)
+            };
+            let end = first.saturating_add(most).min(meshes.len());
+            MeshListResult {
+                meshes: meshes[first..end].iter().map(MeshEntry::of).collect(),
+                next_cursor: if end < meshes.len() {
+                    t3dd_base::saturated_u32(end)
+                } else {
+                    0
+                },
+            }
+        })
+    }
+
+    /// The entry of `view`.
+    fn entry(render: &RenderModule, view: ViewOutputId) -> Result<ViewEntry, CommandError> {
+        let views = render.views();
+        let desc = views
+            .board()
+            .with(|table| table.get(view).copied())
+            .map_err(refusal)?;
+        Ok(ViewEntry::of(
+            view,
+            &desc,
+            views.image(view),
+            render.hooks(),
+        ))
+    }
+
+    /// The views open: what each shows, on which output, and its last image.
+    #[command(name = "render.view.list", effect = observe, scope = global, idempotent, errors(UNKNOWN_OUTPUT), example(args = "{}"), example(args = "{\"output\":\"0v1\"}"))]
+    fn render_view_list(
+        args: &ViewListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ViewListResult, CommandError> {
+        ctx.with_module_state::<RenderModule, _>(|render| {
+            let output = args
+                .output
+                .as_deref()
+                .map(|text| output_of(render, Some(text)))
+                .transpose()?;
+            let open: Vec<ViewOutputId> = render.views().board().with(|table| {
+                table
+                    .iter()
+                    .filter(|(_, desc)| output.is_none_or(|output| output == desc.output))
+                    .map(|(view, _)| view)
+                    .collect()
+            });
+            let views = open.into_iter().map(|view| entry(render, view)).collect();
+            views.map(|views| ViewListResult { views })
+        })?
+    }
+
+    /// A view: how it is seen, its rules, its sections and who fills them, its last image.
+    #[command(name = "render.view.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_VIEW), example(args = "{\"view\":\"0v1\"}"))]
+    fn render_view_get(args: &ViewArgs, ctx: &ObserveCtx<'_>) -> Result<ViewEntry, CommandError> {
+        let view = view_of(&args.view)?;
+        ctx.with_module_state::<RenderModule, _>(|render| entry(render, view))?
+    }
+
+    /// Open a view: the scene seen by the camera of an entity, drawn on an output.
+    ///
+    /// Its passes are declared at the next point of service and compiled in the background: its
+    /// first image follows. `render.view.get` says it.
+    #[command(
+        name = "render.view.open",
+        effect = control,
+        scope = global,
+        errors(UNKNOWN_OUTPUT, UNKNOWN_ENTITY, VIEWS_FULL, VIEW_INVALID, VIEW_OVER_CAPACITY, CAPABILITY_MISSING),
+        example(args = "{\"camera\":\"0v1\"}"),
+    )]
+    fn render_view_open(
+        args: &ViewOpenArgs,
+        result: &mut ViewEntry,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let camera = camera_of(world_of(ctx.world()?)?, &args.camera)?;
+        *result = ctx.with_module_state::<RenderModule, _>(|render| {
+            let opened = render
+                .views()
+                .open_view(desc_of(args, camera, render)?)
+                .map_err(refusal)?;
+            entry(render, opened)
+        })??;
+        Ok(Applied::Done)
+    }
+
+    /// The description `args` asks, seen from `camera`.
+    fn desc_of(
+        args: &ViewOpenArgs,
+        camera: t3dd_ecs::EntityHandle,
+        render: &RenderModule,
+    ) -> Result<ViewDesc, CommandError> {
+        let name = args.name.as_deref().unwrap_or(args.kind.name());
+        Ok(ViewDesc {
+            name: NameKey::new(name).map_err(|error| {
+                CommandError::new(
+                    VIEW_INVALID,
+                    t3dd_base::message!(
+                        "the name of the view is refused: {why}",
+                        why = error.to_string()
+                    ),
+                )
+            })?,
+            output: output_of(render, args.output.as_deref())?,
+            world: t3dd_base::TrackId::MAIN,
+            kind: args.kind,
+            projection: args.projection.unwrap_or_default(),
+            camera: CameraSource::Entity(camera),
+            extent: super::forms::extent_of(args.extent_px.as_deref()).unwrap_or_default(),
+            layers: args.layers.unwrap_or(crate::view::desc::ALL_LAYERS),
+            rules: args.rules.unwrap_or_default(),
+        })
+    }
+
+    /// What `render.view.open` would open.
+    #[plan]
+    fn render_view_open_plan(
+        args: &ViewOpenArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let desc = ctx.with_module_state::<RenderModule, _>(|render| {
+            // The camera is looked for as the command is played: the plan reads no world.
+            desc_of(args, t3dd_ecs::EntityHandle::DANGLING, render)
+        })??;
+        desc.check().map_err(refusal)?;
+        Ok(Plan {
+            summary: format!(
+                "a view seen from {} would be drawn on the output {}",
+                args.camera,
+                desc.output.to_text()
+            ),
+            ..Plan::default()
+        })
+    }
+
+    /// Change a view: its projection, its camera, its size, its layers or its rules.
+    ///
+    /// What is absent stays. Seen from the next image: nothing is compiled.
+    #[command(
+        name = "render.view.set",
+        effect = control,
+        scope = global,
+        errors(UNKNOWN_VIEW, UNKNOWN_ENTITY, VIEW_INVALID, VIEW_OVER_CAPACITY, CAPABILITY_MISSING),
+        example(args = "{\"view\":\"0v1\",\"extent_px\":[640,360]}"),
+    )]
+    fn render_view_set(
+        args: &ViewSetArgs,
+        result: &mut ViewEntry,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let view = view_of(&args.view)?;
+        let camera = match &args.camera {
+            Some(text) => {
+                let camera = camera_of(world_of(ctx.world()?)?, text)?;
+                Some(CameraSource::Entity(camera))
+            }
+            None => None,
+        };
+        let change = ViewChange {
+            projection: args.projection,
+            camera,
+            extent: super::forms::extent_of(args.extent_px.as_deref()),
+            layers: args.layers,
+            rules: args.rules,
+        };
+        *result = ctx.with_module_state::<RenderModule, _>(|render| {
+            render.views().set_view(view, change).map_err(refusal)?;
+            entry(render, view)
+        })??;
+        Ok(Applied::Done)
+    }
+
+    /// What `render.view.set` would change.
+    #[plan]
+    fn render_view_set_plan(
+        args: &ViewSetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let view = view_of(&args.view)?;
+        ctx.with_module_state::<RenderModule, _>(|render| entry(render, view))??;
+        Ok(Plan {
+            summary: format!("the view {view} would be drawn as asked from its next image"),
+            ..Plan::default()
+        })
+    }
+
+    /// Close a view; cannot be undone.
+    ///
+    /// Its passes leave its output. A window without a view keeps the last image it was given.
+    #[command(name = "render.view.close", effect = destroy, scope = global, errors(UNKNOWN_VIEW), example(args = "{\"view\":\"0v1\"}"))]
+    fn render_view_close(
+        args: &ViewArgs,
+        ctx: &mut DestroyCtx<'_>,
+    ) -> Result<ViewEntry, CommandError> {
+        let view = view_of(&args.view)?;
+        t3dd_command::with_resource_mut::<RenderModule, _>(ctx.world()?, |render| {
+            let closed = entry(render, view)?;
+            render.views().close_view(view).map_err(refusal)?;
+            Ok(closed)
+        })?
+    }
+
+    /// What `render.view.close` would close.
+    #[plan]
+    fn render_view_close_plan(args: &ViewArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let view = view_of(&args.view)?;
+        let closed = ctx.with_module_state::<RenderModule, _>(|render| entry(render, view))??;
+        Ok(Plan {
+            summary: format!(
+                "the view {} of the output {} would disappear; this cannot be undone",
+                closed.name, closed.output
+            ),
+            ..Plan::default()
+        })
+    }
+
+    /// A view was opened.
+    ///
+    /// Its word: the view (its slot in the low half, its generation in the high one).
+    #[event_topic(name = "render.view_opened")]
+    pub(crate) type ViewOpened;
+
+    /// A view was closed, by a command, by its module, or with its window.
+    ///
+    /// Its word: the view, as `render.view_opened` gives it.
+    #[event_topic(name = "render.view_closed")]
+    pub(crate) type ViewClosed;
+
+    /// A mesh is on the graphics card: what names it is drawn.
+    ///
+    /// Its word: its place, as `render.mesh.list` gives it.
+    #[event_topic(name = "render.mesh_ready")]
+    pub(crate) type MeshReady;
+
+    /// A mesh could not be built: what names it is not drawn.
+    ///
+    /// Its words: its place, then the cause by number (the rank of the code among the codes of
+    /// `render` plus one, 0 for a code of another domain, which `render.mesh.list` says).
+    #[event_topic(name = "render.mesh_failed")]
+    pub(crate) type MeshFailed;
+
+    /// The memory of the graphics card has no room for the scene to grow: the instances past it
+    /// wait. Said once until it grows.
+    ///
+    /// Its words: the device, then the bytes it allows itself.
+    #[event_topic(name = "render.scene_over_budget")]
+    pub(crate) type SceneOverBudget;
+
+    /// The list of the visible meshlets of a view had no room for some: they are not drawn. Said as
+    /// it begins, never at each image.
+    ///
+    /// Its words: the view, then the meshlets left out.
+    #[event_topic(name = "render.cull_overflow")]
+    pub(crate) type CullOverflow;
+
+    /// A section another module fills failed: the view is drawn without it.
+    ///
+    /// Its words: the view, the section by its rank in the order of an image, the number of the
+    /// hook, then the cause by number as `render.mesh_failed` gives it.
+    #[event_topic(name = "render.view_section_failed")]
+    pub(crate) type ViewSectionFailed;
+
+    /// The scene of a graphics card is published whole again, to repair what an image lost.
+    ///
+    /// Its words: the device, the records of placement lost, then the bytes an image may hold now.
+    #[event_topic(name = "render.scene_republished")]
+    pub(crate) type SceneRepublished;
 }
 
 /// The commands of the module.
 pub use set::SET;
+pub(crate) use set::{
+    CULL_OVERFLOW, MESH_FAILED, MESH_READY, SCENE_OVER_BUDGET, SCENE_REPUBLISHED, VIEW_CLOSED,
+    VIEW_OPENED, VIEW_SECTION_FAILED,
+};

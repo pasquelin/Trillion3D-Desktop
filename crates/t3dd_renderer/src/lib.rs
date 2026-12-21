@@ -7,17 +7,33 @@
 //! [`scene::model`]) and plans the copy of 64 bytes per entity that moved
 //! ([`scene::step_records`]). The card places the instances, chooses what a view sees, writes
 //! itself how much there is to draw (`shaders/`), and the processor records one draw per view.
+//!
+//! The module `render` ([`module`]) gives each output of a window one contribution for the views
+//! asked of it ([`state::RenderModule`], [`view::table::RenderViews`]); another module adds its passes
+//! to a section of them ([`view::hooks::SectionHook`]).
 
 pub mod codes;
 pub mod commands;
 pub mod component;
 pub mod cull;
 pub mod error;
+pub mod module;
 pub mod pipelines;
 pub mod scene;
 pub mod settings;
 pub mod state;
 pub mod view;
+
+pub use error::RenderError;
+pub use module::{MODULE, MODULE_NAME};
+pub use state::{RenderModule, render_views};
+pub use view::camera::Projection;
+pub use view::desc::{
+    ALL_LAYERS, CameraSource, ViewChange, ViewDesc, ViewExtent, ViewKind, ViewOutputId, ViewRules,
+};
+pub use view::hooks::{HookId, SectionHook, ViewFacts, ViewSection};
+pub use view::resources::ViewResources;
+pub use view::table::{RenderViews, ViewImage};
 
 /// The structures shared with the shaders, mirrors of their Slang source.
 pub mod shaders {
