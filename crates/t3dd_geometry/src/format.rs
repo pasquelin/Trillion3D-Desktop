@@ -1,5 +1,5 @@
 //! The format of a built mesh: the limits of a meshlet, the packed words of its header, the
-//! records of its vertices, and the set of attributes a mesh carries (renderer.md §3.7).
+//! records of its vertices, and the set of attributes a mesh carries (docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md §3.7).
 
 use t3dd_math::octahedral::CodeBits;
 

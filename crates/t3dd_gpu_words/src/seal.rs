@@ -201,7 +201,7 @@ pub fn write_seal_table(
 mod tests {
     use super::*;
 
-    /// The table of two artifacts the form fixes byte for byte (`shaders-et-pipelines.md` §12,
+    /// The table of two artifacts the form fixes byte for byte (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` §12,
     /// `signed_table_form_is_unchanged`): the version 1, the count 2, then the hash of 32 bytes
     /// `0x11`, one need `mesh_shader`, then the hash of 32 bytes `0x22`, no need.
     fn fixed_table() -> Vec<u8> {
@@ -233,7 +233,7 @@ mod tests {
         Some(entries)
     }
 
-    /// `signed_table_form_is_unchanged` (`shaders-et-pipelines.md` §12 and amendment 2; `gpu.md`
+    /// `signed_table_form_is_unchanged` (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` §12 and amendment 2; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
     /// amendment 72 line 1): the writer writes the very bytes the form fixes, those the writers of
     /// the tooling and of the two readers wrote before it was written once, and the reader reads
     /// them back. Fault: a word written big-endian.

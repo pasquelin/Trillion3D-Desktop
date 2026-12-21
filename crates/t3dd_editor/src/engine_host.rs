@@ -47,10 +47,10 @@ use crate::engine_settings::FollowBox;
 
 /// The name of the thread of the host the editor makes: the one thread this design adds, listed
 /// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.2, §5), until the facade opens the loop of service on a
-/// thread of its own scheduler (the demand H to core.md).
+/// thread of its own scheduler (the demand H to docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md).
 pub(crate) const HOST_THREAD: &str = "t3dd-editor-engine-host";
 
-/// Fixed (structure): what the editor brings to the one registry of its host (core.md amendment
+/// Fixed (structure): what the editor brings to the one registry of its host (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment
 /// 68, point 3): its commands, its codes, and the main track, which its window holds. Those of the
 /// entry point it opens ([`crate::link`]) enter the table of the host with the declaration of the
 /// module `link` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
@@ -132,7 +132,7 @@ static LINK: PresentModule = PresentModule {
 /// Fixed (structure): the modules of the engine the editor links, in the order of their
 /// requirements, declared to its host (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): their sets, their keys, the
 /// channels of their journal, their codes. The editor opens the entry point of `link` itself
-/// ([`crate::link`]), on the values of its set and its switch as the host resolved them (`core.md`
+/// ([`crate::link`]), on the values of its set and its switch as the host resolved them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub(crate) static MODULES: [&PresentModule; 5] = [&GPU, &INPUT, &WINDOW, &PRESENT, &LINK];
 
@@ -293,7 +293,7 @@ enum BridgeOrder {
     Stop,
 }
 
-/// What opens the main track of the host for the window, when the editor holds it (core.md
+/// What opens the main track of the host for the window, when the editor holds it (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 6 (i)): handed by the bridge with the registry, sent to the window, opened
 /// there by its session ([`crate::session::Host::open`]), on the thread that plays it.
 pub(crate) struct TrackOpener {

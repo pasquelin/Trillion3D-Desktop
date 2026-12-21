@@ -59,7 +59,7 @@ const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 /// Fixed (structure): the images in flight the display link keeps, the deeper of the two a link
 /// admits, so that a late image is never shown late by more than one period. Fixed, not a
 /// setting: the editor reads no setting of the presentation (the setting of the images in flight
-/// is the engine's presentation's, chosen while it runs, presentation.md §3.12), and its images,
+/// is the engine's presentation's, chosen while it runs, docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.12), and its images,
 /// composed on the processor, do not hold in one period at the size of a large screen.
 const LINK_LATENCY_FRAMES: u8 = 2;
 
@@ -1626,7 +1626,7 @@ fn encode(
 
 /// Until when the image of `update` takes an image handed over, on the clock of `now`, the clock of
 /// Core Animation reading `media_now` at the same moment: its deadline of rendering (the time
-/// the system gives to have the image rendered, presentation.md §3.12, E), less `margin`
+/// the system gives to have the image rendered, docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.12, E), less `margin`
 /// (`editor.present.display_margin_ms`); not the time it expects the image to show, a period
 /// later, by which an image presented would show a period late. `now` itself when the deadline is
 /// past.

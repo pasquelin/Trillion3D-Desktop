@@ -641,7 +641,7 @@ impl OutputImage {
         // A refusal from here on gives the claim back: the next image takes the same region, in
         // turn; only when no other claim came between (one image of the device at a time keeps
         // it so; should another have come, nothing is undone, the turn moves on). The reserves a
-        // claim took stay with their region, free for its next image (`gpu.md` §3.10).
+        // claim took stay with their region, free for its next image (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10).
         let unclaim = || {
             let _ = self.claims.compare_exchange(
                 claim.wrapping_add(1),

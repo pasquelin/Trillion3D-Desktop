@@ -45,7 +45,7 @@ pub(crate) enum Level {
 }
 
 // The levels the window writes at (`Level::ALL`), from the weakest, in the order of the sources
-// of the registry (`reglages.md` §3.4, `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`): what « the nearest level » walks.
+// of the registry (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.4, `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`): what « the nearest level » walks.
 t3dd_base::define_choice_table!(pub(crate) Level { AllProjects, Project, Player, Trial });
 
 // Every level is a bit of the byte of `Admits`.

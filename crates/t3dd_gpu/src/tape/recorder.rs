@@ -1042,7 +1042,7 @@ impl<'d> PassRecorder<'d> {
     /// Opens a range of timing. Recorded only when `gpu.timing.scopes`, as the pass began,
     /// keeps its depth: `off` records nothing, `passes` the outer ranges alone.
     ///
-    /// A tape kept and replayed (`gpu.md` §3.10) keeps the ranges recorded with the scopes of
+    /// A tape kept and replayed (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10) keeps the ranges recorded with the scopes of
     /// the pass that recorded it until it is recorded again: a change of `gpu.timing.scopes`
     /// reaches the passes recorded after it. The service point still pairs a replayed range by
     /// the scopes in force, and drops what they drop.

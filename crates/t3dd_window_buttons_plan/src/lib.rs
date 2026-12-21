@@ -140,7 +140,7 @@ impl DetachedBarValues {
     };
 }
 
-/// The detached title bar, as the boundary found it (`presentation.md` 16.3 (a)).
+/// The detached title bar, as the boundary found it (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 16.3 (a)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetachedBarReading {
     /// Our window in full screen, the window of our close button not ours, its content view
@@ -334,7 +334,7 @@ pub struct GiveBackOrder {
 }
 
 /// The plan of the caller for the giving back of a head, driven by the boundary during one call,
-/// on the main thread: one step, from what is read to the order (`presentation.md` 16.17 (d)).
+/// on the main thread: one step, from what is read to the order (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 16.17 (d)).
 pub trait GiveBackPlan {
     /// The order, on what the giving back read.
     fn order(&mut self, read: &GiveBackReading) -> GiveBackOrder;

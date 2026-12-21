@@ -6208,7 +6208,7 @@ impl Running {
     }
 
     /// The application is no longer the active one (another came in front, `docs/specs/
-    /// editeur.md`, « Fermeture »): what a control opened over the content closes, as the menus
+    /// docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, « Fermeture »): what a control opened over the content closes, as the menus
     /// of the application do; what was typed in a field stays.
     fn leave(&mut self) {
         // The moves of a gesture not yet played are played before it ends.
@@ -14323,7 +14323,7 @@ mod tests {
     /// Under macOS, with what the editor reads of the system, the head of a window other than the
     /// main one draws no button of its own, at every density and with a value of the look changed,
     /// the height of the bar read or the probe refused: the system's buttons are not drawn twice.
-    /// A system that puts no button in the head leaves the head its own (lot E1b, editeur.md
+    /// A system that puts no button in the head leaves the head its own (lot E1b, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md
     /// amendment 2, point 3.1).
     #[test]
     fn a_head_draws_no_button_where_the_system_puts_its_own_at_every_density_and_value() {

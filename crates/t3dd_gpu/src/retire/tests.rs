@@ -4580,7 +4580,7 @@ fn a_page_of_resources_takes_no_lock_of_the_blocks() {
 }
 
 /// Fixed (test): the most a slot of the table of buffers keeps beyond the common part, for its
-/// uses (`gpu.md` §9, the kept shape).
+/// uses (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §9, the kept shape).
 const BUFFER_SHAPE_BYTES_AT_MOST: usize = 8;
 /// Fixed (test): the most a slot of the table of textures keeps beyond the common part, for its
 /// shape laid flat beside it.

@@ -339,7 +339,7 @@ pub struct TargetBlend {
 }
 
 /// The state a pipeline fixes: its rasterization, its tests of depth and stencil, the blending of
-/// each target, its primitives and its samples (`shaders-et-pipelines.md` §3.4).
+/// each target, its primitives and its samples (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` §3.4).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct FixedState {
     /// How a primitive becomes fragments.
@@ -435,7 +435,7 @@ pub struct ReadField {
 
 /// What a pipeline reads of the indices of resources it is given: per field, read or not and by
 /// which stages; and the hash of the layout of each structure read by index. What the graph of
-/// rendering compiles its shapes against (`render-graph.md`). Shared, never copied: the layer
+/// rendering compiles its shapes against (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`). Shared, never copied: the layer
 /// keeps it with the pipeline, the creation lends it to the realization, and `pipeline_reads`
 /// gives it back, without an allocation.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]

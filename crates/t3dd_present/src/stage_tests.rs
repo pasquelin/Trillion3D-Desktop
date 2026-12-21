@@ -939,7 +939,7 @@ fn two_windows_of_one_device_never_overlap_their_images() {
     );
 }
 
-/// The copy node of each output claims the cases of its image before it records (`gpu.md` §3.10),
+/// The copy node of each output claims the cases of its image before it records (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10),
 /// and two outputs of one device never take one region: their images take turns, and the region
 /// is the number of the image among those of the device. Faults posed, each seen failing: the
 /// claim taken out (no region claimed); a counter of the images output by output (both outputs
@@ -1803,7 +1803,7 @@ fn a_window_closed_while_another_is_skipped_loses_its_output() {
     assert_eq!(same, Some(true), "the window skipped kept its output");
 }
 
-/// `resize_never_waits_for_gpu_idle` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` §2, LAT-F12; `gpu.md`
+/// `resize_never_waits_for_gpu_idle` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` §2, LAT-F12; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
 /// §3.20): the card held, an image in flight never reaching it, a window resized has its surface
 /// made again at the new size and its output with it, the card still held, as quickly as when the
 /// card goes on: the chain before retires, nothing waits for the card to empty. The quickest of

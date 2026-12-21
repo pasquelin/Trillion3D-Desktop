@@ -451,7 +451,7 @@ pub(crate) const fn range(buffer: BufferId, offset: u64, bytes: u64) -> BufferRa
     }
 }
 
-/// `undeclared_direct_access_is_skipped` on Metal (`gpu.md` §3.9, "Ce que l'encodage vérifie en
+/// `undeclared_direct_access_is_skipped` on Metal (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.9, "Ce que l'encodage vérifie en
 /// plus"; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 222 (9) (b); `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8 (d)), as on
 /// the reference: a pass that declares a source read and a target written encodes its copy
 /// between them; a copy into a buffer it did not declare, and a fill of the source it declared

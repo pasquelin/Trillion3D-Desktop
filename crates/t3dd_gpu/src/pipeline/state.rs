@@ -355,7 +355,7 @@ impl PipelineTable {
         let next = raw.generation().checked_add(1).unwrap_or(raw.generation());
         let step = if state_of(word) == READY {
             // Marked first, so that no recording takes it from now on, then retired by the
-            // realization; refused there, the mark is undone (`gpu.md` §3.12 point 1).
+            // realization; refused there, the mark is undone (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.12 point 1).
             self.words[slot].store(word_of(next, RELEASING), Ordering::Release);
             if let Err(refused) = retire(self.native_of(slot)) {
                 self.words[slot].store(word, Ordering::Release);

@@ -1,5 +1,5 @@
 //! The surface of Metal on the real view of winit, without the harness
-//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md` §3.6, « Où vit la couche, sous AppKit »; §12; `gpu.md` amendment
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md` §3.6, « Où vit la couche, sous AppKit »; §12; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` amendment
 //! 10 line 213): winit makes its windows on the main thread only, so this binary's `main` runs the
 //! loop and the test.
 //!

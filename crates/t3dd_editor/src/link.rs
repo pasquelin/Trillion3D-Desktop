@@ -1,4 +1,4 @@
-//! The entry point of the host the editor carries (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3; core.md
+//! The entry point of the host the editor carries (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3; docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
 //! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 7): a terminal, MCP and UTCP reach the commands of the editor and those of
 //! the engine through it, one registry, one gate, one catalogue. The bridge of the editor opens it
 //! on the thread of the host once the window holds the main track (the first call of a client finds
@@ -605,7 +605,7 @@ mod tests {
     }
 
     /// Calls of a terminal still waiting on the main track when the editor closes, a burst
-    /// longer than a boundary plays, are played on the session, not refused (core.md amendment
+    /// longer than a boundary plays, are played on the session, not refused (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment
     /// 68, point 6 (iv)): its last boundaries, as many as calls wait within
     /// `editor.engine_host.close_boundaries`, then the track closed, then the host told to stop.
     /// Fault caught: a track closed before its last boundaries, or after one boundary only, a

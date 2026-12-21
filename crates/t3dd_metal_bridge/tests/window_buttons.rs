@@ -133,7 +133,7 @@ mod apple {
     const ROW_BOTTOM: f64 = ROW.top_pt + ROW.height_pt;
 
     /// A row of the same height that ends lower (at 52 points): the one placed before the row of
-    /// the header when the header gets lower (presentation.md 15.13 (d)).
+    /// the header when the header gets lower (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 15.13 (d)).
     const ROW_ENDING_LOWER: SystemButtonsRow = SystemButtonsRow {
         top_pt: 12.0,
         ..ROW
@@ -402,7 +402,7 @@ mod apple {
     ];
 
     /// The plan of the giving back the tests drive the bridge with: the real one, of
-    /// `t3dd_platform` (presentation.md 16.17 (d)); it keeps what the bridge read, for a test that
+    /// `t3dd_platform` (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (d)); it keeps what the bridge read, for a test that
     /// judges the read itself.
     struct RealGiveBack {
         /// The plan of `t3dd_platform`.
@@ -430,7 +430,7 @@ mod apple {
 
     /// The windows the loop of events makes, the window it closes, the window it takes to full
     /// screen or out of it, the changes of focus it saw, the windows it saw destroyed, and the
-    /// count of the events at which a caller asks for the buttons again (presentation.md 15.4: a
+    /// count of the events at which a caller asks for the buttons again (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 15.4: a
     /// new size, a new scale, a new theme, the focus).
     #[derive(Default)]
     struct Windows {
@@ -813,7 +813,7 @@ mod apple {
         /// As [`Session::with_head`], `inside` given also weak references to the window's own
         /// close, minimize and zoom, read in full screen before the first call, while the head
         /// holds none of its own: once its buttons are in the content view, the search by kind
-        /// gives one of them (presentation.md 16.16 (a), the original buttons kept by the head).
+        /// gives one of them (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a), the original buttons kept by the head).
         /// Weak, so that the test never keeps them alive: a head whose references give nothing
         /// says so (`SystemButtonsGone`), the test does not hide it; `inside` loads them with
         /// [`loaded`] when it judges.
@@ -841,7 +841,7 @@ mod apple {
         /// A window of the tests of the exit, from `start`: the options of the editor's window, of
         /// [`SIZE`], maximized by winit at its making for [`Start::Maximized`]; laid out, and, when
         /// maximized, its frame still for [`FULL_SCREEN_STILL_TURNS`] turns, the end fact of an
-        /// animation of the system (presentation.md 16.17 (f), start (B)). Nothing touches its
+        /// animation of the system (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f), start (B)). Nothing touches its
         /// size or its place after (16.17 (c), rule (3)).
         fn started(&mut self, start: Start) -> Result<Made, String> {
             let (maximized, turns) = match start {
@@ -851,7 +851,7 @@ mod apple {
             self.open_still_for(editor_attributes(SIZE).with_maximized(maximized), turns)
         }
 
-        /// The click of a person on `button` of `made`, played (presentation.md 16.17 (f) 2): the
+        /// The click of a person on `button` of `made`, played (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 2): the
         /// left button pressed, then released, at the centre of the button, two events of the
         /// mouse made by AppKit with the number of our window and the time of the system, posted
         /// to the application in this turn; AppKit then runs them as a person's click: the event
@@ -899,7 +899,7 @@ mod apple {
         }
 
         /// The full screen of `made` left by `exit`, and its head followed as the service will
-        /// (presentation.md 16.6 and 16.17 (d)): at each turn of the loop, the state of winit and
+        /// (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.6 and 16.17 (d)): at each turn of the loop, the state of winit and
         /// the mask read; while the mask still says full screen, the head held again at each event
         /// of 15.4, on the mask; in the transition (winit says full screen, the mask no longer
         /// does) nothing called; at the « out » of winit (the first turn `fullscreen()` gives
@@ -987,7 +987,7 @@ mod apple {
         }
     }
 
-    /// How a test leaves the full screen (presentation.md 16.17 (f)).
+    /// How a test leaves the full screen (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f)).
     #[derive(Debug, Clone, Copy)]
     enum Exit {
         /// The click of a person on the head's green, played ([`Session::click`]).
@@ -1000,7 +1000,7 @@ mod apple {
         Command,
     }
 
-    /// Where a window of the tests of the exit starts from (presentation.md 16.17 (f)).
+    /// Where a window of the tests of the exit starts from (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f)).
     #[derive(Debug, Clone, Copy)]
     enum Start {
         /// Smaller than the screen.
@@ -1074,7 +1074,7 @@ mod apple {
             }
         }
 
-        /// The faults of the exit itself in presentation.md 16.17 (f) 1, each judged whatever the
+        /// The faults of the exit itself in docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 1, each judged whatever the
         /// others gave, since (f) and (g) share their posed fault: (f) a call made in the
         /// transition; a return to the full screen, or else the stop of (h) (5), which a return
         /// leaves unjudged ([`StatesSeen::back_in_or_stop_fault`]); (g) the three
@@ -1105,7 +1105,7 @@ mod apple {
     }
 
     /// What winit and the mask of a window said, turn after turn, through the full screen
-    /// (presentation.md 16.17 (f) 1 and 8): each change, the taking and the loss of the mask, the
+    /// (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 1 and 8): each change, the taking and the loss of the mask, the
     /// « out » of winit, and a return to the full screen after it.
     #[derive(Default)]
     struct StatesSeen {
@@ -1172,7 +1172,7 @@ mod apple {
                     .is_some_and(|&(_, _, winit, mask)| !winit && !mask)
         }
 
-        /// A return to the full screen (presentation.md 16.17 (f) 8): winit or the mask said the
+        /// A return to the full screen (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 8): winit or the mask said the
         /// full screen again after the « out » of winit, or the mask after its loss and before
         /// any « out » (the mask lost without « out »).
         fn back_in_fault(&self) -> Option<String> {
@@ -1197,7 +1197,7 @@ mod apple {
             self.back_in_fault().or_else(|| self.out_after_the_mask())
         }
 
-        /// The stop of presentation.md 16.17 (h) (5), one of its branches, judged once winit said
+        /// The stop of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (h) (5), one of its branches, judged once winit said
         /// the window out: red if the mask had not lost the full screen by that « out », or if the
         /// « out » came at the turn the mask lost it (the « out » would no longer be the end); not
         /// judged if the mask never took the full screen (the entry failed: the mask never said it).
@@ -1482,7 +1482,7 @@ mod apple {
 
     /// The window's own button behind `kept`, or the failure if AppKit let it go: the head's
     /// reference then gives nothing too, and the first call to see it answers
-    /// `Unheld { SystemButtonsGone }` (presentation.md 16.16 (a)). A test keeps only the weak
+    /// `Unheld { SystemButtonsGone }` (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a)). A test keeps only the weak
     /// reference and loads it when it judges, so that it never keeps the button alive.
     fn loaded(kept: &Weak<NSButton>) -> Result<Retained<NSButton>, String> {
         kept.load()
@@ -1570,7 +1570,7 @@ mod apple {
     }
 
     /// The place of the three buttons of the system of `window` (`standardWindowButton`), brought
-    /// to the window's coordinates, and whether each is in it (presentation.md 16.17 (f) 1 (g)).
+    /// to the window's coordinates, and whether each is in it (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 1 (g)).
     fn buttons_place(window: &NSWindow) -> Result<ButtonsPlace, String> {
         let buttons = buttons_of(window)?;
         Ok(ButtonsPlace {
@@ -1743,7 +1743,7 @@ mod apple {
     ///
     /// Close taken out of the bar: the container is not found; a valid row and a row lower than a
     /// button both answer `Unplaced { as_before: true }`, the plan judging the row on the reading,
-    /// after the search of the container (presentation.md 16.16 (a), the differences of order).
+    /// after the search of the container (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a), the differences of order).
     /// Minimize in the content: the container is found, and the low row is refused by the plan
     /// before the parent of the buttons is checked.
     ///
@@ -1914,7 +1914,7 @@ mod apple {
         frame.hitTest(NSPoint::new(left, window_height - down))
     }
 
-    /// presentation.md 15.13 (d): a row ending at 52 points placed, its place before kept and put
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 15.13 (d): a row ending at 52 points placed, its place before kept and put
     /// back, then the row of the header, ending at 46, placed in the same turn of the main thread,
     /// as the service does when the header gets lower. Red if the container read back is higher
     /// than the larger of its height of the system and 46 points, or if the hit test of the frame,
@@ -1960,7 +1960,7 @@ mod apple {
     /// A resizing by winit in [`RESIZE_STEPS`] steps, the call again after each, as on `Resized`
     /// during a drag of the corner: after each call, and once the window is laid out, the buttons
     /// are at the row. A note says how many of the calls wrote (a call that writes makes two
-    /// copies of a list of children, one that only reads makes one: presentation.md 15.13 (g)),
+    /// copies of a list of children, one that only reads makes one: docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 15.13 (g)),
     /// and how many times AppKit had laid the buttons out again before the call; then whether a
     /// call once the window is laid out, without a resizing, wrote.
     fn system_buttons_follow_after_resize(session: &mut Session) -> Ran {
@@ -2198,7 +2198,7 @@ mod apple {
         }
     }
 
-    /// `title_bar_guard_round_trip_exact` (presentation.md 16.16 (f)): on a window of a size that
+    /// `title_bar_guard_round_trip_exact` (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (f)): on a window of a size that
     /// is not a whole number of points, a placement whose putting back is not finite; the guard
     /// writes back the frames read before the first write, through the change of coordinates of
     /// every write, and the bridge compares the frames read back to them, to the bit. Red if the
@@ -2272,14 +2272,14 @@ mod apple {
 
     /// The view the hit test of the content view gives at the centre of `frame` (from the
     /// window's top-left corner), the point in the coordinates of the parent of the content view,
-    /// those of the window (presentation.md 16.4 step 8).
+    /// those of the window (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.4 step 8).
     fn hit_at_centre(window: &NSWindow, frame: &Rect) -> Result<Option<Retained<NSView>>, String> {
         let content = window.contentView().ok_or("no content view")?;
         let [across, down] = frame.centre();
         Ok(hit_at(&content, window.frame().size.height, across, down))
     }
 
-    /// presentation.md 16.10: out of full screen, the call answers `NotFullScreen`, on a window
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.10: out of full screen, the call answers `NotFullScreen`, on a window
     /// without decorations `NoButtons`; no head is held and no frame moved. Runs in hidden windows
     /// too. Red if an answer is another, a head is held, or a frame moved.
     fn full_screen_head_answers_out_of_full_screen(session: &mut Session) -> Ran {
@@ -2314,7 +2314,7 @@ mod apple {
         Ok(None)
     }
 
-    /// presentation.md 16.16 (a), the original buttons kept by the head: what the search of
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a), the original buttons kept by the head: what the search of
     /// AppKit for a button by its kind (`standardWindowButton`) gives, three states read one after
     /// the other, out of full screen. Case A: the window's own close in its place, a close made by
     /// the factory in the content view: the window's own. Case B: the window's own taken out of its
@@ -2374,7 +2374,7 @@ mod apple {
         Ok(None)
     }
 
-    /// presentation.md 16.10 and 16.15 (a): the band read out of full screen, then in it (shown
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.10 and 16.15 (a): the band read out of full screen, then in it (shown
     /// windows). Red if, out of full screen, the band says full screen, or the height of the menu
     /// bar shown is zero while the system says the menu bar is visible; then, judging the margin,
     /// first if the band does not say full screen, and on a screen with a housing of a camera (its
@@ -2435,7 +2435,7 @@ mod apple {
         Ok(None)
     }
 
-    /// presentation.md 16.10: in full screen and after the call, the three buttons made are in the
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.10: in full screen and after the call, the three buttons made are in the
     /// content view of our window, centred on the row to the tolerance, the first at the margin,
     /// at the gaps of the system; each takes the hit test of the content view at its centre. Red
     /// if one of those is not so.
@@ -2459,11 +2459,11 @@ mod apple {
         })
     }
 
-    /// presentation.md 16.10: the window that holds our close button in full screen (read before
-    /// the first call, while the head holds no button: presentation.md 16.16 (a)) is not ours, its
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.10: the window that holds our close button in full screen (read before
+    /// the first call, while the head holds no button: docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a)) is not ours, its
     /// content view hidden, and it ignores the mouse; the state says `Hidden`. A note says whether
     /// it existed at the call that follows the entry. Red if one of those is not so (the stop of
-    /// presentation.md 16.12 (a)).
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.12 (a)).
     fn full_screen_head_hides_the_bar(session: &mut Session) -> Ran {
         let made = session.editor_window(SIZE)?;
         session.with_head_and_originals(&made, |_, _, answer, originals| {
@@ -2484,10 +2484,10 @@ mod apple {
         })
     }
 
-    /// presentation.md 16.10: a second call, nothing changed, answers `wrote: false`, finds the
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.10: a second call, nothing changed, answers `wrote: false`, finds the
     /// bar and keeps it hidden (`Hidden`), and no frame of the buttons made moves. Red if it says
     /// it wrote, if the bar is another (the window's own buttons looked for by their kind at every
-    /// call: `InWindow`, presentation.md 16.16 (a)), or a frame moved. (Its allocations:
+    /// call: `InWindow`, docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a)), or a frame moved. (Its allocations:
     /// `full_screen_head_second_call_allocates_nothing`.)
     fn full_screen_head_second_call_writes_nothing(session: &mut Session) -> Ran {
         let (made, system) = session.editor_window_seen()?;
@@ -2547,7 +2547,7 @@ mod apple {
             .collect())
     }
 
-    /// presentation.md 16.16 (b) and (f): a view put above the buttons of a head held (as the
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (b) and (f): a view put above the buttons of a head held (as the
     /// surface recreated is); the real plan puts them above again, then the read back does not
     /// hold: the call answers `Unheld { OffTarget }`, the three buttons were above the cover at the
     /// read back, and the order of the children of the content view, read again, is the one of
@@ -2598,11 +2598,11 @@ mod apple {
         })
     }
 
-    /// presentation.md 16.10, 16.4 (costs): `read_menu_band` then a second `hold`, nothing changed,
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.10, 16.4 (costs): `read_menu_band` then a second `hold`, nothing changed,
     /// allocate nothing. Before the count is read, the answer measured is checked to be `Held {
     /// bar: Hidden, wrote: false }`: the path measured is the one of a bar found and compared to
     /// the one held, the window's own buttons read through the references the head keeps
-    /// (presentation.md 16.16 (a)). Red if the path is another, or if they allocate (a test of
+    /// (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a)). Red if the path is another, or if they allocate (a test of
     /// allocation, without debug assertions: the step `bridge-alloc`, with `--shown`).
     fn full_screen_head_second_call_allocates_nothing(session: &mut Session) -> Ran {
         let made = session.editor_window(SIZE)?;
@@ -2633,7 +2633,7 @@ mod apple {
         })
     }
 
-    /// presentation.md 16.10: after `show_full_screen_signs(…, true)`, close and zoom made are in
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.10: after `show_full_screen_signs(…, true)`, close and zoom made are in
     /// relief and minimize is not; after `false`, none is. The buttons are read by the hit test of
     /// the content view at their centres, the view given taken as a control by the safe
     /// conversion of `objc2`, never through the head. Red if one of those is not so. (The sign
@@ -2667,7 +2667,7 @@ mod apple {
         })
     }
 
-    /// presentation.md 16.10, 16.4 (costs): `show_full_screen_signs`, both ways, allocates
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.10, 16.4 (costs): `show_full_screen_signs`, both ways, allocates
     /// nothing. Red if it does (a test of allocation, without debug assertions: the step
     /// `bridge-alloc`, with `--shown`).
     fn full_screen_head_signs_allocate_nothing(session: &mut Session) -> Ran {
@@ -2689,15 +2689,15 @@ mod apple {
         })
     }
 
-    /// presentation.md 16.10: the head held, the window out of full screen, then the head given
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.10: the head held, the window out of full screen, then the head given
     /// back and the buttons of the system placed (F35). The window's own close is read in full
     /// screen before the first call, while the head holds no button, kept by a weak reference
-    /// only, and the bar through it (presentation.md 16.16 (a)). Red if the bar is not found while
-    /// the head holds (what is read said, presentation.md 16.12 (a)), if a button made is still in
+    /// only, and the bar through it (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a)). Red if the bar is not found while
+    /// the head holds (what is read said, docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.12 (a)), if a button made is still in
     /// a window, if the content view of the bar given back is still hidden, if a button of the
     /// window has a hidden ancestor, or if they are not at the row. Notes say whether, out of full
     /// screen and before the giving back, the hidden view came back with the bar into our window
-    /// (presentation.md 16.12 (f)), and whether close is still there.
+    /// (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.12 (f)), and whether close is still there.
     fn full_screen_head_given_back_then_system_buttons_back(session: &mut Session) -> Ran {
         let PlacedWindow { made, system, .. } = placed_window(session)?;
         let (head, buttons, close, bar_content) =
@@ -2753,7 +2753,7 @@ mod apple {
         Ok(None)
     }
 
-    /// presentation.md 16.17 (f) 1: one set of buttons, and the frame as the person left it, after
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 1: one set of buttons, and the frame as the person left it, after
     /// every exit from the full screen, and the three buttons where they were. For each start
     /// ([`Start`]) and each exit ([`Exit`]): the window laid out, the three buttons of the system
     /// placed by F35 on the row of the test and their place read; the frame read; the entry by
@@ -2918,7 +2918,7 @@ mod apple {
     /// window of the bar back on the screen.
     const NO_WINDOW_TO_PUT_AWAY: &str = "skipped: no window to put away";
 
-    /// presentation.md 16.17 (f) 3: the bar back after a putting away. Entry, the head held; exit
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 3: the bar back after a putting away. Entry, the head held; exit
     /// by the click (by `toggleFullScreen` if the click does not act, noted); the exit finished,
     /// before the giving back, the window of the bar held read on the screen or not; put back on
     /// it by the test if not (`orderFront`); then the head given back with the plan. Red if that
@@ -3006,7 +3006,7 @@ mod apple {
         Ok(None)
     }
 
-    /// presentation.md 16.17 (f) 4: in full screen, the head held then given back, as when
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 4: in full screen, the head held then given back, as when
     /// `hold_head` turns false: the plan takes nothing off the screen, and the bar gets its values.
     /// Red if the window of the bar was put away, or if its content view stays hidden; red too if
     /// the bridge did not read our window, in full screen (its mask), for the plan: the plan
@@ -3043,7 +3043,7 @@ mod apple {
         })
     }
 
-    /// presentation.md 16.17 (f) 7: the window of the bar left on the screen is put away. Exit by
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 7: the window of the bar left on the screen is put away. Exit by
     /// `toggleFullScreen`; the exit finished, before the giving back, the test puts the window of
     /// the bar held back on the screen (`orderFront`), the state the double set in the editor
     /// came from; then the head is given back with the plan. Red if the window was not put away,
@@ -3088,7 +3088,7 @@ mod apple {
         Ok(None)
     }
 
-    /// presentation.md 16.17 (d), (f) 6, on the real AppKit: a head dropped, without a plan, takes
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (d), (f) 6, on the real AppKit: a head dropped, without a plan, takes
     /// no window off the screen. Entry, the head held; exit by `toggleFullScreen`, the head still
     /// held; the exit finished, the test puts the window of the bar held back on the screen
     /// (`orderFront`), then drops the head. Red if that window is no longer on the screen. The test
@@ -3130,7 +3130,7 @@ mod apple {
         Ok(None)
     }
 
-    /// presentation.md 16.17 (f) 8: an exit asked during an entry is kept or sent, then sent again
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 8: an exit asked during an entry is kept or sent, then sent again
     /// until AppKit takes it. Three parts, each in both starts ([`Start`]): (a) the entry asked by
     /// `set_fullscreen(Some(Borderless(None)))`, as the command does, and the exit asked at the
     /// first pass that follows; (b) the entry by `toggleFullScreen`, sent from the loop (the way
@@ -3194,7 +3194,7 @@ mod apple {
         check!(faults.is_empty(), "{}", faults.join(", "))
     }
 
-    /// A part of presentation.md 16.17 (f) 8, run at the wait of each pass of the loop.
+    /// A part of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 8, run at the wait of each pass of the loop.
     trait Part {
         /// One pass of the loop, at its wait, inside it.
         fn turn(&mut self, made: &Made, handle: &WindowHandle<'_>, main: MainThreadMarker);
@@ -3233,12 +3233,12 @@ mod apple {
     /// The bound of the answer to an exit sent: past it, an exit the mask says not taken is sent
     /// again. The default of `system_ui.full_screen.exit_answer_wait_ms` (500 ms, nine times the
     /// longest loss of the mask seen after a sending, 56.5 ms), which the binary does not read: it
-    /// plays the caller with the defaults (presentation.md 16.17 (d) (i), (n) (1)).
+    /// plays the caller with the defaults (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (d) (i), (n) (1)).
     const EXIT_ANSWER_WAIT: Duration = Duration::from_millis(500);
 
     /// The span the resendings of an exit cover after its first sending. The default of
     /// `system_ui.full_screen.exit_resend_span_ms` (2 s, twice the second a change of space lasts
-    /// by what winit writes), which the binary does not read (presentation.md 16.17 (n) (2)).
+    /// by what winit writes), which the binary does not read (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (n) (2)).
     const EXIT_RESEND_SPAN: Duration = Duration::from_secs(2);
 
     /// The resendings an exit may have, fixed at its first sending: [`EXIT_RESEND_SPAN`] over
@@ -3256,11 +3256,11 @@ mod apple {
     /// A resending, past the bound of the sending before.
     const BY_RESENDING: &str = "a resending";
     /// The second request, which never sends: a sending it made is a fault ([`KeptExit::faults`]).
-    /// The label a fault posed by hand on the second request carries (presentation.md 16.17 (f) 8):
+    /// The label a fault posed by hand on the second request carries (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 8):
     /// the caller of this test never sends with it.
     const BY_SECOND_REQUEST: &str = "the second request";
 
-    /// How the window enters the full screen in the parts (a) and (b) of presentation.md
+    /// How the window enters the full screen in the parts (a) and (b) of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md
     /// 16.17 (f) 8.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Entry {
@@ -3295,7 +3295,7 @@ mod apple {
     }
 
     /// The caller of the parts (a) and (b) of [`full_screen_exit_asked_during_the_entry_is_kept`],
-    /// at the wait of each pass of the loop, as the service and the editor (presentation.md
+    /// at the wait of each pass of the loop, as the service and the editor (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md
     /// 16.17 (d) and (n)): the entry asked at the first pass, by `entry`; the exit asked at the
     /// first pass that follows in (a), at the first pass winit says the window in full screen in
     /// (b); the request kept if the window is in the transition (winit says full screen, the mask
@@ -3500,7 +3500,7 @@ mod apple {
             }
         }
 
-        /// In (b), what the entry sent showed of the gap of presentation.md 16.17 (n) (7): winit
+        /// In (b), what the entry sent showed of the gap of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (n) (7): winit
         /// saying the full screen already in the sending, or the passes of the loop between the
         /// sending and the first pass winit says it; and the mask saying the entry before winit,
         /// which goes back to the architect.
@@ -3684,7 +3684,7 @@ mod apple {
     }
 
     /// The part (c) of [`full_screen_exit_asked_during_the_entry_is_kept`], the resending at the
-    /// start of an exit of AppKit (presentation.md 16.17 (f) 8 (c), (n), the second written
+    /// start of an exit of AppKit (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 8 (c), (n), the second written
     /// limit): the window in full screen, its entry done; at the first pass, an exit launched by
     /// `toggleFullScreen`, as a person by the menu, and in the same call, right after it, the mask
     /// read, then, if it still says the full screen, `leave_full_screen` called, as a resending
@@ -3796,7 +3796,7 @@ mod apple {
         /// The faults of the part (`settled` as in [`KeptExit::faults`]): a return to the full
         /// screen, or the stop (h) (5); the window not out and still within
         /// [`FULL_SCREEN_SETTLE_LIMIT`]. A red here reads « possible, not proved on the way of the
-        /// person », with the mask at the first pass after (presentation.md 16.17 (h) (9)).
+        /// person », with the mask at the first pass after (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (h) (9)).
         fn faults(&self, settled: bool) -> Vec<String> {
             let mut faults: Vec<String> = self.states.back_in_or_stop_fault().into_iter().collect();
             if !settled && self.states.back_in.is_none() {
@@ -3807,7 +3807,7 @@ mod apple {
         }
     }
 
-    /// presentation.md 16.17 (f) 9, its part on the real AppKit: `leave_full_screen` never enters
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 9, its part on the real AppKit: `leave_full_screen` never enters
     /// the full screen. Out of it, it answers `false`, and after [`FULL_SCREEN_STILL_TURNS`] turns
     /// neither the mask nor winit says the window in full screen; in it, it answers `true`, and
     /// the window leaves it (winit and the mask out within [`FULL_SCREEN_SETTLE_LIMIT`]). Each call
@@ -3848,7 +3848,7 @@ mod apple {
         Ok(None)
     }
 
-    /// The close the test of the head given back after a close stands on (presentation.md
+    /// The close the test of the head given back after a close stands on (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md
     /// 16.15 (b): the window closed by winit until `Destroyed`), with three buttons made by the
     /// factory in its content view and held by strong references, as a head holds its own: a
     /// window closed by [`Session::close`] gives its `Destroyed` to the loop, and once the pool of
@@ -3893,7 +3893,7 @@ mod apple {
         Ok(buttons)
     }
 
-    /// presentation.md 16.15 (b): the head held in full screen, the window closed by winit until
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.15 (b): the head held in full screen, the window closed by winit until
     /// `Destroyed` ([`Session::close`]), then the head given back, which takes no window. Red if
     /// the giving back panics (the runner says so) or brings the binary down. The window is made,
     /// held and closed in a pool drained before the giving back, so that what the test's own calls
@@ -3960,7 +3960,7 @@ mod apple {
 
     /// The window that holds our close button, if it is not ours (the detached bar of the full
     /// screen), and its content view; close looked for by its kind, which gives the window's own
-    /// only while no button of a head is in the content view (presentation.md 16.16 (a)).
+    /// only while no button of a head is in the content view (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a)).
     fn detached_bar(window: &NSWindow) -> Option<(Retained<NSWindow>, Retained<NSView>)> {
         let close = window.standardWindowButton(NSWindowButton::CloseButton)?;
         bar_of(window, &close).ok()
@@ -3991,7 +3991,7 @@ mod apple {
     /// buttons are judged. A bar replaced in part between two calls is proven without a window:
     /// on the double (`replaced_in_part_then_given_back_gives_each_part_its_value`), on the real
     /// runtime of Objective-C (`weak_reference_still_gives_only_its_object`), and by the plan
-    /// (presentation.md 16.16, the bar replaced in part).
+    /// (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16, the bar replaced in part).
     fn full_screen_head_dropped_gives_back_all_the_same(session: &mut Session) -> Ran {
         let made = session.editor_window(SIZE)?;
         let side = seen(&made.appkit)?.side();
@@ -4032,12 +4032,12 @@ mod apple {
         )
     }
 
-    /// presentation.md 16.10: close and zoom made have an action, minimize made is greyed, and our
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.10: close and zoom made have an action, minimize made is greyed, and our
     /// window answers the action of close and of zoom (without a target, the action goes up from
     /// our view, the first responder, to the window). Notes say the names of the actions, whether
     /// the factory gave a target, and whether each action is the one of the button of the window of
     /// the same rank, read in full screen before the first call, while the head holds no button
-    /// (presentation.md 16.16 (a)). Red if one of those is not so: the stop of presentation.md
+    /// (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a)). Red if one of those is not so: the stop of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md
     /// 16.12 (c); red too if a button of the window so read is one of the head's (compared by
     /// address). The click itself is looked at by hand.
     fn full_screen_head_buttons_act(session: &mut Session) -> Ran {
@@ -4148,7 +4148,7 @@ mod apple {
     }
 
     /// The head of the notes of a run in shown windows, so that each journal of a pass says what
-    /// ran (presentation.md 16.17 (n)): the commit of the tree of the crate and the count of the
+    /// ran (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (n)): the commit of the tree of the crate and the count of the
     /// files changed in what the test is built from (the crate, its test dependency
     /// `t3dd_platform`, the manifest, the lock, the toolchain and the cargo configuration of the
     /// workspace: a fault posed by hand shows there), the machine (its model, its processor, the

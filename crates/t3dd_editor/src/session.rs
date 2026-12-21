@@ -1205,7 +1205,7 @@ pub(crate) struct StepRate {
 }
 
 /// The engine's registry of commands, and what the boundary of its main track keeps: the window
-/// calls through it. **One registry in the process** (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3; core.md
+/// calls through it. **One registry in the process** (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3; docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
 /// amendment 68): the registry of the host of the engine, which inscribed the commands of the
 /// editor, its main track held by the window; without a host (D11), the editor's own, made here
 /// with the commands of the editor and the engine's own, and no entry point: a terminal reaches it
@@ -1394,7 +1394,7 @@ impl Host {
     }
 
     /// Whether the registry resolves the reference `name` to a command it holds, as the interface
-    /// resolves its bindings (`commandes.md` §3.10).
+    /// resolves its bindings (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §3.10).
     #[cfg(test)]
     pub(crate) fn resolves(&self, name: &'static str) -> bool {
         self.registry

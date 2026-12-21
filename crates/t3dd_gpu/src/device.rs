@@ -272,14 +272,14 @@ impl GpuDevice {
 
     /// The images in flight its rings were reserved for as it opened
     /// (`gpu.images_in_flight_capacity`): a caller keeps at most one fewer in flight, the one
-    /// left being the image recorded (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (h); `presentation.md`
+    /// left being the image recorded (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (h); `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`
     /// §9, `present.images_in_flight`).
     pub fn images_in_flight_capacity(&self) -> u32 {
         self.in_flight_capacity
     }
 
     /// Whether its adapter drives the display `display`, by the identifier the system gives the
-    /// display (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`; `presentation.md` §3.8, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`): asked
+    /// display (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`; `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` §3.8, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`): asked
     /// of the realization where its API answers display by display (Metal), else read in the
     /// displays the listing gave; `None` when neither says. Off the image: when a surface is
     /// made, a call to the system under Metal.

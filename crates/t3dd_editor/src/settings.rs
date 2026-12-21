@@ -654,7 +654,7 @@ pub(crate) struct PresentSettings {
 
     /// The sendings again an update of the screen read past its deadline still gets when the
     /// queue is busy (another window submitting at the same moment): the screen shows its image
-    /// at its next update at worst, so it is not put off at the first refusal (editeur.md,
+    /// at its next update at worst, so it is not put off at the first refusal (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md,
     /// amendments 5 and 6). Each follows a wait of the thread, asleep, ended by the window that
     /// gives the token back, or at `busy_wait_most_us` at the latest.
     #[reflect(range(0..=1000), unit = "count(sendings)", editor(title = "Sendings again of a late image", category = "rendering"))]
@@ -668,7 +668,7 @@ pub(crate) struct PresentSettings {
     /// microseconds, when another window holds it: the thread waits parked, woken by the window
     /// that gives the token back, and sends again at this bound at the latest (a holder that wakes
     /// nobody), or at the deadline of its image if it comes first; past that deadline, each of the
-    /// late sendings again of an update read late waits this bound at most (editeur.md, amendment
+    /// late sendings again of an update read late waits this bound at most (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, amendment
     /// 6).
     #[reflect(range(50..=100_000), unit = "us", editor(title = "Longest wait for the queue", category = "rendering"))]
     #[setting(default = 2000, machine = none,
@@ -957,7 +957,7 @@ pub(crate) enum BandFillChoice {
 }
 
 /// The head of the window in the full screen of the system (`system_ui.full_screen.*`,
-/// presentation.md 16.7 and 16.17), served by the editor until the service of the system of the
+/// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.7 and 16.17), served by the editor until the service of the system of the
 /// engine serves it, which then declares this set, one name; the command line is one of their
 /// sources (`--hold-head`, `--reserve-menu-band`, `--hover-signs`, `--band-fill`,
 /// `--exit-answer-wait`, `--exit-resend-span`).
@@ -1030,7 +1030,7 @@ pub(crate) struct FullScreenSettings {
 pub(crate) struct SystemButtonsSettings {
     /// The calls the pointer may make, crossing the top of the header while the detached bar of
     /// the full screen is not hidden yet, before the full screen is left or a new row is asked:
-    /// one going up, one coming down (presentation.md 16.6).
+    /// one going up, one coming down (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.6).
     #[reflect(range(0..=16), unit = "count(calls)", editor(title = "Calls of the pointer at the top", category = "general"))]
     #[setting(default = 2, machine = none,
               origin = "reasoning: the rule of presentation.md 16.6, one call going up, one coming down",

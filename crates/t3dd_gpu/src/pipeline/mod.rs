@@ -4,7 +4,7 @@
 //!
 //! - **`create_pipeline` gives a handle at once**, `Pending`; the creation runs off the image as
 //!   an **indivisible step** of a work of the background of the module `gpu` (`JobTraits {
-//!   indivisible: true, blocking: false }`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, `core.md` amendment
+//!   indivisible: true, blocking: false }`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
 //!   86): the workers of service take it, never a worker of an image. It ends `Ready` or `Failed
 //!   { error }`, never fatal. Every API takes the same road (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7): Metal 4 and
 //!   Metal 3 too, until a measure keeps their asynchronous form (line 6 (c)), Vulkan after its
@@ -724,7 +724,7 @@ impl PipelineShared {
             blocking: false,
             indivisible: true,
             // A creation is a step of preparation: during a window of preparation, the helpers
-            // of preparation take it besides the workers of service (`ordonnanceur.md`
+            // of preparation take it besides the workers of service (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
             // `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` point 4 (a), `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1).
             preparation: true,
         }

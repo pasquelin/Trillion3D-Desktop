@@ -16,7 +16,7 @@ use crate::error::ShaderError;
 use crate::recipe::{AxisValues, Need, OwnerKey, PipelineQuality};
 use crate::system::ShaderSystem;
 
-/// `shader_gate_opens_without_polling` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1, `shaders-et-pipelines.md` amendment
+/// `shader_gate_opens_without_polling` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1, `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` amendment
 /// 3 point 15): the gate opens on the ends the layer gives, one at a time as `in_flight` allows;
 /// a point of service given no end reads no creation, so that a creation ended but not told
 /// leaves the gate as it is. Fault seen failing: a point of service that reads every creation in
@@ -228,7 +228,7 @@ fn a_table_smaller_than_the_inventory_ends_the_loading() {
     });
 }
 
-/// `trim_gives_back_unowned_pipelines` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2, `shaders-et-pipelines.md` amendment
+/// `trim_gives_back_unowned_pipelines` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2, `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` amendment
 /// 4): `shader.trim` forgets the specialized pipelines no owner asks and no entry of a loaded
 /// inventory names; an owned one, one the inventory prepared, and the fallbacks of a loaded recipe
 /// stay. A pipeline forgotten stays with the layer, drawn, until a table that no longer names it

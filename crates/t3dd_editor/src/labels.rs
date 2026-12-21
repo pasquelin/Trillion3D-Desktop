@@ -5708,7 +5708,7 @@ mod tests {
     ];
 
     /// Fixed (structure): the explanations that say a unit in words, each with its reason: their
-    /// field cannot write it, or the unit is what the setting is (amendment 18 of editeur.md).
+    /// field cannot write it, or the unit is what the setting is (amendment 18 of docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md).
     const UNITS_IN_WORDS: [(Label, &str); 5] = [
         (
             Label::RowFlySpeedHelp,
@@ -6134,7 +6134,7 @@ mod tests {
     }
 
     /// The list at the end of the bar of the palette is named with the web editor's word, the one
-    /// the test of that list of the controls shows (« Catégorie »; lot E1b, editeur.md amendment
+    /// the test of that list of the controls shows (« Catégorie »; lot E1b, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md amendment
     /// 2, point 3.4).
     #[test]
     fn the_list_of_the_categories_bears_the_web_editor_s_word() {

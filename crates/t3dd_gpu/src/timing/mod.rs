@@ -1378,7 +1378,7 @@ impl GpuDevice {
     /// output. Never for a reader of each image (the clock of presentation, the dispatcher, the
     /// budget of the effects): such a reader takes the image of its own output, read a bounded
     /// number of times, as `image_gpu_ns` does, written with the lot that calls it (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/015-gpu-temps-gpu-marqueurs-diagnostic-en.md`
-    /// of `gpu.md`, lines 4 and 9 (c)).
+    /// of `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, lines 4 and 9 (c)).
     pub(crate) fn last_image_gpu_time(&self) -> Option<GpuImageTime> {
         self.timing.last_image()
     }

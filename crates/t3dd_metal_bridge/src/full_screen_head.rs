@@ -192,7 +192,7 @@ pub struct FullScreenHead {
 }
 
 /// What a head holds of the buttons: the three it made, and the references it keeps to the
-/// window's own (presentation.md 16.16 (a)). The window's own are looked for by their kind only by
+/// window's own (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a)). The window's own are looked for by their kind only by
 /// the call that makes the head's: once the head's are in the content view, that search gives one
 /// of them. Every call after reads the window's own through these references.
 #[cfg(target_os = "macos")]
@@ -227,7 +227,7 @@ struct FoundBar<C, W> {
     window: W,
 }
 
-/// What the guard on close found of the detached bar (presentation.md 16.3 (a)): its parts, or why
+/// What the guard on close found of the detached bar (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.3 (a)): its parts, or why
 /// there are none. The side of a call lends it as it is; its values are read by [`read_bar`].
 #[cfg(target_os = "macos")]
 enum BarGuard<F> {
@@ -251,7 +251,7 @@ impl<F> BarGuard<F> {
 }
 
 /// One part of a detached bar, by its type: its content view or its window, as AppKit has them, or
-/// as the double of the tests does (presentation.md 16.16, the bar replaced in part). The matching
+/// as the double of the tests does (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16, the bar replaced in part). The matching
 /// of the parts is written once, with these five gestures ([`read_bar`], [`bar_held`],
 /// [`write_bar`], [`keep_bar`], [`give_bar_back`]): the side of a call chooses no part, no field and
 /// no value, neither to write nor to read.
@@ -272,7 +272,7 @@ trait BarPart {
 }
 
 /// A part of a detached bar as AppKit has it, and its two messages, one to read its value and one
-/// to write it (presentation.md 16.16, the bar replaced in part): a content view is hidden, a window
+/// to write it (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16, the bar replaced in part): a content view is hidden, a window
 /// ignores the mouse.
 #[cfg(target_os = "macos")]
 trait AppKitPart: Message {
@@ -436,7 +436,7 @@ pub fn read_menu_band(
     }
 }
 
-/// Holds the head of `window` in full screen where `plan` says (F36; presentation.md 16.4 and
+/// Holds the head of `window` in full screen where `plan` says (F36; docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.4 and
 /// 16.16 (a)).
 ///
 /// In order, on the main thread: `plan` judged alone (false: `gpu.surface.button_row_invalid`,
@@ -500,7 +500,7 @@ pub fn hold_full_screen_head(
     }
 }
 
-/// Gives back what `head` holds, as `plan` orders (presentation.md 16.4 and 16.17 (d)), in one
+/// Gives back what `head` holds, as `plan` orders (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.4 and 16.17 (d)), in one
 /// call: every read first (our window, the one of the head's close, and its style; the window of
 /// the bar held, ours or not, on the screen or not; the window the content view of that bar is in
 /// now); the order of `plan`; the window of the bar held taken off the screen if it orders so,
@@ -532,7 +532,7 @@ pub fn release_full_screen_head(
 }
 
 /// Leaves the full screen of the system of `window` by the message of the menu and of the keys of
-/// AppKit (presentation.md 16.17 (d), when an exit ends): if the style of the window has the full
+/// AppKit (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (d), when an exit ends): if the style of the window has the full
 /// screen, `toggleFullScreen` sent to it, and `true`; otherwise nothing, and `false` (sent out of
 /// the full screen, the message would enter it). An exit so asked is one of AppKit: winit says the
 /// window out of the full screen only at the end of its animation. A view without a window, and a
@@ -657,7 +657,7 @@ fn band_of(tops: &Tops, reported: f64, safe_top_pt: f64, scale: f64) -> MenuBand
 }
 
 /// What [`release_full_screen_head`] reads and writes: the giving back driven by a plan
-/// (presentation.md 16.17 (d)), as AppKit has it or as the double of the tests.
+/// (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (d)), as AppKit has it or as the double of the tests.
 #[cfg(target_os = "macos")]
 trait GiveBackSide {
     /// Every read of the giving back, before any write.
@@ -759,7 +759,7 @@ impl GiveBackSide for AppKitGiveBack {
 }
 
 /// A head dropped gives back what it still holds, as [`release_full_screen_head`] does, without a
-/// plan: its buttons out of their view, then its bar given its values (presentation.md 16.3:
+/// plan: its buttons out of their view, then its bar given its values (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.3:
 /// everything is given back at the exit); it reads nothing and takes no window off the screen
 /// (16.17 (d)); the references to the window's own buttons go with it. On the main thread: the
 /// head is neither `Send` nor `Sync`.
@@ -794,7 +794,7 @@ trait HeadWindow {
     ) -> Option<[<Self::Side as HeadSide>::Original; BUTTONS]>;
     /// The side of the call, with the window's own buttons: close hidden, the answer of a window
     /// that has no head to hold; then the rest of what is found, the bar by the guard on close
-    /// (presentation.md 16.3 (a)).
+    /// (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.3 (a)).
     fn adopt(
         self,
         originals: [<Self::Side as HeadSide>::Original; BUTTONS],
@@ -885,7 +885,7 @@ fn state_of(bar: DetachedBarReading) -> BarState {
 #[cfg(target_os = "macos")]
 type HeldBy<S> = HeadHeld<<S as HeadSide>::Button, <S as HeadSide>::Kept>;
 
-/// The steps of presentation.md 16.16 (a) for F36: `plan` judged alone, before anything is read;
+/// The steps of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a) for F36: `plan` judged alone, before anything is read;
 /// the window found (or the answer of a window that has no head to hold); its own buttons, looked
 /// for by their kind if the head lends none of its own (one missing: no buttons), through the
 /// references the head keeps if it does (one giving nothing: not held, nothing else read): the
@@ -939,7 +939,7 @@ fn drive<W: HeadWindow>(
     (answer, made)
 }
 
-/// The steps of presentation.md 16.16 (a) for F36 once the buttons are lent or `made`, `bar` being
+/// The steps of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a) for F36 once the buttons are lent or `made`, `bar` being
 /// the bar found as read: every other read, the first step of the plan, the guard of the values to
 /// write, the ranks, the writes under the guard that undoes them, the read back judged by the
 /// plan, and, once held, the parts of the bar held the plan gives back given back and the bar
@@ -1173,7 +1173,7 @@ struct AppKitHead<'h> {
     held_bar: &'h mut Option<AppKitBar>,
 }
 
-/// Our window in full screen, found by steps 2 and 3 of presentation.md 16.4, before its own
+/// Our window in full screen, found by steps 2 and 3 of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.4, before its own
 /// buttons are read: the window, its style, and the slot of the bar the head holds, lent to the
 /// call.
 #[cfg(target_os = "macos")]
@@ -1228,7 +1228,7 @@ impl<'h> HeadWindow for AppKitWindow<'h> {
         Some([close, minimize, zoom])
     }
 
-    /// Steps 3 to 5 of presentation.md 16.4: close hidden, its content view, the detached bar by
+    /// Steps 3 to 5 of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.4: close hidden, its content view, the detached bar by
     /// the guard on close (16.3 (a)), its parts only, the size of the window. Only reads.
     fn adopt(self, originals: [Retained<NSButton>; BUTTONS]) -> Result<AppKitHead<'h>, HeadAnswer> {
         let close = &originals[CLOSE];
@@ -1323,7 +1323,7 @@ impl HeadSide for AppKitHead<'_> {
 
     /// The point is the centre of `frame` in the window's coordinates: the coordinates of the
     /// parent of the content view, the frame of the window, which covers it from its origin
-    /// (presentation.md 16.4 step 8, to be checked by 16.12 (k)). A view is a descendant of
+    /// (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.4 step 8, to be checked by 16.12 (k)). A view is a descendant of
     /// itself: the button hit, or a view within it, both answer yes.
     fn hits(&self, button: &Retained<NSButton>, frame: &Rect) -> bool {
         let [across, down] = frame.centre();
@@ -1516,7 +1516,7 @@ mod tests {
     /// Our window in full screen: buttons that may refuse to move, a factory that may refuse, the
     /// bar the window's own close is in (its window and content view) or the reason none is found.
     ///
-    /// Its search by kind does what AppKit does (presentation.md 16.16 (a), the original buttons
+    /// Its search by kind does what AppKit does (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a), the original buttons
     /// kept by the head): the window's own button while it is in our window (case A); a button of
     /// the head of that kind once it is in the content view and the window's own is out of our
     /// window (case C); the window's own, out of our window, while no button of the head is there
@@ -2078,7 +2078,7 @@ mod tests {
         assert_eq!(after.held, Some((FIRST, SECOND, SHOWN)));
     }
 
-    /// `replaced_in_part_then_given_back_gives_each_part_its_value` (presentation.md 16.16, the bar
+    /// `replaced_in_part_then_given_back_gives_each_part_its_value` (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16, the bar
     /// replaced in part), in two cases: (a) the content view replaced in the same window, (b) the
     /// same content view in another window. A first call holds and hides the bar; the double
     /// replaces the part; the second call, whose plan gives what the plan of the caller gives (the
@@ -2209,7 +2209,7 @@ mod tests {
         }
     }
 
-    /// `weak_reference_still_gives_only_its_object` (presentation.md 16.16, the bar replaced in
+    /// `weak_reference_still_gives_only_its_object` (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16, the bar replaced in
     /// part): on the real runtime of Objective-C, with no window and off the main thread, a weak
     /// reference gives its own object, not another object alive, and nothing once its object is
     /// freed. The comparison a part of AppKit is matched with (its gesture `kept_as`), and the one
@@ -2297,7 +2297,7 @@ mod tests {
         (answer, done)
     }
 
-    /// presentation.md 16.17 (d), (f) 6: the giving back reads everything first, puts the window
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (d), (f) 6: the giving back reads everything first, puts the window
     /// of the bar away only on the plan's order, before anything else is written, never when that
     /// window, as read, is ours or gone (the order refused, and said), always removes the buttons
     /// and gives the values back, and tells where the content view was. Red if a window is put
@@ -2351,7 +2351,7 @@ mod tests {
         }
     }
 
-    /// presentation.md 16.17 (f) 9, its part of the kind of the window: a handle of another kind
+    /// docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.17 (f) 9, its part of the kind of the window: a handle of another kind
     /// than AppKit (the web; UIKit, under macOS) is refused, `gpu.surface.window_kind_unsupported`,
     /// before any message: the part of AppKit, which sends them, never runs; a handle of AppKit
     /// runs it. Red if the refusal is removed.

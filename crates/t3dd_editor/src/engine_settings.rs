@@ -79,7 +79,7 @@ pub(crate) const LEFT_OUT: [(&str, &str); 13] = [
 
 /// Why the sets of the tool `t3dd_project` are left out: a tool no host links (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md
 /// §3.2), which the editor does not link either; its sets wait for their declaration in a crate a
-/// host links (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.14, the demand to core.md of §13.5).
+/// host links (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.14, the demand to docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md of §13.5).
 #[cfg(test)]
 const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host links: they wait \
                                 for a crate a host links (docs/design/editeur.md §3.14)";
@@ -5327,7 +5327,7 @@ mod tests {
 
     /// The bounds of the caches of the text are bounds of the memory of the machine, not a taste
     /// of the person: one value for the whole host (the workstation), in a section of their own,
-    /// « Mémoire du texte » (`text_memory`), not among the colours of the appearance (editeur.md
+    /// « Mémoire du texte » (`text_memory`), not among the colours of the appearance (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md
     /// amendment 2, point 2).
     #[test]
     fn the_bounds_of_the_caches_of_the_text_are_the_workstation_s_in_a_section_of_their_own() {

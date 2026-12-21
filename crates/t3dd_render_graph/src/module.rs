@@ -78,7 +78,7 @@ pub static MODULE: RenderGraphModule = RenderGraphModule;
 pub struct RenderGraphModule;
 
 /// What reads the footprints of a device for the module, a frozen value shared by every
-/// compilation in flight: none yet (`gpu.md` demand G6, in amendment 1 of `render-graph.md`); a
+/// compilation in flight: none yet (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` demand G6, in amendment 1 of `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`); a
 /// form that holds a resource of its own is refused by its budget, and said, until the device
 /// gives them.
 fn device_footprints() -> Arc<dyn FootprintSource + Send + Sync> {

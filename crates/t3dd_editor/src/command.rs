@@ -8031,7 +8031,7 @@ mod tests {
         assert_eq!(view(&session), asked, "nothing asked");
     }
 
-    /// The interior parity (`commandes.md` §3.10, `009-editeur`):
+    /// The interior parity (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §3.10, `009-editeur`):
     /// every binding of the interface names a command the registry holds, by the constant of
     /// its command (`REF`): each row of the menus of the system, each key and each action a key
     /// plays, each kind of action (the buttons, the bars of the view, the menus of a right click,

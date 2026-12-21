@@ -67,7 +67,7 @@ pub use record::{
 };
 pub use version::VersionCell;
 
-// The crate of the module `gpu`, which `requires = ["gpu"]` asks as a dependency (`core.md`
+// The crate of the module `gpu`, which `requires = ["gpu"]` asks as a dependency (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 // §3.6): linked, its code reached through `t3dd_gpu`.
 use t3dd_gpu_module as _;
 

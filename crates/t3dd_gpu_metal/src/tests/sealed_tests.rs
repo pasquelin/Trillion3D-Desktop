@@ -557,7 +557,7 @@ fn a_pipeline_outside_its_pass_is_skipped() {
 }
 
 /// `draw_on_a_pipeline_not_ready_is_refused` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8 (d);
-/// `shaders-et-pipelines.md` G-S2): a pipeline is posed only once ready. A creation asked before
+/// `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` G-S2): a pipeline is posed only once ready. A creation asked before
 /// the creations of the device are armed fails (`gpu.path_blocked`); one asked once they are made
 /// by hand waits for its step (pending); the pose of either is refused at its recording
 /// (`gpu.pipeline_not_ready`), nothing recorded. Once its step ran, the pending one is ready and

@@ -467,7 +467,7 @@ impl WatchShared {
 /// raised by a guard that lowers it as it falls (`WatcherHold`, or the tests' `Lift`), so a
 /// test that fails, panics or returns early never leaves it raised; its bound of last resort is
 /// `TEST_RUN_LIMIT`, above every wait of the tests (`test_support::TEST_DEVICE_WAIT_LIMIT`,
-/// `TEST_WAIT_LIMIT`), so it never lets go by itself before the test saw what it must (core.md
+/// `TEST_WAIT_LIMIT`), so it never lets go by itself before the test saw what it must (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
 /// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` point 2).
 #[cfg(test)]
 fn hold_while(hold: &AtomicBool, held: &AtomicBool) {

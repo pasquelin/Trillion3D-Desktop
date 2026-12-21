@@ -10,7 +10,7 @@
 //! on the main thread before its window closes. An output whose thread fails starts again, a
 //! bounded number of times.
 
-// The crate of the module `gpu`, which `requires = ["gpu"]` asks as a dependency (gpu.md
+// The crate of the module `gpu`, which `requires = ["gpu"]` asks as a dependency (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
 // amendment 10 line 28): linked, its code reached through `t3dd_gpu`.
 use t3dd_gpu_module as _;
 

@@ -1,4 +1,4 @@
-//! The module `gpu`: what makes the layer a feature a project chooses (`gpu.md` §3.3). It declares
+//! The module `gpu`: what makes the layer a feature a project chooses (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.3). It declares
 //! its settings, its codes and the capability `gpu`; its preparation, off the frame, makes the
 //! system on a realization of the binary, chooses an adapter and opens the device; its
 //! installation places the state its commands read; its stop gives everything back.

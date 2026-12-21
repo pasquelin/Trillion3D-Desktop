@@ -1828,7 +1828,7 @@ fn scheduler_with(
     )?)
 }
 
-/// `the_device_opens_on_its_thread_at_its_class` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` of gpu.md): on a machine of one
+/// `the_device_opens_on_its_thread_at_its_class` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` of docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md): on a machine of one
 /// level and without a waited worker, on purpose (the scheduler of the tests has none), the
 /// preparation is played by a worker of service, as when no waited worker is free; the device opens on the thread `t3dd-gpu-open`, at the higher
 /// of `task.waited_class` and the class of that worker, where the class reads back: a worker at
@@ -1870,7 +1870,7 @@ fn the_device_opens_on_its_thread_at_its_class() -> Outcome {
 /// watcher opened before that place is given back would be seen.
 const OPENINGS: usize = 64;
 
-/// `the_thread_that_opens_gives_its_place_back_before_the_watcher` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` of gpu.md):
+/// `the_thread_that_opens_gives_its_place_back_before_the_watcher` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` of docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md):
 /// one dedicated thread allowed, each preparation opens the device on its thread, then starts
 /// the watcher of the device: the watcher always finds the place given back. The window it
 /// guards is a few instructions: without the wait for the end, it was not seen failing in three
@@ -1901,7 +1901,7 @@ fn the_thread_that_opens_gives_its_place_back_before_the_watcher() -> Outcome {
     Ok(())
 }
 
-/// `a_panic_while_the_device_opens_interrupts_the_preparation` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` of gpu.md): the
+/// `a_panic_while_the_device_opens_interrupts_the_preparation` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` of docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md): the
 /// making of the realization panics on the thread that opens the device; the preparation gives
 /// « interrupted », as a panic on its own thread does, and the start fails naming it.
 #[test]
