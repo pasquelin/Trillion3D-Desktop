@@ -493,6 +493,14 @@ impl DocumentHistory {
         }
     }
 
+    /// The newest applied steps, as long as the call `invocation` made them, newest first.
+    fn newest_of(&self, invocation: InvocationId) -> impl Iterator<Item = &Step> {
+        self.steps
+            .range(..self.applied)
+            .rev()
+            .take_while(move |step| step.invocation == invocation)
+    }
+
     /// `step` left the document halfway, or went on: what was saved halfway is no more.
     fn stays_halfway(&mut self, step: StepNumber) {
         if !self.halfway.contains(&step) {
@@ -728,11 +736,8 @@ impl HistoryFailed {
                 .iter()
                 .rev()
                 .find(|(other, _)| other == document)
-                .map_or(0, |(_, step)| step.0);
-            let comma = if rank == 0 { "" } else { "," };
-            text.push_str(&format!(
-                "{comma} document {document} down to step {oldest}"
-            ));
+                .map_or(StepNumber(0), |(_, step)| *step);
+            name_document(&mut text, rank == 0, *document, oldest);
         }
         error.0.message = ErrorMessage::built(stopped, text, Vec::new());
         error
@@ -749,8 +754,8 @@ pub(crate) static STOPPED_BEFORE_ITS_END: MessageTemplate = MessageTemplate::che
     Some("history.list"),
 );
 
-/// The template of the error of the rollback of a batch that stopped after it undid steps: the
-/// batch does not go on, so the steps left are undone by hand.
+/// The template of the error of the rollback of a batch that stopped: the batch does not go on, so
+/// the steps left are undone by hand.
 static ROLLBACK_STOPPED: MessageTemplate = MessageTemplate::checked(
     "{what}",
     &["what"],
@@ -759,6 +764,28 @@ static ROLLBACK_STOPPED: MessageTemplate = MessageTemplate::checked(
     ),
     Some("history.list"),
 );
+
+/// The error of a batch all or nothing whose step failed by `cause`, and whose rollback `stopped`
+/// before its end: the step at fault first, then what the rollback says it leaves.
+pub(crate) fn not_put_back(cause: &CommandError, mut stopped: CommandError) -> CommandError {
+    let text = format!(
+        "{}; the batch is not put back whole: {}",
+        crate::envelope::message_text(cause),
+        crate::envelope::message_text(&stopped)
+    );
+    stopped.0.message = ErrorMessage::built(&ROLLBACK_STOPPED, text, Vec::new());
+    stopped
+}
+
+/// Adds to `text` that `document` is changed down to its step `oldest`, the first named of its
+/// list or not.
+fn name_document(text: &mut String, first: bool, document: DocumentId, oldest: StepNumber) {
+    let comma = if first { "" } else { "," };
+    text.push_str(&format!(
+        "{comma} document {document} down to step {}",
+        oldest.0
+    ));
+}
 
 /// Adds to `out` what `document` lost, joined to what it lost already in this pass.
 fn trimmed_into(
@@ -914,6 +941,35 @@ impl HistoryStore {
 
     fn history(&mut self, document: DocumentId) -> Option<&mut DocumentHistory> {
         history_in(&mut self.documents, document)
+    }
+
+    /// `error`, which stopped the rollback of the call `invocation`, naming each document of `left`
+    /// that still holds steps of it applied: the oldest of them, and the one undone halfway.
+    fn naming_left(
+        &mut self,
+        mut error: CommandError,
+        left: &[DocumentId],
+        invocation: InvocationId,
+    ) -> CommandError {
+        let mut text = crate::envelope::message_text(&error);
+        text.push_str("; steps of the batch still applied:");
+        for (rank, &document) in left.iter().enumerate() {
+            let Some(history) = self.history(document) else {
+                continue;
+            };
+            let Some(oldest) = history.newest_of(invocation).last() else {
+                continue;
+            };
+            name_document(&mut text, rank == 0, document, oldest.number);
+            let half = history
+                .newest_of(invocation)
+                .find(|step| history.halfway.contains(&step.number));
+            if let Some(half) = half {
+                text.push_str(&format!(", its step {} half undone", half.number.0));
+            }
+        }
+        error.0.message = ErrorMessage::built(&ROLLBACK_STOPPED, text, Vec::new());
+        error
     }
 
     fn history_or_new(&mut self, document: DocumentId) -> &mut DocumentHistory {
@@ -1568,18 +1624,13 @@ impl StepSink for HistoryStore {
             pace: Pace::ToItsEnd,
             ..UndoCall::at(TickIndex(0))
         };
-        for document in targets {
-            let count = {
-                let history = self.history(document).ok_or_else(unknown_document)?;
-                history
-                    .steps
-                    .range(..history.applied)
-                    .rev()
-                    .take_while(|step| step.invocation == scope.invocation)
-                    .count()
-            };
-            self.undo_steps(document, count, documents, call)
-                .map_err(|failed| failed.said(&ROLLBACK_STOPPED))?;
+        for (rank, &document) in targets.iter().enumerate() {
+            let history = self.history(document).ok_or_else(unknown_document)?;
+            let count = history.newest_of(scope.invocation).count();
+            if let Err(failed) = self.undo_steps(document, count, documents, call) {
+                let error = failed.said(&ROLLBACK_STOPPED);
+                return Err(self.naming_left(error, &targets[rank..], scope.invocation));
+            }
             if let Some(history) = self.history(document) {
                 history.steps.truncate(history.applied);
                 history.forget_halves();
@@ -1706,8 +1757,8 @@ fn run_slices(
 
 /// The failure of a step that still goes on after `most` slices (`history.max_slices`): an undo
 /// or a redo, or an edit run to its end as a step of a batch. Its text says what the failure
-/// leaves at `place`; this is the one place that writes it, but for a rollback stopped after it
-/// undid a step, whose advice is that of `ROLLBACK_STOPPED` (`HistoryFailed::said`).
+/// leaves at `place`; this is the one place that writes it, but for the advice of a rollback,
+/// that of `ROLLBACK_STOPPED` (`HistoryStore::naming_left`).
 pub(crate) fn never_ends(most: u32, place: StepPlace) -> CommandError {
     let message = match place {
         StepPlace::Alone => t3dd_base::message!(
@@ -1727,8 +1778,7 @@ pub(crate) fn never_ends(most: u32, place: StepPlace) -> CommandError {
         ),
         StepPlace::Rollback => t3dd_base::message!(
             "the step still goes on after {most} slices (`history.max_slices`): the batch stops putting its steps back there, this document halfway, part of the step undone; its other steps may stay applied",
-            most = most;
-            hint = "raise history.max_slices, then undo each step of the batch left, with history.undo: each starts over and goes to its end"
+            most = most
         ),
     };
     CommandError::new(codes::STEP_FAILED, message)
