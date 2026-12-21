@@ -614,6 +614,13 @@ impl OutputImage {
         }
     }
 
+    /// Takes the list of the tapes of the image away, as a fault of a node loses it, for the tests:
+    /// whether one was there to take.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn lose_tapes_for_tests(&self) -> bool {
+        self.slot.take().is_some()
+    }
+
     /// The image block `name`, resolved once, off the image: what `block_address` reads at each
     /// image. `None` when the output has no block of that name.
     pub fn block_slot(&self, name: NameKey) -> Option<BlockSlot> {

@@ -1494,6 +1494,18 @@ impl RenderGraphs {
         Ok(())
     }
 
+    /// The number of the form in force of the output `id`, whose graph draws: the one on trial, else
+    /// the one proved; `None` before a first graph in force. What tells its owner a form given up
+    /// that draws still from one replaced since.
+    pub fn form_in_force(&self, id: RenderOutputId) -> Option<u64> {
+        let forms = &self.output(id).ok()?.forms;
+        forms
+            .trial
+            .as_ref()
+            .or(forms.proved.as_ref())
+            .map(|held| held.image.number())
+    }
+
     /// A new graph of the last form proved of the output `id`, for its owner to deposit in place
     /// of the form `form` on trial, whose images are lost (`OutputOutcome::gives_up`): `form` is
     /// rejected, said, held until the owner says the graph in force, and not compiled again of
