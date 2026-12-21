@@ -12079,8 +12079,10 @@ fn tell_rescue(end: &RescueEnd, events: &mut EventsLog) {
         None => {}
         Some(RestoredEnd::NotRemoved(why)) => tell_not_removed(why, events),
         Some(RestoredEnd::Unread(why)) => {
-            let said = "rescue copy restored not read, the new one made from the file of the scene";
-            tell_end(&format!("{said}: {why}"), events);
+            let said = format!(
+                "rescue copy restored not read, the new one made from the file of the scene: {why}"
+            );
+            tell_end(&said, events);
         }
     }
 }
