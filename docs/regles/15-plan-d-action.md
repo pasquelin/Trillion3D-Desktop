@@ -114,7 +114,7 @@ d'un chantier, en revanche, beaucoup se parallélise. **Une exception, décidée
 mainteneur (DEC-240)** : les designs de P2 s'écrivent pendant la fin de P1, sur une neuvième
 place d'agent ; aucun code de P2 avant la validation de son design. **Seconde exception
 (DEC-242)** : le code des seules crates-frontière de `gpu.md` part dès ce design validé,
-sur deux places de plus ; le reste du code de P2 attend la porte de P1.
+sur deux places de plus ; le reste du code de P2 attend la porte de P1. **Troisième exception (DEC-258)** : les lots du chemin de la première fenêtre partent avant la porte de P1 ; leur liste est dans `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`.
 
 Ce qu'un chantier doit préparer pour un chantier ultérieur :
 

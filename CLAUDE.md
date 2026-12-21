@@ -4,7 +4,7 @@
 
 ## Propre à Claude Code
 
-Les règles sont dans `AGENTS.md` (ci-dessus) et dans `docs/`. Cette section dit seulement ce qui concerne l'outil et le conducteur (la session principale).
+Les règles sont dans `AGENTS.md` (ci-dessus) et dans `docs/`. Cette section dit seulement ce qui concerne l'outil et le conducteur (la session principale). Un sous-agent n'applique pas les « Rappels du conducteur » : ses règles sont dans `AGENTS.md` et dans sa fiche.
 
 ### Sous-agents et modèles (DEC-084)
 
@@ -56,3 +56,13 @@ Définies dans `.claude/commands/`.
 - On sèche ce qui est commencé (DEC-266, qui remplace DEC-261) : aucun lot ni design neuf tant que ce qui est en cours n'est pas fini, dans l'ordre du plan. Un agent place toute l'interface (fenêtre de configuration et tous les onglets, même vides ou avec des données d'exemple). Un ou deux agents corrigent tous les retours ; chaque écart a son issue GitHub jusqu'à sa fermeture. Chaque code, aperçu compris, passe sa relecture complète.
 - Les specs se respectent, aperçu compris (DEC-260) : chaque consigne d'un agent qui code nomme la spec, l'étude et le design de son sujet. Avant de montrer une fenêtre ou de fusionner, compare toi-même le résultat à la spec et essaie ce que fait chaque commande.
 - Un agent ne retire jamais une promesse d'un design validé : un retrait se demande au mainteneur (DEC-264).
+
+## Compact Instructions
+
+Quand tu résumes cette conversation, garde mot pour mot :
+
+- la spec et le lot en cours, leur branche et leur arbre ;
+- chaque agent lancé : rôle, modèle, tâche, état ;
+- chaque choix du mainteneur fait dans la session, avec ses mots ;
+- les contrôles lancés et leur résultat ; ce qui reste à faire, dans l'ordre ;
+- les chemins des fichiers de règles et de specs lus, pour les relire.

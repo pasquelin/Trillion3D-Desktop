@@ -14,6 +14,7 @@ moteur (DEC-010).
 - Un graphe de matière est admis (DEC-052) : il décrit l'apparence d'une surface, en
   données, et se compile en shader à la préparation des assets.
 - Aucun C++ dans les projets, ni côté moteur ni côté jeu.
+- Exceptions accordées par le mainteneur : le module Jolt de la physique, partagé avec le web (DEC-296) ; les encodeurs C et C++ des textures, derrière un pont natif dans une crate-frontière (DEC-332) ; une couche minuscule en Swift et en Kotlin pour les achats intégrés et les paquets hébergés des boutiques, appelée par une crate-frontière (DEC-366).
 - Les shaders s'écrivent en Slang ou en Rust, au choix, par un réglage (DEC-026). Slang
   est le seul langage admis en dehors de Rust, et celui des shaders du moteur (DEC-031).
 - Les bibliothèques tierces imposées par le brief restent ce qu'elles sont (meshoptimizer,
@@ -117,7 +118,7 @@ vivent (T-CPU-2). Un gain, même petit, compte dès qu'il sort du bruit (DEC-130
 
 Seules les licences permissives de la liste blanche de `deny.toml` sont admises. GPL et
 LGPL étaient interdites par le brief ; le mainteneur refuse aussi **MPL-2.0** et
-**CDLA-Permissive-2.0**. La liste blanche ne s'allonge que par décision du mainteneur.
+**CDLA-Permissive-2.0**. La liste blanche ne s'allonge que par décision du mainteneur. Deux exceptions accordées : la licence TOSL 1.0 d'OpenUSD (DEC-183) et les deux fichiers GameInput de Microsoft (DEC-273).
 
 La stack entière a été résolue une fois, le 2026-11-16, hors du workspace : 820 paquets,
 aucune licence GPL ou LGPL imposée. Trois dépendances tirent une licence refusée :
