@@ -6,7 +6,6 @@ use core::num::NonZeroU32;
 #[cfg(unix)]
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::ffi::OsString;
 use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::Mutex;
@@ -14,10 +13,9 @@ use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_command::grammar::{ARGS_OPTION, CALL_ENTRY};
 
-use super::roles::{SEVEN, TRIAL_COMMAND, TRIAL_VARIABLE, args_of, lead};
-use super::{Outcome, TEST_WAIT_LIMIT, TrialDir, TrialWake, WakeOf, holds, wait_until};
+use super::roles::{SEVEN, TRIAL_VARIABLE};
+use super::{Outcome, TEST_WAIT_LIMIT, TrialDir, TrialWake, WakeOf, holds, role_words, wait_until};
 use crate::{RunDeadline, RunOutputs, ToolLaunch, ToolRunEnd, ToolRunId, ToolRunRefused, ToolRuns};
 
 /// Fixed (test): the capacity of the launches of the tests.
@@ -151,13 +149,10 @@ impl TrialRuns {
 
     /// The launch of this test binary in the role `role`, the process named `name`.
     fn launch(&self, role: &str, name: &str) -> ToolLaunch {
-        let mut args: Vec<OsString> = lead("plain");
-        args.extend([CALL_ENTRY, TRIAL_COMMAND, ARGS_OPTION].map(OsString::from));
-        args.push(args_of(role, &self.dir.0, name).into());
         ToolLaunch {
             program: std::env::current_exe().unwrap_or_default(),
             folder: self.dir.0.clone(),
-            args,
+            args: role_words(role, &self.dir.0, name),
             env: Vec::new(),
             outputs: RunOutputs::Files {
                 stdout: self.dir.0.join(format!("{name}.out")),
@@ -179,9 +174,7 @@ impl TrialRuns {
         let apart = self.dir.0.join(name);
         std::fs::create_dir_all(&apart)?;
         let mut launch = self.launch(role, name);
-        if let Some(last) = launch.args.last_mut() {
-            *last = args_of(role, &apart, name).into();
-        }
+        launch.args = role_words(role, &apart, name);
         Ok((self.runs.start(launch)?, apart))
     }
 
