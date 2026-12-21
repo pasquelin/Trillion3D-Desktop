@@ -56,16 +56,17 @@ t3dd_shader_package = { path = "../t3dd_shader_package" }
 [dev-dependencies]
 # The counter of the allocations of one thread, for the test that proves an image allocates nothing.
 allocation-counter = { workspace = true }
-# The account of the graph of the tests.
+# The account and the names of the objects of the tests.
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
-# The board and the graphs of the outputs of the tests.
-t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
-# The reference device the tests draw on, and its pipelines that run nothing.
+t3dd_collections = { path = "../t3dd_collections" }
+# The reference device the tests record on, and its pipelines that run nothing.
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
-# The tickets of the compilations of the tests.
-t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
+# The window of an output, and its settings given by hand.
 t3dd_platform = { path = "../t3dd_platform" }
+t3dd_present = { path = "../t3dd_present", features = ["test-support"] }
+# The image of an output played on the thread of a test.
+t3dd_render_graph = { path = "../t3dd_render_graph", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 

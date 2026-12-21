@@ -30,6 +30,8 @@ mod image_tests;
 mod loading;
 pub mod module;
 pub mod nodes;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod nodes_by_hand;
 #[cfg(test)]
 mod nodes_tests;
 pub mod output;

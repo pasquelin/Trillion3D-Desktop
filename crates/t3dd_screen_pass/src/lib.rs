@@ -25,8 +25,6 @@ pub(crate) mod state;
 #[cfg(test)]
 mod reference;
 #[cfg(test)]
-mod sealed_tests;
-#[cfg(test)]
 mod tests;
 
 pub use error::ScreenPassError;
