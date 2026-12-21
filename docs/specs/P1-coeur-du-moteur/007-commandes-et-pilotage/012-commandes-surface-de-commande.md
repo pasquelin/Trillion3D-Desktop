@@ -134,7 +134,8 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   jeu, §3.16), `frame`, `setting` (possédé par `t3dd_settings`). Un domaine peut n'avoir que des
   réglages ou des codes, sans commande (`base`, `math`, `ecs`). Le domaine `scene`
   appartient au module `scene` (DEC-108, ci-dessus).
-  Domaines de l'outil `t3dd` : `project`, `host`, `mcp`, `utcp`, `http`, `cli` (`cli` ne
+  Domaines de l'outil `t3dd` : `project`, `host`, `mcp`, `utcp`, `http`, `shader_build` (la
+  construction des shaders, spec 013), `cli` (`cli` ne
   porte que des réglages : un domaine peut n'avoir que des réglages). Domaine de
   l'outillage du dépôt : `dev`. **Ces listes sont publiées par `t3dd_command`** comme
   constantes (`CORE_DOMAINS`, `TOOL_DOMAINS` : `&'static [&'static str]`, plus `DEV_DOMAIN`),
