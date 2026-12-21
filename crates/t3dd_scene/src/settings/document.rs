@@ -1,4 +1,4 @@
-//! The settings of the documents that the merged lots read (docs/design/scene.md §9,
+//! The settings of the documents that the merged lots read (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/009-surface-de-commande.md §9,
 //! `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md` points 1 to 4 and 8): the catalog, the composition, the keys of source, the
 //! index, the comparison, the compaction, and the window of ancestors of a lookup, a build
 //! setting. Each is declared once, here, its default and its bounds in its attributes:

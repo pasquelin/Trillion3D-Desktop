@@ -1,4 +1,4 @@
-//! The events of a world (docs/design/ecs.md §3.10, EX-11, Q-7). Lot L5.
+//! The events of a world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.10, EX-11, Q-7). Lot L5.
 //!
 //! A type of event has, per world, a **ring of queues by step**: one queue per step kept,
 //! `ecs.events.retention_steps` steps (2 by default: the step of the emission and the next),
@@ -42,7 +42,7 @@ pub trait Event: Reflected {
 pub struct EventDecl {
     /// The reflection of the type: stable name `module.event`.
     pub desc: &'static TypeDesc,
-    /// Whether it is an event of presentation (`#[event(presentation)]`, docs/design/ecs.md
+    /// Whether it is an event of presentation (`#[event(presentation)]`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/010-grands-mondes-interface-effets-et-son.md
     /// §3.22.5): a fact a system `predicted` may emit (the birth of an effect, a sound), which
     /// its consumer plays once.
     pub presentation: bool,
@@ -1117,7 +1117,7 @@ impl World {
 impl WorldCells {
     /// Calls `f` with the name and the losses of each reader of the type `event`, then gives
     /// the length of each queue kept, from the oldest: read in shared mode, on the world and on
-    /// a share alike (docs/design/ecs.md amendment 52 point 2).
+    /// a share alike (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 2).
     pub(crate) fn event_readers(
         &self,
         event: EventKey,

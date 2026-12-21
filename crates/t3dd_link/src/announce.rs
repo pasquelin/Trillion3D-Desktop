@@ -1,4 +1,4 @@
-//! The announcement of a host (docs/design/commandes.md §3.9.1): a file of the private folder
+//! The announcement of a host (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.1): a file of the private folder
 //! that says how to reach it — its kind, its project, its process, its socket or its port, the
 //! version of the wire, where its token is — so that a tool finds it (`t3dd mcp --attach`,
 //! `host.list`). It holds no token: only the path of the file that does.

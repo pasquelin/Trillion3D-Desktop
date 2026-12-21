@@ -45,7 +45,7 @@ error_codes! {
     /// on a panic: the loop was asked to leave, and the host stopped as the panic unwound.
     pub CONDUCTOR_PANICKED = "engine.conductor_panicked";
     /// The main track of the host is held already: by its conductor, by the facade, or by the
-    /// opener given before (`docs/design/core.md` amendment 68 point 11).
+    /// opener given before (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68 point 11).
     pub MAIN_TRACK_HELD = "engine.main_track_held";
     /// The program holds the main track and has not opened it with its waker yet, or has closed
     /// it since (the message says which): no server starts then (amendment 68 point 6 (i)).

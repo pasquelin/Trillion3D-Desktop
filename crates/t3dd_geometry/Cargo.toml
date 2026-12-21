@@ -12,7 +12,7 @@ publish.workspace = true
 chantier = "P3"
 couche = 3
 design = "docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md"
-# A library without a module, and no key `kind` (renderer.md §3.2, amendment 1): no command, no
+# A library without a module, and no key `kind` (docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md §3.2, amendment 1): no command, no
 # setting, no state; whoever calls it (the renderer, the cooking of P4) gives its parameters, with
 # their settings at home.
 # Shown by the interface: the bounds of a built mesh are boxes and spheres of the maths
@@ -21,7 +21,7 @@ design = "docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/00
 public-deps = ["t3dd_math", "t3dd_base", "bytemuck"]
 
 # The maths come from the foundation (t3dd_math), the error codes from t3dd_base, the plain
-# arrays ready to upload from bytemuck (renderer.md §10).
+# arrays ready to upload from bytemuck (docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md §10).
 [dependencies]
 t3dd_math = { path = "../t3dd_math" }
 t3dd_base = { path = "../t3dd_base" }

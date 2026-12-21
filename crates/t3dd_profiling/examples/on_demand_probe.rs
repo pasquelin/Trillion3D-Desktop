@@ -17,7 +17,7 @@ use t3dd_profiling::{cpu_zone, mark_frame};
 const WARM_UP_FRAMES: u32 = 1_000;
 
 /// Frames run between the two readings: the run of the design of the test
-/// (`docs/design/workspace.md`, §15.9).
+/// (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md`, §15.9).
 const FRAMES: u32 = 10_000;
 
 /// Zones each frame opens and closes. Recorded from the start, with no profiler to read

@@ -1,4 +1,4 @@
-//! Identities given again (docs/design/scene.md §3.8; scene amendment 29 point 26): to the
+//! Identities given again (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.8; scene amendment 29 point 26): to the
 //! document and all its objects (a file copied by hand), or to one occurrence of an identity
 //! the document holds twice. Each has its inverse, for the undo.
 //!

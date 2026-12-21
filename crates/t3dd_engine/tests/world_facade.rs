@@ -1,4 +1,4 @@
-//! What the facade owes the commands of the world (docs/design/core.md amendment 49): their set
+//! What the facade owes the commands of the world (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49): their set
 //! inscribed in a host with a conductor only; the declarations of the types of the world
 //! published with the registry of the commands, with their freeze, which the main world takes and
 //! which `world.types.reload` reads; the frame workers of each level said in `cpu.levels`. Each
@@ -382,7 +382,7 @@ fn frame_workers_given_by_the_person_are_kept() {
 }
 
 /// Levels the person gives without their frame workers stay the levels, the engine filling the
-/// frame workers it runs on them (docs/design/core.md amendment 118 point 2 (d)).
+/// frame workers it runs on them (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 118 point 2 (d)).
 #[test]
 fn levels_given_without_frame_workers_are_filled() {
     let _alone = alone();

@@ -677,7 +677,7 @@ fn refused_node(scheduler: &Scheduler) -> NodeSpec {
     node
 }
 
-/// The detail `name` of the error of `answer`, built by node 1 (`frame.md` amendment 69 point
+/// The detail `name` of the error of `answer`, built by node 1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point
 /// 14 (c)) or encoded; none when the error does not give it.
 pub(super) fn detail(answer: &Envelope, name: &str) -> Option<String> {
     let error = &answer.error.as_ref()?.0;

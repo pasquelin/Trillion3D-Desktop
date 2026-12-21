@@ -12,7 +12,7 @@
 //! by `#[path]`, so that the tables it writes and the search that reads them follow the one
 //! definition below.
 //!
-//! The build setting `reflect.pattern.program_capacity` (docs/design/reglages.md §3.13) bounds
+//! The build setting `reflect.pattern.program_capacity` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md §3.13) bounds
 //! the instructions of a pattern once its repetitions are unrolled. The derivation reads it to
 //! bound a pattern: it bounds the work of compiling a pattern and the size a pattern may have.
 //! The reflection reads it too, only to publish the value compiled. Both read it at compile

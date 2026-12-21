@@ -1,6 +1,6 @@
 //! What a document says of its compositions, read through its public readings: when an
 //! object is projected, the `[[include]]` and `[[variant]]` tables of the header
-//! (docs/design/scene.md §3.4, §3.9, §3.10, amendment 14 point 1). Nothing here changes a
+//! (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4, §3.9, §3.10, amendment 14 point 1). Nothing here changes a
 //! document.
 
 use t3dd_base::StableId;
@@ -22,7 +22,7 @@ pub(crate) fn deferred_here_or_above(document: &Document, slot: ObjectSlot) -> b
 }
 
 /// Whether `slot` is the object of its identity the document projects: the first of two
-/// objects of one identity is, the other is not (docs/design/scene.md §3.8).
+/// objects of one identity is, the other is not (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.8).
 pub(crate) fn is_projected_occurrence(document: &Document, slot: ObjectSlot) -> bool {
     document
         .id(slot)

@@ -1,4 +1,4 @@
-//! The stop signals of the system, as the tool reads them (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md` point 14): the
+//! The stop signals of the system, as the tool reads them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 14): the
 //! facade asks the stop of the host on its stop signals, but its stop waits for the server of the
 //! tool to return, and the server may wait for a call. The tool reads the same signals beside the
 //! facade (`signal-hook` keeps every action registered for a signal) and closes its gates: a call
@@ -10,7 +10,7 @@
 //! in the background), so that a signal the launcher ignores stays ignored by the tool too.
 //!
 //! Under Windows, the facade reads the events of the console by `ctrlc`, which takes one handler
-//! per process: the tool reads none there yet (a demand to `core.md`: a way for a server of the
+//! per process: the tool reads none there yet (a demand to `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`: a way for a server of the
 //! host to learn that its host stops), and no watch is made. Whatever the system, once the stop of
 //! the host returns to the program, the tool ends what its server still waits for
 //! (`ToolContext::stop`): a stop it did not hear (`engine.stop`, a signal under Windows) ends it

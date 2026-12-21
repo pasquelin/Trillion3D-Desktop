@@ -1,4 +1,4 @@
-//! The commands of the domain `present` this lot carries (`docs/design/presentation.md` §9):
+//! The commands of the domain `present` this lot carries (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/026-presentation-surface-de-commande.md` §9):
 //! `present.status`, `present.path.list`, `present.output.list`, `present.output.reread`,
 //! `present.output.run`, and the events of an output that fails or starts again.
 

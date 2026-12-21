@@ -1,6 +1,6 @@
 //! The systems the world brings itself for its types, in the graph of a step
-//! (`docs/design/frame.md` §3.7): the propagation of the placement enters the graph of every
-//! world, whose types all hold the module `spatial` (`ecs.md` amendment 27 point 6), once, first
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7): the propagation of the placement enters the graph of every
+//! world, whose types all hold the module `spatial` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` amendment 27 point 6), once, first
 //! among the systems of its phase.
 
 use t3dd_ecs::TypeRegistry;

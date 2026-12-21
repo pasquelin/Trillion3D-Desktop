@@ -76,7 +76,7 @@ impl<T: AuthoredClone> AuthoredProbe<T> {
 }
 
 /// A type `predicted` is photographed by copies of its rows: it must be `Copy`, said in the
-/// words of the world (docs/design/ecs.md §3.17.1).
+/// words of the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.1).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is a component `predicted` and must be `Copy`",
     note = "the photo of a step copies the rows of a type `predicted`: derive `Copy` on it, or do not predict it"

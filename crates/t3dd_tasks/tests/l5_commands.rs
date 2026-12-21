@@ -1,4 +1,4 @@
-//! The commands `task.*` (docs/design/ordonnanceur.md §9, lot L5), called through the gate of a
+//! The commands `task.*` (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/010-ordonnanceur-surface-de-commande.md §9, lot L5), called through the gate of a
 //! registry where the scheduler is published, as a person or an agent calls them: what they
 //! read, what the two of class `control` change, their plans, their refusals, and the topics
 //! the lot emits. Every test ends within a bound of time, or fails.

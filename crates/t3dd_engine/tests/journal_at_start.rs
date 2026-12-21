@@ -1,7 +1,7 @@
 //! The journal of a host is ready once its start returns: the start drains it once, on its own
 //! thread, so that the history, the rings and the sites met so far are made there and not at the
 //! first drain of a worker of service, which on a machine whose low classes wait for a core comes
-//! inside the steady state (`docs/design/core.md` amendment 35 point 9). A program of its own:
+//! inside the steady state (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 9). A program of its own:
 //! the history is made once per process.
 
 #[expect(

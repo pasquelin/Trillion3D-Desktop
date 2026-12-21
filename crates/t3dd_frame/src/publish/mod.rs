@@ -1,4 +1,4 @@
-//! Publication by step (`docs/design/frame.md` §3.9): the lanes of a frame slot, the 64-byte
+//! Publication by step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9): the lanes of a frame slot, the 64-byte
 //! record of a transform, the typed channels of the modules, and the copy, at extraction, of
 //! the sets of settings the preparation of the render reads.
 //!
@@ -96,7 +96,7 @@ pub mod codes {
         /// (`StepTemplate::with_channels`): it rests, and never runs. Information, said once per
         /// graph in the journal; built without any host (outside the template of a step), once per
         /// building of a system, a repeat after a second building of the same system noted and
-        /// not treated (`frame.md` amendment 58 point 24 (c)).
+        /// not treated (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 24 (c)).
         pub CHANNEL_OUT_IDLE = "frame.channel_out_idle";
     }
 }

@@ -1,5 +1,5 @@
 //! The readback slots and their borrows: the processor reads only bytes the GPU finished writing,
-//! and no batch writes a slot while it is read (`docs/design/gpu.md` §3.13; invariant 2 of §10;
+//! and no batch writes a slot while it is read (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/009-gpu-lectures-gpu-vers-processeur-ex.md` §3.13; invariant 2 of §10;
 //! P33, P34, P35 and P67 of the audit).
 //!
 //! The slots of a device are in **rings**, each one buffer of its own; a slot is named by its
@@ -66,7 +66,7 @@ pub(crate) struct SlotMemory {
 }
 
 /// Fixed (standard): the step of the readback slots, computed from the rules of the copies (P53;
-/// `docs/design/gpu.md` §3.13, §9): the largest of `APPLE_TEXTURE_TO_BUFFER_ALIGNMENT` and of
+/// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/009-gpu-lectures-gpu-vers-processeur-ex.md` §3.13, §9): the largest of `APPLE_TEXTURE_TO_BUFFER_ALIGNMENT` and of
 /// the largest pixel of the formats admitted, so that any format admitted copies into any slot.
 pub(crate) const READBACK_SLOT_ALIGNMENT: u64 = {
     let pixel = TextureFormat::LARGEST_TEXEL;

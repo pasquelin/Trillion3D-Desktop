@@ -735,7 +735,7 @@ fn events_read(envelope: &Value) -> Vec<Value> {
 }
 
 /// A write of a setting, then a read of `setting.changed`: the loop of the host sorted its event,
-/// and the read gives it (`docs/design/core.md` amendment 64 point 5). Fault posed: no sorter in
+/// and the read gives it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 64 point 5). Fault posed: no sorter in
 /// the loop → the read waits to its deadline and gives nothing.
 #[test]
 fn p1_settings_host_sees_setting_changed_through_event_read() {

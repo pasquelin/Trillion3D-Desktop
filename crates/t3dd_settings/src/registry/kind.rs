@@ -1,5 +1,5 @@
 //! The kind of a setting, read once from the descriptor of its field: what a value must be
-//! to be written, without conversion (`docs/design/reglages.md` §3.8, step 4).
+//! to be written, without conversion (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8, step 4).
 
 use t3dd_base::{ColorSpace, NameKey};
 use t3dd_math::{Vec3, Vec4};

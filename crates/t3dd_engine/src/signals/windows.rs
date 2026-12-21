@@ -6,7 +6,7 @@
 //!
 //! The close of the console asks the stop as the other events do, but the system ends the
 //! process as soon as the handler returns, which the library does at once: the stop is not
-//! awaited there (`core.md` amendment 53 says what a handler that waits needs).
+//! awaited there (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 53 says what a handler that waits needs).
 
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock};

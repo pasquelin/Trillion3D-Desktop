@@ -1,6 +1,6 @@
 //! A stop asked from one of the threads of the scheduler or from a task never waits for itself,
 //! and the end of a task of the reserve is a guard, whatever way it leaves
-//! (docs/design/ordonnanceur.md §3.10, §3.24 « 1 bis », §4). Every test waits for a fact,
+//! (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md §3.10, §3.24 « 1 bis », §4). Every test waits for a fact,
 //! within a bound of time, never for a delay.
 
 mod attach_answer;

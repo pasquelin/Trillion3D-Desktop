@@ -1,4 +1,4 @@
-//! The families of systems with a cadence and a budget (`docs/design/frame.md` §3.16): one step in
+//! The families of systems with a cadence and a budget (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.16): one step in
 //! n spread entity by entity, n passes per step in their order and read from the module's setting,
 //! the quota of the family shared among its nodes, its weight read at the boundary, a name taken
 //! twice refused.
@@ -323,7 +323,7 @@ fn family_quota_shared_among_its_nodes() {
 }
 
 /// The quota of a family is written in the history of its track at its first step and at each
-/// change only, read by `frame.history.read` with the kind `quota` (`docs/design/frame.md`
+/// change only, read by `frame.history.read` with the kind `quota` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 17 point 158): the quota in force at each step is the last written before it.
 #[test]
 fn family_quota_is_written_when_it_changes() {
@@ -702,7 +702,7 @@ fn shut_pass_asker(quota: StepQuota<'_>, mut wake: WakeAt<'_>) {
 /// The steps the test of the gate shut without a reopening plays once the pass is shut.
 const SHUT_PASS_STEPS: u64 = 12;
 
-/// The invariant the promise of `ecs.md` amendment 24 point 37 (b) stands on (amendment 77
+/// The invariant the promise of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` amendment 24 point 37 (b) stands on (amendment 77
 /// point 1): a gate shut without a step it reopens at (here a pass past the passes of the step)
 /// gives no deadline, and its family keeps its track awake meanwhile. Were a family to let its
 /// track sleep, the deadline its node keeps would never be served without a wake: the test

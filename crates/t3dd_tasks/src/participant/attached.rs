@@ -154,7 +154,7 @@ pub(crate) fn attach(
 
 /// Attaches the calling thread, the main thread of the process, in the role `Main` at the class
 /// `class`, posed and read back (`TaskOpener::attach_main`): the loop of the system's events of
-/// the module `window` (`011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md`), whose class is its own setting.
+/// the module `window` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`), whose class is its own setting.
 pub(crate) fn attach_main(
     shared: &Arc<Shared>,
     class: ThreadClass,
@@ -279,7 +279,7 @@ enum ClassAtAttach {
 
 /// Gives the thread of the timekeeper, already listed at `thread_place` with its class, the
 /// place of participant kept for it, out of the count of `task.attached_participants_max`, its
-/// arena and its inbox, so that it runs what is due itself (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md`).
+/// arena and its inbox, so that it runs what is due itself (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
 /// Its listing stays its own: given back by the thread as it ends, a place refused included.
 /// Refused `task.stopping` once the stop is written: its place taken, a barrier, then the stop
 /// read — the stop writes the stop, a barrier, then waits for the thread — so a stop never
@@ -459,7 +459,7 @@ fn attached_class(shared: &Shared, role: AttachedRole) -> Option<ThreadClass> {
 }
 
 impl AttachedThread {
-    /// The loop of the thread of the timekeeper, attached as a participant (`ordonnanceur.md`
+    /// The loop of the thread of the timekeeper, attached as a participant (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     /// amendment 38): at the class `task.timekeeper_class`, it sleeps until the deadline and,
     /// told of every deadline posed, once it passed,
     /// fires what is due itself — the deadline taken, the task of the timers played on its own
@@ -502,7 +502,7 @@ impl AttachedThread {
 
     /// The turns of the timekeeper at participant `place`, until the stop, its class `class`: at
     /// each wake, `task.timekeeper_class` read again (one atomic read, one comparison), and a
-    /// class changed posed, read back and listed (`005-ordonnanceur-de-taches/amendements/038-le-gardien-du-temps-sur-un-fil-a-lui.md` point 6 (a));
+    /// class changed posed, read back and listed (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 6 (a));
     /// a class the system refused is posed again at a change of the frame, service or waited
     /// class (`class_epoch`, amendment 55), as at a change of its own.
     fn keep_time_turns(&mut self, shared: &Shared, place: usize, class: &mut super::PosedClass) {
@@ -655,11 +655,11 @@ impl AttachedThread {
 
     /// Runs, as `pump` does, the tasks it may take, and for a `Participant` every band of the
     /// service too, whether workers of service exist or not: what a thread does while it waits
-    /// on work of the service it posted (`core.md` §3.7, the start that waits cooperatively for
+    /// on work of the service it posted (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.7, the start that waits cooperatively for
     /// its preparations), so that its wait never hangs on a worker of the
     /// service the system keeps off the cores for its class. Off every image. The shelf of the
     /// indivisible steps is one of those bands, taken only while no run of a frame band is open
-    /// (`005-ordonnanceur-de-taches/amendements/071-une-etagere-reservee-aux-pas-indivisibles.md`, `001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 1).
+    /// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 1).
     ///
     /// # Errors
     ///
@@ -1109,7 +1109,7 @@ impl AttachedThread {
         crate::sleep::prewake(&self.shared, family, count);
     }
 
-    /// The timer slack of this thread (frame.md §3.16): under Linux and Android, posed by
+    /// The timer slack of this thread (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §3.16): under Linux and Android, posed by
     /// `rustix`; `None` gives the thread back the slack of its process.
     ///
     /// # Errors

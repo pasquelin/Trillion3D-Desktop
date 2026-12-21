@@ -1050,7 +1050,7 @@ impl EditorWindow {
     }
 
     /// It got the focus back, after an alert or from another application: the field that held
-    /// the keys keeps them, all its text selected (`docs/specs/editeur.md`, 18.15).
+    /// the keys keeps them, all its text selected (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.15).
     pub(crate) fn focus_back(&mut self) {
         self.content.focus_back();
         self.pane.stale = true;
@@ -1869,7 +1869,7 @@ fn sort_licences(order: &mut [usize], chosen: &mut Option<usize>, sort: Option<(
 /// Tab in the window of a new document, by the walk every window shares ([`widgets::tab_target`]):
 /// the keys pass from the name to the folders, when its kind has some (`has_place`), or back to the
 /// name, all its text selected; a project, with no folder, keeps them in its name, all its text
-/// selected. The name left was validated by the Tab it took (`docs/specs/editeur.md`, 18.5).
+/// selected. The name left was validated by the Tab it took (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.5).
 ///
 /// Whether `event` was a Tab that walks ([`widgets::tab_way`]).
 fn tab_in_new_document(
@@ -1900,7 +1900,7 @@ fn tab_in_new_document(
 
 /// Whether the field typed in of a window takes `event`: all but the loss of the focus of the
 /// window, after which it keeps the keys; the window back, it holds them again, all its text
-/// selected (`docs/specs/editeur.md` 18.15).
+/// selected (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` 18.15).
 fn field_takes(event: Event<'_>) -> bool {
     event != Event::FocusLost
 }

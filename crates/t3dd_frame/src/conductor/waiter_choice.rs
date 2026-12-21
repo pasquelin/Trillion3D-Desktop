@@ -1,4 +1,4 @@
-//! The wait of the conductor made from its settings (`docs/design/frame.md` §9,
+//! The wait of the conductor made from its settings (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9,
 //! `frame.wait.method` and `frame.wait.spin_margin_us`): one call when a host makes its
 //! conductor, and one at the boundary after either setting changed (`WaitChange`), the new wait
 //! made over the handle of the one it replaces. The wait of each method is chosen at compile

@@ -975,7 +975,7 @@ mod tests {
             "—",
             "Connecter une IA (MCP)… (grey)",
             "Copier la liste des actions (grey)",
-            // A wanted gap from the web editor, which has no such row (docs/design/mires.md,
+            // A wanted gap from the web editor, which has no such row (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md,
             // amendment 1, A1.2 A): the tools of debugging and the test scenes, as the editor
             // of reference ranks them under its menu of tools.
             "—",

@@ -1,4 +1,4 @@
-//! The document in memory (docs/design/scene.md §6): a dense table of object records indexed by
+//! The document in memory (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md §6): a dense table of object records indexed by
 //! a generational slot, an index from identity to object, one typed column per type of
 //! component, and, for the few objects that have them, what the code does not know (kept
 //! blocks, unknown fields), comments, and the keys and tables the document does not read

@@ -1,9 +1,9 @@
-//! The commands of the domain `project` whose logic this crate holds (docs/design/core.md
+//! The commands of the domain `project` whose logic this crate holds (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md
 //! §9), each with its class of effect. The `t3dd` tool declares them in its registry, one
-//! call of this crate per command (docs/design/commandes.md, lot L6); this list is what it
+//! call of this crate per command (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, lot L6); this list is what it
 //! declares, so that a command is never missing from one side.
 
-/// The class of effect of a command (docs/design/commandes.md §3.4).
+/// The class of effect of a command (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.4).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum CommandClass {
     /// Reads, changes nothing.
@@ -25,7 +25,7 @@ pub struct ProjectCommand {
 }
 
 /// Every command of the domain `project` whose logic is here, in the order of the table of
-/// docs/design/core.md §9.
+/// docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md §9.
 pub static COMMANDS: &[ProjectCommand] = &[
     ProjectCommand {
         name: "project.create",

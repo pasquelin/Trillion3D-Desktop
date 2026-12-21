@@ -1,5 +1,5 @@
 //! `project.module.list` and `project.module.describe`: the list the module window of the
-//! editor shows (docs/design/core.md §9, « Dans l'éditeur »), read from the catalogue and
+//! editor shows (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md §9, « Dans l'éditeur »), read from the catalogue and
 //! the manifest of the game, without running Cargo.
 
 use core::fmt;

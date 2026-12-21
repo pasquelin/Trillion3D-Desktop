@@ -1,7 +1,7 @@
 //! Families of systems with a cadence and a budget: the cadence gate, sub-steps, and the
 //! quota computed for each step.
 //!
-//! `docs/design/frame.md` §3.16.
+//! `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.16.
 //!
 //! - **A family** (`SystemFamily`, declared by its module) has a name of one segment, a
 //!   cadence and a default budget, a fraction of the step. A name taken by another family is

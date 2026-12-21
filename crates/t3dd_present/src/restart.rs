@@ -1,4 +1,4 @@
-//! The recovery of an output that failed (`docs/design/presentation.md` §3.7, « Après l'échec
+//! The recovery of an output that failed (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.7, « Après l'échec
 //! d'une sortie, la reprise »; amendment 13): an output whose thread ends on an error or a panic
 //! is started again, a bounded number of times; the count starts from nothing after a healthy run
 //! of `present.output.healthy_run_ms`; a restart asked from outside poses a base for the count,

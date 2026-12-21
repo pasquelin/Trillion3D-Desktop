@@ -1,5 +1,5 @@
 //! Writes: one function for every path, its refusals named, its answer read back
-//! (`docs/design/reglages.md` §3.8).
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8).
 
 use t3dd_base::{ColorSpace, HostProfile, ModuleName, TrackId};
 use t3dd_reflect::{Admitted, NumericRange};
@@ -162,7 +162,7 @@ fn masked_write_warns_and_names_source() {
 fn a_masked_write_into_a_checked_set_is_done_and_says_masked() {
     // The session holds a release factor of 1.2, under the slowdown factor of 1.25. The player
     // writes 2.0, which would break the pair if it were posed by force; the session masks it,
-    // so it is not judged: posed in its source, done, masked (`docs/design/reglages.md` §3.8,
+    // so it is not judged: posed in its source, done, masked (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8,
     // the line « masked »; `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 40 (a) and 55 (a)).
     let mut registry = freeze(builder(HostProfile::Development));
     assert!(

@@ -1,4 +1,4 @@
-//! What `frame.consumer.list` and `frame.channel.list` answer (`docs/design/frame.md` amendment 55
+//! What `frame.consumer.list` and `frame.channel.list` answer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55
 //! point 9): the consumers of the slots of each stage and the channels of the registry, read on
 //! the caller's thread from the board of the outputs, never in a frame.
 

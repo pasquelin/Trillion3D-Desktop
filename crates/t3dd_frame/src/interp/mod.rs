@@ -1,4 +1,4 @@
-//! Interpolation (`docs/design/frame.md` §3.9, §3.12, §3.16): the modes, the instant an
+//! Interpolation (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9, §3.12, §3.16): the modes, the instant an
 //! image shows, and the processor's interpolation of the entities it follows, sampled at the
 //! instant of an image, at an exact instant, or at several instants of one image.
 //!

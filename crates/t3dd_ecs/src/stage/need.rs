@@ -1,4 +1,4 @@
-//! The parameters of a system (docs/design/ecs.md §3.9): real types of the engine, whose
+//! The parameters of a system (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9): real types of the engine, whose
 //! accesses go through the trait `SystemNeed`, never through a reading of the signature.
 //!
 //! A parameter is named, by the expansion of `#[system]`, by its type with every lifetime made
@@ -72,7 +72,7 @@ pub trait SystemNeed {
     /// Whether the system may run at this plan: read once, before the versions are compared,
     /// so that a node whose gate is shut plans no block for the cost of this read (a family
     /// of systems off its cadence, or whose quota of the step is zero: `StepQuota` of
-    /// `frame.md`). Open by default.
+    /// `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`). Open by default.
     fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
         let _ = (state, plan);
         true
@@ -185,14 +185,14 @@ impl<'s> NeedBuild<'s> {
     }
 
     /// The count of the passes of the step the node is compiled in (`SystemSetup::passes`): 1
-    /// for a system compiled in one node per step (docs/design/ecs.md amendment 46 point 1).
+    /// for a system compiled in one node per step (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46 point 1).
     pub fn passes(&self) -> u32 {
         self.setup.passes
     }
 
     /// Whether the queries of the system that write keep the rows of the entities predicted
     /// only: a system `predicted`, not `derived`, in a resimulation in the scope `marked` or in
-    /// the step of a world whose authority is elsewhere (docs/design/ecs.md §3.17.1, amendment
+    /// the step of a world whose authority is elsewhere (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.1, amendment
     /// 24 point 34). A query that only reads sees every entity.
     pub fn keeps_predicted_rows(&self) -> bool {
         self.decl.classes.predicted
@@ -699,7 +699,7 @@ impl<'w> SystemNeed for Random<'w> {
     }
 }
 
-/// The step at which a system asks to be called back (docs/design/ecs.md §3.6): its plan
+/// The step at which a system asks to be called back (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6): its plan
 /// gives no block before it, unless a type it reads moved. A step is a step of the track the
 /// world plays (`StepTime::tick`), given at each step it opens: a track that slept over some
 /// steps opens the next with its own number, and a deadline among the steps skipped is due at
@@ -1098,7 +1098,7 @@ impl<'w> SystemNeed for WakeAt<'w> {
     }
 }
 
-/// The rows of `T` added since the last run of the system (docs/design/ecs.md §3.6, amendment
+/// The rows of `T` added since the last run of the system (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, amendment
 /// 20 point 18): read in the log of the structure, never in the marks — a component added to
 /// an entity, or an entity created with it. A reaction.
 pub struct RowsAdded<'w, T> {

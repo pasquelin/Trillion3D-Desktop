@@ -1,6 +1,6 @@
-//! Criterion C-2, task by task (`docs/design/core.md` §12): once warmed up, no task of an image of
+//! Criterion C-2, task by task (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/017-core-plan-de-tests-et-de-mesures.md` §12): once warmed up, no task of an image of
 //! the example allocates, its world playing the module of the game, `demo`, whose swarm is born and
-//! ends at every step (`docs/design/frame.md` amendment 71). The counting allocator of `t3dd_alloc`
+//! ends at every step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71). The counting allocator of `t3dd_alloc`
 //! is the global allocator of this program, given to the probe of the scheduler once warmed up; the
 //! probe reads the count of the whole process, not of one thread, around each task and names a task
 //! whose count moved (`task.probe.status`). The image is played on one participant, as the probe

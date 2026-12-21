@@ -1,4 +1,4 @@
-//! The output stages (`docs/design/frame.md` §3.6, §3.16 points 5 and 8): what a stage says
+//! The output stages (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.6, §3.16 points 5 and 8): what a stage says
 //! of its images, what an image reports, and the load of each stage, published at each image.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,7 +7,7 @@ use t3dd_base::{NanoDuration, Nanos, Rate};
 
 /// The identifier of an output stage: its place among the stages. A place given back when its
 /// stage leaves is taken again by a stage added later, with a generation one higher
-/// (`frame.md` amendment 39 point 5): an `OutputId` kept past the removal of its stage may name
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 5): an `OutputId` kept past the removal of its stage may name
 /// the stage that took its place again.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct OutputId(pub(crate) u16);
@@ -71,7 +71,7 @@ pub struct ImageReport {
 /// An output stage: the test stage of P1, the preparation of the render in P3, a window of
 /// the editor. It decides when its images are due; the conductor decides whether one leaves
 /// (only with news or a request of the system, and never two of a stage at once). The conductor
-/// holds the graph of its image, given with the stage when it is added (`frame.md` amendment 39
+/// holds the graph of its image, given with the stage when it is added (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39
 /// point 6).
 ///
 /// Its `Drop` waits for nothing and joins no thread: a stage removed falls on the thread of the
@@ -89,7 +89,7 @@ pub trait OutputStage: Send {
     fn image_done(&mut self, report: &ImageReport, copies: &t3dd_settings::PublishedCopies);
     /// Whether it must show every step (a recording): read when it is added. Too slow, it holds the
     /// track by two back-pressures, counted apart: its steps count in `max_pending_ticks`, and its
-    /// slots may all be out (`frame.md` amendment 9, points 28 and 30). No by default: any other
+    /// slots may all be out (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, points 28 and 30). No by default: any other
     /// stage, the phase master too, may skip steps rather than hold the track; late, it is given
     /// the recent state and every event.
     fn every_step(&self) -> bool {
@@ -137,7 +137,7 @@ pub trait OutputStage: Send {
     /// How the stage draws (`frame.output.redraw`): read when it is added and again after each of
     /// its images. `WhileAwake` by default, the rule of transition that keeps the rule of the
     /// conductor before the drawing on demand, until the presentation gives each stage its
-    /// setting and replaces it (`frame.md` amendment 36 point 1).
+    /// setting and replaces it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 36 point 1).
     fn redraw(&self) -> OutputRedraw {
         OutputRedraw::WhileAwake
     }
@@ -159,7 +159,7 @@ pub trait OutputStage: Send {
     }
 
     /// The group of its images, read when it is added: never two images of one group out at
-    /// once, and the stages of a group take turns (`frame.md` amendment 39 point 7): the outputs
+    /// once, and the stages of a group take turns (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 7): the outputs
     /// of one graphics card, which encodes and submits one image at a time. None by default: a
     /// stage of no group, whose images wait for no other stage.
     fn image_group(&self) -> Option<ImageGroup> {
@@ -173,7 +173,7 @@ pub trait OutputStage: Send {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ImageGroup(pub u32);
 
-/// How an output stage draws (`frame.output.redraw`, `docs/design/frame.md` amendment 22
+/// How an output stage draws (`frame.output.redraw`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` amendment 22
 /// points 1 and 2).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum OutputRedraw {
@@ -186,7 +186,7 @@ pub enum OutputRedraw {
     Continuous,
     /// The rule of transition, the conductor's before the drawing on demand: an image when a
     /// track is awake or a slot waits for the stage, as well as with an input or a request. The
-    /// presentation replaces it when it gives each stage `frame.output.redraw` (`frame.md`
+    /// presentation replaces it when it gives each stage `frame.output.redraw` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 36 point 1).
     WhileAwake,
 }
@@ -209,7 +209,7 @@ impl OutputRedraw {
     }
 }
 
-/// Why an image of a stage left, as `frame.status` says it (`frame.md` amendment 22 point 2).
+/// Why an image of a stage left, as `frame.status` says it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 2).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ImageReason {
     /// A step published that changed something, not yet shown.

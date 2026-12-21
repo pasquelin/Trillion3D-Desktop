@@ -1,10 +1,10 @@
-//! The answers of `frame.status` that flatten parts of the records of the board (`frame.md`
+//! The answers of `frame.status` that flatten parts of the records of the board (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 //! amendment 53) keep the form they had when they wrote every field themselves: the conductor, a
 //! track and an output stage, the same schema, documentation included, the same fingerprint, the
 //! same JSON for the same values. Each form is kept in `forms/`: the form of the structures as
 //! `develop` held them at `c1b2614e5`, before the parts, passed through the `form_of` of this
 //! branch, for the values below and the default value. The form of a track gained since the four
-//! fields of its control (`hold`, `hold_until`, `held_answers`, `aligned`, `frame.md` amendment 14
+//! fields of its control (`hold`, `hold_until`, `held_answers`, `aligned`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14
 //! point 137 (e), amendment 19 point 177), written once more, then the values asked of its clock
 //! and the systems that keep it awake (spec 343), written once more,
 //! then the step mode asked (spec 343, precision 21), written once more; the

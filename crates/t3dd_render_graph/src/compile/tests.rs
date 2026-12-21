@@ -1,4 +1,4 @@
-//! The tests of the compilation (`docs/design/render-graph.md` §12), each named by the fault it
+//! The tests of the compilation (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/007-plan-de-tests-et-de-mesures.md` §12), each named by the fault it
 //! catches.
 
 use t3dd_base::test_support::{handle_at, name_key};

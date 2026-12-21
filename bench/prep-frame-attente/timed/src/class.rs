@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 /// The level of `gdt-cpus` that poses the highest class: on macOS, `Highest` is the class
 /// `USER_INTERACTIVE` at its own priority (read in its source), the path of the class `critical`
-/// of `ordonnanceur.md`.
+/// of `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`.
 const HIGHEST: gdt_cpus::ThreadPriority = gdt_cpus::ThreadPriority::Highest;
 
 /// Poses the class `asked` on the calling thread, just born, and reads it back: what was asked,

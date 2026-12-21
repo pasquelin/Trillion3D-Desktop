@@ -1,4 +1,4 @@
-//! The passage of entities from one world to another (docs/design/ecs.md §3.19): taken out by
+//! The passage of entities from one world to another (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/009-operations-en-masse-et-plateformes.md §3.19): taken out by
 //! `World::extract` under the form a loading takes in, applied by the world of arrival as a
 //! creation batch; the identities kept, the references inside the selection replaced, those to
 //! the outside made dangling and counted, the types the world of arrival lacks named.

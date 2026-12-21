@@ -1,4 +1,4 @@
-//! The topics of the domain `setting` (`docs/design/reglages.md` §9; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 14):
+//! The topics of the domain `setting` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 14):
 //! declared here, emitted by `SettingsService` at the end of a pass, put in the set of commands
 //! of the domain with its commands. An event of the engine carries fixed words
 //! (`t3dd_command::EVENT_PAYLOAD_WORDS`), never a text nor a heap: a name of setting travels as

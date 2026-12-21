@@ -1,4 +1,4 @@
-//! What the scene keeps in a world (docs/design/scene.md §3.15): a private resource of the
+//! What the scene keeps in a world (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.15): a private resource of the
 //! module, its type never exported, so that no system can declare access to it. In the world of
 //! an edit track, the documents edited there with their maps; in any world a document is
 //! projected into, its maps; and the work waiting for the scene node of the track: what its

@@ -536,7 +536,7 @@ pub trait SurfaceBackend: Send {
 
     /// Asks the system again what the surface carries (its formats with their colour spaces,
     /// its modes), which `formats` and `present_modes` say from then on: off the image, at a
-    /// read asked of the surface (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md` (h)). A realization whose
+    /// read asked of the surface (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (h)). A realization whose
     /// API fixes these lists for the life of a surface (a layer of Metal) keeps them: the
     /// default; one whose system may change them (a chain of Vulkan or of DXGI moved to another
     /// display, the reference set by a test) reads them again.

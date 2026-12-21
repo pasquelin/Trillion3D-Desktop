@@ -1,4 +1,4 @@
-//! The publication in the graph of a step, on the test's thread (`docs/design/frame.md` §3.7,
+//! The publication in the graph of a step, on the test's thread (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7,
 //! §3.9, §12): what a step publishes, by how many parts, with which flags, under which
 //! settings, and at what cost; the graph runs where the allocations are counted.
 
@@ -667,7 +667,7 @@ fn publish_cases_follow_the_participant_places() -> Outcome {
 
 /// The trim brings only the cases the last plan wrote to the room of the reserve; the cases past
 /// them, which a plan of this many parts never writes, only give back their room past twice it,
-/// never made (`frame.md` amendment 71).
+/// never made (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71).
 #[test]
 fn the_trim_raises_only_the_cases_a_plan_writes() -> Outcome {
     let world = world(64)?;
@@ -750,7 +750,7 @@ fn handed_over(feed: &PublishFeed, start: WorldVersion) -> Outcome<Vec<Transform
 
 /// Node 9 bound directly on a world whose types took new keys since it was built, without the
 /// preparation of the systems that would refuse before it: refused, no share taken
-/// (docs/design/frame.md amendment 33); built on the types of the world, it binds. The half of
+/// (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 33); built on the types of the world, it binds. The half of
 /// node 2 is in the tests of `step/reads.rs`.
 #[test]
 fn frame_nodes_built_for_other_types_are_refused() -> Outcome {

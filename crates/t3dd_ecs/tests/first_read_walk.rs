@@ -1,4 +1,4 @@
-//! The first read of a query (docs/design/ecs.md §3.6, §3.7): a run whose `since` is 0, a
+//! The first read of a query (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, §3.7): a run whose `since` is 0, a
 //! reader that never read, keeps every row through its filters of changes, the rows born at
 //! version 0 too, and still tests its switches; the switch accesses keep their own marks. An
 //! ordinary run, `since` past 0, keeps only the rows changed after it, and neither allocates.

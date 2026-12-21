@@ -1,5 +1,5 @@
 //! A track with its own wake, and the stop of a host whose program holds the main track
-//! (docs/design/commandes.md, §3.5.1): what touches the track wakes
+//! (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1): what touches the track wakes
 //! its holder, never the service, and nothing on the holder's own thread; the stop passes a main
 //! track closed for good.
 

@@ -1,6 +1,6 @@
 //! The stable codes this crate owns: the general codes of the domain `command`, and those
 //! of the domains `history`, `persist`, `backup`, `play`, `script`, `job` and `gesture`
-//! (docs/design/commandes.md §3.5.3, §9.1). A closed list: `ALL` holds it. A code never
+//! (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.3, §9.1). A closed list: `ALL` holds it. A code never
 //! changes meaning; a retired code is never reused. Warnings (`history.nothing_to_undo`,
 //! `play.duplicate`, `persist.write_interrupted`, `history.trimmed`) are codes too, in the
 //! same list.
@@ -160,7 +160,7 @@ t3dd_base::error_codes! {
     /// A checkpoint of a job whose fingerprints do not match any more.
     pub CHECKPOINT_STALE = "job.checkpoint_stale";
     /// The call of a provider outside the host passed its deadline: the tree of its processes is
-    /// stopped; the setting of the deadline is named (docs/design/commandes.md, §3.14.1).
+    /// stopped; the setting of the deadline is named (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
     pub PROVIDER_TIMED_OUT = "command.provider_timed_out";
     /// A provider outside the host gave no output that reads (its program missing or not built,
     /// an output that is no envelope nor catalogue), or a thread of its transport fell: the end of
@@ -171,7 +171,7 @@ t3dd_base::error_codes! {
 t3dd_base::error_codes! {
     list LINK_CODES;
     /// Fixed (format): the code of a call whose link to the host broke
-    /// (docs/design/commandes.md §3.5.3), written here, where the envelope of that refusal is
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.3), written here, where the envelope of that refusal is
     /// made (outside `ALL` and `LIST`). Any host may give it, the module `link` present or not:
     /// the table of the codes of every host holds it, under the one owner `link`; the module
     /// `link` does not declare it again.
@@ -201,7 +201,7 @@ t3dd_base::error_codes! {
     pub MODULE_STARTING = "module.starting";
 }
 
-/// The general codes (docs/design/commandes.md §3.5.3): any command may answer them, besides
+/// The general codes (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.3): any command may answer them, besides
 /// the codes its declaration lists (`CommandDecl::errors`).
 pub static GENERAL: &[&ErrorCode] = &[
     &UNKNOWN_COMMAND,
@@ -241,7 +241,7 @@ const REFUSED_CODES: &[ErrorCode] = &[
     MODULE_ABSENT,
 ];
 
-/// The exit status (docs/design/commandes.md §3.12.1) of a program that ends on a failure of
+/// The exit status (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.1) of a program that ends on a failure of
 /// `code`: a command line not understood (an unknown command, arguments refused), a call refused,
 /// or else a failure. The one rule of the terminal and of the tooling; the terminal adds the
 /// status of the link, for its own codes.

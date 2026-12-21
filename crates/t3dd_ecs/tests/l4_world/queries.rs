@@ -1,4 +1,4 @@
-//! The queries (docs/design/ecs.md §3.7, §3.19, §3.22.3, §12): incremental matching, what they
+//! The queries (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.7, §3.19, §3.22.3, §12): incremental matching, what they
 //! declare, filters, the ranges of the tasks, the versions of a run, the reads by handle, the
 //! groups, the rows changed; and the walks of a frame allocate nothing.
 

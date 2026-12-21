@@ -1,4 +1,4 @@
-//! The entry point of a host, in the form B (docs/design/commandes.md §3.1.1, §5): one thread
+//! The entry point of a host, in the form B (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md §3.1.1, §5): one thread
 //! and its loop of `mio`, for every connection.
 //!
 //! [`Endpoint::open`] borrows the loop of the doorbell, makes the private folder, draws the
@@ -1843,7 +1843,7 @@ impl Endpoint {
         // queued it on the first call's invocation and registered no wait for it (a call that
         // started a job holds a wait of its own, one look among the waits of the source, for a
         // call that joined alone). Its own wait bounds it, read now; asked none, it is answered
-        // now, as a poll without a wait is (docs/design/commandes.md, §3.9.3).
+        // now, as a poll without a wait is (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md, §3.9.3).
         let rejoined = queued && joined && !source.answers_later(invocation);
         if joined
             && connection

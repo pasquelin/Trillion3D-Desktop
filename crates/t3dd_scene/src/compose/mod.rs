@@ -1,6 +1,6 @@
 //! Compositions: instances, overrides, variants, inclusions, cycles, and the resolved form.
 //!
-//! Written by the lot scene-L3 (docs/design/scene.md §3.9, §3.10, §3.17, §3.20).
+//! Written by the lot scene-L3 (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.9, §3.10, §3.17, §3.20).
 //!
 //! One mechanism, three notions. Any scene document can serve as a **composition**; an
 //! object of another document is an **instance** of it (`instance_of`): its entity's

@@ -1,5 +1,5 @@
 //! The cache of pipelines the driver produces on the machine of the player, read again at the
-//! next launch (`docs/design/gpu.md` §3.14 "Cache natif", F27, P102, P103, P117): what spares
+//! next launch (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/009-gpu-lectures-gpu-vers-processeur-ex.md` §3.14 "Cache natif", F27, P102, P103, P117): what spares
 //! compiling every pipeline at each launch. **The realization alone writes and reads it**, in a
 //! file it names under the folder the device received at its opening, one per identity of card and
 //! driver: no function gives it bytes of cache. It writes only what its API just gave, after a

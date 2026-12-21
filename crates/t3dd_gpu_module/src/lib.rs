@@ -1,6 +1,6 @@
 //! The module gpu: the GPU layer with the realizations of its platform.
 //!
-//! Work package P2. Design: `docs/design/gpu.md` (§3.3).
+//! Work package P2. Design: `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/002-gpu-architecture.md` (§3.3).
 //!
 //! The one value of the crate is the module, `MODULE`, which the generated list of a game
 //! names. Its code is in `t3dd_gpu`; this crate only chooses, by the target it is built for,

@@ -1,6 +1,6 @@
 //! Meshlet building, quantization, level-of-detail chains and offline cluster hierarchy, ours.
 //!
-//! Work package P3. Design: `docs/design/renderer.md` (§3.7, §4).
+//! Work package P3. Design: `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/003-architecture.md` (§3.7, §4).
 //!
 //! A library without a module, state, command or setting: whoever calls it (the renderer, the
 //! cooking of P4, the benches) gives its parameters, read from its own settings. It runs off the

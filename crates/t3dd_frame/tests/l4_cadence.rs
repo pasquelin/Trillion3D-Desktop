@@ -1,4 +1,4 @@
-//! The cadence of the images (`docs/design/frame.md` §3.9, §12): the case `auto` takes at
+//! The cadence of the images (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9, §12): the case `auto` takes at
 //! each display, `follow_sim` where the display allows it, the measure of D (its centile in
 //! classes, the raw value past the last class, its slew, the raise of a starved image) without
 //! allocation, the instant an image shows; and the rules of a stage, read from its own copies

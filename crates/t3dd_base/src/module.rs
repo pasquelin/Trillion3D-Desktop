@@ -131,7 +131,7 @@ impl InitialState {
 /// them.
 pub const FINGERPRINT_PART_BYTES: usize = 16;
 
-/// The load fingerprint of a module (`docs/design/core.md` §3.16 point 5): three parts,
+/// The load fingerprint of a module (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/010-core-le-temps-du-film-et-de-la-video-l.md` §3.16 point 5): three parts,
 /// compared one by one, which the generated list of the modules computes for each, so that a
 /// module rebuilt with another compiler, other options or another catalogue entry is refused
 /// with a readable reason before it is loaded in its place.
@@ -228,7 +228,7 @@ pub struct KnownModule {
 }
 
 /// The directory that knows no module beyond those present: an example, a host of the tests, or
-/// a registry built for a check, which declare their modules themselves (`001-socle-du-moteur-et-reglages/amendements/102-le-repertoire-vide-et-le-module-d-un-essai-ecrits-une-fois.md`).
+/// a registry built for a check, which declare their modules themselves (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub const NO_MODULES: &[KnownModule] = &[];
 
 #[cfg(test)]

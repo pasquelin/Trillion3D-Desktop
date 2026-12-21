@@ -1,4 +1,4 @@
-//! The maths of the platform refused in the body of a system `predicted` (docs/design/ecs.md
+//! The maths of the platform refused in the body of a system `predicted` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/009-operations-en-masse-et-plateformes.md
 //! §3.21, T-CPU-13, T-ECS-6): the transcendental functions of the floats of the standard
 //! library, and the fused multiply-add, may differ in their last bit from one machine to the
 //! next, so a system that two machines replay calls only the maths of `t3dd_math`. The list

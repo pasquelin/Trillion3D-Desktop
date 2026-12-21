@@ -1,4 +1,4 @@
-//! What every host serves of its scheduler, written once (`docs/design/core.md` amendment 30
+//! What every host serves of its scheduler, written once (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30
 //! point 2 (b)): the topics of its state and of its throttling told to the registry of the
 //! commands, the facts it gives back (`cpu.throttled`, `cpu.level_ratio`), and the rereading of
 //! its topology (`task.topology.reread`), whose topology goes to the scheduler once the
@@ -329,7 +329,7 @@ impl SchedulerUpkeep {
 
 /// Writes to the journal each fact of the scheduler that changed from `before` to `after`: the
 /// registry publishes a version for it, which allocates, so that a change is named where it is
-/// read (`docs/design/core.md` amendment 35 point 9). Nothing is written when nothing changed.
+/// read (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 9). Nothing is written when nothing changed.
 fn journal_changes(before: (Option<bool>, Option<f64>), after: (Option<bool>, Option<f64>)) {
     if after.0 != before.0 {
         t3dd_journal::journal!(
@@ -500,7 +500,7 @@ impl UpkeepOut {
 }
 
 /// What the task of the pump owns: held in a cell of the process, one conductor per process
-/// (`core.md` amendment 25 point 205), which only the tasks of the scheduler, the start and the
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 205), which only the tasks of the scheduler, the start and the
 /// stop take.
 struct Pump {
     upkeep: SchedulerUpkeep,
@@ -857,7 +857,7 @@ fn pushed_under(given: &FactSet) -> FactSet {
 }
 
 impl Pump {
-    /// The frame workers of each level told again in `cpu.levels` (docs/design/core.md amendment
+    /// The frame workers of each level told again in `cpu.levels` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment
     /// 49 point 3), once the scheduler took a plan, on the units `units` it gives them: when it
     /// placed them otherwise than the fact says — the facts of another machine read again say
     /// none, `take_reread` forgets them —, or when `retold`: the scheduler runs on another

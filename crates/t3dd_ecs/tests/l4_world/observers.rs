@@ -1,4 +1,4 @@
-//! The observers of debugging never change the simulation (docs/design/ecs.md §3.6, §12): the
+//! The observers of debugging never change the simulation (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, §12): the
 //! same game of 200 steps, with and without three observers reading every type in the steps
 //! and at the boundaries, gives the same fingerprint `layout` at every step, and its system
 //! that reacts to changes sees the same rows at every step.

@@ -1,7 +1,7 @@
 //! The identities of objects: drawn and derived stable identities, references to an object,
 //! names and paths, order keys.
 //!
-//! Written by the lot scene-L2 (docs/design/scene.md §3.8, §3.9, §3.22.2).
+//! Written by the lot scene-L2 (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.8, §3.9, §3.22.2).
 //!
 //! - **Drawn** identities come from the source of identities of the command context
 //!   (`t3dd_base::IdSource`): a session seed and a rank, never a clock; replaying a script

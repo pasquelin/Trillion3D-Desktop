@@ -1,4 +1,4 @@
-//! The tests of the reflection (docs/design/ecs.md §12, lot L1), in one binary that shares
+//! The tests of the reflection (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/015-plan-de-tests-et-de-mesures.md §12, lot L1), in one binary that shares
 //! its types: descriptors written by hand, without derivation, as any crate may write them.
 
 mod allocation;

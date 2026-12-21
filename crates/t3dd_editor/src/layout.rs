@@ -1,4 +1,4 @@
-//! Where each panel lies (`docs/references/trillion3d-interface.md` §1.3: « les panneaux du rail
+//! Where each panel lies (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/029-etudes-trillion3d-interface-ce-qu-est-l-editeur-trillion3d.md` §1.3: « les panneaux du rail
 //! sont déplaçables par glisser-déposer ; l'emplacement choisi est mémorisé »): the zone it takes
 //! (a half of a column, or of the low band), its rank among the icons of that zone on its rail,
 //! whether its icon is on the rail at all, and the sizes of the zones. Moved by a drag of its

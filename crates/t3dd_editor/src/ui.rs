@@ -1,5 +1,5 @@
 //! The pieces every panel of the window is drawn with, in the style of the editor
-//! (`docs/references/trillion3d-interface.md`, §2 to §4): the card of a panel and its line of
+//! (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md`, §2 to §4): the card of a panel and its line of
 //! title (§3.1), a button with an icon (§4.1), a search and a list to choose from as they look at
 //! rest (§4.2), the head of a section (§4.4), a switch, a rule. Drawn at once into a canvas, in
 //! points turned into pixels at the density; every piece the mouse can play is noted with what

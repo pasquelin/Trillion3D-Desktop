@@ -1,4 +1,4 @@
-//! The setting of the links between entities (`ecs.relation.*`, docs/design/ecs.md amendment
+//! The setting of the links between entities (`ecs.relation.*`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment
 //! 52 point 4, amendment 79 point 1): what becomes of a link when its target is destroyed, one
 //! key per type of link declared by the socle and the modules present, the hierarchy apart.
 //!

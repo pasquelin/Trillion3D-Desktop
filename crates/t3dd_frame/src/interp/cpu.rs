@@ -1,4 +1,4 @@
-//! The interpolation on the processor (`docs/design/frame.md` §3.9, §3.16): the
+//! The interpolation on the processor (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9, §3.16): the
 //! entities of the set `CpuInterpolated` only — the camera, the listener and the sources of
 //! the sound, the anchors of the interface, what the cursor may point at, the stage of trial
 //! —, in columns, with a table from the instance to its place.

@@ -14,7 +14,7 @@ use t3dd_macro_support::{
 };
 pub(crate) use t3dd_macro_support::{Words, word_named, word_of};
 
-/// The class of effect of a command (`docs/design/commandes.md` §3.4).
+/// The class of effect of a command (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum EffectWord {
     Observe,
@@ -685,7 +685,7 @@ fn doc_text_lines(doc: &str, lines: &mut Vec<String>) {
 
 /// Fixed (format): the key of the reflection that leaves a field out of the walk: never on a
 /// field of the arguments or of the result of a command, whose box is kept from one call to
-/// the next and written by a copy that walks the fields (docs/design/commandes.md, §3.5.1).
+/// the next and written by a copy that walks the fields (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
 pub(crate) const SKIP_KEY: &str = "skip";
 
 /// Fixed (format): the keys of the reflection a type of a command refuses on a field: `skip`,

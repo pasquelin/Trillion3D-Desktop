@@ -1,7 +1,7 @@
 //! The settings of the world, each declared once with its default and its bounds, by the
-//! derivation of `t3dd_settings` (docs/design/ecs.md §9, amendment 25).
+//! derivation of `t3dd_settings` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9, amendment 25).
 //!
-//! One file per lot that declares (docs/design/reglages.md amendment 19 point 13): a
+//! One file per lot that declares (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/194-reglages-decision-019-2-reglages-amendement-19-suite-2.md amendment 19 point 13): a
 //! declaration is born with its reader, and no file is shared between two lots.
 //!
 //! - `world`: the settings the merged code of the world reads (lot levee-ecs-a),
@@ -37,7 +37,7 @@ pub(crate) use world::{CACHED_TYPES_MOST, REFERENCE_DEPTH_MOST};
 
 /// The sets of the domain `ecs` a host inscribes, the one list the facade and the editor read
 /// (DEC-265): the world's (`EcsSettings::SETS`, in the order of its fields), then the
-/// placement's, which every world reads (docs/design/ecs.md amendment 46 point 2), then, with
+/// placement's, which every world reads (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46 point 2), then, with
 /// the option `rollback`, the going back's (amendment 75 point 6).
 pub fn inscribed_sets() -> impl Iterator<Item = &'static SettingSetDecl> {
     let sets = EcsSettings::SETS

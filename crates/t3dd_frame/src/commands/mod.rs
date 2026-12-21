@@ -1,4 +1,4 @@
-//! The commands of the frame loop and its readable state (`docs/design/frame.md` §5, §9).
+//! The commands of the frame loop and its readable state (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §5, §9).
 //!
 //! The conductor writes its state at the end of each cycle on a board (`StatusBoard`), one ring
 //! per track, per output stage and for itself, read without a lock; the host publishes the

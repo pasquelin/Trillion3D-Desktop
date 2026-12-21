@@ -1,4 +1,4 @@
-//! What a loading reports (docs/design/scene.md §3.12, « Les erreurs »; §3.18): the objects
+//! What a loading reports (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.12, « Les erreurs »; §3.18): the objects
 //! and the blocks read, the blocks kept, the blocks of the modules the host does not take
 //! (`skipped_for_host`, without a warning), and the errors and warnings met — at most
 //! `scene.load.max_reported_errors` in detail, then a count.

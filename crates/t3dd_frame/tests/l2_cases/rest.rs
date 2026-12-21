@@ -1,4 +1,4 @@
-//! The output at rest (`docs/design/frame.md` amendment 22 points 2, 3, 5, 10, 12 and 13;
+//! The output at rest (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` amendment 22 points 2, 3, 5, 10, 12 and 13;
 //! amendment 24 points 3 and 4): a stage that draws on demand draws only with news, rests
 //! otherwise and is told so once, wakes at the first news, serves a time of display at its time,
 //! and holds its activity by places that always come back; the board of the outputs is made

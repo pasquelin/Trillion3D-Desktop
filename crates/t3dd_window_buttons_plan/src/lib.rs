@@ -1,5 +1,5 @@
 //! The readings, writings and plans of the three buttons of the system in the header of a window
-//! (`docs/design/presentation.md` 15.3, 16.16, 16.17 and amendment 31; `docs/design/gpu.md` amendment
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15.3, 16.16, 16.17 and amendment 31; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` amendment
 //! 53): written
 //! once, for the boundary that reads and writes them (`t3dd_metal_bridge`, F35 and F36) and for
 //! the platform whose pure machines decide (`t3dd_platform`). Data and three traits, nothing
@@ -140,7 +140,7 @@ impl DetachedBarValues {
     };
 }
 
-/// The detached title bar, as the boundary found it (`presentation.md` 16.3 (a)).
+/// The detached title bar, as the boundary found it (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 16.3 (a)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetachedBarReading {
     /// Our window in full screen, the window of our close button not ours, its content view
@@ -334,7 +334,7 @@ pub struct GiveBackOrder {
 }
 
 /// The plan of the caller for the giving back of a head, driven by the boundary during one call,
-/// on the main thread: one step, from what is read to the order (`presentation.md` 16.17 (d)).
+/// on the main thread: one step, from what is read to the order (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 16.17 (d)).
 pub trait GiveBackPlan {
     /// The order, on what the giving back read.
     fn order(&mut self, read: &GiveBackReading) -> GiveBackOrder;

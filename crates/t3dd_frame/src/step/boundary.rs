@@ -1,4 +1,4 @@
-//! Node 1 of the step, the boundary and the clock (`docs/design/frame.md` §3.7, §3.8):
+//! Node 1 of the step, the boundary and the clock (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7, §3.8):
 //! exclusive, the root of the graph. At the version of the boundary, out of a step: the buffers
 //! of settings the mailbox received go to the dated queue, as many as it holds without growing,
 //! dated at the step of this boundary at the earliest; for a track whose table of commands is
@@ -136,7 +136,7 @@ impl ExclusiveTask for BoundaryNode {
         }
         // The ends of the calls of control the conductor posted, given back in a lot without a
         // step only, at the rank of an end of work applied at the boundary, in the order they
-        // were posted (`frame.md` amendment 17 point 156 (c)): a lot that opens a step tests
+        // were posted (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 156 (c)): a lot that opens a step tests
         // nothing more.
         if !opens_step && self.commands.is_some() {
             give_ends(lot);
@@ -168,7 +168,7 @@ impl ExclusiveTask for BoundaryNode {
             }
         }
         // An order of control left at this boundary cuts the lot at its step, whatever the
-        // order (`frame.md` amendment 17 point 150): tested only when the boundary played a
+        // order (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 150): tested only when the boundary played a
         // command, on the flag the sleep reads already.
         let cut = played && lot.control.cut_here(tick);
         lot.boundary.note_played(played);
@@ -294,11 +294,11 @@ impl ExclusiveTask for BoundaryNode {
             let (resume, rejoin) = lot.take_publish_from(rejoin_due);
             if let Some(publication) = &self.publication {
                 // The resume of a run of publications broken, at the first step of the lot that
-                // carries it (`frame.md` amendment 21 point 4 (d)).
+                // carries it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 4 (d)).
                 if let Some(resume) = resume {
                     publication.resume(resume);
                     // The slot of the lot says it holds every change since the resume
-                    // (`frame.md` amendment 38 point 2 (b)).
+                    // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (b)).
                     if let Some(slot) = lot.slot.as_mut() {
                         slot.note_resumed(resume);
                     }
@@ -447,7 +447,7 @@ fn give_end(
         } => HeldOutcome::Unchanged,
         ControlEnd::Failed(error) => HeldOutcome::Failed(error.clone()),
         // Its text and its details built here, on a worker, in a lot without a step
-        // (`frame.md` amendment 69 point 14 (c)).
+        // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 14 (c)).
         ControlEnd::FailedWith(failure) => HeldOutcome::Failed(failure.error()),
         _ => HeldOutcome::Done,
     };

@@ -10,7 +10,7 @@ use t3dd_reflect::ReflectError;
 use crate::document::DocumentError;
 use crate::format::KeptReason;
 
-/// The codes of the edits (docs/design/scene.md §3.14, §9; amendment 21 point 12).
+/// The codes of the edits (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.14, §9; amendment 21 point 12).
 pub mod codes {
     use t3dd_base::ErrorCode;
 

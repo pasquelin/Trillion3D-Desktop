@@ -35,7 +35,7 @@ impl OutputExtent {
 }
 
 /// The extent rendered for a surface of `extent`: enlarged by `guard_band_permille` of its side
-/// on each side of each axis when the reprojection is on (§3.9, `presentation.md` §3.11 point 4).
+/// on each side of each axis when the reprojection is on (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` §3.11 point 4).
 pub fn rendered_extent(extent: [u32; EXTENT_AXES], guard_band_permille: u32) -> [u32; EXTENT_AXES] {
     extent.map(|side| {
         let band = (u64::from(side) * u64::from(guard_band_permille)).div_ceil(PERMILLE);

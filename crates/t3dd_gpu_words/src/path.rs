@@ -1,4 +1,4 @@
-//! The names of the paths of the table of paths (`docs/design/gpu.md` §3.5): a path is a byte,
+//! The names of the paths of the table of paths (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md` §3.5): a path is a byte,
 //! the rank of its name in one table of names, so that a capability is read in a frame by one
 //! indexed load and compared by one byte, never by a text. The table of the paths itself, its
 //! chains, its links and its rules, is the layer's (`t3dd_gpu`); the names are words the
@@ -207,7 +207,7 @@ impl fmt::Display for PathId {
 }
 
 /// Fixed (format): the paths an artifact of shaders may name in its signed table as what it needs
-/// (`docs/design/gpu.md` §3.14, amendment 62 line 13 (b)): the one closed list the boundaries and
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/009-gpu-lectures-gpu-vers-processeur-ex.md` §3.14, amendment 62 line 13 (b)): the one closed list the boundaries and
 /// the reference backend accept; a table that names any other path is refused as a whole. The
 /// capabilities the chain of compilation writes: the meshes, the matrices of a group of threads
 /// (Metal), the integers of 64 bits, the queries of rays; and the paths of the other APIs, which an

@@ -1,4 +1,4 @@
-//! The threads of a module after its stop (docs/design/core.md §3.7): every thread still alive
+//! The threads of a module after its stop (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7): every thread still alive
 //! is watched; one that ends within the time its module gives it — `stop_wait` plus the margin
 //! `module.thread_stop_grace_ms` — is never counted; one that outlives it is said once; a
 //! switch-on of the module waits for the threads of its earlier lives, and fails past that

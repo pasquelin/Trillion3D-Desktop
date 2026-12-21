@@ -1,4 +1,4 @@
-//! What takes a job of the tool again after a while (docs/design/commandes.md, §3.12.1): a step that looks for something outside the engine (the
+//! What takes a job of the tool again after a while (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.12.1): a step that looks for something outside the engine (the
 //! announcement of a host) sleeps between two looks (`JobCtx::sleep`) instead of holding a thread
 //! of the scheduler, and is taken again by `Registry::resume_job`, which takes up a job kept
 //! aside, asleep or paused, and leaves alone one that runs: a wake that comes while the step runs

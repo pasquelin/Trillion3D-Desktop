@@ -1,7 +1,7 @@
 //! Tooling for a game project: module list, catalogue and presence proofs; never linked into
 //! a host.
 //!
-//! Work package P1. Design: `docs/design/core.md` (§3.2, §3.6, §3.10, §3.12, §3.15, §3.16
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md` (§3.2, §3.6, §3.10, §3.12, §3.15, §3.16
 //! point 5, §6.7, §9; lot L8).
 //!
 //! The logic of the `project.*` commands of the `t3dd` tool, which declares them and calls
@@ -72,7 +72,7 @@ pub use vcs::{
 };
 pub use writer::ProjectWriter;
 // The settings `project.*`, declared once in the crate a host that is not the tool links too
-// (`001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`): their paths here do not change.
+// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): their paths here do not change.
 pub use t3dd_project_settings::{
     BuildMarkSettings, CargoSettings, CreateSettings, PresenceSettings, RustcSettings,
     SETTING_SETS, VcsSettings,

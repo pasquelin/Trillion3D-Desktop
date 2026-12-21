@@ -1,5 +1,5 @@
 //! The epochs: the proof that no batch being encoded, or submitted and not yet done on the GPU,
-//! can still name an object the boundary gives back (`docs/design/gpu.md` §3.12 point 3;
+//! can still name an object the boundary gives back (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/008-gpu-duree-de-vie-rendre-apres-le-co.md` §3.12 point 3;
 //! invariant 1 of §10).
 //!
 //! The state: an epoch number `E` that only grows; two counters of open batches, `C[0]` and
@@ -46,7 +46,7 @@ use crate::table::{NativeSlot, NativeTable};
 /// 0 is free to say, in a slot, that no epoch was noted yet.
 pub(crate) const FIRST_EPOCH: u64 = 1;
 
-/// Fixed (structure): two epochs at most are open at once (`docs/design/gpu.md` §3.12 point 3),
+/// Fixed (structure): two epochs at most are open at once (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/008-gpu-duree-de-vie-rendre-apres-le-co.md` §3.12 point 3),
 /// so the batches of epoch `e` count in `C[e mod 2]`.
 const OPEN_EPOCHS: usize = 2;
 
@@ -506,7 +506,7 @@ impl Drop for EpochGuard {
 }
 
 /// The objects a kept native form names directly, and the value of `R` its last check read
-/// (`docs/design/gpu.md` §3.12 point 3, P71 and P78 of the audit).
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/008-gpu-duree-de-vie-rendre-apres-le-co.md` §3.12 point 3, P71 and P78 of the audit).
 #[derive(Debug)]
 pub struct KeptObjects {
     device: DeviceId,

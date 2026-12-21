@@ -1,4 +1,4 @@
-//! The photo of the resources `predicted` (docs/design/ecs.md §3.17.2, amendment 75 point 13):
+//! The photo of the resources `predicted` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.2, amendment 75 point 13):
 //! for each, a shadow (its value at the last photo) and, for each step whose version moved, its
 //! old value, all copied by the function its declaration keeps (`ResourceDecl::predicted_with`)
 //! into reserves of the same capacity taken when the window opens: a step copies without

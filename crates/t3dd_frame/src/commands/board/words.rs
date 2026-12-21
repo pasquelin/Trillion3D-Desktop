@@ -1,4 +1,4 @@
-//! The words of the records of the board, written once per kind of value (`frame.md` amendment
+//! The words of the records of the board, written once per kind of value (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment
 //! 53 point 9): each record and each of its parts is declared through `in_words!`, which lists
 //! its fields once and writes them and reads them back in that order, a word each (an array of
 //! counts, a word per count, a rate in two words, an absent part in as many absent words).

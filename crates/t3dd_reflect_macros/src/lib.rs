@@ -1,7 +1,7 @@
 //! `#[derive(Reflect)]`: the one static description of a type, for the commands, the
 //! settings, the scene, the network and the inspector of the editor.
 //!
-//! Work package P1, lots L2 and L2b. Design: `docs/design/ecs.md` (§3.14, §4, §14; `004-monde-entites-et-composants` 2.1
+//! Work package P1, lots L2 and L2b. Design: `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md` (§3.14, §4, §14; `004-monde-entites-et-composants` 2.1
 //! to 14 and 66, §15; the marks of trust and of paths, `004-monde-entites-et-composants` 8.1 and `004-monde-entites-et-composants`).
 //!
 //! The derivation writes what a person would write by hand with the constructors of

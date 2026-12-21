@@ -1,4 +1,4 @@
-//! The timelines of the native queues and their submission tokens (`docs/design/gpu.md` §3.9,
+//! The timelines of the native queues and their submission tokens (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md` §3.9,
 //! §3.11; invariant 6 of §10; P73, P74 and P75 of the audit).
 //!
 //! Each native queue has a counter of 64 bits that only grows: the value its last submission
@@ -136,7 +136,7 @@ pub(crate) trait TimelineValues {
 /// ([`crate::BridgeDevice::queue`]), checked against the count of the device's queues.
 ///
 /// It carries no device identity: an index of another device can only name one of this device's
-/// own queues, which is a wrong wait, never an invalid call (`docs/design/gpu.md` §4).
+/// own queues, which is a wrong wait, never an invalid call (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/016-gpu-api-publique.md` §4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NativeQueue(usize);
 
@@ -388,7 +388,7 @@ pub(crate) struct MarkTable {
     /// The floor of the returns: the highest value whose submission Metal is done with, raised by
     /// the feedback of the last commit of each submission (`fetch_max`, `SeqCst`), and by it
     /// alone. Under Metal 4, the queue reaches a value for the layer only once this floor does
-    /// (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 6).
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 6).
     floor: AtomicU64,
     /// The value the watcher of the realization awaits at a return: the lowest its event reached
     /// and its floor not yet; `NOTHING_AWAITED` when nothing waits. Written by that watcher alone,
@@ -746,7 +746,7 @@ impl SubmitToken<'_> {
     /// Records the value the native submission signals, after the native call.
     ///
     /// `Release`: it pairs with the `Acquire` of [`QueueTimelines::submitted`]; the closing of
-    /// the epoch guards of the submitted batches follows it (`docs/design/gpu.md` §3.12 point 3).
+    /// the epoch guards of the submitted batches follows it (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/008-gpu-duree-de-vie-rendre-apres-le-co.md` §3.12 point 3).
     #[inline]
     pub(crate) fn record(&mut self, value: SignalValue) {
         self.timeline.submitted.store(value.0, Ordering::Release);

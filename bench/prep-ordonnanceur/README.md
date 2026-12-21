@@ -2,7 +2,7 @@
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
 porte »), demandé par l'architecte de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` le 2026-11-17
-(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md`, parties A à F : la demande fait foi).
+(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, parties A à F : la demande fait foi).
 Il ne mesure que des bibliothèques tierces et des appels de la plateforme passés par elles :
 aucune logique du moteur (ni graphe de frame, ni file de travail, ni boucle de workers à
 nous), aucun `unsafe` écrit dans le banc. Il n'entre dans aucune crate.

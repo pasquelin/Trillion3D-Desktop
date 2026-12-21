@@ -2,7 +2,7 @@
 //! the handles reserved in slices, the batches filled off the frame, the scene node of a
 //! track's service batch.
 //!
-//! Written by the lot scene-L4 (docs/design/scene.md §3.11, §3.12, §3.15, §3.18, §3.20).
+//! Written by the lot scene-L4 (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.11, §3.12, §3.15, §3.18, §3.20).
 //!
 //! - **The plan** (`ProjectionPlan`): a resolved document, made into rows of a creation batch
 //!   off the frame — its components of role `authored`, its identity, name and link to its

@@ -1,4 +1,4 @@
-//! The passes of a family of several passes per step (docs/design/ecs.md §3.9, amendment 24
+//! The passes of a family of several passes per step (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9, amendment 24
 //! point 4): one node per pass, each built for its pass, the ranks pass after pass, each node
 //! of a pass after each node of the pass before; a pass sees the writes of the one before, by
 //! its versions too; the changes of structure of every pass are applied once, at the point of

@@ -478,7 +478,7 @@ fn host_woken<W>(window: &mut W, serve: fn(&mut W) -> bool, follow_link: fn(&mut
 
 /// The engine's settings once the host `start` serves, waited for at most as long as
 /// `editor.engine_host.start_wait_ms` says on the command line of `options`, and what opens its
-/// main track, which the session of the window takes (docs/design/editeur.md, step 3); without a
+/// main track, which the session of the window takes (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3); without a
 /// host, the declared defaults and why, said once (D11): the editor opens all the same.
 pub(crate) fn join_host(
     start: crate::engine_host::HostStart,
@@ -1097,7 +1097,7 @@ impl BarsLit {
 /// The moves of the pointer of a continuous gesture (the camera turned, an entity moved along an
 /// axis) since the last image: only the last point is kept, played as one call when the image is
 /// composed, at the release and when the application is left, never one call per move
-/// (docs/design/editeur.md §6, pas 1).
+/// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md §6, pas 1).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct GestureMoves {
     to: Option<(f64, f64)>,
@@ -1164,7 +1164,7 @@ struct Running {
     overlays_key: Option<OverlayKey>,
     /// The last point the pointer of the gesture under way (the camera turned, an entity moved
     /// along an axis) moved to since the last image: played as one call when the image is
-    /// composed, never one call per move (docs/design/editeur.md §6, pas 1).
+    /// composed, never one call per move (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md §6, pas 1).
     gesture_to: GestureMoves,
     /// The size the handle between two zones being dragged gives them, shown before its command
     /// applies it, and the one not sent yet (one call an image, the last, as the camera's).
@@ -1872,7 +1872,7 @@ impl Running {
 
     /// Plays the moves of the pointer of the gesture under way since the last image, if it moved:
     /// one call, to its last point (the camera turned by the whole way, or the entity placed
-    /// there), never one call per move (docs/design/editeur.md §6). At each image, before its
+    /// there), never one call per move (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md §6). At each image, before its
     /// boundary, and before the gesture ends.
     fn play_gesture_moves(&mut self) {
         // The size a handle between the zones was dragged to: one call an image, the last.
@@ -2466,7 +2466,7 @@ impl Running {
     }
 
     /// The window of the picker got the focus back: the field of a channel that held the keys
-    /// keeps them, all its text selected (`docs/specs/editeur.md`, 18.15).
+    /// keeps them, all its text selected (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.15).
     fn picker_focus_back(&mut self) {
         let Some(window) = self.picker.as_mut() else {
             return;
@@ -2663,7 +2663,7 @@ impl Running {
     }
 
     /// Validates what is typed in the fields that edit the world, as leaving them does
-    /// (`docs/specs/editeur.md`, 18.5), as a world is asked: the name in the properties or over a
+    /// (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.5), as a world is asked: the name in the properties or over a
     /// row of the tree, the position, the colour in hexadecimal or in a channel of its picker, the
     /// picker then closed keeping its colour, as its button that keeps does. Each by its own
     /// command, for the entity it was typed for, called before the world's: the boundary applies
@@ -6208,7 +6208,7 @@ impl Running {
     }
 
     /// The application is no longer the active one (another came in front, `docs/specs/
-    /// editeur.md`, « Fermeture »): what a control opened over the content closes, as the menus
+    /// docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, « Fermeture »): what a control opened over the content closes, as the menus
     /// of the application do; what was typed in a field stays.
     fn leave(&mut self) {
         // The moves of a gesture not yet played are played before it ends.
@@ -9086,8 +9086,8 @@ fn camera_step(
 /// Sends the command of `action` through `host` (`paused`, as [`Action::with_args`] reads it), called by
 /// `source`, a step of a gesture or not (`step`): the journal of the events and the log of the
 /// commands told ([`note_sent`]). Its name, and whether it waits for the boundary. Once its command
-/// has its envelope kept, a step of a continuous gesture allocates nothing (docs/design/
-/// editeur.md, step 1b).
+/// has its envelope kept, a step of a continuous gesture allocates nothing (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md
+/// , step 1b).
 fn send_action(
     (host, log, events): (&mut Host, &mut Log, &mut EventsLog),
     (action, paused): (Action, bool),
@@ -9592,7 +9592,7 @@ impl App {
         let swarm = Swarm::new(self.options.swarm, Some(rate.hz))?;
         // One registry in the process: the host's, its main track opened here by the session, on
         // the thread that plays it, the entry point of the host opened then; without a host, the
-        // editor's own (docs/design/editeur.md, step 3).
+        // editor's own (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3).
         let wake = host_link
             .as_ref()
             .map_or_else(crate::engine_host::HostWake::new, |link| {
@@ -11748,7 +11748,7 @@ impl App {
         // One limit for every wait of the close, what the window waited for the disk comprised.
         let began = running.leaves.began().unwrap_or_else(Instant::now);
         let limits = ClosingFiles::begin(&mut running.session, (files, began), start.clone());
-        // The last boundaries of the main track first (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (iv)): the calls
+        // The last boundaries of the main track first (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 6 (iv)): the calls
         // of a terminal or an agent still waiting are played on the session, a panel opened among
         // them, before the layout and the preferences are written; what still waits past the bound
         // is answered by the closing of the track.
@@ -11799,8 +11799,8 @@ impl App {
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`). The main track the
-        // session holds is let go first (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (iv)): played on no world
-        // while the window waits, what it asked of the host crosses it (docs/design/editeur.md,
+        // session holds is let go first (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 6 (iv)): played on no world
+        // while the window waits, what it asked of the host crosses it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md,
         // step 3); then it is closed, before the host is told to stop.
         let left = || limits.files.saturating_duration_since(Instant::now());
         let host_wait = self.options.host_wait().min(left());
@@ -12169,7 +12169,7 @@ fn read_look(
 /// Whether a bubble of help shows with the host `host` (`editor.tooltip.host`): every bubble with
 /// the editor's own; with the system's, which the engine does not open yet (the step 8b of the
 /// editor), none but the readout's (`readout`), whose curves are always the editor's
-/// (docs/design/editeur.md §3.3).
+/// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.3).
 fn bubble_shown(host: crate::settings::TooltipHost, readout: bool) -> bool {
     match host {
         crate::settings::TooltipHost::Own => true,
@@ -12920,7 +12920,7 @@ impl ApplicationHandler<Wake> for App {
         // The calls that reached the main track from another thread (a terminal, an agent, the
         // service, whose call woke the loop) or that the window deposited outside of an image:
         // played at once, without waiting for an image nor asking one; an image is asked only when
-        // a call was applied or answered, for what it changed to show (`001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`,
+        // a call was applied or answered, for what it changed to show (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
         // point 6 (iii)). One atomic read when none waits.
         if let Some(running) = self.running.as_mut()
             && !running.woken
@@ -14323,7 +14323,7 @@ mod tests {
     /// Under macOS, with what the editor reads of the system, the head of a window other than the
     /// main one draws no button of its own, at every density and with a value of the look changed,
     /// the height of the bar read or the probe refused: the system's buttons are not drawn twice.
-    /// A system that puts no button in the head leaves the head its own (lot E1b, editeur.md
+    /// A system that puts no button in the head leaves the head its own (lot E1b, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md
     /// amendment 2, point 3.1).
     #[test]
     fn a_head_draws_no_button_where_the_system_puts_its_own_at_every_density_and_value() {

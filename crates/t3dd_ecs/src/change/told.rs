@@ -1,4 +1,4 @@
-//! The events of the structure of a world, one list per boundary (docs/design/ecs.md
+//! The events of the structure of a world, one list per boundary (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md
 //! amendment 52 point 3): `World::tell_structure`, called by the loop of the frame at each
 //! boundary, says what changed since it last said, in eight topics, one event per topic and
 //! per boundary at most (`component.changed`: one per type that changed). Nothing is read when
@@ -19,7 +19,7 @@
 //! said last, never twice, a log borrowed at a telling keeping that position, and so are the
 //! links to a parent written again at the version said. The first telling
 //! says what the version 0 holds too: the records from the making of the world, the types
-//! written at the version 0 (docs/design/ecs.md amendment 79 point 2).
+//! written at the version 0 (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 79 point 2).
 
 use core::sync::atomic::Ordering;
 
@@ -182,7 +182,7 @@ impl Told {
 
 impl World {
     /// Says what changed in the structure of the world since it last said, one event per topic
-    /// that has readers (docs/design/ecs.md amendment 52 point 3), and returns the number of
+    /// that has readers (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 3), and returns the number of
     /// events emitted. Called at the end of node 1 of each step, after the commands of the
     /// boundary, whose version the step opened has passed, so that the window ends past them;
     /// for a track that plays no step, at the end of its lot of service. Three reads when

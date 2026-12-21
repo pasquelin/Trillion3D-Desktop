@@ -1,5 +1,5 @@
 //! The groups of tracks: tracks paused and resumed together, with a check before they
-//! resume (`docs/design/frame.md` §3.15, DEC-136). A generic hook: it knows nothing of the
+//! resume (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/006-multijoueur-par-defaut.md` §3.15, DEC-136). A generic hook: it knows nothing of the
 //! options of the crate, and a track alone, as in a solo game, has no group and pays one
 //! empty field.
 

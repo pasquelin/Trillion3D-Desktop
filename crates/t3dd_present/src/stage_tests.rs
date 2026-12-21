@@ -1,5 +1,5 @@
 //! The tests of the module `present` served by a real host and led by a real conductor
-//! (`docs/design/presentation.md` §12; amendment 23 line 12): the module `gpu` on the reference
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/031-presentation-plan-de-tests-et-de-mesures.md` §12; amendment 23 line 12): the module `gpu` on the reference
 //! backend and the module `present` in a host of the modules, whose points of service lend the
 //! board of the outputs of a conductor; the reference loop of the windows on a thread of its own,
 //! standing for the main thread, its state placed in the world as the module `window` places it.
@@ -939,7 +939,7 @@ fn two_windows_of_one_device_never_overlap_their_images() {
     );
 }
 
-/// The copy node of each output claims the cases of its image before it records (`gpu.md` §3.10),
+/// The copy node of each output claims the cases of its image before it records (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10),
 /// and two outputs of one device never take one region: their images take turns, and the region
 /// is the number of the image among those of the device. Faults posed, each seen failing: the
 /// claim taken out (no region claimed); a counter of the images output by output (both outputs
@@ -1163,10 +1163,10 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
     assert_eq!(shared.state(), OutputState::Running);
 }
 
-/// A new value of `present.layer_images` waits for the surfaces (`docs/design/core.md`
+/// A new value of `present.layer_images` waits for the surfaces (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 52 point 9): the thread makes its surface again with the images asked at a turn
 /// without an image waiting, which may come while the card still holds an image in flight (the
-/// rule looks at the image waiting only, `011-affichage-a-l-ecran-et-latence/amendements/025-ce-que-le-premier-resultat-visible-exemple-l1-demande.md` line 12 (g));
+/// rule looks at the image waiting only, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/041-presentation-suite-le-premier-resultat-visible-un.md` line 12 (g));
 /// only once the surface is made again does the module say the surfaces reloaded, the value
 /// running from the next lot. At each lot, the card held or free: the value that runs runs on a
 /// surface of three images; the value that waits waits on a surface of two or three. The value
@@ -1683,7 +1683,7 @@ fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
     bench.assert_presents_on(window, &shared, stage);
 }
 
-/// `no_wait_on_frame_threads_for_present` (`docs/design/presentation.md` §3.12, D3): the card
+/// `no_wait_on_frame_threads_for_present` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md` §3.12, D3): the card
 /// held, no image reaching it, the bound of the images in flight is kept by the counts alone:
 /// every cycle of the conductor returns within `CYCLE_BOUND`, the images launched stop at the
 /// bound, and once the card goes on the output presents again. Fault seen failing: the stage that
@@ -1803,7 +1803,7 @@ fn a_window_closed_while_another_is_skipped_loses_its_output() {
     assert_eq!(same, Some(true), "the window skipped kept its output");
 }
 
-/// `resize_never_waits_for_gpu_idle` (`docs/design/presentation.md` §2, LAT-F12; `gpu.md`
+/// `resize_never_waits_for_gpu_idle` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` §2, LAT-F12; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
 /// §3.20): the card held, an image in flight never reaching it, a window resized has its surface
 /// made again at the new size and its output with it, the card still held, as quickly as when the
 /// card goes on: the chain before retires, nothing waits for the card to empty. The quickest of
@@ -1870,8 +1870,8 @@ fn resize_never_waits_for_gpu_idle() {
     );
 }
 
-/// `the_card_of_the_display_is_read_with_the_surface` (`docs/design/presentation.md` §3.8,
-/// amendment 24; `010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`): as the surface of a window is made, the card of the
+/// `the_card_of_the_display_is_read_with_the_surface` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.8,
+/// amendment 24; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`): as the surface of a window is made, the card of the
 /// display the system gives the window is read by the identifier of that display: a card whose
 /// listing says it drives the display of the tests says `this_device`; one that cannot say,
 /// `not_said`. Faults seen failing: the card never read (`unread`); the display of the mode of

@@ -1,5 +1,5 @@
 //! The few numbers the geometry of the controls writes, each named once with what it is (rule
-//! 10, docs/design/editeur.md §9): a length halved, to centre a thing in another or find the
+//! 10, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9): a length halved, to centre a thing in another or find the
 //! middle of a span; a length taken twice, for the two sides of a thing; the sign that turns a
 //! way back.
 

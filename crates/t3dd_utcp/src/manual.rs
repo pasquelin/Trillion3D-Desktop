@@ -1,4 +1,4 @@
-//! The manual UTCP 1.1 of a catalogue (docs/design/commandes.md §3.12.3), written by a pure
+//! The manual UTCP 1.1 of a catalogue (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.3), written by a pure
 //! function: the same catalogue and the same endpoints give the same bytes.
 //!
 //! One tool per command, named as the command, in the order of the catalogue. Its `inputs`
@@ -47,7 +47,7 @@ use crate::endpoints::{ClientSystem, HttpEndpoint, Template, TemplateSet, UtcpEn
 use crate::refusal::refusal;
 
 /// The version of UTCP the manual declares: 1.1, the last published version of the
-/// specification (docs/design/commandes.md §9.4, constants).
+/// specification (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4, constants).
 pub const UTCP_VERSION: &str = "1.1.0";
 
 /// The variable a client reads the session token from, sent as `Authorization: Bearer

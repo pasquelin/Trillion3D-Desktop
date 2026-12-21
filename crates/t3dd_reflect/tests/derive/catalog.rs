@@ -1,4 +1,4 @@
-//! The catalog of descriptors written out of the process (docs/design/ecs.md §3.22.7): read
+//! The catalog of descriptors written out of the process (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/010-grands-mondes-interface-effets-et-son.md §3.22.7): read
 //! back, it gives the same fingerprint and the same descriptors; it holds no key and no
 //! order of registration.
 

@@ -1,4 +1,4 @@
-//! The tests of the lot L6b of `docs/design/ecs.md` (§14, amendment 24 point 9): the
+//! The tests of the lot L6b of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md` (§14, amendment 24 point 9): the
 //! attributes of the components, the resources, the events and the systems; the classes of the
 //! systems checked when they are built and over their graph; the systems of the authority left
 //! out of a world whose authority is elsewhere; the filter of the entities predicted of a

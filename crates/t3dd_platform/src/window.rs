@@ -1,4 +1,4 @@
-//! The table of the windows (`docs/design/presentation.md` §3.7): `window.max` slots, reserved
+//! The table of the windows (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.7): `window.max` slots, reserved
 //! when the module starts. Two sides:
 //!
 //! - **the board**, shared: the state and the generation of each slot, changed by exchange (a

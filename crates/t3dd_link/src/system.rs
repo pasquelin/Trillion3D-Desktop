@@ -1,4 +1,4 @@
-//! What the endpoint asks of the system for a connection (docs/design/commandes.md §3.1.1,
+//! What the endpoint asks of the system for a connection (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md §3.1.1,
 //! §3.9.1): who the peer of a socket of the Unix domain is, and the size of the buffers of a
 //! socket. Every call goes through a safe interface — `nix` on the systems of Unix, `socket2`
 //! on Windows —; nothing here is `unsafe`.

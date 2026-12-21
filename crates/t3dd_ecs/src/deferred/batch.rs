@@ -1,4 +1,4 @@
-//! The loading in bulk under a budget (docs/design/ecs.md §3.8, EX-31): a `CreationBatch` is
+//! The loading in bulk under a budget (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8, EX-31): a `CreationBatch` is
 //! filled off the frame (sections by archetype in detached columns, handles reserved in
 //! advance, a table of groups never cut), then applied in an exclusive node that holds the
 //! world, in several steps if need be. Whoever applies it says where it comes from
@@ -98,7 +98,7 @@ struct Section {
     /// row walked for its references before it is placed. Read with `placing`.
     references: bool,
     /// The companions its rows receive, each with the declaration of the type that asks for
-    /// it, whose starting value is pushed in its store (docs/design/ecs.md amendment 27 point
+    /// it, whose starting value is pushed in its store (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point
     /// 22 (d)): found once, at the first application; empty for a section without one.
     companions: Vec<(&'static ComponentDecl, ComponentKey)>,
     /// The number of its first row among the rows of the batch, its sections one after the
@@ -287,7 +287,7 @@ pub struct BatchProgress {
     /// (`CreationBatch::use_reserved`) was not, or no longer, reserved: their values dropped.
     pub handles_refused: u32,
     /// The rows this call refused because a value of theirs holds a reference deeper than a
-    /// path can name (docs/design/ecs.md amendment 34 point 13): their values dropped, their
+    /// path can name (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34 point 13): their values dropped, their
     /// handle given back.
     pub values_refused: u32,
 }
@@ -1464,7 +1464,7 @@ fn apply_row<const COMPANIONS: bool>(
     };
     // The local references of the values replaced by the handles of the batch, in every column
     // before the row is placed: a value the walk refuses (a reference deeper than a path can
-    // name, docs/design/ecs.md amendment 34 point 13) refuses the row, its handle given back,
+    // name, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34 point 13) refuses the row, its handle given back,
     // its values dropped, counted and said in the journal; the batch goes on. A row placed
     // before that names this one keeps the handle given back: a stale handle, as that of an
     // entity destroyed.
@@ -1540,7 +1540,7 @@ fn apply_row<const COMPANIONS: bool>(
 }
 
 /// Replaces the local references of the values at `position` of the section of `span` by the
-/// handles of the batch, through the table of the freeze (docs/design/ecs.md amendment 34
+/// handles of the batch, through the table of the freeze (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34
 /// point 12): only the columns of the types that may hold one, each value entered by one read
 /// per part that may. Whether every value was taken: `false` for a value the walk refuses.
 fn resolve_row(

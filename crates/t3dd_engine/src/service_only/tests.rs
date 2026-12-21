@@ -442,10 +442,10 @@ fn a_topology_read_again_that_takes_means_away_goes_with_its_facts() {
 }
 
 /// A read of the boundary a lot left at the end of its budget is played at the next lot, with no
-/// read new to it (`docs/design/commandes.md`: a read put off never waits without end), and the
+/// read new to it (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`: a read put off never waits without end), and the
 /// loop has work until then. The reads are those of the world of the track, played at node 2;
 /// a dry run is no longer one of them, judged at node 1 under the budget of the boundary as a
-/// call (`docs/design/commandes/amendements/111.md`, point 1).
+/// call (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, point 1).
 #[test]
 fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     use std::sync::Arc;
@@ -630,7 +630,7 @@ fn served_at_its_wake(test: &TestHost, reader: &mut CallSource, woken: &AtomicU3
 
 /// A read of `setting.changed` that waits, then a `setting.set` made after it: the lot of the
 /// write numbers its event and wakes the endpoint, which serves the read with that event, not at
-/// its deadline (`docs/design/core.md` amendment 64 point 5). The endpoint counts only the wakes
+/// its deadline (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 64 point 5). The endpoint counts only the wakes
 /// that come once the event is numbered: the answer of the write wakes it earlier, at node S2,
 /// before the event exists. Fault posed: the wake forgotten after the sorting → the endpoint is
 /// never woken for the event, and the read would wait for its deadline.
@@ -736,7 +736,7 @@ fn progress_watched_at_rest(test: &mut TestHost) -> (Watch, Arc<Registry>, &mut 
 
 /// An event emitted out of any lot, by another thread (a job that tells its progress, the gate
 /// that asks a confirmation), wakes the loop asleep, which numbers it and wakes the endpoint: a
-/// read that waits on its topic is served then, not at its deadline (`docs/design/core.md`
+/// read that waits on its topic is served then, not at its deadline (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 65). The loop says its thread as it runs; the endpoint counts only the wakes for an
 /// event past the level the read waits after. Fault posed: the service woken only while the
 /// thread of the sorter is unknown → the loop sleeps on, and the read waits for its deadline.
@@ -776,7 +776,7 @@ fn an_event_emitted_out_of_a_lot_wakes_the_loop_for_a_waiting_read() {
 }
 
 /// An emitter that emits in a burst from another thread, the loop asleep, makes the loop sort,
-/// never run a lot: each wake is a pass of the sorter alone (`docs/design/core.md` amendment 65),
+/// never run a lot: each wake is a pass of the sorter alone (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 65),
 /// so that a job that tells its progress without end keeps no core at work on lots; the wakes it
 /// gave are counted, one at least, never more than the passes they asked. Fault posed: the wake
 /// of an event raises the mark of the loop → a whole lot for each.
@@ -937,7 +937,7 @@ impl OutboundWaker for ReEmitter {
 /// While events are emitted faster than a pass — the mark raised again as soon as each pass
 /// lowers it —, the loop still decides to sleep as ever: it reads `done`, arms the wake of the
 /// journal and posts its drain, so that the records the journal receives meanwhile are drained,
-/// never lost to a full ring (`docs/design/core.md` amendment 65 point 13). Fault posed: the loop
+/// never lost to a full ring (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 65 point 13). Fault posed: the loop
 /// that goes back to sorting while events wait, before it decides to sleep → `done` never read,
 /// no drain posted, until the emitter stops of itself.
 #[test]

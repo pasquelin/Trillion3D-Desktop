@@ -4,7 +4,7 @@
 //! waiting (form B): two tasks write two chunks of one column at once.
 //!
 //! Beside its rows, a chunk holds its switches and the marks of its changes (`ChunkMeta`,
-//! docs/design/ecs.md §3.6): one borrow takes both. The storage keeps the marks in step with
+//! docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6): one borrow takes both. The storage keeps the marks in step with
 //! the rows it moves; the meaning of the marks is the business of `src/change`, which the
 //! filters of the queries read through the gate. Every other type here is private to the
 //! storage.
@@ -94,7 +94,7 @@ impl ChunkMeta {
         true
     }
 
-    /// The flip of a switch (docs/design/ecs.md §3.5), the one rule of every write that sets
+    /// The flip of a switch (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.5), the one rule of every write that sets
     /// one, a query or the world: the switch of `offset` set to `on`, the count of rows on
     /// kept, and the row marked at `version`, once (`marked` says whether it is already), only
     /// when the bit changes; whether it did.
@@ -171,7 +171,7 @@ struct Column<T> {
     chunks: Vec<ChunkCell<T>>,
     /// The bytes of the table of the cells of the chunks the account holds now: one block.
     counted: usize,
-    /// The version of the last change of a row of the column (docs/design/ecs.md §3.6): read
+    /// The version of the last change of a row of the column (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6): read
     /// by a query to skip the column, raised by the task that changed a row of it.
     version: AtomicU64,
 }
@@ -221,7 +221,7 @@ pub(super) struct DenseStore<T> {
     columns: Vec<Column<T>>,
     switched: bool,
     /// Whether a row is born with its switch on: what the declaration of the type says, read
-    /// once, when the store is made (docs/design/ecs.md amendment 27 point 22 (a)). Never for
+    /// once, when the store is made (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (a)). Never for
     /// a type without a switch.
     born_on: bool,
     /// Whether the type is marked by row.
@@ -234,7 +234,7 @@ pub(super) struct DenseStore<T> {
     staged: Option<T>,
     /// Whether a value of `T` is assigned whole (`TypeDesc::assigns_whole`), read once, when
     /// the store is made: a value of the type is then written in place over the one a row
-    /// holds (docs/design/ecs.md amendment 80).
+    /// holds (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md amendment 80).
     assigns_whole: bool,
     /// The rooms of the chunks released since `take_released`: never freed by the trim itself.
     released: Vec<ChunkRoom<T>>,

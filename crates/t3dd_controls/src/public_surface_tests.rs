@@ -1,4 +1,4 @@
-//! The public surface of the crate holds no generic (docs/design/editeur.md §3.2, D14): no
+//! The public surface of the crate holds no generic (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.2, D14): no
 //! function, method, type or trait written `pub` takes a parameter of type or of constant, nor
 //! an `impl Trait`, and no `impl` block of a type takes one. What another crate gives a control
 //! is a `&dyn` trait, a slice or a concrete type, so that no code of the controls is compiled

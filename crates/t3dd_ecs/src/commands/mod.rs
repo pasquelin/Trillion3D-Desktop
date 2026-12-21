@@ -1,4 +1,4 @@
-//! The commands of the world (docs/design/ecs.md §9, §3.16): the domains `entity`,
+//! The commands of the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9, §3.16): the domains `entity`,
 //! `component` and `world` of the foundation, declared once (`SET`) for the terminal, MCP and
 //! UTCP. A write takes the world at node 1 of the boundary; a read takes the cells the world
 //! shares with the share of its storage, so that the reads of node 2 run several at once.
@@ -41,7 +41,7 @@ pub(crate) use reach::read_cells;
 
 /// The sets of commands of the world a host inscribes, the one list a facade reads (DEC-265):
 /// the world's (`SET`), then, with the option `rollback`, the going back's
-/// (`rollback::commands::SET`, docs/design/ecs.md amendment 75 point 7).
+/// (`rollback::commands::SET`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 7).
 pub fn inscribed_sets() -> impl Iterator<Item = &'static t3dd_command::CommandSet> {
     let sets = [&SET].into_iter();
     #[cfg(feature = "rollback")]

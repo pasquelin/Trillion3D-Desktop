@@ -1,5 +1,5 @@
 //! What the manifests of the members declare about modules and the foundation
-//! (`core.md` §3.6): the foundation never depends on a module, a module requires only
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.6): the foundation never depends on a module, a module requires only
 //! modules it depends on, a domain has one owner and a reserved domain is its module's, a
 //! public dependency is a dependency, a
 //! build script is justified, a mark and a fact are well formed, a mechanic is a module.
@@ -15,7 +15,7 @@ use super::maintainer_rules::MECHANIC_CRATES;
 use super::manifest::{BUILD_SCRIPT_KEY, KIND_MODULE, KIND_SOCLE, Package};
 use super::violation::{FOUNDATION_OWNER, Violation};
 
-/// Fixed (format): the marks a module may take in a project (`core.md` §3.2), from the widest
+/// Fixed (format): the marks a module may take in a project (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.2), from the widest
 /// to the narrowest: present in every output, in the outputs for development and for test only,
 /// in the output for development only; three, as the format of the manifest names them.
 pub const MARKS: [&str; 3] = ["all", "test", "development"];
@@ -23,11 +23,11 @@ pub const MARKS: [&str; 3] = ["all", "test", "development"];
 /// What joins the segments of the name of a fact.
 pub const FACT_SEPARATOR: char = '.';
 
-/// The fewest segments of the name of a fact, a domain then a name (`reglages.md` §3.6): those
+/// The fewest segments of the name of a fact, a domain then a name (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.6): those
 /// of a dotted name of the engine, read from its one copy.
 pub const FACT_LEAST_SEGMENTS: usize = t3dd_base::DOTTED_NAME_MIN_SEGMENTS;
 
-/// The longest name of a fact, in bytes, by the grammar of names (`commandes.md` §9.3), read
+/// The longest name of a fact, in bytes, by the grammar of names (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §9.3), read
 /// from its one copy.
 pub const FACT_LONGEST_NAME: usize = t3dd_base::NAME_MAX_BYTES;
 

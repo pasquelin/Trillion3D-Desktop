@@ -105,7 +105,7 @@ pub mod codes {
         /// A task of a system refused a borrow at run time, without waiting: a store or a chunk
         /// held elsewhere, which only a defect of declaration makes. In the domain of the
         /// tasks, which the user sees refused; declared here, by the checks of access that
-        /// make it (docs/design/ecs.md amendment 24 point 7).
+        /// make it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 7).
         pub ACCESS_CONFLICT = "task.access_conflict";
         /// Two accesses of one system that contradict each other (a type written by one
         /// parameter and read or written by another): refused when the system is built.
@@ -143,7 +143,7 @@ pub mod codes {
         /// A system compiled in passes (`#[system(passes = "…")]`) that cannot be: exclusive,
         /// a member of a family, a key of setting that breaks the grammar, refused when it is
         /// built; or a setting the index does not hold, or that is not an integer with bounds,
-        /// refused when its graph is compiled (docs/design/ecs.md amendment 27 point 22 (b)).
+        /// refused when its graph is compiled (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (b)).
         pub PASSES_REFUSED = "ecs.passes_refused";
         /// The types of a world not given new keys (`World::rekey`), nothing changed: a step
         /// open, a binding or a share of the storage that lives, a deferred change that waits, a
@@ -161,7 +161,7 @@ pub mod codes {
         /// The world is the one a running pair of tracks holds as its reference: a passage of
         /// entities, a reload of the types or a restore of a photo would change what the other
         /// machine compares with. In the domain `world`: the refusal says the state of a world,
-        /// read by commands of several domains (docs/design/ecs.md amendment 75 point 16).
+        /// read by commands of several domains (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 16).
         pub PAIR_RUNNING = "world.pair_running";
         /// A step to go back to older than the floor of the window the world keeps: the oldest
         /// step it can still reach is said; a full state is asked for instead.
@@ -439,7 +439,7 @@ pub enum EcsError {
     /// A refusal of another crate, said through the world by what that crate builds or plans
     /// there (a parameter of a system, a node): the code of the crate that refuses, which the
     /// error gives as its own, and why, in a sentence that says what to change
-    /// (docs/design/ecs.md amendment 71).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md amendment 71).
     Refused {
         /// The code of the crate that refuses.
         code: ErrorCode,
@@ -469,7 +469,7 @@ pub enum EcsError {
     /// `ecs.no_such_row`.
     NoSuchRow,
     /// `ecs.no_such_row`: `DeferredWriter::at_row` called on the writer lent to a system, whose
-    /// rows its query says (docs/design/ecs.md amendment 35 point 1 (e)).
+    /// rows its query says (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 1 (e)).
     RowSaidBySystem,
     /// `ecs.parent_refused`: the parent refused, and why.
     ParentRefused(ParentRefusal),
@@ -548,7 +548,7 @@ pub enum EcsError {
         ty: &'static str,
     },
     /// `ecs.bind_wrong_value`: a graph built for one mode of authority, prepared for or bound
-    /// to a world of another (docs/design/ecs.md amendment 24 point 41 (a)).
+    /// to a world of another (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 41 (a)).
     AuthorityMismatch {
         /// The mode the systems of the graph were built for.
         graph: AuthorityCheck,
@@ -1055,7 +1055,7 @@ mod tests {
     }
 
     /// `at_row` refused in a system keeps the code of a row out of reach, and says that it is
-    /// forbidden there (docs/design/ecs.md amendment 39 point 8).
+    /// forbidden there (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 39 point 8).
     #[test]
     fn a_row_said_by_a_system_keeps_the_code_of_no_such_row() {
         assert_eq!(EcsError::RowSaidBySystem.code(), codes::NO_SUCH_ROW);
@@ -1064,7 +1064,7 @@ mod tests {
     }
 
     /// A refusal of another crate keeps that crate's code as its own, and says why with it
-    /// (docs/design/ecs.md amendment 71).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md amendment 71).
     #[test]
     fn a_refusal_of_another_crate_keeps_its_code() {
         let code = t3dd_tasks::graph_codes::GRAPH_TOO_LARGE;

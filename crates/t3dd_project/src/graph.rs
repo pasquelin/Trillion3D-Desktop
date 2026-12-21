@@ -1,7 +1,7 @@
 //! The graph of a build of a game, for one target and one set of its features: the
 //! packages it links, the features each has on, and the content hash of all of it. A
 //! dependency that no feature turns on is not in that graph, so a module the build does not
-//! take is neither compiled nor linked (docs/design/core.md §3.2).
+//! take is neither compiled nor linked (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md §3.2).
 //!
 //! What each package is (a crate of the foundation, a module) and how the game's code calls
 //! its direct dependencies come from Cargo's description of the packages, read once. The
@@ -381,7 +381,7 @@ impl ResolvedGraph {
     }
 
     /// Whether the explanations of the commands are in the build: the reflection is built
-    /// with its option of the texts (`001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, point 16).
+    /// with its option of the texts (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 16).
     pub fn descriptions_on(&self) -> bool {
         self.linked.iter().any(|package| {
             package.name == DESCRIPTIONS_CRATE

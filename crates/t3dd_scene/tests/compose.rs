@@ -1,4 +1,4 @@
-//! The tests of the compositions (docs/design/scene.md §3.9, §3.10, §3.17, §3.20, §12; lot
+//! The tests of the compositions (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.9, §3.10, §3.17, §3.20, §12; lot
 //! scene-L3): instances and their overrides at any depth, variants, inclusions; a value an
 //! instance pinned keeps it when its source changes; an override whose target leaves its
 //! source is orphaned, kept, and applies again when the target comes back; a composition that

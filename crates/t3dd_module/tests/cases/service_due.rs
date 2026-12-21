@@ -1,4 +1,4 @@
-//! The due of service of a module (`docs/design/core.md` §3.7): a module running says when it
+//! The due of service of a module (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7): a module running says when it
 //! wants to be served again without a request (`RunningModule::service_due`); node S3 serves it
 //! once that instant has passed, once; the due dies with its life; `module.status` says it;
 //! node S3 puts the nearest due in the load of the main track, `None` in a lot without the host;

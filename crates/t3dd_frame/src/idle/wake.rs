@@ -1,4 +1,4 @@
-//! The wake of an asleep track (`docs/design/frame.md` §3.3, §3.10, amendment 13 points 92 (g)
+//! The wake of an asleep track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.3, §3.10, amendment 13 points 92 (g)
 //! and 94, amendment 63 point 3, which replaces in 92 (g) the sleep up to the next signal of a
 //! source by the sleep up to the deadline): the jump over the steps it slept through, mode by
 //! mode of the clock. In every mode,

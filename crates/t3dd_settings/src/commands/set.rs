@@ -1,4 +1,4 @@
-//! The commands `setting.*` (`docs/design/reglages.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`): generic, never one per
+//! The commands `setting.*` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`): generic, never one per
 //! setting, declared once by the macro of `t3dd_command`, in the domain `setting` of the
 //! foundation. Each runs where `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md` and `001-socle-du-moteur-et-reglages/192-reglages-decision-017-validation.md` place it:
 //!

@@ -1,4 +1,4 @@
-//! Reading the files of the author, in TOML (`docs/design/reglages.md` §3.11): every form
+//! Reading the files of the author, in TOML (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11): every form
 //! of a value, one error per wrong entry with its line and column, unknown names, platforms.
 
 use crate::common::{effective, errors_at, index, origin, own, platform, project, registry};

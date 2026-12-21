@@ -1,4 +1,4 @@
-//! The node of a system for the scheduler (docs/design/ecs.md §3.9): its plan compares the
+//! The node of a system for the scheduler (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9): its plan compares the
 //! versions of what it reads with those of its last run, and gives the blocks of its first
 //! query, or none; each of its tasks borrows its stores, takes its parameters and calls the
 //! body of the system on its range of blocks. The node holds its share of the storage, empty
@@ -202,7 +202,7 @@ struct NodeState<S> {
     failure: Option<EcsError>,
     /// A deadline passed while the gate was shut, taken out of the cell the end of the step
     /// reads (so that it does not wake the graph at each step) and kept for the next plan
-    /// whose gate is open; `DeadlineWords::NONE` for none (docs/design/ecs.md §3.9).
+    /// whose gate is open; `DeadlineWords::NONE` for none (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9).
     held: DeadlineWords,
     /// The blocks of each archetype the query that gives the blocks planned, with the rows of
     /// a block of each: held only by a node a parameter of which asked them
@@ -709,7 +709,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
     })
 }
 
-/// Refuses the accesses of the system `system` that its classes forbid (docs/design/ecs.md
+/// Refuses the accesses of the system `system` that its classes forbid (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md
 /// §3.17.1, §3.20, amendment 24 points 27 and 35): a system `predicted` reads no type
 /// `cosmetic` (a query that writes reads too, and so does a read of the rows added) and
 /// filters on none (`shape`, the types its queries require or exclude); a system `cosmetic`
@@ -790,7 +790,7 @@ fn check_classes(
     Ok(())
 }
 
-/// Whether a system of the classes `classes` is one of the authority (docs/design/ecs.md
+/// Whether a system of the classes `classes` is one of the authority (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md
 /// amendment 24 point 26): not `predicted`, it writes a type `replicated` by a query, or it may
 /// change the structure without saying what it touches, or saying a type `replicated` (who does
 /// not say what it touches counts as touching every type). Its touches are set already.

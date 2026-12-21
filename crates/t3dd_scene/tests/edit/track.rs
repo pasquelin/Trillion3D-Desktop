@@ -1,5 +1,5 @@
 //! An edit called through its command at the boundary of the edit track of its document
-//! (docs/design/scene.md §3.15): the step recorded and said in the envelope, the world of the
+//! (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.15): the step recorded and said in the envelope, the world of the
 //! track following the edit, and the undos and redos once the next edit projects; a document
 //! that is not edited in the track is refused.
 

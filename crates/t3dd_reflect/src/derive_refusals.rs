@@ -1,4 +1,4 @@
-//! The refusals of `#[derive(Reflect)]` at compile time (docs/design/ecs.md §14, lots L2
+//! The refusals of `#[derive(Reflect)]` at compile time (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md §14, lots L2
 //! and L2b): each an example of documentation that must not compile, in a module named after
 //! its test. Read only by the tests of the documentation (`cfg(doctest)`). They live here,
 //! and not in `t3dd_reflect_macros`, because they need the reflection, which that crate may
@@ -300,7 +300,7 @@ mod derived_flags_equal_handwritten {}
 /// ```
 mod refused_examples_have_twins {}
 
-/// A bound of `range(…)` or `length(…)` named by a constant (docs/design/ecs.md, amendment
+/// A bound of `range(…)` or `length(…)` named by a constant (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md, amendment
 /// 19) gives the very descriptor a written number gives: a bound shared by several fields is
 /// written once.
 ///

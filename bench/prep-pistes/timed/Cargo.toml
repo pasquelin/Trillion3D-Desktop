@@ -17,10 +17,10 @@ publish = false
 [workspace]
 
 [dependencies]
-# The reader of the scene documents, as `scene.md` retains it (rule 1 of prep-scene-formats):
+# The reader of the scene documents, as `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` retains it (rule 1 of prep-scene-formats):
 # the analyser by events, with its vectorised path (`simd`, rule 7).
 toml_parser = { version = "=1.1.5", default-features = false, features = ["std", "simd"] }
-# The float writers `scene.md` retains (DEC-221): `ryu` for the `f32` of a scene, `zmij` for
+# The float writers `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` retains (DEC-221): `ryu` for the `f32` of a scene, `zmij` for
 # the `f64`.
 ryu = "=1.0.23"
 zmij = "=1.0.23"

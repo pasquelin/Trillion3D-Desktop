@@ -1,4 +1,4 @@
-//! The tests of the lot ecs-lots-de-creation-reutilises of `docs/design/ecs.md` (amendment
+//! The tests of the lot ecs-lots-de-creation-reutilises of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md` (amendment
 //! 56): a creation batch emptied by `CreationBatch::clear` is filled again and applied again
 //! without an allocation, once warm, its sections, columns and lists keeping their room, and
 //! the rows its groups cover checked in a set the world keeps; a batch holding handles reserved
@@ -35,7 +35,7 @@ static REUSED: t3dd_ecs::ComponentSet =
 const SHOTS: u32 = 8;
 
 /// A world of the types of the tests, its structure log at the floor of `ecs.log.max_bytes`:
-/// its two rings reach their bound within the warm rounds and stop growing (docs/design/ecs.md
+/// its two rings reach their bound within the warm rounds and stop growing (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md
 /// amendment 47).
 fn world() -> Result<World, EcsError> {
     let mut types = TypeRegistry::new();

@@ -1,4 +1,4 @@
-//! The partial projection (docs/design/scene.md §3.15, §3.20, « la charge différée »): a
+//! The partial projection (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.15, §3.20, « la charge différée »): a
 //! deferred object (`load = "deferred"`) and what lies under it are left out of the world until
 //! asked; `scene.projection.add {objects}` projects them into the world of the edit track of
 //! their document, `scene.projection.remove {objects}` takes them back out.

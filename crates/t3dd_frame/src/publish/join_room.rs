@@ -1,4 +1,4 @@
-//! The room the slots of a track join in (`frame.md` §3.9, point 5): the vectors a slot needs
+//! The room the slots of a track join in (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9, point 5): the vectors a slot needs
 //! to hold the steps a late view joins to it — the lanes of each family and the index of each
 //! channel — kept for the whole track, not by slot. A join takes from it a vector large enough
 //! and leaves there the one it replaces; a slot that starts again gives back what it holds past

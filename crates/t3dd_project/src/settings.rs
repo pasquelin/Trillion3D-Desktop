@@ -1,5 +1,5 @@
-//! The settings `project.*` this crate reads (docs/design/core.md §9, `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md` points 13
-//! to 15, `001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`): declared in `t3dd_project_settings`, which a host that is not the tool
+//! The settings `project.*` this crate reads (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md §9, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` points 13
+//! to 15, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): declared in `t3dd_project_settings`, which a host that is not the tool
 //! links too, and read here by their paths of this crate. The `t3dd` tool inscribes them all
 //! ([`crate::SETTING_SETS`]) and hands their values to this crate; code without a registry
 //! hands them to [`crate::Project::new`] and [`crate::NewProject::create`], which refuse a
@@ -64,7 +64,7 @@ static OUT_OF_RANGE_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 );
 
 /// `value` within `range`, the range of `setting`; refused otherwise with the code of a value
-/// out of its bounds of the settings (docs/design/reglages.md §3.8).
+/// out of its bounds of the settings (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md §3.8).
 fn within(value: u32, range: RangeInclusive<u32>, setting: SettingRef) -> Result<(), EngineError> {
     if range.contains(&value) {
         return Ok(());

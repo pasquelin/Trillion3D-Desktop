@@ -1,5 +1,5 @@
-//! What a slot carries from the steps to the output (`docs/design/frame.md` §3.6, §3.9,
-//! `reglages.md` §3.9): its lanes, exchanged against the cases of the blocks without a copy and
+//! What a slot carries from the steps to the output (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.6, §3.9,
+//! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.9): its lanes, exchanged against the cases of the blocks without a copy and
 //! kept with their capacity from lot to lot, given back off the frame; and the copy, at
 //! extraction, of the sets of settings the preparation of the render reads, made only when
 //! their version advanced; and, played by the conductor, the steps published once for every

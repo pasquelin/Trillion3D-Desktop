@@ -1,4 +1,4 @@
-//! The compilation of a form in a work of the background (`docs/design/render-graph.md` §3.7,
+//! The compilation of a form in a work of the background (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/002-architecture.md` §3.7,
 //! amendment 3): the module posts it at its point of service with a copy of the declarations of
 //! the output and what the compilation reads (`CompileInput`, the frozen source of the footprints),
 //! the scheduler plays it off every image and off the service lot, and its end comes back at node

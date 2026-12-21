@@ -6,7 +6,7 @@
 //! pasted, and a paste reads no more of the clipboard than the field can take.
 //!
 //! The controls name no system: the host reads and writes the clipboard of its own, with the
-//! bounds [`kept_units`] gives (docs/design/editeur.md §3.2, « Sur toutes les plateformes »). The
+//! bounds [`kept_units`] gives (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.2, « Sur toutes les plateformes »). The
 //! tests never touch the system's clipboard (the maintainer's, on the machine they run on): they
 //! give none, and use the clipboard of their thread.
 

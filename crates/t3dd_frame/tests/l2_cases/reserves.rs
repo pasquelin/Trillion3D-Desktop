@@ -1,4 +1,4 @@
-//! What the conductor reserves when a track or a stage is added (`frame.md` amendment 9,
+//! What the conductor reserves when a track or a stage is added (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9,
 //! points 4 to 6): room for every track and stage, what is in flight included; nothing kept
 //! by an `add_track` that fails; the steps per image of lockstep that follow a stage added
 //! after its track.

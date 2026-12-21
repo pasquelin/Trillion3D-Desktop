@@ -1,4 +1,4 @@
-//! The stop signals of the system (`docs/design/core.md` amendment 53): `SIGTERM`, `SIGINT` and
+//! The stop signals of the system (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 53): `SIGTERM`, `SIGINT` and
 //! `SIGHUP` on the systems of the Unix family, the console events under Windows. A signal while
 //! no stop goes on asks the stop in order, as `engine.stop` does; a signal while a stop goes on —
 //! asked by a signal, by `engine.stop` or by a panic, or already under way — ends the process once
@@ -29,11 +29,11 @@ use elsewhere as system;
 #[cfg(all(test, any(unix, windows)))]
 mod tests;
 
-/// The stop signals the facade listens to in this process (`docs/design/core.md` amendment 53
+/// The stop signals the facade listens to in this process (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 53
 /// point 4): `SIGTERM`, and `SIGINT` and `SIGHUP` unless the launcher of the program ignores them,
 /// read once at the first listening; none before a host listened. What a server of a program that
 /// hears the same signals beside the facade listens to, so that a signal the launcher ignores
-/// stays ignored (the tool `t3dd`, `docs/design/commandes.md`).
+/// stays ignored (the tool `t3dd`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`).
 #[cfg(unix)]
 pub fn stop_signals_listened() -> Vec<i32> {
     unix::listened()

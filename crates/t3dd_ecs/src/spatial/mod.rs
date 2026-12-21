@@ -1,4 +1,4 @@
-//! The placement and the hierarchy (docs/design/ecs.md §3.12, §3.18): a module of the socle,
+//! The placement and the hierarchy (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.12, §3.18): a module of the socle,
 //! which the scene, the rendering, the physics, the sound and the network all read.
 //!
 //! - **The components**: `Placement` (local, what an author edits), `GlobalPlacement` (in the
@@ -21,7 +21,7 @@
 //!
 //! The module is of the socle: every registry declares its types and its table first
 //! (`SPATIAL_TYPES`, `SPATIAL_RESOURCES`), and the creation of every world places the table
-//! and its keeper (docs/design/ecs.md amendment 27 point 6). A world without a parent anywhere
+//! and its keeper (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 6). A world without a parent anywhere
 //! pays nothing for the hierarchy: only its entities alone that move are computed.
 
 mod calibrate;
@@ -88,7 +88,7 @@ impl World {
     /// Keeps the hierarchy of this world: places its table (`HierarchyTable`) and registers the
     /// observer of the structure that keeps it, after the observers already registered. The
     /// creation of every world calls it, before its first entity, every registry holding the
-    /// module (the keepers of the socle, docs/design/ecs.md amendment 27 point 6): a second call
+    /// module (the keepers of the socle, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 6): a second call
     /// does nothing. The keeper asks for the entities that changed place only while its table
     /// holds a node: a world without a tree writes none.
     pub(crate) fn keep_hierarchy(&mut self) -> Result<(), EcsError> {

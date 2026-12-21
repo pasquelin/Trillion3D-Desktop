@@ -1,4 +1,4 @@
-//! The reader and the writer of each kind (docs/design/ecs.md §14, lot L1 and its passes):
+//! The reader and the writer of each kind (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md §14, lot L1 and its passes):
 //! `relation`, `asset_ref`, `rate`, `timecode`, `timecode_format`, `cell_key`, `text_key`,
 //! and the identities, names, references and positions.
 

@@ -2,7 +2,7 @@
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
 porte »), banc 5 de la demande de l'architecte de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
-(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`, « Seconde passe (2026-11-18) : banc 5 »,
+(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Seconde passe (2026-11-18) : banc 5 »,
 qui fait foi ; `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8, ses deux lignes). Il ne contient aucune logique du
 moteur et n'entre dans aucune crate : le classement qu'il mesure est une **boucle de référence**
 écrite d'après la formule publique de BM25, pas le code de `command.search`.

@@ -1,4 +1,4 @@
-//! The commands of the domain `render_graph` of the lot `graphe-L1` (`docs/design/render-graph.md`
+//! The commands of the domain `render_graph` of the lot `graphe-L1` (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/006-surface-de-commande.md`
 //! §9): the reads of the outputs, their forms, their passes, their resources, their memory, their
 //! counts and their times — the compilation in the background of each output among them
 //! (amendment 3 point 8) —; the switches of the optional passes; the table of policy; the trim of

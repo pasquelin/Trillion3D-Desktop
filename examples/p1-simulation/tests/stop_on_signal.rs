@@ -1,4 +1,4 @@
-//! A stop signal of the system stops the game in order, as `engine.stop` does (`core.md`
+//! A stop signal of the system stops the game in order, as `engine.stop` does (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 //! amendment 53): the test starts a process of the engine without a window — this test binary,
 //! run again on one of its children below —, sends it `SIGTERM` by its exact process number once
 //! its conductor plays its images, and reads how it ends. A signal during a stop — asked by a

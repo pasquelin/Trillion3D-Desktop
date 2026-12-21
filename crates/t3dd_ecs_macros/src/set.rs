@@ -1,5 +1,5 @@
 //! `component_set!(module: A, B, C)`: the `ComponentSet` of a module, its name checked by the
-//! grammar of a segment (docs/design/ecs.md §3.4). The module is any word, a keyword or a raw
+//! grammar of a segment (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.4). The module is any word, a keyword or a raw
 //! name too, read as `#[system(module = "…")]` reads its text.
 
 use proc_macro2::TokenStream;

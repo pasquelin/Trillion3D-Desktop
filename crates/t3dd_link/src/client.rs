@@ -1,4 +1,4 @@
-//! The client of the link (docs/design/commandes.md §4): blocking, for the tool `t3dd` and
+//! The client of the link (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4): blocking, for the tool `t3dd` and
 //! the tests. It reaches a host by its announcement, greets it with the token, and sends calls
 //! numbered by itself; each answer carries the number of its call.
 //!

@@ -1,4 +1,4 @@
-//! The value of a block before it becomes the Rust type (docs/design/scene.md §3.5): ordered
+//! The value of a block before it becomes the Rust type (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.5): ordered
 //! tables, lists and scalars, which a migration step reads and changes. The old shape no
 //! longer exists in the code; the step works on this value, never on the type.
 
@@ -335,7 +335,7 @@ fn scale_integer(value: i64, factor: f64) -> Option<i64> {
 }
 
 /// The value of every block of one object: what a step of an object receives, to split a
-/// component in two or to merge two (docs/design/scene.md §3.5).
+/// component in two or to merge two (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.5).
 pub struct ObjectValue<'t> {
     pub(crate) tree: &'t mut ValueTree,
     pub(crate) node: u32,

@@ -113,6 +113,24 @@ impl RingEntry {
         }
     }
 
+    /// Makes the entry live for the ring of the thread numbered `thread`, cut down by `missing`,
+    /// whose receiving end `consumer` the service takes.
+    fn goes_live(&self, thread: u32, missing: u32, consumer: SpscConsumer<RingSlot>) {
+        self.thread.store(thread, Ordering::Relaxed);
+        self.missing.store(missing, Ordering::Relaxed);
+        *self.handoff.locked() = Some(consumer);
+        // The lock of the rest taken once here, at the birth of the ring, off the frame: where
+        // the system lock behind it is made at its first use (a POSIX mutex in a box of the
+        // heap: macOS, iOS, others), it is made now, never at the end of the thread
+        // (`EndOfThread`), which may come in the frame of a scheduler started after — a frame
+        // worker of a stopped one. Made once per entry: the entries live as long as the process.
+        // The test `the_end_of_a_thread_takes_the_lock_of_the_rest_without_an_allocation` proves
+        // it on those systems; where the lock needs no box (Linux, Android, Windows), it passes
+        // without this line too.
+        drop(self.more.locked());
+        self.state.store(ENTRY_LIVE, Ordering::Release);
+    }
+
     /// Whether the ring has a thread and its receiving end may be taken.
     pub(crate) fn is_live(&self) -> bool {
         self.state.load(Ordering::Acquire) == ENTRY_LIVE
@@ -740,10 +758,7 @@ impl WritingEnd {
             RINGS_BYTES.fetch_sub(ring_bytes(records), Ordering::Relaxed);
             return None;
         };
-        entry.thread.store(thread, Ordering::Relaxed);
-        entry.missing.store(missing, Ordering::Relaxed);
-        *entry.handoff.locked() = Some(consumer);
-        entry.state.store(ENTRY_LIVE, Ordering::Release);
+        entry.goes_live(thread, missing, consumer);
         Some(Self {
             ring,
             entry: EndOfThread(entry),
@@ -771,7 +786,7 @@ impl Drop for EndOfThread {
     /// thread wrote woke the loop already, when they marked its ring —, and an empty journal
     /// wakes nothing at rest. The ring and its bytes come back at the next drain that finds the
     /// ring empty, whatever wakes it, or before, empty, at the birth of a ring they would cut
-    /// down (`001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md` point 13); a thread of a host
+    /// down (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 13); a thread of a host
     /// stopped earlier, ending late, no longer wakes the host that runs now.
     fn drop(&mut self) {
         let untaken = {
@@ -1149,5 +1164,19 @@ mod tests {
             let (said, _) = messages_after(before, Some("test.two_rings"));
             assert_eq!(said, ["0", "1", "2", "3"], "{rest_first}");
         }
+    }
+
+    /// The end of a thread takes the lock of the rest of its ring without an allocation: an
+    /// entry made live has made it already, even where the system lock behind it is a box of
+    /// the heap made at its first use (a POSIX mutex: macOS, iOS, others).
+    #[test]
+    fn the_end_of_a_thread_takes_the_lock_of_the_rest_without_an_allocation() {
+        let entry = RingEntry::claimed();
+        let (_ring, consumer) = SpscRing::new(NonZeroUsize::MIN);
+        entry.goes_live(u32::MAX, 0, consumer);
+        let allocations = t3dd_base::test_support::allocations_of!(|| {
+            drop(entry.more.locked());
+        });
+        assert_eq!(allocations, 0, "the end of a thread allocated");
     }
 }

@@ -9,12 +9,12 @@
 //! A lot: S1 (`begin_lot`, `apply_waiting`, `start_due_saves`); the boundary « commands only »
 //! of the main track (`apply_surface_writes` on `TrackId::MAIN`, no simulation) and the reads of
 //! node 2, when the facade holds that track (a program that holds it plays them on its own
-//! thread, `docs/design/core.md` amendment 68); S2 (`apply_global_writes`, the lent state
+//! thread, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68); S2 (`apply_global_writes`, the lent state
 //! presenting `SettingsService` and `SchedulerHandle`); `close_pass`, `give_back_version`, the
 //! changed sets put in force;
 //! `free_released`, `service_storage`; then the scheduler's side: its topics and the facts it
 //! gives back; then the events of the lot sorted, after its last emitter, by the one sorter of
-//! the host, which the loop takes at its birth (`docs/design/core.md`, amendments 64 and 65): an
+//! the host, which the loop takes at its birth (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, amendments 64 and 65): an
 //! event emitted in a lot is numbered in that lot, and a reader of its topic is woken. An event
 //! another thread emits between two lots (a job, the gate) wakes the loop asleep without a mark:
 //! the loop sorts it alone, where it decides to sleep, and runs no lot for it. Nothing else runs
@@ -394,7 +394,7 @@ pub struct ServiceOnlyLoop {
     pub(crate) commands: Arc<Registry>,
     pub(crate) lent: Lent,
     /// The main track, when the facade holds it; none when the program holds it
-    /// (`docs/design/core.md` amendment 68 point 5): a lot then plays neither its boundary nor
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68 point 5): a lot then plays neither its boundary nor
     /// its reads.
     pub(crate) facade_track: Option<FacadeTrack>,
     pub(crate) history: NoDocuments,
@@ -460,7 +460,7 @@ const NO_CALL: u32 = 0;
 const FIRST_READ: u32 = 0;
 
 /// One boundary « commands only » of the main track and the reads of node 2, whoever holds the
-/// track: the facade at each lot, the program on its own thread (`docs/design/core.md` amendment
+/// track: the facade at each lot, the program on its own thread (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
 /// 68). Each boundary opens a step of the commands of the main track: the ranks of its calls start
 /// again at each. Every read that waits in the table is played — those a former boundary left at
 /// the end of its budget with those of this one — until `reads_deadline`, or, `None`, the end the
@@ -569,8 +569,8 @@ impl ServiceOnlyLoop {
         self.apply_topology_read(changed && !gave_read);
         self.lent.service.free_released();
         let _woken = self.commands.service_storage();
-        // The answers and the progress of the providers outside the host (docs/design/
-        // commandes.md, §3.14.1): one atomic read when none came.
+        // The answers and the progress of the providers outside the host (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md
+        // , §3.14.1): one atomic read when none came.
         #[cfg(feature = "federation")]
         let _answered = self.commands.service_providers();
         let applied = boundary_applied.saturating_add(global.applied);
@@ -956,7 +956,7 @@ impl ServiceOnlyLoop {
     /// least `event.sort_interval_us` apart: before the end of that
     /// interval, nothing here; the loop goes on deciding to sleep as ever (the stop looked at,
     /// the journal armed and drained) and sleeps until that end (`sleep_due`), so that an emitter
-    /// faster than a pass never keeps a core at work (`docs/design/core.md` amendment 65). It
+    /// faster than a pass never keeps a core at work (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 65). It
     /// never sleeps itself.
     fn sort_at_rest(&mut self) {
         let clock = &self.clock;

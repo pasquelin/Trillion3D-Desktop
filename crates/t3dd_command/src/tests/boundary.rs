@@ -610,8 +610,8 @@ fn play_quota_on_64_bits_is_the_quota_on_128() {
 }
 
 /// A track closed for good — its track removed — answers every call still in its queue with
-/// `command.unavailable` (its track closed, `commandes.md` §3.9.2), nothing
-/// left without an answer (`docs/design/frame.md` amendment 46).
+/// `command.unavailable` (its track closed, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2), nothing
+/// left without an answer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
     let registry = registry()?;
@@ -633,7 +633,7 @@ fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
 }
 
 /// Closing a track answers each call still in its queue with `command.unavailable`, at once,
-/// never played (`commandes.md` §3.9.2).
+/// never played (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
 #[test]
 fn closing_a_track_answers_its_queued_calls() -> Outcome {
     let registry = registry()?;
@@ -652,7 +652,7 @@ fn closing_a_track_answers_its_queued_calls() -> Outcome {
 }
 
 /// The reads of a track closed for good still pending answer that no track is open, never left
-/// without an answer (`docs/design/frame.md` amendment 46).
+/// without an answer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn a_read_left_at_the_closing_is_answered() -> Outcome {
     let registry = registry()?;

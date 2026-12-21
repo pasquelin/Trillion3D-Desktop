@@ -1,9 +1,9 @@
-//! The recipe of the graphs of a world the host holds (`docs/design/core.md` §3.7, amendment
+//! The recipe of the graphs of a world the host holds (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7, amendment
 //! 54): what a work of the background compiles, without the host and without the scheduler in
 //! hand. For the main world: the generation of the set of modules, which modules are in it,
 //! their systems and families with their flags of presence, the two nodes of the modules, and
 //! the owned target of the step graph. For a world other than the main one: its track and the
-//! owned target of its step graph alone, no system of a module (`001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md` point 74). One
+//! owned target of its step graph alone, no system of a module (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 74). One
 //! kind of recipe, one circuit, whatever the world: a recipe is filled again for any world.
 //!
 //! Node S3 builds it, from the set wanted, never from a graph compiled elsewhere, so that the
@@ -52,10 +52,10 @@ impl RecipePart {
 }
 
 /// The identity of a recipe as node S3 filled it, one per fill, never given again in the life of
-/// the host: what tells apart two recipes of one generation (`docs/design/core.md` amendment
+/// the host: what tells apart two recipes of one generation (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
 /// 51). The facade gives it back with the graphs it compiled, when they come in force or are
 /// refused (`ModuleHost::recipe_in_force`, `ModuleHost::recipe_refused`). It names its world
-/// too — `None` for the main world, the track of another (`001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md`) —,
+/// too — `None` for the main world, the track of another (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) —,
 /// so that its fate always reaches the world it was built for; recipes are ordered by their
 /// fill first. `RecipeId::default()` names no recipe filled.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]

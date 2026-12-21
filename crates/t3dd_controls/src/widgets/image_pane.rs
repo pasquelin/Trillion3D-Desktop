@@ -1,8 +1,8 @@
 //! The pane that shows an image received: an image of red, green, blue and alpha the caller gives
 //! (an image of the engine, the frame of a test scene), shown whole in the pane at the largest
 //! size that keeps its proportions, centred, the room left on its two sides the ground of the
-//! panel; with no image, the empty state of a panel ([`EmptyState`]). (docs/design/mires.md,
-//! `009-editeur` A1, A1.2 H and A1.12; docs/design/editeur.md, amendment 15.)
+//! panel; with no image, the empty state of a panel ([`EmptyState`]). (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md,
+//! `009-editeur` A1, A1.2 H and A1.12; docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, amendment 15.)
 //!
 //! A « pane » here is a part of a tab of a document, inside the window, with no window of its
 //! own: not one of the windows of the system the editor opens for its settings, its dialogs or a

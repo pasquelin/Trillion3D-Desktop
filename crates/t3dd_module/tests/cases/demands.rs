@@ -1,4 +1,4 @@
-//! The demands of the commands as they end (docs/design/core.md §3.7, §9): a switch-on that
+//! The demands of the commands as they end (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7, §9): a switch-on that
 //! fails says it with its invocation; a switch-off during the preparation says both; a second
 //! switch-on posts no second preparation; a requirement that fails fails its dependents with
 //! their own code; and the recipe of the launch, generation 1, compiles without the host.

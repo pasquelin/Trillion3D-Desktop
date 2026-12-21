@@ -1,4 +1,4 @@
-//! The files of settings (`docs/design/reglages.md` §3.11, §3.12; lot L3): their syntax, their
+//! The files of settings (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11, §3.12; lot L3): their syntax, their
 //! meaning, their writing, their place on the storage.
 //!
 //! - **The files of the author** (`settings/project.toml`, `settings/platforms/*.toml`,

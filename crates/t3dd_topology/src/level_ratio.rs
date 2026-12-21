@@ -1,5 +1,5 @@
 //! The ratio of the levels of cores, measured where the system does not give their capacity
-//! (docs/design/ordonnanceur.md §3.25 point 3): every participant plays the loop of the probe
+//! (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/008-ordonnanceur-ce-que-les-mesures-de-prep-ordonn.md §3.25 point 3): every participant plays the loop of the probe
 //! until a common deadline; this crate reads what they brought back, the way the bench
 //! reads it (`bench/prep-ordonnanceur`, part Aprobe): the interrupted loops left out first,
 //! then the durations cut in as many groups as levels, the ratio of the medians of the

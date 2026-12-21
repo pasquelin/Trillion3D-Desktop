@@ -20,13 +20,13 @@ const HANDLE_BYTES: u64 = 8;
 
 /// The bytes the structure log (lot L4) takes to make room for `records` records, measured on
 /// a world of its own: its records, each in both rings since each may be a removal
-/// (docs/design/ecs.md amendment 31 point 45), and the mark of a segment, at most.
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 45), and the mark of a segment, at most.
 fn log_room(records: u32) -> Result<u64, EcsError> {
     let mut witness = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let before = witness.status()?.resident_bytes;
     witness.reserve_log(records)?;
     let room = witness.status()?.resident_bytes - before;
-    // The format of a record, 16 bytes (docs/design/ecs.md §9), in both rings, and the mark of
+    // The format of a record, 16 bytes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9), in both rings, and the mark of
     // a segment: the witness never makes more room than that.
     assert!(
         room <= u64::from(records) * 2 * 16 + 256,
@@ -360,7 +360,7 @@ fn trim_gives_back_the_spare_chunks_past_the_reserve() -> Outcome {
     let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let entities = populate(&mut world, 1024)?;
     // The bytes of the world but its structure log, which keeps the record of each destruction
-    // out of a step, in both of its rings (docs/design/ecs.md amendment 31 point 45).
+    // out of a step, in both of its rings (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 45).
     let full = world.status()?.resident_bytes - log_held(&world)?;
     for entity in &entities {
         world.destroy_now(*entity)?;

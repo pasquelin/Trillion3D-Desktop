@@ -1,4 +1,4 @@
-//! The panels of the editor, drawn after the style (`docs/references/trillion3d-interface.md`
+//! The panels of the editor, drawn after the style (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/031-etudes-trillion3d-interface-regles-des-panneaux.md`
 //! §3, §4.4, §4.7): the palette of what to place (a list by category), the tree of the scene,
 //! the properties of what is chosen (sections that fold), the files of the project (a tree of
 //! folders and a list in columns) and the log of the commands. Each reads the session and draws
@@ -6688,7 +6688,7 @@ mod tests {
     }
 
     /// The work of the thread of each image stays within an image of the screen at the default of
-    /// `editor.present.assumed_rate_hz` (60 Hz; docs/design/editeur.md §9, §3.15: the rate assumed
+    /// `editor.present.assumed_rate_hz` (60 Hz; docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9, §3.15: the rate assumed
     /// when the screen tells none), the bound chosen for this test; its wall clock stays under
     /// [`LIBRARY_WALL_MOST_MS`], so that a drawing that waits fails too.
     #[test]

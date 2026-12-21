@@ -1,4 +1,4 @@
-//! The resolution of a document (docs/design/scene.md §3.9, §3.10, §3.12 step 5): one walk
+//! The resolution of a document (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.9, §3.10, §3.12 step 5): one walk
 //! in depth, parents first, of the document, its inclusions and the compositions of its
 //! instances, each source read where it is open, never copied. The walk is iterative: no
 //! depth of hierarchy or of nesting can overflow the stack of the thread. An override is

@@ -1,4 +1,4 @@
-//! A preparation that says itself blocked (docs/design/core.md §3.7): the module waits, its life
+//! A preparation that says itself blocked (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7): the module waits, its life
 //! kept — a thread that watches for what it misses lives on —; that thread asks its service and
 //! the preparation runs again, for the same life, with what it kept; switched off while it
 //! waits, its life ends and what it kept drops.

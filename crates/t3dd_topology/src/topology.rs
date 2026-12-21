@@ -1,5 +1,5 @@
 //! The topology of the processor: what the process may use, by level of cores, read off the
-//! frame or given (docs/design/ordonnanceur.md §3.3, §3.21, §3.23 point 1).
+//! frame or given (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/003-ordonnanceur-architecture.md §3.3, §3.21, §3.23 point 1).
 
 use crate::description::{
     AbsentFact, CapacitySource, CpuQuota, DomainDescription, LevelLabel, TopologyDescription,
@@ -98,7 +98,7 @@ pub struct CpuTopology {
 /// Reads the topology of the machine: what the process may use, by level of cores. Off the
 /// frame only: it reads the system (kernel keys, files of the kernel, the library of the
 /// platform). The cache line and the page are those the memory of the engine read once
-/// (`docs/design/core.md` §13, point 4). What cannot be read is taken at its most cautious
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/021-core-suite-questions-pour-le-mainteneur-r.md` §13, point 4). What cannot be read is taken at its most cautious
 /// value and recorded as absent, with its reason. Under Linux and Android, two cores whose
 /// capacities (or highest frequencies) are within `same_level_ratio` of each other share a
 /// level (`task.topology.same_level_ratio`); the other systems name their levels.
@@ -118,7 +118,7 @@ pub fn read_topology(
 }
 
 /// A reader of the topology kept from one reading to the next, for the rereading of §3.15
-/// (every `task.topology.reread_interval_ms`; `005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 15). When nothing the
+/// (every `task.topology.reread_interval_ms`; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, point 15). When nothing the
 /// topology is built from changed, it rebuilds nothing and gives back the topology it kept:
 /// under Linux and Android it reads the structure of the processor (its cores, levels,
 /// caches, nodes) again only when the list of online processors or the turbo changes, and
@@ -161,7 +161,7 @@ impl TopologyReader {
     ///
     /// `task.topology_invalid` when what the system gives cannot describe a machine; the
     /// reader then keeps the last topology it read (`topology` still gives it, and the next
-    /// reading that succeeds says it changed only if it differs: `005-ordonnanceur-de-taches/amendements/004-ce-que-la-conformite-de-l1-a-trouve.md`, point 5), and
+    /// reading that succeeds says it changed only if it differs: `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, point 5), and
     /// forgets what it kept of the system, to read it all at the next reading.
     pub fn read(
         &mut self,
@@ -549,7 +549,7 @@ fn ordered_capacities(
 
 /// The domains of a description over the units `all`: those it gives, each over known
 /// units and none sharing a unit, and one more for each memory node of the units none of
-/// them holds, read in `units` (`005-ordonnanceur-de-taches/amendements/004-ce-que-la-conformite-de-l1-a-trouve.md`, point 6); one domain of each node of the units
+/// them holds, read in `units` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, point 6); one domain of each node of the units
 /// when it gives none.
 fn domains_of(
     described: &[DomainDescription],
@@ -639,7 +639,7 @@ mod tests {
     }
 
     /// A reader that kept the same machine, marked given, says the reading changed nothing:
-    /// the reading is judged by `same_machine`, never by the source (`005-ordonnanceur-de-taches/amendements/025-l-ecriture-de-l5.md` point 14).
+    /// the reading is judged by `same_machine`, never by the source (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 14).
     #[test]
     fn a_reader_that_kept_the_same_machine_given_says_unchanged() {
         let Ok(given) = CpuTopology::build(&eight_and_four(), TopologySource::Given) else {

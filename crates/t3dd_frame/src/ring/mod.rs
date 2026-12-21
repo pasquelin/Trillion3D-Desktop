@@ -1,7 +1,7 @@
 //! The ring of frame slots, each owned by one stage at a time and handed from the step
 //! lots to the output.
 //!
-//! Written by the lot frame-L2 (`docs/design/frame.md` §3.6).
+//! Written by the lot frame-L2 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.6).
 //!
 //! A slot carries what passes from the simulation to the output for some steps of a track:
 //! the index of their segments, one per step, reserved for `frame.pipeline.max_pending_ticks`
@@ -14,7 +14,7 @@
 //! ```
 //!
 //! No stage waits for another, and the simulation never waits for the output: one free slot
-//! stays in reserve (`frame.md` amendment 9, point 27). A lot of steps takes a free slot only
+//! stays in reserve (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 27). A lot of steps takes a free slot only
 //! when more than one is free, or when no slot published and not yet taken can be continued;
 //! otherwise it takes back the last slot published and not yet taken, and adds its steps to
 //! it. So an image never takes every slot, and a long image never holds the steps.
@@ -57,7 +57,7 @@ use crate::track::FrameError;
 pub const MIN_RING_SLOTS: u16 = 2;
 
 /// A step a slot holds, in its index: its clock, the real anchor of the lot that played it, and
-/// where its segments end in the lanes. The one index of the steps of a slot (`frame.md`
+/// where its segments end in the lanes. The one index of the steps of a slot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// §3.6).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SlotStep {
@@ -70,7 +70,7 @@ pub struct SlotStep {
     /// Whether it is a complete publication, which opens a run of publications.
     pub complete: bool,
     /// Whether it changed anything an image shows: a segment of its own in the lanes, a value
-    /// in a channel, a set of settings of the render copied (`frame.md` amendment 22 point 10
+    /// in a channel, a set of settings of the render copied (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 10
     /// (b)). A step that changed nothing cannot change an image.
     pub changed: bool,
     /// Whether the placements of steps before it left the slot, which no view had read
@@ -331,7 +331,7 @@ impl FrameSlot {
     }
 
     /// The trim of the slot at the lot of service when the track's publication keeps its lanes
-    /// ready (`frame.md` amendment 71), with what it keeps of each family the reserve brings
+    /// ready (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71), with what it keeps of each family the reserve brings
     /// (`reserved`), for the trim of the reserve (`PublishReserves::trim`). A slot whose last lot
     /// closed a step, at its first trim since: what that lot needed is read before the slot
     /// starts again — the most lanes one step wrote, and the part `keep_permille` keeps of the
@@ -650,7 +650,7 @@ pub(crate) const STATES_KEPT: usize = 2;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SegmentIndexFull;
 
-/// The order of the output stages in the rings (`frame.md` amendment 9, point 29): the stages a
+/// The order of the output stages in the rings (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 29): the stages a
 /// published slot passes through, and how many of the first never skip a step. The stages that must
 /// show every step come first, then those that may skip, the phase master the first of them unless
 /// it must show every step; in lockstep the phase master never skips and is the first of all. The
@@ -830,7 +830,7 @@ pub struct FrameRing {
     /// Whether any stage is passed: what `wait_from` reads first.
     any_passed: bool,
     /// By rank, the copies of the settings of the render the slots that passed a passed stage
-    /// held: given to the next slot that waits for it again (`frame.md` amendment 38 point 2
+    /// held: given to the next slot that waits for it again (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2
     /// (i)). One place per stage, made with the order.
     passed_settings: Vec<SlotSettings>,
     /// The list `reorder` exchanges with `passed_settings`: a stage taken out, in a cycle,
@@ -1076,7 +1076,7 @@ impl FrameRing {
     /// Takes from `before`, the ring this one replaces, every slot of which is free: the boxes
     /// of the copies of the settings of the render its slots hold, and a box made for each set
     /// any of them holds in every slot that lacks one (those it has more), so that no image after
-    /// it makes them (`frame.md` amendment 38 point 15 (d)); the stages it passed, and the
+    /// it makes them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 15 (d)); the stages it passed, and the
     /// copies of the settings they hold (point 2 (i)): a hidden view stays passed, and holds at
     /// its return a setting changed while it was. Off the frame, when the ring is replaced; the
     /// two rings are in the same order (the ring that waits is ordered with the one that runs).
@@ -1163,7 +1163,7 @@ impl FrameRing {
         self.free.len()
     }
 
-    /// Lends every free slot to the lot of service that trims (`frame.md` amendment 21 point 5):
+    /// Lends every free slot to the lot of service that trims (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 5):
     /// they move into the list the ring keeps for it (`Vec::append`, within its room), which then
     /// changes places with `into`, the empty list of the lot. Off a step: while the lot is out the
     /// track plays no lot of steps; a slot an image gives back meanwhile goes to the free ones,
@@ -1184,7 +1184,7 @@ impl FrameRing {
     /// holds past the vectors the last launch set apart for the joins under way (`lend_pool`).
     /// Those stay while a slot they were set apart for, or one it was joined into, waits or is out
     /// in an image (`FrameSlot::joins_round`), so that the images may join it while the lot is out,
-    /// and no join grows a vector at the return of an image (`frame.md` §3.9, step 5). Once no
+    /// and no join grows a vector at the return of an image (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9, step 5). Once no
     /// such slot is left, no join is left: the whole room goes. Its worker gives it all back below
     /// the whole share (`JoinRoom::trim`). At the launch of that lot, on the conductor, a walk of
     /// the slots that wait and of those out: the lists of `into` grow when they hold more than ever
@@ -1226,7 +1226,7 @@ impl FrameRing {
     }
 
     /// Whether no slot of the ring is out in an image: with the lot of its track home, every slot
-    /// is in the ring, and the ring may go with its track (`frame.md` amendment 46).
+    /// is in the ring, and the ring may go with its track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
     pub(crate) fn nothing_out(&self) -> bool {
         self.out.is_empty()
     }
@@ -1276,7 +1276,7 @@ impl FrameRing {
     /// Two slots next to each other that wait for a view that may skip, which may be joined: the
     /// place of the older. `but`: a stage whose slots do not count. Any two such slots join: the
     /// slots wait in the order of their steps, which never overlap (`place_of`), and their marks
-    /// join whatever consumers took them (`Marks::joined`, `frame.md` amendment 38 point 14 (c)).
+    /// join whatever consumers took them (`Marks::joined`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14 (c)).
     fn joinable(&self, but: Option<u16>) -> Option<usize> {
         let order = self.order;
         let newer = self.waiting.iter().skip(1);
@@ -1543,7 +1543,7 @@ impl FrameRing {
     /// The slot of a lot of steps back: published for the first stage, or free at once when
     /// there is no stage, or when it holds no step. Also how a slot taken for a lot that did
     /// not leave comes back. A slot that changed nothing passes the stages that draw only on news
-    /// (`news_only`, by rank in the ring; `frame.md` amendment 22 point 10 (b)): a track awake
+    /// (`news_only`, by rank in the ring; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 10 (b)): a track awake
     /// that changes nothing never fills its ring for a stage that will not draw it.
     #[inline]
     pub fn publish(&mut self, mut slot: FrameSlot, news_only: &[bool]) {
@@ -1719,13 +1719,13 @@ impl FrameRing {
         }
     }
 
-    /// Passes the stage of rank `stage` (`frame.md` amendment 38 point 2 (i)), a hidden view: its
+    /// Passes the stage of rank `stage` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (i)), a hidden view: its
     /// slots, and those that come next, go on to the next stage (past the stages that draw only
     /// on news, `news_only`, when they changed nothing), or are free after the last. On a take
     /// back that needs a slot, off the steady state: within the room of the slots.
     pub(crate) fn pass_stage(&mut self, stage: u16, news_only: &[bool]) {
         // Not while an image of the stage is out and a stage behind it reads on: a slot moved on
-        // would pass an older one that image holds (`frame.md` amendment 38 point 2 (i)). With
+        // would pass an older one that image holds (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (i)). With
         // every stage behind it passed too, the slots are free: nothing of them is kept.
         let read_behind = self
             .passed
@@ -1758,7 +1758,7 @@ impl FrameRing {
         }
     }
 
-    /// The stage of rank `stage` draws again: its slots wait for it again (`frame.md` amendment
+    /// The stage of rank `stage` draws again: its slots wait for it again (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment
     /// 38 point 2 (i)). One read when no stage is passed.
     #[inline]
     pub(crate) fn unpass_stage(&mut self, stage: u16) {
@@ -1858,7 +1858,7 @@ impl Passing<'_> {
 
 /// The copies of the settings of the render the slots that passed the stage of rank `rank` held
 /// (`carried`, by rank), given to `slot`, which now waits for it, for the stage to read
-/// (`frame.md` amendment 38 point 2 (i)). Spent once given; kept, to be given again, when a
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (i)). Spent once given; kept, to be given again, when a
 /// copy is refused.
 #[inline]
 fn give_passed(carried: &mut [SlotSettings], rank: u16, slot: &mut FrameSlot) {
@@ -2317,7 +2317,7 @@ mod tests {
     }
 
     /// An image takes every slot published: the reserve is what the next lot finds, so a
-    /// long image never holds the steps (`frame.md` amendment 9, point 27).
+    /// long image never holds the steps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 27).
     #[test]
     fn an_image_never_takes_the_reserve() {
         let mut ring = ring_of(3, ONE);
@@ -2373,7 +2373,7 @@ mod tests {
     }
 
     /// No slot free nor to continue, two slots waiting for a view: they are joined, and the one
-    /// left serves the lot; the view loses no step (`frame.md` amendment 9, point 28).
+    /// left serves the lot; the view loses no step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 28).
     #[test]
     fn two_slots_waiting_for_a_view_give_one_to_the_steps() {
         let mut ring = ring_of(3, SKIPPING);
@@ -2407,7 +2407,7 @@ mod tests {
     }
 
     /// An image of a view holds one slot, with every step that waited for it: the others are free
-    /// at once (`frame.md` amendment 9, points 28 and 31).
+    /// at once (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, points 28 and 31).
     #[test]
     fn an_image_of_a_view_holds_one_slot() {
         let mut ring = ring_of(3, SKIPPING);
@@ -2494,7 +2494,7 @@ mod tests {
     }
 
     /// An image of the master leaves its newest slot when it would leave the track nothing to
-    /// write in: the next lot continues it, the next image takes it (`frame.md` amendment 9,
+    /// write in: the next lot continues it, the next image takes it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9,
     /// point 30). With two slots of a view to join, it takes everything.
     #[test]
     fn an_image_of_the_master_spares_the_last_slot() {
@@ -2744,7 +2744,7 @@ mod tests {
     }
 
     /// A complete publication waiting for a view never leaves before another: what comes after it
-    /// does not say it again (`frame.md` amendment 38 point 2 (g)).
+    /// does not say it again (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (g)).
     #[test]
     fn a_complete_step_is_never_folded() {
         let mut ring = ring_of(4, SKIPPING);
@@ -2816,7 +2816,7 @@ mod tests {
 
     /// A slot that passes a passed stage gives its copies of the settings of the render to the
     /// next slot that waits for that stage again: a setting changed while the view was hidden is
-    /// held at its return (`frame.md` amendment 38 point 2 (i)).
+    /// held at its return (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (i)).
     #[test]
     fn a_passed_stage_keeps_the_settings_its_slots_held() {
         let mut ring = ring_of(4, TWO_SKIPPING);
@@ -2831,7 +2831,7 @@ mod tests {
     }
 
     /// A stage is never passed while an image of it is out: a slot moved on would pass the older
-    /// one that image holds, and the next stage would read the steps out of order (`frame.md`
+    /// one that image holds, and the next stage would read the steps out of order (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 38 point 2 (i)).
     #[test]
     fn a_stage_with_an_image_out_is_not_passed() {
@@ -2901,7 +2901,7 @@ mod tests {
     }
 
     /// The stages ordered again, a stage placed before a passed one taken out: the copies of the
-    /// settings the passed stage holds follow it to its new rank (`frame.md` amendment 38 point
+    /// settings the passed stage holds follow it to its new rank (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point
     /// 2 (i)).
     #[test]
     fn a_passed_stage_keeps_its_settings_when_a_stage_before_it_goes() {
@@ -2919,7 +2919,7 @@ mod tests {
     }
 
     /// A ring replaced (`frame.pipeline.max_pending_ticks` raised): the stages passed stay passed,
-    /// and the copies of the settings they hold go to the new ring (`frame.md` amendment 38
+    /// and the copies of the settings they hold go to the new ring (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38
     /// point 2 (i)).
     #[test]
     fn a_ring_replaced_keeps_its_passed_stages_and_their_settings() {
@@ -3246,7 +3246,7 @@ mod tests {
     }
 
     /// Slots lent to a consumer the oldest was not lent to wait for the view: they join it all the
-    /// same (`frame.md` amendment 38 point 14 (c)), and so do the steps to come. The oldest already
+    /// same (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14 (c)), and so do the steps to come. The oldest already
     /// holds, from the room, an index for every step to the end of the lot: the join at the return
     /// of the image grows nothing.
     #[test]
@@ -3494,7 +3494,7 @@ mod tests {
         waiting + out.iter().map(FrameSlot::ticks).sum::<u32>()
     }
 
-    /// The consumers of B change while C, behind it, is late (`frame.md` amendment 38 point 14
+    /// The consumers of B change while C, behind it, is late (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14
     /// (c)): the master draws on news, and the key of B changes at each of its images. The slots
     /// that wait for C join all the same, the newest key winning; B and C each hold an image out,
     /// and a slot of nothing waits for B. The lot finds a slot at once, and at every step after,
@@ -3557,7 +3557,7 @@ mod tests {
 
     /// A view draws on news while the one behind it is late, and one step in two changes nothing:
     /// a slot of nothing passes the first view, unmarked, between slots its consumer took. Its
-    /// placements hold nothing, and it joins them (`frame.md` amendment 38 point 14 (c)): no lot
+    /// placements hold nothing, and it joins them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14 (c)): no lot
     /// lacks a slot, and no step that changed something is lost.
     #[test]
     fn no_lot_lacks_a_slot_when_empty_steps_pass_a_view() {
@@ -3588,7 +3588,7 @@ mod tests {
 
     /// A step that changed nothing, among the first steps a key had of a joined slot, is folded:
     /// the key then had one step fewer, by its placements and by its channel (`Marks::forget_step`,
-    /// `frame.md` amendment 38 point 14 (c)).
+    /// `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14 (c)).
     #[test]
     fn a_step_folded_before_the_bound_lowers_what_the_key_had() {
         let channel = crate::test_support::test_channel("test.frame.ring_folded_bound");

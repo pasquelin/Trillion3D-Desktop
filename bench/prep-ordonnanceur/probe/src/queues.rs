@@ -79,7 +79,7 @@ pub fn run(args: &Args) -> Result<Value, String> {
     series.extend(producers.iter().map(|&p| Series::C3(p)));
     // C3 once more, its producers and consumers together no more than the processors given to the
     // process (read here, DEC-148), in the proportion of the most producers and the consumers
-    // asked (`ordonnanceur.md` §3.25 point 6).
+    // asked (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 6).
     // Not read: the series runs at one of each, and does not fit (no rule reads it).
     let processors = participants::logical_processors();
     let (fitting_producers, fitting_consumers) = fitting_threads(

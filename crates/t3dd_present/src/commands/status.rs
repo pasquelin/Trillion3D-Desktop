@@ -1,4 +1,4 @@
-//! The state of the module the commands read, and what they answer (`docs/design/presentation.md`
+//! The state of the module the commands read, and what they answer (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/026-presentation-surface-de-commande.md`
 //! §9; amendment 23 line 9): every read takes the outputs as the last point of service left them,
 //! and their counts without a lock.
 

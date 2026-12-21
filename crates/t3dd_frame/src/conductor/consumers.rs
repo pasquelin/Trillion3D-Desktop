@@ -1,4 +1,4 @@
-//! The consumers of the slots on the conductor's side (`docs/design/frame.md` amendment 55
+//! The consumers of the slots on the conductor's side (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55
 //! points 2, 5, 7 and 9): the queue of the requests of inscription on the board of the outputs,
 //! the lease a module keeps, the places of the consumers and what the commands read of them, the
 //! application of the requests and of the leases dropped between two cycles, the conflicts, and
@@ -424,7 +424,7 @@ pub(crate) struct ConsumerEntry {
 
 /// The steps of `slot`, from the first, that the key of `taking` took already, in a stage before,
 /// of what it takes: every step, or the first ones of a slot joined after the key stopped taking
-/// (`frame.md` amendment 38 point 14 (c)); 0 when it took none. Its marks say the same of each
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14 (c)); 0 when it took none. Its marks say the same of each
 /// family and channel; the fewest are kept, so that nothing it lacks is said taken.
 #[inline]
 fn took_before(slot: &FrameSlot, taking: &Taking) -> usize {
@@ -558,7 +558,7 @@ impl ConsumerEntry {
     }
 
     /// Whether its packages are to be given the shape of the family of the transforms a slot
-    /// keeps (`frame.md` amendment 71), none added.
+    /// keeps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71), none added.
     #[inline]
     pub(crate) fn reshape_now(&mut self) -> bool {
         self.consumer.reserve().reshape_now()
@@ -698,7 +698,7 @@ impl FeedScratch {
 }
 
 /// The channel presented late of an image, and the one of the image before: its version moves
-/// only when a record changes (`frame.md` amendment 55 point 4).
+/// only when a record changes (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 4).
 pub(crate) struct LateChannel {
     records: FrameBuffer<TransformRecord>,
     shown: FrameBuffer<TransformRecord>,
@@ -714,7 +714,7 @@ pub(crate) struct LateChannel {
 /// What the stage fills the channel presented late of an image with (`ImageInput::late_mut`):
 /// bounded by its reserve (`frame.consumers.late_reserve`). A record past it is refused and
 /// counted, lost for this image, said by `frame.late_overflow` when the image is home, and the
-/// reserve grows before the next image: nothing grows in the image (`frame.md` amendment 56).
+/// reserve grows before the next image: nothing grows in the image (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 56).
 pub struct LateFiller<'a> {
     late: &'a mut LateChannel,
 }
@@ -1061,7 +1061,7 @@ impl ConsumerHall {
 /// Fixed (format): the account of the channels presented late of the stages.
 pub(crate) const CONSUMERS_ACCOUNT: &str = "frame.consumers";
 
-/// Says each loss of a channel of the registry of `board` (`frame.md` amendment 57 point 6 (c)):
+/// Says each loss of a channel of the registry of `board` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 6 (c)):
 /// one line of the journal per channel and per run of losses, with the values lost, written by the
 /// conductor between two cycles, never by node 10. One word read per cycle when nothing was lost.
 #[inline]
@@ -1497,7 +1497,7 @@ mod tests {
 
     /// The key that took the first step of a view that is late stops taking: the slot of the next
     /// step joins the first, and the key, on the late view, is given the first step as taken
-    /// already and takes the second (`frame.md` amendment 38 point 14 (c)). Then a slot it takes
+    /// already and takes the second (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14 (c)). Then a slot it takes
     /// again on the view before joins: it has every step before the last it took.
     #[test]
     fn a_slot_joined_after_its_key_stopped_gives_it_the_steps_it_lacks() {
@@ -1577,7 +1577,7 @@ mod tests {
     }
 
     /// A consumer that does not take the placements is given no shape of their family: its
-    /// packages are never reshaped for lanes it never reads; one that takes them is (`frame.md`
+    /// packages are never reshaped for lanes it never reads; one that takes them is (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 71).
     #[test]
     fn a_consumer_without_the_placements_is_given_no_shape() {

@@ -1,4 +1,4 @@
-//! The key of a cell of a world cut into nested cells (docs/design/ecs.md §3.22.1, T-MON-1):
+//! The key of a cell of a world cut into nested cells (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/010-grands-mondes-interface-effets-et-son.md §3.22.1, T-MON-1):
 //! (level, x, y, z), signed integers packed in one word. Two widths, chosen when the game is
 //! built by the option `cell-key-128`, never at run time: `CellKey` is the one the world uses.
 //!

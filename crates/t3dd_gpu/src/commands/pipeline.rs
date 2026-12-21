@@ -1,4 +1,4 @@
-//! The commands `gpu.pipeline.*` (`docs/design/gpu.md` §9): the pipelines of the device, each with
+//! The commands `gpu.pipeline.*` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/017-gpu-surface-de-commande.md` §9): the pipelines of the device, each with
 //! its state, the time of its creation, whether it was asked after the end of the loading; the
 //! counters of C-3 and what reading the cache of the driver gave. And the event
 //! `gpu.pipeline.created_after_load`, said by the module at its service point when its counter

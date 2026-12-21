@@ -1,4 +1,4 @@
-//! What a module opens through the handle its preparation gave it (docs/design/core.md §3.7,
+//! What a module opens through the handle its preparation gave it (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7,
 //! §4): kept in its prepared value, then in its running state, it opens at node S3 as on the
 //! module's own threads.
 

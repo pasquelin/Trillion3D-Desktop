@@ -1,4 +1,4 @@
-//! The events of the engine offered as resources (docs/design/commandes.md §3.7.3, §3.12.2,
+//! The events of the engine offered as resources (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3, §3.12.2,
 //! §9.4 and §5): each topic is a resource
 //! `t3dd://events/<topic>`, listed, read (its newest events, or those after a number), and
 //! subscribed to, by `subscriptions/listen` at the revision `2026-07-28` or by
@@ -29,7 +29,7 @@
 //! - **The acknowledgment of a stream is its first message**: nothing is told to a stream, a
 //!   topic nor a list, before it is written.
 //! - **Nothing kept of a closed subscription.**
-//! - **One subscription of the engine a topic followed** (commandes.md §3.12.2): a topic nothing
+//! - **One subscription of the engine a topic followed** (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2): a topic nothing
 //!   reads in the engine keeps nothing, so the server takes, by `event.subscribe`, one
 //!   subscription of the engine for each topic its clients follow, at the first subscription
 //!   that names it (with the first read of that subscription, so that a bound of the engine
@@ -1600,7 +1600,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    // The subscriptions of the engine the server holds (commandes.md §3.12.2).
+    // The subscriptions of the engine the server holds (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
 
     /// What a take of `topic` in the registry of `generation` gave: `envelope`.
     fn take(topic: &str, generation: u64, envelope: Value) -> Value {

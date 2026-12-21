@@ -1,4 +1,4 @@
-//! The settings `present.*` the lot of the thread of presentation reads (`docs/design/presentation.md`
+//! The settings `present.*` the lot of the thread of presentation reads (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/026-presentation-surface-de-commande.md`
 //! §9): the mode, the images in flight, the images of the layer, the class of the thread, the bound of an
 //! acquisition, what an occluded window does, and the recovery of an output that failed.
 
@@ -54,7 +54,7 @@ pub enum LayerImagesChoice {
     Three,
 }
 
-/// `present.mode`: how the images of an output are presented (`docs/design/presentation.md`
+/// `present.mode`: how the images of an output are presented (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md`
 /// §3.13).
 #[derive(
     Clone,

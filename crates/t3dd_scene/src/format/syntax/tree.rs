@@ -1,4 +1,4 @@
-//! The tree of a source file, by syntax only (docs/design/scene.md §3.19): the header, the
+//! The tree of a source file, by syntax only (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.19): the header, the
 //! tables of the settings, the inclusions, the variants, the objects **by identity** — their
 //! keys, their component blocks by stable type name with the version read, their overrides
 //! and tracks by (target, component, field), their metadata — and the comments, each where
@@ -143,7 +143,7 @@ impl Table {
     }
 }
 
-/// When an object is projected (docs/design/scene.md §3.20).
+/// When an object is projected (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.20).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum LoadMode {
     /// With its document (the key `load` absent).
@@ -845,7 +845,7 @@ fn head_key_rank(key: &str) -> u8 {
     }) as u8
 }
 
-/// The keys of an object in the canonical order (docs/design/scene.md §3.4): the order of the
+/// The keys of an object in the canonical order (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4): the order of the
 /// variants is the order of the file.
 #[derive(Clone, Copy)]
 enum ObjectKey {
@@ -861,7 +861,7 @@ enum ObjectKey {
     Other,
 }
 
-/// The rank of a key of an object (docs/design/scene.md §3.4).
+/// The rank of a key of an object (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4).
 fn object_key_rank(key: &str) -> u8 {
     (match key {
         "id" => ObjectKey::Id,

@@ -1111,7 +1111,7 @@ pub struct Look {
 
 /// What the host reads of the system for the look of the controls, given to [`Look::chart`] each
 /// time it makes the look: kept by the host, never lost when the look is made again (a density, a
-/// value changed). The controls name no system: the host says it (docs/design/editeur.md §3.2,
+/// value changed). The controls name no system: the host says it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.2,
 /// « Sur toutes les plateformes »). Its default is a system that draws neither: the head draws its
 /// own buttons, at its end.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -1,4 +1,4 @@
-//! The sources of the rhythm of an output (`docs/design/presentation.md` §3.5, line `[clock]`;
+//! The sources of the rhythm of an output (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/016-presentation-modules-au-choix-ou-socle-dec-10.md` §3.5, line `[clock]`;
 //! §3.12): the path of the clock each output takes, and the timer of fallback, the one source of
 //! this lot. The signals of the displays (the display link of Metal, the object of latency of
 //! DXGI, the wait of presentation of Vulkan, the choreographer of Android) come with

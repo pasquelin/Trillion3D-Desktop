@@ -302,7 +302,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
             batch.push(step, SettingsEntry::SwapSource(Box::new(prepared)));
         }
         // A stride its authority imposes on the main world, which the check of its set admits:
-        // posed off the task, applied and judged in it (`docs/design/reglages.md`, amendment
+        // posed off the task, applied and judged in it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/194-reglages-decision-019-2-reglages-amendement-19-suite-2.md`, amendment
         // 19, point 50 (a)).
         let mut imposed = ImposedValues::new(tracks[1]);
         imposed.push(stride, SettingValue::Unsigned(2 + parity));

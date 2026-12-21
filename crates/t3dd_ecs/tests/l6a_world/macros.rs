@@ -1,4 +1,4 @@
-//! What the derivations and the attribute of the systems admit (docs/design/ecs.md §3.9,
+//! What the derivations and the attribute of the systems admit (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9,
 //! amendment 24): a grouping of two lifetimes that holds a deferred writer or an outbox; a
 //! system taken away by a `cfg`; functions whose names a hidden body would have made collide;
 //! a raw name; a set of a module named by a keyword; `SameBits` derived on an enumeration of

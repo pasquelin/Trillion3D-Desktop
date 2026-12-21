@@ -1,4 +1,4 @@
-//! The manual of real registries (docs/design/commandes.md §3.12.3, §12): the foundation's
+//! The manual of real registries (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.3, §12): the foundation's
 //! commands and those of the three modules of the tests of the surfaces, declared with the macros
 //! as a game declares its own (`t3dd_command::test_support::surface_modules`).
 //!

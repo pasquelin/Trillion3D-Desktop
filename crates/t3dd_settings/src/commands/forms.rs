@@ -1,4 +1,4 @@
-//! The arguments and the results of the commands `setting.*` (`docs/design/reglages.md` §9):
+//! The arguments and the results of the commands `setting.*` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9):
 //! reflected types, read from the surfaces and written back by the reflection, the same for the
 //! terminal, MCP and UTCP.
 //!

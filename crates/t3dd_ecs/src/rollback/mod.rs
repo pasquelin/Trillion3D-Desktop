@@ -1,4 +1,4 @@
-//! The photo of a step and going back, under the option `rollback` (docs/design/ecs.md §3.17.2,
+//! The photo of a step and going back, under the option `rollback` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.2,
 //! amendment 75; lot `ecs-L10a`).
 //!
 //! It works only in a world whose window (`ecs.rollback.window_ticks`) is not zero — a world
@@ -60,7 +60,7 @@ use resources::ResourcePhoto;
 
 /// Fixed (format): the marker of the option `rollback` in the bytes of a build, read by the
 /// nodes of photo (`capture_nodes`) so that a build with the option holds it and a solo build
-/// without it does not (docs/design/frame.md §12, « binaire »).
+/// without it does not (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/011-plan-de-tests-et-mesures.md §12, « binaire »).
 pub const OPTION_MARKER: &str = "t3dd-option:t3dd_ecs:rollback";
 
 /// Fixed (format): the reader of the structure log the going back asks a window of.
@@ -334,7 +334,7 @@ impl Drop for PhotoMut<'_> {
 }
 
 /// What the going back keeps that the nodes of photo reach by their share of the storage, and
-/// what `world.rollback.status` reads on a share (docs/design/ecs.md amendment 82, draft).
+/// what `world.rollback.status` reads on a share (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82, draft).
 pub(crate) struct RollbackCells {
     /// The photo of each type `predicted` that has a column, by key.
     pub(crate) photos: Box<[Option<PhotoCell>]>,
@@ -704,7 +704,7 @@ impl World {
         opened
     }
 
-    /// The part of `ecs.rollback.max_bytes` of this world (docs/design/ecs.md amendment 75 point
+    /// The part of `ecs.rollback.max_bytes` of this world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point
     /// 9), given by its track, which alone knows the worlds that predict; without a call, the
     /// whole bound. A part that falls gives the oldest segments back at the next photo. Out of
     /// a step (`StepOpen`).
@@ -738,7 +738,7 @@ impl World {
     /// store, the window of the structure log asked, the observer registered once.
     fn open_rollback(&mut self) -> Result<(), EcsError> {
         // A sink of a host plugged on a store: the graveyard would take its place, and give
-        // it back to none when the window closes (docs/design/ecs.md amendment 82, draft).
+        // it back to none when the window closes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82, draft).
         if self.hooks.any_sink {
             return Err(EcsError::RollbackSinkTaken);
         }

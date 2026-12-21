@@ -2336,7 +2336,7 @@ fn effect_matches_reach() -> Outcome {
         let describe: serde_json::Value = serde_json::from_slice(&registry.describe(decl.name)?)?;
         let hints = &describe["hints"];
         // Read only: an observation that opens or ends no state of its connection
-        // (`commandes.md` §3.7.3).
+        // (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.3).
         assert_eq!(
             hints["readOnlyHint"].as_bool(),
             Some(decl.effect() == Effect::Observe && !decl.connection_state),
@@ -3755,7 +3755,7 @@ static DESTRUCTIVE_SET_OF: CommandSet = CommandSet {
     topics: &[],
 };
 
-/// An observation said destructive: refused, as no observation is (`commandes.md` §3.9.2), even one that keeps a state of its connection.
+/// An observation said destructive: refused, as no observation is (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2), even one that keeps a state of its connection.
 static DESTRUCTIVE_READ: CommandDecl = CommandDecl {
     destructive: true,
     connection_state: true,
@@ -3770,7 +3770,7 @@ static DESTRUCTIVE_READ: CommandDecl = CommandDecl {
 };
 
 /// A control said to keep a state of its connection: refused, the mark is an observation's
-/// (`commandes.md` §3.7.3).
+/// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.3).
 static CONTROL_OF_CONNECTION: CommandDecl = CommandDecl {
     connection_state: true,
     ..CommandDecl::new(
@@ -3787,7 +3787,7 @@ static CONTROL_OF_CONNECTION: CommandDecl = CommandDecl {
     .plan(plan)
 };
 
-/// A control said to take several boundaries: refused, the mark is an edit's (`commandes.md`
+/// A control said to take several boundaries: refused, the mark is an edit's (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`
 /// §3.7.2).
 static CONTROL_OF_SEVERAL_BOUNDARIES: CommandDecl = CommandDecl::new(
     "gi.set",
@@ -3817,9 +3817,9 @@ static EDIT_UNSAID: CommandDecl = CommandDecl::new(
 .undo(crate::decl::UndoKind::Step);
 
 /// The marks of what a command does stand in their class: an observation is never destructive
-/// (`commandes.md` §3.9.2); elsewhere, the refusal of `destructive` off an
+/// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2); elsewhere, the refusal of `destructive` off an
 /// external command by `check_decl` stays until the lot `commandes-destruction-annulable`
-/// (commandes.md §3.9.2); `connection_state` stands on an observation alone; several boundaries
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2); `connection_state` stands on an observation alone; several boundaries
 /// on an edit alone, and every edit says it.
 #[test]
 fn the_marks_of_what_a_command_does_stand_in_their_class() {

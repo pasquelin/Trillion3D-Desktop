@@ -1,4 +1,4 @@
-//! The clock mode changed in play (`docs/design/frame.md` §9: `frame.clock_mode` takes effect at
+//! The clock mode changed in play (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9: `frame.clock_mode` takes effect at
 //! the next boundary; §3.16 point 2): the conductor reads the mode in the copies of the main
 //! track at the boundary after a version, and each track takes it at its own next boundary. A
 //! track that passes to lockstep plays its steps per image under the phase master. With no stage

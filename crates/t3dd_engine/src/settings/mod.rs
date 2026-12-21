@@ -1,4 +1,4 @@
-//! The two sets of the facade and what it inscribes (docs/design/core.md §3.7,
+//! The two sets of the facade and what it inscribes (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7,
 //! §9): `EngineCoreSettings` for the crates of layer 0,
 //! `CommandCoreSettings` for `t3dd_command`, both declared here; inscribed as their crates
 //! declare them, the sets `setting.*`, `task.*`, `ecs.*` (`ecs.spatial.*` among them),
@@ -116,8 +116,8 @@ fn refusal(
 /// without a track), declared once, before the sets of the conductor that read them; those of
 /// `ecs.relation.on_target_destroyed.*`, the types of link of `world_sets` (the sets of
 /// components of the main world: the socle's, the step's and each module present's), declared
-/// with their set, which is never inscribed without them (docs/design/ecs.md amendment 52 point
-/// 4, `core.md` amendment 49 point 2).
+/// with their set, which is never inscribed without them (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point
+/// 4, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 49 point 2).
 pub(crate) fn inscribe_every_set(
     builder: &mut SettingsBuilder,
     host_sets: &[&'static SettingSetDecl],

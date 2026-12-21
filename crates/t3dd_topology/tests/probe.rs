@@ -1,5 +1,5 @@
 //! The speed probe against a bridled process and the measure of the ratio of the levels of
-//! cores (docs/design/ordonnanceur.md §3.25 point 3), on clocks and speeds of a test: the
+//! cores (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/008-ordonnanceur-ce-que-les-mesures-de-prep-ordonn.md §3.25 point 3), on clocks and speeds of a test: the
 //! loop's length follows the resolution of the clock, a run stops at its cut, an injected
 //! slowdown is seen, a launch already bridled is seen by the class of the main thread; the
 //! ratio is measured with the probe's own loop, the interrupted loops left out first, cut in
@@ -278,7 +278,7 @@ fn throttle_probe_detects_injected_slowdown() {
 #[test]
 fn throttled_from_start_seen_by_main_thread_class() {
     // Launched under a cap of class, the main thread reads `utility`: bridled from start.
-    // Read on the Apple systems only (`005-ordonnanceur-de-taches/amendements/003-ce-que-le-lot-l1-a-trouve.md`, point 16): elsewhere no sign.
+    // Read on the Apple systems only (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, point 16): elsewhere no sign.
     if !cfg!(target_vendor = "apple") {
         assert_eq!(
             main_thread_says_throttled(ReadBack::Exact(ThreadClass::Economy)),

@@ -1,4 +1,4 @@
-//! The tests of versions and migration (docs/design/scene.md §3.5, §3.22.6, §12,
+//! The tests of versions and migration (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.5, §3.22.6, §12,
 //! « migration », lot scene-L1): every step with its example, the whole chain replayed, a
 //! block more recent than the code kept, a format more recent refused, the former names of
 //! types, fields and variants, a step of an object, the golden files of scenes and of game

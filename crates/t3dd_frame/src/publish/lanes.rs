@@ -1,4 +1,4 @@
-//! The lanes of a frame slot (`docs/design/frame.md` §3.6, §3.9): what the steps of a
+//! The lanes of a frame slot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.6, §3.9): what the steps of a
 //! lot publish, the lanes of the records in the order of the world's blocks. Where each step's
 //! segment ends in them is the slot's own index of its steps (`FrameSlot::steps`), the one
 //! index of the slot.
@@ -13,7 +13,7 @@
 //! publication wrote against a lane of the slot (a vector and its account), and the case gets
 //! the lane's former buffer, with its capacity, for its next round. A slot grows a lane only past
 //! its highest mark, counted, taking a spare of the reserve of the publication first
-//! (`LaneReserve`, `frame.md` amendment 71); its lanes never shrink but at the trim of the lot of
+//! (`LaneReserve`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71); its lanes never shrink but at the trim of the lot of
 //! service, on a worker: the lanes of the placements and of the display sets brought to the room
 //! of the reserve (`PublishReserves::trim`), those of the channels, and those of a family no step
 //! marked, by the share kept (`FrameSlot::release_capacity_keeping`).
@@ -46,7 +46,7 @@ pub(crate) fn segment_of<T>(
     lanes.get(start..end).unwrap_or(&[])
 }
 
-/// One family of lanes of values `T` (`frame.md` amendment 57 point 8 (a)): the lanes in use, and
+/// One family of lanes of values `T` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 8 (a)): the lanes in use, and
 /// those kept with their capacity past them. The one writing of a family: the transforms of a slot
 /// (`Lanes`), and the two families of each channel, its head and its blocks.
 pub(crate) struct LaneFamily<T> {
@@ -144,7 +144,7 @@ impl<T> LaneFamily<T> {
         }
     }
 
-    /// `exchange` for a family whose lanes a reserve keeps ready (`LaneReserve`, `frame.md`
+    /// `exchange` for a family whose lanes a reserve keeps ready (`LaneReserve`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 71): past the highest mark of the family, the case is exchanged against a spare
     /// of `reserve`, made ahead at the room of the publication, and a lane is made only when no
     /// spare is left (`grow`); a lane kept below the room (one a consumer gave while the slot
@@ -372,7 +372,7 @@ impl<T> LaneFamily<T> {
     }
 
     /// Exchanges the vector of the lanes against `lanes`, the lanes of a slot before, emptied,
-    /// with their capacity (`frame.md` amendment 55 point 3 (a)): three words moved, whatever the
+    /// with their capacity (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 3 (a)): three words moved, whatever the
     /// count of the lanes, no value copied. `used` and `grown` stay: `used` still says where the
     /// segments of the steps closed end, until the slot is free again. The lanes taken that
     /// `lanes` gave none for are noted (`missing`).
@@ -699,7 +699,7 @@ impl<T> LaneFamily<T> {
 /// lot of service gives every buffer back down to the room itself, without it.
 pub(crate) const ROOM_SLACK: usize = 2;
 
-/// The lanes the publication of the steps of a track keeps ready for one family (`frame.md`
+/// The lanes the publication of the steps of a track keeps ready for one family (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 71): spare buffers, empty, made ahead at the room of the publication, which a slot
 /// that holds more steps than it ever did (a backlog, steps added to a slot published and not yet
 /// taken) takes instead of making a lane in the step; and the marks every lane a slot keeps is
@@ -1116,7 +1116,7 @@ impl<T> LaneReserve<T> {
             .reserve_exact(wanted.saturating_sub(self.spares.len()));
     }
 
-    /// The trim of the lot of service, off the steps (`frame.md` amendment 71): the slots it
+    /// The trim of the lot of service, off the steps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71): the slots it
     /// trimmed keep `kept` (`KeptLanes`: the part `frame.pipeline.trim_keep_permille` keeps of
     /// what their last lots needed, or of their room when no lot is measured), and the marks
     /// only come down — the width to the most lanes one of their steps wrote, the need to that
@@ -1465,7 +1465,7 @@ fn room_above(need: usize) -> usize {
     }
 }
 
-/// The shape of a family of lanes every slot keeps (`frame.md` amendment 71): what the family a
+/// The shape of a family of lanes every slot keeps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71): what the family a
 /// consumer gives a slot in exchange holds, made off the image by its reserve, under its own
 /// account, so that no step takes a spare for it nor grows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1666,7 +1666,7 @@ pub struct SlotPublication {
     step_after: Option<PublishCursor>,
     /// The oldest cursor its steps that published published after (« never » for a complete
     /// publication), and the version its last step that published published at: written by
-    /// the closing node of a step that publishes only (`frame.md` amendment 21 point 4 (b),
+    /// the closing node of a step that publishes only (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 4 (b),
     /// amendment 38 point 3). Each round goes on from the one before or from further back, so
     /// the slot holds every change after `after` up to `through`.
     after: Option<PublishCursor>,
@@ -1677,11 +1677,11 @@ pub struct SlotPublication {
     /// The resume node 1 noted last, with what the slot said before it (`take_back_resume`).
     noted: Option<NotedResume>,
     /// The consumer key that took the family of the transforms, 0 for none: the mark of the
-    /// family (`frame.md` amendment 55 point 5), set back to 0 when the slot is free again. The
+    /// family (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 5), set back to 0 when the slot is free again. The
     /// marks of the channels are in their lanes.
     transforms_taken_by: u32,
     /// The consumer key the slot was lent to, its reserve short, 0 for none: a mark apart from
-    /// the taking, which the trim never reads, the lanes staying the slot's (`frame.md`
+    /// the taking, which the trim never reads, the lanes staying the slot's (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 56).
     transforms_lent_to: u32,
     /// The steps the keys of the two marks of the transforms had, from the first, when a join
@@ -1694,7 +1694,7 @@ pub struct SlotPublication {
 
 /// A resume node 1 noted in a slot (`SlotPublication::note_resumed`): the resume, the `after`
 /// and `through` the slot held before it, and the steps it held then. Taken back when the lot
-/// that carried it fails before it closes a step (`frame.md` amendment 38 point 15).
+/// that carried it fails before it closes a step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 15).
 #[derive(Clone, Copy, Debug)]
 struct NotedResume {
     resume: PublishCursor,
@@ -1898,7 +1898,7 @@ impl SlotPublication {
     }
 
     /// Marks what `taking` takes of the slot as lent to its key, nothing exchanged: a slot lent
-    /// to a consumer whose reserve was short (`frame.md` amendment 56), which a consumer of the
+    /// to a consumer whose reserve was short (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 56), which a consumer of the
     /// same key further on must not take again. A mark apart from the taking: the trim reads the
     /// taking alone, the lanes of a slot lent staying its own, their need measured.
     #[inline]
@@ -1968,7 +1968,7 @@ impl SlotPublication {
     }
 
     /// Notes a resume node 1 gave the publication at the first step of a lot, the slot holding
-    /// `steps` steps (`frame.md` amendment 38 point 2 (b)): merged into `after`, by
+    /// `steps` steps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (b)): merged into `after`, by
     /// `PublishCursor::merge`, even when no step publishes after it; a slot with an `after` and
     /// no `through` says that nothing it watches changed since `after`, up to its last step.
     /// What the slot said before is kept, for `take_back_resume`. On the path of a resume only.
@@ -1985,7 +1985,7 @@ impl SlotPublication {
 
     /// The lot that carried the resume noted last failed, the slot holding `steps` steps: when
     /// it closed none since, the resume says nothing true of the slot, which says again what it
-    /// said before; the resume is given back, for the next lot to carry (`frame.md` amendment
+    /// said before; the resume is given back, for the next lot to carry (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment
     /// 38 point 15). None when no resume was noted, or a step closed since. On the path of a
     /// fault only.
     #[cold]
@@ -2053,7 +2053,7 @@ impl SlotPublication {
     /// an image shows: a complete publication, even without a record (amendment 38 point 8), a
     /// segment of its own in either family of lanes (`before`, where the step before ended), a
     /// value in a channel, or a set of settings of the render copied at its extraction
-    /// (`frame.md` amendment 22 point 10 (b)). By the slot's index alone
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 10 (b)). By the slot's index alone
     /// (`FrameSlot::close_tick`).
     #[inline]
     pub(crate) fn close_step(&mut self, before: SegmentEnds) -> StepClose {
@@ -2078,7 +2078,7 @@ impl SlotPublication {
     /// Adds what `newer`, whose steps come next, published after its own, `held` steps: lanes
     /// exchanged, no value copied (`LaneFamily::append`). The settings of the render `newer` lacks
     /// stay. The marks of each family and channel are joined first (`Marks::joined`): any two
-    /// slots join, whatever consumers took them (`frame.md` amendment 38 point 14 (c)). Off the
+    /// slots join, whatever consumers took them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14 (c)). Off the
     /// steps.
     pub(crate) fn join(&mut self, newer: &mut Self, room: &mut PublicationRoom, held: u32) {
         self.mark_transforms(Marks::joined(
@@ -2211,7 +2211,7 @@ impl SlotPublication {
 
 /// The marks of one family of lanes, or one channel, of a slot: the key that took it, the key it
 /// was lent to, 0 for none, and the steps they had from the first, when a join left them only
-/// some; none: every step (`frame.md` amendment 38 point 14 (c), amendment 55 point 5).
+/// some; none: every step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14 (c), amendment 55 point 5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Marks {
     pub(super) taken_by: u32,
@@ -2315,7 +2315,7 @@ pub(crate) enum TrimShare {
 
 impl TrimShare {
     /// The same share, for lanes whose need the slot no longer holds: a consumer took their
-    /// records (`frame.md` amendment 55 point 14) and left lanes of another slot, emptied, with
+    /// records (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 14) and left lanes of another slot, emptied, with
     /// their capacity. Their room stands for their need: they keep that share of it.
     #[inline]
     pub(crate) fn of_room(self) -> Self {
@@ -2446,7 +2446,7 @@ mod tests {
     }
 
     /// A slot lent to a consumer keeps its lanes, their need measured: the mark of the loan is
-    /// never read by the trim, which gives back the room past that need (`frame.md` amendment
+    /// never read by the trim, which gives back the room past that need (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment
     /// 56). A slot taken would keep a share of the room of the lanes it got instead.
     #[test]
     fn a_slot_lent_gives_its_memory_back() {
@@ -2610,7 +2610,7 @@ mod tests {
 
     /// Once the world has its size, a slot that holds more steps than it ever did takes spares
     /// made ahead, never a lane made in the step; started again, it gives them back, and no
-    /// case ever gets a buffer smaller than what it wrote (`frame.md` amendment 71).
+    /// case ever gets a buffer smaller than what it wrote (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71).
     #[test]
     fn a_backlog_deeper_than_ever_allocates_nothing() {
         /// Fixed (test): the steps a slot of the test holds.
@@ -2645,7 +2645,7 @@ mod tests {
     /// lots of the slots it trimmed needed: the width to the lanes of one step, never those of
     /// the whole lot; the room to the power of two above the most values a lane held, so that
     /// counts that vary from step to step under it raise nothing; and the steps after it make,
-    /// free and resize no buffer (`frame.md` amendment 71).
+    /// free and resize no buffer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71).
     #[test]
     fn a_trim_brings_the_reserve_down_off_the_steps() {
         /// Fixed (test): the steps a slot of the test holds.

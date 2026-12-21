@@ -1,5 +1,5 @@
 //! The topics of the loop, said by the board of the status at the end of a cycle, and
-//! `frame.wait`, which waits on them (`docs/design/frame.md` amendment 14 point 133, amendment
+//! `frame.wait`, which waits on them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 133, amendment
 //! 17 points 159 and 161).
 
 use t3dd_command::test_support::{interface_person, listen, result_now};
@@ -97,7 +97,7 @@ fn wait_from(bench: &Bench, source: &mut CallSource, args: &str) -> Box<Envelope
 /// A wait whose condition is not true when it counts itself asks the loop to publish its state:
 /// the next cycle says `frame.state_published` after its records, once, and the wait is judged
 /// again on it; it answers when its condition holds, at the cycle that makes it hold, never at
-/// its deadline, and never a false answer (`docs/design/frame.md` amendment 19 point 176).
+/// its deadline, and never a false answer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point 176).
 #[test]
 fn wait_never_answers_false() {
     within(|| {

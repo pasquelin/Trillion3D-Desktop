@@ -1,5 +1,5 @@
 //! The line of the main thread a module that shows images registers with the loop
-//! (`docs/design/presentation.md` §3.6, §3.7, amendment 22 points 8 to 10 and 21 (c), (e), (g)),
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/017-presentation-les-fils-qui-recoit-qui-presente.md` §3.6, §3.7, amendment 22 points 8 to 10 and 21 (c), (e), (g)),
 //! the notices of the windows, and the ring a reader takes them from.
 //!
 //! The loop calls each line registered on the main thread: at each batch of requests
@@ -170,7 +170,7 @@ pub trait LineWindows {
 }
 
 /// How the loop asks a line to give the surface of a window back before the window closes
-/// (`docs/design/presentation.md` §3.7, the state « closing »).
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.7, the state « closing »).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ReleaseWait {
     /// The closing begins without a wait: the line asks the surface back and says whether none

@@ -1,5 +1,5 @@
 //! The speed probe and the measure of the ratio of the levels of cores, as the workers run
-//! them (docs/design/ordonnanceur.md §3.25 point 3): never in flight, absent when too old,
+//! them (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/008-ordonnanceur-ce-que-les-mesures-de-prep-ordonn.md §3.25 point 3): never in flight, absent when too old,
 //! nothing when off, the class of the main thread reread at its service point at the rhythm
 //! of the probe; the ratio measured after the calibration of the spinning and never with it,
 //! measured again only when nothing is in flight, cut by a run opened, and tried again; a

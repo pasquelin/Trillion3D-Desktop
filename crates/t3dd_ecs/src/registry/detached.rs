@@ -255,7 +255,7 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
 /// Only for a type assigned whole (`TypeDesc::assigns_whole`), which its caller knows: then
 /// nothing can refuse once the bounds hold, and nothing of the old value stays. The one write
 /// in place of a reflected value of the crate: a detached column and the columns of the world
-/// (docs/design/ecs.md amendment 80).
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md amendment 80).
 pub(crate) fn assign_in_place<T: Reflected>(
     slot: &mut T,
     value: &dyn Reflect,
@@ -388,7 +388,7 @@ mod tests {
 
     /// A type with a skipped field, or whose assignment could be refused midway, is never
     /// written in place: `Ok(false)`, nothing written, and the caller makes a new value, whose
-    /// skipped fields take their starting value as before (docs/design/ecs.md amendment 80).
+    /// skipped fields take their starting value as before (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md amendment 80).
     #[test]
     fn a_type_not_assigned_whole_is_never_written_in_place() -> Result<(), EcsError> {
         assert!(!Cached::TYPE_DESC.assigns_whole());

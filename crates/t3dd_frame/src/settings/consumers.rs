@@ -1,5 +1,5 @@
 //! The settings of the consumers of the slots and of the channels of the modules
-//! (`docs/design/frame.md` amendment 55 point 9): how many consumers a stage holds, how many
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 9): how many consumers a stage holds, how many
 //! channels one takes, how many requests of inscription wait on the board, the margin of the
 //! reserve of a consumer, the records of the channel presented late, and the ranks of the
 //! channels. Each is reserved off the image, at the moment it takes effect.
@@ -58,7 +58,7 @@ pub struct FrameConsumerSettings {
     /// The images a reserve grows by at most past the images in flight its consumer said, the
     /// margin included: the margin of its inscription is cut by it too. Past them, a slot is lent
     /// and only counted, said once, and the reserve grows no more, so that the vectors a consumer
-    /// holds stay bounded (`frame.md` amendment 55 point 14 (b)). Its highest value, 64, is also the
+    /// holds stay bounded (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 14 (b)). Its highest value, 64, is also the
     /// most images in flight a consumer may make its reserve for: past it, the inscription is
     /// refused (`frame.consumers_full`).
     #[reflect(range(1..=64), unit = "count(images)")]

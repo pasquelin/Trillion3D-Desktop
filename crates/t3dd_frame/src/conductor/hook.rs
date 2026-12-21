@@ -1,4 +1,4 @@
-//! The hook of a track (`docs/design/frame.md` §3.15, DEC-136): a generic point the options
+//! The hook of a track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/006-multijoueur-par-defaut.md` §3.15, DEC-136): a generic point the options
 //! of the crate plug into without changing the conductor — which graph a lot of steps plays
 //! and how many steps at most, or « not yet » and the track whose lots wake it; and the check
 //! of each graph compiled for the track. A track without a hook pays one test of an empty

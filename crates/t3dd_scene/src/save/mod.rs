@@ -1,7 +1,7 @@
 //! Saving: snapshots by page, serialization in tasks, files replaced together, reload, files
 //! changed on the disk, and game saves.
 //!
-//! Written by the lot scene-L6 (docs/design/scene.md §3.13, §3.22.5 to §3.22.8).
+//! Written by the lot scene-L6 (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.13, §3.22.5 to §3.22.8).
 //!
 //! - **The snapshot** (`SaveSnapshot`, in the document): the state of a document at the moment
 //!   of `scene.save`, copied page by page under the budget of the boundary, a page an edit is

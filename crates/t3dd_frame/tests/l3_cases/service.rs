@@ -1,4 +1,4 @@
-//! The service lot of the main track (`docs/design/frame.md` §3.8): one version
+//! The service lot of the main track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8): one version
 //! at most per lot, published at the end of S2 through the route, dated at the first step not
 //! planned of each track, applied by node 1 of the track, and given back to the service.
 

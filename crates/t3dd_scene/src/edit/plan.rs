@@ -1,5 +1,5 @@
 //! The plan of an edit: a pure function of the document and the edit, which says what the edit
-//! would change, or why it is refused, before anything changes (docs/design/scene.md §3.14).
+//! would change, or why it is refused, before anything changes (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.14).
 //! The dry run shows it; the application starts from it.
 
 use t3dd_base::StableId;

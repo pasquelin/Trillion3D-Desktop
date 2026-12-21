@@ -1,5 +1,5 @@
 //! The writes of the session and of the user source, at node S2, in the pass of the service
-//! batch (`docs/design/reglages.md` §3.8, §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, points 5, 7 and 9): a write is
+//! batch (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8, §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, points 5, 7 and 9): a write is
 //! validated, posed and resolved, and answers at once with the state read back; the version
 //! goes out once, at the end of the pass. A dry run asks the registry the same question
 //! without posing anything (`try_write`, `try_clear`).
@@ -129,7 +129,7 @@ pub(crate) fn written(
     }
 }
 
-/// The typed warnings of a write (`docs/design/reglages.md` §3.8), `state` the state it reads
+/// The typed warnings of a write (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8), `state` the state it reads
 /// back: masked by a stronger position or by another setting of its set, and acting in place
 /// of another (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
 pub(crate) fn warnings_of(
@@ -178,7 +178,7 @@ pub(crate) fn try_write(
 }
 
 /// The plan of a write: the value before and after, the consumers told, what they redo, the
-/// reload awaited (`docs/design/reglages.md` §3.8, the dry run).
+/// reload awaited (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8, the dry run).
 pub(crate) fn write_plan(
     registry: &SettingsRegistry,
     args: &SetArgs,
@@ -241,7 +241,7 @@ enum Left {
 }
 
 /// What the plan of a write of `given` in the file of the author `source` says of the values it
-/// leaves (`docs/design/reglages.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md` and `001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`), nothing posed, in the order of
+/// leaves (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md` and `001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`), nothing posed, in the order of
 /// the call: each masked by a stronger position than the file, or else outweighed by another
 /// setting of its set, or outweighing one, the values written judged together, each set posed
 /// once. A setting named twice is written once, with its last value: only that one is said.
@@ -338,7 +338,7 @@ fn left_of(
 
 /// The start of the line of a plan that says a stronger position masks the value written: the
 /// position follows it, as the provenance writes it. Public for a client of the dry run until the
-/// plan carries the masking position in a form of its own (`docs/design/reglages.md`, amendment
+/// plan carries the masking position in a form of its own (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/228-reglages-decision-050-le-masque-dun-essai-a-blanc-la-version-de-ce.md`, amendment
 /// 50), then private again.
 pub const MASKED_PLAN: &str = "masked by the ";
 
@@ -464,7 +464,7 @@ pub(crate) fn names_text(args: &NamesArgs) -> String {
 }
 
 /// What a write does to the settings marked `admin` it covers, which its plan says with the
-/// value before and after (`docs/design/commandes.md` §3.9.2).
+/// value before and after (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
 #[derive(Clone, Copy)]
 pub(crate) enum MarkedChange<'a> {
     /// Values written by name in a source.
@@ -830,7 +830,7 @@ pub(crate) fn clear_one(
 }
 
 /// The clears of `args` in `source`, in the pass, and the values that show again: all or
-/// nothing, every clear checked by the registry before one is posed (`docs/design/reglages.md`,
+/// nothing, every clear checked by the registry before one is posed (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 5).
 pub(crate) fn clear(
     service: &mut SettingsService,

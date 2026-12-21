@@ -1,4 +1,4 @@
-//! Our JSON reader (`docs/design/reglages.md` §3.11, « Le fichier du joueur », point 1): RFC
+//! Our JSON reader (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11, « Le fichier du joueur », point 1): RFC
 //! 8259 and nothing more, neither comment nor trailing comma. It gives a flat list of tokens,
 //! each with its span, read by an explicit stack, never by a recursive call: no text nests it
 //! deeper than `max_depth`. A number without point nor exponent is an integer, any other a

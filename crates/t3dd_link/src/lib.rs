@@ -1,7 +1,7 @@
 //! The external entry point of a host: how another process of the machine — a terminal, an
 //! agent through the tool `t3dd`, the editor — sends commands to the engine running.
 //!
-//! Design: `docs/design/commandes.md` (§3.1, §3.1.1, §3.2, §3.9, §4, §5, §9.4, §12).
+//! Design: `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` (§3.1, §3.1.1, §3.2, §3.9, §4, §5, §9.4, §12).
 //!
 //! - **The module** `link` ([`MODULE`]): its preparation opens the endpoint and starts its one
 //!   thread, its stop ends it; switched off, it costs nothing.

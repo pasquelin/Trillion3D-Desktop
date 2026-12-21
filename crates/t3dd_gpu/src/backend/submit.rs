@@ -134,7 +134,7 @@ pub struct KeptEntry {
 pub struct BatchList {
     batches: Vec<NativeBatch>,
     kept: Vec<KeptEntry>,
-    /// What its passes declare (`docs/design/gpu.md` §3.9, `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` lines 1 and 2): it
+    /// What its passes declare (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md` §3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lines 1 and 2): it
     /// follows the list through every exchange.
     declared: DeclaredEntry,
 }
@@ -188,7 +188,7 @@ impl DeclaredWait {
     pub const SAME_QUEUE: u64 = u64::MAX;
 
     /// The wait of `on` for `of` at `value`: `SAME_QUEUE` when both are folded on one native
-    /// queue (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 4).
+    /// queue (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4).
     pub(crate) fn between(queues: &QueueMap, on: QueueRole, of: QueueRole, value: u64) -> Self {
         let value = if queues.native(on) == queues.native(of) {
             Self::SAME_QUEUE
@@ -980,7 +980,7 @@ const HEAD_CUT_PLACES: usize = QueueRole::COUNT + 1;
 /// The ranks, in a block passed to `SubmitBackend::encode`, of the tapes that begin with a cut
 /// (§3.9), each with the sorts its cut holds back: before the first command of each, the
 /// realization writes a cut that orders all that was encoded before it on its native queue, from
-/// every stage to the stages of the sorts of its `after` (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md`
+/// every stage to the stages of the sorts of its `after` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
 /// line 1), then encodes the tape as usual. The layer poses them where a wait between two logical
 /// queues folded on one native queue was dropped (every sort), and at the first tape of a batch
 /// when a cut is owed to its native queue (the sorts owed). Two marks of one rank are joined, their
@@ -1344,7 +1344,7 @@ mod tests {
 
     /// The refusals both realizations give, each pinned to the variant and the words, to the
     /// character, that the reference and Metal wrote each on its own before they were written
-    /// once (`010-carte-graphique/amendements/055-la-commande-sautee-a-l-encodage-un-seul-type.md` line 2): a change of their text is seen here.
+    /// once (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2): a change of their text is seen here.
     #[test]
     fn the_shared_refusals_keep_their_words() {
         let pinned = [

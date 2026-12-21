@@ -1,4 +1,4 @@
-//! The private folder of the user (docs/design/commandes.md §3.9.1): where the socket, the
+//! The private folder of the user (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.1): where the socket, the
 //! announcement and the token live. It is checked at each start: the user's alone, in 0700,
 //! never followed through a link; a fallback taken when the folder set is missing or its path
 //! too long for a socket. The protection rests on the rights of the folder, the only portable

@@ -1,4 +1,4 @@
-//! The history of the steps of a track (`docs/design/frame.md` amendment 14 point 128, amendment
+//! The history of the steps of a track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 128, amendment
 //! 17 point 157): one record per step played, read through `frame.history.read` after a number,
 //! the numbers going on from one read to the next, a pause cutting a step said so.
 

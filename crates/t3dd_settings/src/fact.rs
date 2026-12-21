@@ -1,6 +1,6 @@
 //! The facts of the machine: values read, never written by an author; what a derived default
 //! reads instead of a number taken on the machine of measure (DEC-105,
-//! `docs/design/reglages.md` §3.6). The levels of cores are a list of any length, never two
+//! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.6). The levels of cores are a list of any length, never two
 //! fixed boxes.
 
 use core::fmt;
@@ -472,7 +472,7 @@ t3dd_base::named_below! {
     fact_names::MEMORY_RETURNS_TO_SYSTEM => t3dd_alloc::settings::names::MEMORY_RETURNS_TO_SYSTEM,
 }
 
-/// The facts of P1 (`docs/design/reglages.md` §3.6, §3.18, §3.4): the table a design
+/// The facts of P1 (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.6, §3.18, §3.4): the table a design
 /// completes when it adds a fact (the GPU and the display in P2).
 pub const KNOWN_FACTS: &[KnownFact] = &[
     known(fact_names::OS, "facade", false, Means::Neutral),
@@ -595,7 +595,7 @@ pub const KNOWN_FACTS: &[KnownFact] = &[
     ),
     known(fact_names::DEVICE_CLASS, "facade", false, Means::Neutral),
     known(fact_names::PLATFORM_A11Y, "facade", true, Means::Neutral),
-    // The facts of the displays the module `window` gives (docs/design/presentation.md §3.8).
+    // The facts of the displays the module `window` gives (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md §3.8).
     known(
         fact_names::DISPLAY_COUNT,
         fact_providers::WINDOW,

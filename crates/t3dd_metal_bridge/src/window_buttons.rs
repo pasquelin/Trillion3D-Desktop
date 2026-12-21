@@ -1,5 +1,5 @@
-//! The three buttons of the system in the header of a window (F35; `docs/design/gpu.md` §10 and
-//! its appendix, P210; `docs/design/presentation.md` 15.3 and 16.16).
+//! The three buttons of the system in the header of a window (F35; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §10 and
+//! its appendix, P210; `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15.3 and 16.16).
 //!
 //! Under macOS, the close, minimize and zoom buttons of a window are moved into a row of the
 //! window's own header. This module reads, writes and reads back; it computes nothing. Where the
@@ -336,7 +336,7 @@ enum Found<F> {
     Answer(ButtonsPlacement),
 }
 
-/// The steps of presentation.md 16.16 (a) for F35: `plan` judged alone, the title bar found, the
+/// The steps of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a) for F35: `plan` judged alone, the title bar found, the
 /// container of `place` compared (a putting back), then the move.
 #[cfg(target_os = "macos")]
 fn drive<F: BarFrames>(
@@ -435,7 +435,7 @@ impl<F: BarFrames> Drop for Undo<'_, F> {
     }
 }
 
-/// The steps of presentation.md 16.16 (a) for F35, from the reading on: the first step of the
+/// The steps of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a) for F35, from the reading on: the first step of the
 /// plan; a write not finite refused; the parent of the buttons checked; the guard armed, the
 /// write, read back, judged by the plan; off the target, the putting back of the plan (rule R)
 /// written, read back and judged by it, or, not finite, the frames read first written back by the
@@ -465,7 +465,7 @@ fn move_by<F: BarFrames>(
         return Err(BridgeError::ButtonRowInvalid);
     }
     // The parent of the buttons, after every read and before the first write
-    // (presentation.md 15.13 (g)); a call that only reads never takes it.
+    // (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 15.13 (g)); a call that only reads never takes it.
     let Some(parent) = frames.parent_of_buttons() else {
         return Ok(Answer::Said(ButtonsPlacement::Unplaced { as_before: true }));
     };
@@ -489,7 +489,7 @@ fn move_by<F: BarFrames>(
         });
     }
     // Rule R: the read back, made after the write and with none since, is the container and the
-    // buttons as they are now (presentation.md 15.13 (h)).
+    // buttons as they are now (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 15.13 (h)).
     let put = plan.put_back(&back);
     let as_before = if put.is_finite() {
         undo.write(&back, &put);
@@ -520,7 +520,7 @@ struct TitleBar {
 
 #[cfg(target_os = "macos")]
 impl TitleBar {
-    /// Steps 2 and 3 of presentation.md 16.16 (a) for F35: the window of `view`, its style, its
+    /// Steps 2 and 3 of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (a) for F35: the window of `view`, its style, its
     /// three buttons, the container of its title bar, found without `superview`: the child,
     /// holding close, of the view close shares with `view` (the frame of the window); the one copy
     /// of a list of children a call that only reads makes. Only reads; the marker proves the main

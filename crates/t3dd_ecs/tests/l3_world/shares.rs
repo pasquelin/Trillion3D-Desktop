@@ -1,4 +1,4 @@
-//! The shares of the storage (form B, docs/design/ecs.md §3.9) and the trials of §10 taken
+//! The shares of the storage (form B, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9) and the trials of §10 taken
 //! up as tests: stores behind an erased form found again by their type; a store written by
 //! its one writer while another is read by two readers, at once; the chunks of a written
 //! column paired with those of a read column, spread over threads; tasks `'static` on threads

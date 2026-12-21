@@ -1,4 +1,4 @@
-//! The work of the scene node of a track's service batch (docs/design/scene.md §3.11,
+//! The work of the scene node of a track's service batch (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.11,
 //! §3.12, steps 7 and 9): handles reserved in slices for a projection prepared, its batch
 //! sent off the frame to be filled, then applied group by group under the budget of the node,
 //! with the origin `Service { owner: "scene" }` (a rollback never goes back before it); a

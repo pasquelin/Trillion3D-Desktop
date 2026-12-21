@@ -1,4 +1,4 @@
-//! The comparison of a document with a world it is projected into (docs/design/scene.md
+//! The comparison of a document with a world it is projected into (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md
 //! §3.11, §9 `scene.projection.diff`): the fields of the components of role `authored` that
 //! differ between the document, its compositions resolved, and the world — what the
 //! simulation moved, what `scene.world.import` would bring back. Nothing is changed, on

@@ -3,7 +3,7 @@
 //! objects by identity, blocks by type, fields by key, comments), its canonical writer, and
 //! the scan of the types a file names. It compiles without the option `engine`: the merge
 //! driver of the tool `t3dd` links it on a machine where no game is built
-//! (docs/design/scene.md §3.19).
+//! (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.19).
 
 mod cell;
 mod class;

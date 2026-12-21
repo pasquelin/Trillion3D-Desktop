@@ -1,4 +1,4 @@
-//! The module `shader` (`docs/design/shaders-et-pipelines.md`): recipes declared once, the
+//! The module `shader` (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md`): recipes declared once, the
 //! inventory of every pipeline of a game, the gate of loading, the chain of fallback and the table
 //! of the variants. A pipeline is prepared at the loading and never waited for; this crate compiles
 //! nothing and signs nothing.

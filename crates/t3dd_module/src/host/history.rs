@@ -1,4 +1,4 @@
-//! The history of the modules of a host (`docs/design/core.md` §3.6): each change of state and
+//! The history of the modules of a host (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-core-t3dd-journal-le-journal-du-moteu.md` §3.6): each change of state and
 //! its cause, in a ring of `module.history_records` records, read without a lock by
 //! `module.list_changes`. A record holds the place of the module in the order of the start,
 //! never its name.

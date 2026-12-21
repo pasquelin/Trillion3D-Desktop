@@ -111,7 +111,7 @@ impl RunningHost {
         state.serving.store(false, Ordering::Release);
         // A main track the program left open — its holder lives on, and did not close it —: closed
         // here, the calls of its queue answered `command.unavailable`; those its guard holds are
-        // answered when its holder lets it go (`core.md` amendment 68 point 6 (iv)). The stop never
+        // answered when its holder lets it go (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68 point 6 (iv)). The stop never
         // waits for a boundary nobody plays.
         if main_track == MainTrackHolder::Program {
             let _closed = service_loop.commands.close_track(TrackId::MAIN);

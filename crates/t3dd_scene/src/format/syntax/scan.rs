@@ -2,7 +2,7 @@
 //! under `[[object]]` (a block written inline, `"<type>@<version>" = { … }`, or by a dotted
 //! key), without decoding any value: what `project.module.suggest` crosses with what each
 //! module provides
-//! (docs/design/core.md §3.10). It takes the bytes, never a path: the file is read by who
+//! (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.10). It takes the bytes, never a path: the file is read by who
 //! asks.
 
 use core::ops::Range;

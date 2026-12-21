@@ -1,7 +1,7 @@
 //! `project.create`: a new game, whose manifest takes the modules a new project takes for
 //! its host and its system (`active-by-default`), each with its default mark, and what they
 //! require; its main file; its generated list; and, unless `project.vcs.prepare` is off or
-//! the command says otherwise, its preparation for git (docs/design/core.md §3.2, §3.6
+//! the command says otherwise, its preparation for git (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md §3.2, §3.6
 //! point 5, §3.15).
 //!
 //! Everything is computed before anything is written: the list is generated from a copy of
@@ -12,7 +12,7 @@
 //! (a directory that cannot be written, a workspace around it that does not list it), it is
 //! made in the system's temporary directory, under a name drawn from the game's path, a
 //! workspace of its own with the whole paths of the engine; once the files are written, the
-//! list is then made again on the game itself (`001-socle-du-moteur-et-reglages/amendements/013-ce-que-core-l8-le-projet-a-precise.md`, point
+//! list is then made again on the game itself (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-core-t3dd-journal-le-journal-du-moteu.md`, point
 //! 21). Each file is created, never written over one that is there, the manifest first. A
 //! creation that fails before they are all written leaves nothing in the project, and can be
 //! asked again: it removes the files it wrote, as long as they hold what it wrote, and the

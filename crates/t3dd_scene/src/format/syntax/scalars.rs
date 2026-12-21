@@ -2,7 +2,7 @@
 //!
 //! **Floats.** The shortest digits that read back to the same bits in the type of the value,
 //! from the formatter that writes that type fastest: `ryu` for an `f32`, `zmij` for an `f64`
-//! (docs/design/scene.md §3.4, DEC-221). The writer sets the shape itself, so that the text
+//! (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4, DEC-221). The writer sets the shape itself, so that the text
 //! of a number never depends on the formatter: the digits and the exponent are taken from
 //! the formatter, then written plain when the first digit falls within
 //! `[PLAIN_EXPONENT_MIN, PLAIN_EXPONENT_END)`, always with a fractional part (`1.0`,

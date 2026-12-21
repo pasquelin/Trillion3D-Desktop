@@ -1,4 +1,4 @@
-//! The lanes of a deferred writer are evened at each application (docs/design/ecs.md amendment
+//! The lanes of a deferred writer are evened at each application (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment
 //! 84): once one participant wrote a round of births and ends, a participant that never wrote as
 //! much — the share of the blocks between the participants changes from one step to the next —
 //! finds the room it needs, and its task allocates nothing.

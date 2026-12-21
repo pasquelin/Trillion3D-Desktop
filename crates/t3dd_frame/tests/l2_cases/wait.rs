@@ -49,7 +49,7 @@ const WAKES: u32 = 10_000;
 const WAKES: u32 = 200;
 
 /// A wait with helpers and no helper is refused: it would never wake. No helper used to be
-/// raised to one in silence (`frame.md` amendment 11 point 51 (f)).
+/// raised to one in silence (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 11 point 51 (f)).
 #[test]
 fn helper_sleep_waiter_refuses_no_helper() {
     within(|| {
@@ -64,7 +64,7 @@ fn helper_sleep_waiter_refuses_no_helper() {
 
 /// A slice of the helpers outside the bounds of `frame.wait.helper_slice_ms`, on either side,
 /// is refused, its key, its value as given and its bounds cited, and both bounds are taken: a
-/// slice of no time used to be raised to a nanosecond in silence (`frame.md` amendment 11
+/// slice of no time used to be raised to a nanosecond in silence (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 11
 /// points 52 (a) and 53 (a)).
 #[test]
 fn helper_sleep_waiter_refuses_a_slice_outside_its_bounds() {
@@ -134,7 +134,7 @@ fn waiter_precision_is_reported() {
 }
 
 /// A wait whose deadline passed before it began measures nothing: only real wakes make the
-/// precision published (`frame.md` amendment 9, point 8).
+/// precision published (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 8).
 #[test]
 fn a_deadline_already_past_measures_nothing() {
     within(|| {
@@ -204,7 +204,7 @@ fn helper_sleep_waiter_wakes_early_and_on_time() {
 }
 
 /// A wake received while the conductor is awake ends its next wait at once, for each wait
-/// (`frame.md` amendment 9, point 8; the futex has its own test, under Linux and Android).
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 8; the futex has its own test, under Linux and Android).
 #[test]
 fn wake_before_wait_returns_at_once() {
     within(|| {
@@ -260,7 +260,7 @@ fn a_wait_after_the_stop_keeps_its_deadline() {
 }
 
 /// Without a free helper, the conductor waits to its deadline on its own thread: three
-/// deadlines brought forward in a row are each kept (`frame.md` amendment 9, point 8).
+/// deadlines brought forward in a row are each kept (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 8).
 #[test]
 #[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
@@ -303,7 +303,7 @@ fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
 }
 
 /// The way of Windows and Xbox, played here: a helper sleeps in slices, on time, and ends
-/// within a slice of the stop even while it sleeps toward a far deadline (`frame.md`
+/// within a slice of the stop even while it sleeps toward a far deadline (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 9, point 15).
 #[test]
 #[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]

@@ -1,4 +1,4 @@
-//! The queues of the scheduler (docs/design/ordonnanceur.md §3.5, §3.6): the four bands of
+//! The queues of the scheduler (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/003-ordonnanceur-architecture.md §3.5, §3.6): the four bands of
 //! priority shared by every queue, the reference of a task that fits in one atomic word,
 //! the fixed queue of each participant that others steal from, the masks that tell an
 //! empty band without walking the queues, and the global queues of each band. Nothing here

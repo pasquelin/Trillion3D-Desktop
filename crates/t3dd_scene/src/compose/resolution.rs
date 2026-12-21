@@ -1,4 +1,4 @@
-//! The resolved form of a document (docs/design/scene.md §3.9, §3.11, §3.17): flat, its
+//! The resolved form of a document (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.9, §3.11, §3.17): flat, its
 //! compositions, variants, overrides and inclusions applied, each object with its final
 //! identity, parents before their children. Memory follows the sources and the overrides,
 //! not the instances times the sources: an object names its origin, and its values are
@@ -1045,7 +1045,7 @@ impl Resolution {
         self.composed_id((id, derived), marks).unwrap_or(id)
     }
 
-    /// The fingerprint of the content of the object at `index` (docs/design/scene.md §3.17):
+    /// The fingerprint of the content of the object at `index` (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.17):
     /// its identity, name and parent, then each of its components, by stable name, in
     /// canonical text, overrides applied, references by the final identity of their target.
     /// The same content gives the same fingerprint on every machine; a cook redoes only the

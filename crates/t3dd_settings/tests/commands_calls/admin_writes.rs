@@ -1,4 +1,4 @@
-//! The writes marked `admin` (`docs/design/reglages.md` §3.8, §9; `docs/design/commandes.md`
+//! The writes marked `admin` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8, §9; `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md`
 //! §3.9.2): a command that writes a setting marked `admin` by its name, a former name, a prefix
 //! or `all`, or a fact its derived default reads, passes only with the scope `admin` of its
 //! caller; without it, the call waits for a person, even when its class is granted, and no
@@ -1072,7 +1072,7 @@ fn a_confirmed_script_gives_no_unseen_class_to_a_file_it_runs() -> Outcome {
     // The person confirms the reading too: the replay takes it again and goes on.
     let (token, _) = request_of(&mut host, &job)?;
     let replayed = decided_replay(&mut host, invocation, "confirmation.approve", &token)?;
-    // The line of the reading answers with the end of its job (docs/design/commandes.md,
+    // The line of the reading answers with the end of its job (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
     // §3.8.3): that job refuses the line of the file, which nobody saw, and
     // the replay stops there.
     assert_eq!(replayed.status, "stopped", "{replayed:?}");

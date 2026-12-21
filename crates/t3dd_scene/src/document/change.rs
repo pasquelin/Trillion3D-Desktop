@@ -3015,7 +3015,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// A retargeting reads every value it would change before it writes one (`ecs.md`
+    /// A retargeting reads every value it would change before it writes one (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
     /// `004-monde-entites-et-composants` 34.13, the promise of `retarget_references`): a value whose reference
     /// lies deeper than a path can name, put in the document past `set_component` between two
     /// values that name the same target (so that one of them comes first, in whatever order

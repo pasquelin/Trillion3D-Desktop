@@ -55,7 +55,7 @@ pub use declared::{
 // The module of the registry's own set, declared beside it; its files' sets are declared under it.
 pub use crate::registry::SETTING_MODULE;
 // The answers of the commands that read and write the files of the author, on a registry alone:
-// what the host answers and what a tool answers on a registry it froze (`docs/design/reglages.md`,
+// what the host answers and what a tool answers on a registry it froze (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 // `001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`).
 #[cfg(feature = "author-files")]
 pub use edit::{

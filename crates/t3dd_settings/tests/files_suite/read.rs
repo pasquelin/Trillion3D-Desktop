@@ -1,4 +1,4 @@
-//! Reading the file of the player, in JSON, and the command line (`docs/design/reglages.md`
+//! Reading the file of the player, in JSON, and the command line (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md`
 //! §3.11, §3.12, §14 lot L3); and no text, of either syntax, makes a reader panic.
 
 use crate::common::{

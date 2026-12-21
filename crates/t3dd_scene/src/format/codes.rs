@@ -1,6 +1,6 @@
 //! The codes the reading and the writing of a scene file give, in the domain `scene`: the
 //! errors that refuse a file, and the remarks of an opening that succeeds (each goes out by
-//! its channel, docs/design/scene.md §9, « Signalements »). A closed list: `ALL` holds it.
+//! its channel, docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/009-surface-de-commande.md §9, « Signalements »). A closed list: `ALL` holds it.
 
 t3dd_base::error_codes! {
     /// A text that is not valid TOML, a block that breaks the grammar of the format, or a

@@ -1,5 +1,5 @@
-//! What the loop tells the rest of the engine (`docs/design/presentation.md` §3.8, §9): the facts
-//! `display.*` the registry of the settings takes (`reglages.md` §3.6), pushed only when the list
+//! What the loop tells the rest of the engine (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.8, §9): the facts
+//! `display.*` the registry of the settings takes (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.6), pushed only when the list
 //! of the displays changed, and the words of the events of the windows.
 
 use t3dd_command::{EVENT_PAYLOAD_WORDS, EventPayload};

@@ -1,5 +1,5 @@
 //! The deferred writer of a task: several blocks written with one borrow of the writer, and
-//! what each record costs (docs/design/ecs.md §3.8).
+//! what each record costs (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8).
 
 use core::any::TypeId;
 use core::sync::atomic::Ordering;

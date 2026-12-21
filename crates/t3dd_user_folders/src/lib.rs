@@ -1,9 +1,9 @@
 //! The four folders the system gives the person: configuration, data, cache and run
-//! (docs/design/reglages.md §3.6), read once at the start by the standard library alone (the
+//! (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md §3.6), read once at the start by the standard library alone (the
 //! variables of the environment and, when `HOME` is missing, the record of the person), as each
 //! family of systems defines them. A folder the system does not give is absent, never guessed.
 //!
-//! Work package P1. Design: `docs/design/core.md` (§3.7, step 1; amendment 79).
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` (§3.7, step 1; amendment 79).
 //!
 //! The facade reads them once and makes them facts (`os.user_config_dir`, …); the tooling,
 //! which does not link the facade, reads the same rule here. Every rule is ordinary code

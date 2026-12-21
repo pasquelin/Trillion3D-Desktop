@@ -1,4 +1,4 @@
-//! The queue of the values of one type in one lane (docs/design/ecs.md §3.8): what a deferred
+//! The queue of the values of one type in one lane (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8): what a deferred
 //! writer records with a creation, an insertion or a link, in the order of its records, its
 //! capacity kept from one step to the next. A value is taken out once, by the node that
 //! places it; a copy is made in the spare slot of the queue, which the node takes in its turn:
@@ -52,7 +52,7 @@ pub(crate) trait ValueQueue: Any + Send + Sync {
     /// The values the queue holds without growing.
     fn room(&self) -> usize;
     /// Makes the queue hold `room` values without growing: the room of the largest queue of
-    /// its type among the lanes of its writer (docs/design/ecs.md amendment 84). Out of the
+    /// its type among the lanes of its writer (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 84). Out of the
     /// tasks of the systems.
     fn reserve_room(&mut self, room: usize);
 }
@@ -254,7 +254,7 @@ pub(super) fn fields_of_every_variant(
 }
 
 /// The most values a walk of the references enters, one inside the other: `FIELD_PATH_BYTES`
-/// × (1 + `ecs.deferred.reference_depth`) (docs/design/ecs.md amendment 34 point 13). Every
+/// × (1 + `ecs.deferred.reference_depth`) (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34 point 13). Every
 /// step a path takes holds at least one byte, and between two such steps the optional values,
 /// which take none, are a chain of containers, which the build setting already bounds; past
 /// it, the value is refused, never a stack worn out. A function the compiler folds: the
@@ -348,7 +348,7 @@ impl Reach {
 /// the kind « reference to an entity », an `EntityHandle` or a `RawHandle` (the same word,
 /// written back as its own type). For a value out of a step (a document, a composition): the
 /// plan, a creation batch and an extraction read the table of their freeze instead
-/// (`ReferenceTable::map_references`, docs/design/ecs.md amendment 34 point 12). Judged, never
+/// (`ReferenceTable::map_references`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34 point 12). Judged, never
 /// walked blindly: the caller reads first whether a value of its type may hold one
 /// (`FrozenTypes::may_hold_references`), and a value whose type holds none need not be given.
 /// Given all the same, the walk judges the parts of the value before it enters any, and enters
@@ -361,7 +361,7 @@ impl Reach {
 ///
 /// Refused (`ecs.reflect_path_too_long`) for a reference deeper than a path can name
 /// (`FIELD_PATH_BYTES`), or for a value whose walk would enter more than `FIELD_PATH_BYTES` ×
-/// (1 + `ecs.deferred.reference_depth`) values one inside the other (docs/design/ecs.md
+/// (1 + `ecs.deferred.reference_depth`) values one inside the other (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md
 /// amendment 34 point 13): the references met before are written, the value is to be dropped.
 /// `each_entity_reference`, given fresh verdicts, refuses exactly the same values: a caller
 /// that must change all or nothing reads them first.
@@ -449,7 +449,7 @@ pub fn each_entity_reference(
 }
 
 /// `each_entity_reference` of `value`, a part to be written at `under` in `root`, the value
-/// that holds it (a field written alone, docs/design/ecs.md amendment 80): the way down to it
+/// that holds it (a field written alone, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md amendment 80): the way down to it
 /// counted first, exactly as the walk of the whole value counts it (`reach_along`: a value
 /// entered per value on the way, the optional values and the enumerations included, and the
 /// bytes of each step), so that a reference that walk would find too deep to name is refused
@@ -1186,7 +1186,7 @@ mod tests {
 
     /// A part judged where it will lie is refused exactly when the whole value, the part in
     /// place, is refused: the way down counted as the walk of the whole counts it, optional
-    /// values and variants included (docs/design/ecs.md amendment 80), so that a refusal never
+    /// values and variants included (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md amendment 80), so that a refusal never
     /// comes after the write.
     #[test]
     fn a_part_judged_where_it_lies_is_refused_as_the_whole() {
@@ -1399,7 +1399,7 @@ mod tests {
     }
 
     /// The public walk of the references replaces the reference and enters no item of a list
-    /// of numbers (docs/design/ecs.md amendment 35 point 4 (a)): the values met stay under the
+    /// of numbers (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 4 (a)): the values met stay under the
     /// count of the fields, whatever the length of the list.
     #[test]
     fn map_entity_references_walks_no_item_of_a_list_of_numbers() {
@@ -1476,7 +1476,7 @@ mod tests {
     }
 
     /// The walk that reads enters no item of a list of composites of numbers beside a raw
-    /// handle (docs/design/scene.md amendment 25 point 6): the values met stay under the count
+    /// handle (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md amendment 25 point 6): the values met stay under the count
     /// of the fields, whatever the length of the list.
     #[test]
     fn each_entity_reference_walks_no_item_of_a_list_of_composites_of_numbers() {
@@ -1604,7 +1604,7 @@ mod tests {
     }
 
     /// A raw handle that names a pending entity in a value created with it takes the handle of
-    /// that entity at the application, as an `EntityHandle` does (docs/design/ecs.md amendment
+    /// that entity at the application, as an `EntityHandle` does (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment
     /// 35 point 4 (b)).
     #[test]
     fn a_raw_handle_field_takes_its_entity() -> Result<(), EcsError> {
@@ -1632,7 +1632,7 @@ mod tests {
     }
 
     /// A reference set by its path on a field held as a raw handle is written, nothing refused
-    /// (docs/design/ecs.md amendment 35 point 4 (b)): the path is judged by the kind of its end.
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 4 (b)): the path is judged by the kind of its end.
     #[test]
     fn a_reference_set_by_path_on_a_raw_handle_field_is_written() -> Result<(), EcsError> {
         let (mut world, writer) = raw_world()?;
@@ -2333,7 +2333,7 @@ mod tests {
     /// walk judges the items of each list it enters past the depth, once, and stops at the
     /// first that holds no reference. A reference at the end of such a chain of optional
     /// values, which take no step of a path, is replaced; at the end of such a chain of lists,
-    /// 33 steps, more than a path holds, the value is refused (docs/design/ecs.md amendment 34
+    /// 33 steps, more than a path holds, the value is refused (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 34
     /// point 13).
     #[test]
     fn the_items_of_a_list_cut_by_depth_are_judged_once() {

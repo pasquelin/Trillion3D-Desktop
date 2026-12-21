@@ -1,4 +1,4 @@
-//! A panic of the code of a module at node S3 (docs/design/core.md §3.7): it turns that module
+//! A panic of the code of a module at node S3 (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7): it turns that module
 //! off — and, first, the modules that require it —, never the engine. Nothing of its life stays
 //! held: its resources leave the world, its thread is asked to stop, its handles refuse; the
 //! other modules run on.

@@ -1,4 +1,4 @@
-//! Node 9 of the step, the publication (`docs/design/frame.md` §3.7, §3.9), and what it shares
+//! Node 9 of the step, the publication (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7, §3.9), and what it shares
 //! with node 1, which hands it its settings, and with node 10, which exchanges what it wrote
 //! against the lanes of the slot.
 //!
@@ -279,7 +279,7 @@ fn raise_buffer(buffer: &mut FrameBuffer<TransformRecord>, room: usize) {
     }
 }
 
-/// The lanes the publication of the steps of a track keeps ready, by family (`frame.md`
+/// The lanes the publication of the steps of a track keeps ready, by family (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 71): made ahead at the room the cases reached, they go round between the cases, the
 /// slots and the consumers, so that a slot which holds more steps than it ever did takes a spare
 /// instead of making a lane in the step, and a case never gets back a buffer smaller than what it
@@ -406,7 +406,7 @@ impl PublishReserves {
         bytes
     }
 
-    /// The trim of the lot of service, node S5, off the steps (`frame.md` amendment 71): the
+    /// The trim of the lot of service, node S5, off the steps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71): the
     /// free slots it trimmed keep `transforms` and `sets` (`FrameSlot::trim_measured`: the part
     /// `frame.pipeline.trim_keep_permille` keeps of what their last lots needed, or of their
     /// room; none for a family no slot measured). For each family measured, its marks come down
@@ -557,12 +557,12 @@ pub(crate) struct PublishFeed {
     /// Whether the feed has taken no resume yet: the first it takes is its cursor. A feed is
     /// born « never » with its graph; the graph of steps that takes the place of another for the
     /// same world goes on with the run of the one before, from the resume the conductor gives
-    /// it (`frame.md` amendment 21 point 4 (c), amendment 38 point 1). Every later resume is
+    /// it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 4 (c), amendment 38 point 1). Every later resume is
     /// merged by `PublishCursor::older`.
     fresh: AtomicBool,
     /// The account the room of the cases is counted under, given back when the feed falls.
     account: MemoryAccount,
-    /// The cursor of the channels the systems of the modules write, and its rounds (`frame.md`
+    /// The cursor of the channels the systems of the modules write, and its rounds (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 57 point 6).
     rounds: ChannelRounds,
 }
@@ -629,7 +629,7 @@ impl PublishFeed {
     }
 
     /// Node 1, at the first step of a lot that carries a resume (`TrackLot::add_resume`): a run of
-    /// publications broken, which the conductor repairs (`frame.md` amendment 21 point 4). The
+    /// publications broken, which the conductor repairs (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 4). The
     /// next walk keeps the rows changed after `resume`, or every placed row for « never ».
     /// Merged with the cursor by `PublishCursor::older`, so that a complete publication waiting
     /// is never lost; taken as it is by a feed that took none yet, whose « never » is that of
@@ -644,7 +644,7 @@ impl PublishFeed {
             PublishCursor::older(self.cursor(), resume)
         };
         self.move_cursor(cursor);
-        // The cursor of the channels follows the same resume (`frame.md` amendment 57 point 6
+        // The cursor of the channels follows the same resume (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 6
         // (b)).
         self.rounds.resume(resume, fresh);
     }
@@ -724,7 +724,7 @@ impl PublishFeed {
             code: super::codes::PUBLISH_SETTINGS_MISSING,
         })?;
         // What the writers of the channels keep of the room of their head case after a trim: the
-        // share the trim of the lot of service keeps of the lanes (`frame.md` amendment 57 point
+        // share the trim of the lot of service keeps of the lanes (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point
         // 10), its declared default where the world holds no copy.
         self.rounds.post_trim_keep(trim_keep_permille(world));
         self.tolerance.store(tolerance.to_bits(), Ordering::Relaxed);
@@ -779,7 +779,7 @@ impl PublishFeed {
         // The slot holds every change after the oldest cursor of its rounds, up to this one:
         // what a stage that may skip reads to know whether it goes on from where it was. Noted
         // once, through the older of the cursors of the placements and of the channels, so that a
-        // resume read from the slot is never later than what the channels published (`frame.md`
+        // resume read from the slot is never later than what the channels published (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
         // amendment 58 point 13). An `after` « never » says a complete publication to the stages
         // that read the slot: it is noted only when the placements are complete too, never for
         // the repair of a channel alone after a loss.

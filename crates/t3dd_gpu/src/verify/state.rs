@@ -1,4 +1,4 @@
-//! The declaration of the pass being encoded (`docs/design/gpu.md` §3.9, "Ce que l'encodage
+//! The declaration of the pass being encoded (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md` §3.9, "Ce que l'encodage
 //! vérifie en plus"): each resource a command names directly is tested against it.
 
 use crate::backend::submit::{SkipReason, SkippedCommand};
@@ -34,7 +34,7 @@ const READ_BIT: u8 = 1;
 const WRITE_BIT: u8 = 2;
 
 /// The resources the pass being encoded declares, by the native rank of each (§3.9, "Ce que
-/// l'encodage vérifie en plus"; `010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` line 222 (9) (b)): what the encoding of the
+/// l'encodage vérifie en plus"; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 222 (9) (b)): what the encoding of the
 /// reference backend tests each resource a command names directly against. A declaration names
 /// few resources: they are kept sorted by rank, each with its bits (read, written), and a command
 /// finds its resource by a binary search, never touching memory at the size of the table of the

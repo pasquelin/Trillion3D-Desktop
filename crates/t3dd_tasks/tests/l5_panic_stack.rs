@@ -1,4 +1,4 @@
-//! The stack of a panic of a system (docs/design/ordonnanceur.md §3.24 point 1, amendment 25
+//! The stack of a panic of a system (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/007-ordonnanceur-seconde-passe-domaines-curs-inega.md §3.24 point 1, amendment 25
 //! point 13): captured on the thread that panics without its symbols, written to the journal
 //! with them only at a service point where no image runs — the pump of the topics — even
 //! after its graph was replaced, and always the stack of the panic of the system named,

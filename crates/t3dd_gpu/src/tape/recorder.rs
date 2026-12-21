@@ -328,7 +328,7 @@ pub struct PassRecorder<'d> {
     writes_readback: bool,
     names_upload_ring: bool,
     /// The sorts its commands serve, and the sorts of the cuts no command of their sort follows
-    /// yet (§3.9, `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (a)).
+    /// yet (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1 (a)).
     serves: PassKinds,
     owes: PassKinds,
     /// What the cuts recorded inside its render pass ask of it; nothing in another pass.
@@ -766,7 +766,7 @@ impl<'d> PassRecorder<'d> {
 
     /// One draw whose four arguments the GPU reads in `args`: the vertices of an instance, the
     /// instances, the first vertex and the first instance, as [`DrawArgs`] lays them, without a
-    /// count (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (b)). The same on every API; the range
+    /// count (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8 (b)). The same on every API; the range
     /// is checked at the encoding: a buffer of the use `INDIRECT`, its sixteen bytes inside it, its
     /// offset on four bytes.
     pub fn draw_one_indirect(&mut self, args: BufferRange) {
@@ -1042,7 +1042,7 @@ impl<'d> PassRecorder<'d> {
     /// Opens a range of timing. Recorded only when `gpu.timing.scopes`, as the pass began,
     /// keeps its depth: `off` records nothing, `passes` the outer ranges alone.
     ///
-    /// A tape kept and replayed (`gpu.md` §3.10) keeps the ranges recorded with the scopes of
+    /// A tape kept and replayed (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10) keeps the ranges recorded with the scopes of
     /// the pass that recorded it until it is recorded again: a change of `gpu.timing.scopes`
     /// reaches the passes recorded after it. The service point still pairs a replayed range by
     /// the scopes in force, and drops what they drop.
@@ -1227,7 +1227,7 @@ pub(crate) struct TapeShape {
     pub(crate) writes_readback: bool,
     /// Whether it names the buffer of the upload ring.
     pub(crate) names_upload_ring: bool,
-    /// The sorts its commands serve, noted at `finish` (§3.9, `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md`
+    /// The sorts its commands serve, noted at `finish` (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
     /// line 1 (a)): the cuts owed to its native queue before it that it pays.
     pub(crate) serves: PassKinds,
     /// The sorts of the `after` of its cuts that no command of the same sort follows in it: what

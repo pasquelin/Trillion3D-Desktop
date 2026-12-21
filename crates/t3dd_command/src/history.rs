@@ -1,4 +1,4 @@
-//! The generic history of undo (docs/design/commandes.md §3.8.2): one stack of steps per
+//! The generic history of undo (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.8.2): one stack of steps per
 //! document, kept by the foundation, since scenes, materials and interfaces each have
 //! documents with the same rules. The identity of a step is its call, its batch or its
 //! gesture, never a key drawn from the content. Undo is linear in P1: undoing a step that is

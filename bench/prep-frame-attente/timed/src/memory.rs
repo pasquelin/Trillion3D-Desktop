@@ -1,5 +1,5 @@
 //! Part D: the memory throughput of the processor, on the two passes the design sizes in
-//! bytes (`frame.md` §3.9). Plain arithmetic of the standard library, no logic of the engine.
+//! bytes (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9). Plain arithmetic of the standard library, no logic of the engine.
 //!
 //! - D1: read two state arrays in structure-of-arrays form (previous and last: positions in
 //!   `f64`, rotations and scales in `f32`, 52 bytes per entity each), write a third (40 bytes:

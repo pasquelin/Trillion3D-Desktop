@@ -757,7 +757,7 @@ impl FloorGrid {
 }
 
 /// Fixed (structure): data of drawing, the shape of the web editor's handle, as the shapes of the
-/// icons (docs/design/editeur.md §9, the constants kept). The handles that move the entity
+/// icons (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9, the constants kept). The handles that move the entity
 /// chosen, as the web editor's (its unit handle, an arrow, is a shaft to its tip and a cone): the
 /// share of the height of the view a handle stands, far from
 /// a small entity, seen straight ahead (a gizmo of the size the handles prefer, a quarter of it

@@ -1,4 +1,4 @@
-//! What the facade hands over for the service point of a track (`docs/design/frame.md` §3.8):
+//! What the facade hands over for the service point of a track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8):
 //! the conductor only reads whether something waits — a few atomic loads — and, if so,
 //! launches the track's service lot with what the facade lends it.
 
@@ -49,7 +49,7 @@ t3dd_base::define_flags! {
         /// (`ServiceBundle::births`, `ServiceBundle::removals`).
         TRACKS,
         /// The group of the track, its first, checks its worlds before it resumes or plays
-        /// steps: node S0 runs the check in this lot (`frame.md` amendment 17 point 153); set by
+        /// steps: node S0 runs the check in this lot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 153); set by
         /// the conductor only, never by the facade.
         GROUP_CHECK,
     }
@@ -71,7 +71,7 @@ pub struct ServiceBundle {
     /// The tracks to be born at node S2, in this order: only in the lot of the main track.
     pub births: Vec<TrackBirth>,
     /// The tracks asked to be removed: only in the lot of the main track, where the conductor
-    /// accepts or refuses each as the lot leaves (`frame.md` amendment 46).
+    /// accepts or refuses each as the lot leaves (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
     pub removals: Vec<TrackRemoval>,
     /// The facade's load: its modules live in a crate above this one, so the lot carries
     /// them without naming their type.
@@ -113,7 +113,7 @@ impl core::fmt::Debug for ServiceBundle {
 }
 
 /// A track asked to be removed, as the facade hands it to the lot of service of the main track
-/// (`frame.md` amendment 46): the conductor accepts it as the lot leaves — no lot of the track
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46): the conductor accepts it as the lot leaves — no lot of the track
 /// leaves any more, and the track is removed once its lot and its slots are home, which
 /// `ServiceSource::track_removed` says — or writes why it refused it. A removal handed to another
 /// lot is neither accepted nor refused: it goes back as it came.
@@ -170,7 +170,7 @@ pub trait ServiceSource {
         let _ = track;
     }
 
-    /// The track `track` was removed (`frame.md` amendment 46): its place is free at once, for a
+    /// The track `track` was removed (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46): its place is free at once, for a
     /// track born after; its world is let go, and the calls it held answered, on a worker of the
     /// background, in the generation of its table only. Once per track removed, at the cycle that
     /// removes it; nothing by default.
@@ -201,7 +201,7 @@ pub trait ServiceSource {
     fn wait_refused(&mut self) {}
 
     /// A new measure of the costs of the propagation of the placement on this machine, taken
-    /// off the frame (`core.md` amendment 25 point 15): asked when a lot of service of the main
+    /// off the frame (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 15): asked when a lot of service of the main
     /// track comes back, then given to the conductor as `FrameConductor::set_propagation_costs`
     /// gives it; each measure given once. None by default and while no measure is new: one call.
     fn propagation_costs(&mut self) -> Option<PropagationCosts> {
@@ -210,7 +210,7 @@ pub trait ServiceSource {
 
     /// The end of each cycle, on the conductor's thread, `now` the instant the cycle read: the
     /// facade does there what asks no lot — the events another thread emitted, sorted by the one
-    /// sorter of the host at most once an interval (`docs/design/core.md` amendment 66) — and
+    /// sorter of the host at most once an interval (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 66) — and
     /// gives the instant by which it wants the next cycle, which the deadline of the cycle takes
     /// when it is nearer; `None` when it wants none. Nothing by default: one call.
     ///

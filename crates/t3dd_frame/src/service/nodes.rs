@@ -1,4 +1,4 @@
-//! The nodes of the graph of service (`docs/design/frame.md` §3.8), each
+//! The nodes of the graph of service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8), each
 //! exclusive: it receives the lot of its track, in `&mut`, while no other node runs.
 
 use core::any::{Any, TypeId};
@@ -228,7 +228,7 @@ impl ExclusiveTask for SettingsPublication {
                 .saturating_add(report.slices)
                 .saturating_add(report.passed_on);
             // The pass in the history of the main track, after the step its boundary accepted
-            // the commands at (`docs/design/frame.md` amendment 14 point 128 (b)).
+            // the commands at (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 128 (b)).
             if let Some(history) = history.as_mut() {
                 history.write_service(tick, report.applied);
             }
@@ -409,7 +409,7 @@ fn trim_asked(lot: &TrackLot) -> bool {
         .is_some_and(|bundle| bundle.demand.contains(ServiceDemand::TRIM))
 }
 
-/// Node S0, the check of a group (`docs/design/frame.md` amendment 17 point 153): only in the
+/// Node S0, the check of a group (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 153): only in the
 /// graph of service of the first track of a group that has a check. In a lot the conductor
 /// launched for the check, it holds the lots of the other tracks of the group and the check
 /// itself; it asks the check on the worlds of all, read only, and leaves the verdict for the
@@ -549,7 +549,7 @@ fn trim_world(world: &mut World, gone: &mut RoomToFree) -> u64 {
 /// reserve of are not shrunk there: the reserve of the publication, `reserves`, comes down to
 /// that part of what the last lots of those slots needed, brings their lanes, its spares and the
 /// cases of the publication `feed` to its room, and each slot takes the shape the families of its
-/// consumers must have now (`PublishReserves::trim`, `frame.md` amendment 71): every buffer a trim
+/// consumers must have now (`PublishReserves::trim`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71): every buffer a trim
 /// makes is made here, off the steps; those the slots give up are left in `gone`, those of the
 /// reserve wait in it (`PublishReserves::take_gone`). `after_peak`: the reserve comes down to what
 /// the window of the conductor saw, even with no slot free. None lent otherwise — memory never
@@ -663,7 +663,7 @@ impl ExclusiveTask for ServiceEnd {
             }
         }
         // The rings of the history reserved anew, those before dropped here, off the steps
-        // (`docs/design/frame.md` amendment 67 point 8): for a new span, or for the rate of this
+        // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67 point 8): for a new span, or for the rate of this
         // track alone, at the rate the reload just gave it (amendment 69 point 17).
         if let Some(reserve) = served.history_reserve.as_mut() {
             let steps = match reserve.steps_reloaded {

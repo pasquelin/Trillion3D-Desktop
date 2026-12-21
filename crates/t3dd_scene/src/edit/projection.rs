@@ -1,4 +1,4 @@
-//! What the world of the edit track learns of an edit (docs/design/scene.md §3.15): the
+//! What the world of the edit track learns of an edit (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.15): the
 //! document marks what it changed, by an edit, an undo or a redo (`Mark`); the next projection
 //! copies the values of what is marked into a buffer the document keeps (`Projection`), taken
 //! out of the document, applied to the world, then given back emptied, its room kept. The world

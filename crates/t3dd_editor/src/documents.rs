@@ -1,4 +1,4 @@
-//! The documents of the centre (`docs/references/trillion3d-interface.md` §4.8, §7.3): a tab per
+//! The documents of the centre (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/032-etudes-trillion3d-interface-composants-partages.md` §4.8, §7.3): a tab per
 //! document open, the one chosen shown under the band. The scene shows the view; another kind
 //! shows its editor, an empty state while the engine edits none. With none open, the welcome, as
 //! the web editor's: the library of templates under a title that says what to do, opened on the

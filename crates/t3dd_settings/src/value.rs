@@ -2,7 +2,7 @@
 //! admitted type, stored densely, compared exactly, never converted. A field of a set of
 //! settings turns into a value and back through `SettingType`, which only the admitted types
 //! implement: what the derivation refuses is any other type, a type with interior
-//! mutability first (`docs/design/reglages.md` §3.3).
+//! mutability first (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` §3.3).
 
 use core::fmt;
 
@@ -249,7 +249,7 @@ impl fmt::Display for KindMismatch {
 
 impl std::error::Error for KindMismatch {}
 
-/// A type a field of a set of settings may have: the closed list of `docs/design/reglages.md`
+/// A type a field of a set of settings may have: the closed list of `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md`
 /// §3.3. The derivation writes a field through it; no other type is admitted, a structure of
 /// settings nested in a set neither (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 45 (a), 55 (e)).
 ///

@@ -1,4 +1,4 @@
-//! The command line (`docs/design/reglages.md` §3.12): `--set name=value` (and
+//! The command line (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.12): `--set name=value` (and
 //! `name@track=value`), `--fact name=value`, `--settings-file path`, each also written
 //! `--flag=…`. A value is read as JSON when it is JSON (`4`, `true`, `"4"`, `[1, 2]`,
 //! `null`), as a text otherwise (`fast`, `24000/1001`): a text that looks like a number is

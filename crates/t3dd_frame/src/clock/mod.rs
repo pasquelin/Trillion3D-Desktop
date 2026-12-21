@@ -3,7 +3,7 @@
 //! catch-up and abandonment, and the exact integer conversions between an instant and a
 //! step index.
 //!
-//! Written by the lot frame-L1 (`docs/design/frame.md` §3.3, §3.6, §3.16 points 1 to 3).
+//! Written by the lot frame-L1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.3, §3.6, §3.16 points 1 to 3).
 //!
 //! - **Three times, three types.** Real time is a `Nanos` the conductor reads once per
 //!   cycle and passes in; the simulated time of a track is a `SimInstant`; a step is a

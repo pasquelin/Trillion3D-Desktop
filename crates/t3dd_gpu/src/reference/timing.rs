@@ -1,4 +1,4 @@
-//! The times of the card of a device of the reference backend (`docs/design/gpu.md` §3.21):
+//! The times of the card of a device of the reference backend (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/015-gpu-temps-gpu-marqueurs-diagnostic-en.md` §3.21):
 //! an invented clock of the card, its calibration, and the timestamps its execution writes.
 //!
 //! **The invented clock.** The reference has no card: its clock of the card is the monotonic

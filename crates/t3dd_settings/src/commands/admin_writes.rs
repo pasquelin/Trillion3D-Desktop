@@ -1,5 +1,5 @@
-//! The check of the gate for a write marked `admin` (`docs/design/reglages.md` §3.8, §9;
-//! `docs/design/commandes.md` §3.9.2, §9.1): a command whose arguments name a setting marked
+//! The check of the gate for a write marked `admin` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8, §9;
+//! `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2, §9.1): a command whose arguments name a setting marked
 //! `admin` (by its name, a former name, its address cut; or a prefix or `all` that covers one),
 //! or a fact the derived default of such a setting reads, writes it only with the scope `admin`
 //! of its caller; without it, the call always waits for a person who confirms it at the

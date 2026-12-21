@@ -1,4 +1,4 @@
-//! The cadence of the images (`docs/design/frame.md` §3.9, §3.12, §3.16): the delay of
+//! The cadence of the images (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9, §3.12, §3.16): the delay of
 //! display D, the case the mode `auto` takes and its lock, the instant each image shows, and
 //! the blend that keeps the image from jumping when the case or the display changes.
 //!

@@ -1,4 +1,4 @@
-//! The helpers the tests of the crate share, in one source (`docs/design/gpu.md` §14): included
+//! The helpers the tests of the crate share, in one source (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/042-gpu-suite-metal-pont-l1-frontiere-metal.md` §14): included
 //! by `#[path]` by the tests of `src/` (as `crate::common`) and by the test binary of the surface.
 //! Every name it uses is one its parent module has in scope, so that both includers compile it the
 //! same way. The bound of the waits, which the test binary of the buttons of a window shares too, is

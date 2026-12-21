@@ -1,4 +1,4 @@
-//! A command whose end is an event (docs/design/commandes.md, §3.7.3): its handler
+//! A command whose end is an event (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3): its handler
 //! notes the end of the request it deposits, and the gate waits for the outcome its module
 //! writes, without a thread. A module of test, `ender`, holds a ring of outcomes: each request
 //! takes a place, which the test writes as the module would, then says by an event.

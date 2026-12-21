@@ -1,4 +1,6 @@
-//! The corpus of cases of the conformity check (`docs/design/workspace.md`, §15.7): the files
+//! The corpus of cases of the conformity check
+//! (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md`,
+//! §15.7): the files
 //! `*.case` of this folder, one per section, each holding cases. A case is made at run time in
 //! a folder of its own, outside the repository, made a repository of git, and checked there.
 //!

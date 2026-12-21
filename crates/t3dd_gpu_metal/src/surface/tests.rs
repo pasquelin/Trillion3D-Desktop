@@ -17,7 +17,7 @@ const READINGS: usize = 16;
 /// The rounding of the conversions between the two clocks, in nanoseconds of the engine.
 const ROUNDING_NS: u64 = 1_000;
 
-/// `copy_is_cut_from_the_last_write_of_its_output` under Metal (`docs/design/gpu.md` amendment
+/// `copy_is_cut_from_the_last_write_of_its_output` under Metal (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` amendment
 /// 17 line 6): the realization asks the boundary, before the copy, the cut from the stages of the
 /// last write of the output to the copy; a write of a copy is waited for as a copy; a write the
 /// passes of the boundary do not cover asks none. Fault posed: no cut asked (`entry_cut` giving
@@ -114,7 +114,7 @@ fn a_time_finds_the_image_it_was_presented_for() {
     assert_eq!(take_pending(&mut pending, 9), Some(FrameIndex(9)));
 }
 
-/// `the_layer_counts_times_its_history_drops` (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 2 (d)): the
+/// `the_layer_counts_times_its_history_drops` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2 (d)): the
 /// realization keeps the only history; a full window that receives one time more counts the time it
 /// drops in `overwritten_times`, once per time dropped, and a time of no presentation of its own
 /// enters nothing. Fault posed: the count left to the boundary (never written here), it stays at
@@ -150,7 +150,7 @@ fn the_layer_counts_times_its_history_drops() {
     );
 }
 
-/// `entering_times_allocates_nothing` (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 2; C-2): the part
+/// `entering_times_allocates_nothing` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2; C-2): the part
 /// of the realization in the taking of the times, `PresentedBook::enter`, with the notes of the
 /// presentations waiting (`note_pending`), counted over more times than twice the window, so that
 /// the history is full and slid back: no allocation. A surface of Metal lives in a view only, so

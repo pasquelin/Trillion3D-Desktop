@@ -1,5 +1,5 @@
-//! The nodes of the modules in the service lot of the main track (`docs/design/frame.md` §3.8;
-//! `docs/design/core.md` §3.7), which the recipe of the graphs places (`GraphRecipe::compile`).
+//! The nodes of the modules in the service lot of the main track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8;
+//! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7), which the recipe of the graphs places (`GraphRecipe::compile`).
 //!
 //! - **Node S3, the modules**: exclusive, it reaches the lot in `&mut`; the host of the modules
 //!   travels in the load of the facade (`ServiceBundle::load`), lent to every lot of the main

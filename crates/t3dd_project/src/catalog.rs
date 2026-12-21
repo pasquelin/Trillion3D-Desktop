@@ -1,6 +1,6 @@
 //! The catalogue of the engine's modules, `t3dd.modules.v2`: drawn from the manifests of
 //! every crate of kind `module` of the engine's repository, versioned, shipped with the
-//! tool (docs/design/core.md §3.6). It holds what the tools and the module window show of
+//! tool (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-core-t3dd-journal-le-journal-du-moteu.md §3.6). It holds what the tools and the module window show of
 //! each module, and the part a game's generated list needs (names, domains, hosts). It also
 //! says where the crates the generated list names live, so that a new project can depend
 //! on them.
@@ -74,7 +74,7 @@ pub(crate) mod key {
     pub const METADATA: &str = "metadata";
     pub const PROJECT_TABLE: &str = "t3dd";
     /// Only in the module table of a game: the path, in the game's crate, of the `static`
-    /// that implements `ModuleDefinition` (`001-socle-du-moteur-et-reglages/amendements/047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module.md`, point 4).
+    /// that implements `ModuleDefinition` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 4).
     pub const DEFINITION: &str = "definition";
 }
 
@@ -736,7 +736,7 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
 }
 
 /// Reads the module a game declares in its own manifest at `manifest`, from its module table
-/// `table`, by the reader of the modules of the engine (`001-socle-du-moteur-et-reglages/amendements/047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module.md`,
+/// `table`, by the reader of the modules of the engine (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`,
 /// point 4); gives it with its definition, the path of its `static` in the game's crate. A
 /// refusal is one of the manifest of the game, which the author mends there.
 pub(crate) fn read_game_module(

@@ -1,4 +1,4 @@
-//! The two containers a set of settings may hold (`docs/design/reglages.md` §3.3,
+//! The two containers a set of settings may hold (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` §3.3,
 //! `001-socle-du-moteur-et-reglages/178-reglages-decision-003-validation.md`): a list held in the very form the registry publishes, so that step 1c moves
 //! it without conversion nor allocation; and a setting per key of a set known at the freeze.
 

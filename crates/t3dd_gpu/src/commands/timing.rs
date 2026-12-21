@@ -1,4 +1,4 @@
-//! The command `gpu.timing.get` (`docs/design/gpu.md` §9, §3.21): the times of the card by range
+//! The command `gpu.timing.get` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/017-gpu-surface-de-commande.md` §9, §3.21): the times of the card by range
 //! and by image, on the monotonic clock of the engine, and what the calibration of its clock
 //! says. It reads the history of the device without lock, off the frame: the service point that
 //! writes it never waits for it.

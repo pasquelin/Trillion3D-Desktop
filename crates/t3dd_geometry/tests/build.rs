@@ -1,4 +1,4 @@
-//! The tests of the lot `geometrie-L1` (renderer.md §12): the meshlets, the grid, the bounds, the
+//! The tests of the lot `geometrie-L1` (docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md §12): the meshlets, the grid, the bounds, the
 //! arrays ready to upload, the determinism, the seven basic shapes, the refusals and the layout of
 //! the header against its Slang source.
 

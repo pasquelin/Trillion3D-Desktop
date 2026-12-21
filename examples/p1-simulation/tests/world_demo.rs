@@ -1,4 +1,4 @@
-//! The module of the game in the engine of the example (`world_demo`, docs/design/ecs.md
+//! The module of the game in the engine of the example (`world_demo`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md
 //! amendment 44 point 9): its game action `demo.move` is in the registry of the host, and, once
 //! the swarm has its size, no task of its systems allocates. The counting allocator of `t3dd_alloc`
 //! is given to the probe of the scheduler once warmed up, the image played on one participant

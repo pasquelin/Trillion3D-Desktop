@@ -1,4 +1,4 @@
-//! The arguments and the results of the commands of the world (docs/design/ecs.md §9). A
+//! The arguments and the results of the commands of the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9). A
 //! version, a count of bytes or a cursor of 64 bits travels as a decimal text where its range
 //! passes 2⁵³ (the reflection writes it so). Every text of a result says where it comes from:
 //! the names of types, of modules and of kinds come from the code (`trusted`); a name an author

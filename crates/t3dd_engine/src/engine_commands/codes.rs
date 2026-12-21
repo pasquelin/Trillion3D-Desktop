@@ -1,4 +1,4 @@
-//! The table of the error codes of a host (`docs/design/core.md` amendment 29 point 4 (d), point
+//! The table of the error codes of a host (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 29 point 4 (d), point
 //! 173): every list of the foundation the facade links, named once here with its crate, merged at
 //! the start with the codes of the program of the host (amendment 68 point 4), the kind of its host
 //! for owner, and with those of the modules present, the module for owner, in one table sorted by

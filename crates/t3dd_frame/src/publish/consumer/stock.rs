@@ -13,7 +13,7 @@ use crate::publish::channel::{ChannelFamilies, KeptLane};
 use crate::publish::lanes::{FamilyShape, GoneLanes, LaneFamily};
 
 /// The stock of lanes of one family of the packages of a consumer, and the shape the slots ask
-/// of that family (`frame.md` amendment 71).
+/// of that family (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71).
 pub(crate) struct LaneStock<T> {
     /// The lanes shared by the packages, emptied, at the room of the shape.
     loose: Vec<FrameBuffer<T>>,

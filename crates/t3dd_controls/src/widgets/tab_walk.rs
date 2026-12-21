@@ -1,5 +1,5 @@
 //! The walk of Tab between the fields typed in of a window, written once for every window: the
-//! main one, the window of settings, the window of a new document (`docs/specs/editeur.md`, 18.5:
+//! main one, the window of settings, the window of a new document (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.5:
 //! the field left is validated, as a press away validates it).
 //!
 //! Tab alone goes to the next field, Shift and Tab to the one before; Tab with Command, Control or

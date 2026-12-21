@@ -1,5 +1,5 @@
 //! The settings of the host of the modules that `t3dd_module` declares itself
-//! (`docs/design/core.md` §9): read by the host from its own sets, at node S3.
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md` §9): read by the host from its own sets, at node S3.
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::MANIFEST_ORIGIN_PREFIX;
