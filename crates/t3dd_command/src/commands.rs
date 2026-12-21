@@ -2033,7 +2033,7 @@ mod declared {
         ctx.site
             .registry
             .history_changed(ctx.site.track, tick, invocation, &changed);
-        let outcome = outcome.map_err(|failed| failed.said())?;
+        let outcome = outcome.map_err(|failed| failed.said(&crate::history::STOPPED_BEFORE_ITS_END))?;
         if outcome.unfinished {
             // An entry goes on over several boundaries: the call runs again at the next one,
             // still one step; its result is written by the run that ends it.

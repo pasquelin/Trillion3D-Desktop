@@ -708,9 +708,10 @@ impl HistoryFailed {
     }
 
     /// The error the call answers: it names each document the call undid steps of before the one
-    /// that failed, and the oldest of them. Its text is built, as that of a batch: a call that
-    /// failed, never the steady path of a boundary.
-    pub(crate) fn said(self) -> CommandError {
+    /// that failed, and the oldest of them, its hint that of `stopped` (`STOPPED_BEFORE_ITS_END`
+    /// for a call, `ROLLBACK_STOPPED` for the rollback of a batch). Its text is built, as that of
+    /// a batch: a call that failed, never the steady path of a boundary.
+    pub(crate) fn said(self, stopped: &'static MessageTemplate) -> CommandError {
         let Self {
             mut error, steps, ..
         } = self;
@@ -733,17 +734,28 @@ impl HistoryFailed {
                 "{comma} document {document} down to step {oldest}"
             ));
         }
-        error.0.message = ErrorMessage::built(&STOPPED_BEFORE_ITS_END, text, Vec::new());
+        error.0.message = ErrorMessage::built(stopped, text, Vec::new());
         error
     }
 }
 
 /// The template of the error of a call that stopped after it undid steps.
-static STOPPED_BEFORE_ITS_END: MessageTemplate = MessageTemplate::checked(
+pub(crate) static STOPPED_BEFORE_ITS_END: MessageTemplate = MessageTemplate::checked(
     "{what}",
     &["what"],
     Some(
         "history.list shows what is applied; the same call goes on with what is left; history.redo puts a step back",
+    ),
+    Some("history.list"),
+);
+
+/// The template of the error of the rollback of a batch that stopped after it undid steps: the
+/// batch does not go on, so the steps left are undone by hand.
+static ROLLBACK_STOPPED: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some(
+        "history.list shows what is applied; undo each step of the batch left with history.undo: each starts over and goes to its end; raise history.max_slices first when a step never ends",
     ),
     Some("history.list"),
 );
@@ -1567,7 +1579,7 @@ impl StepSink for HistoryStore {
                     .count()
             };
             self.undo_steps(document, count, documents, call)
-                .map_err(|failed| failed.said())?;
+                .map_err(|failed| failed.said(&ROLLBACK_STOPPED))?;
             if let Some(history) = self.history(document) {
                 history.steps.truncate(history.applied);
                 history.forget_halves();

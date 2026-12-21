@@ -1174,6 +1174,32 @@ fn a_step_that_never_ends_says_what_it_leaves() -> Outcome {
     Ok(())
 }
 
+/// A rollback that never ends after it undid a step keeps the advice of a rollback: the batch
+/// does not go on, so the steps left are undone with `history.undo`. Fault caught: the advice of
+/// a call alone, which says the same call goes on and to redo a step onto a document halfway.
+#[test]
+fn a_rollback_stopped_after_a_step_says_to_undo_the_rest() -> Outcome {
+    let (mut store, mut documents, id, most) = few_slices();
+    let batch = scope(1, StepGroup::Batch(BatchId(1)));
+    store.record(&batch, id, Sliced::new(None, most))?;
+    store.record(&batch, id, Sliced::new(Some(1), most))?;
+    let failed = store
+        .rollback_scope(&batch, &mut documents)
+        .err()
+        .ok_or("the rollback fails")?;
+    assert_eq!(failed.code(), codes::STEP_FAILED);
+    let text = crate::envelope::message_text(&failed);
+    assert!(text.contains("already undone"), "{text}");
+    let mut hint = String::new();
+    failed
+        .0
+        .message
+        .write_hint(&crate::envelope::EngineNames, &mut hint)?;
+    assert!(hint.contains("with history.undo"), "{hint}");
+    assert!(!hint.contains("the same call goes on"), "{hint}");
+    Ok(())
+}
+
 /// The bytes an entry announces say nothing of its slices: one that announces none ends at its
 /// last slice allowed, undone then redone.
 #[test]
