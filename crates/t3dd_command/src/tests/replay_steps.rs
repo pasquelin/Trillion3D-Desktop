@@ -70,51 +70,276 @@ const MAIN_AHEAD: u64 = 64;
 /// Fixed (test): the steps the main track plays for each step of the other track.
 const OTHER_PACE: usize = 2;
 
-#[test]
-fn a_line_of_another_track_takes_the_next_step_of_its_track() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let mut main = Track::open(&registry, TrackId::MAIN)?;
-    let mut other = Track::open(&registry, TrackId::from_raw(1))?;
-    for _ in 0..MAIN_AHEAD {
-        main.step(&registry);
-    }
-    let move_line =
-        format!(r#"{{"call":"demo.move","args":{{"dx":1}},"track":1,"tick":{MOVE_AT}}}"#);
-    let script = script_text(&[&move_line]);
-    let args = serde_json::json!({ "script": script }).to_string();
-    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
-    assert_eq!(pending.status, Status::Pending, "{pending:?}");
-    // The main track paces the script: the line is given at its step of the main track, and
-    // carries no date, neither one counted on the steps of the main track nor one counted on
-    // those of its own track, which runs slower (one step every `OTHER_PACE` rounds).
-    let other_start = other.tick;
-    let mut answers = KeptAnswers::default();
-    let mut report = None;
-    for round in 0..ROUNDS {
-        runner.run_once(&registry);
-        main.step(&registry);
-        if round % OTHER_PACE == 0 {
-            other.step(&registry);
-        }
-        if let Some(envelope) = answers.take_final(&registry, pending.invocation) {
-            report = Some(envelope);
-            break;
-        }
-    }
-    let report = report.ok_or("a report")?;
+/// Fixed (test): the other track of the tests.
+const OTHER: TrackId = TrackId::from_raw(1);
+
+/// The answers of `report`, its report checked done.
+fn done_report(report: &Envelope) -> Outcome<ScriptReport> {
     let report = report
         .result_as::<ScriptReport>()
         .ok_or("the report")?
         .clone();
     assert_eq!(report.status, "done", "{report:?}");
-    let [applied] = applied_steps(&report)?[..] else {
-        return Err(format!("one line: {report:?}").into());
-    };
-    assert!(
-        applied < other_start + MOVE_AT,
-        "dated on the steps of a track: {applied}, {report:?}"
+    Ok(report)
+}
+
+/// Runs jobs, the main track one step a round and `other` one step every `OTHER_PACE` rounds,
+/// until the report of `pending` comes back.
+fn run_both_until_answered(
+    registry: &Registry,
+    runner: &HeldJobs,
+    (main, other): (&mut Track, &mut Track),
+    pending: crate::ids::InvocationId,
+) -> Outcome<ScriptReport> {
+    let mut answers = KeptAnswers::default();
+    for round in 0..ROUNDS * OTHER_PACE {
+        runner.run_once(registry);
+        main.step(registry);
+        if round % OTHER_PACE == 0 {
+            other.step(registry);
+        }
+        if let Some(envelope) = answers.take_final(registry, pending) {
+            return done_report(&envelope);
+        }
+    }
+    Err("a report".into())
+}
+
+/// A line of another track is dated on the steps of its own track, counted from the step that
+/// track plays next at the start, and the replay wakes on that track: the main track, far ahead
+/// and faster, does not pace it. Fault posed: the line paced or dated by the main track → it
+/// applies before its step on its own track.
+#[test]
+fn a_line_of_another_track_is_dated_on_the_steps_of_its_track() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let mut other = Track::open(&registry, OTHER)?;
+    for _ in 0..MAIN_AHEAD {
+        main.step(&registry);
+    }
+    let move_line =
+        format!(r#"{{"call":"demo.move","args":{{"dx":1}},"track":1,"tick":{MOVE_AT}}}"#);
+    let set_line =
+        format!(r#"{{"call":"demo.set","args":{{"value":5}},"track":1,"tick":{SET_AT}}}"#);
+    let script = script_text(&[&move_line, &set_line]);
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    let other_start = other.tick;
+    let report = run_both_until_answered(
+        &registry,
+        &runner,
+        (&mut main, &mut other),
+        pending.invocation,
+    )?;
+    assert_eq!(
+        applied_steps(&report)?,
+        [other_start + MOVE_AT, other_start + SET_AT],
+        "{report:?}"
     );
+    Ok(())
+}
+
+/// Fixed (test): the steps recorded between the two calls of the export on the other track.
+const GAP: u64 = 3;
+
+/// An export of another track counts its steps from the first step of that track exported, and
+/// its replay keeps them on that track, the main track far ahead and faster. Fault posed: the
+/// lines paced by the main track → the second line comes fewer steps of its track after the first.
+#[test]
+fn an_export_of_another_track_replays_on_its_steps() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let mut other = Track::open(&registry, OTHER)?;
+    for _ in 0..MAIN_AHEAD {
+        main.step(&registry);
+    }
+    let mut source = interface();
+    for value in [3, 5] {
+        let args = format!("{{\"value\":{value}}}");
+        let request = crate::gate::CallRequest::json("demo.set", &args).on(OTHER);
+        let set = call_on_track(&registry, &mut other, &mut source, request)?;
+        assert_eq!(set.status, Status::Done, "{set:?}");
+        for _ in 1..GAP {
+            other.step(&registry);
+        }
+    }
+    let exported = exported_with(&registry, &mut source, "{\"track\":1}")?;
+    let steps: Vec<Option<u64>> = Script::parse(&exported.script)?
+        .lines
+        .iter()
+        .map(|line| match line {
+            crate::record::ScriptLine::Call(call) => call.tick,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [Some(0), Some(GAP)], "{}", exported.script);
+    let args = serde_json::json!({ "script": exported.script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    let other_start = other.tick;
+    let report = run_both_until_answered(
+        &registry,
+        &runner,
+        (&mut main, &mut other),
+        pending.invocation,
+    )?;
+    assert_eq!(
+        applied_steps(&report)?,
+        [other_start, other_start + GAP],
+        "{report:?}"
+    );
+    Ok(())
+}
+
+/// A global command of the host applies at node S2, on the steps of the main track, whatever the
+/// track its line names: the main track paces it. Fault posed: the line paced by the track it
+/// names, which plays no step → it is never given.
+#[test]
+fn a_global_line_naming_another_track_is_paced_by_the_main_track() -> Outcome {
+    static GLOBAL_SET: CommandDecl = CommandDecl::new(
+        "gi.set",
+        "Set the value every track shares.",
+        desc!(ValueArgs),
+        desc!(ValueResult),
+        Entry::Control(super::gi_set),
+    )
+    .examples(&[Example {
+        args: "{\"value\":1}",
+        result: None,
+    }])
+    .plan(plan)
+    .global();
+    static GLOBAL_SET_OF: CommandSet = CommandSet {
+        module: Some(ModuleName("gi")),
+        commands: &[&GLOBAL_SET],
+        topics: &[],
+    };
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&GLOBAL_SET_OF)
+    })?;
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let _other = Track::open(&registry, OTHER)?;
+    let line = format!(r#"{{"call":"gi.set","args":{{"value":2}},"track":1,"tick":{SET_AT}}}"#);
+    let mut run = replay_of(REPLAY_RUN, &[&line], Grants::interface())?;
+    let given = |run: &ScriptRun| run.answers_awaited() || !run.results().is_empty();
+    for _ in 0..SET_AT {
+        let _ = run.submit_due(&registry, TickIndex(main.tick));
+        assert!(!given(&run), "given before its step");
+        main.step(&registry);
+    }
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    assert!(given(&run), "given at its step of the main track");
+    run.end(&registry);
+    Ok(())
+}
+
+/// Fixed (test): the steps of the other track a person takes to approve the first line.
+const HELD: u64 = 5;
+
+/// A pause of the replay on a person moves the start of another track by the steps that track
+/// played during the pause: the line after it keeps its recorded spacing on its own track. Fault
+/// posed: the pause counted on the main track, or the line paced by it → the second line comes
+/// fewer steps of its track after the approval.
+#[test]
+fn a_pause_on_a_person_counts_on_the_steps_of_the_track_of_the_line() -> Outcome {
+    let registry = registry()?;
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let mut other = Track::open(&registry, OTHER)?;
+    for _ in 0..MAIN_AHEAD {
+        main.step(&registry);
+    }
+    let grants = Grants::NONE
+        .grant(crate::decl::Effect::Observe)
+        .under_confirmation(crate::decl::Effect::Control);
+    let first = r#"{"call":"demo.move","args":{"dx":1},"track":1,"tick":0}"#;
+    let second = format!(r#"{{"call":"demo.get","args":{{}},"track":1,"tick":{GAP}}}"#);
+    let mut run = replay_of(REPLAY_RUN, &[first, &second], grants)?;
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    let (token, _) = run.waits_for_person().ok_or("the first line waits")?;
+    for _ in 0..HELD {
+        main.step(&registry);
+        main.step(&registry);
+        other.step(&registry);
+    }
+    let approved = called_at_once(
+        &registry,
+        &mut interface(),
+        "confirmation.approve",
+        &format!("{{\"token\":\"{token:x}\"}}"),
+    )?;
+    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    run.take_approved(&registry);
+    let resumed = other.tick;
+    for round in 0..ROUNDS * OTHER_PACE {
+        let _ = run.submit_due(&registry, TickIndex(main.tick));
+        main.step(&registry);
+        if round % OTHER_PACE == 0 {
+            other.step(&registry);
+        }
+        for envelope in drain(&registry) {
+            run.collect(&registry, &envelope);
+        }
+        if run.is_done() {
+            break;
+        }
+    }
+    assert!(run.is_done(), "{:?}", run.results());
+    let applied: Vec<u64> = run
+        .results()
+        .iter()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(&line.envelope)
+                .ok()
+                .and_then(|envelope| envelope["applied_at_tick"].as_u64())
+        })
+        .collect::<Option<_>>()
+        .ok_or("a step applied")?;
+    assert_eq!(
+        applied.last(),
+        Some(&(resumed + GAP)),
+        "{:?}",
+        run.results()
+    );
+    run.end(&registry);
+    Ok(())
+}
+
+/// A pause of another track by a pass without a step: the line one step later is given on that
+/// track, which plays no step any more. Fault posed: the pause of another track left out of
+/// `ScriptRun::step_now_on` → the line after the pause waits for ever.
+#[test]
+fn a_line_after_a_pause_of_another_track_is_given() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let _main = Track::open(&registry, TrackId::MAIN)?;
+    let mut other = Track::open(&registry, OTHER)?;
+    let line = |value: u64, tick: u64| {
+        format!(r#"{{"call":"demo.set","args":{{"value":{value}}},"track":1,"tick":{tick}}}"#)
+    };
+    let script = script_text(&[&line(3, SET_AT), &line(5, SET_AT + 1)]);
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    while other.tick < SET_AT {
+        runner.run_once(&registry);
+        other.step(&registry);
+    }
+    runner.run_once(&registry);
+    registry.track_paused_at(OTHER, TickIndex(other.tick));
+    let mut answers = KeptAnswers::default();
+    let mut report = None;
+    for _ in 0..ROUNDS {
+        other.lot_without_step(&registry);
+        if let Some(envelope) = answers.take_final(&registry, pending.invocation) {
+            report = Some(envelope);
+            break;
+        }
+        runner.run_once(&registry);
+    }
+    let report = report.ok_or("the replay waits for ever after the pause")?;
+    assert_eq!(applied_steps(&done_report(&report)?)?, [SET_AT, SET_AT]);
+    assert_eq!(other.world.value, 5);
     Ok(())
 }
 

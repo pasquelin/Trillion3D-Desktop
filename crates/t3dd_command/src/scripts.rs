@@ -964,16 +964,18 @@ pub(crate) fn script_run(
     // A line that waits for a person: the call approved is taken again, with this source.
     state.run.take_approved(registry);
     // Read again after the answers: on a track paused, an answer is what makes the line after the
-    // pause due, and no step comes to wake this job.
-    let mut given_at = state.run.step_now(registry);
+    // pause due, and no step comes to wake this job. The main track and the track that paces the
+    // next line are both read: another track has its own pause.
+    let steps = |run: &ScriptRun| (run.step_now(registry), run.step_now_of_next_line(registry));
+    let mut given_at = steps(&state.run);
     loop {
-        while state.run.submit_due(registry, given_at).is_some() {
+        while state.run.submit_due(registry, given_at.0).is_some() {
             state.unchecked += 1;
         }
         for envelope in registry.scripts.take(state.number) {
             state.run.collect(registry, &envelope);
         }
-        let now = state.run.step_now(registry);
+        let now = steps(&state.run);
         if now == given_at {
             break;
         }
@@ -986,14 +988,14 @@ pub(crate) fn script_run(
         state.published = wait;
     }
     if !state.run.is_done() {
-        // The step of the next line, counted as the step the main track plays next: the
-        // boundary of the step before it wakes it, the one that makes it the next, so that the
-        // line reaches its track before that step begins. Never a turn for nothing, whether
-        // answers are awaited too (the end of a job runs on beside the lines that follow it)
-        // or not.
-        let due = state.run.next_due();
-        if let Some(due) = due {
-            registry.sleep_until(job, TrackId::MAIN, TickIndex(due.saturating_sub(1)));
+        // The step of the next line, counted as the step the track that paces it plays next:
+        // the boundary of the step before it on that track wakes it, the one that makes it the
+        // next, so that the line reaches its track before that step begins. Never a turn for
+        // nothing, whether answers are awaited too (the end of a job runs on beside the lines
+        // that follow it) or not.
+        let due = state.run.next_due(registry);
+        if let Some((track, due)) = due {
+            registry.sleep_until(job, track, TickIndex(due.0.saturating_sub(1)));
         }
         if due.is_some() || state.run.answers_awaited() {
             // Its answers wake it too, and so does the approval of the line that waits for a
