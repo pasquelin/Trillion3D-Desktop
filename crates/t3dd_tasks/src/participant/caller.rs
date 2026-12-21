@@ -167,7 +167,7 @@ fn running_band(shared: &Shared, place: usize) -> Option<Band> {
 
 /// The worker a thread is, for `calling_thread`: its family, its scheduler and its place.
 struct WorkerAt {
-    /// Its family; `None` for a helper of preparation (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`), which
+    /// Its family; `None` for a helper of preparation (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`), which
     /// holds no image, as a worker of service outside the bands of the image.
     family: Option<Family>,
     /// Its scheduler.

@@ -110,7 +110,7 @@ pub use sleep::WAKE_CALIBRATION_THREADS;
 // of the aids of tests (docs/regles/07-conventions-rust.md; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, the audit of the code of the crate: point
 // 1): declared under the option `test-support` alone, for `SchedulerConfig::for_tests`, which the
 // tests of `t3dd_gpu_metal` call under the profile `bridge-alloc`, without the debug
-// assertions, as they build the graph of the images themselves (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 4);
+// assertions, as they build the graph of the images themselves (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4);
 // every other item of the module carries the two barriers.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

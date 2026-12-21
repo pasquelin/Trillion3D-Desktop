@@ -1,4 +1,4 @@
-//! The energy state of the machine (docs/design/ordonnanceur.md §3.23 point 5): the low
+//! The energy state of the machine (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/007-ordonnanceur-seconde-passe-domaines-curs-inega.md §3.23 point 5): the low
 //! power mode and the thermal state, on a scale of our own where each system ranks its
 //! levels. Read off the frame, at the rereading of the topology.
 
@@ -135,7 +135,7 @@ const ABSOLUTE_ZERO: i64 = -273_150;
 const PASSIVE: &str = "passive";
 
 /// The thermal level of the Linux zones (§3.23 point 5), on the rule of the benches
-/// (`008-modules-et-compilation/amendements/010-pression-thermique-sous-linux-quel-point-compte.md` and `008-modules-et-compilation/amendements/011-pression-thermique-sous-linux-quelle-zone-quel-seuil.md`): a trip point at 0 or under is disabled, and never
+/// (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` and `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`): a trip point at 0 or under is disabled, and never
 /// reached (the package zone of Intel writes such passive points); a zone counts for `hot`
 /// only when the system cools it, a cooling device being bound to one of its passive points
 /// at least, and it is then compared to its lowest passive point, bound or not (the passive
