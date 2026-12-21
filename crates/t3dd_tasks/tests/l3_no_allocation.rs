@@ -2,7 +2,8 @@
 //! lots of steps re-armed, ranges cut, children, values per participant and outputs ranged by
 //! block; then rafales of resimulation between steps and services, on the three graphs of a
 //! track that predicts (`burst_rearms_and_never_overlaps`); and the faults that follow the
-//! first one of a new code (amendment 25 point 23). The counting allocator of
+//! first one of a new code (amendment 25 point 23); and the installation of a graph whose names
+//! were kept before it (`BoundGraph::keep_names`). The counting allocator of
 //! t3dd_alloc sees every allocation of the process; the tests of this program run without the
 //! standard harness, one after the other on the main thread (amendment 77), so that nothing else
 //! allocates while a window is open: no other test, whose end allocates after it let go of any turn
@@ -29,6 +30,7 @@ use t3dd_base::ErrorCode;
 use t3dd_base::test_support::{
     Draws, TEST_INNER_WAIT_LIMIT, TEST_MODULE, TEST_WAIT_LIMIT, half_below, until_within,
 };
+use t3dd_tasks::test_support::{bound, install_bound, reserved_slot};
 use t3dd_tasks::{
     Band, BlockOutput, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec, NoThreads, NodeKind,
     NodeOrigin, NodeSpec, PlanInput, RunInput, RunOutcome, TaskContext, TaskFault, TaskKind,
@@ -76,6 +78,10 @@ fn main() -> ExitCode {
         window(
             "faults_after_the_first_of_a_code_allocate_nothing",
             faults_after_the_first_of_a_code_allocate_nothing,
+        ),
+        window(
+            "the_names_kept_before_an_installation_cost_it_nothing",
+            the_names_kept_before_an_installation_cost_it_nothing,
         ),
     ];
     main_thread_runner::run(&arguments, &tests, |body: fn()| {
@@ -577,5 +583,32 @@ fn faults_after_the_first_of_a_code_allocate_nothing() {
     assert_eq!(
         allocated, 0,
         "bytes allocated by the faults after the first of their code"
+    );
+}
+
+fn the_names_kept_before_an_installation_cost_it_nothing() {
+    let allocated = within(|| {
+        let harness = Harness::new(&config(1), &one_level(2));
+        let slot = reserved_slot(&harness.scheduler);
+        // Names no graph of this program had before: the table of names holds none of them.
+        let graph = bound(
+            &harness.scheduler,
+            GraphSpec::new(
+                "test.names",
+                vec![
+                    par("test.names.first", 1, |_, _| {}),
+                    par("test.names.second", 1, |_, _| {}),
+                    step_end("test.names.end"),
+                ],
+            ),
+        );
+        graph.keep_names();
+        let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+        install_bound(&harness.scheduler, slot, graph);
+        window.allocated_bytes()
+    });
+    assert_eq!(
+        allocated, 0,
+        "bytes allocated by the installation of a graph whose names were kept"
     );
 }
