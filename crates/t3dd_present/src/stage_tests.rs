@@ -962,7 +962,11 @@ impl Bench {
     /// The bytes of `texture` on the reference device.
     fn texels_of(&self, texture: t3dd_gpu::TextureId) -> Vec<u8> {
         let device = self.strong_device();
-        let word = HandleWord::of(HandleKind::Texture, texture.raw());
+        let word = HandleWord {
+            kind: HandleKind::Texture,
+            index: texture.raw().index(),
+            generation: texture.raw().generation().get(),
+        };
         let Resolved::Live(slot) = device.handles().resolve(word) else {
             panic!("a live texture");
         };
