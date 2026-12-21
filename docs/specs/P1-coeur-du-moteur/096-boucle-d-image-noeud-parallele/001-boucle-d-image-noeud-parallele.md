@@ -15,6 +15,15 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **Critère de fin** : ses tests ; aucune allocation dans un pas ; `tools/check.sh`
 - **Tests et bancs portés** : `family_window_same_rows_any_cut_and_workers`, `family_share_served_once_whatever_the_cut` (repris)
 
+## Précision (2026-12-21, vue à la relecture de `ecs-L12`)
+
+À écrire au départ de ce lot, avec les signatures :
+
+- **Le curseur.** Il reste réduit au nombre de lignes de la requête. Le plan ne donne pas encore ce nombre au paramètre : ce lot le lui donne.
+- **La prédiction.** Un système `predicted` qui écrit ne compte pas les mêmes rangs sur un client et sur l'autorité. Ce lot dit si une famille peut être `predicted`, et refuse le cas sinon.
+- **Les changements.** Un changement hors de la fenêtre n'est plus vu ensuite, sauf avec `read_changes_since`. Une famille qui filtre les changements emploie cette lecture.
+- **Les canaux.** Aucun changement : A57.9 interdit déjà `ChannelOut` dans une famille.
+
 ## Rapport
 
 (à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
