@@ -1580,7 +1580,7 @@ impl ScriptRun {
         if self.asap || self.paused() {
             return None;
         }
-        self.start?;
+        // Before the first line, no track has a start: `None`.
         self.next_line_due(registry)
             .map(|(track, due)| (track, TickIndex(due)))
     }
@@ -1842,8 +1842,10 @@ impl ScriptRun {
                     return None;
                 }
                 ScriptLine::JobEnd(end) => {
-                    let (track, at) = (self.line_step(registry, rank), end.at);
-                    let track = track.map_or(TrackId::MAIN, |(track, _)| track);
+                    let at = end.at;
+                    let track = self
+                        .line_step(registry, rank)
+                        .map_or(TrackId::MAIN, |(track, _)| track);
                     // As soon as possible, the line after a job waited for its end already.
                     if !self.asap
                         && self
@@ -1872,9 +1874,10 @@ impl ScriptRun {
                 }
                 ScriptLine::Call(call) => {
                     let pace = pace_of(registry, call);
-                    // The steps of the track that paces it, `None` for another track not open.
-                    let elapsed_on = if pace == TrackId::MAIN {
-                        Some(elapsed)
+                    // The steps of the track that paces it; `None` as soon as possible, or for
+                    // another track not open.
+                    let elapsed_on = if self.asap {
+                        None
                     } else {
                         self.elapsed_on(registry, pace, (tick.0, start))
                     };
@@ -1918,8 +1921,7 @@ impl ScriptRun {
                     // game action aims there whatever the step the track plays when it is
                     // given. Each track counts its steps from its own start. A line of another
                     // track not open carries no date. As soon as possible, a line has no step.
-                    if !self.asap
-                        && elapsed_on.is_some()
+                    if elapsed_on.is_some()
                         && let Some(at) = call.tick
                         && let Some(from) = self.start_of(pace)
                     {
