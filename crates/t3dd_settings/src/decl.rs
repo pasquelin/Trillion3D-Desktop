@@ -281,6 +281,12 @@ pub enum DefaultRule {
     /// The value of the field in the default of the set made for the profile of the host
     /// (`development = …, shipped = …`).
     ByHost,
+    /// The setting is fixed by the build: the set holds the value compiled in, and the default
+    /// the build takes when it says nothing is kept beside it.
+    Built {
+        /// The default of the declaration.
+        declared: fn() -> SettingValue,
+    },
     /// A pure rule on the facts of the machine and on other settings, which says what it
     /// reads. Total: it gives a value for any set of facts, a fact absent included.
     Derived {

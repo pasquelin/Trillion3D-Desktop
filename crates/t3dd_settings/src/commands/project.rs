@@ -1083,11 +1083,47 @@ pub(crate) fn profile_create(
         ));
     }
     let (extends, after) = links(args.extends.as_deref(), args.after.as_deref(), None)?;
-    let (layer, path, held) = profile_file(registry, &args.selector, args.file.as_deref())?;
-    let held = held.cloned();
     let (change, keys) = profile_edits(service, named, (extends, after), args, Vec::new())?;
-    let file = FileWork::of(layer, path, held.as_ref(), edits(change, true));
-    Ok(AuthorWork::new(service, vec![file]).writes(keys, Aim::Profile { selector, profile }))
+    Ok(
+        new_profile_work(service, &args.selector, args.file.as_deref(), change)?
+            .writes(keys, Aim::Profile { selector, profile }),
+    )
+}
+
+/// The work that writes `change`, a profile new to the project, to the file `given` names
+/// (`profile_file`). A file the registry does not know by its text may be one it reads, written
+/// another way: the job asks the storage, so that one file never becomes two sources.
+fn new_profile_work(
+    service: &SettingsService,
+    selector: &str,
+    given: Option<&str>,
+    change: Vec<FileEdit>,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    let (layer, path, held) = profile_file(registry, selector, given)?;
+    let asked = held.is_none().then(|| path.clone());
+    let file = FileWork::of(layer, path, held, edits(change, true));
+    let work = AuthorWork::new(service, vec![file]);
+    let Some(asked) = asked else {
+        return Ok(work);
+    };
+    let project = (
+        FileLayer::Project,
+        project_path(PROJECT_FILE)?,
+        &registry.project,
+    );
+    let profiles = registry
+        .profile_files
+        .iter()
+        .filter(|(layer, _)| *layer == FileLayer::ProjectProfiles)
+        .filter_map(|(layer, snapshot)| {
+            Some((*layer, crate::commands::files::path_of(snapshot)?, snapshot))
+        });
+    let known = core::iter::once(project)
+        .chain(profiles)
+        .map(|(layer, path, held)| FileWork::of(layer, path, Some(held), FileChange::Reload))
+        .collect();
+    Ok(work.or_known(asked, known, None))
 }
 
 /// `setting.profile.set`: a profile that exists, changed; a profile shipped by the engine is
@@ -1104,12 +1140,11 @@ pub(crate) fn profile_set(
     })?;
     let (extends, after) = links(args.extends.as_deref(), args.after.as_deref(), Some(def))?;
     let replaced = layer == FileLayer::EngineProfiles;
-    let (layer, path, held) = if replaced {
-        let (layer, path, held) = profile_file(registry, &args.selector, args.file.as_deref())?;
-        (layer, path, held.cloned())
+    let in_place = if replaced {
+        None
     } else {
         editable_in_place(def)?;
-        (layer, written_path(snapshot)?, Some(snapshot.clone()))
+        Some((layer, written_path(snapshot)?, snapshot.clone()))
     };
     // A profile of the engine is replaced whole: the profile of the project takes every value
     // of it first, then those of the call.
@@ -1122,13 +1157,15 @@ pub(crate) fn profile_set(
         Vec::new()
     };
     let (change, keys) = profile_edits(service, named, (extends, after), args, inherited)?;
-    let file = FileWork::of(layer, path, held.as_ref(), edits(change, true));
-    let mut work =
-        AuthorWork::new(service, vec![file]).writes(keys, Aim::Profile { selector, profile });
-    if replaced {
-        work = work.warn(codes::warnings::PROFILE_REPLACED);
-    }
-    Ok(work)
+    let work = match in_place {
+        Some((layer, path, held)) => {
+            let file = FileWork::of(layer, path, Some(&held), edits(change, true));
+            AuthorWork::new(service, vec![file])
+        }
+        None => new_profile_work(service, &args.selector, args.file.as_deref(), change)?
+            .warn(codes::warnings::PROFILE_REPLACED),
+    };
+    Ok(work.writes(keys, Aim::Profile { selector, profile }))
 }
 
 /// The refusal of bounds given crossed, a limit or a condition alike: an argument that holds on

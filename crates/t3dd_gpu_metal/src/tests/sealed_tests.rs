@@ -294,7 +294,7 @@ fn a_pass_in_three_tapes_is_one_pass() {
     }
 }
 
-/// `push_data_reaches_the_shader` (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (a) and (d); spec
+/// `push_data_reaches_the_shader` ((d); spec
 /// `331-carte-graphique-metal-dessin-et-calcul` point 9): pushed data is a slice of the upload
 /// ring whose address the realization poses in the table, read by the shader at its draw. Two
 /// render passes of one submission: the first pushes red and draws; the second pushes red, draws,

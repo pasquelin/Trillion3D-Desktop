@@ -307,7 +307,8 @@ fn read_set(
 /// Reads `--fact name=value`: a boolean, a count, a real or a text; for `cpu.levels`, the
 /// levels of cores, an array of objects (`[{"name": "performance", "available": 8, "max": 8,
 /// "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 4, "frame_workers": 8}]`), which
-/// simulates a topology, `frame_workers` read as 0 when absent; `null`, a fact absent. The one
+/// simulates a topology, `threads_per_core`, `available_cores` and `frame_workers` read as 0 when
+/// absent; `null`, a fact absent. The one
 /// reader of a fact written as text: the command line, `setting.fact.simulate` and the table of
 /// the synthetic machines.
 pub(crate) fn read_fact(
@@ -382,6 +383,8 @@ pub(crate) fn fact_text(value: &FactValue) -> String {
                 l1d_key,
                 l2_key,
                 per_l2_key,
+                threads_key,
+                cores_key,
                 frame_key,
             ] = LEVEL_KEY_NAMES;
             out.push('[');
@@ -399,6 +402,8 @@ pub(crate) fn fact_text(value: &FactValue) -> String {
                     (l1d_key, level.l1d_bytes),
                     (l2_key, level.l2_bytes),
                     (per_l2_key, u64::from(level.cores_per_l2)),
+                    (threads_key, u64::from(level.threads_per_core)),
+                    (cores_key, u64::from(level.available_cores)),
                     (frame_key, u64::from(level.frame_workers)),
                 ] {
                     out.push_str(", ");
@@ -447,26 +452,29 @@ fn read_levels(text: &str) -> Result<FactValue, String> {
 
 /// Fixed (format): the keys of a level of `cpu.levels`, in the order a refusal says them. An
 /// array, not a slice: the reading of a level takes it apart, one name per key, so that a key
-/// added here is a key the reading reads (point 29). The last, `frame_workers`, the frame
-/// workers the scheduler puts on the level, is the one key that may be left out: it reads as 0
+/// added here is a key the reading reads (point 29). The last three may be left out and read as 0:
+/// `threads_per_core` and `available_cores`, which the level then does not say, and
+/// `frame_workers`, the frame workers the scheduler puts on the level
 /// (`001-socle-du-moteur-et-reglages/217-reglages-decision-038-les-workers-de-frame-de-chaque-niveau-de-curs.md` point 1, `004-monde-entites-et-composants` 52.8), and
-/// a fact written before it stays valid; written, it is at most `max`.
-const LEVEL_KEY_NAMES: [&str; 7] = [
+/// a fact written before them stays valid; `frame_workers`, written, is at most `max`.
+const LEVEL_KEY_NAMES: [&str; 9] = [
     "name",
     "available",
     "max",
     "l1d_bytes",
     "l2_bytes",
     "cores_per_l2",
+    "threads_per_core",
+    "available_cores",
     "frame_workers",
 ];
 
 /// The keys of a level, for a refusal: `name, available, …, l2_bytes and cores_per_l2, and
-/// optionally frame_workers`, made from their one list on the path of an error alone.
+/// optionally threads_per_core, available_cores and frame_workers`, made from their one list on the path of an error alone.
 fn level_keys_text() -> String {
-    let [head @ .., before, optional] = LEVEL_KEY_NAMES;
+    let [head @ .., before, threads, cores, frame] = LEVEL_KEY_NAMES;
     format!(
-        "{} and {before}, and optionally {optional}",
+        "{} and {before}, and optionally {threads}, {cores} and {frame}",
         head.join(", ")
     )
 }
@@ -484,11 +492,13 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
         l1d_key,
         l2_key,
         per_l2_key,
+        threads_key,
+        cores_key,
         frame_key,
     ] = LEVEL_KEY_NAMES;
     let (mut name, mut available, mut max) = (None, None, None);
     let (mut l1d_bytes, mut l2_bytes, mut cores_per_l2) = (None, None, None);
-    let mut frame_workers = None;
+    let (mut threads_per_core, mut available_cores, mut frame_workers) = (None, None, None);
     for member in document.entries(index) {
         let value = member.value;
         let written = document.text(member.key);
@@ -532,6 +542,10 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
             twice(l2_bytes.replace(count().ok_or_else(not_a_count)?).is_some())?;
         } else if written == per_l2_key {
             twice(cores_per_l2.replace(units()?).is_some())?;
+        } else if written == threads_key {
+            twice(threads_per_core.replace(units()?).is_some())?;
+        } else if written == cores_key {
+            twice(available_cores.replace(units()?).is_some())?;
         } else if written == frame_key {
             twice(frame_workers.replace(units()?).is_some())?;
         } else {
@@ -549,8 +563,28 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
         l1d_bytes: l1d_bytes.ok_or_else(|| missing(l1d_key))?,
         l2_bytes: l2_bytes.ok_or_else(|| missing(l2_key))?,
         cores_per_l2: cores_per_l2.ok_or_else(|| missing(per_l2_key))?,
+        threads_per_core: threads_per_core.unwrap_or(0),
+        available_cores: available_cores.unwrap_or(0),
         frame_workers: frame_workers.unwrap_or(0),
     };
+    // A core holds its threads: never more of them than the level has units.
+    if level.threads_per_core > level.max {
+        return Err(format!(
+            "`{threads_key}`: {}, more than the {} units of the level (`{max_key}`)",
+            level.threads_per_core, level.max
+        ));
+    }
+    // The cores said hold the units available: as many as them at most, and enough for them.
+    if level.available_cores != 0 && level.cores_in_use() != level.available_cores {
+        return Err(format!(
+            "`{cores_key}`: {}, where {} units of {} per core take {} to {} cores",
+            level.available_cores,
+            level.units_in_use(),
+            level.threads_per_core.max(1),
+            level.fewest_cores_in_use(),
+            level.units_in_use()
+        ));
+    }
     // The frame workers of a level take cores of it: never more than the level has.
     if level.frame_workers > level.max {
         return Err(format!(
@@ -712,6 +746,53 @@ mod tests {
         );
     }
 
+    /// The threads per core and the cores available of a level: absent, not said (a fact written
+    /// before them stays valid); written, read; past what the units of the level admit, refused
+    /// by name.
+    #[test]
+    fn a_level_says_its_threads_per_core_or_not() {
+        let read = |more: &str| {
+            read_fact(
+                &format!(
+                    "cpu.levels=[{{\"name\": \"p\", \"available\": 5, \"max\": 8, \
+                     \"l1d_bytes\": 1, \"l2_bytes\": 1, \"cores_per_l2\": 1{more}}}]"
+                ),
+                0,
+            )
+            .map_err(|error| String::from(&*error.message))
+        };
+        let cores = |more: &str| match read(more) {
+            Ok((_, FactValue::Levels(levels))) => levels
+                .first()
+                .map(|level| (level.threads_per_core, level.cores_in_use())),
+            other => panic!("{more}: {other:?}"),
+        };
+        // Not said: a unit a core. Two threads: five units take three cores at least.
+        assert_eq!(cores(""), Some((0, 5)));
+        assert_eq!(cores(", \"threads_per_core\": 2"), Some((2, 3)));
+        assert_eq!(
+            cores(", \"threads_per_core\": 2, \"available_cores\": 4"),
+            Some((2, 4))
+        );
+        for (more, said) in [
+            (
+                ", \"threads_per_core\": 9",
+                "level 0: `threads_per_core`: 9, more than the 8 units",
+            ),
+            (
+                ", \"threads_per_core\": 2, \"available_cores\": 2",
+                "level 0: `available_cores`: 2, where 5 units of 2 per core take 3 to 5 cores",
+            ),
+            (", \"available_cores\": 6", "level 0: `available_cores`: 6"),
+        ] {
+            let refused = read(more).err();
+            assert!(
+                refused.as_ref().is_some_and(|error| error.contains(said)),
+                "{more}: {refused:?}"
+            );
+        }
+    }
+
     #[test]
     fn facts_are_scalars() {
         let fact = |given| read_fact(given, 0).map(|(_, value)| value);
@@ -752,6 +833,8 @@ mod tests {
             l1d_bytes: 65_536,
             l2_bytes: 4_194_304,
             cores_per_l2: 2,
+            threads_per_core: 2,
+            available_cores: 3,
             frame_workers: 3,
         }]));
         for (name, value) in [

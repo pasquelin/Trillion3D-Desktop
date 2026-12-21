@@ -32,6 +32,10 @@ fn mimalloc_huge_bytes() -> Option<u64> {
 
 #[test]
 fn the_installed_allocator_is_the_one_chosen() {
+    // Said by the constant of the line; the first one said stays, one allocator per process.
+    t3dd_alloc::say_installed_choice(ENGINE_ALLOCATOR);
+    t3dd_alloc::say_installed_choice(AllocatorChoice::System);
+    assert_eq!(t3dd_alloc::installed_choice(), AllocatorChoice::Auto);
     let Some(installed) = AllocatorChoice::Auto.resolve_for_this_target() else {
         panic!("`auto` has a build on every target");
     };

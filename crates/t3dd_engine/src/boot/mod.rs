@@ -49,14 +49,14 @@ use t3dd_settings::{
     Source, VersionOut, value_before_freeze,
 };
 use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET};
-use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
+use t3dd_topology::{CpuQuota, CpuTopology, EnergyState, read_energy_state, read_topology};
 use t3dd_user_folders::read_user_folders;
 
 use self::arguments::{Launched, project_folder, read_arguments};
 use self::error::EngineError;
 use self::facts::{
     HostFacts, UNREAD_DEVICE_CLASS, clock_resolution, given_topology, machine_facts,
-    read_topology_facts, topology_facts,
+    quota_topology_facts, read_topology_facts,
 };
 use self::files::{
     FilesRead, Reader, host_storage, out_of_the_session, session_path, set_aside_player_file,
@@ -547,6 +547,9 @@ struct Machine {
     memory: MachineMemoryFacts,
     topology: CpuTopology,
     given_topology: bool,
+    /// The quota of the process as the machine was read: levels given replace `topology` and say
+    /// nothing of it.
+    quota: Option<CpuQuota>,
     energy: EnergyState,
     facts: FactSet,
     /// Every fact the launch gave, by `--fact` and `setting.facts_override`.
@@ -573,6 +576,7 @@ fn read_machine(clock: &MonotonicClock, host: &HostFacts) -> Result<Machine, Eng
     let facts = machine_facts(&memory, &topology, &energy, &folders, resolution_ns, host);
     Ok(Machine {
         memory,
+        quota: topology.quota(),
         topology,
         given_topology: false,
         energy,
@@ -615,14 +619,24 @@ impl Machine {
     }
 
     /// Writes into the facts of the machine what `given`, taken, changes: the units the process
-    /// may use follow the levels given, and every fact given wins over what the levels give.
+    /// may use and the share of them the quota gives follow the levels given, and every fact given
+    /// wins over what the levels give.
     fn write_given(&mut self, given: &FactSet) {
         if self.given_topology {
-            topology_facts(&mut self.facts, &self.topology);
+            quota_topology_facts(&mut self.facts, &self.topology, self.quota);
         }
         for (name, value) in given.iter() {
             self.facts.set(name, value.clone());
         }
+    }
+
+    /// What a registry already made takes of `given`, facts taken after it: them, and what the
+    /// levels given change, every fact the launch gave winning over it.
+    fn facts_after(&self, mut given: FactSet) -> FactSet {
+        if self.given_topology {
+            quota_topology_facts(&mut given, &self.topology, self.quota);
+        }
+        over_given(given, &self.given)
     }
 }
 
@@ -980,11 +994,7 @@ fn freeze(
             .ok_or_else(|| error::fact(SettingsFileError::not_found(&path).to_string()))?;
         let given = facts_of_text(&text, &path, registry.decl_index())?;
         machine.take_given(&given)?;
-        let mut pushed = given;
-        if machine.given_topology {
-            topology_facts(&mut pushed, &machine.topology);
-        }
-        apply_facts(&mut registry, over_given(pushed, &machine.given));
+        apply_facts(&mut registry, machine.facts_after(given));
         steps.push(BootStep::FactsGiven);
     }
     let memory = memory_sets(&registry);
@@ -1787,9 +1797,76 @@ fn holder_name(kind: HostKind, profile: HostProfile) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{HostKind, HostProfile};
+    use t3dd_base::{HostKind, HostProfile, MonotonicClock, NameKey};
+    use t3dd_settings::fact_names::{CPU_AVAILABLE_TOTAL, CPU_LEVELS, CPU_QUOTA};
+    use t3dd_settings::{CpuLevel, FactSet, FactValue};
+    use t3dd_topology::{CpuQuota, CpuTopology, LevelDescription, TopologyDescription};
 
-    use super::{holder_name, project_name};
+    use super::{
+        HostFacts, Machine, facts::read_topology_facts, holder_name, project_name, read_machine,
+    };
+
+    /// Fixed (test): the quota of the machine of the test, 4 processors.
+    const FOUR_PROCESSORS: CpuQuota = CpuQuota {
+        runtime_us: 400_000,
+        period_us: 100_000,
+    };
+
+    /// The machine as the start reads it, with 16 units and a quota of 4 processors.
+    fn sixteen_units_and_a_quota() -> Machine {
+        let host = HostFacts {
+            kind: HostKind::Tool,
+            profile: HostProfile::Headless,
+            caller_may_wait: true,
+        };
+        let mut machine = read_machine(&MonotonicClock::start(), &host)
+            .unwrap_or_else(|refused| panic!("the machine is read: {refused}"));
+        let mut described =
+            TopologyDescription::of_levels(vec![LevelDescription::cores("all", 16)], 64, 4_096);
+        described.quota = Some(FOUR_PROCESSORS);
+        machine.topology = CpuTopology::from_description(&described)
+            .unwrap_or_else(|refused| panic!("the machine of the test: {refused}"));
+        machine.quota = machine.topology.quota();
+        read_topology_facts(&mut machine.facts, &machine.topology);
+        machine
+    }
+
+    /// Eight units given as one level.
+    fn eight_units() -> FactSet {
+        let level = CpuLevel {
+            name: NameKey::new("all").unwrap_or_else(|refused| panic!("a name: {refused:?}")),
+            available: 8,
+            max: 8,
+            l1d_bytes: 0,
+            l2_bytes: 0,
+            cores_per_l2: 0,
+            threads_per_core: 0,
+            available_cores: 0,
+            frame_workers: 0,
+        };
+        FactSet::new().with(CPU_LEVELS, FactValue::Levels(Box::new([level])))
+    }
+
+    /// The quota read stays the same processors on the levels given, by the command line as by a
+    /// file of facts: its share is of the units given; a share given by hand stays as given.
+    /// Fault seen failing: the share of the units read, half the processors of the quota.
+    #[test]
+    fn the_quota_is_a_share_of_the_units_given() {
+        let mut machine = sixteen_units_and_a_quota();
+        assert_eq!(machine.facts.get(CPU_QUOTA), &FactValue::Float(0.25));
+        let by_hand = eight_units().with(CPU_QUOTA, FactValue::Float(0.75));
+        for (given, share) in [(eight_units(), 0.5), (by_hand, 0.75)] {
+            machine
+                .take_given(&given)
+                .unwrap_or_else(|refused| panic!("the levels given: {refused}"));
+            machine.write_given(&given);
+            let after = machine.facts_after(given);
+            for facts in [&machine.facts, &after] {
+                assert_eq!(facts.get(CPU_AVAILABLE_TOTAL), &FactValue::Unsigned(8));
+                assert_eq!(facts.get(CPU_QUOTA), &FactValue::Float(share));
+            }
+        }
+    }
 
     /// The name of a folder that is no text is still a name: what is no text in it is replaced
     /// by the character of replacement, never an empty name.

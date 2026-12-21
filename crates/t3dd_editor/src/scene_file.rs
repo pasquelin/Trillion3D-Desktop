@@ -23,7 +23,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use t3dd_base::StableId;
-use t3dd_command::persist::{PersistOptions, replace_files};
+use t3dd_command::persist::{PersistOptions, landing_out_of, replace_files};
 use t3dd_command::{FileWrite, NativeFiles, PersistSync, StorageCalls, StoragePath, StorageRoot};
 use t3dd_ecs::{ComponentKey, ComponentSet, FrozenTypes, TypeRegistry, component_set};
 use t3dd_reflect::{Reflect, Reflected, value_as};
@@ -58,35 +58,21 @@ const BACKUPS_KEPT: u32 = 1;
 /// engine's documents will set it (`009-editeur`).
 const IDENTITY_NOT_SET: &str = "editor.identity_not_set";
 
-/// `path` lies in the folder `project` once every link is followed (none: no project, any path):
-/// the file itself when it exists, else its folder; refused (the command's `editor.outside_project`) otherwise, or
-/// when the folder of the project cannot be read.
+/// `path` lies in the folder `project` once every link is followed (none: no project, any path),
+/// as every write of the engine into a project asks it (`t3dd_command::persist::landing_out_of`);
+/// refused (the command's `editor.outside_project`) otherwise, or when the folder of the project
+/// cannot be read.
 pub(crate) fn within_project(path: &Path, project: Option<&Path>) -> Result<(), String> {
     let Some(project) = project else {
         return Ok(());
     };
-    let outside = || {
-        format!(
+    match landing_out_of(path, project) {
+        Ok(None) => Ok(()),
+        _ => Err(format!(
             "{}: {} lies out of the project",
             crate::command::codes::OUTSIDE_PROJECT.as_str(),
             path.display()
-        )
-    };
-    let root = std::fs::canonicalize(project).map_err(|_| outside())?;
-    let resolved = match std::fs::canonicalize(path) {
-        Ok(resolved) => resolved,
-        Err(_) => {
-            let folder = path.parent().ok_or_else(outside)?;
-            let name = path.file_name().ok_or_else(outside)?;
-            std::fs::canonicalize(folder)
-                .map_err(|_| outside())?
-                .join(name)
-        }
-    };
-    if resolved.starts_with(&root) {
-        Ok(())
-    } else {
-        Err(outside())
+        )),
     }
 }
 

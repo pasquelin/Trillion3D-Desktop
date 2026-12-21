@@ -798,6 +798,7 @@ fn run_engine(
     let mut engine = EngineBuilder::new(HostKind::Game, HostProfile::Headless)
         .arguments(arguments)
         .modules(modules, NO_MODULES, MARK)
+        .allocator(ENGINE_ALLOCATOR)
         .host_offer(ORDER, Box::new(Some(order)))
         .start()
         .map_err(|refused| error_text(&refused))?;

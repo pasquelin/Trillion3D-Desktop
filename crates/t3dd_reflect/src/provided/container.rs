@@ -3,6 +3,7 @@
 //! (`Reflected::starting`), unboxed.
 
 use super::resize_fixed;
+use crate::derive_support::made_from_or;
 use crate::desc::{FieldDesc, TypeDesc, ValueKind, copies_freely, holds_no_heap};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default, check_copy, heap_bytes_of, value_as};
@@ -92,7 +93,7 @@ impl<T: Reflected> Reflect for Option<T> {
                 value.set_from(inside)
             }
             None => {
-                *self = Some(T::from_reflected(inside).ok_or(missing)?);
+                *self = Some(made_from_or(inside, missing)?);
                 Ok(())
             }
         }
@@ -221,7 +222,7 @@ impl<T: Reflected> Reflect for Vec<T> {
     }
 
     fn push_item(&mut self, item: &dyn Reflect) -> Result<(), ReflectError> {
-        self.push(T::from_reflected(item).ok_or(ReflectError::TypeMismatch)?);
+        self.push(made_from_or(item, ReflectError::TypeMismatch)?);
         Ok(())
     }
 }

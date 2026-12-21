@@ -96,7 +96,7 @@ pub(crate) fn written(
     let masked_by = match &outcome.masked_by {
         Some((position, value)) => Some(format!(
             "{}: {}",
-            position_text(registry, *position),
+            position_text(registry, key, *position),
             texts.value(key, value)
         )),
         None => outweighed_by.clone(),
@@ -111,7 +111,7 @@ pub(crate) fn written(
                 .as_ref()
                 .map(|value| texts.value(key, value)),
             waits_for: outcome.pending.map(reload_text),
-            position: position_text(registry, outcome.position),
+            position: position_text(registry, key, outcome.position),
             limit,
             clamped: outcome.clamped,
             derived_reads,
@@ -213,7 +213,7 @@ pub(crate) fn write_plan(
         }
     }
     match &outcome.masked_by {
-        Some((position, _)) => changes.push(masked_line(registry, *position)),
+        Some((position, _)) => changes.push(masked_line(registry, key, *position)),
         None => changes.extend(left_lines(
             registry,
             &mut texts,
@@ -259,7 +259,7 @@ pub(crate) fn file_write_lines(
             return Vec::new();
         };
         return match left_of(registry, key, (name, value), source) {
-            Some(Left::Masked(position)) => vec![masked_line(registry, position)],
+            Some(Left::Masked(position)) => vec![masked_line(registry, key, position)],
             Some(Left::Leaves(after)) => {
                 left_lines(registry, texts, (key, crate::Address::Common), &after)
             }
@@ -295,9 +295,9 @@ pub(crate) fn file_write_lines(
         .outweighing_together(crate::registry::Ctx::Common, &posed)
         .into_iter();
     let mut lines = Vec::new();
-    for (_, left) in &left {
+    for (key, left) in &left {
         match left {
-            Left::Masked(position) => lines.push(masked_line(registry, *position)),
+            Left::Masked(position) => lines.push(masked_line(registry, *key, *position)),
             Left::Leaves(..) => {
                 if let Some(outweighing) = outweighed.next() {
                     lines.extend(outweighing_lines(registry, texts, &outweighing));
@@ -343,8 +343,8 @@ fn left_of(
 pub const MASKED_PLAN: &str = "masked by the ";
 
 /// The line of a plan that says a stronger position masks the value written.
-fn masked_line(registry: &SettingsRegistry, position: Position) -> String {
-    format!("{MASKED_PLAN}{}", position_text(registry, position))
+fn masked_line(registry: &SettingsRegistry, key: SettingKey, position: Position) -> String {
+    format!("{MASKED_PLAN}{}", position_text(registry, key, position))
 }
 
 /// The lines of a plan that say what other settings of its set do to `value`, the value of

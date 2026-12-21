@@ -8,7 +8,8 @@ use t3dd_profiling::{
     ZONE_TEXT_MAX_BYTES_MOST,
 };
 use t3dd_reflect::{
-    PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY_MAX, PATTERN_PROGRAM_CAPACITY_MIN, Reflect,
+    DEFAULT_PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY_MAX,
+    PATTERN_PROGRAM_CAPACITY_MIN, Reflect,
 };
 use t3dd_settings::{SettingSetDecl, Settings};
 
@@ -23,10 +24,11 @@ fn compiled(length: usize) -> u64 {
 #[settings(domain = "math", group = none)]
 pub struct MathSettings {
     /// Whether the maths give the same bits on every machine (the option `deterministic`).
-    #[setting(default = t3dd_math::DETERMINISTIC_BUILT, machine = none,
+    #[setting(default = false, machine = none,
               origin = "reasoning: speed unless the project asks the same results on every machine (DEC-136)",
               writer = author,
-              takes_effect = build(reason = "the option deterministic of t3dd_math chooses the code of the maths"))]
+              takes_effect = build(value = t3dd_math::DETERMINISTIC_BUILT,
+                                   reason = "the option deterministic of t3dd_math chooses the code of the maths"))]
     pub deterministic: bool,
 }
 
@@ -37,10 +39,11 @@ pub struct MathSettings {
 pub struct ReflectSettings {
     /// Whether the texts of the commands, the settings and the types are built in (the option
     /// `descriptions`).
-    #[setting(default = t3dd_reflect::DESCRIPTIONS_BUILT, machine = none,
+    #[setting(default = false, machine = none,
               origin = "reasoning: the texts serve a development or a test output; a shipped game is built without them",
               writer = author,
-              takes_effect = build(reason = "the option descriptions of t3dd_reflect builds the texts in"))]
+              takes_effect = build(value = t3dd_reflect::DESCRIPTIONS_BUILT,
+                                   reason = "the option descriptions of t3dd_reflect builds the texts in"))]
     pub descriptions: bool,
 }
 
@@ -51,10 +54,11 @@ pub struct ReflectSettings {
 pub struct PatternSettings {
     /// The instructions of one compiled pattern.
     #[reflect(range(PATTERN_PROGRAM_CAPACITY_MIN..=PATTERN_PROGRAM_CAPACITY_MAX), unit = "count(instructions)")]
-    #[setting(default = compiled(PATTERN_PROGRAM_CAPACITY), machine = none,
+    #[setting(default = DEFAULT_PATTERN_PROGRAM_CAPACITY, machine = none,
               origin = "reasoning: the patterns of the engine compile in a few dozen instructions",
               writer = author,
-              takes_effect = build(reason = "the derivation compiles each pattern when its crate compiles"))]
+              takes_effect = build(value = compiled(PATTERN_PROGRAM_CAPACITY),
+                                   reason = "the derivation compiles each pattern when its crate compiles"))]
     pub program_capacity: u64,
 }
 
@@ -64,41 +68,46 @@ pub struct PatternSettings {
 #[settings(domain = "profiling", group = none)]
 pub struct ProfilingSettings {
     /// Whether the client of the profiler is built (the option `instrumentation`).
-    #[setting(default = t3dd_profiling::INSTRUMENTED, machine = none,
+    #[setting(default = false, machine = none,
               origin = "reasoning: a figure is published from a build without instrumentation (DEC-094)",
               writer = author,
-              takes_effect = build(reason = "the option instrumentation builds the client of the profiler"))]
+              takes_effect = build(value = t3dd_profiling::INSTRUMENTED,
+                                   reason = "the option instrumentation builds the client of the profiler"))]
     pub instrumentation: bool,
 
     /// Whether it records only while a profiler is connected.
-    #[setting(default = t3dd_profiling::INSTRUMENTATION_ON_DEMAND_BUILT, machine = none,
+    #[setting(default = false, machine = none,
               origin = "reasoning: recording from the start shows the start; on demand costs nothing until connected",
               writer = author,
-              takes_effect = build(reason = "the option instrumentation-on-demand chooses when it records"))]
+              takes_effect = build(value = t3dd_profiling::INSTRUMENTATION_ON_DEMAND_BUILT,
+                                   reason = "the option instrumentation-on-demand chooses when it records"))]
     pub instrumentation_on_demand: bool,
 
     /// Whether the tracer of the platform is built.
-    #[setting(default = t3dd_profiling::SINK_PLATFORM_BUILT, machine = none,
+    #[setting(default = false, machine = none,
               origin = "reasoning: reserved for the tracer of each platform, compiled to nothing for now",
               writer = author,
-              takes_effect = build(reason = "the option sink-platform builds the tracer of the platform"))]
+              takes_effect = build(value = t3dd_profiling::SINK_PLATFORM_BUILT,
+                                   reason = "the option sink-platform builds the tracer of the platform"))]
     pub sink_platform: bool,
 
     /// The longest text a zone keeps; empty where the profiler is not built.
     #[reflect(range(ZONE_TEXT_MAX_BYTES_LEAST..=ZONE_TEXT_MAX_BYTES_MOST), unit = "bytes")]
-    #[setting(default = t3dd_profiling::ZONE_TEXT_MAX_BYTES_BUILT.map(compiled), machine = none,
+    #[setting(default = Some(t3dd_profiling::ZONE_TEXT_MAX_BYTES_DEFAULT), machine = none,
               origin = "reasoning: a short note, not a log: the context of a trace fits",
               writer = author,
-              takes_effect = build(reason = "the length of a text of a zone is compiled into the profiler"))]
+              takes_effect = build(value = t3dd_profiling::ZONE_TEXT_MAX_BYTES_BUILT.map(compiled),
+                                   reason = "the length of a text of a zone is compiled into the profiler"))]
     pub zone_text_max_bytes: Option<u64>,
 
     /// The frames of the call stack the client takes when a zone opens; empty where the
     /// profiler is not built.
     #[reflect(range(ZONE_CALL_STACK_DEPTH_LEAST..=ZONE_CALL_STACK_DEPTH_MOST), unit = "count(frames)")]
-    #[setting(default = t3dd_profiling::ZONE_CALL_STACK_DEPTH_BUILT.map(u64::from), machine = none,
+    #[setting(default = Some(t3dd_profiling::ZONE_CALL_STACK_DEPTH_DEFAULT), machine = none,
               origin = "reasoning: taking a call stack at the opening of a zone costs far more than the zone itself",
               writer = author,
-              takes_effect = build(reason = "the depth of the call stack of a zone is compiled into the profiler"))]
+              takes_effect = build(value = t3dd_profiling::ZONE_CALL_STACK_DEPTH_BUILT.map(u64::from),
+                                   reason = "the depth of the call stack of a zone is compiled into the profiler"))]
     pub zone_call_stack_depth: Option<u64>,
 }
 

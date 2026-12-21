@@ -160,7 +160,8 @@ pub struct SceneQuerySettings {
     #[setting(default = QUERY_ANCESTOR_WINDOW_DEFAULT, machine = none,
               origin = "reasoning: the hierarchy of a scene nearly always holds in 64 levels, so one walk up per path written, for four bytes of stack per ancestor",
               writer = author,
-              takes_effect = build(reason = "the window is the length of an array on the stack of a lookup"))]
+              takes_effect = build(value = QUERY_ANCESTOR_WINDOW_SETTING.value(),
+                                   reason = "the window is the length of an array on the stack of a lookup"))]
     pub ancestor_window: u64,
 }
 
@@ -291,7 +292,7 @@ mod tests {
         assert_eq!(QUERY_ANCESTOR_WINDOW_DEFAULT, 64);
         assert_eq!(
             settings.query.ancestor_window,
-            QUERY_ANCESTOR_WINDOW_DEFAULT
+            QUERY_ANCESTOR_WINDOW_SETTING.value()
         );
         // The window the walk of the ancestors reads is the value the build gave the setting.
         assert_eq!(
@@ -341,7 +342,9 @@ mod tests {
         );
         assert_eq!(
             value(&registry, SceneQuerySettings::ANCESTOR_WINDOW_NAME),
-            Some(SettingValue::Unsigned(QUERY_ANCESTOR_WINDOW_DEFAULT))
+            Some(SettingValue::Unsigned(
+                QUERY_ANCESTOR_WINDOW_SETTING.value()
+            ))
         );
         assert!(value(&registry, SceneIndexSettings::ROOTS_NAME).is_some());
         // The key the build names in its refusal is the name the derivation gives.

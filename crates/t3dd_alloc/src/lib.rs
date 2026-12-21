@@ -46,7 +46,10 @@ pub use account::{
     AccountStats, AccountsFull, MemoryAccount, account_events, accounts, declare_account,
     tagged_bytes,
 };
-pub use allocator::{AllocatorChoice, AllocatorInfo, InstalledAllocator, allocator_info};
+pub use allocator::{
+    AllocatorChoice, AllocatorInfo, InstalledAllocator, allocator_info, installed_choice,
+    say_installed_choice,
+};
 pub use arena::{ArenaStageReport, ArenaStats, ScratchVec, TaskScratch, WorkerArena};
 pub use budget::DeviceClass;
 pub use cache::{CACHE_ALIGNMENT_BYTES, CacheAligned};

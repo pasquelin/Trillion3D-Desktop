@@ -28,9 +28,12 @@ serde_json = { workspace = true }
 t3dd_command = { path = "../crates/t3dd_command" }
 # The search of a program in the path of the system, on every system, and, under Unix, the wait
 # for the end of a timed build without taking it back, its number its own while the stop signals
-# it: both written once in `t3dd_process_transport`; without its option `provider`, nothing more
+# it: both written once in `t3dd_process_transport`, as the whole tree of a timed build held, the
+# programs whose parent ended included (option `held`); without its option `provider`, nothing more
 # (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, amendment 74, point 13, and amendment 90, point 11).
-t3dd_process_transport = { path = "../crates/t3dd_process_transport", default-features = false }
+t3dd_process_transport = { path = "../crates/t3dd_process_transport", default-features = false, features = [
+    "held",
+] }
 t3dd_base = { path = "../crates/t3dd_base" }
 # The names of the format of a project, each written once by the tooling of a game project: the
 # features of development and of test, the ignore file of git
