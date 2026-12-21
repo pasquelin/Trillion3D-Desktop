@@ -1655,7 +1655,7 @@ fn remove_orphans(
         }
         let free = match storage.lock_is_free(&temp) {
             Ok(free) => free,
-            Err(failure) if failure.keeps_no_lock && no_lock == NoLockKept::WrittenUnlocked => true,
+            Err(failure) if no_lock.passes_over(&failure) => true,
             Err(failure) => return Err(io(failure)),
         };
         if free {
@@ -2145,6 +2145,14 @@ pub enum NoLockKept {
     WrittenUnlocked,
 }
 
+impl NoLockKept {
+    /// Whether `failure`, a lock refused, is passed over: the disk keeps no lock and the write is
+    /// declared for one.
+    fn passes_over(self, failure: &StorageError) -> bool {
+        failure.keeps_no_lock && self == Self::WrittenUnlocked
+    }
+}
+
 /// Writes `file` alone, keeping no copy, as [`replace_files`] writes it with `options`; on a disk
 /// that keeps no lock, as `no_lock` says (docs/design/commandes.md §3.4.1). `options` that keep
 /// copies are refused, nothing touched.
@@ -2263,7 +2271,7 @@ fn put_through(
                 String::from("another writer holds it"),
             ));
         }
-        Err(failure) if failure.keeps_no_lock && no_lock == NoLockKept::WrittenUnlocked => {
+        Err(failure) if no_lock.passes_over(&failure) => {
             // The disk keeps no lock, and the write is declared for one: its temporary written
             // without it.
             if let Err(failure) = storage.write(temp, file.bytes, sync) {
