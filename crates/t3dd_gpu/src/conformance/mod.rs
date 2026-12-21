@@ -37,6 +37,7 @@ mod sealed;
 mod service;
 pub(crate) mod surface;
 mod timelines;
+mod unrun;
 
 pub use no_adapter::NO_ADAPTER_AT_THE_FLOOR;
 pub use opening::{auto_adapter, open_auto_device};
@@ -45,6 +46,7 @@ pub use sealed::{
     TEST_SHADERS_VARIABLE, TRIANGLE_PUSH_BYTES,
 };
 pub use service::service_point;
+pub use unrun::unrun_pipeline;
 
 use core::cell::Cell;
 use core::time::Duration;
