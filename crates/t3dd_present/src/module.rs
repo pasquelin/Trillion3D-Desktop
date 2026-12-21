@@ -1391,11 +1391,7 @@ impl Life {
             || records
                 .iter()
                 .zip(&self.outputs)
-                .any(|(record, output)| {
-                    !Arc::ptr_eq(&record.shared, &output.shared)
-                        || record.graph != output.graph.as_ref().map(OutputGraph::id)
-                        || record.stage != output.stage
-                });
+                .any(|(record, output)| !output.is_as_read(record));
         // Or published anew: each word taken, so that the next look starts afresh.
         for output in &self.outputs {
             changed |= output.shared.take_republished();
@@ -1419,6 +1415,14 @@ impl Life {
 }
 
 impl Output {
+    /// Whether what a follower holds on to is as `record` says it: its shared state, its graph and
+    /// its stage.
+    fn is_as_read(&self, record: &OutputRecord) -> bool {
+        Arc::ptr_eq(&record.shared, &self.shared)
+            && record.graph == self.graph.as_ref().map(OutputGraph::id)
+            && record.stage == self.stage
+    }
+
     /// Whether its thread runs: started, not asked to stop.
     fn runs(&self) -> bool {
         self.thread.is_some() && self.stopping.is_none()
@@ -1802,6 +1806,38 @@ mod tests {
 
     fn window() -> WindowId {
         WindowId::from_raw(t3dd_base::test_support::handle_at(0))
+    }
+
+    /// The followers are asked once the stage of an output is answered, and once it is let go: a
+    /// record read before says another stage, whatever its surface does. Fault: the stage left out
+    /// of what is compared (a module inscribes its consumer only once the surface is published).
+    #[test]
+    fn a_stage_answered_or_let_go_is_told_to_the_followers() {
+        let scheduler = scheduler();
+        let mut output = running_output(&scheduler, window());
+        let read = |output: &Output| OutputRecord {
+            window: output.window,
+            shared: Arc::clone(&output.shared),
+            stage: output.stage,
+            graph: None,
+            graph_facts: None,
+            restarts: output.restarts,
+            failure: output.failure,
+            entry: Arc::clone(&output.entry),
+        };
+        let before = read(&output);
+        assert!(output.is_as_read(&before), "nothing changed yet");
+        let added = StageState::Added {
+            output: OutputId::from_raw(0),
+            generation: 1,
+        };
+        assert!(!output.stage_answered(added));
+        assert!(!output.is_as_read(&before), "the stage answered");
+        let answered = read(&output);
+        assert!(output.is_as_read(&answered), "read, nothing more to tell");
+        output.stage = None;
+        assert!(!output.is_as_read(&answered), "the stage let go");
+        assert!(stops(&output), "the thread stopped");
     }
 
     /// The board refuses the stage of an output whose thread started meanwhile: the output fails,
