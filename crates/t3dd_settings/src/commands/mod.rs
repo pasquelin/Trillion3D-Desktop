@@ -11,8 +11,8 @@
 //!   freeze is read at S2.
 //! - **The settings** `setting.*` the files and the profiles read (`FileSettings`,
 //!   `UserSettings`), declared by `declare_sets`.
-//! - **The topics** `setting.changed`, `setting.pending.changed`, `setting.file.changed`,
-//!   `setting.fact.changed`, emitted by the service at the end of a pass.
+//! - **The topics** `setting.changed`, `setting.origin.changed`, `setting.pending.changed`,
+//!   `setting.file.changed`, `setting.fact.changed`, emitted by the service at the end of a pass.
 //! - **The work** of `setting.schema.generate`, `setting.file.merge` and
 //!   `setting.file.migrate`, without the registry of commands.
 //! - **The commands** `setting.*` (`SETTING_COMMANDS`, with the topics), declared by the
@@ -79,7 +79,7 @@ pub use session::MASKED_PLAN;
 pub use set::commands::{AUTHOR_ERRORS, FILE_WRITE_ERRORS, LIST_ERRORS, READ_ERRORS};
 pub use set::{SETTING_COMMANDS, commands};
 pub use topics::{
-    EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED,
-    SettingChangedEvent, TOPICS, WaitMoment,
+    EventTarget, FACT_CHANGED, FILE_CHANGED, ORIGIN_CHANGED, PENDING_CHANGED, PendingChangedEvent,
+    SETTING_CHANGED, SettingChangedEvent, TOPICS, WaitMoment,
 };
 pub use work::{FileMerge, FileMigration, SchemaFile, merge_files, migrate_file, schema_file};

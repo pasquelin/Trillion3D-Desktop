@@ -43,8 +43,6 @@ pub(crate) enum Probe {
     DatedChangePop,
     /// A take of the lock of the overflow of the outbound queue to put an answer there.
     OverflowLock,
-    /// A sync of the entries of a folder of the disk.
-    FolderSync,
     /// A pass that puts the numbers a source started again after its last ones.
     RestartPass,
     /// The steps of a batch read, by node 1, for the documents they name while an undo is cut.
@@ -70,7 +68,6 @@ t3dd_base::define_choice_table!(pub(crate) Probe {
     RoomWordRead,
     DatedChangePop,
     OverflowLock,
-    FolderSync,
     RestartPass,
     WaitingBatchRead
 });

@@ -16,8 +16,8 @@ use t3dd_settings::{
 
 use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET};
 use crate::{builder, entry, file, file_origin, freeze, key, names, position, under};
-use t3dd_base::test_support::{allocations_of, name_key};
-use t3dd_settings::test_support::{ChainSettings, frees_counted, interned, session_write};
+use t3dd_base::test_support::{allocations_and_frees_of, allocations_of, name_key};
+use t3dd_settings::test_support::{ChainSettings, interned, session_write};
 
 /// A stride an authority imposes on a world, under a cap: a set with a check that the value
 /// imposed passes each round.
@@ -552,7 +552,7 @@ fn a_dry_run_of_a_text_copies_only_what_it_resolves_and_frees_nothing_in_the_tas
                 dry_run: true,
             }),
         );
-        let task = allocation_counter::measure(|| {
+        let (made, freed) = allocations_and_frees_of!(|| {
             registry.apply_batch(&mut batch, &mut out);
         });
         let refused = match &out.replies[..] {
@@ -565,8 +565,7 @@ fn a_dry_run_of_a_text_copies_only_what_it_resolves_and_frees_nothing_in_the_tas
             other => panic!("one dry run: {other:?}"),
         };
         out.free_released();
-        let freed = frees_counted(task.count_total, task.count_current);
-        (task.count_total, freed, refused)
+        (made, freed, refused)
     };
     // The first rounds make the buffers; the later ones reuse them.
     for round in 0..4 {
@@ -636,12 +635,11 @@ fn a_rule_of_another_kind_frees_nothing_in_the_task() {
                 SettingValue::Bool(round % 2 == 0),
             ),
         );
-        let task = allocation_counter::measure(|| {
+        let (_, freed) = allocations_and_frees_of!(|| {
             registry.apply_batch(&mut batch, &mut out);
         });
         out.free_released();
         if round > 2 {
-            let freed = frees_counted(task.count_total, task.count_current);
             assert_eq!(freed, 0, "round {round}: nothing freed in the task");
         }
     }

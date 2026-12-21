@@ -186,7 +186,7 @@ fn status_says_the_trial_of_a_new_form() {
         .image(id)
         .map_or(0, |image| image.number());
     let before = rig.state().graphs.graph_before(id, form, &compiler);
-    assert!(matches!(before, Ok(Some(_))));
+    assert!(matches!(before, Ok(crate::graphs::GraphBefore::Graph(_))));
     let stats: StatsResult = rig.call("render_graph.stats.read", &rig.args(""));
     assert_eq!(stats.counts.forms_rejected, 1);
 }

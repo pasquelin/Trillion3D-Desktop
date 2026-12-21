@@ -16,7 +16,7 @@ use std::sync::Arc;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, Nanos};
 use t3dd_command::EventPayload;
-use t3dd_ecs::{Resource, ResourceSet};
+use t3dd_ecs::{Resource, ResourceSet, RoomToFree};
 use t3dd_module::{
     BackgroundDone, BackgroundTicket, HeldResource, JobTraits, ModuleDeclarations,
     ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule, RunningModule, ServiceContext,
@@ -293,7 +293,7 @@ impl RunningModule for Running {
     /// The arenas of the transients past the forms in place are given back at the point of
     /// service this asks, with the world in hand: the trim of the memory of the card, under the
     /// scopes of the buffers and of everything.
-    fn trim(&mut self, scope: TrimScope, _report: &mut TrimReport) {
+    fn trim(&mut self, scope: TrimScope, _report: &mut TrimReport, _gone: &mut RoomToFree) {
         if scope.covers_buffers() {
             self.trim_asked = true;
             self.opener.request_service();

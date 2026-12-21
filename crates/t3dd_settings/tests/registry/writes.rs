@@ -11,10 +11,8 @@ use t3dd_settings::{
     prepare_source,
 };
 
-use t3dd_settings::test_support::frees_counted;
-
 use crate::{builder, dry_runs, file, freeze, key, prepared, run, set, value, write, write_in};
-use t3dd_base::test_support::name_key;
+use t3dd_base::test_support::{allocations_and_frees_of, name_key};
 
 #[test]
 fn identical_write_notifies_nobody() {
@@ -837,10 +835,9 @@ fn former_values_leave_to_be_freed_off_the_frame() {
             },
         );
         let mut version = None;
-        let counted = allocation_counter::measure(|| {
+        let (_, freed) = allocations_and_frees_of!(|| {
             version = registry.apply_batch(&mut batch, &mut out);
         });
-        let freed = frees_counted(counted.count_total, counted.count_current);
         if step >= 4 {
             assert_eq!(freed, 0, "batch {step}: the settings task frees nothing");
         }

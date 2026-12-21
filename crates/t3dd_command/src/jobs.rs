@@ -3955,7 +3955,7 @@ impl Registry {
             .decl(id)
             .ok_or_else(|| self.unknown(&checkpoint.command))?;
         envelope.command = Some(id);
-        envelope.args = Some(crate::gate::read_args(decl, &args)?);
+        envelope.args = Some(self.read_registered_args(decl, &args)?);
         envelope.result = Some((decl
             .result
             .default_value

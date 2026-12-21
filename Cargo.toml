@@ -133,8 +133,10 @@ tracy-client = { version = "0.19", default-features = false }
 # crate only comes into the tree through `rmcp`.
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 # `float_roundtrip`: a `f64` read back exactly, to its last digit (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md,
-# amendment 3, point 1).
-serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
+# amendment 3, point 1). `raw_value`: a place of a value written as the JSON it holds
+# (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.3.1);
+# only `t3dd_command` names `RawValue`; the option brings no other crate.
+serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip", "raw_value"] }
 # `io-std` comes with `rmcp` (its `transport-io` option); no other crate turns it on.
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync"] }
 mio = { version = "1.2.5", default-features = false, features = ["os-poll", "net", "os-ext"] }

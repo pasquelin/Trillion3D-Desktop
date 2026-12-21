@@ -10,7 +10,7 @@ use std::time::Instant;
 use t3dd_base::StableId;
 
 use crate::closing::{CloseLimits, of_saving};
-use crate::scene_file::{Answer, Job, RescueJob, Rescued, SceneFiles};
+use crate::scene_file::{Answer, CopyJob, Job, RescueJob, Rescued, RestoredFrom, SceneFiles};
 use crate::session::{SaveAsk, Session};
 
 /// Why a job was not given.
@@ -454,12 +454,12 @@ pub(crate) fn begin_rescue(
         }
     } else if let Some(done) = session.editor.rescue.done(unsaved && !forgotten) {
         asked = RescueAsked::Remove(done.copy.clone());
-        jobs.push(Job::RemoveRescue(Box::new(done)));
+        jobs.push(Job::RescueCopy(CopyJob::Remove(Box::new(done))));
     }
     let rescue = &mut session.editor.rescue;
     let kept = [rescue.restored.take(), rescue.offered.take()];
     let released = kept.into_iter().flatten().map(Box::new);
-    jobs.extend(released.map(Job::ReleaseRescue));
+    jobs.extend(released.map(|offer| Job::RescueCopy(CopyJob::Release(offer))));
     if jobs.is_empty() {
         return None;
     }
@@ -500,11 +500,11 @@ fn rescue_job(
         project: editor.scene.project.clone(),
         file: aimed.map(|refused| &refused.path).or(opened).cloned(),
         opened_from: opened.map(|file| (file.clone(), most_bytes)),
-        restored: editor
-            .rescue
-            .restored
-            .as_ref()
-            .map(|offer| (offer.copy.clone(), most_bytes)),
+        restored: editor.rescue.restored.as_ref().map(|offer| RestoredFrom {
+            copy: offer.copy.clone(),
+            most_bytes,
+            mark: offer.mark,
+        }),
     })))
 }
 
@@ -514,6 +514,7 @@ fn not_written(copy: PathBuf, why: String) -> RescueEnd {
         copy,
         partial: None,
         written: Err(why),
+        restored: None,
     })
 }
 

@@ -194,6 +194,12 @@ impl WorldBirths {
         }
     }
 
+    /// `frame.tracks.limit` reloaded while the loop runs: the asks of the births take it. Atomic
+    /// writes, nothing allocated.
+    pub(crate) fn tracks_limit(&self, limit: core::num::NonZeroUsize) {
+        self.asks.set_limit(limit);
+    }
+
     /// The lot of the main track takes what waits: the births a lot refused gave back, the birth
     /// prepared, the removals asked since (read only when `ModuleDemand::TRACKS` was raised, and
     /// a removal asked twice handed once). Off a step: the lists grow only with births and
@@ -206,7 +212,7 @@ impl WorldBirths {
     ) {
         if board.take(ModuleDemand::TRACKS) {
             let removals = &mut bundle.removals;
-            board.take_track_closes(self.asks.places(), &mut |track| {
+            board.take_track_closes(&mut |track| {
                 removals.push(TrackRemoval::new(track));
             });
         }

@@ -184,6 +184,15 @@ pub trait Reflected: Reflect + Sized {
         made.set_from(value).ok()?;
         Some(made)
     }
+
+    /// Why `value` makes no value of this type, once `from_reflected` gave `None`: the code a
+    /// field of this type would answer. By default, the refusal of the `set_from` of the
+    /// starting value; `None` without a starting value. A type without a starting value whose
+    /// `set_from` answers a precise code (a word out of range, a text that is not a key) gives
+    /// it here, so that a list or an optional value answers it too (`derive_support::made_from_or`).
+    fn refusal_of(value: &dyn Reflect) -> Option<ReflectError> {
+        Self::starting().and_then(|mut made| made.set_from(value).err())
+    }
 }
 
 /// The descriptor of `T`, as a function: what `FieldDesc::kind` points to.

@@ -1550,6 +1550,20 @@ impl LayoutsGuard<'_> {
         self.layout(archetype).map(ArchetypeLayout::used_chunks)
     }
 
+    /// The chunk that holds the row of rank `rank` in the order of the rows of `archetype`
+    /// (groups by key, then their rows), by its rank in that order, and the row in the chunk:
+    /// two searches in the partial sums of the groups, a logarithmic count of reads.
+    /// `NoSuchRow` at or past the rows of the archetype.
+    pub(crate) fn chunk_at_rank(
+        &self,
+        archetype: ArchetypeId,
+        rank: u32,
+    ) -> Result<(u32, u32), EcsError> {
+        self.layout(archetype)?
+            .chunk_at_rank(rank)
+            .ok_or(EcsError::NoSuchRow)
+    }
+
     /// The chunks of `archetype` in the order of its rows from the chunk of rank `first` in
     /// that order, with their count of rows, until `f` says to stop.
     pub(crate) fn chunks_from(

@@ -1489,51 +1489,86 @@ fn the_output_enters_its_first_image_without_content() {
     assert_eq!(entry(&second, true), next);
 }
 
-/// A pass that fails once its texture was replaced during the image loses the image without a
-/// blame; the same failure without a replacement blames the form. Fault seen failing: the
-/// publication not compared at the loss, a window being resized rejecting a form that is right.
-#[test]
-fn a_texture_replaced_during_the_image_blames_no_form() {
+/// A pass that fails by the code it holds.
+struct FailsBy(t3dd_base::ErrorCode);
+
+impl PassRecord for FailsBy {
+    fn record(
+        &self,
+        _ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        Err(RecordFault { code: self.0 })
+    }
+}
+
+/// How the images of a clear of a current texture end, its pass failing by `code`, `touched` or
+/// another cell of the form published again during each: the loss of each, then the row of those
+/// that blame the form.
+fn losses_of(code: t3dd_base::ErrorCode, touched: bool) -> (Vec<Option<ImageLoss>>, u32) {
+    use crate::current::{FirstEntry, TextureCell};
     let (_scheduler, device) = reference();
-    let cell = crate::current::TextureCell::new(crate::current::FirstEntry::AsDeclared);
-    cell.publish(Some(published(&device)));
     let mut builder = PassSetBuilder::new(crate::declare::ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("output"),
-        ImportedTexture::Current(cell.clone()),
-        Use::CopySource,
-        Use::CopySource,
-    );
-    let faults = Faults {
-        fault: Arc::new(core::sync::atomic::AtomicBool::new(true)),
-    };
-    clear_pass(&mut builder, "clear", out, Box::new(faults));
+    let cells = ["output", "other"].map(|name| {
+        let cell = TextureCell::new(FirstEntry::AsDeclared);
+        cell.publish(Some(published(&device)));
+        let current = ImportedTexture::Current(cell.clone());
+        let import =
+            builder.import_texture(name_key(name), current, Use::CopySource, Use::CopySource);
+        (cell, import)
+    });
+    let [(output, target), (other, beside)] = cells;
+    clear_pass(&mut builder, "clear", target, Box::new(FailsBy(code)));
+    clear_pass(&mut builder, "beside", beside, Box::new(Quiet));
     let outcome = OutputOutcome::new(LOST_IMAGES);
     let api = device.capabilities().profile().column;
     let image = image_under(
         &device,
         declared(builder),
-        &[vec![CURRENT]],
+        &[vec![CURRENT], vec![CURRENT]],
         Arc::default(),
         &small_input(api),
         outcome.clone(),
     );
-    for replaced in [true, true, true, false] {
-        open_upload_regions(&device);
-        assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
-        if replaced {
-            cell.publish(Some(published(&device)));
-        }
-        record_all(&image, &device);
-        assert_eq!(image.gather(), ExclusiveOutcome::EndRun);
-        let loss = if replaced {
-            ImageLoss::Retaken
-        } else {
-            ImageLoss::PassFault
-        };
-        assert_eq!(outcome.last().lost, Some(loss));
-        assert_eq!(outcome.lost_images(), u32::from(!replaced));
+    let losses = (0..3)
+        .map(|_| {
+            open_upload_regions(&device);
+            assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+            let replaced = if touched { &output } else { &other };
+            replaced.publish(Some(published(&device)));
+            record_all(&image, &device);
+            assert_eq!(image.gather(), ExclusiveOutcome::EndRun);
+            outcome.last().lost
+        })
+        .collect();
+    (losses, outcome.lost_images())
+}
+
+/// A pass whose texture was replaced during the image, and which the card refuses for an object
+/// gone, loses the image without a blame, however often. Fault seen failing: the publication
+/// not compared at the loss, a window being resized rejecting a form that is right.
+#[test]
+fn a_texture_replaced_during_the_image_blames_no_form() {
+    // Gone, or destroyed and waiting for the images that use it: the same to its owner.
+    for code in [
+        t3dd_gpu::codes::STALE_HANDLE,
+        t3dd_gpu::codes::USE_AFTER_DESTROY,
+    ] {
+        let passing = (vec![Some(ImageLoss::Retaken); 3], 0);
+        assert_eq!(losses_of(code, true), passing, "{code}");
     }
+}
+
+/// `a_publication_at_each_image_never_hides_a_fault`: a pass at fault blames its form though its
+/// owner publishes a texture at every image; so does an object gone when the texture replaced is
+/// one its pass does not touch. Fault seen failing: any fault taken for a replacement once a cell
+/// has a newer publication, the form at fault tried without end.
+#[test]
+fn a_publication_at_each_image_never_hides_a_fault() {
+    let blamed = (vec![Some(ImageLoss::PassFault); 3], 3);
+    assert_eq!(losses_of(crate::codes::UNKNOWN_RESOURCE, true), blamed);
+    assert_eq!(losses_of(t3dd_gpu::codes::STALE_HANDLE, false), blamed);
+    assert_eq!(losses_of(t3dd_gpu::codes::USE_AFTER_DESTROY, false), blamed);
 }
 
 /// What an image lost after its plan skipped, kept or recorded proves nothing: the next image

@@ -152,7 +152,7 @@ pub struct VcsSettings {
     #[setting(default = pattern_list(&[".t3dd/", "target/", "*.t3dd-writing"]),
               machine = none,
               origin = "reasoning: what is rebuilt or belongs to one person \
-                        (docs/design/core.md, amendment 14, point 8)",
+                        (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/015-core-reglages.md)",
               sources = "project", writer = author)]
     pub ignore_patterns: SettingList<String>,
 }

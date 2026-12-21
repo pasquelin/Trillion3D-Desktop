@@ -63,6 +63,7 @@ pub use output::{
     FrameLoad, ImageGroup, ImageReason, ImageReport, ImageRequest, LoadLimit, OutputId,
     OutputRedraw, OutputStage,
 };
+pub(crate) use port::COMPLETION_PORT;
 pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};
 pub use request::ImageRequestHandle;
 pub use service::{

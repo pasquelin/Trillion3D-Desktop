@@ -18,7 +18,9 @@ use t3dd_frame::commands::{
     FRAME_SET, FrameHistoryReadCommand, FramePauseCommand, FrameTrackDescribeCommand, HistoryPage,
     PauseResult, StatusBoard, TrackEntry,
 };
-use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackLot};
+use t3dd_frame::conductor::{
+    CycleReport, FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackLot,
+};
 use t3dd_frame::service::{
     CompiledTrackGraphs, ServiceGraph, ServicePlace, ServiceTemplate, ServiceVariant,
 };
@@ -526,6 +528,13 @@ impl Bench {
         let _ = self.rig.cycle(Nanos(self.now));
     }
 
+    /// One cycle at the time of the bench, without waiting for the lots out: that time and what
+    /// the cycle did, its deadline among it.
+    pub(super) fn cycle_report(&mut self) -> (Nanos, CycleReport) {
+        let now = Nanos(self.now);
+        (now, self.rig.cycle(now))
+    }
+
     /// Moves the time on by `steps` steps without playing them: the next cycle finds them all
     /// due at once.
     pub(super) fn leap(&mut self, steps: u64) {
@@ -604,6 +613,11 @@ impl Bench {
     /// What `frame.history.read` answers to `args`, or why it refused.
     pub(super) fn history(&self, args: &str) -> Result<HistoryPage, String> {
         t3dd_command::test_support::result_now(&self.status, FrameHistoryReadCommand::NAME, args)
+    }
+
+    /// The registry whose commands the boundaries of the tracks play.
+    pub(super) fn registry(&self) -> &Registry {
+        &self.registry
     }
 
     /// The steps `track` played.

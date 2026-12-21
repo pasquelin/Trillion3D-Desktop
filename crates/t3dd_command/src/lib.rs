@@ -103,6 +103,7 @@ mod schema;
 mod scripts;
 mod search;
 pub mod settings;
+mod value;
 
 #[cfg(feature = "paired-tracks")]
 mod pair_queue;
@@ -139,16 +140,17 @@ pub use commands::{
     NoResult, SESSION_INFO,
 };
 pub use context::{
-    CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx,
-    PlayCtx, WorldAccess, WorldRead, published, with_resource, with_resource_mut,
+    CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, LendRefusal, LentReads,
+    LentWorlds, ObserveCtx, PersistCtx, PlayCtx, WorldAccess, WorldRead, published, with_resource,
+    with_resource_mut,
 };
 pub use decl::{
     Applied, ApplyFn, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet,
     ControlFn, Deprecation, DestroyFn, EditFn, Effect, Ending, EndingAnswer, EndingDecl, Entry,
     EventWords, Example, ExternalFn, GateCheckFn, HandlerResult, JobFn, JobPriority, JobStep,
-    ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs, PlayFn, PlayInput,
-    PlayKind, PrepareFn, Prepared, Resumable, Scope, SystemSendable, TopicDecl, TypedCommand,
-    UndoKind, WhenModuleOff,
+    LENT_TRACKS_MOST, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs,
+    PlayFn, PlayInput, PlayKind, PrepareFn, Prepared, Resumable, Scope, SystemSendable, TopicDecl,
+    TypedCommand, UndoKind, WhenModuleOff,
 };
 pub use endpoint::{CallSource, Grants, KeyTaking, LocalSource, ReserveCounts};
 pub use envelope::{
@@ -211,6 +213,7 @@ pub use schema::{
 pub use scripts::{ExportArgs, ExportResult, ScriptReport, ScriptRunArgs, ScriptTiming};
 pub use search::{FIELDS, Hit, SHIPPED_SYNONYMS, SearchIndex, SynonymError, parse_synonyms};
 pub use settings::{BoundaryBudget, CommandSettingsChanged, CommandSettingsValues, PersistSync};
+pub use value::{ArgsText, VALUE_PATH_DETAIL, ValueText, read_value_json, write_value_json};
 
 /// The macros that declare commands, topics and their types: a crate that declares commands
 /// names this crate for them (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md, §4 and §3.3).

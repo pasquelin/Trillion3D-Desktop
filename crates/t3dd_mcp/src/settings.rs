@@ -276,7 +276,7 @@ fn default_pinned() -> SettingList<String> {
 /// The form of a name of `mcp.pinned`, said by its refusals.
 const PINNED_FORM: &str = "the name of a command: `domain.verb`, segments of `[a-z][a-z0-9_]*` \
 joined by dots, its last segment a verb of the closed list, within the segments and the length \
-the grammar of the names bounds (docs/design/commandes.md §9.3)";
+the grammar of the names bounds (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md §9.3)";
 
 /// The form of a name of `mcp.domains`, said by its refusals.
 const DOMAIN_FORM: &str = "a domain: the first segment of the name of a command, \

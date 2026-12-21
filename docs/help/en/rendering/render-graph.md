@@ -178,6 +178,9 @@ leaves. The graph before it keeps its memory until then.
   of the output.
 - A frame lost for a passing reason (the card had no room for it, an image replaced during the
   frame) does not count.
+- A frame the card did not run whole (an image or a buffer destroyed after the frame was recorded)
+  neither proves the new graph nor counts against it. The window keeps its last image, and the
+  next frame records everything again.
 - `render_graph.memory.trim` gives back the graph kept behind the one on trial: should the new
   one fail, the output fails.
 
@@ -187,7 +190,9 @@ the graphs rejected (`forms_rejected`).
 
 The owner of the output drives the exchange: `take_ready_graph` gives it the new graph,
 `graph_in_force` or `graph_refused` says what became of it, `form_proved` that a frame of it left,
-and `graph_before` asks for the graph before. `outcome_handle` gives how the last frame ended and
+and `graph_before` asks for the graph before: it gives that graph, or says that there is none
+(`NoFormBefore`: the output fails), that the new graph was rejected already (`AlreadyRejected`), or
+that the number is not the one of the graph on trial (`NotOnTrial`). `outcome_handle` gives how the last frame ended and
 `gives_up` whether to go back.
 
 ## During a loading

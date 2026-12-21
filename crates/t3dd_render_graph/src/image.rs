@@ -351,7 +351,7 @@ impl ImagePlan {
         }
     }
 
-    /// Forgets the inputs of every pass of `form`: the last image planned never left the graph,
+    /// Forgets the inputs of every pass: the last image planned never left the graph,
     /// so that what it recorded, took back or skipped as unchanged proves nothing.
     pub(crate) fn forget_all(&mut self) {
         self.last_inputs.fill(None);

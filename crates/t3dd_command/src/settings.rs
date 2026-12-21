@@ -144,6 +144,10 @@ pub mod defaults {
     /// each name inscribed, about 16 bytes a place (16 KiB at the default); the tooling inscribes 19
     /// commands, the tool `t3dd` a hundred at most: 1 024 is more than eight times both.
     pub const PROVIDER_COMMANDS_MAX: u32 = 1_024;
+    /// Setting default (command.value_max_bytes): a value of a component, of a resource or of
+    /// an event makes a few hundred bytes; 1 MiB leaves thousands of times that, and a heavier
+    /// datum is an asset.
+    pub const VALUE_MAX_BYTES: u64 = MIB;
     /// Setting default (confirmation.ttl_ms): the time a person reads a plan and answers.
     pub const CONFIRMATION_TTL_MS: u32 = 300_000;
     /// Setting default (confirmation.max_pending): a person decides a few requests at a time.
@@ -178,6 +182,10 @@ pub mod defaults {
     pub const PERSIST_LOCK_ATTEMPTS: u32 = 4;
     /// Setting default (script.stop_on_error): a replay stops at its first failure.
     pub const SCRIPT_STOP_ON_ERROR: bool = true;
+    /// Setting default (script.hold_max_ms): five seconds, as `frame.command.hold_stall_ms`:
+    /// the time a track waits for what may not come before it goes on; a replay whose job is
+    /// late by more than that gives its lines late, and says how many.
+    pub const SCRIPT_HOLD_MAX_MS: u32 = 5_000;
     /// Setting default (command.search.field_weights): name, summary, details, examples
     /// (BM25F): the name and the summary say what the command does.
     pub const SEARCH_FIELD_WEIGHTS: [f64; crate::search::FIELDS] = [2.0, 1.5, 1.0, 1.0];
@@ -262,6 +270,8 @@ pub mod names {
     pub const COMMAND_STOP_WAIT_MAX_MS: &str = "command.stop_wait_max_ms";
     /// `command.suggestions`.
     pub const COMMAND_SUGGESTIONS: &str = "command.suggestions";
+    /// `command.value_max_bytes`.
+    pub const COMMAND_VALUE_MAX_BYTES: &str = "command.value_max_bytes";
     /// `confirmation.max_pending`.
     pub const CONFIRMATION_MAX_PENDING: &str = "confirmation.max_pending";
     /// `confirmation.ttl_ms`.
@@ -308,6 +318,8 @@ pub mod names {
     pub const PERSIST_BACKUPS_KEPT: &str = "persist.backups_kept";
     /// `persist.lock_attempts`.
     pub const PERSIST_LOCK_ATTEMPTS: &str = "persist.lock_attempts";
+    /// `script.hold_max_ms`.
+    pub const SCRIPT_HOLD_MAX_MS: &str = "script.hold_max_ms";
     /// `session.args_log_bytes`.
     pub const SESSION_ARGS_LOG_BYTES: &str = "session.args_log_bytes";
     /// `session.calls_capacity`.
@@ -412,6 +424,10 @@ pub mod bounds {
     pub const GESTURE_MAX_DURATION_MS_LEAST: u32 = 1000;
     /// Setting bound (gesture.max_duration_ms): one day.
     pub const GESTURE_MAX_DURATION_MS_MOST: u32 = 86_400_000;
+    /// Setting bound (script.hold_max_ms): a track never waits for the line of a replay.
+    pub const SCRIPT_HOLD_MAX_MS_LEAST: u32 = 0;
+    /// Setting bound (script.hold_max_ms): one hour, as `frame.command.hold_stall_ms`.
+    pub const SCRIPT_HOLD_MAX_MS_MOST: u32 = 3_600_000;
     /// Setting bound (gesture.max_open): one gesture per track.
     pub const GESTURE_MAX_OPEN_LEAST: u32 = 1;
     /// Setting bound (gesture.max_open): the most gestures per track, the places the table of
@@ -517,6 +533,11 @@ pub mod bounds {
     /// more than two hundred times every command of the engine; past it, the table would cost
     /// without serving.
     pub const PROVIDER_COMMANDS_MAX_MOST: u32 = 65_536;
+    /// Setting bound (command.value_max_bytes): a value of a few fields, written by hand.
+    pub const VALUE_MAX_BYTES_LEAST: u64 = super::KIB;
+    /// Setting bound (command.value_max_bytes): past it, the text of one value would weigh as
+    /// much as an asset read whole, on the thread of the entry point.
+    pub const VALUE_MAX_BYTES_MOST: u64 = 64 * MIB;
     /// Setting bound (job.finished_kept): no end kept.
     pub const JOB_FINISHED_KEPT_LEAST: u32 = 0;
     /// Setting bound (job.finished_kept): the most ends kept.
@@ -714,6 +735,9 @@ pub struct CommandSettingsValues {
     /// `command.provider.commands_max`: the places of the table of the federated names, made at
     /// the first declaration of a provider.
     pub provider_commands_max: u32,
+    /// `command.value_max_bytes`: the most bytes of the JSON text of one place of a value
+    /// (`ValueText`, `ArgsText`), read by the gate for a command that has places only.
+    pub value_max_bytes: u64,
     /// `confirmation.ttl_ms`.
     pub confirmation_ttl_ms: u32,
     /// `confirmation.max_pending`.
@@ -753,6 +777,8 @@ pub struct CommandSettingsValues {
     pub job_checkpoint_dir: Option<PathBuf>,
     /// `script.stop_on_error`.
     pub script_stop_on_error: bool,
+    /// `script.hold_max_ms`.
+    pub script_hold_max_ms: u32,
     /// The settings of the search.
     pub search: SearchSettings,
 }
@@ -790,6 +816,7 @@ impl CommandSettingsValues {
             local_answers_capacity: defaults::LOCAL_ANSWERS_CAPACITY,
             provider_read_bytes_max: defaults::PROVIDER_READ_BYTES_MAX,
             provider_commands_max: defaults::PROVIDER_COMMANDS_MAX,
+            value_max_bytes: defaults::VALUE_MAX_BYTES,
             confirmation_ttl_ms: defaults::CONFIRMATION_TTL_MS,
             confirmation_max_pending: defaults::CONFIRMATION_MAX_PENDING,
             gesture_max_duration_ms: defaults::GESTURE_MAX_DURATION_MS,
@@ -813,6 +840,7 @@ impl CommandSettingsValues {
                 .map(|dir| dir.join(defaults::BACKUP_SUBDIR)),
             job_checkpoint_dir: user_data_dir.map(|dir| dir.join(defaults::CHECKPOINT_SUBDIR)),
             script_stop_on_error: defaults::SCRIPT_STOP_ON_ERROR,
+            script_hold_max_ms: defaults::SCRIPT_HOLD_MAX_MS,
             search: SearchSettings::default(),
         }
     }
@@ -984,6 +1012,12 @@ impl CommandSettingsValues {
                 wide(b::PROVIDER_COMMANDS_MAX_MOST),
             ),
             (
+                n::COMMAND_VALUE_MAX_BYTES,
+                self.value_max_bytes,
+                b::VALUE_MAX_BYTES_LEAST,
+                b::VALUE_MAX_BYTES_MOST,
+            ),
+            (
                 n::CONFIRMATION_TTL_MS,
                 wide(self.confirmation_ttl_ms),
                 wide(b::CONFIRMATION_TTL_MS_LEAST),
@@ -1060,6 +1094,12 @@ impl CommandSettingsValues {
                 wide(self.persist_lock_attempts),
                 wide(b::PERSIST_LOCK_ATTEMPTS_LEAST),
                 wide(b::PERSIST_LOCK_ATTEMPTS_MOST),
+            ),
+            (
+                n::SCRIPT_HOLD_MAX_MS,
+                wide(self.script_hold_max_ms),
+                wide(b::SCRIPT_HOLD_MAX_MS_LEAST),
+                wide(b::SCRIPT_HOLD_MAX_MS_MOST),
             ),
             (
                 n::COMMAND_SEARCH_SHORT_WORD_LETTERS,
@@ -1224,6 +1264,7 @@ impl CommandSettingsChanged {
             local_answers_capacity,
             provider_read_bytes_max,
             provider_commands_max,
+            value_max_bytes,
             confirmation_ttl_ms,
             confirmation_max_pending,
             gesture_max_duration_ms,
@@ -1242,6 +1283,7 @@ impl CommandSettingsChanged {
             persist_backup_dir,
             job_checkpoint_dir,
             script_stop_on_error,
+            script_hold_max_ms,
             search,
         } = before;
         [
@@ -1330,6 +1372,11 @@ impl CommandSettingsChanged {
             (
                 *provider_commands_max != after.provider_commands_max,
                 F::ProviderCommandsMax,
+            ),
+            (*value_max_bytes != after.value_max_bytes, F::ValueMaxBytes),
+            (
+                *script_hold_max_ms != after.script_hold_max_ms,
+                F::ScriptHoldMaxMs,
             ),
             (
                 *confirmation_ttl_ms != after.confirmation_ttl_ms,
@@ -1504,12 +1551,16 @@ pub enum SettingField {
     ProviderReadBytesMax,
     /// `command.provider.commands_max`.
     ProviderCommandsMax,
+    /// `script.hold_max_ms`.
+    ScriptHoldMaxMs,
+    /// `command.value_max_bytes`.
+    ValueMaxBytes,
 }
 
 impl SettingField {
     /// Fixed (structure): every field, in the order of its rank, one bit each in
     /// `CommandSettingsChanged`: the bits of `CommandSettingsChanged::ALL`.
-    pub const ALL: [SettingField; 45] = [
+    pub const ALL: [SettingField; 47] = [
         Self::InboundCapacity,
         Self::OutboundCapacity,
         Self::Suggestions,
@@ -1555,6 +1606,8 @@ impl SettingField {
         Self::LocalAnswersCapacity,
         Self::ProviderReadBytesMax,
         Self::ProviderCommandsMax,
+        Self::ScriptHoldMaxMs,
+        Self::ValueMaxBytes,
     ];
 }
 
@@ -1734,6 +1787,8 @@ pub(crate) struct LiveSettings {
     pub(crate) local_answers_capacity: AtomicU32,
     pub(crate) provider_read_bytes_max: AtomicU64,
     pub(crate) provider_commands_max: AtomicU32,
+    pub(crate) script_hold_max_ms: AtomicU32,
+    pub(crate) value_max_bytes: AtomicU64,
     pub(crate) confirmation_ttl_ms: AtomicU32,
     pub(crate) confirmation_max_pending: AtomicU32,
     pub(crate) gesture_max_duration_ms: AtomicU32,
@@ -1782,6 +1837,8 @@ impl LiveSettings {
             local_answers_capacity: AtomicU32::new(0),
             provider_read_bytes_max: AtomicU64::new(0),
             provider_commands_max: AtomicU32::new(0),
+            script_hold_max_ms: AtomicU32::new(0),
+            value_max_bytes: AtomicU64::new(0),
             confirmation_ttl_ms: AtomicU32::new(0),
             confirmation_max_pending: AtomicU32::new(0),
             gesture_max_duration_ms: AtomicU32::new(0),
@@ -1906,6 +1963,11 @@ impl LiveSettings {
                 values.provider_commands_max,
             ),
             (
+                F::ScriptHoldMaxMs,
+                &self.script_hold_max_ms,
+                values.script_hold_max_ms,
+            ),
+            (
                 F::ConfirmationTtlMs,
                 &self.confirmation_ttl_ms,
                 values.confirmation_ttl_ms,
@@ -1996,6 +2058,11 @@ impl LiveSettings {
                 F::ProviderReadBytesMax,
                 &self.provider_read_bytes_max,
                 values.provider_read_bytes_max,
+            ),
+            (
+                F::ValueMaxBytes,
+                &self.value_max_bytes,
+                values.value_max_bytes,
             ),
         ];
         for (field, word, value) in wide {
@@ -2170,6 +2237,8 @@ mod tests {
         (SettingField::ProviderCommandsMax, |v| {
             v.provider_commands_max += 1
         }),
+        (SettingField::ScriptHoldMaxMs, |v| v.script_hold_max_ms += 1),
+        (SettingField::ValueMaxBytes, |v| v.value_max_bytes += 1),
         (SettingField::ConfirmationTtlMs, |v| {
             v.confirmation_ttl_ms += 1
         }),
@@ -2270,7 +2339,9 @@ mod tests {
             F::LocalSourcesMax => F::LocalAnswersCapacity,
             F::LocalAnswersCapacity => F::ProviderReadBytesMax,
             F::ProviderReadBytesMax => F::ProviderCommandsMax,
-            F::ProviderCommandsMax => return None,
+            F::ProviderCommandsMax => F::ScriptHoldMaxMs,
+            F::ScriptHoldMaxMs => F::ValueMaxBytes,
+            F::ValueMaxBytes => return None,
         })
     }
 

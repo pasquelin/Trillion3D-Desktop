@@ -13,7 +13,7 @@
 //!   (`setting.list`, `setting.get`, the answers of its writes) and from `setting.pending.list` at
 //!   the opening and at `setting.pending.changed`: nothing more is asked at rest. Its whole
 //!   provenance ([`Origin`]) is asked once when the pointer rests on its mark
-//!   (`setting.source.list`), kept until its value moves.
+//!   (`setting.source.list`), kept until its value or its origin moves.
 //! - **What it says** is the window's own note first (a write masked, refused, a file changed on
 //!   the disk: they are born of a gesture), else the state of the value ([`StateNote`]): a reload
 //!   awaited, a module off, a limit. Words of the host (a value, a position, a file) are shown as

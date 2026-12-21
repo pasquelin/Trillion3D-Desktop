@@ -44,9 +44,9 @@ pub trait WithoutDefault<T> {
 
 impl<T> WithoutDefault<T> for DefaultProbe<T> {}
 
-/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the error by which
-/// a starting value of `T` refuses `value`; without a starting value, `NoDefault` for a composite
-/// or a container, `TypeMismatch` for a value read whole.
+/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the code
+/// `Reflected::refusal_of` gives; when it gives none, `NoDefault` for a composite or a container
+/// without a starting value, `TypeMismatch` for a value read whole.
 ///
 /// # Errors
 ///
@@ -66,11 +66,11 @@ pub fn made_from<T: Reflected>(value: &dyn Reflect) -> Result<T, ReflectError> {
     )
 }
 
-/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the error by which
-/// a starting value of `T` refuses `value`, as its own `set_from` says (a key of a cell whose
-/// coordinates are past its bits is `OutOfRange`), and `otherwise` for a type without a starting
-/// value. What a list and an optional value make their item with, so that an item refused answers
-/// the code a field of its type would.
+/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the code a field of
+/// `T` would answer, as `Reflected::refusal_of` says (a key of a cell whose coordinates are past
+/// its bits, or the word of an asset handle without a generation, is `OutOfRange`), and
+/// `otherwise` when the type says none. What a list and an optional value make their item with,
+/// so that an item refused answers the code a field of its type would.
 ///
 /// # Errors
 ///
@@ -79,11 +79,7 @@ pub fn made_from_or<T: Reflected>(
     value: &dyn Reflect,
     otherwise: ReflectError,
 ) -> Result<T, ReflectError> {
-    T::from_reflected(value).ok_or_else(|| {
-        T::starting()
-            .and_then(|mut made| made.set_from(value).err())
-            .unwrap_or(otherwise)
-    })
+    T::from_reflected(value).ok_or_else(|| T::refusal_of(value).unwrap_or(otherwise))
 }
 
 /// A bound of `range(a..=b)`, as written: an integer or a float.

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ErrorCode, ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_command::JobPriority;
+use t3dd_ecs::RoomToFree;
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_settings::commands::SettingsService;
@@ -1522,8 +1523,17 @@ impl ModuleHost {
     /// each module trimmed, it stops between two modules, keeps its place and says the trim
     /// left unfinished
     /// (`ModuleDemand::TRIM_LEFT`), which the next lot takes. A module stopped by node S3 of
-    /// the same lot is skipped. Whether every module was trimmed.
-    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport, end: Option<Nanos>) -> bool {
+    /// the same lot is skipped. What the modules give up goes into `gone`, freed by whoever
+    /// holds it, never here: node S5 hands it to a worker of the background
+    /// (`ServiceLoad::free_apart`); what a module that panicked left there goes too. Whether
+    /// every module was trimmed.
+    pub fn trim(
+        &mut self,
+        scope: TrimScope,
+        report: &mut TrimReport,
+        gone: &mut RoomToFree,
+        end: Option<Nanos>,
+    ) -> bool {
         self.board.take(super::ModuleDemand::TRIM_LEFT);
         let start = self.trim_cursor.min(self.modules.len());
         // The clock is read after a module trimmed only: a module off or absent costs a look.
@@ -1539,7 +1549,7 @@ impl ModuleHost {
                 && module.presence.is_present()
             {
                 trimmed = true;
-                if caught(|| running.trim(scope, report)).is_none() {
+                if caught(|| running.trim(scope, report, gone)).is_none() {
                     // Absent at once, so that its systems no longer play on what the panic
                     // left; torn down at the next pass of node S3, which has the world.
                     module.presence.set_absent();

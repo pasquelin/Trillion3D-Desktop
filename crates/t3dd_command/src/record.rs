@@ -967,8 +967,11 @@ impl Registry {
                 .saturating_add(placed.global_left)
         };
         let items = export_items(source.id(), &merged, &placed.starts, steps);
-        // The steps count from the first line written: an end whose call is not exported, or a
-        // call of a command no longer named, writes nothing.
+        // The steps count from the first line written, all on the steps of one track: those of
+        // `track`, its global commands on the main track counted there too, so that a replay
+        // counts them from the start of that track (docs/specs/P1-coeur-du-moteur/
+        // 007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md). An end
+        // whose call is not exported, or a call of a command no longer named, writes nothing.
         let mut first = None;
         // The line of the call of each invocation exported, for the end of its job.
         let mut lines_of: t3dd_collections::FastMap<InvocationId, usize> =
@@ -1359,7 +1362,9 @@ impl Registry {
                 crate::scripts::line_command(self, &call.name, call.provider.as_deref(), call.line)
                     .and_then(|command| {
                         if !command.federated {
-                            return crate::gate::read_args(command.decl, &call.args).map(drop);
+                            return self
+                                .read_registered_args(command.decl, &call.args)
+                                .map(drop);
                         }
                         let object = call.args.trim_start().starts_with('{')
                             && serde_json::from_str::<serde::de::IgnoredAny>(&call.args).is_ok();
@@ -1456,6 +1461,27 @@ struct Awaited {
     job: Option<JobId>,
 }
 
+/// The steps of a track other than the main one, for a replay at its recorded steps: the lines
+/// it paces count their steps from its own start, never from that of the main track
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+/// 005-commandes-la-porte-unique-et-l-enveloppe.md, « Le pas d'une ligne rejouée »).
+#[derive(Clone, Copy, Debug)]
+struct TrackPace {
+    /// The track.
+    track: TrackId,
+    /// The step it played next at the first line of the replay, moved by the pauses of the
+    /// replay; 0 for a track not open then, whose steps start at 0 once it opens.
+    start: u64,
+    /// The step it played next when the last pause of the replay began.
+    since: u64,
+    /// The step it played next when the answer that ended that pause was collected; `None` for
+    /// a call approved, given at the next `submit_due`.
+    at: Option<u64>,
+    /// The generation of its table its start was read in; `None` while it was not open. A
+    /// table born at its number since starts again at 0.
+    generation: Option<u64>,
+}
+
 /// A script being replayed, driven by its host at each step: calls given back to the queue
 /// of their track at their step, results collected, checkpoints checked. A line that waits
 /// for a person pauses it: nothing after it is given until the call approved is taken again
@@ -1466,6 +1492,10 @@ pub struct ScriptRun {
     script: Script,
     next: usize,
     start: Option<u64>,
+    /// The tracks other than the main one that pace a line, each once with its own start, read
+    /// at the first `submit_due` at its recorded steps. Empty, and never allocated, for a
+    /// replay whose lines are all paced by the main track.
+    paces: Vec<TrackPace>,
     /// The calls given and not answered; the line that waits for a person among them.
     waiting: Vec<Awaited>,
     /// The tracks it gave a game action to, each once with the generation of its table then:
@@ -1488,6 +1518,12 @@ pub struct ScriptRun {
     ended: Vec<(usize, Option<u64>)>,
     /// The ends of jobs that came earlier than their line of end: not held back, counted.
     ends_early: u32,
+    /// The call lines given once their step had begun on the track that paces them: they
+    /// applied late, counted.
+    lines_late: u32,
+    /// The rank in `script.lines` the look for the next dated line the main track paces starts
+    /// from (`main_hold`): never before `next`, so that each line is looked at once in a replay.
+    hold_from: usize,
     results: Vec<LineResult>,
     /// The results kept at most: those past it are counted, not kept.
     results_kept: usize,
@@ -1498,6 +1534,9 @@ pub struct ScriptRun {
     stopped: Option<CommandError>,
     stop_on_error: bool,
     asap: bool,
+    /// Whether its host holds the main track for it (`main_hold`): its first line then counts
+    /// from the first step no lot planned (`Registry::planned_next`).
+    holds_main: bool,
 }
 
 impl ScriptRun {
@@ -1517,6 +1556,7 @@ impl ScriptRun {
             script,
             next: 0,
             start: None,
+            paces: Vec::new(),
             waiting: Vec::new(),
             played_on: Vec::new(),
             person: None,
@@ -1525,6 +1565,8 @@ impl ScriptRun {
             now: 0,
             ended: Vec::new(),
             ends_early: 0,
+            lines_late: 0,
+            hold_from: 0,
             results: Vec::new(),
             results_kept: usize::MAX,
             results_dropped: 0,
@@ -1532,6 +1574,7 @@ impl ScriptRun {
             stopped: None,
             stop_on_error,
             asap: false,
+            holds_main: false,
         }
     }
 
@@ -1541,31 +1584,123 @@ impl ScriptRun {
         self
     }
 
+    /// Its host holds the main track at the step of its next line (`main_hold`), and holds it at
+    /// once before its first turn: the start of the main track is then the first step no lot
+    /// planned, past the steps a lot out may open before the first line comes. A host that does
+    /// not hold the track keeps the start at the step the track plays next.
+    pub fn holding_main(mut self) -> Self {
+        self.holds_main = true;
+        self
+    }
+
     /// Each call given as soon as the one before answered, not at its recorded step.
     pub fn asap(mut self) -> Self {
         self.asap = true;
         self
     }
 
-    /// The step at which the next line is due, counted as `submit_due` counts it; `None`
-    /// as soon as possible, while a line waits for a person or for the end of a job, or when
-    /// there is no line left.
-    pub fn next_due(&self) -> Option<u64> {
+    /// The track whose steps pace the next line and the step it is due at on that track,
+    /// counted as `submit_due` counts it; `None` as soon as possible, while a line waits for a
+    /// person or for the end of a job, or when there is no line left.
+    pub fn next_due(&self, registry: &Registry) -> Option<(TrackId, TickIndex)> {
         if self.asap || self.paused() {
             return None;
         }
-        self.next_line_due(self.start?)
+        // Before the first line, no track has a start: `None`.
+        self.next_line_due(registry)
+            .map(|(track, due)| (track, TickIndex(due)))
     }
 
-    /// The step the next line is due at for a replay started at `start`; `None` for a line
-    /// without a step, or when there is no line left.
-    fn next_line_due(&self, start: u64) -> Option<u64> {
-        let at = match self.script.lines.get(self.next)? {
-            ScriptLine::Call(call) => call.tick?,
-            ScriptLine::Checkpoint(checkpoint) => checkpoint.at,
-            ScriptLine::JobEnd(end) => end.at,
-        };
-        Some(start.saturating_add(at))
+    /// Whether the next `submit_due` reads the start of the main track afresh: the first turn at
+    /// its recorded steps, or the turn a pause ended at, once no line waits again. The host that holds the main track for
+    /// the replay holds it at once (`Registry::hold_for_replay`), before `submit_due` reads that
+    /// start: nothing held during the pause, a lot out may have planned past the step the track
+    /// plays next.
+    pub fn starts_now(&self) -> bool {
+        (self.start.is_none() || self.pause_ended.is_some())
+            && !self.asap
+            && self.holds_main
+            && !self.paused()
+    }
+
+    /// The step the host that drives the replay holds the main track at: the step of the next
+    /// dated line that track paces, whatever the track of the lines before it, so that no lot of
+    /// the main track opens that step before the line is given
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+    /// 005-commandes-la-porte-unique-et-l-enveloppe.md, « La piste principale attend la ligne de
+    /// son pas »). Counted from the start of the main track as the last `submit_due` left it:
+    /// a pause that ended since moves it later, never earlier, so the hold comes early at worst,
+    /// and the turn that wakes for it holds again further. `None` as soon as possible, before the
+    /// first line, while a line waits for a person or for the end of a job (the steps of the
+    /// lines after it are known once the answer comes), or when no dated line of the main track
+    /// is left. Each line is looked at once in a replay; nothing allocated.
+    pub fn main_hold(&mut self, registry: &Registry) -> Option<TickIndex> {
+        if self.asap || self.paused() {
+            return None;
+        }
+        let start = self.start?;
+        self.hold_from = self.hold_from.max(self.next);
+        while self.hold_from < self.script.lines.len() {
+            if let Some((track, at)) = self.line_step(registry, self.hold_from)
+                && track == TrackId::MAIN
+            {
+                return Some(TickIndex(start.saturating_add(at)));
+            }
+            self.hold_from += 1;
+        }
+        None
+    }
+
+    /// The track whose steps pace the line of rank `rank` and its step, relative to the start of
+    /// that track; `None` for a call without a step, or no such line. A checkpoint is paced by
+    /// the main track; a line of end by the track of the call it names.
+    fn line_step(&self, registry: &Registry, rank: usize) -> Option<(TrackId, u64)> {
+        match self.script.lines.get(rank)? {
+            ScriptLine::Call(call) => Some((pace_of(registry, call), call.tick?)),
+            ScriptLine::Checkpoint(checkpoint) => Some((TrackId::MAIN, checkpoint.at)),
+            ScriptLine::JobEnd(end) => {
+                let track = ScriptLine::call_rank(&self.script.lines, end.of)
+                    .and_then(|of| match &self.script.lines[of] {
+                        ScriptLine::Call(call) => Some(pace_of(registry, call)),
+                        _ => None,
+                    })
+                    .unwrap_or(TrackId::MAIN);
+                Some((track, end.at))
+            }
+        }
+    }
+
+    /// The start of `track`, not moved by a pause that ended; `None` before the first line, or
+    /// for a track that paces no line.
+    fn start_of(&self, track: TrackId) -> Option<u64> {
+        if track == TrackId::MAIN {
+            return self.start;
+        }
+        self.paces
+            .iter()
+            .find(|pace| pace.track == track)
+            .map(|pace| pace.start)
+    }
+
+    /// The track whose steps pace the next line and the step it is due at on that track, from
+    /// the start of that track not moved by a pause that ended; `None` for a line without a
+    /// step, or when there is no line left.
+    fn next_line_due(&self, registry: &Registry) -> Option<(TrackId, u64)> {
+        let (track, at) = self.line_step(registry, self.next)?;
+        Some((track, self.start_of(track)?.saturating_add(at)))
+    }
+
+    /// The step the next dated line the main track paces is due at, from the start of that track
+    /// not moved by a pause that ended; `None` before the first line, or when none is left. Read
+    /// once a pause ended alone, from where `main_hold` looks: nothing allocated.
+    fn next_main_due(&self, registry: &Registry) -> Option<u64> {
+        // Past `hold_from`: the lines `main_hold` passed are no dated lines of the main track.
+        let at = (self.hold_from.max(self.next)..self.script.lines.len()).find_map(|rank| {
+            self.line_step(registry, rank)
+                .filter(|(track, _)| *track == TrackId::MAIN)
+                .map(|(_, at)| at)
+        })?;
+        Some(self.start?.saturating_add(at))
     }
 
     /// Whether nothing is given now: stopped, or paused on a person or on the end of a job.
@@ -1573,36 +1708,221 @@ impl ScriptRun {
         self.stopped.is_some() || self.person.is_some() || self.end_wait.is_some()
     }
 
-    /// The step to give the lines at now (`submit_due`, `at_step`): the one the main track plays
-    /// next. On a main track that stands paused, a line recorded one step later is given too: the
-    /// pass that paused the track may have opened that step or not, as may the last step of a
+    /// The step to give the lines of the main track at now (`submit_due`, `at_step`), as
+    /// `step_now_on` reads it; 0 while the main track is not open.
+    pub fn step_now(&self, registry: &Registry) -> TickIndex {
+        self.step_now_on(registry, TrackId::MAIN)
+            .unwrap_or(TickIndex(0))
+    }
+
+    /// The step to give the lines `track` paces at now: the one that track plays next. On a
+    /// track that stands paused, a line recorded one step later is given too: the pass that
+    /// paused the track may have opened that step or not, as may the last step of a
     /// `frame.step`, and the line would otherwise wait for ever for a step the pause holds back.
     /// Only once no line before it is due nor awaits its answer, a job aside: a line before it may
     /// resume the track, and the step then comes by itself. Read again once answers are collected.
-    pub fn step_now(&self, registry: &Registry) -> TickIndex {
+    /// `None` while the track is not open.
+    pub fn step_now_on(&self, registry: &Registry, track: TrackId) -> Option<TickIndex> {
         use core::sync::atomic::Ordering;
-        let Some(inbound) = registry.track(TrackId::MAIN) else {
-            return TickIndex(0);
-        };
+        let inbound = registry.track(track)?;
         let next = inbound.next_tick.load(Ordering::Acquire);
         let after = next.saturating_add(1);
         let held_back = inbound.paused_past.load(Ordering::Acquire) == after
             && self
-                .start_at(next)
-                .and_then(|start| self.next_line_due(start))
+                .line_step(registry, self.next)
+                .filter(|(on, _)| *on == track)
+                .and_then(|(_, at)| {
+                    self.start_on(registry, track, next)
+                        .map(|start| start.saturating_add(at))
+                })
                 == Some(after)
             && self.waiting.iter().all(|awaited| awaited.job.is_some());
-        TickIndex(if held_back { after } else { next })
+        Some(TickIndex(if held_back { after } else { next }))
     }
 
-    /// The step the replay started at, as the lines given at `tick` count it: moved by the length
-    /// of a pause of the replay that ended. `None` before its first line.
-    fn start_at(&self, tick: u64) -> Option<u64> {
-        let start = self.start?;
-        let moved = self
-            .pause_ended
-            .map_or(0, |pause| pause.length(tick, self.next_line_due(start)));
-        Some(start.saturating_add(moved))
+    /// The step to give the next line at now, on the track that paces it, as `step_now_on`
+    /// reads it: the step of the main track when that track paces it, or no line is left. A host
+    /// that reads answers after its `submit_due` gives the lines again when this or `step_now`
+    /// changed: an answer may make a line due on a paused track, where no step comes.
+    pub fn step_now_of_next_line(&self, registry: &Registry) -> TickIndex {
+        let track = self
+            .line_step(registry, self.next)
+            .map_or(TrackId::MAIN, |(track, _)| track);
+        self.step_now_on(registry, track).unwrap_or(TickIndex(0))
+    }
+
+    /// The start of `track` as the lines given at its step `step` count it: moved by the length
+    /// of a pause of the replay that ended, counted on the steps of that track. `None` before
+    /// the first line, or for a track that paces no line.
+    fn start_on(&self, registry: &Registry, track: TrackId, step: u64) -> Option<u64> {
+        let start = self.start_of(track)?;
+        let Some(main_pause) = self.pause_ended else {
+            return Some(start);
+        };
+        let pause = if track == TrackId::MAIN {
+            main_pause
+        } else {
+            let pace = self.paces.iter().find(|pace| pace.track == track)?;
+            PauseEnded {
+                since: pace.since,
+                at: pace.at,
+            }
+        };
+        // For a host that holds the main track, the next line that track paces, whatever the
+        // track of the lines before it: none of its lines left falls before `step`, past the
+        // steps a lot out planned (`past_lots_out`), even when the answer came at once.
+        let due = if track == TrackId::MAIN && self.holds_main {
+            self.next_main_due(registry)
+        } else {
+            self.next_line_due(registry)
+                .filter(|(on, _)| *on == track)
+                .map(|(_, due)| due)
+        };
+        Some(start.saturating_add(pause.length(step, due)))
+    }
+
+    /// How many steps of `track` passed since its start, the main track at the step `tick` with
+    /// the start `start`; `None` for another track not open, whose lines are given at once,
+    /// undated: the gate answers them.
+    fn elapsed_on(
+        &self,
+        registry: &Registry,
+        track: TrackId,
+        (tick, start): (u64, u64),
+    ) -> Option<u64> {
+        if track == TrackId::MAIN {
+            return Some(tick.saturating_sub(start));
+        }
+        let step = self.step_now_on(registry, track)?;
+        Some(step.0.saturating_sub(self.start_of(track)?))
+    }
+
+    /// The step of `track` an answer collected now came at: for the main track, that of the
+    /// last `submit_due`, or the one its host said first (`at_step`); for another, the step it
+    /// plays next, read now. 0 for a track not open.
+    fn came_on(&self, registry: &Registry, track: TrackId) -> u64 {
+        if track == TrackId::MAIN {
+            return self.now;
+        }
+        self.step_now_on(registry, track).map_or(0, |step| step.0)
+    }
+
+    /// The tracks other than the main one that pace a call line of the script, each once, with
+    /// the step each plays next now: the start its lines count from. A track not open starts at
+    /// 0, the first step it plays once open.
+    fn paces_started(&self, registry: &Registry) -> Vec<TrackPace> {
+        let mut paces: Vec<TrackPace> = Vec::new();
+        for line in &self.script.lines {
+            let ScriptLine::Call(call) = line else {
+                continue;
+            };
+            let track = pace_of(registry, call);
+            if track == TrackId::MAIN || paces.iter().any(|pace| pace.track == track) {
+                continue;
+            }
+            // The generation first: a table born meanwhile set its step to 0 before its
+            // generation, so the step read after is of that generation or a later one, which
+            // `renew_paces` starts again at 0.
+            let generation = registry.track_generation(track);
+            let start = played_next(registry, track).unwrap_or(0);
+            paces.push(TrackPace {
+                track,
+                start,
+                since: start,
+                at: None,
+                generation,
+            });
+        }
+        paces
+    }
+
+    /// A table born at the number of another track since its start was read plays its steps
+    /// from 0: its lines count from 0, and a pause counts from 0 on it; an answer that ended a
+    /// pause on the table before held back none of its steps.
+    fn renew_paces(&mut self, registry: &Registry) {
+        for pace in &mut self.paces {
+            let generation = registry.track_generation(pace.track);
+            if generation.is_some() && generation != pace.generation {
+                pace.generation = generation;
+                pace.start = 0;
+                pace.since = 0;
+                pace.at = pace.at.map(|_| 0);
+            }
+        }
+    }
+
+    /// Whether `track` is open in the generation of its table the replay counts its steps in:
+    /// always for the main track; false for another track closed, or born again since.
+    pub fn paces_current_table(&self, registry: &Registry, track: TrackId) -> bool {
+        if track == TrackId::MAIN {
+            return true;
+        }
+        registry.track_generation(track).is_some_and(|generation| {
+            self.paces
+                .iter()
+                .any(|pace| pace.track == track && pace.generation == Some(generation))
+        })
+    }
+
+    /// A pause of the replay begins: each other track keeps the step it plays next, which the
+    /// pause counts from on its steps.
+    fn pause_begins(&mut self, registry: &Registry) {
+        for pace in &mut self.paces {
+            pace.since = played_next(registry, pace.track).unwrap_or(pace.start);
+        }
+    }
+
+    /// The pause of the replay ends, by an answer (`answered`) or by a call approved: each other
+    /// track keeps the step the answer came at on its steps. A table born during the pause is
+    /// taken first (`renew_paces`), so that the step of the answer, read on it, is never taken
+    /// for a step of the table before.
+    fn pause_ends(&mut self, registry: &Registry, answered: bool) {
+        self.renew_paces(registry);
+        for rank in 0..self.paces.len() {
+            let track = self.paces[rank].track;
+            self.paces[rank].at = answered.then(|| self.came_on(registry, track));
+        }
+    }
+
+    /// The start of `track` moved by the length of the pause that ended, counted on its own
+    /// steps up to the step it plays next: never the step held back for a line on a track
+    /// paused (`step_now_on`), which no step of the track reaches. The one rule of every track,
+    /// the main one included. A track not open counts up to `not_open`; `None` there, before
+    /// the first line, or for a track that paces no line. For a host that holds the main track,
+    /// the pause of that track counts past the steps a lot out planned (`past_lots_out`).
+    fn start_after_pause(
+        &self,
+        registry: &Registry,
+        track: TrackId,
+        not_open: Option<u64>,
+    ) -> Option<u64> {
+        let step = played_next(registry, track).or(not_open)?;
+        self.start_on(registry, track, self.past_lots_out(registry, track, step))
+    }
+
+    /// `step`, or, for a host that holds the main track, the first step no lot planned when a lot
+    /// out planned further (`Registry::planned_next`): that lot may open its steps before the
+    /// line comes. Any other track, or a host that holds nothing: `step`.
+    fn past_lots_out(&self, registry: &Registry, track: TrackId, step: u64) -> u64 {
+        if track == TrackId::MAIN && self.holds_main {
+            step.max(registry.planned_next(track))
+        } else {
+            step
+        }
+    }
+
+    /// Moves the start of each other track by the length of the pause that ended
+    /// (`start_after_pause`), before the main track's start moves; a track not open keeps it.
+    fn move_paces(&mut self, registry: &Registry) {
+        if self.pause_ended.is_none() {
+            return;
+        }
+        for rank in 0..self.paces.len() {
+            let track = self.paces[rank].track;
+            if let Some(start) = self.start_after_pause(registry, track, None) {
+                self.paces[rank].start = start;
+            }
+        }
     }
 
     /// Whether calls given are waiting for their answer.
@@ -1616,11 +1936,13 @@ impl ScriptRun {
             .map_err(|error| built(codes::INVALID_ARGUMENTS, error.to_string()))
     }
 
-    /// Gives the calls due at `tick`, the step the main track plays next, to the queues of
-    /// their tracks: a game action of the main track is dated at its step, so a step already
-    /// played gives it late. Stops at a checkpoint due, which the host checks with `check`.
-    /// Nothing while a line waits for a person, or a line of end for the end of its job; the
-    /// steps that pause lasted do not count, the lines after it keep their recorded spacing.
+    /// Gives the calls due to the queues of their tracks: a line of the main track is due at
+    /// `tick`, the step the main track plays next; a line another track paces is due at the
+    /// step that track plays next, read here (`step_now_on`). Each line is dated at its step on
+    /// the track that paces it, so a step already played gives a game action late. Stops at a
+    /// checkpoint due, which the host checks with `check`. Nothing while a line waits for a
+    /// person, or a line of end for the end of its job; the steps that pause lasted on each
+    /// track do not count, the lines after it keep their recorded spacing.
     pub fn submit_due(
         &mut self,
         registry: &Registry,
@@ -1634,8 +1956,17 @@ impl ScriptRun {
             // Its first step, at its recorded steps: the lines of end it will read. As soon as
             // possible, it reads none.
             self.ended = ended_named(&self.script);
+            self.paces = self.paces_started(registry);
         }
-        let start = self.start_at(tick.0).unwrap_or(tick.0);
+        self.renew_paces(registry);
+        self.move_paces(registry);
+        // The main track not open (or not driven through the registry) counts the pause up to
+        // `tick`. Its first line starts at `tick`; for a host that holds the track, past the
+        // steps a lot out planned already (`Registry::planned_next`): that lot may open them
+        // before the line comes, and the host holds the track from the first step no lot planned.
+        let start = self
+            .start_after_pause(registry, TrackId::MAIN, Some(tick.0))
+            .unwrap_or_else(|| self.past_lots_out(registry, TrackId::MAIN, tick.0));
         self.start = Some(start);
         self.pause_ended = None;
         let elapsed = tick.0.saturating_sub(start);
@@ -1659,17 +1990,27 @@ impl ScriptRun {
                     return None;
                 }
                 ScriptLine::JobEnd(end) => {
+                    let at = end.at;
+                    let track = self
+                        .line_step(registry, rank)
+                        .map_or(TrackId::MAIN, |(track, _)| track);
                     // As soon as possible, the line after a job waited for its end already.
-                    if !self.asap && end.at > elapsed {
+                    if !self.asap
+                        && self
+                            .elapsed_on(registry, track, (tick.0, start))
+                            .is_some_and(|elapsed| at > elapsed)
+                    {
                         return None;
                     }
-                    let (of, due) = (self.call_rank(end.of), start.saturating_add(end.at));
+                    let from = self.start_of(track).unwrap_or(start);
+                    let (of, due) = (self.call_rank(end.of), from.saturating_add(at));
                     self.next += 1;
                     if self.asap {
                         continue;
                     }
                     if self.waiting.iter().any(|awaited| Some(awaited.rank) == of) {
                         self.end_wait = of.map(|of| EndWait { of, since: tick.0 });
+                        self.pause_begins(registry);
                         return None;
                     }
                     // Its end came before the step it was recorded at: not held back, said.
@@ -1680,13 +2021,31 @@ impl ScriptRun {
                     }
                 }
                 ScriptLine::Call(call) => {
+                    let pace = pace_of(registry, call);
+                    // The steps of the track that paces it; `None` as soon as possible, or for
+                    // another track not open.
+                    let elapsed_on = if self.asap {
+                        None
+                    } else {
+                        self.elapsed_on(registry, pace, (tick.0, start))
+                    };
                     let early = if self.asap {
                         !self.waiting.is_empty()
                     } else {
-                        call.tick.is_some_and(|at| at > elapsed)
+                        call.tick
+                            .zip(elapsed_on)
+                            .is_some_and(|(at, elapsed)| at > elapsed)
                     };
                     if early {
                         return None;
+                    }
+                    // Its step begun already on the track that paces it: given late, counted.
+                    if call
+                        .tick
+                        .zip(elapsed_on)
+                        .is_some_and(|(at, elapsed)| at < elapsed)
+                    {
+                        self.lines_late = self.lines_late.saturating_add(1);
                     }
                     self.next += 1;
                     let track = TrackId::from_raw(call.track);
@@ -1711,21 +2070,18 @@ impl ScriptRun {
                         continue;
                     }
                     let mut request = CallRequest::json(&call.name, &call.args).on(track);
-                    // At its recorded steps, a line of the main track is dated at its step
-                    // (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+                    // At its recorded steps, a line is dated at its step on the track that
+                    // paces it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
                     // 005-commandes-la-porte-unique-et-l-enveloppe.md, and
                     // 008-commandes-les-commandes-de-jeu-une-estamp.md of the same folder): a
                     // game action aims there whatever the step the track plays when it is
-                    // given. The main track paces the script: a line of another track carries
-                    // no date, given at its step of the main track, and takes the next step of
-                    // its own track. When its track runs at another pace than the main track,
-                    // the steps that separated its lines are not kept. As soon as possible, a
-                    // line has no step.
-                    if !self.asap
-                        && track == TrackId::MAIN
+                    // given. Each track counts its steps from its own start. A line of another
+                    // track not open carries no date. As soon as possible, a line has no step.
+                    if elapsed_on.is_some()
                         && let Some(at) = call.tick
+                        && let Some(from) = self.start_of(pace)
                     {
-                        request = request.at(DateTarget::Tick(TickIndex(start.saturating_add(at))));
+                        request = request.at(DateTarget::Tick(TickIndex(from.saturating_add(at))));
                     }
                     request.recorded = call.stamp.map(|stamp| RecordedStamp {
                         source: SourceId::replay(self.source.id().run, stamp.source),
@@ -1761,6 +2117,7 @@ impl ScriptRun {
                                     line,
                                     since: tick.0,
                                 });
+                                self.pause_begins(registry);
                                 return None;
                             }
                             self.collect_line(registry, &envelope, rank);
@@ -1833,7 +2190,7 @@ impl ScriptRun {
             .as_ref()
             .is_some_and(|wait| wait.invocation == envelope.invocation)
         {
-            self.end_pause(Some(self.now));
+            self.end_pause(registry, true);
         }
         if answer_to_come(envelope) {
             if let Some(job) = envelope.job {
@@ -1848,12 +2205,16 @@ impl ScriptRun {
                 since: wait.since,
                 at: Some(self.now),
             });
+            self.pause_ends(registry, true);
         } else if awaited.job.is_some()
             && !self.asap
             && let Some(named) = self.ended_of(awaited.rank)
         {
-            // A line of end to come names it: when its end came.
-            self.ended[named].1 = Some(self.now);
+            // A line of end to come names it: when its end came, on the track that paces it.
+            let track = self
+                .line_step(registry, awaited.rank)
+                .map_or(TrackId::MAIN, |(track, _)| track);
+            self.ended[named].1 = Some(self.came_on(registry, track));
         }
         self.collect_line(registry, envelope, awaited.rank);
         true
@@ -1869,7 +2230,7 @@ impl ScriptRun {
         }
         let mut answered = Vec::new();
         if registry.service_confirmations(&mut self.source, &mut answered) {
-            self.end_pause(None);
+            self.end_pause(registry, false);
         }
         for mut envelope in answered {
             let_go_own_wait(&mut self.source, &mut envelope);
@@ -1988,14 +2349,16 @@ impl ScriptRun {
         }
     }
 
-    /// The pause on a person ends, by an answer that came at the step `at` or by the call
-    /// approved taken again: the next `submit_due` moves the start by its length.
-    fn end_pause(&mut self, at: Option<u64>) {
+    /// The pause on a person ends, by an answer (`answered`), which came at the step of the
+    /// last `submit_due` or `at_step`, or by the call approved taken again: the next
+    /// `submit_due` moves the start of each track by its length on that track.
+    fn end_pause(&mut self, registry: &Registry, answered: bool) {
         if let Some(wait) = self.person.take() {
             self.pause_ended = Some(PauseEnded {
                 since: wait.since,
-                at,
+                at: answered.then_some(self.now),
             });
+            self.pause_ends(registry, answered);
         }
     }
 
@@ -2047,6 +2410,13 @@ impl ScriptRun {
         self.differs
     }
 
+    /// The call lines given once their step had begun on the track that paces them: they
+    /// applied late. At least that many: a step a lot planned and did not open yet counts as
+    /// not begun.
+    pub fn lines_late(&self) -> u32 {
+        self.lines_late
+    }
+
     /// The ends of jobs that came at an earlier step than their line of end: not held back,
     /// counted (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3).
     pub fn ends_early(&self) -> u32 {
@@ -2062,6 +2432,31 @@ impl ScriptRun {
     pub fn origin(&self) -> CallOrigin {
         CallOrigin::Script
     }
+}
+
+/// The step `track` plays next, as its boundary counts it; `None` while it is not open.
+fn played_next(registry: &Registry, track: TrackId) -> Option<u64> {
+    registry.track(track).map(|inbound| {
+        inbound
+            .next_tick
+            .load(core::sync::atomic::Ordering::Acquire)
+    })
+}
+
+/// The track whose steps pace the call line `call`: the main one for a global command of the
+/// host, applied at node S2 on the steps of the main track whatever the track the line names;
+/// the track of the line otherwise. A line of the main track looks nothing up: the main track
+/// paces it either way.
+fn pace_of(registry: &Registry, call: &ScriptCall) -> TrackId {
+    let track = TrackId::from_raw(call.track);
+    if track == TrackId::MAIN {
+        return track;
+    }
+    let global = registry
+        .find(&call.name)
+        .and_then(|id| registry.decl(id))
+        .is_some_and(|decl| decl.scope == crate::decl::Scope::Global);
+    if global { TrackId::MAIN } else { track }
 }
 
 /// The call lines of `script` a line of end names, by rank, in that order, none of their ends
@@ -2313,8 +2708,10 @@ mod tests {
         }
         assert!(run.is_done());
         assert_eq!(track.world.value, 3);
-        // Nothing kept while it ran; at its end, nothing owed, nothing in the queue of the track.
+        // Nothing kept while it ran, no pace of another track; at its end, nothing owed,
+        // nothing in the queue of the track.
         assert_eq!(run.played_on.capacity(), 0);
+        assert_eq!(run.paces.capacity(), 0);
         run.end(&registry);
         assert_eq!(registry.scripts.owed_count(), 0);
         let inbound = registry.track(TrackId::MAIN).ok_or("the track")?;

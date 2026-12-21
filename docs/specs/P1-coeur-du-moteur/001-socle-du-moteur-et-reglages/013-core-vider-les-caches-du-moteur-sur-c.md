@@ -27,7 +27,13 @@ threads, ni message aux abonnés).
     service, au point de service de la frontière de frame ; la façade possède chaque
     `RunningModule` et le prête au lot, qui l'appelle par `&mut`. Le module rend ce qu'il garde : blocs libres de ses pools
     (`release_free_blocks`), capacité de ses `RetainedVec` au-delà de leur longueur ou de
-    leur plus haut niveau récent (`release_capacity`), ses caches propres ;
+    leur plus haut niveau récent (`release_capacity`), ses caches propres. **Il ne libère
+    rien lui-même** (issue 51) : il pose chaque bloc qu'il rend, entier, dans la place à
+    libérer que le lot lui prête (`gone: &mut RoomToFree`, le type de `t3dd_ecs` que le monde
+    emploie déjà, sans second type). Le nœud des modules la confie au lot
+    (`ServiceLoad::free_apart`), qui la joint à la tâche que S5 a faite ; un ouvrier du fond
+    libère le tout après le lot. Une valeur dont la destruction fait tourner du code est
+    détruite dans `trim`, jamais posée là ;
   - les **arènes** appartiennent à la boucle de leur worker : la façade incrémente un
     numéro de demande (`trim_requested_epoch`, une valeur atomique) ; chaque worker le lit
     une fois par étape, à sa remise à zéro, et ramène alors son arène à son plus haut niveau
@@ -177,6 +183,12 @@ threads, ni message aux abonnés).
   lecture), pour tenir son plus haut niveau.
 - Les compteurs existent dans tous les builds, livré compris (EX-7). Le tas global non
   étiqueté se lit par différence avec le résident.
+- Un nom déjà déclaré se retrouve en une seule recherche, sans parcourir les étiquettes.
+  L'index des noms vit sous le verrou des déclarations, hors de l'image. Il prend la table de
+  hachage de la bibliothèque standard, car `t3dd_collections` dépend de `t3dd_alloc`. L'essai
+  `a_declaration_reads_no_name_of_the_declared_tags` le prouve : il compte les lectures du nom
+  d'une étiquette. Le champ `name` n'est lu qu'à un seul endroit, `TagCounters::name()`, et c'est
+  là que le compteur est placé ; une seconde lecture du champ échapperait au compteur.
 
 Ce que ce suivi ne fait pas, et pourquoi : il ne compte pas chaque allocation du tas global
 par étiquette. Il le faudrait pour attribuer une allocation isolée ; ce serait une

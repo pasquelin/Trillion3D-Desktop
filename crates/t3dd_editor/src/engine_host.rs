@@ -41,7 +41,7 @@ use t3dd_engine::{
 use t3dd_module::{InitialState, PresentModule};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
-use t3dd_settings::commands::{FILE_CHANGED, PENDING_CHANGED, SETTING_CHANGED};
+use t3dd_settings::commands::{FILE_CHANGED, ORIGIN_CHANGED, PENDING_CHANGED, SETTING_CHANGED};
 
 use crate::engine_settings::FollowBox;
 
@@ -62,8 +62,9 @@ pub(crate) const EDITOR_PROGRAM: ProgramCommands = ProgramCommands {
 
 /// Fixed (structure): the topics the window follows: what an agent, a terminal or a file read again changes while it
 /// is open.
-pub(crate) const FOLLOWED_TOPICS: [&str; 5] = [
+pub(crate) const FOLLOWED_TOPICS: [&str; 6] = [
     SETTING_CHANGED_TOPIC,
+    ORIGIN_CHANGED.name,
     SETTING_PENDING_TOPIC,
     FILE_CHANGED.name,
     MODULE_TOPICS[0],
@@ -779,6 +780,8 @@ pub(crate) struct EngineHostLink {
     subscription: Option<SubscriptionId>,
     /// The topic `setting.changed`: the one whose events carry a value of a setting.
     changed: Option<TopicId>,
+    /// The topic `setting.origin.changed`: a value stayed, where it comes from moved.
+    origin: Option<TopicId>,
     /// The topic `setting.pending.changed`: a value began or ceased to wait for a reload.
     pending: Option<TopicId>,
     /// The topics that say a module was turned on or off.
@@ -833,6 +836,7 @@ impl EngineHostLink {
             .collect();
         let subscription = commands.subscribe(source.id(), &topics);
         let changed = commands.topic(SETTING_CHANGED_TOPIC);
+        let origin = commands.topic(ORIGIN_CHANGED.name);
         let pending = commands.topic(SETTING_PENDING_TOPIC);
         let modules = MODULE_TOPICS.map(|name| commands.topic(name));
         Ok(Self {
@@ -840,6 +844,7 @@ impl EngineHostLink {
             source: Some(source),
             subscription,
             changed,
+            origin,
             pending,
             modules,
             schema: None,
@@ -1049,6 +1054,12 @@ impl EngineHostLink {
     /// The topic `setting.changed`, by its number: an event of another topic carries no value.
     pub(crate) fn changed_topic(&self) -> Option<TopicId> {
         self.changed
+    }
+
+    /// The topic `setting.origin.changed`, by its number: its events carry the words of
+    /// `setting.changed`, without a value.
+    pub(crate) fn origin_topic(&self) -> Option<TopicId> {
+        self.origin
     }
 
     /// The topic `setting.pending.changed`, by its number.

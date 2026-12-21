@@ -450,6 +450,21 @@ pub fn spare_envelope_bytes() -> usize {
         .saturating_add(crate::envelope::key_room_bytes())
 }
 
+/// Holds `track` at the step `hold` as a replay of `script.run` does, or no more (`None`),
+/// without a replay: what a test of the loop poses to see its lots stop there
+/// (`Registry::plan_steps`). The loop is woken when the hold rose or went. Nothing for a track
+/// whose place was never opened.
+pub fn hold_for_replay(
+    registry: &Registry,
+    track: t3dd_base::TrackId,
+    hold: Option<t3dd_base::TickIndex>,
+) {
+    let hold = hold.map_or(crate::registry::NO_REPLAY_HOLD, |hold| hold.0);
+    if registry.swap_replay_hold(track, hold) {
+        registry.wake_service_now();
+    }
+}
+
 /// The invocation of a call that waits: an answer at once fails the test, with its envelope.
 #[track_caller]
 pub fn queued(ticket: CallTicket) -> crate::InvocationId {
@@ -1345,6 +1360,36 @@ impl SentCommandSink for CountingSink<'_> {
             Status::Pending => self.pending += 1,
         }
     }
+}
+
+std::thread_local! {
+    /// The folders whose entries the native files synced on this thread, in order
+    /// ([`folders_synced_count`], [`folders_synced_since`]).
+    static FOLDERS_SYNCED: core::cell::RefCell<Vec<std::path::PathBuf>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes that the native files synced the entries of `folder` on this thread.
+pub(crate) fn note_folder_synced(folder: &std::path::Path) {
+    FOLDERS_SYNCED.with(|synced| synced.borrow_mut().push(folder.to_path_buf()));
+}
+
+/// How many folders the native files synced the entries of on this thread since its start: the
+/// mark [`folders_synced_since`] takes.
+pub fn folders_synced_count() -> usize {
+    FOLDERS_SYNCED.with(|synced| synced.borrow().len())
+}
+
+/// The folders whose entries the native files synced on this thread after the `mark`-th one, in
+/// order: what a test of another crate sees of a sync that no operation of a disk asks, such as
+/// the entry of a folder a write makes, synced in the folder that holds it.
+pub fn folders_synced_since(mark: usize) -> Vec<std::path::PathBuf> {
+    FOLDERS_SYNCED.with(|synced| {
+        synced
+            .borrow()
+            .get(mark..)
+            .map_or_else(Vec::new, <[_]>::to_vec)
+    })
 }
 
 #[cfg(test)]
