@@ -149,10 +149,16 @@ impl TrialRuns {
 
     /// The launch of this test binary in the role `role`, the process named `name`.
     fn launch(&self, role: &str, name: &str) -> ToolLaunch {
+        self.launch_in(role, &self.dir.0, name)
+    }
+
+    /// The launch of this test binary in the role `role`, the process named `name`, its role
+    /// played in `dir`; its folder and its outputs stay in the folder of the trial.
+    fn launch_in(&self, role: &str, dir: &std::path::Path, name: &str) -> ToolLaunch {
         ToolLaunch {
             program: std::env::current_exe().unwrap_or_default(),
             folder: self.dir.0.clone(),
-            args: role_words(role, &self.dir.0, name),
+            args: role_words(role, dir, name),
             env: Vec::new(),
             outputs: RunOutputs::Files {
                 stdout: self.dir.0.join(format!("{name}.out")),
@@ -173,9 +179,7 @@ impl TrialRuns {
     fn start_apart(&self, role: &str, name: &str) -> Outcome<(ToolRunId, std::path::PathBuf)> {
         let apart = self.dir.0.join(name);
         std::fs::create_dir_all(&apart)?;
-        let mut launch = self.launch(role, name);
-        launch.args = role_words(role, &apart, name);
-        Ok((self.runs.start(launch)?, apart))
+        Ok((self.runs.start(self.launch_in(role, &apart, name))?, apart))
     }
 
     /// Waits for the end of `run`, taking the ends after each wake.
