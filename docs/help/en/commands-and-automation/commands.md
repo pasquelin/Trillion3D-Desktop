@@ -115,7 +115,7 @@ With `"atomic": true`, the batch is all or nothing, so it refuses what it could 
 command, and `history.undo`, `history.redo`, `history.clear` or `history.restore`. Without it, an undo
 or a redo too large for one step of the engine is refused as a step of the batch, before it changes
 anything; the `message` of the failed step says so. Call `history.undo` or `history.redo` alone
-instead: it then goes on over several steps. A short undo stays a step of the batch.
+instead: it then goes on over several steps. A short undo stays a step of the batch. An undo said to be short that never ends also fails after `history.max_slices` slices (`history.step_failed`), and it leaves its document half done.
 
 An edit that may take several steps of the engine is refused the same way, in every batch, before
 it changes anything; an `atomic` batch that holds one is refused before its first step. Call it
