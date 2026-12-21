@@ -516,7 +516,8 @@ impl FrameSlot {
     }
 
     /// Adds the steps of `newer`, which comes after this one, after its own
-    /// (`FrameRing::joinable`), in their order, and leaves `newer` empty: buffers exchanged, no value copied. Off the steps.
+    /// (`FrameRing::joinable`), in their order, and leaves `newer` empty: buffers exchanged, no
+    /// value copied. Off the steps.
     /// An index or a vector of lanes too short takes one of `room`, which the launch of the lots
     /// made (`FrameRing::ready_joins`): it grows only when `room` has none.
     fn join(&mut self, newer: &mut Self, room: &mut JoinRoom) {
