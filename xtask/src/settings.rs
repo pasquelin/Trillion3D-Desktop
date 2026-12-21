@@ -918,7 +918,9 @@ pub struct ChangedCratesSettings {
                   String::from("deny.toml"),
                   String::from(".cargo"),
                   String::from(".config"),
+                  String::from(".gitattributes"),
                   String::from(".github"),
+                  String::from(".gitignore"),
                   String::from("tools"),
                   String::from("xtask"),
                   String::from("rust-toolchain"),
@@ -928,7 +930,7 @@ pub struct ChangedCratesSettings {
                   String::from("clippy.toml"),
                   String::from(".clippy.toml"),
               ]), machine = none,
-              origin = "reasoning: the decision of the maintainer of 2026-12-21 (AGENTS.md, « Contrôle par changement »): the root manifest, the lock, deny.toml, .cargo/, tools/, xtask/, the toolchain; with them what every crate reads the same way, the configuration of the test runner (.config/) and of the formatter and of the lints, and the workflow of the CI (.github/), which names the steps and the versions of their tools and which the tests of the tooling read",
+              origin = "reasoning: the decision of the maintainer of 2026-12-21 (AGENTS.md, « Contrôle par changement »): the root manifest, the lock, deny.toml, .cargo/, tools/, xtask/, the toolchain; with them what every crate reads the same way, the configuration of the test runner (.config/) and of the formatter and of the lints, the workflow of the CI (.github/), which names the steps and the versions of their tools and which the tests of the tooling read, and the rules of git on the files (.gitignore, .gitattributes), which the tests of the conformity read",
               sources = "project, session", writer = author)]
     pub common_paths: SettingList<String>,
 
@@ -946,9 +948,10 @@ pub struct ChangedCratesSettings {
                   String::from("docs xtask"),
                   String::from("crates xtask"),
                   String::from("examples xtask"),
+                  String::from("bench xtask"),
                   String::from("crates t3dd_editor"),
               ]), machine = none,
-              origin = "reasoning: read in the code on 2026-12-21: the tests of t3dd_mcp and of t3dd_settings read their pages of docs/help, and those of t3dd_settings every file of settings of the repository (git ls-files of **/settings/**/*.toml and *.json); those of xtask read the manifests and the code of every member (the guards of the features, of the crate graph, of the maths) and the specs and rules the manifests name; the guards of t3dd_editor read the sources and the manifests of every crate",
+              origin = "reasoning: read in the code on 2026-12-21: the tests of t3dd_mcp and of t3dd_settings read their pages of docs/help, and those of t3dd_settings every file of settings of the repository (git ls-files of **/settings/**/*.toml and *.json); those of xtask read the manifests and the code of every member (the guards of the features, of the crate graph, of the maths), the code of every bench of bench/ (the guard of the benches left out of the values in code) and the specs and rules the manifests name; the guards of t3dd_editor read the sources and the manifests of every crate",
               sources = "project, session", writer = author)]
     pub read_by: SettingList<String>,
 }

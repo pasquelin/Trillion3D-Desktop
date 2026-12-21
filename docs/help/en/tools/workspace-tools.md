@@ -161,8 +161,8 @@ format = "t3dd.settings.v1"
 | `dev.check.shell` | the bash that runs `tools/check.sh` | `auto` | `1` to `4096` characters | project, session |
 | `dev.check.tail_lines` | the last lines of each step `dev.check.run` keeps | `20` | `0` to `4294967295` | project, session |
 | `dev.changed_crates.base_branch` | the branch `dev.changed_crates.list` reads a change from when the call names no base: what differs between the last commit this branch and `HEAD` share and the working tree | `develop` | `1` to `4096` characters | project, session |
-| `dev.changed_crates.common_paths` | the paths common to every crate, each a file or a folder named whole: a change to one of them makes the check by change the full check. A path absent today stays, so that the file a lot adds is common at once | `["Cargo.toml","Cargo.lock","deny.toml",".cargo",".config",".github","tools","xtask","rust-toolchain","rust-toolchain.toml","rustfmt.toml",".rustfmt.toml","clippy.toml",".clippy.toml"]` | `1` to `256` items | project, session |
-| `dev.changed_crates.read_by` | the files outside a crate that the tests of a crate read at run time, each entry `<path> <member>`: a change under the path, or matching it when it holds a `*` (`*` within a part, `**` for any number of parts), touches that member too. What a crate compiles or embeds from elsewhere by a literal path is read in its code, never listed here; a member that no longer exists is refused | `["docs/help t3dd_mcp","docs/help t3dd_settings","**/settings/**/*.toml t3dd_settings","**/settings/**/*.json t3dd_settings","docs xtask","crates xtask","examples xtask","crates t3dd_editor"]` | `0` to `256` items | project, session |
+| `dev.changed_crates.common_paths` | the paths common to every crate, each a file or a folder named whole: a change to one of them makes the check by change the full check. A path absent today stays, so that the file a lot adds is common at once | `["Cargo.toml","Cargo.lock","deny.toml",".cargo",".config",".gitattributes",".github",".gitignore","tools","xtask","rust-toolchain","rust-toolchain.toml","rustfmt.toml",".rustfmt.toml","clippy.toml",".clippy.toml"]` | `1` to `256` items | project, session |
+| `dev.changed_crates.read_by` | the files outside a crate that the tests of a crate read at run time, each entry `<path> <member>`: a change under the path, or matching it when it holds a `*` (`*` within a part, `**` for any number of parts), touches that member too. What a crate compiles or embeds from elsewhere by a literal path is read in its code, never listed here; a member that no longer exists is refused | `["docs/help t3dd_mcp","docs/help t3dd_settings","**/settings/**/*.toml t3dd_settings","**/settings/**/*.json t3dd_settings","docs xtask","crates xtask","examples xtask","bench xtask","crates t3dd_editor"]` | `0` to `256` items | project, session |
 
 `<date>` in a folder stands for the date of the call, in UTC, so that each call writes a folder
 of its own. `dev.bench.load_limit_percent` takes `auto`, in any source, for its rule. The
@@ -1964,8 +1964,8 @@ branch of the setting `dev.changed_crates.base_branch` (`develop`), given as `ba
 Then each file:
 
 - under a path of `dev.changed_crates.common_paths` (the root manifest, the lock, `deny.toml`,
-  `.cargo/`, `.config/`, `.github/`, `tools/`, `xtask/`, the toolchain, the files of the
-  formatter and of the lints) reaches every crate: `everything` is set, and `reason` names the file and its path;
+  `.cargo/`, `.config/`, `.github/`, `.gitignore`, `.gitattributes`, `tools/`, `xtask/`, the
+  toolchain, the files of the formatter and of the lints) reaches every crate: `everything` is set, and `reason` names the file and its path;
 - under the folder of a member of the workspace touches that member, the deepest one when
   members nest;
 - under the path of an entry of `dev.changed_crates.read_by`, or matching it when the path
@@ -2363,7 +2363,7 @@ is read since `--base <commit>`, by default since the last commit `HEAD` shares 
 | What the change holds | What runs |
 |-----------------------|-----------|
 | a file common to every crate (`dev.changed_crates.common_paths`) | the full check, the file named |
-| files of some crates | `clippy`, `clippy-all-features`, `test`, `doc`, `release`, `test-optimized` and `settings-coverage` on the crates touched and every crate that depends on one of them, tests included; `test-all-features` on the same crates but `xtask`; the features of the crates reached |
+| files of some crates | `clippy`, `clippy-all-features`, `test`, `doc`, `release` and `test-optimized` on the crates touched and every crate that depends on one of them, tests included; `test-all-features` on the same crates but `xtask`; the features of the crates reached only (a feature of a crate they depend on, not reached, stays off: the full check of each night turns it on); `settings-coverage` on the whole workspace |
 | — | `settings-no-default`, `profiling-full`, `command-parity`, `bridge-alloc` and `sealed-draw` when one of their crates is reached; `shipped-build` when a crate reached builds a program |
 | no file of a crate | none of the steps above |
 

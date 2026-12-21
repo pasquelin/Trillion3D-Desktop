@@ -272,9 +272,10 @@ fn resolved(path: &Path) -> Option<PathBuf> {
 /// The files outside its own folder that a member of `workspace` compiles or embeds, by a literal
 /// path of `#[path]`, `include!`, `include_str!` or `include_bytes!` in its Rust files, each as an
 /// entry `<file> <member>`. A path is read from the folder of the file that writes it, as the
-/// compiler reads those of the macros and of a `#[path]` outside an inline module; a path read
-/// otherwise only touches one member more, never one less. The files of a member inside another
-/// are its own. Read in the code at each call: a borrowing added is seen at once.
+/// compiler reads those of the macros and of a `#[path]` outside an inline module; a `#[path]`
+/// inside an inline module, or under `cfg_attr`, is not read (the repository has none). The files
+/// of a member inside another are its own. Read in the code at each call: a borrowing added is
+/// seen at once.
 pub fn borrowed_by(workspace: &Workspace) -> Result<Vec<ReadBy>> {
     let folders: HashSet<&Path> = workspace.members().iter().map(Member::directory).collect();
     let mut borrowed: BTreeSet<(String, String)> = BTreeSet::new();
@@ -655,6 +656,8 @@ mod tests {
             ("crates/t3dd_alloc/src/lib.rs", "xtask"),
             ("docs/specs/a.md", "xtask"),
             ("docs/regles/04-stack-imposee.md", "xtask"),
+            // The guard of the values in code walks the code of every bench of bench/.
+            ("bench/prep-ecs/src/main.rs", "xtask"),
         ] {
             let reached = reached_here(&[file])?;
             assert!(
@@ -666,6 +669,8 @@ mod tests {
         }
         // The workflow of the CI names the steps and the versions of the tools: the full check.
         assert_eq!(reached_here(&[".github/workflows/ci.yml"])?, None);
+        // The tests of the conformity read the rules of git on the files.
+        assert_eq!(reached_here(&[".gitignore"])?, None);
         Ok(())
     }
 

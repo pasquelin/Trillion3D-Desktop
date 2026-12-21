@@ -13,3 +13,10 @@ slow-timeout = { period = "30s" }
 final-status-level = "slow"
 # What a test that failed wrote, as it fails and again at the end.
 failure-output = "immediate-final"
+
+# The programs of tests that open real windows on the main thread, without the standard harness:
+# each of their tests runs alone, as when `cargo test` ran one program at a time. Run beside
+# other tests, two windows could take the focus or the screen from each other.
+[[profile.default.overrides]]
+filter = 'binary(=surface_on_main) | binary(=presents_alone) | binary(=surface) | binary(=window_buttons) | binary(=winit_wait) | binary(=winit_child_view) | binary(=stale_layer_image)'
+threads-required = "num-test-threads"
