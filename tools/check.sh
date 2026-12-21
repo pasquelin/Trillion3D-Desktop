@@ -877,6 +877,10 @@ step_reached() {
             skip_reason="no crate reached builds a program"
             return 1 ;;
         test-all-features)
+            [ -n "$changed_crates" ] || {
+                skip_reason="the change reaches no crate"
+                return 1
+            }
             for crate in $changed_crates; do
                 [ "$crate" = xtask ] || return 0
             done
