@@ -848,6 +848,7 @@ fn a_copy_restored_and_gone_is_made_again_from_the_file_of_its_scene() {
         panic!("a copy is written");
     };
     assert_eq!((second.written, second.partial), (Ok(Locking::Held), None));
+    assert_eq!(second.restored, None, "one gone has done its work");
     let text = crate::rescue::text_of(&second.copy, u64::MAX);
     assert!(
         text.is_ok_and(|text| text.contains("# Of the hall")),
