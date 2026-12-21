@@ -57,6 +57,15 @@ float4 t3dd_metal_read(StructuredBuffer<uint64_t> resources, uint texture, uint2
     }
 }
 
+uint2 t3dd_metal_size(StructuredBuffer<uint64_t> resources, uint texture, uint level)
+{
+    __target_switch
+    {
+    case metal:
+        __intrinsic_asm "uint2(reinterpret_cast<const device texture2d<float>*>($0)[$1].get_width($2), reinterpret_cast<const device texture2d<float>*>($0)[$1].get_height($2))";
+    }
+}
+
 #else
 
 // Elsewhere, each table is an array of descriptors, its length that of the table of the device.
@@ -64,6 +73,8 @@ float4 t3dd_metal_read(StructuredBuffer<uint64_t> resources, uint texture, uint2
 Texture2D<float4> t3dd_textures[] : register(t0, space0);
 [[vk::binding(0, 0)]]
 ByteAddressBuffer t3dd_buffers[] : register(t0, space1);
+[[vk::binding(0, 0)]]
+RWByteAddressBuffer t3dd_written_buffers[] : register(u0, space1);
 [[vk::binding(1, 0)]]
 SamplerState t3dd_samplers[] : register(s1, space0);
 
@@ -91,6 +102,19 @@ float4 read_texel(uint texture, uint2 at, uint level = 0)
 #endif
 }
 
+// The size of the level `level` of the texture `texture`, in texels.
+uint2 texture_size(uint texture, uint level = 0)
+{
+#ifdef T3DD_TARGET_METAL
+    return t3dd_metal_size(t3dd_resources, texture, level);
+#else
+    uint2 size;
+    uint levels;
+    t3dd_textures[NonUniformResourceIndex(texture)].GetDimensions(level, size.x, size.y, levels);
+    return size;
+#endif
+}
+
 // The element `index` of the buffer `buffer`, an array of `T` in scalar layout.
 T read_element<T>(uint buffer, uint index)
 {
@@ -98,6 +122,16 @@ T read_element<T>(uint buffer, uint index)
     return ((T*)(t3dd_resources[buffer]))[index];
 #else
     return t3dd_buffers[NonUniformResourceIndex(buffer)].Load<T>(index * sizeof(T));
+#endif
+}
+
+// Writes `value` as the element `index` of the buffer `buffer`, an array of `T` in scalar layout.
+void write_element<T>(uint buffer, uint index, T value)
+{
+#ifdef T3DD_TARGET_METAL
+    ((T*)(t3dd_resources[buffer]))[index] = value;
+#else
+    t3dd_written_buffers[NonUniformResourceIndex(buffer)].Store<T>(index * sizeof(T), value);
 #endif
 }
 

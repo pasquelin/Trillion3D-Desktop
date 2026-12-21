@@ -1,0 +1,38 @@
+# The recipes of the sealed tests of the build: an image computed into two buffers, whose one axis
+# leaves the interface alone, and a screen drawn from a texture.
+
+[[structure]]
+name = "PaintPush"
+source = "paint.slang"
+push = true
+indices = ["steps", "colors", "tints"]
+
+[[structure]]
+name = "Tint"
+source = "paint.slang"
+
+[[structure]]
+name = "CoverPush"
+source = "cover.slang"
+push = true
+indices = ["texture"]
+samplers = ["sampler"]
+
+[[recipe]]
+name = "trial.paint"
+sort = "compute"
+group = [8, 8, 1]
+push = "PaintPush"
+reads = ["Tint"]
+entries = [{ stage = "compute", source = "paint.slang", name = "paint" }]
+axes = [{ name = "curve", values = 3 }]
+
+[[recipe]]
+name = "trial.cover"
+sort = "render"
+push = "CoverPush"
+entries = [
+    { stage = "vertex", source = "cover.slang", name = "cover" },
+    { stage = "fragment", source = "cover.slang", name = "show" },
+]
+targets = { colors = ["rgba8_unorm"] }

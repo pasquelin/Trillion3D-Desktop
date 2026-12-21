@@ -313,7 +313,7 @@ fn path_of_entry(path: &str, entry: &str) -> String {
 }
 
 /// What the check of the project found, one line each.
-fn findings(report: &BuildReport) -> Vec<String> {
+pub(crate) fn findings(report: &BuildReport) -> Vec<String> {
     report
         .failures
         .iter()

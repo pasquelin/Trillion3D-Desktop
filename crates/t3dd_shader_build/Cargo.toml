@@ -74,10 +74,14 @@ ed25519-compact = { workspace = true, features = ["random"], optional = true }
 # The folder of a test, a file written with its folders.
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
-# The sealed tests: the reference device that refuses a package of another key, and the module that
-# reads a package.
+# The sealed tests: the reference device, which refuses a package of another key.
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
-t3dd_shader = { path = "../t3dd_shader" }
+
+# The sealed tests that draw, on the host of the tests that has Metal, a Mac: the account and the
+# device their images are computed on.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
 
 [lints]
 workspace = true
