@@ -119,14 +119,14 @@ pub(crate) fn pattern_expression(
     pattern: &LitStr,
     subject: &str,
 ) -> syn::Result<TokenStream> {
+    let text = pattern.value();
     let Tables {
         classes,
         next,
         start,
         stride,
-    } = compiled(&pattern.value(), PATTERN_PROGRAM_CAPACITY).map_err(|error| {
-        syn::Error::new(pattern.span(), refusal(error, &pattern.value(), subject))
-    })?;
+    } = compiled(&text, PATTERN_PROGRAM_CAPACITY)
+        .map_err(|error| syn::Error::new(pattern.span(), refusal(error, &text, subject)))?;
     let classes = LitByteStr::new(&classes, pattern.span());
     let name = t3dd_macro_support::local("PATTERN");
     let refused = format!("the tables written for {subject} are refused by the reflection");
