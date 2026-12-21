@@ -8,13 +8,16 @@ use t3dd_base::test_support::{allocations_of, handle_at, name_key};
 use t3dd_gpu::{ApiFamily, LoadAction, StoreAction, TextureFormat, TextureId};
 
 use crate::compile::{CompileInput, CompiledRenderGraph, CutsMode, OrderMode, compile};
+use crate::current::{FirstEntry, TextureCell};
 use crate::declare::{
     ContributionId, DeclaredTexture, ImportedTexture, PassSetBuilder, ReadStage, Use,
 };
 use crate::error::RenderGraphError;
 use crate::image::{ImagePlan, PassDecision, PlanSwitches, SkipReason};
 use crate::record::{ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
-use crate::test_kit::{Flat, SWITCHES, clear_pass, position, whole};
+use crate::test_kit::{
+    Flat, SWITCHES, ShownWindow, blit_pass, clear_pass, copy_pass, named_texture, position, whole,
+};
 use crate::version::VersionCell;
 
 /// Fixed (test): the images of a window of the test of the allocations.
@@ -442,6 +445,9 @@ fn every_decision_reads_back_from_its_byte() {
         PassDecision::Skip(SkipReason::Unchanged),
         PassDecision::Skip(SkipReason::Optional),
         PassDecision::Skip(SkipReason::Unread),
+        PassDecision::Skip(SkipReason::ImportLost),
+        PassDecision::Skip(SkipReason::NotDue),
+        PassDecision::Skip(SkipReason::ImportAbsent),
     ] {
         assert_ne!(decision.byte(), PassDecision::NONE_BYTE);
         assert_eq!(PassDecision::of_byte(decision.byte()), Some(decision));
@@ -498,5 +504,94 @@ fn a_switched_off_writer_of_a_lost_import_forgets_its_tapes() -> Result<(), Rend
         Some(PassDecision::Record),
         "its tape kept before the loss forgotten"
     );
+    Ok(())
+}
+
+/// An optional pass says itself whether it is due: not due while a texture misses, recorded once
+/// both are there, skipped as unchanged after, recorded for another texture and for the same one
+/// published again. Fault seen failing: the answer « not due » ignored, the copy recorded without
+/// a source.
+#[test]
+fn a_pass_not_due_is_skipped() -> Result<(), RenderGraphError> {
+    let window = ShownWindow::new();
+    let form = compile(
+        &[window.contribution()],
+        &small_input(ApiFamily::Metal),
+        &Flat,
+    )?;
+    let mut plan = ImagePlan::new(&form);
+    let mut kept = Vec::new();
+    let mut decided = |image: u64| {
+        run(&mut plan, &form, image, &mut kept);
+        plan.decision(0)
+    };
+    let not_due = Some(PassDecision::Skip(SkipReason::NotDue));
+    let unchanged = Some(PassDecision::Skip(SkipReason::Unchanged));
+    window.output.publish(Some(named_texture(1, 8)));
+    assert_eq!(decided(1), not_due);
+    window.shown.publish(Some(named_texture(2, 8)));
+    assert_eq!(decided(2), Some(PassDecision::Record));
+    assert_eq!(decided(3), unchanged);
+    window.output.publish(Some(named_texture(3, 4)));
+    assert_eq!(decided(4), Some(PassDecision::Record), "another output");
+    window.shown.publish(window.shown.read());
+    assert_eq!(decided(5), Some(PassDecision::Record), "published again");
+    window.shown.publish(None);
+    assert_eq!(decided(6), not_due);
+    Ok(())
+}
+
+/// A pass that is not optional and touches an empty cell is skipped, and what reads the
+/// transient it would have written with it; the rest records; all record once the texture
+/// comes. Fault seen failing: the pass recorded on the neutral texture; its reader recorded on a
+/// transient never written.
+#[test]
+fn a_pass_on_an_empty_cell_is_skipped_with_its_readers() -> Result<(), RenderGraphError> {
+    let cell = TextureCell::new(FirstEntry::AsDeclared);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let given = builder.import_texture(
+        name_key("given"),
+        ImportedTexture::Current(cell.clone()),
+        Use::CopySource,
+        Use::CopySource,
+    );
+    let grabbed = builder.texture(name_key("grabbed"), &whole(TextureFormat::Rgba8Unorm));
+    let out = presented_window(&mut builder, VersionCell::new());
+    let stamp = Arc::new(AtomicU64::new(1));
+    clear_pass(
+        &mut builder,
+        "base",
+        out,
+        Box::new(Stamped(Arc::clone(&stamp))),
+    );
+    copy_pass(
+        &mut builder,
+        "grab",
+        given,
+        grabbed,
+        Box::new(Stamped(Arc::clone(&stamp))),
+    );
+    blit_pass(&mut builder, "show", grabbed, out);
+    let form = compile(&[builder.finish()?], &small_input(ApiFamily::Metal), &Flat)?;
+    let mut plan = ImagePlan::new(&form);
+    let mut kept = Vec::new();
+    run(&mut plan, &form, 1, &mut kept);
+    let absent = Some(PassDecision::Skip(SkipReason::ImportAbsent));
+    assert_eq!(plan.decision(position(&form, "grab")), absent);
+    assert_eq!(plan.decision(position(&form, "show")), absent);
+    assert_eq!(
+        plan.decision(position(&form, "base")),
+        Some(PassDecision::Record)
+    );
+    assert_eq!((plan.counts().skipped, plan.counts().absent), (2, 2));
+    cell.publish(Some(named_texture(2, 8)));
+    run(&mut plan, &form, 2, &mut kept);
+    for name in ["grab", "show"] {
+        assert_eq!(
+            plan.decision(position(&form, name)),
+            Some(PassDecision::Record),
+            "{name}"
+        );
+    }
     Ok(())
 }

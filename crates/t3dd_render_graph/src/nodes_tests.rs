@@ -26,11 +26,11 @@ use crate::graphs::open_upload_regions;
 use crate::graphs_tests::fixed_window;
 use crate::image_tests::small_input;
 use crate::nodes::{OutputImage, OutputImageParts, image_graph};
-use crate::output::{OutputExtent, OutputHooks};
+use crate::output::{ImageLoss, OutputExtent, OutputHooks, OutputOutcome};
 use crate::record::{ImageFacts, NeutralObjects, PassContext, PassRecord, RecordFault, Stamp};
 use crate::test_kit::{
-    Flat, SWITCHES, WITHOUT_KEPT, attach, clear_pass, copy_pass, declared, install, test_account,
-    test_name,
+    Flat, SWITCHES, ShownWindow, WITHOUT_KEPT, attach, clear_pass, copy_pass, declared, install,
+    test_account, test_name,
 };
 use crate::version::VersionCell;
 
@@ -43,6 +43,8 @@ const NEUTRAL: NeutralObjects = NeutralObjects {
     buffer_index: BindIndex(u32::MAX - 2),
     buffer_bytes: 256,
 };
+/// Fixed (test): the images a form of the tests loses in a row before it is given up.
+const LOST_IMAGES: u32 = 2;
 /// Fixed (test): the side of the output of the tests.
 const SIDE: u32 = 8;
 
@@ -83,15 +85,15 @@ impl Hooks {
 }
 
 impl OutputHooks for Hooks {
-    fn head(&self) -> Vec<NodeSpec> {
+    fn head(&self, _image: &Arc<OutputImage>) -> Vec<NodeSpec> {
         vec![self.node("head")]
     }
 
-    fn before_submit(&self) -> Option<NodeSpec> {
+    fn before_submit(&self, _image: &Arc<OutputImage>) -> Option<NodeSpec> {
         Some(self.node("lock"))
     }
 
-    fn after_submit(&self) -> Vec<NodeSpec> {
+    fn after_submit(&self, _image: &Arc<OutputImage>) -> Vec<NodeSpec> {
         vec![self.node("notice")]
     }
 }
@@ -247,9 +249,12 @@ impl Rig {
         .unwrap_or_else(|error| panic!("compiled: {error}"));
         let bound = bind(&form, &[vec![CardObject::Texture { texture, index }]])
             .unwrap_or_else(|error| panic!("bound: {error}"));
-        let tapes = ImageTapesSlot::new(&access, form.kept_places())
+        let outcome = OutputOutcome::new(LOST_IMAGES);
+        let tapes = ImageTapesSlot::reporting(&access, form.kept_places(), outcome.tapes())
             .unwrap_or_else(|error| panic!("the case of the tapes: {error}"));
         let image = OutputImage::new(OutputImageParts {
+            number: 1,
+            outcome,
             form,
             bound,
             access,
@@ -365,26 +370,39 @@ fn output_image_of(
     cuts: CutsMode,
     max_units: u32,
 ) -> Arc<OutputImage> {
+    let api = device.capabilities().profile().column;
+    let outcome = OutputOutcome::new(LOST_IMAGES);
+    let input = CompileInput {
+        order: OrderMode::Memory,
+        cuts,
+        capacity: [SIDE, SIDE],
+        images_in_flight: 1,
+        max_units,
+        ..small_input(api)
+    };
+    image_under(device, set, objects, claims, &input, outcome)
+}
+
+/// An output image of `set` on `device`, its resources bound to `objects` by rank, its cases
+/// claimed through `claims`, compiled under `input`, its images ending in `outcome`.
+fn image_under(
+    device: &Arc<GpuDevice>,
+    set: crate::declare::PassSet,
+    objects: &[Vec<CardObject>],
+    claims: Arc<AtomicU64>,
+    input: &CompileInput,
+    outcome: OutputOutcome,
+) -> Arc<OutputImage> {
     let access = device
         .image_access()
         .unwrap_or_else(|error| panic!("the gate: {error}"));
-    let form = compile(
-        &[set],
-        &CompileInput {
-            order: OrderMode::Memory,
-            cuts,
-            capacity: [SIDE, SIDE],
-            images_in_flight: 1,
-            max_units,
-            ..small_input(device.capabilities().profile().column)
-        },
-        &Flat,
-    )
-    .unwrap_or_else(|error| panic!("compiled: {error}"));
+    let form = compile(&[set], input, &Flat).unwrap_or_else(|error| panic!("compiled: {error}"));
     let bound = bind(&form, objects).unwrap_or_else(|error| panic!("bound: {error}"));
-    let tapes = ImageTapesSlot::new(&access, form.kept_places())
+    let tapes = ImageTapesSlot::reporting(&access, form.kept_places(), outcome.tapes())
         .unwrap_or_else(|error| panic!("the case of the tapes: {error}"));
     OutputImage::new(OutputImageParts {
+        number: 1,
+        outcome,
         form,
         bound,
         access,
@@ -463,7 +481,10 @@ pub(crate) fn play(
     } else {
         Vec::new()
     };
-    let _ = image.gather();
+    // The nodes of the card, played by nobody: an image gathered left.
+    if image.gather() == ExclusiveOutcome::Continue {
+        image.played_out();
+    }
     tapes
 }
 
@@ -755,7 +776,7 @@ fn a_lost_import_from_another_process_reads_the_neutral_texture() {
     let data_object = buffer(&device);
     let data_buffer = match data_object {
         CardObject::Buffer { buffer, .. } => buffer,
-        CardObject::Texture { .. } => panic!("a buffer"),
+        CardObject::Texture { .. } | CardObject::Current { .. } => panic!("a buffer"),
     };
     let data = builder.import_buffer(
         name_key("data"),
@@ -1233,6 +1254,7 @@ fn image_graph_allocates_nothing_with_kept_tapes_and_a_block() {
                 image.record(block, Some(&device), facts);
             }
             assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+            image.played_out();
         });
         total += counted;
     }
@@ -1241,4 +1263,239 @@ fn image_graph_allocates_nothing_with_kept_tapes_and_a_block() {
         "the clear taken back"
     );
     assert_eq!(total, 0, "the nodes of an image allocate nothing");
+}
+
+/// The place of a current import, as a form is bound before any image.
+const CURRENT: CardObject = CardObject::Current {
+    blank: NEUTRAL.texture,
+    index: NEUTRAL.texture_index,
+};
+
+/// The image of `window` on `device`, compiled for `api`, its images ending in `outcome`.
+fn shown_image(
+    device: &Arc<GpuDevice>,
+    window: &ShownWindow,
+    api: ApiFamily,
+    outcome: OutputOutcome,
+) -> Arc<OutputImage> {
+    image_under(
+        device,
+        window.contribution(),
+        &[vec![CURRENT], vec![CURRENT]],
+        Arc::default(),
+        &small_input(api),
+        outcome,
+    )
+}
+
+/// A target of the reference device, as its owner publishes it.
+fn published(device: &GpuDevice) -> crate::current::CurrentTexture {
+    crate::current::CurrentTexture {
+        texture: target(device).0,
+        extent: [SIDE, SIDE],
+        format: TextureFormat::Rgba8Unorm,
+    }
+}
+
+/// Every unit of the image of `image` recorded on `device`.
+fn record_all(image: &OutputImage, device: &GpuDevice) {
+    let facts = image.facts();
+    for block in 0..image.unit_count() {
+        image.record(block, Some(device), facts);
+    }
+}
+
+/// `a_current_texture_that_changes_allocates_nothing`: another texture shown at each image, the
+/// plan, the recording on a thread of its own and the gathering allocate nothing on their thread;
+/// each image copies the texture published before it. Fault seen failing: the lists of a unit
+/// made again at each image.
+#[test]
+fn a_current_texture_that_changes_allocates_nothing() {
+    let (_scheduler, device) = reference();
+    let window = ShownWindow::new();
+    window.output.publish(Some(published(&device)));
+    let shown: Vec<_> = (0..4).map(|_| published(&device)).collect();
+    window.shown.publish(Some(shown[0]));
+    let api = device.capabilities().profile().column;
+    let image = shown_image(&device, &window, api, OutputOutcome::new(LOST_IMAGES));
+    // Warm: the lists of the card, the kept tape of each image given back.
+    for texture in &shown {
+        window.shown.publish(Some(*texture));
+        let _ = play(&image, &device, false);
+    }
+    let mut counted = [0; 3];
+    for texture in shown.iter().cycle().take(100) {
+        open_upload_regions(&device);
+        counted[0] += allocations_of!(|| {
+            window.shown.publish(Some(*texture));
+            assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+        });
+        counted[1] += std::thread::scope(|scope| {
+            scope
+                .spawn(|| allocations_of!(|| record_all(&image, &device)))
+                .join()
+                .unwrap_or_else(|_| panic!("recorded"))
+        });
+        counted[2] += allocations_of!(|| {
+            assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+            image.played_out();
+        });
+        let seen = window.seen.locked().map(|[from, _]| from);
+        assert_eq!(seen, Some(*texture), "the texture of this image");
+    }
+    assert_eq!(counted, [0; 3], "the plan, the recording, the gathering");
+}
+
+/// The layout the output `output` leaves at the entry of the copy recorded at this image.
+fn leaves(image: &OutputImage, output: TextureId) -> Vec<(t3dd_gpu::Layout, t3dd_gpu::Layout)> {
+    image
+        .tape_cuts(0)
+        .into_iter()
+        .filter_map(|cut| match cut {
+            t3dd_gpu::SyncCut::Layout {
+                texture, from, to, ..
+            } if texture == output => Some((from, to)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `the_output_enters_its_first_image_without_content`: under an API of layouts, the first image
+/// of a texture just made leaves from an undefined layout, the next one from the source of a
+/// copy its import declares; its tape, which carries the first change, is not kept; an image lost
+/// leaves the first entry to the next; another form of the output takes it from there. Fault
+/// seen failing: the first entry never followed, the first image leaving from a layout the
+/// texture never had.
+#[test]
+fn the_output_enters_its_first_image_without_content() {
+    use t3dd_gpu::Layout::{CopyDestination, CopySource, Undefined};
+    let (_scheduler, device) = reference();
+    let window = ShownWindow::new();
+    let output = published(&device);
+    window.output.publish(Some(output));
+    window.shown.publish(Some(published(&device)));
+    let outcome = OutputOutcome::new(LOST_IMAGES);
+    let image = shown_image(&device, &window, ApiFamily::Vulkan, outcome.clone());
+    let mut entry = |image: &OutputImage, left: bool| {
+        // The same texture given again: its copy records at each image.
+        window.shown.publish(window.shown.read());
+        open_upload_regions(&device);
+        assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+        record_all(image, &device);
+        let cuts = leaves(image, output.texture);
+        assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+        if left {
+            image.played_out();
+        }
+        cuts
+    };
+    let first = [(Undefined, CopyDestination), (CopyDestination, CopySource)];
+    let next = [(CopySource, CopyDestination), (CopyDestination, CopySource)];
+    assert_eq!(entry(&image, false), first);
+    assert_eq!(entry(&image, true), first, "the image before never left");
+    // Another form of the output, its cell the same.
+    let second = shown_image(&device, &window, ApiFamily::Vulkan, outcome);
+    assert_eq!(entry(&second, true), next);
+    assert_eq!(entry(&second, true), next);
+}
+
+/// A pass that fails once its texture was replaced during the image loses the image without a
+/// blame; the same failure without a replacement blames the form. Fault seen failing: the
+/// publication not compared at the loss, a window being resized rejecting a form that is right.
+#[test]
+fn a_texture_replaced_during_the_image_blames_no_form() {
+    let (_scheduler, device) = reference();
+    let cell = crate::current::TextureCell::new(crate::current::FirstEntry::AsDeclared);
+    cell.publish(Some(published(&device)));
+    let mut builder = PassSetBuilder::new(crate::declare::ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("output"),
+        ImportedTexture::Current(cell.clone()),
+        Use::CopySource,
+        Use::CopySource,
+    );
+    let faults = Faults {
+        fault: Arc::new(core::sync::atomic::AtomicBool::new(true)),
+    };
+    clear_pass(&mut builder, "clear", out, Box::new(faults));
+    let outcome = OutputOutcome::new(LOST_IMAGES);
+    let api = device.capabilities().profile().column;
+    let image = image_under(
+        &device,
+        declared(builder),
+        &[vec![CURRENT]],
+        Arc::default(),
+        &small_input(api),
+        outcome.clone(),
+    );
+    for replaced in [true, true, true, false] {
+        open_upload_regions(&device);
+        assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+        if replaced {
+            cell.publish(Some(published(&device)));
+        }
+        record_all(&image, &device);
+        assert_eq!(image.gather(), ExclusiveOutcome::EndRun);
+        let loss = if replaced {
+            ImageLoss::Retaken
+        } else {
+            ImageLoss::PassFault
+        };
+        assert_eq!(outcome.last().lost, Some(loss));
+        assert_eq!(outcome.lost_images(), u32::from(!replaced));
+    }
+}
+
+/// What an image lost after its plan skipped, kept or recorded proves nothing: the next image
+/// records it. Fault seen failing: a copy that keeps its output skipped as unchanged after the
+/// one image that recorded it never left, the window without its image.
+#[test]
+fn an_image_lost_is_recorded_again() {
+    let (_scheduler, device) = reference();
+    let window = ShownWindow::new();
+    window.output.publish(Some(published(&device)));
+    window.shown.publish(Some(published(&device)));
+    let api = device.capabilities().profile().column;
+    let image = shown_image(&device, &window, api, OutputOutcome::new(LOST_IMAGES));
+    open_upload_regions(&device);
+    assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+    record_all(&image, &device);
+    // Gathered, and never taken back by the card.
+    assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+    let _ = play(&image, &device, false);
+    assert_eq!(window.recordings(), 2, "recorded again");
+    let _ = play(&image, &device, false);
+    assert_eq!(window.recordings(), 2, "unchanged once it left");
+}
+
+/// The notice reads whether the output holds its content: once its copy recorded, and while it
+/// is skipped as unchanged; not when the copy is not due, nor for an import no pass writes. Fault
+/// seen failing: the content read from the pass recorded alone, an unchanged window shown as
+/// empty.
+#[test]
+fn an_import_holds_its_content_once_written_or_unchanged() {
+    let (_scheduler, device) = reference();
+    let window = ShownWindow::new();
+    window.output.publish(Some(published(&device)));
+    let api = device.capabilities().profile().column;
+    let image = shown_image(&device, &window, api, OutputOutcome::new(LOST_IMAGES));
+    let slot = |name: &str| {
+        image
+            .content_slot(name_key(name))
+            .unwrap_or_else(|| panic!("the import {name}"))
+    };
+    let (output, shown) = (slot("output"), slot("shown"));
+    assert_eq!(image.content_slot(name_key("none")), None);
+    let _ = play(&image, &device, false);
+    assert!(!image.holds_content(output), "nothing shown");
+    window.shown.publish(Some(published(&device)));
+    let _ = play(&image, &device, false);
+    assert!(image.holds_content(output), "recorded");
+    let _ = play(&image, &device, false);
+    assert_eq!(window.recordings(), 1);
+    assert!(image.holds_content(output), "unchanged");
+    assert!(!image.holds_content(shown), "written by no pass");
+    window.shown.publish(None);
+    let _ = play(&image, &device, false);
+    assert!(!image.holds_content(output), "withdrawn");
 }
