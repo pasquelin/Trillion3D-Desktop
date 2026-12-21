@@ -5,6 +5,24 @@
 t3dd_base::error_codes! {
     /// No view has this identifier, or it is closed.
     pub UNKNOWN_VIEW = "render.unknown_view";
+    /// No output of a window has this identifier.
+    pub UNKNOWN_OUTPUT = "render.unknown_output";
+    /// The entity is not in the world the view shows, or has no placement.
+    pub UNKNOWN_ENTITY = "render.unknown_entity";
+    /// As many views are open as `render.views.max_per_image` allows.
+    pub VIEWS_FULL = "render.views_full";
+    /// A view larger than its output.
+    pub VIEW_OVER_CAPACITY = "render.view_over_capacity";
+    /// A projection no image can be made with, or a view of no pixel.
+    pub VIEW_INVALID = "render.view_invalid";
+    /// A part of the render this build does not have yet, named by the refusal.
+    pub CAPABILITY_MISSING = "render.capability_missing";
+    /// A section another module fills failed: the view is drawn without it.
+    pub VIEW_SECTION_FAILED = "render.view_section_failed";
+    /// No hook has this identifier.
+    pub UNKNOWN_HOOK = "render.unknown_hook";
+    /// The memory of the card has no room for the scene to grow.
+    pub SCENE_OVER_BUDGET = "render.scene_over_budget";
     /// A pass of the scene found its records held by another: the image is given up, and the next
     /// one carries them.
     pub SCENE_NOT_THERE = "render.scene_not_there";

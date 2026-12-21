@@ -14,6 +14,9 @@ struct RasterPush
     uint first_instance;
     uint first_meshlet;
     uint reserved;
+    // The part of the target the view covers from its first corner, on each axis: one when it covers
+    // it whole.
+    float2 covered;
 };
 
 #define T3DD_PUSH_BLOCK RasterPush
@@ -63,6 +66,9 @@ RasterVertex raster_vertex(uint vertex : SV_VertexID, uint rank : SV_InstanceID)
         dot(float4_at(view, VIEW_CLIP + 4), in_view),
         dot(float4_at(view, VIEW_CLIP + 8), in_view),
         dot(float4_at(view, VIEW_CLIP + 12), in_view));
+    // The view takes the first corner of its target: a view that changes size keeps its target.
+    float2 left_out = (1 - push.covered) * result.position.w;
+    result.position.xy = result.position.xy * push.covered + float2(-left_out.x, left_out.y);
     return result;
 }
 

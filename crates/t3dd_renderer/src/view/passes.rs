@@ -53,6 +53,8 @@ pub(crate) mod names {
         DRAWS_PASS = "render_write_draws";
         RASTER_PASS = "render_raster_instances";
         SHADE_PASS = "render_shade_plain";
+        COUNTS_KEPT = "render_cull_counts_kept";
+        READ_PASS = "render_read_counts";
     }
 }
 

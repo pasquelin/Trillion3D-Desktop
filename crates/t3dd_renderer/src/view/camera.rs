@@ -1,7 +1,7 @@
 //! The camera of a view as the card reads it: `view_setup` alone does, where it was written for the
 //! image.
 
-use t3dd_frame::publish::split_position;
+use t3dd_frame::publish::{TransformRecord, split_position};
 use t3dd_math::{Quat, WorldPosition};
 use t3dd_reflect::Reflect;
 
@@ -34,13 +34,93 @@ pub enum Projection {
     },
 }
 
-/// Where a view is seen from. The camera looks along `-z`, `y` upwards, `x` to the right.
+impl Default for Projection {
+    /// An ordinary field of view, the near plane of a view that says none being the setting
+    /// `render.view.near_m`: zero asks it.
+    fn default() -> Self {
+        Self::Perspective {
+            vertical_fov_rad: core::f32::consts::FRAC_PI_3,
+            near_m: 0.0,
+        }
+    }
+}
+
+impl Projection {
+    /// This projection, its near plane `near_m` when it says none.
+    #[must_use]
+    pub fn with_near(self, near_m: f32) -> Self {
+        match self {
+            Self::Perspective {
+                vertical_fov_rad,
+                near_m: 0.0,
+            } => Self::Perspective {
+                vertical_fov_rad,
+                near_m,
+            },
+            said => said,
+        }
+    }
+
+    /// Whether an image may be made with it: a field of view under a half turn, no size of zero.
+    pub fn is_valid(&self) -> bool {
+        let size = |value: f32| value.is_finite() && value > 0.0;
+        match *self {
+            Self::Perspective {
+                vertical_fov_rad,
+                near_m,
+            } => {
+                size(vertical_fov_rad)
+                    && vertical_fov_rad < core::f32::consts::PI
+                    && near_m.is_finite()
+                    && near_m >= 0.0
+            }
+            Self::Orthographic {
+                half_height_m,
+                depth_m,
+            } => size(half_height_m) && size(depth_m),
+        }
+    }
+}
+
+/// Where a view is seen from, as the frame loop publishes a placement. The camera looks along `-z`,
+/// `y` upwards, `x` to the right.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraPlace {
+    /// Its position in `f32`.
+    pub position_high: [f32; t3dd_math::AXES],
+    /// What the `f32` of the position leaves.
+    pub position_low: [f32; t3dd_math::AXES],
+    /// Its rotation, from its axes to those of the world, a unit quaternion `x, y, z, w`.
+    pub rotation: [f32; t3dd_math::QUAT_PARTS],
+}
+
+impl CameraPlace {
+    /// The place at `position`, turned by `rotation`.
+    pub fn new(position: WorldPosition, rotation: Quat) -> Self {
+        let (position_high, position_low) = split_position(position);
+        Self {
+            position_high,
+            position_low,
+            rotation: rotation.to_array(),
+        }
+    }
+}
+
+impl From<&TransformRecord> for CameraPlace {
+    fn from(record: &TransformRecord) -> Self {
+        Self {
+            position_high: record.position_high,
+            position_low: record.position_low,
+            rotation: record.rotation,
+        }
+    }
+}
+
+/// A camera: its place, its projection, the layers it shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
-    /// Its position.
-    pub position: WorldPosition,
-    /// Its rotation, from its axes to those of the world.
-    pub rotation: Quat,
+    /// Where it is.
+    pub place: CameraPlace,
     /// Its projection.
     pub projection: Projection,
     /// The layers it shows.
@@ -67,11 +147,10 @@ impl Camera {
                 depth_m,
             } => (half_height_m, 0.0, depth_m),
         };
-        let (position_high, position_low) = split_position(self.position);
         CameraBlock {
-            position_high,
-            position_low,
-            rotation: self.rotation.to_array(),
+            position_high: self.place.position_high,
+            position_low: self.place.position_low,
+            rotation: self.place.rotation,
             half_width: half_height * aspect,
             half_height,
             near_m,
@@ -94,8 +173,7 @@ mod tests {
         let far = WorldPosition::from_array([1.0e7 + 0.123, 2.0, -1.0e7 - 0.456]);
         let near = WorldPosition::from_array([1.0e7 + 3.125, 2.5, -1.0e7 - 9.789]);
         let camera = Camera {
-            position: far,
-            rotation: Quat::IDENTITY,
+            place: CameraPlace::new(far, Quat::IDENTITY),
             projection: Projection::Perspective {
                 vertical_fov_rad: 1.0,
                 near_m: 0.05,
@@ -119,8 +197,7 @@ mod tests {
     #[test]
     fn a_wide_image_sees_wider() {
         let mut camera = Camera {
-            position: WorldPosition::default(),
-            rotation: Quat::IDENTITY,
+            place: CameraPlace::new(WorldPosition::default(), Quat::IDENTITY),
             projection: Projection::Orthographic {
                 half_height_m: 2.0,
                 depth_m: 50.0,
@@ -137,5 +214,34 @@ mod tests {
         let block = camera.block([100, 100]);
         assert!((block.half_height - 1.0).abs() < 1.0e-6);
         assert_eq!(block.depth_m, 0.0);
+    }
+
+    /// A view that says no near plane takes that of the settings; a projection no image can be made
+    /// with is known. Fault to see failing: the near plane said by a view replaced.
+    #[test]
+    fn a_projection_is_completed_and_checked() {
+        let near = |projection: Projection| match projection.with_near(0.05) {
+            Projection::Perspective { near_m, .. } => near_m,
+            Projection::Orthographic { .. } => 0.0,
+        };
+        assert_eq!(near(Projection::default()), 0.05);
+        let said = Projection::Perspective {
+            vertical_fov_rad: 1.0,
+            near_m: 0.2,
+        };
+        assert_eq!(near(said), 0.2);
+        assert!(said.is_valid() && Projection::default().is_valid());
+        for vertical_fov_rad in [0.0, core::f32::consts::PI, f32::NAN] {
+            let wrong = Projection::Perspective {
+                vertical_fov_rad,
+                near_m: 0.1,
+            };
+            assert!(!wrong.is_valid());
+        }
+        let flat = Projection::Orthographic {
+            half_height_m: 0.0,
+            depth_m: 1.0,
+        };
+        assert!(!flat.is_valid());
     }
 }

@@ -255,6 +255,7 @@ fn the_pushed_blocks_match_their_shaders() {
             first_instance,
             first_meshlet,
             reserved,
+            covered,
         }
     );
     pushes!(

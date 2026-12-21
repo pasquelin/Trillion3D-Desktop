@@ -1,0 +1,221 @@
+//! What the elimination counted, read some images later and never waited for: a copy per image to a
+//! ring the processor reads. The same reading says the card is done with the image, so that what it
+//! read may be given to another. The last pass of the views of a world, it says too which texture
+//! their image is in.
+
+use core::num::NonZeroUsize;
+use std::sync::Arc;
+
+use t3dd_base::saturated_u64;
+use t3dd_collections::BoundedQueue;
+use t3dd_gpu::{
+    BufferCopy, BufferRange, BufferRef, GpuDevice, GpuError, ReadOutcome, ReadSource, ReadTicket,
+    ReadbackRing,
+};
+use t3dd_render_graph::{
+    DeclaredBuffer, DeclaredBufferDesc, DeclaredResource, DeclaredTexture, PassContext, PassRecord,
+    PassSetBuilder, RecordFault, RenderGraphError, Use, UseToken,
+};
+
+use crate::codes::SCENE_NOT_THERE;
+use crate::scene::at;
+use crate::scene::lot::SceneLink;
+use crate::shaders::generated::CullCounts;
+use crate::view::desc::ViewOutputId;
+use crate::view::passes::{fault, names, of_rank};
+use crate::view::table::ShownView;
+
+/// Fixed (structure): the cases of a ring for each image in flight: one for the image, one for what
+/// waits for the point of service.
+const CASES_PER_IMAGE: u32 = 2;
+
+/// A reading asked by an image.
+#[derive(Debug)]
+struct Asked {
+    image: u64,
+    ticket: ReadTicket,
+}
+
+/// The readings of the elimination of the views of one world on one output.
+#[derive(Debug)]
+pub(crate) struct CountsReader {
+    ring: ReadbackRing,
+    /// As many places as the ring has cases.
+    asked: BoundedQueue<Asked>,
+    /// The views, in the order of their parts.
+    views: Box<[ViewOutputId]>,
+}
+
+/// The counts of a view at an image, or the end of an image whose counts were never written.
+pub(crate) struct CountsRead<'r> {
+    pub(crate) image: u64,
+    pub(crate) counts: &'r [CullCounts],
+    pub(crate) views: &'r [ViewOutputId],
+}
+
+impl CountsReader {
+    /// The reader of `views` on `device`. Off the image.
+    ///
+    /// # Errors
+    ///
+    /// What the card refuses of a ring.
+    pub(crate) fn new(device: &GpuDevice, views: Box<[ViewOutputId]>) -> Result<Self, GpuError> {
+        let cases = device
+            .images_in_flight_capacity()
+            .max(1)
+            .saturating_mul(CASES_PER_IMAGE);
+        Ok(Self {
+            ring: device.create_readback_ring(cases, counts_bytes(views.len()))?,
+            asked: BoundedQueue::new(NonZeroUsize::new(at(cases)).unwrap_or(NonZeroUsize::MIN)),
+            views,
+        })
+    }
+
+    /// Gives `read` the readings that are done, in the order of the images. Off the image. Whether
+    /// one is still on its way.
+    pub(crate) fn serve(&self, device: &GpuDevice, read: &mut dyn FnMut(&CountsRead<'_>)) -> bool {
+        // Those asked now: one put back is not met twice.
+        for _ in 0..self.asked.len() {
+            let Some(Asked { image, ticket }) = self.asked.pop() else {
+                break;
+            };
+            let mut done = |counts: &[CullCounts]| {
+                read(&CountsRead {
+                    image,
+                    counts,
+                    views: &self.views,
+                });
+            };
+            let taken = self.ring.try_take(device, ticket, &mut |bytes| {
+                done(&bytemuck::pod_collect_to_vec(bytes))
+            });
+            match taken {
+                Ok(ReadOutcome::Ready) => {}
+                // Its image never reached the card, or the device ended.
+                Ok(ReadOutcome::Unwritten | ReadOutcome::Lost) => done(&[]),
+                Ok(ReadOutcome::NotYet(ticket)) => {
+                    // The place it left: an image adds one at most meanwhile, and the ring has a
+                    // case less than the queue then.
+                    let _ = self.asked.push(Asked { image, ticket });
+                    return true;
+                }
+                Err(refused) => {
+                    let _ = self.ring.abandon(device, refused.ticket);
+                }
+            }
+        }
+        !self.asked.is_empty()
+    }
+
+    /// Gives its ring back, no pass holding it any more. Off the image.
+    pub(crate) fn give_back(&self, device: &GpuDevice) {
+        while let Some(asked) = self.asked.pop() {
+            let _ = self.ring.abandon(device, asked.ticket);
+        }
+        // Refused for a device that ends: its ring ends with it.
+        let _ = device.release_readback_ring(&self.ring);
+    }
+}
+
+/// The bytes of the counts of `views` views.
+fn counts_bytes(views: usize) -> u64 {
+    saturated_u64(views.max(1)) * saturated_u64(size_of::<CullCounts>())
+}
+
+/// The counts of the views copied for the processor, their images named.
+struct ReadPass {
+    link: Arc<SceneLink>,
+    reader: Arc<CountsReader>,
+    counts: UseToken,
+    kept: UseToken,
+    images: Box<[(UseToken, Arc<ShownView>)]>,
+}
+
+impl PassRecord for ReadPass {
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        let gone = RecordFault {
+            code: SCENE_NOT_THERE,
+        };
+        let image = self.link.lots.read(|lot| lot.serial).ok_or(gone)?;
+        let (Some(counts), Some(kept)) = (ctx.buffer(self.counts), ctx.buffer(self.kept)) else {
+            return Err(gone);
+        };
+        let from = BufferRange {
+            buffer: BufferRef::Buffer(counts),
+            offset: 0,
+            bytes: counts_bytes(self.reader.views.len()),
+        };
+        ctx.recorder().copy_buffer(&BufferCopy {
+            from,
+            to: kept,
+            to_offset: 0,
+        });
+        for (color, shown) in &self.images {
+            if let Some(texture) = ctx.texture(*color) {
+                shown.note(texture, image);
+            }
+        }
+        let read = ctx
+            .recorder()
+            .read_back(&self.reader.ring, ReadSource::Buffer(from));
+        match read {
+            Ok(ticket) => {
+                // Never refused: a case of the ring was free, and the queue has as many places.
+                let _ = self.reader.asked.push(Asked { image, ticket });
+                Ok(())
+            }
+            // The point of service is late: the counts of this image are not read, a later one says
+            // the same.
+            Err(GpuError::ReadbackFull { .. }) => Ok(()),
+            Err(error) => Err(fault(error)),
+        }
+    }
+}
+
+/// Declares the reading of the views of the world of rank `world`, after their last section: what
+/// their elimination counted, and the colour of each. Off the image.
+///
+/// # Errors
+///
+/// What the graph refuses of the export.
+pub(crate) fn declare_reading(
+    set: &mut PassSetBuilder,
+    world: u32,
+    (counts, images): (DeclaredBuffer, &[(DeclaredTexture, Arc<ShownView>)]),
+    link: &Arc<SceneLink>,
+    reader: &Arc<CountsReader>,
+) -> Result<(), RenderGraphError> {
+    // The counts stay on the card too, for its tools; and a pass that leaves nothing is taken out.
+    let kept = set.buffer(
+        of_rank(names::COUNTS_KEPT, world),
+        &DeclaredBufferDesc {
+            bytes: counts_bytes(reader.views.len()),
+        },
+    );
+    set.export_buffer(kept, Use::CopySource)?;
+    let mut pass = set.pass(of_rank(names::READ_PASS, world));
+    let counts = pass.copy_from(DeclaredResource::Buffer(counts)).token();
+    let kept = pass.copy_to(DeclaredResource::Buffer(kept)).token();
+    pass.full_write(kept);
+    // Named as the source of a copy, which this pass does not make: it follows every pass that
+    // writes the image, whichever module wrote it.
+    let images = images
+        .iter()
+        .map(|(color, shown)| {
+            let token = pass.copy_from(DeclaredResource::Texture(*color)).token();
+            (token, Arc::clone(shown))
+        })
+        .collect();
+    pass.record(Box::new(ReadPass {
+        link: Arc::clone(link),
+        reader: Arc::clone(reader),
+        counts,
+        kept,
+        images,
+    }));
+    Ok(())
+}

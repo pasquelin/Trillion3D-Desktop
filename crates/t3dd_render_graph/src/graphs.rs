@@ -79,6 +79,15 @@ pub struct RenderOutputId {
 }
 
 impl RenderOutputId {
+    /// The first output of the place `slot`, that no graph opened, for the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) const fn unopened(slot: u32) -> Self {
+        Self {
+            slot,
+            generation: 1,
+        }
+    }
+
     /// Whether `text` is its text, `<slot>v<generation>`, as the commands write it: read
     /// without making a text.
     pub(crate) fn is_text(self, text: &str) -> bool {

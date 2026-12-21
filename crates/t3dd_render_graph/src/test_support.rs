@@ -13,7 +13,7 @@ use crate::bind::{CardObject, bind};
 use crate::compile::{CompileInput, CutsMode, OrderMode, compile};
 use crate::compile_work::CompileEnd;
 use crate::declare::PassSet;
-use crate::graphs::{NoFootprints, open_upload_regions};
+use crate::graphs::{NoFootprints, RenderOutputId, open_upload_regions};
 use crate::image::PlanSwitches;
 use crate::nodes::{OutputImage, OutputImageParts};
 use crate::output::{OutputExtent, OutputOutcome};
@@ -47,6 +47,11 @@ const LIMIT: u32 = 64;
 const BLOCK_ALIGN: u64 = 256;
 /// Fixed (test): the share of its budget the memory of a form warns past, in thousandths.
 const WARN_PERMILLE: u32 = 250;
+
+/// An output of the place `slot` that no graph opened, for the tests of what names one.
+pub const fn output_id(slot: u32) -> RenderOutputId {
+    RenderOutputId::unopened(slot)
+}
 
 /// What goes wrong in the outputs of a test (`RenderGraphs::faults`).
 #[derive(Clone, Copy, Debug, Default)]

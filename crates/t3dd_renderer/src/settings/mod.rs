@@ -106,6 +106,20 @@ pub struct RenderViewSettings {
     pub near_m: f32,
 }
 
+/// The settings `render.views.*`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "render.views_settings", version = 1, default)]
+#[settings(domain = "render.views", group = none)]
+pub struct RenderViewsSettings {
+    /// The most views open at once. Empty (`{}` in a file, `null` in JSON): the rule, as many as
+    /// their lists hold under a hundredth of the memory of the card, at least one.
+    #[reflect(range(1..=256), unit = "count(views)")]
+    #[setting(default = None, machine = none,
+              origin = "reasoning: empty is the rule, the state of the views under a hundredth of the budget of the card",
+              sources = "project, platform, user, session", writer = author)]
+    pub max_per_image: Option<u32>,
+}
+
 /// The settings `render.plain_light.*`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "render.plain_light_settings", version = 1, default)]
@@ -153,6 +167,7 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     RenderMeshletSettings::DECL,
     RenderMeshSettings::DECL,
     RenderViewSettings::DECL,
+    RenderViewsSettings::DECL,
     RenderPlainLightSettings::DECL,
 ];
 

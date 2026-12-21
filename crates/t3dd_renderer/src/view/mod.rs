@@ -3,7 +3,14 @@
 //! §3.8, `005-groupes-de-tramage-et-dessins-indirects.md` §3.16).
 
 pub mod camera;
+pub(crate) mod contribution;
+pub(crate) mod counts;
 pub mod culling;
+pub mod desc;
+pub(crate) mod head;
+pub mod hooks;
 pub mod light;
 pub mod passes;
+pub mod resources;
 pub mod sections;
+pub mod table;

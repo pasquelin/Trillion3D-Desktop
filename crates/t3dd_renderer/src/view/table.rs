@@ -1,0 +1,428 @@
+//! The views open: who asks them, and what each shows
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/007-api-publique.md`,
+//! §3.20). The table is changed off the image, under a lock no image takes; the image of a view is
+//! read by a few atomic words.
+
+use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use t3dd_base::RawHandle;
+use t3dd_base::sync::MutexThroughPoison;
+use t3dd_gpu::{BindIndex, TextureId};
+use t3dd_module::ServiceRequester;
+
+use crate::error::RenderError;
+use crate::scene::at;
+use crate::view::desc::{ViewChange, ViewDesc, ViewOutputId};
+
+/// Fixed (structure): the places of views, the highest bound of `render.views.max_per_image`: the
+/// words of each are made once, so that they are read without a lock.
+pub const VIEW_PLACES: u32 = 256;
+/// Fixed (structure): the word of no texture: no handle has the generation zero.
+const NO_TEXTURE: u64 = 0;
+
+/// The image of a view, for what draws it into its interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewImage {
+    /// Where a shader reads it.
+    pub bind: BindIndex,
+    /// The number of the image that wrote it: it grows with each new one.
+    pub timeline: u64,
+}
+
+/// What a view shows: written by the pass that ends it and by the point of service.
+#[derive(Debug, Default)]
+pub struct ShownView {
+    /// The generation of the view of this place; zero when it is free.
+    generation: AtomicU32,
+    /// The texture the last image wrote, as the word of its handle.
+    texture: AtomicU64,
+    /// The number of that image.
+    image: AtomicU64,
+    /// The texture `bind` names.
+    bound: AtomicU64,
+    /// Where a shader reads `bound`.
+    bind: AtomicU32,
+    /// The last image `bound` was known to hold.
+    bound_image: AtomicU64,
+}
+
+impl ShownView {
+    /// The image `image` writes `texture`. In an image: three words.
+    pub fn note(&self, texture: TextureId, image: u64) {
+        self.texture
+            .store(texture.raw().to_word(), Ordering::Relaxed);
+        self.image.store(image, Ordering::Release);
+    }
+
+    /// The texture written last that has no place among the bindings yet. Off the image.
+    pub fn unbound(&self) -> Option<TextureId> {
+        let texture = self.texture.load(Ordering::Relaxed);
+        if texture == self.bound.load(Ordering::Relaxed) {
+            return None;
+        }
+        RawHandle::from_word(texture).map(TextureId::from_raw)
+    }
+
+    /// A shader reads `texture` at `bind`. Off the image.
+    pub fn bind(&self, texture: TextureId, bind: BindIndex) {
+        self.bind.store(bind.0, Ordering::Relaxed);
+        self.bound_image
+            .store(self.image.load(Ordering::Acquire), Ordering::Relaxed);
+        self.bound.store(texture.raw().to_word(), Ordering::Release);
+    }
+
+    /// Its image, once it has one.
+    fn image(&self) -> Option<ViewImage> {
+        let bound = self.bound.load(Ordering::Acquire);
+        if bound == NO_TEXTURE {
+            return None;
+        }
+        // A texture made again is shown once bound: the one before, still alive, until then.
+        let timeline = if self.texture.load(Ordering::Relaxed) == bound {
+            self.image.load(Ordering::Acquire)
+        } else {
+            self.bound_image.load(Ordering::Relaxed)
+        };
+        Some(ViewImage {
+            bind: BindIndex(self.bind.load(Ordering::Relaxed)),
+            timeline,
+        })
+    }
+
+    /// The place holds the view of `generation`, or none with zero: nothing shown yet.
+    fn begin(&self, generation: u32) {
+        self.generation.store(0, Ordering::Release);
+        self.texture.store(NO_TEXTURE, Ordering::Relaxed);
+        self.bound.store(NO_TEXTURE, Ordering::Relaxed);
+        self.image.store(0, Ordering::Relaxed);
+        self.generation.store(generation, Ordering::Release);
+    }
+}
+
+/// A place of the table.
+#[derive(Debug)]
+struct Place {
+    generation: NonZeroU32,
+    desc: Option<ViewDesc>,
+}
+
+/// The views open, by place.
+#[derive(Debug)]
+pub(crate) struct ViewTable {
+    places: Vec<Place>,
+    /// The most views open at once.
+    most: u32,
+    /// Raised by every change.
+    version: u64,
+}
+
+impl ViewTable {
+    fn new() -> Self {
+        Self {
+            places: Vec::new(),
+            most: 1,
+            version: 0,
+        }
+    }
+
+    /// The views open.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (ViewOutputId, &ViewDesc)> {
+        (0_u32..).zip(&self.places).filter_map(|(index, place)| {
+            let id = ViewOutputId::from_raw(RawHandle::new(index, place.generation));
+            Some((id, place.desc.as_ref()?))
+        })
+    }
+
+    /// The views open, to follow an output made again.
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut ViewDesc> {
+        self.places
+            .iter_mut()
+            .filter_map(|place| place.desc.as_mut())
+    }
+
+    /// Raised by every change of the table.
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The description of `view`.
+    pub(crate) fn get(&self, view: ViewOutputId) -> Result<&ViewDesc, RenderError> {
+        self.places
+            .get(at(view.raw().index()))
+            .filter(|place| place.generation == view.raw().generation())
+            .and_then(|place| place.desc.as_ref())
+            .ok_or(RenderError::UnknownView)
+    }
+
+    fn open(&mut self, desc: ViewDesc) -> Result<ViewOutputId, RenderError> {
+        desc.check()?;
+        let most = self.most;
+        if t3dd_base::saturated_u32(self.iter().count()) >= most {
+            return Err(RenderError::ViewsFull { most });
+        }
+        let free = self.places.iter().position(|place| place.desc.is_none());
+        let index = free.unwrap_or_else(|| {
+            self.places.push(Place {
+                generation: NonZeroU32::MIN,
+                desc: None,
+            });
+            self.places.len() - 1
+        });
+        let place = &mut self.places[index];
+        place.desc = Some(desc);
+        self.version += 1;
+        Ok(ViewOutputId::from_raw(RawHandle::new(
+            t3dd_base::saturated_u32(index),
+            place.generation,
+        )))
+    }
+
+    fn close(&mut self, view: ViewOutputId) -> Result<(), RenderError> {
+        self.get(view)?;
+        let place = &mut self.places[at(view.raw().index())];
+        place.desc = None;
+        place.generation = place.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
+        self.version += 1;
+        Ok(())
+    }
+
+    fn set(&mut self, view: ViewOutputId, change: &ViewChange) -> Result<ViewDesc, RenderError> {
+        let desc = self.get(view)?.with(change);
+        desc.check()?;
+        self.places[at(view.raw().index())].desc = Some(desc);
+        self.version += 1;
+        Ok(desc)
+    }
+}
+
+/// The views as the module and those who ask them share them.
+#[derive(Debug)]
+pub(crate) struct ViewBoard {
+    table: Mutex<ViewTable>,
+    shown: Box<[Arc<ShownView>]>,
+}
+
+impl ViewBoard {
+    pub(crate) fn new() -> Self {
+        Self {
+            table: Mutex::new(ViewTable::new()),
+            shown: (0..VIEW_PLACES).map(|_| Arc::default()).collect(),
+        }
+    }
+
+    /// Reads or changes the table. Off the image.
+    pub(crate) fn with<R>(&self, work: impl FnOnce(&mut ViewTable) -> R) -> R {
+        work(&mut self.table.locked())
+    }
+
+    /// The most views there may be from now on: those open past it stay.
+    pub(crate) fn set_most(&self, most: u32) {
+        self.with(|table| table.most = most.clamp(1, VIEW_PLACES));
+    }
+
+    /// What `view` shows.
+    pub(crate) fn shown(&self, view: ViewOutputId) -> Option<&Arc<ShownView>> {
+        self.shown.get(at(view.raw().index()))
+    }
+
+    pub(crate) fn open(&self, desc: ViewDesc) -> Result<ViewOutputId, RenderError> {
+        self.with(|table| {
+            let view = table.open(desc)?;
+            if let Some(shown) = self.shown(view) {
+                shown.begin(view.raw().generation().get());
+            }
+            Ok(view)
+        })
+    }
+
+    pub(crate) fn close(&self, view: ViewOutputId) -> Result<(), RenderError> {
+        self.with(|table| {
+            table.close(view)?;
+            if let Some(shown) = self.shown(view) {
+                shown.begin(0);
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn set(
+        &self,
+        view: ViewOutputId,
+        change: &ViewChange,
+    ) -> Result<ViewDesc, RenderError> {
+        self.with(|table| table.set(view, change))
+    }
+
+    /// The image of `view`: no lock.
+    pub(crate) fn image(&self, view: ViewOutputId) -> Option<ViewImage> {
+        let shown = self.shown(view)?;
+        let generation = view.raw().generation().get();
+        let same = || shown.generation.load(Ordering::Acquire) == generation;
+        let image = same().then(|| shown.image()).flatten();
+        // Closed meanwhile: the image of another view is never given.
+        image.filter(|_| same())
+    }
+}
+
+/// The views of the render, for the modules that ask some: clone it for each of them. A change is
+/// applied at the next point of service, off the image.
+#[derive(Clone, Debug)]
+pub struct RenderViews {
+    board: Arc<ViewBoard>,
+    service: ServiceRequester,
+}
+
+impl RenderViews {
+    pub(crate) fn new(board: Arc<ViewBoard>, service: ServiceRequester) -> Self {
+        Self { board, service }
+    }
+
+    pub(crate) fn board(&self) -> &Arc<ViewBoard> {
+        &self.board
+    }
+
+    /// Opens a view: the contribution of its output is made again, compiled in the background.
+    ///
+    /// # Errors
+    ///
+    /// `render.views_full`, `render.view_invalid`, `render.capability_missing`.
+    pub fn open_view(&self, desc: ViewDesc) -> Result<ViewOutputId, RenderError> {
+        let opened = self.board.open(desc)?;
+        self.service.request();
+        Ok(opened)
+    }
+
+    /// Closes a view: its passes leave its output.
+    ///
+    /// # Errors
+    ///
+    /// `render.unknown_view`.
+    pub fn close_view(&self, view: ViewOutputId) -> Result<(), RenderError> {
+        self.board.close(view)?;
+        self.service.request();
+        Ok(())
+    }
+
+    /// Changes a view. Its camera, its projection, its layers and its size, within that of its
+    /// output, compile nothing.
+    ///
+    /// # Errors
+    ///
+    /// `render.unknown_view`, and those of `open_view`: the view then stays as it was.
+    pub fn set_view(&self, view: ViewOutputId, change: ViewChange) -> Result<(), RenderError> {
+        self.board.set(view, &change)?;
+        self.service.request();
+        Ok(())
+    }
+
+    /// The image of a view; `None` before its first one, and once it is closed. From any thread,
+    /// without a lock.
+    pub fn image(&self, view: ViewOutputId) -> Option<ViewImage> {
+        self.board.image(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{NameKey, TrackId};
+    use t3dd_ecs::EntityHandle;
+
+    use super::*;
+    use crate::view::camera::Projection;
+    use crate::view::desc::{ALL_LAYERS, CameraSource, ViewExtent, ViewKind, ViewRules};
+
+    /// A view of the main world on an output that need not be open.
+    pub(crate) fn desc() -> ViewDesc {
+        ViewDesc {
+            name: NameKey::new("main").expect("a name"),
+            output: t3dd_render_graph::test_support::output_id(0),
+            world: TrackId::MAIN,
+            kind: ViewKind::Main,
+            projection: Projection::default(),
+            camera: CameraSource::Entity(EntityHandle::DANGLING),
+            extent: ViewExtent::Output,
+            layers: ALL_LAYERS,
+            rules: ViewRules::default(),
+        }
+    }
+
+    fn texture(index: u32) -> TextureId {
+        TextureId::from_raw(RawHandle::new(index, NonZeroU32::MIN))
+    }
+
+    /// A view closed is refused, though another took its place. Fault to see failing: the place
+    /// alone compared.
+    #[test]
+    fn stale_view_id_is_refused() {
+        let board = ViewBoard::new();
+        let first = board.open(desc()).expect("a view");
+        assert_eq!(board.open(desc()), Err(RenderError::ViewsFull { most: 1 }));
+        board.close(first).expect("open");
+        let second = board.open(desc()).expect("its place");
+        assert_eq!(first.raw().index(), second.raw().index());
+        assert_eq!(board.close(first), Err(RenderError::UnknownView));
+        assert_eq!(
+            board.set(first, &ViewChange::default()),
+            Err(RenderError::UnknownView)
+        );
+        assert_eq!(board.with(|table| table.get(second).copied()), Ok(desc()));
+    }
+
+    /// A view has no image before the first one, keeps the one before while the texture made again
+    /// has no place, and gives none once closed. Fault to see failing: the number of the new texture
+    /// given with the place of the old one.
+    #[test]
+    fn a_view_shows_what_is_bound() {
+        let board = ViewBoard::new();
+        let view = board.open(desc()).expect("a view");
+        assert_eq!(board.image(view), None);
+        let shown = Arc::clone(board.shown(view).expect("a place"));
+        shown.note(texture(4), 1);
+        assert_eq!(board.image(view), None);
+        assert_eq!(shown.unbound(), Some(texture(4)));
+        shown.bind(texture(4), BindIndex(9));
+        shown.note(texture(4), 2);
+        let image = |bind, timeline| {
+            Some(ViewImage {
+                bind: BindIndex(bind),
+                timeline,
+            })
+        };
+        assert_eq!(shown.unbound(), None);
+        assert_eq!(board.image(view), image(9, 2));
+        shown.note(texture(5), 3);
+        assert_eq!(board.image(view), image(9, 1));
+        shown.bind(texture(5), BindIndex(7));
+        assert_eq!(board.image(view), image(7, 3));
+        board.close(view).expect("open");
+        assert_eq!(board.image(view), None);
+    }
+
+    /// What this build cannot do is refused by its name, and the view stays as it was. Fault to see
+    /// failing: the change written before it is checked.
+    #[test]
+    fn a_change_refused_leaves_the_view() {
+        let board = ViewBoard::new();
+        let view = board.open(desc()).expect("a view");
+        let refused = ViewChange {
+            rules: Some(ViewRules {
+                picking: true,
+                ..ViewRules::default()
+            }),
+            layers: Some(2),
+            ..ViewChange::default()
+        };
+        assert_eq!(
+            board.set(view, &refused),
+            Err(RenderError::CapabilityMissing { what: "picking" })
+        );
+        let empty = ViewChange {
+            extent: Some(ViewExtent::Pixels([0, 4])),
+            ..ViewChange::default()
+        };
+        assert_eq!(board.set(view, &empty), Err(RenderError::ViewInvalid));
+        assert_eq!(board.with(|table| table.get(view).copied()), Ok(desc()));
+    }
+}

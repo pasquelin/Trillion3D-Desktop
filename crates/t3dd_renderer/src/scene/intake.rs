@@ -9,6 +9,7 @@
 //! until an image that left carried it.
 
 use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::{ErrorCode, FrameIndex, ModuleName, NameKey, TrackId};
@@ -19,7 +20,8 @@ use t3dd_frame::publish::{
 use t3dd_frame::track::FrameError;
 use t3dd_geometry::BuiltMesh;
 use t3dd_gpu::GpuDevice;
-use t3dd_render_graph::OutputOutcome;
+use t3dd_module::ServiceRequester;
+use t3dd_render_graph::{OutputExtent, OutputOutcome};
 
 use crate::scene::at;
 use crate::scene::card::CardScene;
@@ -29,6 +31,7 @@ use crate::scene::meshes::MeshWork;
 use crate::scene::model::{SceneModel, SceneSetup, Served};
 use crate::scene::step_records::StepRoom;
 use crate::shaders::generated::DrawDelta;
+use crate::view::head::{HeadViews, WatchedCameras};
 
 /// Fixed (structure): the images whose packages the intake holds: the one being made, and the one
 /// before, whose copy is over at the next call (R2.13).
@@ -67,6 +70,8 @@ pub struct DeviceScene {
     carried_from: Option<u64>,
     /// Whether steps were left out, the card having no array yet: they are published again.
     left_out: bool,
+    /// Where the cameras of its views are.
+    pub cameras: WatchedCameras,
 }
 
 /// What a point of service did of a scene, for the module to follow.
@@ -101,6 +106,7 @@ impl DeviceScene {
             maker: None,
             carried_from: None,
             left_out: false,
+            cameras: WatchedCameras::default(),
         }
     }
 
@@ -152,6 +158,7 @@ impl DeviceScene {
     }
 
     /// Applies the steps of `feed` not applied yet, in their order, and fills the lot of the image.
+    /// The images of a scene are numbered by its lots, whatever the outputs that show it.
     fn take(
         &mut self,
         lot: &mut ImageLot,
@@ -159,11 +166,17 @@ impl DeviceScene {
         feed: &SlotFeed<'_>,
         channels: &SceneChannels,
     ) {
-        lot.serial = lot.serial.wrapping_add(1);
+        for slot in feed.taken() {
+            for step in slot.steps() {
+                for lane in slot.placements(step) {
+                    self.cameras.follow(lane);
+                }
+            }
+        }
         let named = self.card.current().map(|current| current.serial);
         if let Some(serial) = named.filter(|_| self.model.capacity() > 0) {
             lot.generation = serial;
-            self.model.begin_image(feed.image.0);
+            self.model.begin_image(lot.serial);
             let lost = lot.plan.lost();
             for slot in feed.taken() {
                 if slot.already_taken() {
@@ -205,7 +218,7 @@ impl DeviceScene {
             (changed || link.uploads() || self.carried_from.is_some()) && self.card.waits();
         link.set_uploads(uploads);
         if (uploads || changed || lot.has_work()) && self.carried_from.is_none() {
-            self.carried_from = Some(feed.image.0);
+            self.carried_from = Some(lot.serial);
         }
     }
 
@@ -295,14 +308,56 @@ pub struct SharedScene {
     pub link: Arc<SceneLink>,
 }
 
+/// How far an output is with the images of a scene, by the numbers of its lots: what one still
+/// reads is given to nobody.
+#[derive(Debug, Default)]
+pub struct ImagesMade {
+    begun: AtomicU64,
+    done: AtomicU64,
+}
+
+impl ImagesMade {
+    /// The image `image` begins. In its head, before it reads anything of the scene.
+    fn begin(&self, image: u64) {
+        self.begun.store(image, Ordering::Release);
+    }
+
+    /// The last image begun.
+    pub fn begun(&self) -> u64 {
+        self.begun.load(Ordering::Acquire)
+    }
+
+    /// The card is done with the image `image`. At a point of service.
+    pub fn note_done(&self, image: u64) {
+        self.done.fetch_max(image, Ordering::Relaxed);
+    }
+
+    /// Nothing of this output reads the scene past what it noted: its passes left.
+    pub fn end(&self) {
+        self.note_done(self.begun());
+    }
+
+    /// The last image the card is done with, when one after it is not.
+    fn behind(&self) -> Option<u64> {
+        let done = self.done.load(Ordering::Relaxed);
+        (done < self.begun()).then_some(done)
+    }
+
+    /// The images the card is done with, for all the outputs `outputs` of a scene.
+    pub(crate) fn done<'m>(outputs: impl Iterator<Item = &'m Self> + Clone) -> u64 {
+        // First: an image that begins after this line is past it.
+        let begun = outputs.clone().map(Self::begun).max().unwrap_or(0);
+        outputs.filter_map(Self::behind).fold(begun, u64::min)
+    }
+}
+
 /// The consumer of a scene for one output.
 pub struct SceneIntake {
     wants: ConsumerWants,
     reserve: ConsumerReserve,
     channels: SceneChannels,
     shared: Arc<SharedScene>,
-    /// How the images of its output end.
-    outcome: OutputOutcome,
+    output: IntakeOutput,
     /// The last image whose packages may be given back.
     made: Option<FrameIndex>,
 }
@@ -320,9 +375,23 @@ pub struct IntakeSetup {
     pub slots_per_image: NonZeroU32,
 }
 
+/// What a consumer writes for its output, and reads of it.
+pub struct IntakeOutput {
+    /// How its images end.
+    pub outcome: OutputOutcome,
+    /// Its size.
+    pub extent: OutputExtent,
+    /// How far it is with the images of the scene.
+    pub images: Arc<ImagesMade>,
+    /// Its views of the scene.
+    pub(crate) views: Arc<Lent<HeadViews>>,
+    /// The point of service, asked after each image: a scene that changed may want a mesh built, a
+    /// place, a room.
+    pub service: ServiceRequester,
+}
+
 impl SceneIntake {
-    /// The consumer of `setup` for `shared`, on the output whose images end as `outcome` says. Off
-    /// the image.
+    /// The consumer of `setup` for `shared`, on the output `output`. Off the image.
     ///
     /// # Errors
     ///
@@ -331,7 +400,7 @@ impl SceneIntake {
         setup: &IntakeSetup,
         channels: SceneChannels,
         shared: Arc<SharedScene>,
-        outcome: OutputOutcome,
+        output: IntakeOutput,
     ) -> Result<Self, FrameError> {
         let mut ranks = ChannelRanks::new();
         // Two channels of one module: far under the room of the list.
@@ -352,7 +421,7 @@ impl SceneIntake {
             reserve,
             channels,
             shared,
-            outcome,
+            output,
             made: None,
         })
     }
@@ -375,16 +444,59 @@ impl SlotConsumer for SceneIntake {
         }
         let link = &*self.shared.link;
         let channels = &self.channels;
-        let outcome = &self.outcome;
-        self.shared.scene.with(|scene| {
+        let output = &self.output;
+        let write = |cameras: Option<&WatchedCameras>| {
+            // Changed at this instant by the point of service: the values of the image before stay.
+            output
+                .views
+                .with(|views| views.write(cameras, feed.late, output.extent.read()));
+        };
+        let written = self.shared.scene.with(|scene| {
             let taken = link.lots.change(|lot| {
                 scene.settle(lot, link, true);
-                scene.maker = Some(outcome.clone());
+                lot.serial = lot.serial.wrapping_add(1);
+                output.images.begin(lot.serial);
+                scene.maker = Some(output.outcome.clone());
                 scene.take(lot, link, feed, channels);
             });
             if taken.is_none() {
                 scene.left_out = true;
             }
+            write(Some(&scene.cameras));
         });
+        if written.is_none() {
+            write(None);
+        }
+        output.service.request();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The images done of a scene are those of the output that is the farthest behind; one at rest
+    /// holds nothing back; an image begun after the reading is never counted done. Fault to see
+    /// failing: the output at rest counted as behind.
+    #[test]
+    fn an_output_at_rest_holds_nothing_back() {
+        let [still, moving] = [ImagesMade::default(), ImagesMade::default()];
+        let done = || ImagesMade::done([&still, &moving].into_iter());
+        assert_eq!(done(), 0);
+        still.begin(1);
+        moving.begin(2);
+        assert_eq!(done(), 0);
+        still.note_done(1);
+        moving.begin(3);
+        assert_eq!(done(), 0);
+        moving.note_done(2);
+        assert_eq!(done(), 2);
+        moving.note_done(3);
+        assert_eq!(done(), 3);
+        moving.begin(4);
+        assert_eq!(done(), 3);
+        // Its passes left, whatever became of its last image.
+        moving.end();
+        assert_eq!(done(), 4);
     }
 }

@@ -4,111 +4,40 @@
 
 use std::sync::Arc;
 
-use t3dd_base::NameKey;
-use t3dd_gpu::{LoadAction, PipelineId, StoreAction, TextureFormat};
+use t3dd_gpu::{LoadAction, PipelineId, StoreAction};
 use t3dd_render_graph::{
-    BufferRead, DeclaredBuffer, DeclaredTexture, DeclaredTextureDesc, Extent, ImageFacts,
-    PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault, RenderGraphError, Stamp,
-    TextureRead, TextureWrite, Use,
+    BufferRead, ImageFacts, OutputExtent, PassContext, PassRecord, PassSetBuilder, ReadStage,
+    RecordFault, Stamp, TextureRead, TextureWrite,
 };
 
-use super::culling::{CulledViews, DRAW_BYTES};
-use super::passes::{
-    SAME_COMMANDS, ViewPipelines, ViewValues, arguments, begin, names, of_rank, upload,
-};
+use super::culling::DRAW_BYTES;
+use super::passes::{ViewPipelines, ViewValues, arguments, begin, names, of_rank, upload};
+use super::resources::ViewResources;
 use crate::shaders::generated::{RasterPush, ShadePush};
 
 /// Fixed (format): the side of a group of `shade_plain`, in pixels.
 const SHADE_GROUP_SIDE: u32 = 8;
 
+/// Fixed (format): the bits of a side in the stamp of an extent.
+const SIDE_BITS: u32 = 32;
+
 /// What the sections of a view are declared with. Another one asks a new contribution, off the
 /// image.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ViewShape {
     /// Its rank among the views of its output: each has resources and passes of its own.
     pub rank: u32,
     /// The rank of its part in the buffers of the elimination it shares.
     pub part: u32,
-    /// The size of its image.
-    pub extent: Extent,
-}
-
-/// The resources of a view, declared before the first of its sections: every section finds them
-/// all, filled by the sections before it (§3.9).
-#[derive(Clone, Copy, Debug)]
-pub struct ViewResources {
-    /// The table of the scene.
-    pub scene: DeclaredBuffer,
-    /// The constants of the views eliminated with it.
-    pub views: DeclaredBuffer,
-    /// The rank of its part among them.
-    pub part: u32,
-    /// What the elimination counts, a part per view.
-    pub counts: DeclaredBuffer,
-    /// The visible instances, a part per view.
-    pub instances: DeclaredBuffer,
-    /// The first of its visible instances.
-    pub first_instance: u32,
-    /// The visible meshlets, a part per view.
-    pub meshlets: DeclaredBuffer,
-    /// The first of its visible meshlets.
-    pub first_meshlet: u32,
-    /// The arguments of the draw of each view.
-    pub draws: DeclaredBuffer,
-    /// Its visibility buffer.
-    pub visibility: DeclaredTexture,
-    /// Its depth, reversed.
-    pub depth: DeclaredTexture,
-    /// Its colour, linear.
-    pub color: DeclaredTexture,
-}
-
-/// Declares the resources of a view of the elimination `culled`: its colour is kept and read by the
-/// fragments that show it. Off the image.
-///
-/// # Errors
-///
-/// What the graph refuses of the export.
-pub fn declare_resources(
-    set: &mut PassSetBuilder,
-    culled: &CulledViews,
-    shape: &ViewShape,
-) -> Result<ViewResources, RenderGraphError> {
-    let mut texture = |name: NameKey, format: TextureFormat| {
-        set.texture(
-            of_rank(name, shape.rank),
-            &DeclaredTextureDesc {
-                extent: shape.extent,
-                format,
-                mips: 1,
-                layers: 1,
-                samples: 1,
-            },
-        )
-    };
-    let visibility = texture(names::VISIBILITY, TextureFormat::R32Uint);
-    let depth = texture(names::DEPTH, TextureFormat::Depth32Float);
-    let color = texture(names::COLOR, TextureFormat::Rgba16Float);
-    set.export_texture(color, Use::Sampled(ReadStage::Fragment))?;
-    Ok(ViewResources {
-        scene: culled.scene,
-        views: culled.views,
-        part: shape.part,
-        counts: culled.counts,
-        instances: culled.instances,
-        first_instance: shape.part.saturating_mul(culled.shape.slots),
-        meshlets: culled.meshlets,
-        first_meshlet: shape.part.saturating_mul(culled.shape.visible_meshlets),
-        draws: culled.draws,
-        visibility,
-        depth,
-        color,
-    })
+    /// The size of its image, written in the head of each image, never past that of the output: a
+    /// view that changes size keeps its targets.
+    pub extent: OutputExtent,
 }
 
 /// The visibility buffer, by one indirect draw.
 struct RasterPass {
     pipeline: PipelineId,
+    extent: OutputExtent,
     view: ViewResources,
     scene: BufferRead,
     views: BufferRead,
@@ -119,7 +48,9 @@ struct RasterPass {
 
 impl PassRecord for RasterPass {
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        SAME_COMMANDS
+        let [width, height] = self.extent.read();
+        // A side has at most 2^16 texels: never the stamp that always records.
+        Stamp((u64::from(height) << SIDE_BITS) | u64::from(width))
     }
 
     fn record(
@@ -127,6 +58,8 @@ impl PassRecord for RasterPass {
         ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
+        let target = ctx.extent();
+        let view = self.extent.read();
         let push = RasterPush {
             scene: ctx.bind(self.scene.token()).0,
             views: ctx.bind(self.views.token()).0,
@@ -136,6 +69,8 @@ impl PassRecord for RasterPass {
             first_instance: self.view.first_instance,
             first_meshlet: self.view.first_meshlet,
             reserved: 0,
+            // An image has at most 2^16 pixels a side: exact.
+            covered: core::array::from_fn(|axis| view[axis] as f32 / target[axis].max(1) as f32),
         };
         let mut draw = arguments(ctx, self.draws)?;
         draw.offset += u64::from(self.view.part) * DRAW_BYTES;
@@ -162,6 +97,7 @@ pub fn declare_geometry(
     pass.depth(view.depth, empty, StoreAction::Store, true);
     let record = RasterPass {
         pipeline: pipelines.raster_instances,
+        extent: shape.extent.clone(),
         view: *view,
         scene: pass.storage_read_buffer(view.scene, VERTEX),
         views: pass.storage_read_buffer(view.views, VERTEX),
@@ -177,6 +113,7 @@ pub fn declare_geometry(
 struct ShadePass {
     pipeline: PipelineId,
     values: Arc<ViewValues>,
+    extent: OutputExtent,
     view: ViewResources,
     scene: BufferRead,
     views: BufferRead,
@@ -193,7 +130,7 @@ impl PassRecord for ShadePass {
         ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
-        let extent = ctx.extent();
+        let extent = self.extent.read();
         let [light, light_at] = upload(ctx, core::iter::once(self.values.light()))?;
         let push = ShadePush {
             light,
@@ -232,6 +169,7 @@ pub fn declare_lighting(
     let record = ShadePass {
         pipeline: pipelines.shade_plain,
         values: Arc::clone(values),
+        extent: shape.extent.clone(),
         view: *view,
         scene: pass.storage_read_buffer(view.scene, COMPUTE),
         views: pass.storage_read_buffer(view.views, COMPUTE),

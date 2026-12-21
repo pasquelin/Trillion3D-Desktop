@@ -12,6 +12,7 @@ pub mod codes;
 pub mod commands;
 pub mod component;
 pub mod cull;
+pub mod error;
 pub mod pipelines;
 pub mod scene;
 pub mod settings;

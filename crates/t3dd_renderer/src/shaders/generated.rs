@@ -331,6 +331,9 @@ pub struct RasterPush {
     pub first_meshlet: u32,
     /// Zero.
     pub reserved: u32,
+    /// The part of the target the view covers from its first corner, on each axis: one when it
+    /// covers it whole.
+    pub covered: [f32; 2],
 }
 
 /// The pushed data of `shaders/shade_plain.slang`: the light, the buffers of the view, its colour.
