@@ -30,6 +30,7 @@ mire par le chemin `copy`, pilotée par commandes, lançable sans fenêtre (son 
 | `p1-simulation` | P1 | une simulation ECS sans fenêtre, chargée depuis un document de scène, pilotée par commandes |
 | `p2-image-d-essai` | P2 | la mire du moteur écrite dans un fichier PNG sans fenêtre, sur le backend de référence ou sous Metal (`--backend metal`), par la commande `gpu.texture.export` ; sous Metal, montrée dans une fenêtre sur demande (`--window <ms>`) |
 | `p2-fenetre` | P2 | une fenêtre qui montre la mire (fait) ; puis un rendu bindless minimal, une caméra à late latching |
+| `p3-premiere-scene` | P3 | la première scène en 3D : un sol, vingt et une formes de base de couleurs différentes, une caméra qui tourne. La scène et la caméra sont écrites ; la fenêtre attend les lots 332, 335, 345, 401, 410 et 411 |
 | `p3-scene` | P3 | une scène dense rendue par le GPU |
 | `p3b-editeur` | P3b | ouvrir une scène, la modifier, annuler, enregistrer, avec et sans fenêtre |
 | `p3c-image` | P3c | un soleil mobile, un ciel, des ombres, des surfaces transparentes |

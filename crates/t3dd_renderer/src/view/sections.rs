@@ -7,7 +7,7 @@
 //! The section of the scene comes before, in the same contribution, and gives `scene`: the table of
 //! the scene stands for all the buffers it names, so that its writing and its readings are ordered.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
@@ -15,7 +15,7 @@ use t3dd_base::{HasErrorCode, NameKey};
 use t3dd_gpu::{BufferRange, LoadAction, PipelineId, StoreAction, TextureFormat};
 use t3dd_render_graph::{
     BufferRead, BufferReadWrite, BufferWrite, DeclaredBuffer, DeclaredBufferDesc, DeclaredTexture,
-    DeclaredTextureDesc, Extent, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault,
+    CurrentTextures, DeclaredTextureDesc, Extent, ImageFacts, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault,
     RenderGraphError, TextureRead, TextureWrite, Use,
 };
 
@@ -56,22 +56,22 @@ mod names {
     }
 
     names! {
-        VIEW = "render.view_constants";
-        COUNTS = "render.cull_counts";
-        INSTANCES = "render.visible_instances";
-        MESHLETS = "render.visible_meshlets";
-        DISPATCH = "render.meshlet_dispatch";
-        DRAW = "render.meshlet_draw";
-        VISIBILITY = "render.visibility";
-        DEPTH = "render.depth";
-        COLOR = "render.view_color";
-        SETUP_PASS = "render.view_setup";
-        CULL_INSTANCES_PASS = "render.cull_instances";
-        DISPATCH_PASS = "render.write_dispatch";
-        CULL_MESHLETS_PASS = "render.cull_meshlets";
-        DRAW_PASS = "render.write_draw";
-        RASTER_PASS = "render.raster_instances";
-        SHADE_PASS = "render.shade_plain";
+        VIEW = "render_view_constants";
+        COUNTS = "render_cull_counts";
+        INSTANCES = "render_visible_instances";
+        MESHLETS = "render_visible_meshlets";
+        DISPATCH = "render_meshlet_dispatch";
+        DRAW = "render_meshlet_draw";
+        VISIBILITY = "render_visibility";
+        DEPTH = "render_depth";
+        COLOR = "render_view_color";
+        SETUP_PASS = "render_view_setup";
+        CULL_INSTANCES_PASS = "render_cull_instances";
+        DISPATCH_PASS = "render_write_dispatch";
+        CULL_MESHLETS_PASS = "render_cull_meshlets";
+        DRAW_PASS = "render_write_draw";
+        RASTER_PASS = "render_raster_instances";
+        SHADE_PASS = "render_shade_plain";
     }
 }
 
@@ -109,18 +109,23 @@ pub struct ViewShape {
     pub max_triangles: u32,
 }
 
-/// What a view reads at an image besides the scene: written in the head of the image, read by the
-/// recording of its passes, which the order of the nodes puts after.
+/// What a view reads at an image besides the scene: written before the plan of the image, read by
+/// that plan and by the recording of its passes, which the order of the nodes puts after.
 #[derive(Debug, Default)]
 pub struct ViewValues {
     camera: [AtomicU32; BLOCK_WORDS],
     light: [AtomicU32; BLOCK_WORDS],
     slots: AtomicU32,
+    due: AtomicBool,
 }
 
 impl ViewValues {
-    /// Writes the values of the image to come: the camera, the light, the slots the scene reached.
-    pub fn write(&self, camera: &CameraBlock, light: &PlainLight, slots: u32) {
+    /// Writes the values of the image to come: the camera, the light, the slots the scene reached;
+    /// and whether the view has something to show that its kept colour does not (the switch of
+    /// `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/005-groupes-de-tramage-et-dessins-indirects.md`
+    /// §3.17). Not due, none of its passes is submitted. Never written: not due.
+    pub fn write(&self, camera: &CameraBlock, light: &PlainLight, slots: u32, due: bool) {
+        self.due.store(due, Ordering::Relaxed);
         store(&self.camera, bytemuck::cast_ref(camera));
         store(&self.light, bytemuck::cast_ref(light));
         self.slots.store(slots, Ordering::Relaxed);
@@ -203,6 +208,34 @@ fn begin<P: Pod>(
 fn arguments(ctx: &PassContext<'_>, token: BufferRead) -> Result<BufferRange, RecordFault> {
     ctx.range(token).ok_or(RecordFault {
         code: RenderGraphError::UnknownResource.code(),
+    })
+}
+
+/// A pass of a view, skipped with the whole view when nothing it shows changed.
+struct Switched<P> {
+    values: Arc<ViewValues>,
+    pass: P,
+}
+
+impl<P: PassRecord> PassRecord for Switched<P> {
+    fn due(&self, _image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
+        self.values.due.load(Ordering::Relaxed)
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        self.pass.record(ctx, items)
+    }
+}
+
+/// `pass` under the switch of its view.
+fn switched(values: &Arc<ViewValues>, pass: impl PassRecord) -> Box<dyn PassRecord> {
+    Box::new(Switched {
+        values: Arc::clone(values),
+        pass,
     })
 }
 
@@ -430,7 +463,7 @@ fn of_view(name: NameKey, rank: u32) -> NameKey {
     if rank == 0 {
         return name;
     }
-    NameKey::new(&format!("{}.{rank}", name.as_str())).unwrap_or(name)
+    NameKey::new(&format!("{}_{rank}", name.as_str())).unwrap_or(name)
 }
 
 /// Declares the passes of a view after the section of the scene, whose table is `scene`: its
@@ -493,7 +526,7 @@ pub fn declare_view(
     };
     pass.full_write(record.view.token())
         .full_write(record.counts.token());
-    pass.record(Box::new(record));
+    pass.optional().record(switched(values, record));
 
     let mut pass = set.pass(named(names::CULL_INSTANCES_PASS));
     pass.pipeline(pipelines.cull_instances);
@@ -507,7 +540,7 @@ pub fn declare_view(
     };
     // Only the places the count reaches are read: nothing of an older content shows.
     pass.full_write(record.list.token());
-    pass.record(Box::new(record));
+    pass.optional().record(switched(values, record));
 
     let mut pass = set.pass(named(names::DISPATCH_PASS));
     pass.pipeline(pipelines.write_meshlet_dispatch);
@@ -517,7 +550,7 @@ pub fn declare_view(
         arguments: pass.storage_write_buffer(dispatch, COMPUTE),
     };
     pass.full_write(record.arguments.token());
-    pass.record(Box::new(record));
+    pass.optional().record(switched(values, record));
 
     let mut pass = set.pass(named(names::CULL_MESHLETS_PASS));
     pass.pipeline(pipelines.cull_meshlets);
@@ -532,7 +565,7 @@ pub fn declare_view(
         list: pass.storage_write_buffer(meshlets, COMPUTE),
     };
     pass.full_write(record.list.token());
-    pass.record(Box::new(record));
+    pass.optional().record(switched(values, record));
 
     let mut pass = set.pass(named(names::DRAW_PASS));
     pass.pipeline(pipelines.write_draw);
@@ -544,7 +577,7 @@ pub fn declare_view(
         arguments: pass.storage_write_buffer(draw, COMPUTE),
     };
     pass.full_write(record.arguments.token());
-    pass.record(Box::new(record));
+    pass.optional().record(switched(values, record));
 
     let mut pass = set.pass(named(names::RASTER_PASS));
     pass.pipeline(pipelines.raster_instances);
@@ -560,7 +593,7 @@ pub fn declare_view(
         list: pass.storage_read_buffer(meshlets, ReadStage::Vertex),
         draw: pass.indirect_args(draw),
     };
-    pass.record(Box::new(record));
+    pass.optional().record(switched(values, record));
 
     let mut pass = set.pass(named(names::SHADE_PASS));
     pass.pipeline(pipelines.shade_plain).keeps_output();
@@ -576,7 +609,7 @@ pub fn declare_view(
         color: pass.storage_write(color, COMPUTE, None),
     };
     pass.full_write(record.color.token());
-    pass.record(Box::new(record));
+    pass.optional().record(switched(values, record));
 
     Ok(ViewResources {
         scene,
@@ -629,7 +662,9 @@ mod tests {
             ..PlainLight::default()
         };
         let values = ViewValues::default();
-        values.write(&camera, &light, 9);
+        assert!(!values.due.load(Ordering::Relaxed));
+        values.write(&camera, &light, 9, true);
+        assert!(values.due.load(Ordering::Relaxed));
         assert_eq!(bytemuck::cast::<_, CameraBlock>(load(&values.camera)), camera);
         assert_eq!(bytemuck::cast::<_, PlainLight>(load(&values.light)), light);
         assert_eq!(values.slots.load(Ordering::Relaxed), 9);
