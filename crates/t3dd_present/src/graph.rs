@@ -256,7 +256,10 @@ impl NoticeTask {
         shared.notice_panic_for_tests();
         let notice = ImageSubmitted {
             image: FrameIndex(shared.image.load(Ordering::Relaxed)),
-            shown: self.slot.is_some_and(|slot| self.image.holds_content(slot)),
+            shown: self
+                .slot
+                .filter(|slot| self.image.holds_content(*slot))
+                .and_then(|slot| self.image.texture_read(slot)),
         };
         if shared.push_notice(notice) {
             shared.wake();

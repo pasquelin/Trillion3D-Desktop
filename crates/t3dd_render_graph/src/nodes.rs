@@ -186,11 +186,21 @@ pub struct ContentSlot {
     import: usize,
 }
 
+/// One import of a form, and who writes it.
+#[derive(Debug)]
+struct WrittenImport {
+    name: NameKey,
+    /// The rank of its resource in the form.
+    resource: u32,
+    /// Its writers: their range of `ImportWriters::positions`.
+    writers: core::ops::Range<usize>,
+}
+
 /// The passes that write each import of a form, in the order of submission.
 #[derive(Debug, Default)]
 struct ImportWriters {
-    /// Each import: its name, its range of `positions`.
-    imports: Vec<(NameKey, core::ops::Range<usize>)>,
+    /// Each import, by the rank of its resource in the form.
+    imports: Vec<WrittenImport>,
     positions: Vec<usize>,
 }
 
@@ -212,7 +222,11 @@ impl ImportWriters {
                         .any(|used| used.resource == rank && used.access.writes)
                 }));
             let range = first..writers.positions.len();
-            writers.imports.push((resource.name, range));
+            writers.imports.push(WrittenImport {
+                name: resource.name,
+                resource: rank,
+                writers: range,
+            });
         }
         writers
     }
@@ -648,7 +662,7 @@ impl OutputImage {
         self.writers
             .imports
             .iter()
-            .position(|(name, _)| *name == import)
+            .position(|written| written.name == import)
             .map(|import| ContentSlot { import })
     }
 
@@ -663,7 +677,7 @@ impl OutputImage {
             .writers
             .imports
             .get(slot.import)
-            .and_then(|(_, range)| self.writers.positions.get(range.clone()))
+            .and_then(|import| self.writers.positions.get(import.writers.clone()))
             .unwrap_or(&[]);
         for &position in positions.iter().rev() {
             match self.decision(position) {
@@ -680,6 +694,16 @@ impl OutputImage {
             }
         }
         false
+    }
+
+    /// The texture of the import `slot` the image being made draws into, as its plan read it:
+    /// `None` for an empty cell, and for an import whose texture is no cell. Its owner compares it
+    /// with the one it holds as it shows the image. Read as `holds_content`: three atomic loads.
+    pub fn texture_read(&self, slot: ContentSlot) -> Option<t3dd_gpu::TextureId> {
+        let import = self.writers.imports.get(slot.import)?;
+        self.current
+            .texture(import.resource)
+            .map(|current| current.texture)
     }
 
     /// Sets the switches of the plan, read at the next image.
