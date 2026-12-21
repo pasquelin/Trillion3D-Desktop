@@ -1663,7 +1663,7 @@ mod set {
     /// track alone. Per track: its role and group, whether it plays and since which step, its next step and
     /// simulated time, rate, step mode, clock mode and speed, the limits of its catching up in
     /// effect, the time it dropped, the steps it played and slept, the slots of its ring asked
-    /// and in effect, its lots, and when its next step is due. Per stage: the generation of its
+    /// and in effect, its lots, the rows it published sheared, and when its next step is due. Per stage: the generation of its
     /// place, whether it leaves, its group of images, the times its graph was replaced and whether
     /// a new one waits, its images, the steps it skipped, the load of its last image, and, for a stage that may skip, whether it counts as hidden and its run
     /// of publications on each track with the complete publications it opened on. The

@@ -466,6 +466,7 @@ fn records_read_back_as_written() {
             step_lots_refused: 126,
             service_lots_refused: 127,
             dated_entries: 128,
+            sheared_rows: 1_301,
         },
         due: DueWord::NextBeat,
         due_at: Some(129),

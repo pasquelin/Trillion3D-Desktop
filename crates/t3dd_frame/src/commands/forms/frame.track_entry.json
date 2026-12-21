@@ -189,6 +189,11 @@
         "minimum": 0,
         "maximum": 4294967295
       },
+      "sheared_rows": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
       "due": {
         "type": "string",
         "x-t3dd-kind": "text"
@@ -553,6 +558,12 @@
         "maximum": 4294967295,
         "description": "How many entries wait in its dated queue."
       },
+      "sheared_rows": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The rows its steps published sheared since its birth: each shown by the nearest\nposition, rotation and scale."
+      },
       "due": {
         "type": "string",
         "x-t3dd-kind": "text",
@@ -746,6 +757,7 @@
       "step_lots_refused": "22",
       "service_lots_refused": "23",
       "dated_entries": 24,
+      "sheared_rows": "33",
       "due": "at",
       "due_at_ns": "25",
       "hold": "group_stepping",
@@ -799,6 +811,7 @@
       "step_lots_refused": "0",
       "service_lots_refused": "0",
       "dated_entries": 0,
+      "sheared_rows": "0",
       "due": "",
       "due_at_ns": null,
       "hold": "",

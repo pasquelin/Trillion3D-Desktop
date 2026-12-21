@@ -193,6 +193,9 @@ struct TrackEntry {
     /// The sleeps it asked that the loop held awake: in lockstep before a step of its next
     /// turn, or while it owes a stage what it lost.
     sleeps_held: u64,
+    /// The rows its steps published sheared since its birth, as its last lot of steps brought
+    /// them (`TrackLot::sheared_rows`).
+    sheared_rows: u64,
     /// At a variable step, what its deadlines need of the images of the master, from its last
     /// lot of steps (`TrackLot::images_wanted`).
     images_wanted: ImagesWanted,
@@ -3140,6 +3143,7 @@ impl FrameConductor {
             failed: [0; LotKind::TRACK_KINDS],
             steps: 0,
             sleeps_held: 0,
+            sheared_rows: 0,
             images_wanted: ImagesWanted::None,
             asleep_at_image: false,
             replay_wait: None,
@@ -4550,6 +4554,7 @@ impl FrameConductor {
             service_lots_refused: entry
                 .map_or(0, |entry| count_of(&entry.refused, LotKind::Service)),
             dated_entries: narrow(track.queue.len()),
+            sheared_rows: entry.map_or(0, |entry| entry.sheared_rows),
         }
     }
 
@@ -5786,6 +5791,7 @@ impl FrameConductor {
         // reload the clock no longer asks for leaves the values that waited for it running,
         // said reloaded.
         entry.awake_by = lot.awake_by;
+        entry.sheared_rows = lot.sheared_rows;
         if let Some(clock) = clock {
             let waits = entry.clock_waits;
             if follow_clock(

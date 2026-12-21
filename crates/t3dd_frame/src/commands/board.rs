@@ -505,6 +505,9 @@ in_words! {
         pub service_lots_refused: u64,
         /// How many entries wait in its dated queue.
         pub dated_entries: u32,
+        /// The rows its steps published sheared since its birth: each shown by the nearest
+        /// position, rotation and scale.
+        pub sheared_rows: u64,
     }
 }
 

@@ -157,6 +157,10 @@ pub struct TrackLot {
     /// The publication of the graph of steps the track last published by, held by node 10:
     /// what the trim of its lot of service brings the cases of (`PublishFeed::bring_cases`).
     pub(crate) publication: Option<std::sync::Arc<crate::publish::PublishFeed>>,
+    /// The rows the steps of the track published sheared, since its birth: node 10 adds what
+    /// its round counted, only when a part counted one
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`, A21.17).
+    pub(crate) sheared_rows: u64,
 }
 
 impl TrackLot {
@@ -199,6 +203,7 @@ impl TrackLot {
             awake_by: crate::idle::AwakeBy::default(),
             reserves: crate::publish::PublishReserves::default(),
             publication: None,
+            sheared_rows: 0,
         }
     }
 
