@@ -57,7 +57,7 @@ Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franch
 - **Exceptions** (DEC-240, DEC-242, DEC-258) : `docs/regles/15-plan-d-action.md`.
 - **Validation** : un sous-agent n'écrit jamais `Statut : VALIDÉ`. Seul l'agent qui conduit valide une spec RELUE, par délégation du mainteneur (`CLAUDE.md`).
 - **Mainteneur absent** (DEC-090) : ne pose pas de question et ne t'arrête pas pour un doute. Cherche dans les specs, sinon regarde comment font les autres applications 3D, choisis, écris le choix dans la spec du sujet et dans le rapport. Les portes restent au mainteneur.
-- **Doute sur un comportement** (DEC-277) : regarde comment fait l'app de référence. Reprends ce que voit et obtient la personne, jamais le code, les noms ni la structure ; fais au moins aussi bien. Une règle écrite par le mainteneur passe avant.
+- **Doute sur un comportement** (DEC-277) : aucune question au mainteneur (mainteneur, 2026-12-21). Regarde comment fait l'app de référence. Reprends ce que voit et obtient la personne, jamais le code, les noms ni la structure ; fais au moins aussi bien. Une règle écrite par le mainteneur passe avant.
 
 ## Tout en Rust
 
