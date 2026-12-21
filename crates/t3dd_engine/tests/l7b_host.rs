@@ -31,6 +31,9 @@ use t3dd_module::{
 use self::common::{Project, alone};
 use self::service::service_classes_requested;
 use t3dd_command::{COMMAND_LIST, EVENT_READ, SESSION_INFO};
+use t3dd_engine::test_support::{
+    LoopLook, RestCount, RestWait, loop_look, main_asleep, ran_loop_look, workers_awake,
+};
 use t3dd_engine::{
     EngineInfoCommand, EngineLoadingOpenCommand, EngineLoadingStatusCommand, EngineStopCommand,
     ErrorListCommand, JournalChannelListCommand, JournalClearCommand, JournalReadCommand,
@@ -46,7 +49,6 @@ use t3dd_settings::commands::commands::{
 };
 use t3dd_tasks::{
     TaskStatusCommand, TaskThreadListCommand, TaskTimerListCommand, TaskTopologyRereadCommand,
-    TaskWorkerListCommand,
 };
 
 /// The registry of a host started on a folder of the project named by the test says that name,
@@ -1266,35 +1268,9 @@ impl Patience {
 /// fails the test: a wait that could not read the rest would fall back on the clock unseen.
 fn engine_rests(registry: &Registry) -> bool {
     let held = usize::try_from(HELD_BY_THE_TEST.load(Ordering::Acquire)).unwrap_or(usize::MAX);
-    workers_awake(registry, "service") <= held
-}
-
-/// The workers of the family `family` (`frame` or `service`) of the engine of `registry` awake,
-/// as `task.worker.list` lists them: at work, or searching — woken, a core given or not yet —;
-/// none when its scheduler is stopping or gone, which the list refuses (`task.stopping`, or
-/// `command.unavailable` for a host that published none). A worker gone or leaving is not
-/// counted. Any other answer fails the test: a wait that could not read the workers would fall
-/// back on the clock unseen.
-fn workers_awake(registry: &Registry, family: &str) -> usize {
-    let list = answer(
-        registry,
-        TaskWorkerListCommand::NAME,
-        &format!(r#"{{"family":"{family}"}}"#),
-    )
-    .unwrap_or_else(|| panic!("task.worker.list answers at once"));
-    let Some(workers) = list["result"]["workers"].as_array() else {
-        let code = &list["error"]["code"];
-        if code == "task.stopping" || code == "command.unavailable" {
-            return 0;
-        }
-        panic!(
-            "task.worker.list lists the workers of {family}, or says the scheduler stopped: {list}"
-        );
-    };
-    workers
-        .iter()
-        .filter(|worker| worker["state"] == "running" || worker["state"] == "searching")
-        .count()
+    workers_awake(registry, &mut interface_person(), "service")
+        .unwrap_or_else(|said| panic!("{said}"))
+        <= held
 }
 
 /// Waits until `holds` says true of `registry`, its patience spent at most (`Patience`); `what`
@@ -1365,18 +1341,9 @@ fn driven<T: Send + 'static>(
     found
 }
 
-/// Whether the main track of a status of `frame.status` sleeps.
-fn main_asleep(status: &serde_json::Value) -> bool {
-    status["result"]["tracks"]
-        .as_array()
-        .and_then(|tracks| tracks.first())
-        .is_some_and(|main| main["state"] == "asleep")
-}
-
 /// Whether the main track of the engine of `registry` sleeps, as `frame.status` says it.
 fn main_track_asleep(registry: &Registry) -> bool {
-    answer(registry, FrameStatusCommand::NAME, "{}")
-        .is_some_and(|status| status["status"] == "done" && main_asleep(&status))
+    main_asleep(registry, &mut interface_person())
 }
 
 /// Calls `name` with `args` on `registry`, its main track asleep first: the call is taken.
@@ -1721,76 +1688,53 @@ fn nothing_written((after, since): (u64, t3dd_base::Nanos), what: &str) -> Resul
     Err(format!("{what} wrote to the journal: {written:?}"))
 }
 
+/// What the conductor of `registry` says of itself (`loop_look`); `None` before its first cycle.
+fn look(registry: &Registry) -> Result<Option<LoopLook>, String> {
+    loop_look(registry, &mut interface_person())
+}
+
 /// The waits the conductor of `registry` ended, and its lots of service that did nothing, as
-/// `frame.status` says them; and whether its main track sleeps. None before its first cycle.
-fn loop_counts(registry: &Registry) -> Option<(u64, u64, bool)> {
-    let status = answer(registry, FrameStatusCommand::NAME, "{}")?;
-    if status["status"] != "done" {
-        return None;
-    }
-    let conductor = &status["result"]["conductor"];
-    let count = |name: &str| count_of(&conductor[name]);
-    Some((
-        count("wakes_at_deadline")? + count("wakes_woken")?,
-        count("service_lots_idle")?,
-        main_asleep(&status),
+/// `frame.status` says them. An error before its first cycle.
+fn ran_counts(registry: &Registry) -> Result<(u64, u64), String> {
+    let look = ran_look(registry)?;
+    Ok((
+        look.waits(),
+        look.conductor.tallies.events.service_lots_idle,
     ))
 }
 
-/// What `loop_counts` says once the loop ran a cycle.
-fn ran_counts(registry: &Registry) -> Result<(u64, u64, bool), String> {
-    loop_counts(registry).ok_or_else(|| String::from("frame.status says no count"))
+/// What `look` says once the loop ran a cycle (`ran_loop_look`).
+fn ran_look(registry: &Registry) -> Result<LoopLook, String> {
+    ran_loop_look(registry, &mut interface_person())
 }
 
 /// The waits of the conductor of `registry` once it rests: its main track asleep, the count of
 /// its waits ended the same for `IDLE_QUIET`.
 fn at_rest(registry: &Registry) -> Result<u64, String> {
-    rest_where(registry, |_| true)
+    rest_of(registry, false)
 }
 
-/// `at_rest`, with nothing left in flight for the same `IDLE_QUIET`: no lot of the conductor of
-/// `registry` out, and no worker of the frame or of service awake (`workers_awake`). Work the
-/// conductor does not wait for — a lot of service still out while its track sleeps, the measure
-/// of the costs of the propagation the start posted on the workers of the frame, the pump of the
-/// scheduler on those of service — may end long after the conductor fell quiet on a machine
-/// under load, and launch a lot of service then: a window opened at this rest owes the engine no
-/// lot but the ones it causes.
+/// `at_rest`, with nothing left in flight for the same `IDLE_QUIET` (`RestWait::full`): a window
+/// opened at this rest owes the engine no lot but the ones it causes.
 fn at_full_rest(registry: &Registry) -> Result<u64, String> {
-    rest_where(registry, |registry| {
-        lots_in_flight(registry) == Some(0)
-            && workers_awake(registry, "frame") == 0
-            && workers_awake(registry, "service") == 0
-    })
+    rest_of(registry, true)
 }
 
-/// The lots of the conductor of `registry` in flight, as `frame.status` says them; none before
-/// its first cycle.
-fn lots_in_flight(registry: &Registry) -> Option<u64> {
-    conductor_count(registry, "in_flight").ok()
-}
-
-/// The waits of the conductor of `registry` once it rests and `quiet` holds of it: its main
-/// track asleep, the count of its waits ended the same and `quiet` true for `IDLE_QUIET`.
-fn rest_where(registry: &Registry, quiet: impl Fn(&Registry) -> bool) -> Result<u64, String> {
+/// The waits of the conductor of `registry` once it rests, fully when `full`
+/// (`t3dd_engine::test_support::at_rest`), its patience spent at most (`Patience`).
+fn rest_of(registry: &Registry, full: bool) -> Result<u64, String> {
     let mut patience = Patience::new();
-    let mut seen = u64::MAX;
-    let mut since = std::time::Instant::now();
-    loop {
-        std::thread::sleep(DRIVER_LOOK);
-        let (waits, _, asleep) = loop_counts(registry).unwrap_or((u64::MAX, 0, false));
-        if waits != seen || !asleep || !quiet(registry) {
-            seen = waits;
-            since = std::time::Instant::now();
-        } else if since.elapsed() >= IDLE_QUIET {
-            return Ok(seen);
-        }
-        if patience.spent(registry) {
-            return Err(format!(
-                "the loop never rests: {seen} waits, {}",
-                patience.said()
-            ));
-        }
-    }
+    t3dd_engine::test_support::at_rest(
+        registry,
+        &mut interface_person(),
+        RestWait {
+            count: RestCount::Waits,
+            full,
+            quiet: IDLE_QUIET,
+            look: DRIVER_LOOK,
+            spent: &mut || patience.spent(registry).then(|| patience.said()),
+        },
+    )
 }
 
 /// The state of the module `module` as `module.list` says it.
@@ -1866,7 +1810,7 @@ fn waits_of_a_call(
     }
     let rest_opened = journal_mark();
     std::thread::sleep(IDLE_REST);
-    let (rested, _, _) = ran_counts(registry)?;
+    let (rested, _) = ran_counts(registry)?;
     if quiet {
         nothing_written(rest_opened, "the rest")?;
     }
@@ -1892,7 +1836,7 @@ fn run_counted(
             let (waits, rest) = waits_of_a_call(lent, call, quiet)?;
             counted.push((call.0, waits, rest));
         }
-        let (_, idle, _) = ran_counts(lent)?;
+        let (_, idle) = ran_counts(lent)?;
         Ok((counted, idle))
     })
 }
@@ -2108,7 +2052,7 @@ impl TickRest {
         let ((closed, idle_after, asleep), last) = counts_after_a_service(registry)?;
         let late_most = TICK_LATE_MOST.load(Ordering::Relaxed);
         let late_sum = TICK_LATE_SUM.load(Ordering::Relaxed);
-        let wakes_late = conductor_count(registry, "wait_p99_ns")?;
+        let wakes_late = ran_look(registry)?.conductor.wait_p99_ns;
         Ok(Self {
             services: u64::from(last - ticks),
             waits: closed - opened,
@@ -2246,12 +2190,13 @@ fn a_due_at_rest_is_served_on_time() {
     .unwrap_or_else(|said| panic!("{said}"));
 }
 
-/// The counts of the loop of `registry` (as `loop_counts` reads them) and the services of the
-/// module that ticks, read together at a moment when the last of these services is wholly in
-/// the counts: no service between the two reads of `TICKS`, and the state of the loop published
-/// by a cycle that began after that service ended, with no lot out — the cycle at the return of
-/// its lot, or a later one. So each service the counts hold is counted with its waits, the
-/// sleep until its due and the sleep of its lot, both ended before that cycle; and the sleep in
+/// The counts of the loop of `registry` (as `ran_counts` reads them), whether its main track
+/// sleeps, and the services of the module that ticks, read together at a moment when the last
+/// of these services is wholly in the counts: no service between the two reads of `TICKS`, and
+/// the state of the loop published by a cycle that began after that service ended, with no lot
+/// out — the cycle at the return of its lot, or a later one. So each service the counts hold is
+/// counted with its waits, the sleep until its due and the sleep of its lot, both ended before
+/// that cycle; and the sleep in
 /// progress, toward the next due, is in neither. The conductor publishes its state at the end of
 /// its cycle, after it launched its lots: a service read before that publication would leave the
 /// sleep until its due in the window, and the service out of it — on a loaded machine, a wait
@@ -2261,24 +2206,18 @@ fn counts_after_a_service(registry: &Registry) -> Result<((u64, u64, bool), u32)
     loop {
         let ticks = TICKS.load(Ordering::Acquire);
         let served_at = TICK_SERVED_AT.load(Ordering::Relaxed);
-        let status = answer(registry, FrameStatusCommand::NAME, "{}")
-            .ok_or_else(|| String::from("frame.status answers"))?;
-        let conductor = &status["result"]["conductor"];
-        let count = |name: &str| count_of(&conductor[name]);
-        let whole = status["status"] == "done"
-            && count("now_ns").is_some_and(|now| now > served_at)
-            && count("in_flight") == Some(0)
-            && TICKS.load(Ordering::Acquire) == ticks;
-        let counts = (
-            count("wakes_at_deadline").zip(count("wakes_woken")),
-            count("service_lots_idle"),
-        );
-        if whole && let (Some((deadline, woken)), Some(idle)) = counts {
-            return Ok(((deadline + woken, idle, main_asleep(&status)), ticks));
+        let look = look(registry)?;
+        if let Some(look) = &look
+            && look.conductor.cycle.now_ns > served_at
+            && look.in_flight() == 0
+            && TICKS.load(Ordering::Acquire) == ticks
+        {
+            let idle = look.conductor.tallies.events.service_lots_idle;
+            return Ok(((look.waits(), idle, look.asleep), ticks));
         }
         if patience.spent(registry) {
             return Err(format!(
-                "the loop never shows a service wholly: {status}, {}",
+                "the loop never shows a service wholly: {look:?}, {}",
                 patience.said()
             ));
         }
@@ -2326,11 +2265,8 @@ fn every_clock_of_the_host_reads_one_origin() {
                 ),
                 false,
             )?;
-            let status = answer(lent, FrameStatusCommand::NAME, "{}")
-                .ok_or_else(|| String::from("frame.status waits"))?;
+            let cycle = ran_look(lent)?.conductor.cycle.now_ns;
             let after = journal.now();
-            let cycle = count_of(&status["result"]["conductor"]["now_ns"])
-                .ok_or_else(|| format!("frame.status says now_ns: {status}"))?;
             Ok((before.0, cycle, after.0))
         })
         .unwrap_or_else(|said| panic!("{said}"));
@@ -2482,7 +2418,7 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
                 answer(registry, TaskTimerListCommand::NAME, "{}").unwrap_or_default()
             ));
         }
-        let (opened, _, _) = ran_counts(registry)?;
+        let (opened, _) = ran_counts(registry)?;
         let before = t3dd_journal::newest_sequence();
         for _ in 0..REST_RECORDS {
             t3dd_journal::journal!(warn, "test.rest", "a record written at rest");
@@ -2493,7 +2429,7 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
             continue;
         }
         std::thread::sleep(SOURCES_REST);
-        let (closed, _, _) = ran_counts(registry)?;
+        let (closed, _) = ran_counts(registry)?;
         let (_, fired_after) = timers(registry)?;
         return Ok((closed - opened, fired_after - fired));
     }
@@ -2530,14 +2466,14 @@ fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
     );
     let (rests, idle) = driven(engine, lent, move |lent| {
         at_rest(lent)?;
-        let (_, idle_before, _) = ran_counts(lent)?;
+        let (_, idle_before) = ran_counts(lent)?;
         let mut rests = Vec::new();
         for call in calls {
             let _counted = waits_of_a_call(lent, call, false)?;
             at_rest(lent)?;
             rests.push((call.0, a_rest_with_its_sources(lent)?));
         }
-        let (_, idle_after, _) = ran_counts(lent)?;
+        let (_, idle_after) = ran_counts(lent)?;
         Ok((rests, idle_after - idle_before))
     })
     .unwrap_or_else(|said| panic!("{said}"));
@@ -4255,16 +4191,7 @@ fn a_waiting_event_read_is_served_before_its_deadline_with_a_conductor() {
 
 /// The waits of the conductor of `registry` that a wake ended, as `frame.status` says them.
 fn wakes_woken(registry: &Registry) -> Result<u64, String> {
-    conductor_count(registry, "wakes_woken")
-}
-
-/// The count `field` of the conductor of `registry`, as `frame.status` says it at the end of its
-/// last cycle.
-fn conductor_count(registry: &Registry, field: &str) -> Result<u64, String> {
-    let status = answer(registry, FrameStatusCommand::NAME, "{}")
-        .ok_or_else(|| String::from("frame.status waits"))?;
-    count_of(&status["result"]["conductor"][field])
-        .ok_or_else(|| format!("frame.status says {field}: {status}"))
+    Ok(ran_look(registry)?.conductor.cycle.tally.wakes_woken)
 }
 
 /// Emits one event of `topic` on `registry`, from the calling thread, out of any lot.
@@ -4328,7 +4255,7 @@ const PRESSURE_READING_OFF: &str = "--set=memory.pressure.poll_interval_ms=0";
 /// for: its wake is counted by the wait it ends.
 fn event_window(registry: &Registry, heard: &mut Heard) -> Result<u64, String> {
     let _waits = at_full_rest(registry)?;
-    let cycles = conductor_count(registry, "cycles")?;
+    let cycles = ran_look(registry)?.cycles();
     let lots = main_track_count(registry, "service_lots")?;
     let woken = wakes_woken(registry)?;
     emitted_out_of_a_lot(registry, "job.progress")?;
@@ -4339,7 +4266,7 @@ fn event_window(registry: &Registry, heard: &mut Heard) -> Result<u64, String> {
         |registry| {
             told += heard.since(registry, 1).len();
             told > 0
-                && conductor_count(registry, "cycles").is_ok_and(|now| now > cycles)
+                && ran_look(registry).is_ok_and(|now| now.cycles() > cycles)
                 && wakes_woken(registry).is_ok_and(|now| now > woken)
         },
     )?;

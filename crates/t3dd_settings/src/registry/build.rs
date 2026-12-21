@@ -1884,7 +1884,9 @@ pub fn value_before_freeze(
     let (set, field) = index.location(key)?;
     Some(match decl.default {
         DefaultRule::Derived { rule, reads } => rule(&FactView::of_facts(facts, reads)),
-        DefaultRule::Fixed | DefaultRule::ByHost => (set.new_default)(&index.host()?).read(field),
+        DefaultRule::Fixed | DefaultRule::ByHost | DefaultRule::Built { .. } => {
+            (set.new_default)(&index.host()?).read(field)
+        }
     })
 }
 

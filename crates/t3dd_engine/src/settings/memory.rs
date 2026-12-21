@@ -717,7 +717,8 @@ pub struct MemorySettings {
     #[setting(default = alloc::DEFAULT_ALLOCATOR, machine = none,
               origin = "reasoning: the memory protections of the phones (DEC-153)",
               writer = author,
-              takes_effect = build(reason = "the global allocator is chosen when the program is built"))]
+              takes_effect = build(value = t3dd_alloc::installed_choice(),
+                                   reason = "the global allocator is chosen when the program is built"))]
     pub allocator: AllocatorChoice,
 }
 
@@ -862,6 +863,9 @@ mod tests {
         sets.memory.budget_bytes = defaults.budget_bytes;
         sets.memory.prefault = defaults.prefault;
         sets.budget.class_cap_bytes = defaults.budget_class_cap_bytes;
+        // Fixed by the build: the set holds what this program installs, not the default.
+        assert_eq!(sets.memory.allocator, t3dd_alloc::installed_choice());
+        sets.memory.allocator = defaults.allocator;
         assert_eq!(sets.values(&facts()), defaults);
         let window = Duration::from_nanos(sets.arena_window().0).as_secs_f64();
         assert_eq!(window, sets.arena.high_water_window_s);

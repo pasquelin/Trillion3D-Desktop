@@ -3,7 +3,8 @@
 //! `output`: a write without an address holds for every stage, `name@output:<stage>` for one),
 //! read from the copies of the stage at the start of each of its images, the boundary of a
 //! stage; the distance of a cut is the track's; `frame.publish.threads` and
-//! `frame.publish.reserve_ticks` are read by the publication, at its next step.
+//! `frame.publish.reserve_ticks` are read by the publication, at its next step, and
+//! `frame.publish.peak_release_*` by the conductor, as a window of its watch opens.
 
 use t3dd_base::Rate;
 use t3dd_reflect::Reflect;
@@ -199,9 +200,11 @@ pub struct FramePublishSettings {
 
     /// The steps of lanes the publication keeps made ahead, past the one step a slot started
     /// again keeps: what a slot that holds more steps than it ever did (a backlog, steps added
-    /// to a slot published and not yet taken) takes instead of making a lane in the step. Each
-    /// step kept ahead holds one record of 64 bytes per entity a step publishes, at the most a
-    /// step published. Empty (`{}` in a file, `null` in JSON): the rule `auto`, the steps a
+    /// to a slot published and not yet taken) takes instead of making a lane in the step. They are
+    /// kept once per backlog the slots of the track may hold at once: one without a stage, two
+    /// when every stage shows every step, one per slot when a stage may skip. Each step kept
+    /// ahead holds one record of 64 bytes per entity a step publishes, at the most a step
+    /// published. Empty (`{}` in a file, `null` in JSON): the rule `auto`, the steps a
     /// slot holds at most less one (`frame.pipeline.max_pending_ticks`), so that no backlog
     /// allocates; a project whose worlds publish many entities lowers it, a backlog deeper than
     /// it then making its lanes in the step.
@@ -210,6 +213,36 @@ pub struct FramePublishSettings {
               origin = "reasoning: empty is the rule auto, every step a slot may hold made ahead, so that a backlog never allocates in a step (criterion C-2)",
               sources = "project, user", writer = author)]
     pub reserve_ticks: Option<u32>,
+
+    /// How long the steps must publish well less than what their track keeps memory for, before a
+    /// lot of service gives that memory back, off the steps: opening a scene publishes its whole
+    /// world in one step, and almost nothing moves after. The steps are watched by windows of this
+    /// length: the memory goes back one window after the peak at the soonest, two at the latest, and
+    /// a load that comes back within a window keeps it. The steps that come back later to the peak
+    /// take the memory again, once. Read as a window opens, as the two below. Empty (`{}` in a file, `null` in JSON): never given back by
+    /// itself.
+    #[reflect(range(100..=3_600_000), unit = "ms")]
+    #[setting(default = Some(10_000), machine = none,
+              origin = "reasoning: the delay after which jemalloc gives unused pages back by default (dirty_decay_ms, 10 s); longer than a fight or a camera cut that comes back, shorter than the work that follows the opening of a scene",
+              sources = "project, user", writer = author)]
+    pub peak_release_ms: Option<u32>,
+
+    /// How far below the memory kept the steps of a window must stay for it to be given back: the
+    /// most of it they may need, in thousandths. The gap with the whole is what keeps a load near
+    /// the limit from giving back and taking again.
+    #[reflect(range(0..=1000), unit = "count(thousandths)")]
+    #[setting(default = 250, machine = none,
+              origin = "reasoning: given back under a quarter, as a growing table that also shrinks; the room kept is the power of two above the need, and the load must pass that power, not double, before anything is made again",
+              sources = "project, user", writer = author)]
+    pub peak_release_permille: u32,
+
+    /// The fewest bytes worth a lot of service, and the wake of a loop at rest: under it, the
+    /// memory of a peak stays with its track.
+    #[reflect(range(0..=1_073_741_824), unit = "bytes")]
+    #[setting(default = 16_777_216, machine = none,
+              origin = "reasoning: 16 MiB, what a track of some ten thousand moving entities keeps: a small world never wakes a loop at rest for it",
+              sources = "project, user", writer = author)]
+    pub peak_release_min_bytes: u64,
 }
 
 /// The settings `frame.publish.probe.*`: the short series of copies that measures the threads

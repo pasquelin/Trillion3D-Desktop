@@ -172,7 +172,9 @@ pub mod color {                                                         // amend
 // no `exact` module: bit-equality with the web engine is handled at export (§3.11.4)
 
 // t3dd_alloc
-#[macro_export] macro_rules! install_engine_allocator { ($choice:ident) => { /* auto | mimalloc | mimalloc_v2 | system: #[global_allocator] static …; auto: cfg(target_os) */ } }
+#[macro_export] macro_rules! install_engine_allocator { ($choice:ident) => { /* auto | mimalloc | mimalloc_v2 | system: #[global_allocator] static …; auto: cfg(target_os); and const ENGINE_ALLOCATOR: the choice */ } }
+pub fn say_installed_choice(choice: AllocatorChoice);                  // the program says ENGINE_ALLOCATOR, once (EngineBuilder::allocator)
+pub fn installed_choice() -> AllocatorChoice;                          // what it said, `system` for a program without the line
 // second pass, DEC-153: install_engine_allocator!(auto | mimalloc | mimalloc_v2 | system): the generated module list passes
 // the project's `memory.allocator` choice for the target; `auto` expands to a cfg(target_os) choice:
 // the system allocator on iOS, iPadOS and Android, mimalloc elsewhere (§6.7);
@@ -334,6 +336,7 @@ pub struct EngineBuilder;
 impl EngineBuilder {
     pub fn new(host: HostKind, profile: HostProfile) -> Self;
     pub fn modules(self, present: &'static [&'static PresentModule], directory: &'static [KnownModule], mark: BuildMark) -> Self;
+    pub fn allocator(self, choice: AllocatorChoice) -> Self;          // ENGINE_ALLOCATOR, written by install_engine_allocator!; shown by memory.allocator
     pub fn session_seed(self, seed: SessionSeed) -> Self;              // tests, replays; else `id.session_seed`, else entropy
     pub fn start(self) -> Result<Engine, EngineError>;
 }

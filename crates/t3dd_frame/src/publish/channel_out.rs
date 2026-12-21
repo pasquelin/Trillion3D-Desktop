@@ -23,7 +23,7 @@
 //!   encoded against a baseline its reader holds, or not at all.
 
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell};
@@ -35,7 +35,8 @@ use t3dd_ecs::{EcsError, NeedBuild, NeedPlan, RunCtx, StorageShare, StructureRec
 use t3dd_tasks::{BlockOutput, OutputError};
 
 use super::channel::{PublishChannel, SlotChannels};
-use super::lanes::TrimShare;
+use super::channel_reserve::{ChannelRooms, ChannelsReserve};
+use super::lanes::{LaneFamily, LaneReserve, TrimShare};
 use super::node::{PublishCursor, PublishFeed};
 use super::registry::ChannelRegistry;
 use crate::conductor::OutputBoard;
@@ -105,16 +106,31 @@ impl<T> ChannelCase<T> {
     }
 
     /// Makes room for `need` values, plus what it missed at its last round, which it keeps until
-    /// its next filling (`for_round`): a plan that fails after it reserves the same again. Whether
-    /// it was grown. Its values are never read before its next filling: a case smaller than its
+    /// its next filling (`for_round`): a plan that fails after it reserves the same again. Grown,
+    /// it holds `room` values at least, what the lanes of its channel hold, so that it is never
+    /// handed over short of them; `asked` keeps the most values asked of a case. Whether it was
+    /// grown. Its values are never read before its next filling: a case smaller than its
     /// need is made again, empty. At the plan, off the image.
-    fn reserve(&mut self, need: usize) -> bool {
+    fn reserve(&mut self, need: usize, room: usize, asked: &mut usize) -> bool {
         let need = need.saturating_add(self.missed);
+        *asked = need.max(*asked);
         if self.values.capacity() >= need {
             return false;
         }
-        self.values = FrameBuffer::new(self.values.account(), need);
+        self.values = FrameBuffer::new(self.values.account(), need.max(room));
         true
+    }
+
+    /// Makes it again at `room` when it holds less, its values, already handed over or of a round
+    /// gone, dropped. When the room of the lanes of its channel rose only, at the end of the step
+    /// that raised it. Whether it was grown.
+    #[cold]
+    fn raise_to(&mut self, room: usize) -> bool {
+        let short = self.values.capacity() < room;
+        if short {
+            self.values = FrameBuffer::new(self.values.account(), room);
+        }
+        short
     }
 
     /// Gives back the room past `keep` values plus what it missed at its last round, its values
@@ -167,14 +183,24 @@ impl<T> ChannelCase<T> {
     }
 
     /// Hands its values over to `family` when it was filled in the round `round` and holds any:
-    /// exchanged against the next lane, three words, no value copied. The values handed.
+    /// exchanged against the next lane, a spare of `reserve` past the highest mark of the slot,
+    /// three words, no value copied. `need`, the values the cases of the round were reserved for,
+    /// is the need of the family: a case written short of its room never brings it down. The
+    /// values handed.
     #[inline]
-    fn hand_to(&mut self, round: u64, family: &mut super::lanes::LaneFamily<T>) -> u64 {
+    fn hand_to(
+        &mut self,
+        round: u64,
+        family: &mut LaneFamily<T>,
+        need: usize,
+        reserve: &mut LaneReserve<T>,
+    ) -> u64 {
         if self.tag != round || self.values.is_empty() {
             return 0;
         }
         let values = u64::try_from(self.values.len()).unwrap_or(u64::MAX);
-        family.exchange(&mut self.values);
+        family.exchange_reserved(&mut self.values, need, reserve);
+        reserve.note_case(need);
         values
     }
 }
@@ -237,6 +263,36 @@ pub(crate) struct WriterCases<T: Copy + Send + Sync + 'static> {
     round: AtomicU64,
     /// The values lost since node 10 last read them.
     lost: AtomicU64,
+    /// The values its last plan reserved its head case for, and the largest of its block cases.
+    needs: RoomWords,
+    /// The rooms of the lanes of its channel, posted by node 10 and by the trim of the lot of
+    /// service when they move: what its plans make a case at.
+    rooms: RoomWords,
+}
+
+/// One count of values per family of a channel, written by the exclusive nodes and the plan of a
+/// writer, the edges of the graph ordering them: `Relaxed`.
+#[derive(Debug, Default)]
+struct RoomWords {
+    head: AtomicUsize,
+    blocks: AtomicUsize,
+}
+
+impl RoomWords {
+    /// The two counts.
+    #[inline]
+    fn read(&self) -> ChannelRooms {
+        ChannelRooms {
+            head: self.head.load(Ordering::Relaxed),
+            blocks: self.blocks.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Posts the two counts.
+    fn post(&self, rooms: ChannelRooms) {
+        self.head.store(rooms.head, Ordering::Relaxed);
+        self.blocks.store(rooms.blocks, Ordering::Relaxed);
+    }
 }
 
 impl<T: Copy + Send + Sync + 'static> WriterCases<T> {
@@ -250,6 +306,8 @@ impl<T: Copy + Send + Sync + 'static> WriterCases<T> {
             blocks: AtomicRefCell::new(BlockOutput::with_capacity(1, || ChannelCase::new(account))),
             round: AtomicU64::new(NEVER_FILLED),
             lost: AtomicU64::new(0),
+            needs: RoomWords::default(),
+            rooms: RoomWords::default(),
         }
     }
 }
@@ -272,8 +330,22 @@ pub(crate) trait ChannelWriter: Send + Sync {
     /// Hands the cases of its round over to `channels` when the round is of `step`: the head case
     /// first, if it holds values of the round, then each case of block of the round that holds
     /// any, in the order of the blocks. A case still borrowed, a fault of construction, is lost
-    /// and counted, never waited for.
-    fn hand_over(&self, channels: &mut SlotChannels, step: VersionRange) -> Handed;
+    /// and counted, never waited for. The lanes come from the reserve of its channel in
+    /// `reserves`: nothing is allocated while a spare is left.
+    fn hand_over(
+        &self,
+        channels: &mut SlotChannels,
+        step: VersionRange,
+        reserves: &mut ChannelsReserve,
+    ) -> Handed;
+
+    /// Posts the rooms of the lanes of its channel, which its next plans make a case at.
+    fn post_rooms(&self, rooms: ChannelRooms);
+
+    /// `post_rooms`, and raises to them the cases of its last round and those an older round used,
+    /// which keep nothing to hand over: at the end of the step that moved them, so that none is
+    /// short when it is handed over. The cases grown.
+    fn raise_cases(&self, rooms: ChannelRooms) -> u64;
 }
 
 impl<T: Copy + Send + Sync + 'static> ChannelWriter for WriterCases<T> {
@@ -281,7 +353,38 @@ impl<T: Copy + Send + Sync + 'static> ChannelWriter for WriterCases<T> {
         self.channel.rank().raw()
     }
 
-    fn hand_over(&self, channels: &mut SlotChannels, step: VersionRange) -> Handed {
+    fn post_rooms(&self, rooms: ChannelRooms) {
+        self.rooms.post(rooms);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn raise_cases(&self, rooms: ChannelRooms) -> u64 {
+        self.rooms.post(rooms);
+        let mut grown = 0;
+        // A case still borrowed is a fault of construction, counted at the hand over: it grows at
+        // a later plan at worst.
+        if let Ok(mut head) = self.head.0.try_borrow_mut() {
+            grown += u64::from(head.raise_to(rooms.head));
+        }
+        if let Ok(mut output) = self.blocks.try_borrow_mut() {
+            let cases = output.cases() as usize;
+            for (at, (_, case)) in output.cases_mut().enumerate() {
+                // Past the round, a case never used, or given back by a trim, is not made.
+                if at < cases || case.values.capacity() > 0 {
+                    grown += u64::from(case.raise_to(rooms.blocks));
+                }
+            }
+        }
+        grown
+    }
+
+    fn hand_over(
+        &self,
+        channels: &mut SlotChannels,
+        step: VersionRange,
+        reserves: &mut ChannelsReserve,
+    ) -> Handed {
         // Node 10 is exclusive, the tasks done: a read, and a write only after a loss.
         let mut lost = self.lost.load(Ordering::Relaxed);
         if lost > 0 {
@@ -292,12 +395,19 @@ impl<T: Copy + Send + Sync + 'static> ChannelWriter for WriterCases<T> {
             return Handed { values: None, lost };
         }
         // The registry gave the channel its type: the conversion never fails.
-        let Some(lanes) = channels.lanes_mut(self.channel) else {
+        let reserve = reserves.of(self.channel);
+        let Some((lanes, reserve)) = reserve.and_then(|reserve| {
+            let lanes = channels.lanes_mut(self.channel, reserve)?;
+            Some((lanes, reserve))
+        }) else {
             return Handed { values: None, lost };
         };
+        let needs = self.needs.read();
         let mut values = 0_u64;
         match self.head.0.try_borrow_mut() {
-            Ok(mut head) => values += head.hand_to(round, lanes.head),
+            Ok(mut head) => {
+                values += head.hand_to(round, &mut lanes.head, needs.head, &mut reserve.head);
+            }
             Err(_) => lost = lost.saturating_add(1),
         }
         // Node 10 is exclusive, the tasks of the step done: the output is held alone, its cases
@@ -310,7 +420,12 @@ impl<T: Copy + Send + Sync + 'static> ChannelWriter for WriterCases<T> {
                     .take(cases)
                     .filter(|(written, _)| *written)
                 {
-                    values = values.saturating_add(case.hand_to(round, lanes.blocks));
+                    values = values.saturating_add(case.hand_to(
+                        round,
+                        &mut lanes.blocks,
+                        needs.blocks,
+                        &mut reserve.blocks,
+                    ));
                 }
             }
             Err(_) => lost = lost.saturating_add(1),
@@ -485,6 +600,45 @@ impl ChannelRounds {
         Ok(after)
     }
 
+    /// Posts to the writers of the graph the rooms the trim of the lot of service left the lanes of
+    /// their channels (`ChannelsReserve::trim`): their next plans make no case past them, and give
+    /// back what a case holds past them. Off the steps.
+    pub(crate) fn post_rooms(&self, reserves: &ChannelsReserve) {
+        let Some(sealed) = self.sealed.get() else {
+            return;
+        };
+        for (writer, &rank) in sealed.writers.iter().zip(&sealed.ranks) {
+            if let Some(rooms) = reserves.rooms(rank) {
+                writer.post_rooms(rooms);
+            }
+        }
+    }
+
+    /// Ends the step for each channel its writers wrote (`ChannelsReserve::end_step`), and raises
+    /// the cases of its writers when the room of its lanes moved, each growth counted.
+    #[inline]
+    fn end_channels(
+        (sealed, registry): (&Sealed, &ChannelRegistry),
+        channels: &mut SlotChannels,
+        reserves: &mut ChannelsReserve,
+        spare_steps: usize,
+    ) {
+        let leads = sealed.leads.iter().zip(&sealed.ranks).zip(&sealed.handed);
+        for (at, ((&lead, &rank), handed)) in leads.enumerate() {
+            if lead != at || handed.load(Ordering::Relaxed) == u64::MAX {
+                continue;
+            }
+            if let Some(rooms) = reserves.end_step(rank, channels, spare_steps) {
+                let writers = sealed.writers.iter().zip(&sealed.ranks);
+                let grown = writers
+                    .filter(|&(_, &of)| of == rank)
+                    .map(|(writer, _)| writer.raise_cases(rooms))
+                    .sum();
+                registry.note_grown(rank, grown);
+            }
+        }
+    }
+
     /// Seals the writers of the graph, `first_rank` the smallest rank of a writer or of a
     /// `PublishSince`, their counts written in the registry of `board`. Once, after the assembly.
     fn seal(&self, writers: Vec<Writer>, first_rank: u32, board: OutputBoard) {
@@ -512,13 +666,15 @@ impl ChannelRounds {
     /// that the next step is a complete publication — and notes the rounds handed over. Returns
     /// the cursor before and after, for the slot to note the publication of the step through the
     /// older of the cursors of the placements and of the channels (`PublishFeed::hand_over`,
-    /// `frame.md` amendment 58 point 13); none when nothing was handed over. A step not open
+    /// `frame.md` amendment 58 point 13); none when nothing was handed over. The lanes come from
+    /// `reserves`, which keeps `spare_steps` steps of them ready for each backlog. A step not open
     /// reads one word.
     #[inline]
     pub(crate) fn hand_over(
         &self,
         slot: Option<&mut FrameSlot>,
         step: Option<VersionRange>,
+        (reserves, spare_steps): (&mut ChannelsReserve, usize),
     ) -> Option<(PublishCursor, PublishCursor)> {
         if !self.open.load(Ordering::Relaxed) {
             return None;
@@ -529,10 +685,11 @@ impl ChannelRounds {
         let before = self.cursor();
         let registry = sealed.board.channels();
         let channels = slot.publication_mut().channels_mut();
+        reserves.ready_table(channels);
         let mut lost_any = false;
         let writers = sealed.writers.iter().zip(&sealed.ranks).zip(&sealed.leads);
         for (at, ((writer, &rank), &lead)) in writers.enumerate() {
-            let given = writer.hand_over(channels, step);
+            let given = writer.hand_over(channels, step, reserves);
             // The values of the writers of a channel summed into its lead, which comes first.
             if let Some(into) = sealed.handed.get(lead) {
                 if lead == at {
@@ -552,6 +709,7 @@ impl ChannelRounds {
                 lost_any = true;
             }
         }
+        Self::end_channels((sealed, registry), channels, reserves, spare_steps);
         say_values(sealed, registry);
         let cursor = if lost_any {
             self.owe();
@@ -1179,6 +1337,7 @@ fn reserve_blocks<C: ChannelValue>(
     }
     output.begin_exclusive(blocks).map_err(output_refused)?;
     let per_row = usize::try_from(C::MOST_PER_ROW).unwrap_or(usize::MAX);
+    let (room, mut asked) = (cases.rooms.read().blocks, 0);
     // The need of each block, archetype by archetype in the order of the query: the runs cover
     // the blocks of the plan, in order.
     let needs = plan.block_runs().iter().flat_map(|run| {
@@ -1187,18 +1346,20 @@ fn reserve_blocks<C: ChannelValue>(
             .saturating_mul(per_row);
         run.blocks.clone().map(move |_| need)
     });
-    let mut cases = output.cases_mut().map(|(_, case)| case);
+    let mut held = output.cases_mut().map(|(_, case)| case);
     let mut grown = 0_u64;
-    for (need, case) in needs.zip(cases.by_ref()) {
+    for (need, case) in needs.zip(held.by_ref()) {
         if trimmed {
-            case.give_room_back(need);
+            // Never under the room of the lanes it is exchanged against.
+            case.give_room_back(need.max(room));
         }
-        grown += u64::from(case.reserve(need));
+        grown += u64::from(case.reserve(need, room, &mut asked));
     }
     // After a trim, the cases past the blocks of the plan give all their room back.
     if trimmed {
-        cases.for_each(ChannelCase::give_all_room_back);
+        held.for_each(ChannelCase::give_all_room_back);
     }
+    cases.needs.blocks.store(asked, Ordering::Relaxed);
     Ok(grown)
 }
 
@@ -1223,14 +1384,18 @@ fn reserve_head<C: ChannelValue>(
         .0
         .try_borrow_mut()
         .map_err(|_| case_borrowed())?;
+    let (room, mut asked) = (link.cases.rooms.read().head, 0);
     if let Some(keep_permille) = trimmed {
         let keep = TrimShare::OfNeed { keep_permille }
             .kept(link.head_need, 0)
-            .max(need);
+            .max(need)
+            .max(room);
         head.give_room_back(keep);
     }
     link.head_need = need;
-    Ok(u64::from(head.reserve(need)))
+    let grown = head.reserve(need, room, &mut asked);
+    link.cases.needs.head.store(asked, Ordering::Relaxed);
+    Ok(u64::from(grown))
 }
 
 #[cfg(test)]
@@ -1656,10 +1821,19 @@ mod tests {
             let test = scheduler()?;
             let base = world.version().0;
             let (slot, feed) = install(&test, template, &mut world, systems)?;
+            let mut lot = step_lot(world);
+            // The reserves follow the ring of the track, as at the launch of each lot.
+            let steps = lot
+                .slot
+                .as_ref()
+                .map_or(0, crate::ring::FrameSlot::capacity);
+            let order = crate::ring::RingOrder::new(0, 0);
+            let mut ring = crate::ring::FrameRing::new(TrackId::MAIN, 3, steps, order)?;
+            lot.reserves.follow_ring(&mut ring);
             Ok(Self {
                 test,
                 graph: slot,
-                input: Some(Box::new(step_lot(world))),
+                input: Some(Box::new(lot)),
                 base: VersionBase(base),
                 next: 0,
                 feed,
@@ -1770,14 +1944,25 @@ mod tests {
             Ok(())
         }
 
-        /// Trims the world of the lot and the lanes of its slot, keeping nothing, as the lot of
+        /// Trims the world of the lot, the lanes of its slot and its reserves, keeping nothing, as the lot of
         /// service does at its node S5 with its slots free.
         fn trim(&mut self) -> Outcome {
+            let feed = Arc::clone(&self.feed);
             let lot = self.lot()?;
             let mut report = TrimReport::new();
             lot.world.trim(TrimScope::All, &mut report)?;
             let slot = lot.slot.as_mut().ok_or("the slot of the lot")?;
-            let _ = slot.release_capacity_keeping(0);
+            let (_, transforms, sets) = slot.trim_measured(
+                0,
+                lot.reserves.reserved(),
+                &mut crate::publish::GoneLanes::default(),
+            );
+            let slots = core::slice::from_mut(slot);
+            let _ = lot
+                .reserves
+                .trim((transforms, sets), (0, false), slots, Some(&feed));
+            lot.reserves
+                .take_gone(&mut crate::publish::GoneLanes::default());
             Ok(())
         }
     }
@@ -1868,6 +2053,66 @@ mod tests {
             "every allocation after the trim is a growth counted: {lots:?}"
         );
         assert_eq!(bench.tally::<Glows>()?.values_lost, 0);
+        Ok(())
+    }
+
+    /// A slot that holds more steps of a channel than it ever did (a backlog) takes the lanes the
+    /// reserve of the channel made ahead: no step allocates, its head and its blocks written at
+    /// each of them.
+    #[test]
+    fn a_channel_under_a_backlog_allocates_nothing() -> Outcome {
+        let (world, _) = scene(600, 60)?;
+        let mut bench = Bench::of(
+            world,
+            &[
+                StepSystem::core(&BRIGHTEN_THIRDS),
+                StepSystem::core(&WRITE_GLOWS),
+            ],
+        )?;
+        for _ in 0..WARM_LOTS {
+            let _ = bench.play::<Glows>(1, nothing)?;
+        }
+        let (seen, allocations) = bench.play::<Glows>(16, nothing)?;
+        assert!(
+            seen.iter()
+                .all(|step| !step.blocks.is_empty() && !step.head.is_empty()),
+            "every step wrote its head and its rows"
+        );
+        assert_eq!(allocations, 0, "a backlog made its lanes in the steps");
+        Ok(())
+    }
+
+    /// The step whose need passes the room of a channel makes everything the steps after it take:
+    /// the cases of its writers come out of it at the room, and the calm steps after a burst of
+    /// removals allocate nothing.
+    #[test]
+    fn the_steps_after_a_burst_allocate_nothing() -> Outcome {
+        let (world, entities) = scene(600, 60)?;
+        let mut bench = Bench::of(
+            world,
+            &[
+                StepSystem::core(&BRIGHTEN_THIRDS),
+                StepSystem::core(&WRITE_GLOWS),
+            ],
+        )?;
+        for _ in 0..WARM_LOTS {
+            let _ = bench.play::<Glows>(1, nothing)?;
+        }
+        let (seen, _) = bench.play::<Glows>(1, |lot| {
+            for &entity in entities.iter().rev().take(300) {
+                lot.world.destroy_now(entity)?;
+            }
+            Ok(())
+        })?;
+        assert!(seen.first().is_some_and(|step| step.head.len() > 300));
+        let mut after = Vec::new();
+        for _ in 0..WARM_LOTS {
+            after.push(bench.play::<Glows>(1, nothing)?.1);
+        }
+        assert!(
+            after.iter().all(|&allocations| allocations == 0),
+            "{after:?}"
+        );
         Ok(())
     }
 
@@ -2307,7 +2552,7 @@ mod tests {
             output.begin(3)?;
             for block in 0..3_u32 {
                 output.write(block, |case| {
-                    let _ = case.reserve(4);
+                    let _ = case.reserve(4, 0, &mut 0);
                     let case = case.for_round(round);
                     case.values.push(block);
                     case.values.push(block + 10);
@@ -2323,6 +2568,7 @@ mod tests {
                 start: WorldVersion(round),
                 end: WorldVersion(round + 1),
             },
+            &mut super::ChannelsReserve::default(),
         );
         assert_eq!(handed.values, Some(6));
         let lanes = slot.lane(channel);
@@ -2333,6 +2579,40 @@ mod tests {
             .collect();
         assert_eq!(given, written, "the very buffers the writer filled");
         assert!(lanes.values().copied().eq([0, 10, 1, 11, 2, 12]));
+        Ok(())
+    }
+
+    /// A step of fewer blocks raises the room: the cases past its blocks, which a later step of
+    /// more blocks hands over, hold it too, so that no lane below the room goes round; a case never
+    /// used is not made.
+    #[test]
+    fn the_cases_past_the_blocks_of_a_rise_hold_the_room() -> Outcome {
+        let account = t3dd_alloc::declare_account("channel_test.idle_cases")?;
+        let registry = super::super::ChannelRegistry::new(1);
+        let channel = registry.declare::<u32>(Glows::NAME, MODULE, account)?;
+        let cases = WriterCases::new(channel);
+        {
+            let mut output = cases.blocks.try_borrow_mut().map_err(|_| "the output")?;
+            output.grow(4, || super::ChannelCase::new(account));
+            for (_, case) in output.cases_mut().take(3) {
+                let _ = case.reserve(4, 0, &mut 0);
+            }
+            output.begin_exclusive(1)?;
+        }
+        let grown = super::ChannelWriter::raise_cases(
+            &cases,
+            super::ChannelRooms {
+                head: 0,
+                blocks: 64,
+            },
+        );
+        assert_eq!(grown, 3);
+        let mut output = cases.blocks.try_borrow_mut().map_err(|_| "the output")?;
+        let rooms: Vec<usize> = output
+            .cases_mut()
+            .map(|(_, case)| case.values.capacity())
+            .collect();
+        assert_eq!(rooms, [64, 64, 64, 0]);
         Ok(())
     }
 

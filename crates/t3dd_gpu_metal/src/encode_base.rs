@@ -468,7 +468,7 @@ const ENCODED_KINDS: PassKinds = PassKinds::COPY
 
 /// The sorts of `kinds` this realization encodes ([`ENCODED_KINDS`]): the words of the layer, which
 /// the boundary takes as they are; a sort it does not encode yet is left out, never converted.
-const fn encoded_kinds(kinds: PassKinds) -> PassKinds {
+pub(crate) const fn encoded_kinds(kinds: PassKinds) -> PassKinds {
     kinds.without(PassKinds::ALL.without(ENCODED_KINDS))
 }
 
@@ -891,13 +891,13 @@ impl MetalDevice {
     /// Encodes one command into `open`: a command of drawing or of compute by the encoding of the
     /// drawing; a copy, its resources tested against the declaration of its pass. Every command
     /// after a refusal of the tape is skipped by it.
-    fn encode_command(
+    fn encode_command<'r>(
         &self,
         handles: &HandleTable<'_>,
         opcode: Opcode,
-        mut words: t3dd_gpu::CommandWords<'_>,
+        mut words: t3dd_gpu::CommandWords<'r>,
         open: &mut OpenBatch,
-        state: &mut TapeEncoding<'_>,
+        state: &mut TapeEncoding<'r>,
     ) -> Result<(), SkippedCommand> {
         if let Some(refused) = state.refused() {
             return Err(refused);
@@ -962,11 +962,10 @@ impl MetalDevice {
     }
 
     /// Encodes the cuts the words of a `Cuts` command carry. Outside a render pass, each is given
-    /// to the boundary. Inside one, each is kept for the end of the pass, where the boundary writes
-    /// it: what it orders for the passes after is written whole. What it orders for the draws left
-    /// in the pass is not: a cut that holds back the render passes ([`t3dd_gpu::cut_holds_draws`])
-    /// is then skipped by its path (`gpu.path_blocked`, `cut_inside_render_pass`), counted, its
-    /// cut kept all the same, as the reference skips it.
+    /// to the boundary. Inside one, where a card by tiles takes none, each is kept for the end of
+    /// the pass, where the boundary writes it for the passes after; what it orders for the draws of
+    /// the pass was written before the pass, or splits it at the next draw
+    /// ([`t3dd_gpu::RenderCuts`], spec `331-carte-graphique-metal-dessin-et-calcul` point 20).
     fn cuts(
         &self,
         words: t3dd_gpu::CommandWords<'_>,
@@ -974,9 +973,10 @@ impl MetalDevice {
         state: &mut TapeEncoding<'_>,
     ) -> Result<(), SkippedCommand> {
         let in_pass = state.in_render_pass();
-        let mut holds_draws = false;
         for cut in read_cuts(words) {
-            holds_draws |= in_pass && t3dd_gpu::cut_holds_draws(&cut);
+            if in_pass {
+                state.note_cut(&cut);
+            }
             if let SyncCut::Stages { before, after, .. } = cut {
                 let cut = bridge::Cut {
                     before: encoded_pass_kinds(before),
@@ -992,9 +992,6 @@ impl MetalDevice {
                     batch.cut(self.bridge(), &cut).map_err(skip)?;
                 }
             }
-        }
-        if holds_draws {
-            return Err(t3dd_gpu::SKIPPED_CUT_INSIDE_RENDER_PASS);
         }
         Ok(())
     }
@@ -1032,6 +1029,9 @@ impl MetalDevice {
                     report.count_skip(skipped);
                 }
             }
+        }
+        if state.refused().is_none() && !skipping && tape.cuts_inside().left_to_next_tape() {
+            report.count_skip(t3dd_gpu::SKIPPED_CUT_BEFORE_NEXT_TAPE);
         }
         if let Err(skipped) = self.end_tape(&mut open.batch, &state) {
             report.count_skip(skipped);

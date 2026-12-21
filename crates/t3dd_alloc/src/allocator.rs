@@ -8,6 +8,7 @@
 
 use std::ffi::{OsString, c_long};
 use std::fmt;
+use std::sync::OnceLock;
 
 use t3dd_base::{ErrorCode, HasErrorCode};
 
@@ -111,6 +112,26 @@ impl InstalledAllocator {
     pub const fn is_mimalloc(self) -> bool {
         matches!(self, Self::Mimalloc3 | Self::Mimalloc2)
     }
+}
+
+/// What the program said it installs; nothing until it says it (`say_installed_choice`).
+static INSTALLED_CHOICE: OnceLock<AllocatorChoice> = OnceLock::new();
+
+/// Says the allocator this program installs: the constant `ENGINE_ALLOCATOR` its line
+/// `install_engine_allocator!` writes. A library cannot see the line of the program it is linked
+/// into: the program gives it, by the builder of the engine or here, before its host starts. Said
+/// once per process, as the allocator is installed: the first one stays.
+pub fn say_installed_choice(choice: AllocatorChoice) {
+    INSTALLED_CHOICE.get_or_init(|| choice);
+}
+
+/// The choice this program was built with, as it said it (`say_installed_choice`); `system` when
+/// it said none: a program without the line runs on the system's allocator.
+pub fn installed_choice() -> AllocatorChoice {
+    INSTALLED_CHOICE
+        .get()
+        .copied()
+        .unwrap_or(AllocatorChoice::System)
 }
 
 /// The option of this crate that builds mimalloc version 2, as its manifest names it: a
@@ -441,9 +462,16 @@ pub mod macro_support {
 /// compile. In WebAssembly, `mimalloc` and `mimalloc_v2` do not compile either: WebAssembly
 /// takes the system's allocator, which `memory.allocator = auto` or `system` gives.
 ///
+/// The line also writes the constant `ENGINE_ALLOCATOR`, the choice installed. The program gives it
+/// to the builder of the engine (`EngineBuilder::allocator`), or to [`say_installed_choice`]:
+/// `memory.allocator` then shows it. A program that never reads it is told by the compiler
+/// (`dead_code`).
+///
 /// ```
 /// t3dd_alloc::install_engine_allocator!(auto);
 /// # fn main() {
+/// t3dd_alloc::say_installed_choice(ENGINE_ALLOCATOR);
+/// assert_eq!(t3dd_alloc::installed_choice(), t3dd_alloc::AllocatorChoice::Auto);
 /// let values = vec![1_u8; 1024];
 /// assert_eq!(values.len(), 1024);
 /// # }
@@ -458,12 +486,25 @@ pub mod macro_support {
 #[macro_export]
 macro_rules! install_engine_allocator {
     (auto) => {
+        $crate::install_engine_allocator!(@choice Auto);
         #[cfg(any(target_os = "ios", target_os = "android", target_family = "wasm"))]
-        $crate::install_engine_allocator!(system);
+        $crate::install_engine_allocator!(@system);
         #[cfg(not(any(target_os = "ios", target_os = "android", target_family = "wasm")))]
-        $crate::install_engine_allocator!(mimalloc);
+        $crate::install_engine_allocator!(@mimalloc);
     };
     (mimalloc) => {
+        $crate::install_engine_allocator!(@choice Mimalloc);
+        $crate::install_engine_allocator!(@mimalloc);
+    };
+    (system) => {
+        $crate::install_engine_allocator!(@choice System);
+        $crate::install_engine_allocator!(@system);
+    };
+    (@choice $choice:ident) => {
+        /// The global allocator this program installs, for the builder of the engine.
+        pub const ENGINE_ALLOCATOR: $crate::AllocatorChoice = $crate::AllocatorChoice::$choice;
+    };
+    (@mimalloc) => {
         #[cfg(target_family = "wasm")]
         compile_error!(
             "`memory.allocator = mimalloc` has no build in WebAssembly: WebAssembly takes the system's allocator; set `memory.allocator` to `auto` or `system` for this target"
@@ -474,6 +515,7 @@ macro_rules! install_engine_allocator {
             $crate::allocator::macro_support::MiMalloc;
     };
     (mimalloc_v2) => {
+        $crate::install_engine_allocator!(@choice MimallocV2);
         #[cfg(target_family = "wasm")]
         compile_error!(
             "`memory.allocator = mimalloc_v2` has no build in WebAssembly: WebAssembly takes the system's allocator; set `memory.allocator` to `auto` or `system` for this target"
@@ -484,9 +526,9 @@ macro_rules! install_engine_allocator {
             "install_engine_allocator!(mimalloc_v2) needs the option `mimalloc-v2` of t3dd_alloc"
         );
         #[cfg(not(target_family = "wasm"))]
-        $crate::install_engine_allocator!(mimalloc);
+        $crate::install_engine_allocator!(@mimalloc);
     };
-    (system) => {
+    (@system) => {
         #[global_allocator]
         static ENGINE_GLOBAL_ALLOCATOR: $crate::allocator::macro_support::System =
             $crate::allocator::macro_support::System;
@@ -809,8 +851,8 @@ mod tests {
             .map(String::from)
             .collect();
         for opening in [
-            "(auto) => {\n        #[cfg(any(",
-            "install_engine_allocator!(system);\n        #[cfg(not(any(",
+            "(@choice Auto);\n        #[cfg(any(",
+            "install_engine_allocator!(@system);\n        #[cfg(not(any(",
         ] {
             let (systems, wasm) = systems_of_cfg(source, opening);
             assert_eq!(systems, listed, "{opening}");

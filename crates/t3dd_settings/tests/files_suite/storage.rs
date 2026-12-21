@@ -544,6 +544,13 @@ impl t3dd_command::StorageBackend for EveryNameTaken {
         self.0.holds_root(root)
     }
 
+    fn link_out_of_project(
+        &self,
+        path: &StoragePath,
+    ) -> Result<Option<String>, t3dd_command::StorageError> {
+        self.0.link_out_of_project(path)
+    }
+
     fn try_lock(
         &self,
         path: &StoragePath,

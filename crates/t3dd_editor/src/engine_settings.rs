@@ -3229,7 +3229,8 @@ fn wide_digits(signed: bool, words: &str) -> Option<SettingValue> {
 }
 
 /// `line` shows the value the JSON `text` gives it, from the source `source`: whether it moved.
-/// A default is `default`, or `default, by its rule` when a rule derives it: never « modified ».
+/// A default is `default`, `default, by its rule` when a rule derives it, or `default, by the
+/// build` when the build compiled another value: never « modified ».
 fn show(line: &mut Line, text: &str, source: &str) -> bool {
     let value = value_of(line, text);
     let changed = source.split(',').next() != Some(DEFAULT_SOURCE);
@@ -5272,6 +5273,33 @@ mod tests {
             ),
             Err(Refusal::Unfit),
             "no more boxes than a machine holds"
+        );
+    }
+
+    /// A setting the build fixes shows the value compiled, not its declared default, never
+    /// « modified », and its line is written at no level. The texts are off by default, and the
+    /// editor is built with them.
+    #[test]
+    fn a_setting_the_build_fixes_shows_the_value_compiled_as_its_default() {
+        use t3dd_engine::settings::build::ReflectSettings;
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(
+            settings.serve_until(&mut link, |settings| {
+                settings
+                    .key(ReflectSettings::DESCRIPTIONS_NAME)
+                    .is_some_and(|key| settings.value(key).is_some())
+            }),
+            "the host gives the value"
+        );
+        let Some(key) = settings.key(ReflectSettings::DESCRIPTIONS_NAME) else {
+            panic!("the window has a line of the setting");
+        };
+        assert_eq!(settings.value(key), Some(&SettingValue::Bool(true)));
+        assert!(!settings.changed(key), "a value compiled is no change");
+        assert_eq!(
+            settings.greyed(key),
+            Some(crate::labels::Label::SetFixedByBuild)
         );
     }
 

@@ -24,6 +24,13 @@ pub struct CpuLevel {
     pub l2_bytes: u64,
     /// The cores that share one cache of level 2.
     pub cores_per_l2: u32,
+    /// The hardware threads of each core of the level, each one a unit; 0: not said, each unit
+    /// counted as a core. Each level says its own: a machine may mix levels of one and of two.
+    pub threads_per_core: u32,
+    /// The cores that hold the units the process may use; 0: not said, the fewest cores that
+    /// hold them. A mask may leave one thread of each of four cores, or both threads of two: the
+    /// units alone do not tell.
+    pub available_cores: u32,
     /// The workers of the frame family the scheduler placed on this level; 0: none, or not
     /// said. Pushed by the facade from the plan of workers applied, never supposed of a machine
     /// (`001-socle-du-moteur-et-reglages/217-reglages-decision-038-les-workers-de-frame-de-chaque-niveau-de-curs.md` point 1); no rule of `task.*` reads it, so a fact
@@ -38,6 +45,18 @@ impl CpuLevel {
     #[inline]
     pub fn units_in_use(&self) -> u32 {
         self.available.min(self.max)
+    }
+
+    /// The fewest cores that hold the units the process may use.
+    pub fn fewest_cores_in_use(&self) -> u32 {
+        self.units_in_use().div_ceil(self.threads_per_core.max(1))
+    }
+
+    /// The cores that hold the units the process may use: those the level says, within what its
+    /// units and its threads per core admit, or the fewest.
+    pub fn cores_in_use(&self) -> u32 {
+        let fewest = self.fewest_cores_in_use();
+        self.available_cores.clamp(fewest, self.units_in_use())
     }
 }
 
@@ -887,6 +906,8 @@ mod tests {
             l1d_bytes: 65_536,
             l2_bytes: 4_194_304,
             cores_per_l2: 4,
+            threads_per_core: 0,
+            available_cores: 0,
             frame_workers: 0,
         }
     }

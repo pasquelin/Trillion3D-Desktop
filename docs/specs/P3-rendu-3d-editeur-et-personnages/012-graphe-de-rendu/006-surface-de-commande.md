@@ -21,7 +21,7 @@ Domaine `render_graph` (le nom du module). Tous les verbes sont de la liste ferm
 | `render_graph.resource.export` | `output`, `resource`, `path`, `format` (`png`, `exr`, `raw`) | le chemin écrit | compile en fond une **variante de capture** de la forme en place : une passe de copie vers l'anneau de lecture de `gpu.md`, juste après le dernier écrivain de la ressource (sa vie s'étend jusqu'à elle dans cette variante seulement) ; la variante sert à une image, la lecture se fait sans attente, le fichier s'écrit en travail de fond, puis la forme d'avant revient (variante gardée, sans recompiler) ; les bandes gardées repartent à chaque changement de forme (§3.7) : deux images enregistrées en entier, comptées | non (un fichier neuf) | `job.*` |
 | `render_graph.memory.get` | `output?` | le réservoir et ses classes de tas : taille, pic, borne basse, ressources par plage | lecture | non | — |
 | `render_graph.timing.read` | `output`, `images?` (défaut : toutes celles de l'anneau) | temps de la carte par passe et temps processeur des trois nœuds, par image | lecture | non | — |
-| `render_graph.stats.read` | `output` | compteurs par image et par compilation (§3.15) | lecture | non | — |
+| `render_graph.stats.read` | `output` | compteurs par image et par compilation (§3.15) ; la dernière passe en faute et son code | lecture | non | — |
 | `render_graph.policy.list` | `device?` | la table de politique de chaque appareil : coupures, fusion par forme de chaîne, paires asynchrones, portée du réservoir ; pour chaque ligne le choix, le gain ou la perte, la date, « non mesuré » | lecture | non | — |
 | `render_graph.async.measure` | `output`, `pass_a`, `pass_b`, `images?` | gain ou perte mesuré | joue la paire ensemble et séparée en travail de fond, écrit le résultat dans la table | non (une ligne de table ; l'ancienne gardée par `undo`) | `render_graph.policy_measured`, `job.*` |
 | `render_graph.cuts.measure` | `output`, `images?` | gain ou perte de `precise` contre `coarse` | joue la forme en place sous les deux, en travail de fond, et écrit la table | non (`undo`) | `render_graph.policy_measured`, `job.*` |
@@ -124,7 +124,8 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
 **R1.18** **`render_graph.policy_measured`** n'est pas déclaré : il dit une mesure de la table, et les
     mesures sont au lot `graphe-politiques`, qui le déclare avec elles.
 
-**R1.19** **`render_graph.pass_skipped` compte** les passes sautées depuis le point de service d'avant ;
+**R1.19** **`render_graph.pass_skipped` compte** les passes sautées depuis le point de service d'avant,
+    puis les passes en faute ;
     **`render_graph.import_lost`** se dit une fois, puis de nouveau quand une perte suit un retour ;
     **`render_graph.pass_state_changed`** se dit au point de service qui suit la commande.
 

@@ -21,13 +21,13 @@ use t3dd_settings::fact_names::{
     CPU_ALLOWED_UNITS, CPU_LEVEL_RATIO, CPU_LEVELS, CPU_OCCUPIED_UNITS, CPU_QUOTA, HOST_KIND, OS,
 };
 use t3dd_settings::{
-    CombinationError, FactView, FieldIndex, SettingSetDecl, SettingSetValue, SettingType,
+    CombinationError, CpuLevel, FactView, FieldIndex, SettingSetDecl, SettingSetValue, SettingType,
     SettingValue, Settings, SettingsBuilder, SettingsError,
 };
 use t3dd_topology::{
     CpuTopology, LevelDescription, LevelLabel, Placement, SystemKind, ThermalLevel, ThreadClass,
-    TopologyDescription, WorkerPlan, WorkerRules, level_ratio_rule, placement_rule, plan_workers,
-    release_factor_rule, throttle_factor_rule,
+    TopologyDescription, UnitDescription, UnitSet, WorkerPlan, WorkerRules, level_ratio_rule,
+    placement_rule, plan_workers, release_factor_rule, throttle_factor_rule,
 };
 
 use crate::graph::{GraphConfig, MOST_GRAPHS, PanicPolicy};
@@ -39,7 +39,8 @@ use crate::participant::{
 };
 use crate::preparation::{GuardConfig, InPlayMode, PreparationConfig};
 use crate::sleep::{
-    SPIN_CLOCK_READ_EVERY_DEFAULT, SPIN_CLOCK_READ_EVERY_LEAST, SPIN_CLOCK_READ_EVERY_MOST,
+    SPIN_CLOCK_READ_EVERY, SPIN_CLOCK_READ_EVERY_DEFAULT, SPIN_CLOCK_READ_EVERY_LEAST,
+    SPIN_CLOCK_READ_EVERY_MOST,
 };
 use crate::timer::TimerConfig;
 
@@ -48,33 +49,66 @@ pub const TASK_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("task");
 
 // ----- the facts the rules read ------------------------------------------------------------
 
-/// The topology the facts describe: each level with the units the process may use on it, one
-/// thread per core, no capacity (the fact does not carry it), the count of units allowed and
-/// the share of processor time. `None` when the facts give no level.
+/// The machine the levels `levels` of `cpu.levels` describe: each level with the units the
+/// process may use on it, on the cores that hold them (`CpuLevel::cores_in_use`; one thread per
+/// core where the level does not say), and no capacity (the fact does not carry it); the line and
+/// the page as given. The one reading of these levels, for the rules of the settings and for the
+/// scheduler a person starts on them. `None` when they have more units than a machine numbers.
+pub fn machine_of_levels(
+    levels: &[CpuLevel],
+    line_bytes: u32,
+    page_bytes: u32,
+) -> Option<TopologyDescription> {
+    // The units are listed one by one: a mask may leave a core with fewer units than the others.
+    let mut units: Vec<UnitDescription> = Vec::new();
+    let mut allowed = UnitSet::new();
+    let mut first_core = 0_u32;
+    let mut described = Vec::with_capacity(levels.len());
+    for (rank, level) in levels.iter().enumerate() {
+        let rank = u8::try_from(rank).ok()?;
+        let open = level.units_in_use();
+        let cores = level.cores_in_use();
+        // A level closed to the process stays a level of the machine: one unit stands for it,
+        // never allowed.
+        let spread = cores.max(1);
+        for unit in 0..open.max(1) {
+            let os_id = u16::try_from(units.len()).ok()?;
+            units.push(UnitDescription {
+                os_id,
+                level: rank,
+                core: first_core.saturating_add(unit % spread),
+                memory_node: 0,
+            });
+            if unit < open {
+                allowed.insert(os_id);
+            }
+        }
+        first_core = first_core.saturating_add(spread);
+        let threads = level.threads_per_core.max(1);
+        described.push(LevelDescription {
+            label: LevelLabel::from_system_name(level.name.as_str()),
+            capacity: None,
+            cores: t3dd_base::saturated_u16_of_u32(cores),
+            cores_max: t3dd_base::saturated_u16_of_u32(level.max.div_ceil(threads).max(cores)),
+            threads_per_core: t3dd_base::saturated_u8_of_u32(threads),
+            cores_per_l2: t3dd_base::saturated_u16_of_u32(level.cores_per_l2),
+            l1d_bytes: t3dd_base::saturated_u32_of(level.l1d_bytes),
+            l2_bytes: level.l2_bytes,
+        });
+    }
+    let mut description = TopologyDescription::of_levels(described, line_bytes, page_bytes);
+    description.units = units;
+    description.allowed = Some(allowed);
+    description.hardware_threads_told = levels.iter().all(|level| level.threads_per_core > 0);
+    Some(description)
+}
+
+/// The topology the facts describe: its levels (`machine_of_levels`), the count of units allowed
+/// and the share of processor time. `None` when the facts give no level the process may use.
 fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
     let levels = view.levels(CPU_LEVELS);
-    if levels.is_empty() {
-        return None;
-    }
-    let described = levels
-        .iter()
-        .map(|level| {
-            let max = t3dd_base::saturated_u16_of_u32(level.max);
-            LevelDescription {
-                label: LevelLabel::from_system_name(level.name.as_str()),
-                capacity: None,
-                cores: t3dd_base::saturated_u16_of_u32(level.units_in_use()),
-                cores_max: max,
-                threads_per_core: 1,
-                cores_per_l2: t3dd_base::saturated_u16_of_u32(level.cores_per_l2),
-                l1d_bytes: t3dd_base::saturated_u32_of(level.l1d_bytes),
-                l2_bytes: level.l2_bytes,
-            }
-        })
-        .collect();
-    // The line and the page are not read by the rules: a description needs them, zero says
-    // « not given ».
-    let mut description = TopologyDescription::of_levels(described, 0, 0);
+    // The line and the page are not read by the rules: zero says « not given ».
+    let mut description = machine_of_levels(levels, 0, 0)?;
     description.units_bound = view
         .unsigned(CPU_ALLOWED_UNITS)
         .and_then(|units| u32::try_from(units).ok());
@@ -83,9 +117,9 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
         .filter(|share| *share > 0.0 && *share < 1.0)
         .map(|share| {
             // Summed without overflow, whatever a fact given by hand says.
-            let units = levels
-                .iter()
-                .fold(0_u32, |units, level| units.saturating_add(level.available));
+            let units = levels.iter().fold(0_u32, |units, level| {
+                units.saturating_add(level.units_in_use())
+            });
             super::quota_of(f64::from(units) * share)
         });
     CpuTopology::from_description(&description).ok()
@@ -1601,7 +1635,8 @@ pub struct TaskSpinSettings {
     #[setting(default = SPIN_CLOCK_READ_EVERY_DEFAULT, machine = none,
               origin = "reasoning: a read of the clock every few tens of turns costs nothing beside them and keeps the spinning within a few turns of its end",
               writer = author,
-              takes_effect = build(reason = "the period is a constant of the loop of the spinning"))]
+              takes_effect = build(value = u64::from(SPIN_CLOCK_READ_EVERY),
+                                   reason = "the period is a constant of the loop of the spinning"))]
     pub clock_read_every: u64,
 }
 
@@ -2072,7 +2107,8 @@ pub struct TaskThrottleSettings {
     #[setting(default = t3dd_topology::PROBE_PIECES_DEFAULT, machine = none,
               origin = "reasoning: the pieces of the bench of the probe, so that the durations of the engine and of the bench compare",
               writer = author,
-              takes_effect = build(reason = "the pieces are a constant of the loop of the probe"))]
+              takes_effect = build(value = u64::from(t3dd_topology::PROBE_PIECES),
+                                   reason = "the pieces are a constant of the loop of the probe"))]
     pub probe_pieces: u64,
 }
 
@@ -3092,7 +3128,7 @@ impl TaskSettingSets {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_settings::{CpuLevel, FactSet, FactValue};
+    use t3dd_settings::{FactSet, FactValue};
 
     use super::*;
 
@@ -3104,6 +3140,8 @@ mod tests {
             l1d_bytes: 0,
             l2_bytes: 0,
             cores_per_l2: 0,
+            threads_per_core: 0,
+            available_cores: 0,
             frame_workers: 0,
         }
     }
@@ -3112,6 +3150,77 @@ mod tests {
         FactSet::new()
             .with(CPU_LEVELS, FactValue::Levels(levels.into_boxed_slice()))
             .with(OS, FactValue::Text(os.into()))
+    }
+
+    /// The two settings of the build say the constants the loops were built with, whatever the
+    /// defaults. Fault seen failing, on a build at `T3DD_TASK_SPIN_CLOCK_READ_EVERY=most` and
+    /// `T3DD_TASK_THROTTLE_PROBE_PIECES=most`: they said the defaults. The step `build-settings`
+    /// of `tools/check.sh` plays it at the first; the default build compiles the defaults, and
+    /// `a_setting_of_the_build_answers_the_value_compiled` of `t3dd_settings` proves there that a
+    /// setting of the build shows its value compiled.
+    #[test]
+    fn the_settings_of_the_build_say_the_constants_compiled() {
+        let spin = TaskSpinSettings::default().clock_read_every;
+        assert_eq!(spin, u64::from(SPIN_CLOCK_READ_EVERY));
+        let pieces = TaskThrottleSettings::default().probe_pieces;
+        assert_eq!(pieces, u64::from(t3dd_topology::PROBE_PIECES));
+    }
+
+    /// The cores permitted and the units of each level of the machine `levels` describe.
+    fn cores_and_units(levels: Vec<CpuLevel>) -> Vec<(u16, u16)> {
+        let facts = facts(levels, "linux");
+        let Some(topology) = topology_of_facts(&FactView::of_facts(&facts, READS)) else {
+            panic!("these levels describe a machine");
+        };
+        topology
+            .levels()
+            .iter()
+            .map(|level| (level.cores_permitted, level.units_permitted))
+            .collect()
+    }
+
+    /// Levels described by hand count their cores, each by its own threads per core, and the
+    /// rule of the workers counts those cores. Fault seen failing: every unit was a core, eight
+    /// cores of two threads giving the workers of sixteen cores.
+    #[test]
+    fn levels_given_count_their_cores_by_their_threads() {
+        let of = |name, available, max, threads_per_core| CpuLevel {
+            threads_per_core,
+            ..level(name, available, max)
+        };
+        assert_eq!(cores_and_units(vec![of("all", 16, 16, 2)]), [(8, 16)]);
+        // A machine of two kinds of cores: those of the first level alone have two threads.
+        let mixed = vec![of("fast", 16, 16, 2), of("slow", 8, 8, 1)];
+        assert_eq!(cores_and_units(mixed.clone()), [(8, 16), (8, 8)]);
+        let mixed = facts(mixed, "linux");
+        let plan = plan_of_facts(&FactView::of_facts(&mixed, READS));
+        assert_eq!((plan.units, plan.fast_units), (16, 8));
+        // An odd count of units: a core of which one thread alone is permitted is a core.
+        assert_eq!(cores_and_units(vec![of("all", 5, 16, 2)]), [(3, 5)]);
+        // Not said, a unit is a core, as in a fact written before this field.
+        assert_eq!(cores_and_units(vec![of("all", 16, 16, 0)]), [(16, 16)]);
+    }
+
+    /// A mask that leaves one thread of each core leaves as many cores as units: the level says
+    /// so, the units alone do not.
+    #[test]
+    fn a_mask_of_one_thread_per_core_keeps_its_cores() {
+        let masked = CpuLevel {
+            threads_per_core: 2,
+            available_cores: 4,
+            ..level("all", 4, 8)
+        };
+        assert_eq!(cores_and_units(vec![masked]), [(4, 4)]);
+    }
+
+    /// A level the process may not use stays described, with no core of it counted, and leaves the
+    /// others as they are. Fault seen failing: the whole machine fell back to one unit.
+    #[test]
+    fn a_level_closed_to_the_process_leaves_the_others() {
+        let levels = || vec![level("fast", 0, 8), level("slow", 4, 4)];
+        assert_eq!(cores_and_units(levels()), [(0, 0), (4, 4)]);
+        let facts = facts(levels(), "linux");
+        assert_eq!(plan_of_facts(&FactView::of_facts(&facts, READS)).units, 4);
     }
 
     const READS: &[&str] = &[
@@ -3142,6 +3251,16 @@ mod tests {
         );
         assert_eq!(participants_max_rule(&view), SettingValue::Unsigned(12));
         assert!(plan.frame >= 1);
+    }
+
+    /// The share of the quota is taken of the units in use, those the levels are described with.
+    /// Fault seen failing: a level said with more units available than it has gave half of the
+    /// units said, so no limit at all.
+    #[test]
+    fn a_quota_is_a_share_of_the_units_in_use() {
+        let halved =
+            facts(vec![level("all", 16, 8)], "linux").with(CPU_QUOTA, FactValue::Float(0.5));
+        assert_eq!(plan_of_facts(&FactView::of_facts(&halved, READS)).units, 4);
     }
 
     #[test]

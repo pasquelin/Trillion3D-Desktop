@@ -21,7 +21,7 @@ use crate::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, LotKind, MainServiceLoad, NoServices,
     ParkWaiter, ServiceBundle, ServiceDemand, TrackLot,
 };
-use crate::publish::TransformRecord;
+use crate::publish::{GoneLanes, Reserved, TransformRecord};
 use crate::ring::FrameSlot;
 use crate::settings::{FramePipelineSettings, FrameReloadSettings};
 use crate::step::tests::commands::{
@@ -513,6 +513,54 @@ fn a_second_trim_keeps_the_need_of_the_last_lot() -> Outcome {
     publish_into(&mut slot, &mut case, NEED);
     slot.release_capacity_keeping(1_000);
     assert_eq!(first_lane_room(&mut slot)?, NEED);
+    Ok(())
+}
+
+/// A trim asked out of any peak frees none of the buffers it gives up in the lot, which the steps of
+/// the track wait for: those of the reserve of the publication, and those of the slots the reserve
+/// does not bring, leave with the lot.
+#[test]
+fn a_trim_asked_leaves_its_buffers_with_the_lot() -> Outcome {
+    for marked in [true, false] {
+        let (world, service) = main_world_of(FramePipelineSettings::DECL)?;
+        let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
+            lot.service.bundle = Some(ServiceBundle::new(TrackId::MAIN, ServiceDemand::TRIM));
+            let (slot, _case) = swollen_slot()?;
+            lot.service.trim_slots.push(slot);
+            if marked {
+                lot.reserves.mark_placements(PEAK, lanes_account());
+            }
+            Ok(())
+        };
+        let mut after = |lot: &mut TrackLot, _: u32| -> Outcome {
+            assert!(
+                lot.service.gone.is_some(),
+                "freed in the lot, reserve marked: {marked}"
+            );
+            Ok(())
+        };
+        counted_service_of(
+            conductor_load()?,
+            1,
+            world,
+            service,
+            false,
+            (&mut before, &mut after),
+        )?;
+    }
+    Ok(())
+}
+
+/// A slot trimmed again at a lower share, without a lot between, leaves the buffers it gives up
+/// whole too, though no need is measured.
+#[test]
+fn a_second_trim_leaves_its_buffers_whole() -> Outcome {
+    let (mut slot, _case) = swollen_slot()?;
+    slot.release_capacity_keeping(1_000);
+    let mut gone = GoneLanes::default();
+    let (given, _, _) = slot.trim_measured(500, Reserved::default(), &mut gone);
+    assert!(given > 0 && !gone.is_empty(), "{given} bytes");
+    assert_eq!(first_lane_room(&mut slot)?, NEED / 2);
     Ok(())
 }
 

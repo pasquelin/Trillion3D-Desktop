@@ -569,6 +569,9 @@ Les précisions sont rangées en sections amendement [`001-les-dependances-propr
 
 Précisions écrites par les lots (amendement [`001-les-dependances-propres-a-macos-et-le-mode-d-economie`](amendements/001-les-dependances-propres-a-macos-et-le-mode-d-economie.md) à amendement [`083-le-graphe-d-un-essai-compile-et-les-traits-de-la-famille`](amendements/083-le-graphe-d-un-essai-compile-et-les-traits-de-la-famille.md)). Une ligne par validation, recopiée de l'en-tête de l'ancien texte ; « ancien amendement » donne la correspondance avec les anciens renvois.
 
+**Choix du mainteneur (2026-12-20) : chaque ligne de ce registre garde en clair ce qu'elle a validé.** Les anciennes précisions sont supprimées. Une ligne qui en nommait une dit son sujet en mots, sans lien ni numéro de précision.
+
+
 - 2026-11-19 : amendement [`001-les-dependances-propres-a-macos-et-le-mode-d-economie`](amendements/001-les-dependances-propres-a-macos-et-le-mode-d-economie.md) (ancien amendement 1) : validé par DEC-227.
 - 2026-11-20 : amendement [`002-ce-que-le-lot-l0-a-trouve`](amendements/002-ce-que-le-lot-l0-a-trouve.md) (ancien amendement 2) : validé par DEC-233 et DEC-234.
 - 2026-11-20 : amendement [`003-ce-que-le-lot-l1-a-trouve`](amendements/003-ce-que-le-lot-l1-a-trouve.md) (ancien amendement 3) : validé par DEC-233.

@@ -703,6 +703,8 @@ fn machine_of(units: u32) -> FactSet {
             l1d_bytes: 0,
             l2_bytes: 0,
             cores_per_l2: 0,
+            threads_per_core: 0,
+            available_cores: 0,
             frame_workers: 0,
         }])),
     )
