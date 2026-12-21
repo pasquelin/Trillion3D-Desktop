@@ -10,9 +10,9 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 - **Banc** : `prep-temps-rationnel`
 - **Neuf ou complément** : neuf
-- **Design qui le demande** : `core.md` §3.13, `frame.md` §3.16 (DEC-181)
+- **Design qui le demande** : `core.md` §3.13, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 (DEC-181)
 - **Question** : coût par pas de la cadence rationnelle face à l'entière, aucune dérive sur 24 h, aller-retour du code temporel sur 10⁶ valeurs
-- **Fiche** : `core.md` (fiche neuve), lue aussi par `frame.md`
+- **Fiche** : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (fiche neuve), lue aussi par `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 - **Qui attend ses réponses** : aucun lot (DEC-223) : mesuré après la validation ; à ajouter au banc avant sa mesure : la forme décomposée dans la famille `past_64_bits` (point C-M2), et un contrôle qui prend l'inverse corrigé de `core.md` §3.13
 
 ## Rapport
