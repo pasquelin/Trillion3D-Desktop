@@ -82,14 +82,14 @@ pub(crate) const LEFT_OUT: [(&str, &str); 13] = [
 /// host links (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.14, the demand to docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md of §13.5).
 #[cfg(test)]
 const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host links: they wait \
-                                for a crate a host links (docs/design/editeur.md §3.14)";
+                                for a crate a host links (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.14)";
 
 /// Why the sets of the terminal tool `t3dd` are left out: its own settings (`t3dd_cli`, and the
 /// manual of `t3dd_utcp` it serves), read by the tool, which no host links (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md
 /// §3.12.1).
 #[cfg(test)]
 const TOOL_LEFT_OUT: &str = "declared by the tool t3dd_cli, which no host links: the tool reads \
-                             them itself (docs/design/commandes.md amendment 99)";
+                             them itself (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md)";
 
 /// Why the settings of the federation of the providers outside the host are left out: the facade
 /// declares them under its option `federation`, which the editor does not take yet (lot L3c,
@@ -104,8 +104,7 @@ pub(crate) const FEDERATION_LEFT_OUT: &str =
 /// federation, the guard stays strict: the day the manifest of the editor asks for the option,
 /// this line is "left out for nothing" and goes.
 #[cfg(test)]
-pub(crate) const ROLLBACK_LEFT_OUT: &str =
-    "the editor does not take the option rollback of the world; docs/design/ecs.md amendment 82";
+pub(crate) const ROLLBACK_LEFT_OUT: &str = "the editor does not take the option rollback of the world; docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md";
 
 /// Why a set of the tests is left out: an aid of the tests of `t3dd_settings`, behind its option
 /// `test-support`, which no host carries.

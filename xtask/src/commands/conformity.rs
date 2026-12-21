@@ -306,7 +306,7 @@ pub mod commands {
         })
     }
 
-    /// Write the map of the crates, `docs/regles/crates.md`, from `tools/crates.tsv`.
+    /// Write the map of the crates, `docs/regles/16-decoupage-en-crates.md`, from `tools/crates.tsv`.
     ///
     /// The map lists the crates by layer, then by work package, with their design and their
     /// role; its fixed text is the template of the conformity package. The file is written
