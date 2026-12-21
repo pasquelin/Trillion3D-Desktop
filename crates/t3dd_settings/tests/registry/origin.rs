@@ -4,6 +4,7 @@
 use t3dd_base::test_support::name_key;
 use t3dd_base::{HostProfile, ModuleName, TrackId};
 use t3dd_reflect::Reflect;
+use t3dd_settings::test_support::user_profile;
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FactView, FieldBits, PublishTarget,
     PublishedCopies, ReloadTarget, Reloaded, SettingKey, SettingRef, SettingTarget, SettingValue,
@@ -44,6 +45,16 @@ pub struct OriginSettings {
     #[setting(default = derived(twice_the_seed, reads = ["origin.seed"]), origin = "reasoning: a test",
               scope = track, sources = "project, session", writer = player)]
     pub per_world: u32,
+    /// A size by the rule, per output, taken at once.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(twice_the_seed, reads = ["origin.seed"]), origin = "reasoning: a test",
+              scope = output, sources = "project, session", writer = player)]
+    pub per_output: u32,
+    /// A size by the rule, per user profile, taken at once.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(twice_the_seed, reads = ["origin.seed"]), origin = "reasoning: a test",
+              scope = user, sources = "user, session", writer = player)]
+    pub per_person: u32,
 }
 
 /// The rule of the size that follows `origin.kept`.
@@ -381,46 +392,57 @@ fn origin_heard(out: &VersionOut) -> Vec<(SettingKey, Option<PublishTarget>, Sou
         .collect()
 }
 
-/// A value written equal to what its rule gives, then `auto` over that rule, in the common value
-/// and in one world: the value never moves, its origin does, and a follower of
-/// `setting.origin.changed` hears each move once, with its target; `auto` again tells nothing.
+/// A value written equal to what its rule gives, then `auto` over that rule, in the common value,
+/// in one world, one output and one user profile: the value never moves, its origin does, and a
+/// follower of `setting.origin.changed` hears each move once, with its target; `auto` again
+/// tells nothing.
 #[test]
-fn an_origin_moved_alone_by_auto_or_in_a_world_tells_its_target() {
+fn an_origin_moved_alone_by_auto_or_in_each_target_tells_its_target() {
     let mut start = builder(HostProfile::Development);
     if let Err(error) = start.add_set(ModuleName("origin"), OriginSettings::DECL) {
         panic!("the set is declared: {error}");
     }
     let mut registry = freeze(start);
     let world = TrackId::from_raw(1);
-    let _copies = registry.track_born(world, Some(name_key("preview")), None);
+    let _world = registry.track_born(world, Some(name_key("preview")), None);
+    let _output = registry.output_born(name_key("wall"));
+    let _person = registry.user_born(user_profile("p1"), None);
     registry.follow_origins(true);
-    let size = key(&registry, SIZE);
-    let per_world = key(&registry, "origin.per_world");
-    let in_preview = "origin.per_world@preview";
-    let in_world = Some(PublishTarget::Track(world));
-    let auto = |name| write_in(Source::Session, name, EntryValue::Auto);
+    let targets = [
+        (SIZE, SIZE, None),
+        (
+            "origin.per_world",
+            "origin.per_world@preview",
+            Some(PublishTarget::Track(world)),
+        ),
+        (
+            "origin.per_output",
+            "origin.per_output@output:wall",
+            Some(PublishTarget::Output(name_key("wall"))),
+        ),
+        (
+            "origin.per_person",
+            "origin.per_person@user:p1",
+            Some(PublishTarget::User(user_profile("p1"))),
+        ),
+    ];
     let mut out = VersionOut::new();
-    for (entry, heard) in [
-        (
-            set(SIZE, SettingValue::Unsigned(10)),
-            vec![(size, None, Source::Session, false)],
-        ),
-        (auto(SIZE), vec![(size, None, Source::Session, true)]),
-        (auto(SIZE), vec![]),
-        (
-            set(in_preview, SettingValue::Unsigned(10)),
-            vec![(per_world, in_world, Source::Session, false)],
-        ),
-        (
-            auto(in_preview),
-            vec![(per_world, in_world, Source::Session, true)],
-        ),
-        (auto(in_preview), vec![]),
-    ] {
-        let _outcome = registry.apply_entry(1, entry, &mut out);
-        // A version may go out: it carries the origin of a value of the rule, no value.
-        let _version = registry.close_pass(&mut out);
-        assert!(out.events.is_empty(), "{:?}", out.events);
-        assert_eq!(origin_heard(&out), heard);
+    for (name, address, target) in targets {
+        let setting = key(&registry, name);
+        let auto = || write_in(Source::Session, address, EntryValue::Auto);
+        for (entry, heard) in [
+            (
+                set(address, SettingValue::Unsigned(10)),
+                vec![(setting, target, Source::Session, false)],
+            ),
+            (auto(), vec![(setting, target, Source::Session, true)]),
+            (auto(), vec![]),
+        ] {
+            let _outcome = registry.apply_entry(1, entry, &mut out);
+            // A version may go out: it carries the origin of a value of the rule, no value.
+            let _version = registry.close_pass(&mut out);
+            assert!(out.events.is_empty(), "{address}: {:?}", out.events);
+            assert_eq!(origin_heard(&out), heard, "{address}");
+        }
     }
 }

@@ -11,8 +11,8 @@
 //!   freeze is read at S2.
 //! - **The settings** `setting.*` the files and the profiles read (`FileSettings`,
 //!   `UserSettings`), declared by `declare_sets`.
-//! - **The topics** `setting.changed`, `setting.pending.changed`, `setting.file.changed`,
-//!   `setting.fact.changed`, emitted by the service at the end of a pass.
+//! - **The topics** `setting.changed`, `setting.origin.changed`, `setting.pending.changed`,
+//!   `setting.file.changed`, `setting.fact.changed`, emitted by the service at the end of a pass.
 //! - **The work** of `setting.schema.generate`, `setting.file.merge` and
 //!   `setting.file.migrate`, without the registry of commands.
 //! - **The commands** `setting.*` (`SETTING_COMMANDS`, with the topics), declared by the

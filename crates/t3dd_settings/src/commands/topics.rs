@@ -28,7 +28,7 @@ pub static SETTING_CHANGED: TopicDecl = TopicDecl::of_words(
 
 /// A setting kept its effective value and changed where it comes from (a value written equal to
 /// the default, a source cleared that held the default's value, `auto` over a rule that gives the
-/// same value): the words of `setting.changed` (key, source, cause, version, target, invocation),
+/// same value): the words of `setting.changed` (key, source, cause, version, target, call),
 /// without a former nor a new value. `SettingChangedEvent::from_words` reads them back. What a
 /// window that shows the origin of a value follows besides `setting.changed`, which a move of the
 /// origin alone never emits.

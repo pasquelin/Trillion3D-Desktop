@@ -125,7 +125,7 @@ de la règle du réglage (`PublishedCopies::by_rule`, `sets_with_origin`).
   rien n'est fait (`VersionOut::origin_events` reste vide). `setting.changed` garde sa promesse : il
   part seulement quand la valeur effective change. La fenêtre des réglages de l'éditeur le suit
   (issue #22) ; essais `an_origin_moved_alone_tells_its_followers_only`,
-  `an_origin_moved_alone_by_auto_or_in_a_world_tells_its_target` (`t3dd_settings`) et
+  `an_origin_moved_alone_by_auto_or_in_each_target_tells_its_target` (`t3dd_settings`) et
   `an_origin_moved_alone_by_another_caller_shows_in_the_open_window` (`t3dd_editor`).
 - **Choix fait en l'absence du mainteneur** (issue #22) : le sujet public `setting.origin.changed`.
   Raison : `setting.changed` garde sa promesse, il ne part pas pour une origine seule ; un sujet à
