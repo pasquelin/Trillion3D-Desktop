@@ -10,9 +10,9 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 - **Banc** : `prep-commandes-recherche`, première partie (sans notre code)
 - **Neuf ou complément** : neuf
-- **Design qui le demande** : `commandes.md` (T-PIL-6)
+- **Design qui le demande** : `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (T-PIL-6)
 - **Question** : 50 intentions figées, catalogue tiré des tables des sept designs, classement par une boucle de référence BM25 : BM25 et une table de synonymes peuvent-ils tenir 95 % ?
-- **Fiche** : `commandes.md` (fiche neuve)
+- **Fiche** : `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (fiche neuve)
 - **Qui attend ses réponses** : aucun lot (DEC-223) : en cours à la validation, fusionné le 2026-11-19
 
 ## Rapport
