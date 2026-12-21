@@ -8,6 +8,7 @@
 //! high-water mark. The hot path therefore does no counting at all.
 
 use core::fmt;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -167,19 +168,21 @@ static TABLE: [OnceLock<TagPage>; TAG_PAGES] = [const { OnceLock::new() }; TAG_P
 static NEXT_TAG: AtomicU32 = AtomicU32::new(0);
 
 /// Declarations are rare and never in a frame: one at a time, so that a name is declared
-/// once.
-static DECLARING: Mutex<()> = Mutex::new(());
+/// once. The lock holds the index of the declared names, made at the first declaration: a
+/// name is found in one lookup, never by walking the tags. The hash table of the standard
+/// library serves: the tables of the collections build on this crate, and the index lives off
+/// the frame, its growth included.
+static DECLARING: Mutex<Option<HashMap<&'static str, MemoryAccount>>> = Mutex::new(None);
 
 /// Declares the memory tag `name`, or gives back the tag already declared under that name.
 /// At a module's `declare` step, never in a frame.
 pub fn declare_account(name: &'static str) -> Result<MemoryAccount, AccountsFull> {
-    let _one_at_a_time = DECLARING.locked();
-    let declared = NEXT_TAG.load(Ordering::Acquire);
-    if let Some(existing) = declared_up_to(declared)
-        .find(|account| account.counters().and_then(TagCounters::name) == Some(name))
-    {
+    let mut index = DECLARING.locked();
+    let index = index.get_or_insert_with(HashMap::new);
+    if let Some(&existing) = index.get(name) {
         return Ok(existing);
     }
+    let declared = NEXT_TAG.load(Ordering::Acquire);
     let raw = u16::try_from(declared).map_err(|_| AccountsFull)?;
     let account = MemoryAccount(raw);
     let (page, slot) = account.place();
@@ -194,6 +197,7 @@ pub fn declare_account(name: &'static str) -> Result<MemoryAccount, AccountsFull
     if !named {
         return Err(AccountsFull);
     }
+    index.insert(name, account);
     NEXT_TAG.store(declared + 1, Ordering::Release);
     Ok(account)
 }
