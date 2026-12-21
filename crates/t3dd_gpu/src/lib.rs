@@ -130,8 +130,8 @@ pub use device::GpuDevice;
 pub use encode::{ImageTape, ImageTapes, NativeEncodeTask};
 pub use handle_table::{HandleTable, Resolved};
 pub use image_gate::{
-    DeviceId, ImageAccess, ImageTapesOutcome, ImageTapesSlot, ImageUse, LendTapesTask,
-    TakeBackTapesTask,
+    DeviceId, ImageAccess, ImageTapesOutcome, ImageTapesReport, ImageTapesSlot, ImageUse,
+    LendTapesTask, TakeBackTapesTask,
 };
 pub use memory::budget::{BudgetChange, MemoryPressure, MemoryStatus};
 pub use memory::heap::TrimReport;

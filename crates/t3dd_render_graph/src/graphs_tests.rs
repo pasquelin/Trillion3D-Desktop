@@ -4,8 +4,9 @@
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{allocations_of, name_key};
 use t3dd_base::{ModuleName, MonotonicClock};
 use t3dd_gpu::{GpuDevice, LoadAction, StoreAction, TextureFormat, TextureId};
@@ -15,17 +16,22 @@ use t3dd_tasks::{AttachedThread, BoundGraph, GraphCompiler, GraphSlot, Scheduler
 use crate::compile::{Footprint, FootprintSource, OrderMode, ResourceShape};
 use crate::compile_work::fake::{FakePoster, serve_through};
 use crate::compile_work::{CompileEnd, CompileWork};
+use crate::current::{CurrentTexture, FirstEntry, TextureCell};
 use crate::declare::{
     ContributionId, DeclaredTexture, ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
     UseToken,
 };
-use crate::graphs::{GraphSettings, OutputFacts, RenderGraphs, RenderOutputId, ServeReport};
+use crate::graphs::{
+    GraphBefore, GraphSettings, OutputFacts, RenderGraphs, RenderOutputId, Said, ServeReport,
+    TrialState,
+};
 use crate::nodes::OutputImage;
 use crate::nodes_tests::{Clear, Hooks, Log, reference, run_once, target};
-use crate::output::{OutputDesc, OutputExtent, OutputHooks};
+use crate::output::{ImageLoss, OutputDesc, OutputExtent, OutputHooks, OutputOutcome};
+use crate::record::{ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
 use crate::test_kit::{
-    SWITCHES, attach, clear_pass, copy_pass, declared, install, install_at, position, reserve,
-    scaled, test_account, test_name, texel_bytes, whole,
+    Owner, SWITCHES, ShownWindow, attach, clear_pass, copy_pass, declared, install, install_at,
+    owner_service, position, reserve, scaled, test_account, test_name, texel_bytes, whole,
 };
 use crate::version::VersionCell;
 
@@ -90,6 +96,8 @@ fn settings() -> GraphSettings {
         release_after_ns: 1_000,
         neutral_buffer_bytes: 256,
         timing_images: 8,
+        history_ns: 1_000,
+        trial_lost_images: 2,
         retry_after_ns: 20,
     }
 }
@@ -217,9 +225,15 @@ pub(crate) fn contribution(device: &GpuDevice, log: &Log, permille: u32) -> Pass
     declared(builder)
 }
 
-/// The output `name` of `extent` on `device`: one image in flight, no guard band, one view.
+/// The output `name` of `extent` on `device`: one image in flight, no guard band, one view, its
+/// owner the one nobody watches.
 #[track_caller]
-fn output_desc(device: &Arc<GpuDevice>, name: &str, extent: [u32; 2]) -> OutputDesc {
+fn output_desc(
+    scheduler: &Scheduler,
+    device: &Arc<GpuDevice>,
+    name: &str,
+    extent: [u32; 2],
+) -> OutputDesc {
     let access = match device.image_access() {
         Ok(access) => access,
         Err(error) => panic!("the gate: {error}"),
@@ -231,6 +245,7 @@ fn output_desc(device: &Arc<GpuDevice>, name: &str, extent: [u32; 2]) -> OutputD
         extent,
         guard_band_permille: 0,
         views: 1,
+        owner: owner_service(scheduler),
     }
 }
 
@@ -256,12 +271,13 @@ fn open_desc(
 #[track_caller]
 fn open(
     graphs: &mut RenderGraphs,
-    device: &Arc<GpuDevice>,
+    (scheduler, device): (&Scheduler, &Arc<GpuDevice>),
     name: &str,
     extent: [u32; 2],
     log: &Log,
 ) -> RenderOutputId {
-    open_desc(graphs, output_desc(device, name, extent), hooks(log))
+    let desc = output_desc(scheduler, device, name, extent);
+    open_desc(graphs, desc, hooks(log))
 }
 
 /// An output opened on the reference device, the outputs of the tests around it: what most tests
@@ -294,18 +310,18 @@ impl Opened {
 
     /// The output `name` of `extent` on `graphs`.
     fn named(graphs: RenderGraphs, name: &str, extent: [u32; 2]) -> Self {
-        Self::around(graphs, |graphs, device, log| {
-            open(graphs, device, name, extent, log)
+        Self::around(graphs, |graphs, on, log| {
+            open(graphs, on, name, extent, log)
         })
     }
 
     /// The output `window` of two images in flight, its transients in an arena per image in
     /// flight.
     fn two_images() -> Self {
-        Self::around(graphs_per_image(), |graphs, device, log| {
+        Self::around(graphs_per_image(), |graphs, (scheduler, device), log| {
             let desc = OutputDesc {
                 images_in_flight: 2,
-                ..output_desc(device, "window", WINDOW)
+                ..output_desc(scheduler, device, "window", WINDOW)
             };
             open_desc(graphs, desc, hooks(log))
         })
@@ -314,7 +330,7 @@ impl Opened {
     /// The output that `open` opens on `graphs`, the device and the log of the tests.
     fn around(
         graphs: RenderGraphs,
-        open: impl FnOnce(&mut RenderGraphs, &Arc<GpuDevice>, &Log) -> RenderOutputId,
+        open: impl FnOnce(&mut RenderGraphs, (&Scheduler, &Arc<GpuDevice>), &Log) -> RenderOutputId,
     ) -> Self {
         Self::around_device(reference(), graphs, open)
     }
@@ -322,8 +338,8 @@ impl Opened {
     /// The output `window` of 16 by 16 on a device opened with `options`.
     fn on(options: &t3dd_gpu::DeviceOptions) -> Self {
         let pair = crate::nodes_tests::reference_with(options);
-        Self::around_device(pair, graphs(PLACES), |graphs, device, log| {
-            open(graphs, device, "window", WINDOW, log)
+        Self::around_device(pair, graphs(PLACES), |graphs, on, log| {
+            open(graphs, on, "window", WINDOW, log)
         })
     }
 
@@ -331,10 +347,10 @@ impl Opened {
     fn around_device(
         (scheduler, device): (Scheduler, Arc<GpuDevice>),
         mut graphs: RenderGraphs,
-        open: impl FnOnce(&mut RenderGraphs, &Arc<GpuDevice>, &Log) -> RenderOutputId,
+        open: impl FnOnce(&mut RenderGraphs, (&Scheduler, &Arc<GpuDevice>), &Log) -> RenderOutputId,
     ) -> Self {
         let log: Log = Arc::default();
-        let id = open(&mut graphs, &device, &log);
+        let id = open(&mut graphs, (&scheduler, &device), &log);
         Self {
             compiler: scheduler.graph_compiler(),
             graphs,
@@ -347,7 +363,8 @@ impl Opened {
 
     /// Another output `name` of 16 by 16 on the same device, its nodes saying into the log.
     pub(crate) fn open(&mut self, name: &str) -> RenderOutputId {
-        open(&mut self.graphs, &self.device, name, WINDOW, &self.log)
+        let on = (&self.scheduler, &self.device);
+        open(&mut self.graphs, on, name, WINDOW, &self.log)
     }
 
     /// The scene of the tests at `permille`, its passes saying into the log.
@@ -447,12 +464,68 @@ impl Opened {
         }
     }
 
-    /// The graph of the image of the output `id`, ready.
+    /// The graph of the image of the output `id`, ready, taken as its owner does: said in force,
+    /// then its form proved, as after its first image.
     #[track_caller]
     fn ready(&mut self, id: RenderOutputId) -> BoundGraph {
-        match self.graphs.take_ready_graph(id) {
+        match self.take_and_answer(id) {
             Some(graph) => graph,
             None => panic!("a graph of the image"),
+        }
+    }
+
+    /// Whether a graph of the output `id` was ready: taken, said in force, its form proved.
+    #[track_caller]
+    fn takes(&mut self, id: RenderOutputId) -> bool {
+        self.take_and_answer(id).is_some()
+    }
+
+    /// The graph ready of the output `id`, said in force, its form proved.
+    #[track_caller]
+    fn take_and_answer(&mut self, id: RenderOutputId) -> Option<BoundGraph> {
+        let graph = self.graphs.take_ready_graph(id)?;
+        assert_eq!(self.graphs.graph_in_force(id), Ok(()));
+        let form = self.graphs.image(id).map_or(0, |image| image.number());
+        assert_eq!(self.graphs.form_proved(id, form), Ok(()));
+        Some(graph)
+    }
+
+    /// The graph ready of the output opened first installed at `slot` and said in force: its form
+    /// is on trial. Its number.
+    #[track_caller]
+    fn tried_at(&mut self, slot: GraphSlot) -> u64 {
+        let id = self.id;
+        let Some(graph) = self.graphs.take_ready_graph(id) else {
+            panic!("a graph of the image");
+        };
+        self.exchange(slot, graph);
+        self.image().number()
+    }
+
+    /// Installs `graph` at `slot` in place of the graph there, and says it in force.
+    #[track_caller]
+    fn exchange(&mut self, slot: GraphSlot, graph: BoundGraph) {
+        let _ = self.scheduler.clear_graph(slot);
+        install_at(&self.scheduler, slot, graph);
+        assert_eq!(self.graphs.graph_in_force(self.id), Ok(()));
+    }
+
+    /// The graph of the form proved before `form`, which is rejected.
+    #[track_caller]
+    fn graph_before(&mut self, form: u64) -> BoundGraph {
+        match self.graphs.graph_before(self.id, form, &self.compiler) {
+            Ok(GraphBefore::Graph(graph)) => graph,
+            Ok(_) => panic!("a form proved before"),
+            Err(error) => panic!("the graph before: {error}"),
+        }
+    }
+
+    /// How the last image of the output opened first ended.
+    #[track_caller]
+    fn outcome(&self) -> OutputOutcome {
+        match self.graphs.outcome_handle(self.id) {
+            Ok(outcome) => outcome,
+            Err(error) => panic!("the outcome: {error}"),
         }
     }
 
@@ -853,8 +926,8 @@ struct Breaking {
 }
 
 impl OutputHooks for Breaking {
-    fn head(&self) -> Vec<t3dd_tasks::NodeSpec> {
-        let mut nodes = Hooks(Arc::clone(&self.log)).head();
+    fn head(&self, image: &Arc<OutputImage>) -> Vec<t3dd_tasks::NodeSpec> {
+        let mut nodes = Hooks(Arc::clone(&self.log)).head(image);
         if self.broken.load(Ordering::Relaxed) {
             for node in &mut nodes {
                 node.order
@@ -864,12 +937,12 @@ impl OutputHooks for Breaking {
         nodes
     }
 
-    fn before_submit(&self) -> Option<t3dd_tasks::NodeSpec> {
-        Hooks(Arc::clone(&self.log)).before_submit()
+    fn before_submit(&self, image: &Arc<OutputImage>) -> Option<t3dd_tasks::NodeSpec> {
+        Hooks(Arc::clone(&self.log)).before_submit(image)
     }
 
-    fn after_submit(&self) -> Vec<t3dd_tasks::NodeSpec> {
-        Hooks(Arc::clone(&self.log)).after_submit()
+    fn after_submit(&self, image: &Arc<OutputImage>) -> Vec<t3dd_tasks::NodeSpec> {
+        Hooks(Arc::clone(&self.log)).after_submit(image)
     }
 }
 
@@ -880,17 +953,18 @@ impl OutputHooks for Breaking {
 #[test]
 fn a_refused_form_gives_back_what_it_made_and_is_tried_once() {
     let broken = Arc::new(AtomicBool::new(false));
-    let mut opened = Opened::around(graphs(PLACES), |graphs, device, log| {
+    let mut opened = Opened::around(graphs(PLACES), |graphs, (scheduler, device), log| {
         let hooks = Box::new(Breaking {
             log: Arc::clone(log),
             broken: Arc::clone(&broken),
         });
-        open_desc(graphs, output_desc(device, "window", WINDOW), hooks)
+        let desc = output_desc(scheduler, device, "window", WINDOW);
+        open_desc(graphs, desc, hooks)
     });
     let id = opened.id;
     opened.deposit(1_000);
     assert_eq!(opened.serve(0).compiled, 1);
-    let _ = opened.graphs.take_ready_graph(id);
+    let _ = opened.takes(id);
     let before = live(&opened.device);
     broken.store(true, Ordering::Relaxed);
     // A larger output grows the arena: the first is bound again, and refused.
@@ -903,7 +977,7 @@ fn a_refused_form_gives_back_what_it_made_and_is_tried_once() {
         matches!(failure, Some(crate::RenderGraphError::Refused { .. })),
         "{failure:?}"
     );
-    let _ = opened.graphs.take_ready_graph(large);
+    let _ = opened.takes(large);
     assert_eq!(opened.serve(0).failed, 0, "not tried again");
     assert_eq!(opened.serve(0).failed, 0, "not tried again");
     let after = live(&opened.device);
@@ -919,33 +993,56 @@ fn a_refused_form_gives_back_what_it_made_and_is_tried_once() {
     );
 }
 
-/// The objects of a form replaced stay until the owner takes the new graph, then go. Fault seen
-/// failing: the objects of the form in place destroyed at the compilation, its graph, still in
-/// the stage, recording on handles gone.
+/// The objects of a form replaced stay until an image of the new one left: through the taking of
+/// the new graph, through its exchange, an image of the old graph passes; then they go. Fault seen
+/// failing: the objects given back as the owner takes the new graph, the old one, still in the
+/// stage, recording on handles gone.
 #[test]
-fn a_replaced_form_keeps_its_objects_until_the_new_graph_is_taken() {
+fn the_objects_of_a_form_stay_until_the_new_one_draws() {
     let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let (mut me, slot) = attached_with_slot(&opened.scheduler);
     opened.deposit_and_compile();
-    let _ = opened.graphs.take_ready_graph(opened.id);
-    // The replaced form held until the end: the scene goes with the graph taken, never with the
-    // last hold of its image.
+    opened.take_into(slot);
     let first = opened.image();
     let scene = first_texture(&first, 0).unwrap_or_else(|| panic!("the scene"));
     opened.deposit(500);
-    assert_eq!(opened.serve(0).compiled, 1);
+    opened.compile_once();
+    let Some(graph) = opened.graphs.take_ready_graph(id) else {
+        panic!("a graph of the new form");
+    };
+    assert_eq!(opened.facts().trial, TrialState::Waiting);
+    // Taken, not exchanged: the old graph still draws.
+    run_once(&mut me, slot);
+    assert_eq!(opened.outcome().last().lost, None, "the old graph passes");
+    assert_eq!(opened.outcome().last().form, first.number());
+    let _ = opened.scheduler.clear_graph(slot);
+    install_at(&opened.scheduler, slot, graph);
+    assert_eq!(opened.graphs.graph_in_force(id), Ok(()));
+    assert_eq!(opened.facts().trial, TrialState::OnTrial);
     assert!(
         alive(&opened.device, scene),
-        "kept while the old graph is in the stage"
+        "kept while the new form is tried"
     );
-    assert!(opened.graphs.take_ready_graph(opened.id).is_some());
+    run_once(&mut me, slot);
+    let end = opened.outcome().last();
+    assert_eq!((end.form, end.lost), (opened.image().number(), None));
+    assert_eq!(opened.graphs.form_proved(id, first.number()), Ok(()));
+    assert!(
+        alive(&opened.device, scene),
+        "a form no longer in force proves nothing"
+    );
+    assert_eq!(opened.graphs.form_proved(id, end.form), Ok(()));
     assert!(
         !alive(&opened.device, scene),
-        "given back once the new graph is taken"
+        "given back once the new form drew"
     );
+    let facts = opened.facts();
+    assert_eq!((facts.trial, facts.forms_held), (TrialState::Proved, 1));
 }
 
 /// A code taken alone, then other forms, all before the owner takes a graph: the objects of the
-/// form whose graph still runs stay until the owner takes a new one, and it runs without a fault;
+/// form whose graph still runs stay until an image of a new one left, and it runs without a fault;
 /// those of a form whose graph was never taken go at its replacement, so that changes one after
 /// another hold no more. Fault seen failing: the graph of the new code, ready, taken for that of a
 /// form that never ran, and the objects the old graph still records on destroyed.
@@ -959,6 +1056,8 @@ fn a_code_then_a_form_keep_the_objects_of_the_graph_that_runs() {
     opened.compile_once();
     opened.take_into(slot);
     run_once(&mut me, slot);
+    let first = opened.image().number();
+    assert_eq!(opened.graphs.form_proved(id, first), Ok(()));
     let scene = first_texture(&opened.image(), 0).unwrap_or_else(|| panic!("the scene"));
     opened.deposit_set(id, window.scene(&opened.log, "new"));
     assert_eq!(opened.serve(0).codes_taken, 1, "its code alone");
@@ -990,8 +1089,15 @@ fn a_code_then_a_form_keep_the_objects_of_the_graph_that_runs() {
     );
     opened.take_into(slot);
     assert!(
+        alive(&opened.device, scene),
+        "kept while the new form is tried"
+    );
+    run_once(&mut me, slot);
+    let drawn = opened.outcome().last().form;
+    assert_eq!(opened.graphs.form_proved(id, drawn), Ok(()));
+    assert!(
         !alive(&opened.device, scene),
-        "given back once a new graph is taken"
+        "given back once the new form drew"
     );
 }
 
@@ -1026,6 +1132,7 @@ fn withdrawing_every_contribution_stops_the_form() {
         "the queue is full"
     );
     assert_eq!(opened.serve(0).compiled, 1);
+    assert!(opened.takes(id), "its graph draws");
     assert!(sink.withdraw(id, ContributionId(1)).is_ok());
     assert_eq!(opened.serve(0).compiled, 1, "an empty form");
     let passes = opened
@@ -1035,7 +1142,7 @@ fn withdrawing_every_contribution_stops_the_form() {
     assert_eq!(passes, Some(0));
     // The arena waits for the owner to take the empty graph: the old one still uses it.
     assert_eq!(opened.serve(10_000).arenas_released, 0);
-    assert!(opened.graphs.take_ready_graph(id).is_some());
+    assert!(opened.takes(id));
     assert_eq!(opened.serve(10).arenas_released, 0);
     assert_eq!(opened.serve(10_000).arenas_released, 1);
 }
@@ -1367,7 +1474,7 @@ fn the_end_of_the_module_gives_everything_back() {
             .is_err(),
         "no output on the device"
     );
-    let id = open(&mut graphs, &device, "window", WINDOW, &log);
+    let id = open(&mut graphs, (&scheduler, &device), "window", WINDOW, &log);
     assert!(
         graphs
             .sink()
@@ -1408,7 +1515,7 @@ fn replaced_heaps_wait_for_every_output_between_two_forms() {
     let id = opened.id;
     opened.deposit(1_000);
     assert_eq!(opened.serve(0).arenas, 1);
-    let _ = opened.graphs.take_ready_graph(id);
+    let _ = opened.takes(id);
     assert_eq!(live_heaps(&opened.device), 1);
     // A new form without transients, not taken: the old graph still places its scene.
     opened.deposit_set(id, with_glow(&opened.device, &opened.log, 1));
@@ -1416,7 +1523,7 @@ fn replaced_heaps_wait_for_every_output_between_two_forms() {
     assert!(opened.graphs.trim() > 0);
     let _ = opened.serve(0);
     assert_eq!(live_heaps(&opened.device), 1, "kept under the old graph");
-    assert!(opened.graphs.take_ready_graph(id).is_some());
+    assert!(opened.takes(id));
     let _ = opened.serve(0);
     assert_eq!(
         live_heaps(&opened.device),
@@ -1536,10 +1643,10 @@ fn an_arena_per_image_in_flight_makes_each_case_its_objects() {
 /// the extent of the surface, nothing for the reprojection to rotate in.
 #[test]
 fn guard_band_enlarges_the_rendered_extent() {
-    let mut opened = Opened::around(graphs(PLACES), |graphs, device, log| {
+    let mut opened = Opened::around(graphs(PLACES), |graphs, (scheduler, device), log| {
         let desc = OutputDesc {
             guard_band_permille: 100,
-            ..output_desc(device, "window", [100, 50])
+            ..output_desc(scheduler, device, "window", [100, 50])
         };
         open_desc(graphs, desc, hooks(log))
     });
@@ -1790,7 +1897,7 @@ fn a_new_form_on_the_heaps_of_the_one_before_takes_them_over() {
     let regions = usize::try_from(opened.device.upload_ring().regions()).unwrap_or(0);
     opened.deposit(1_000);
     assert_eq!(opened.serve(0).compiled, 1);
-    let _ = opened.graphs.take_ready_graph(id);
+    let _ = opened.takes(id);
     let first = opened.image();
     for region in 0..regions {
         assert!(
@@ -1802,7 +1909,7 @@ fn a_new_form_on_the_heaps_of_the_one_before_takes_them_over() {
     // A smaller scene: the heaps in place hold it.
     opened.deposit(500);
     assert_eq!(opened.serve(0).compiled, 1);
-    let _ = opened.graphs.take_ready_graph(id);
+    let _ = opened.takes(id);
     let _ = opened.serve(0);
     assert_eq!(live_heaps(&opened.device), heaps, "the heaps in place kept");
     let second = opened.image();
@@ -1833,7 +1940,7 @@ fn the_heaps_of_every_case_are_given_back() {
     let regions = usize::try_from(opened.device.upload_ring().regions()).unwrap_or(0);
     opened.deposit(500);
     assert_eq!(opened.serve(0).compiled, 1);
-    assert!(opened.graphs.take_ready_graph(id).is_some());
+    assert!(opened.takes(id));
     assert_eq!(live_heaps(&opened.device), regions, "one set per region");
     // A larger scene: a set of larger heaps per region, those before given back once the new
     // graph is taken.
@@ -1844,7 +1951,7 @@ fn the_heaps_of_every_case_are_given_back() {
         regions * 2,
         "the old graph still runs"
     );
-    assert!(opened.graphs.take_ready_graph(id).is_some());
+    assert!(opened.takes(id));
     assert_eq!(
         live_heaps(&opened.device),
         regions,
@@ -1916,10 +2023,10 @@ fn a_new_form_takes_the_heaps_over_once_per_region_whatever_its_cycle() {
     let regions = usize::try_from(opened.device.upload_ring().regions()).unwrap_or(0);
     opened.deposit_set(id, varying_scene(&opened.device, &opened.log, 1_000));
     assert_eq!(opened.serve(0).compiled, 1);
-    let _ = opened.graphs.take_ready_graph(id);
+    let _ = opened.takes(id);
     opened.deposit_set(id, varying_scene(&opened.device, &opened.log, 500));
     assert_eq!(opened.serve(0).compiled, 1);
-    let _ = opened.graphs.take_ready_graph(id);
+    let _ = opened.takes(id);
     let second = opened.image();
     for region in 0..regions {
         assert_eq!(
@@ -2031,7 +2138,7 @@ fn a_refused_contribution_deposited_again_is_never_grafted_onto_the_form_in_plac
     let window = Window::on(&opened.device);
     opened.deposit_set(id, window.clear(&opened.log, "a"));
     assert_eq!(opened.serve(0).compiled, 1);
-    let _ = opened.graphs.take_ready_graph(id);
+    let _ = opened.takes(id);
     opened.deposit_set(id, window.refused_clear(&opened.log, "b"));
     assert_eq!(opened.serve(1).failed, 1, "B refused");
     opened.deposit_set(id, window.refused_clear(&opened.log, "c"));
@@ -2041,10 +2148,7 @@ fn a_refused_contribution_deposited_again_is_never_grafted_onto_the_form_in_plac
         (0, 1),
         "B tried again and refused again, nothing grafted"
     );
-    assert!(
-        opened.graphs.take_ready_graph(id).is_none(),
-        "no new graph of A"
-    );
+    assert!(!opened.takes(id), "no new graph of A");
 }
 
 /// The footprints of the tests, held while `gate` is shut by the compilation that asks them, the
@@ -2132,10 +2236,7 @@ fn compilation_never_stalls_the_image() {
         run_once(&mut me, slot);
     }
     assert_eq!(opened.post(0, &mut poster).posted, 0);
-    assert!(
-        opened.graphs.take_ready_graph(id).is_none(),
-        "no form before its end"
-    );
+    assert!(!opened.takes(id), "no form before its end");
     let read = |counter: &core::sync::atomic::AtomicU64| counter.load(Ordering::Relaxed);
     assert_eq!(read(&old.counts.images), 4);
     assert_eq!(read(&old.counts.images_lost), 0);
@@ -2158,10 +2259,7 @@ fn compilation_never_stalls_the_image() {
             .graphs
             .compile_ended(ticket, CompileEnd::Finished(work), &opened.compiler, 0);
     assert_eq!(report.compiled, 1);
-    assert!(
-        opened.graphs.take_ready_graph(id).is_some(),
-        "the new graph ready"
-    );
+    assert!(opened.takes(id), "the new graph ready");
     let compiled_on = thread.lock().ok().and_then(|thread| *thread);
     assert!(compiled_on.is_some());
     assert_ne!(
@@ -2252,7 +2350,7 @@ fn a_cancelled_compilation_gives_back_its_work_and_keeps_the_form() {
     let mut opened = Opened::with(graphs_with(Arc::clone(&footprints)));
     let id = opened.id;
     opened.deposit_and_compile();
-    let _ = opened.graphs.take_ready_graph(id);
+    let _ = opened.takes(id);
     let before = opened.image_held(id);
     let mut poster = FakePoster::default();
     opened.deposit(500);
@@ -2276,7 +2374,7 @@ fn a_cancelled_compilation_gives_back_its_work_and_keeps_the_form() {
             .compile_ended(ticket, CompileEnd::Cancelled(work), &opened.compiler, 0);
     assert_eq!(report.compiled, 0);
     assert!(opened.same_image(id, before.as_ref()));
-    assert!(opened.graphs.take_ready_graph(id).is_none());
+    assert!(!opened.takes(id));
     drop(poster);
     assert_eq!(Arc::strong_count(&footprints), 2, "the works let go");
 }
@@ -2586,10 +2684,7 @@ fn a_new_arena_alone_binds_again_without_compiling() {
         "bound again, not compiled"
     );
     assert_eq!(poster.asked, 1);
-    assert!(
-        opened.graphs.take_ready_graph(small).is_some(),
-        "a new graph on the new heaps"
-    );
+    assert!(opened.takes(small), "a new graph on the new heaps");
 }
 
 /// A contribution deposited during the flight with the same declarations: the form that arrives
@@ -2627,7 +2722,7 @@ fn a_code_deposited_as_the_arena_changes_is_bound_again_with_it() {
     let large_log: Log = Arc::default();
     let large = open(
         &mut opened.graphs,
-        &opened.device,
+        (&opened.scheduler, &opened.device),
         "large",
         WINDOW,
         &large_log,
@@ -2635,7 +2730,7 @@ fn a_code_deposited_as_the_arena_changes_is_bound_again_with_it() {
     let window = Window::on(&opened.device);
     opened.deposit_set(small, window.scene(&opened.log, "old"));
     assert_eq!(opened.serve(0).compiled, 1);
-    let _ = opened.graphs.take_ready_graph(small);
+    let _ = opened.takes(small);
     let mut poster = FakePoster::default();
     opened.deposit_set(large, contribution(&opened.device, &large_log, 4_000));
     assert_eq!(opened.post(0, &mut poster).posted, 1);
@@ -2663,13 +2758,13 @@ fn a_code_deposited_during_a_flight_of_other_words_goes_to_the_form_in_place() {
     let mut opened = Opened::new(PLACES);
     let id = opened.id;
     let window = Window::on(&opened.device);
-    opened.deposit_set(id, window.clear(&opened.log, "old"));
+    opened.deposit_set(id, window.scene(&opened.log, "old"));
     assert_eq!(opened.serve(0).compiled, 1);
-    let _ = opened.graphs.take_ready_graph(id);
+    let _ = opened.takes(id);
     let mut poster = FakePoster::default();
     let (_, ticket) = opened.resized_and_posted(&mut poster);
     poster.start(ticket);
-    opened.deposit_set(id, window.clear(&opened.log, "new"));
+    opened.deposit_set(id, window.scene(&opened.log, "new"));
     assert_eq!(
         opened.post(2, &mut poster).codes_taken,
         1,
@@ -2678,7 +2773,9 @@ fn a_code_deposited_during_a_flight_of_other_words_goes_to_the_form_in_place() {
     opened.interrupt(&mut poster, ticket, 3);
     let (mut me, slot) = opened.install_ready();
     run_once(&mut me, slot);
-    assert_eq!(said(&opened.log), ["new"]);
+    let mut said = said(&opened.log);
+    said.sort_unstable();
+    assert_eq!(said, ["new", "show"]);
 }
 
 /// The shape goes back to the form in place during a flight: the flight is cancelled at rest,
@@ -2689,7 +2786,7 @@ fn a_flight_the_shape_went_back_from_is_cancelled_or_let_go() {
     for begun in [false, true] {
         let mut opened = Opened::new(PLACES);
         opened.deposit_and_compile();
-        let _ = opened.graphs.take_ready_graph(opened.id);
+        let _ = opened.takes(opened.id);
         let mut poster = FakePoster::default();
         let (extent, ticket) = opened.resized_and_posted(&mut poster);
         if begun {
@@ -2717,10 +2814,7 @@ fn a_flight_the_shape_went_back_from_is_cancelled_or_let_go() {
             report.compiled, 0,
             "the stale form never comes into place, begun: {begun}"
         );
-        assert!(
-            opened.graphs.take_ready_graph(opened.id).is_none(),
-            "begun: {begun}"
-        );
+        assert!(!opened.takes(opened.id), "begun: {begun}");
         let facts = opened.facts();
         assert_eq!(
             (facts.compilations_cancelled, facts.compilations_stale),
@@ -2881,7 +2975,7 @@ fn a_closed_output_in_flight_is_waited_by_its_end() {
 fn a_stale_refusal_is_let_go_and_counted() {
     let mut opened = Opened::new(PLACES);
     opened.deposit_and_compile();
-    let _ = opened.graphs.take_ready_graph(opened.id);
+    let _ = opened.takes(opened.id);
     // One pass at most: the two passes of the contribution are refused.
     let mut narrow = settings();
     narrow.limit_passes = 1;
@@ -3007,4 +3101,508 @@ fn a_form_without_a_board_is_counted_let_go() {
     assert_eq!(facts.compilations_let_go, 1);
     assert!(facts.last_compile_ns > 0, "the time it took kept");
     assert_eq!(opened.post(1, &mut poster).posted, 1);
+}
+
+/// A pass that fails while `fault` is set: another contribution than the scene, on the window
+/// `window` read through the cell `version`.
+fn failing(window: TextureId, version: &VersionCell, fault: &Arc<AtomicBool>) -> PassSet {
+    let (mut builder, out) = fixed_window(window, version.clone());
+    let faults = crate::nodes_tests::Faults {
+        fault: Arc::clone(fault),
+    };
+    clear_pass(&mut builder, "clear", out, Box::new(faults));
+    declared(builder)
+}
+
+/// An output whose scene draws, then a form at fault tried in its place at the slot given: the
+/// thread that runs it, its slot, the number of the form tried.
+#[track_caller]
+fn trying_a_fault(opened: &mut Opened) -> (AttachedThread, GraphSlot, u64) {
+    let (mut me, slot) = attached_with_slot(&opened.scheduler);
+    opened.deposit_and_compile();
+    opened.take_into(slot);
+    run_once(&mut me, slot);
+    let window = target(&opened.device).0;
+    let fault = Arc::new(AtomicBool::new(true));
+    opened.deposit_set(opened.id, failing(window, &VersionCell::new(), &fault));
+    opened.compile_once();
+    let form = opened.tried_at(slot);
+    (me, slot, form)
+}
+
+/// `a_new_texture_shown_is_read_at_the_next_image`: a texture published between two images is the
+/// one the next image copies, of its size, by the graph in place; nothing is compiled, no graph is
+/// made. The same for an output made again at another size, its extent written. Fault seen
+/// failing: the texture bound with the form, the old one copied until a compilation.
+#[test]
+fn a_new_texture_shown_is_read_at_the_next_image() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let window = ShownWindow::new();
+    let texture = |opened: &Opened, side: u32| crate::current::CurrentTexture {
+        texture: target(&opened.device).0,
+        extent: [side, side],
+        format: TextureFormat::Rgba8Unorm,
+    };
+    window.output.publish(Some(texture(&opened, 16)));
+    window.shown.publish(Some(texture(&opened, 8)));
+    opened.deposit_set(id, window.contribution());
+    opened.compile_once();
+    let (mut me, slot) = opened.install_ready();
+    run_once(&mut me, slot);
+    let compiled = opened.facts().compilations_posted;
+    for side in [4, 32, 400] {
+        let (shown, output) = (texture(&opened, side), texture(&opened, side * 2));
+        window.shown.publish(Some(shown));
+        window.output.publish(Some(output));
+        opened.extent().write(output.extent);
+        let report = opened.serve(u64::from(side));
+        assert_eq!((report.posted, report.compiled), (0, 0), "side {side}");
+        assert!(!opened.takes(id), "no graph made, side {side}");
+        run_once(&mut me, slot);
+        let seen = window.seen.lock().ok().and_then(|seen| *seen);
+        assert_eq!(seen, Some([shown, output]), "read at once");
+    }
+    assert_eq!(opened.facts().compilations_posted, compiled);
+}
+
+/// `a_rejected_form_is_not_compiled_again_by_itself`: a form that loses its images gives way to
+/// the one proved before it, whose graph draws again; ten points of service compile nothing; a
+/// contribution deposited, even the same, compiles once. The rejection is said, counted, and its
+/// code stands. Fault seen failing: the words rejected not noted, the form at fault compiled and
+/// tried again without end.
+#[test]
+fn a_rejected_form_is_not_compiled_again_by_itself() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let (mut me, slot) = attached_with_slot(&opened.scheduler);
+    opened.deposit_and_compile();
+    opened.take_into(slot);
+    run_once(&mut me, slot);
+    let window = target(&opened.device).0;
+    let version = VersionCell::new();
+    let fault = Arc::new(AtomicBool::new(true));
+    opened.deposit_set(id, failing(window, &version, &fault));
+    opened.compile_once();
+    let form = opened.tried_at(slot);
+    let outcome = opened.outcome();
+    run_once(&mut me, slot);
+    assert_eq!(outcome.last().lost, Some(ImageLoss::PassFault));
+    assert!(!outcome.gives_up(), "one image lost");
+    run_once(&mut me, slot);
+    assert!(outcome.gives_up(), "two in a row");
+    let _: Vec<_> = opened.graphs.take_said().collect();
+    let before = opened.graph_before(form);
+    let said: Vec<_> = opened.graphs.take_said().collect();
+    assert_eq!(
+        said,
+        [Said::Rejected {
+            output: id,
+            lost: 2,
+            form_before: true,
+        }]
+    );
+    assert_eq!(
+        opened.graphs.failure(id),
+        Some(crate::RenderGraphError::FormRejected { lost: 2 })
+    );
+    // Asked again before the exchange is answered: no second rejection, no second graph.
+    let again = opened.graphs.graph_before(id, form, &opened.compiler);
+    assert!(matches!(again, Ok(GraphBefore::AlreadyRejected)));
+    assert_eq!(opened.graphs.take_said().count(), 0, "rejected once");
+    assert_eq!(opened.facts().forms_rejected, 1);
+    forget(&opened.log);
+    opened.exchange(slot, before);
+    run_once(&mut me, slot);
+    assert_eq!(outcome.last().lost, None, "the form before draws");
+    assert_eq!(
+        records(&opened.log),
+        2,
+        "its two passes, on the same objects"
+    );
+    let facts = opened.facts();
+    assert_eq!(
+        (facts.trial, facts.forms_held, facts.forms_rejected),
+        (TrialState::Proved, 1, 1)
+    );
+    for at in 1..=10 {
+        let report = opened.serve(at);
+        assert_eq!((report.posted, report.compiled), (0, 0), "service {at}");
+        assert!(!opened.takes(id), "service {at}");
+    }
+    // Other words of shape try the same declarations once more; rejected too, the first words
+    // asked again stay rejected.
+    let mut declared_order = settings();
+    declared_order.order = OrderMode::Declared;
+    opened.graphs.apply_settings(declared_order);
+    assert_eq!(opened.serve(11).compiled, 1, "other words");
+    let form = opened.tried_at(slot);
+    for _ in 0..2 {
+        run_once(&mut me, slot);
+    }
+    let before = opened.graph_before(form);
+    opened.exchange(slot, before);
+    opened.graphs.apply_settings(settings());
+    assert_eq!(opened.serve(12).posted, 0, "rejected already");
+    opened.deposit_set(id, failing(window, &version, &fault));
+    assert_eq!(opened.serve(13).compiled, 1, "a contribution");
+}
+
+/// `a_passing_loss_never_rejects_a_form`: images refused by the card while a form is tried — the
+/// slice of its block not free, its region never opened — leave it in place, whatever their
+/// number, and prove nothing; the next image that leaves proves it. Fault seen failing: every
+/// loss counted.
+#[test]
+fn a_passing_loss_never_rejects_a_form() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let window = Window::on(&opened.device);
+    let (mut builder, out) = window.builder();
+    builder.image_block(name_key("camera"), 64);
+    clear_pass(&mut builder, "clear", out, Clear::of(&opened.log));
+    opened.deposit_set(id, declared(builder));
+    opened.compile_once();
+    let (mut me, slot) = attached_with_slot(&opened.scheduler);
+    let form = opened.tried_at(slot);
+    let outcome = opened.outcome();
+    // Every region sealed by an image, none opened again: the next ones find no reserve.
+    let mut lost = 0;
+    while lost < 3 {
+        run_once(&mut me, slot);
+        match outcome.last().lost {
+            None => assert_eq!(lost, 0, "the regions open first"),
+            Some(loss) => {
+                assert_eq!(loss, ImageLoss::NoReserve);
+                lost += 1;
+            }
+        }
+    }
+    assert_eq!((outcome.lost_images(), outcome.gives_up()), (0, false));
+    assert_eq!(opened.image().number(), form, "the form stays");
+    assert_eq!(opened.facts().forms_rejected, 0);
+    crate::graphs::open_upload_regions(&opened.device);
+    run_once(&mut me, slot);
+    assert_eq!(outcome.last().lost, None);
+}
+
+/// `four_forms_at_most_for_one_window`: ten contributions while no image leaves hold four forms
+/// at most — the one proved, the one tried, the one deposited, the one ready —, and the first
+/// image that leaves one alone. Fault seen failing: a form never proved kept once another is in
+/// force, one more at each contribution.
+#[test]
+fn four_forms_at_most_for_one_window() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let (mut me, slot) = attached_with_slot(&opened.scheduler);
+    opened.deposit_and_compile();
+    opened.take_into(slot);
+    run_once(&mut me, slot);
+    let before = live(&opened.device);
+    let _ = target(&opened.device);
+    let of_a_window = live(&opened.device) - before;
+    let mut most = 0;
+    let mut deposited = None;
+    for permille in 1..=10 {
+        opened.deposit(permille * 50);
+        opened.compile_once();
+        most = most.max(opened.facts().forms_held);
+        // The exchange of the graph before answered one contribution late.
+        if let Some(graph) = deposited.take() {
+            opened.exchange(slot, graph);
+        }
+        deposited = opened.graphs.take_ready_graph(id);
+        most = most.max(opened.facts().forms_held);
+    }
+    assert_eq!(most, 4);
+    let last = deposited.unwrap_or_else(|| panic!("the last graph"));
+    opened.exchange(slot, last);
+    run_once(&mut me, slot);
+    let end = opened.outcome().last();
+    assert_eq!(end.lost, None);
+    assert_eq!(opened.graphs.form_proved(id, end.form), Ok(()));
+    assert_eq!(opened.facts().forms_held, 1);
+    // The windows of the ten scenes and the one made above are the tests' own.
+    assert_eq!(
+        live(&opened.device),
+        before + 11 * of_a_window,
+        "the objects of one form alone"
+    );
+}
+
+/// `an_arena_of_a_dead_device_is_never_used_again`: a device opened again under the number of one
+/// that ended has an arena of its own: its first form makes its heaps, on it, and draws. Fault
+/// seen failing: the arena found by the number alone, its heaps those of a card gone, its gate
+/// closed.
+#[test]
+fn an_arena_of_a_dead_device_is_never_used_again() {
+    /// Fixed (test): the number the module `gpu` gives its device at each opening.
+    const NUMBER: u32 = 0;
+    let mut opened = Opened::new(PLACES);
+    opened.device.number_for_tests(NUMBER);
+    opened.deposit_and_compile();
+    assert!(opened.takes(opened.id));
+    let (scheduler, device) = reference();
+    device.number_for_tests(NUMBER);
+    let id = open(
+        &mut opened.graphs,
+        (&scheduler, &device),
+        "again",
+        WINDOW,
+        &opened.log,
+    );
+    let set = contribution(&device, &opened.log, 1_000);
+    assert!(opened.graphs.close_output(opened.id).is_ok());
+    // The first device ends: its last reference goes.
+    drop(core::mem::replace(&mut opened.device, Arc::clone(&device)));
+    opened.deposit_set(id, set);
+    opened.compiler = scheduler.graph_compiler();
+    let report = opened.serve(1);
+    assert_eq!((report.compiled, report.arenas), (1, 1), "heaps of its own");
+    assert_eq!(live_heaps(&device), 1);
+    assert_eq!(
+        opened.graphs.device_memory().count(),
+        1,
+        "the other forgotten"
+    );
+    let graph = opened.ready(id);
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    let outcome = opened
+        .graphs
+        .outcome_handle(id)
+        .unwrap_or_else(|error| panic!("the outcome: {error}"));
+    assert_eq!(outcome.last().lost, None);
+}
+
+/// `the_ring_of_the_times_follows_the_fastest_output`: the ring of the times covers
+/// `render_graph.stats.history_ms` at the period of the fastest output, and never holds fewer
+/// images than `render_graph.stats.history_images`; another size makes the image of the form
+/// again, nothing compiled. Fault seen failing: the period of the first output alone.
+#[test]
+fn the_ring_of_the_times_follows_the_fastest_output() {
+    use t3dd_base::NanoDuration;
+    let mut opened = Opened::named(graphs(PLACES), "slow", WINDOW);
+    let fast = opened.open("fast");
+    let slow = opened.id;
+    for id in [slow, fast] {
+        opened.deposit_on(id, 1_000);
+    }
+    assert_eq!(opened.serve(0).compiled, 2);
+    let rings = |opened: &Opened| {
+        [slow, fast].map(|id| {
+            opened
+                .graphs
+                .image(id)
+                .map_or(0, |image| image.timing_images())
+        })
+    };
+    let least = settings().timing_images;
+    assert_eq!(rings(&opened), [least; 2]);
+    // The history of the tests is 1 000 ns: ten images at 100 ns, fewer than the least at 500.
+    for (id, period, images) in [(slow, 500, least), (fast, 100, 10), (fast, 500, least)] {
+        assert_eq!(opened.graphs.set_period(id, NanoDuration(period)), Ok(()));
+        let report = opened.serve(1);
+        assert_eq!((report.posted, report.compiled), (0, 0), "nothing compiled");
+        assert_eq!(rings(&opened), [images; 2], "a period of {period} ns");
+        for id in [slow, fast] {
+            let _ = opened.takes(id);
+        }
+    }
+}
+
+/// The owner of an output is asked back when a graph is ready for it, when the form in place takes
+/// the code of a deposit, and when a compilation is refused; never by a point of service that
+/// made nothing for it. Fault seen failing: the owner never asked, its new graph waiting for a
+/// service that comes for something else.
+#[test]
+fn the_owner_is_asked_when_there_is_something_for_it() {
+    let (scheduler, device) = reference();
+    let owner = Owner::on(&scheduler);
+    let mut opened =
+        Opened::around_device((scheduler, device), graphs(PLACES), |graphs, on, log| {
+            let desc = OutputDesc {
+                owner: owner.service.clone(),
+                ..output_desc(on.0, on.1, "window", WINDOW)
+            };
+            open_desc(graphs, desc, hooks(log))
+        });
+    let id = opened.id;
+    let window = Window::on(&opened.device);
+    let _ = owner.asked();
+    opened.deposit_set(id, window.clear(&opened.log, "old"));
+    let _ = opened.serve(0);
+    assert!(owner.asked(), "a graph ready");
+    let _ = opened.serve(1);
+    assert!(!owner.asked(), "nothing for it");
+    opened.deposit_set(id, window.clear(&opened.log, "new"));
+    assert_eq!(opened.serve(2).codes_taken, 1);
+    assert!(owner.asked(), "the code of a deposit");
+    opened.deposit_set(id, window.refused_clear(&opened.log, "bad"));
+    assert_eq!(opened.serve(3).failed, 1);
+    assert!(owner.asked(), "a compilation refused");
+}
+
+/// A graph refused for good by the conductor lets its form go: the one in force stays, its words
+/// are not compiled again of themselves, a contribution is. Fault seen failing: the form refused
+/// taken as in force, the one that draws let go under its graph.
+#[test]
+fn a_graph_refused_keeps_the_form_in_force() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let (mut me, slot) = attached_with_slot(&opened.scheduler);
+    opened.deposit_and_compile();
+    opened.take_into(slot);
+    let form = opened.image().number();
+    let held = live(&opened.device);
+    opened.deposit(500);
+    opened.compile_once();
+    assert!(opened.graphs.take_ready_graph(id).is_some());
+    let code = t3dd_tasks::codes::STOPPING;
+    assert_eq!(opened.graphs.graph_refused(id, code), Ok(()));
+    // The window of the second scene is the tests' own.
+    assert_eq!(live(&opened.device), held + 1, "its objects given back");
+    assert_eq!(opened.image().number(), form);
+    run_once(&mut me, slot);
+    assert_eq!(opened.outcome().last().lost, None);
+    assert_eq!(opened.serve(1).posted, 0, "not of itself");
+    opened.deposit(500);
+    assert_eq!(opened.serve(2).compiled, 1);
+}
+
+/// A first form that loses its images has none before it: nothing draws in its place, and the
+/// rejection says so. The memory trimmed while a form is tried lets the one before go, to the same
+/// end. Fault seen failing: a graph given back on objects gone.
+#[test]
+fn a_form_without_one_before_it_gives_no_graph() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let (mut me, slot, form) = trying_a_fault(&mut opened);
+    assert_eq!(opened.facts().forms_held, 2);
+    let _ = opened.graphs.trim();
+    assert_eq!(opened.facts().forms_held, 1, "the one before let go");
+    for _ in 0..2 {
+        run_once(&mut me, slot);
+    }
+    assert!(opened.outcome().gives_up());
+    let _: Vec<_> = opened.graphs.take_said().collect();
+    let before = opened.graphs.graph_before(id, form, &opened.compiler);
+    assert!(matches!(before, Ok(GraphBefore::NoFormBefore)));
+    let said: Vec<_> = opened.graphs.take_said().collect();
+    assert_eq!(
+        said,
+        [Said::Rejected {
+            output: id,
+            lost: 2,
+            form_before: false,
+        }]
+    );
+    let again = opened.graphs.graph_before(id, form, &opened.compiler);
+    assert!(matches!(again, Ok(GraphBefore::AlreadyRejected)));
+}
+
+/// A number that is not the one of the form on trial rejects nothing and says so, apart from a
+/// form rejected already: one proved, one never made. Fault seen failing: the form on trial
+/// rejected for the number of another.
+#[test]
+fn a_form_not_on_trial_is_never_rejected() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    opened.deposit_and_compile();
+    let _ = opened.ready(id);
+    let proved = opened.image().number();
+    opened.deposit(500);
+    opened.compile_once();
+    assert!(opened.graphs.take_ready_graph(id).is_some());
+    assert_eq!(opened.graphs.graph_in_force(id), Ok(()));
+    for form in [proved, u64::MAX] {
+        let answer = opened.graphs.graph_before(id, form, &opened.compiler);
+        assert!(matches!(answer, Ok(GraphBefore::NotOnTrial)), "{form}");
+    }
+    let facts = opened.facts();
+    assert_eq!(
+        (facts.trial, facts.forms_rejected),
+        (TrialState::OnTrial, 0)
+    );
+}
+
+/// A clear of a current texture whose owner, once `replaced` holds another, destroys it and
+/// publishes that one while the pass records.
+struct Replaces {
+    device: std::sync::Weak<GpuDevice>,
+    cell: TextureCell,
+    replaced: Mutex<Option<CurrentTexture>>,
+}
+
+impl PassRecord for Replaces {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp(1)
+    }
+
+    fn record(
+        &self,
+        _ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        if let (Some(new), Some(old), Some(device)) = (
+            self.replaced.locked().take(),
+            self.cell.read(),
+            self.device.upgrade(),
+        ) {
+            self.cell.publish(Some(new));
+            assert!(
+                device
+                    .destroy(t3dd_gpu::DeviceObject::Texture(old.texture))
+                    .is_ok()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// `an_image_the_card_skipped_proves_no_form`: the texture of a form on trial destroyed between
+/// the recording and the encoding — the card skips the commands that name it, and the image goes
+/// to its end —: the image neither proves the form nor blames it, its output still shows (an object
+/// gone never freezes a window), and the next image, on the new texture, records and proves. Fault seen failing: the image
+/// taken for one that left, the form proved by commands no card ran.
+#[test]
+fn an_image_the_card_skipped_proves_no_form() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let texture = |opened: &Opened| CurrentTexture {
+        texture: target(&opened.device).0,
+        extent: WINDOW,
+        format: TextureFormat::Rgba8Unorm,
+    };
+    let cell = TextureCell::new(FirstEntry::WithoutContent);
+    cell.publish(Some(texture(&opened)));
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let output = builder.import_texture(
+        name_key("output"),
+        ImportedTexture::Current(cell.clone()),
+        Use::CopySource,
+        Use::CopySource,
+    );
+    let replaces = Replaces {
+        device: Arc::downgrade(&opened.device),
+        cell,
+        replaced: Mutex::new(Some(texture(&opened))),
+    };
+    clear_pass(&mut builder, "clear", output, Box::new(replaces));
+    opened.deposit_set(id, declared(builder));
+    opened.compile_once();
+    let (mut me, slot) = attached_with_slot(&opened.scheduler);
+    let form = opened.tried_at(slot);
+    let (outcome, image) = (opened.outcome(), opened.image());
+    let content = image
+        .content_slot(name_key("output"))
+        .unwrap_or_else(|| panic!("the import"));
+    run_once(&mut me, slot);
+    let end = outcome.last();
+    assert_eq!((end.form, end.lost), (form, Some(ImageLoss::Incomplete)));
+    assert_eq!((outcome.lost_images(), outcome.gives_up()), (0, false));
+    assert!(image.holds_content(content), "the window goes on");
+    run_once(&mut me, slot);
+    assert_eq!(outcome.last().lost, None, "the new texture");
+    assert!(image.holds_content(content));
 }

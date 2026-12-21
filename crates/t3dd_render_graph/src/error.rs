@@ -129,6 +129,19 @@ pub enum RenderGraphError {
         /// The pass.
         pass: NameKey,
     },
+    /// A current import used by a shader, or as a depth target: its cell holds no view.
+    CurrentImportUse {
+        /// The pass.
+        pass: NameKey,
+        /// The import.
+        resource: NameKey,
+    },
+    /// A new form lost its images while it was tried: the one proved before it draws again, when
+    /// there is one.
+    FormRejected {
+        /// The images it lost in a row.
+        lost: u32,
+    },
     /// The device of the output ends: its gate is closed.
     DeviceEnded,
     /// A pass that declares more buffers and textures than the whole place of a list.
@@ -164,6 +177,7 @@ impl RenderGraphError {
             | Self::UndeclaredPipeline { pass }
             | Self::NotOptional { pass }
             | Self::RangeOnImport { pass }
+            | Self::CurrentImportUse { pass, .. }
             | Self::PassOverDeclared { pass, .. } => Some(pass),
             _ => None,
         }
@@ -185,6 +199,7 @@ impl RenderGraphError {
             Self::ReadBeforeWrite { resource, .. }
             | Self::ConflictingUses { resource, .. }
             | Self::ImportMismatch { resource, .. }
+            | Self::CurrentImportUse { resource, .. }
             | Self::ExportNeverWritten { resource }
             | Self::OptionalReachesOutput { resource, .. }
             | Self::AliasedReadUninitialized { resource, .. }
@@ -227,6 +242,8 @@ impl HasErrorCode for RenderGraphError {
             Self::UndeclaredPipeline { .. } => codes::UNDECLARED_PIPELINE,
             Self::NotOptional { .. } => codes::NOT_OPTIONAL,
             Self::RangeOnImport { .. } => codes::RANGE_ON_IMPORT,
+            Self::CurrentImportUse { .. } => codes::CURRENT_IMPORT_USE,
+            Self::FormRejected { .. } => codes::FORM_REJECTED,
             Self::DeviceEnded => codes::DEVICE_ENDED,
             Self::PassOverDeclared { .. } => codes::PASS_OVER_DECLARED,
             Self::Refused { code } => *code,
@@ -271,6 +288,7 @@ impl fmt::Display for RenderGraphError {
             Self::ReadBeforeWrite { pass, resource }
             | Self::ConflictingUses { pass, resource }
             | Self::ImportMismatch { pass, resource }
+            | Self::CurrentImportUse { pass, resource }
             | Self::OptionalReachesOutput { pass, resource }
             | Self::AliasedReadUninitialized { pass, resource } => {
                 t3dd_base::write_code_head(f, code)?;
@@ -283,6 +301,10 @@ impl fmt::Display for RenderGraphError {
             Self::ExportNeverWritten { resource } | Self::AliasWithoutCut { resource } => {
                 t3dd_base::write_code_head(f, code)?;
                 write!(f, "resource {}", resource.as_str())
+            }
+            Self::FormRejected { lost } => {
+                t3dd_base::write_code_head(f, code)?;
+                write!(f, "{lost} images lost in a row")
             }
             Self::MemoryOverBudget { bytes } => {
                 t3dd_base::write_code_head(f, code)?;
