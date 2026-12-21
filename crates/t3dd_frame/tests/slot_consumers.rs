@@ -32,7 +32,7 @@ use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
-use t3dd_base::{FrameIndex, ModuleName, NanoDuration, Nanos, SimInstant, TrackId};
+use t3dd_base::{FrameIndex, ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{result_at_once, result_now, test_registry};
 use t3dd_ecs::query::RowsChanged;
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
@@ -41,10 +41,12 @@ use t3dd_ecs::{
     ResourceRead, StructureKind, TypeRegistry, World, component_set, system,
 };
 use t3dd_frame::clock::SimClock;
-use t3dd_frame::commands::{ChannelList, ConsumerList, FRAME_SET};
+use t3dd_frame::commands::{
+    ChannelList, ConsumerList, FRAME_SET, FrameHistoryReadCommand, HistoryPage, StatusBoard,
+};
 use t3dd_frame::conductor::{
-    ConsumerLease, ConsumerState, FrameSettings, OutputId, OutputRedraw, ServiceBundle,
-    ServiceDemand, ServiceSource, TrackRemoval,
+    ConsumerLease, ConsumerState, FrameSettings, ImageReport, ImageRequest, OutputId, OutputRedraw,
+    OutputStage, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
 };
 use t3dd_frame::interp::DisplayInstant;
 use t3dd_frame::publish::{
@@ -53,13 +55,17 @@ use t3dd_frame::publish::{
     StepLanes, TransformRecord, flags,
 };
 use t3dd_frame::settings::{
-    FrameConsumerSettings, FramePublishSettings, OutputBoardSettings, PUBLISH_SETS,
+    FrameConsumerSettings, FrameInterpolationSettings, FramePublishSettings, OutputBoardSettings,
+    PUBLISH_SETS,
 };
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{ReplyOutcome, SettingSetDecl, SettingValue, SettingsBatch, VersionOut};
-use t3dd_tasks::ExclusiveOutcome;
+use t3dd_settings::{
+    PublishedCopies, ReplyOutcome, SettingSetDecl, SettingValue, SettingsBatch, VersionOut,
+};
+use t3dd_tasks::test_support::{bound, exclusive_node};
+use t3dd_tasks::{ExclusiveOutcome, GraphSpec, NodeOrigin};
 
 use l2_common::settings::TrialSettings;
 use l2_common::{Rig, STEP_120, TestStage, graph_of, within, within_alone};
@@ -104,6 +110,24 @@ fn hop(
             let [x, y, z] = placement.position.to_array();
             Placement {
                 position: WorldPosition::from_array([x + HOP_METRES, y, z]),
+                ..*placement
+            }
+        });
+    })
+}
+
+/// How far a gliding entity goes at each step, on the first axis.
+const GLIDE_METRES: f64 = 0.5;
+
+/// Moves each entity of the jumps by `GLIDE_METRES` at every step: a constant speed.
+#[system(module = "consumers_test", always)]
+fn glide(mut rows: Query<'_, (&Hop, &mut Placement)>) -> Result<(), EcsError> {
+    rows.for_each_chunk(|view| {
+        let (hops, mut placements) = view.split();
+        placements.write_tracked_with(hops, |placement, _| {
+            let [x, y, z] = placement.position.to_array();
+            Placement {
+                position: WorldPosition::from_array([x + GLIDE_METRES, y, z]),
                 ..*placement
             }
         });
@@ -269,13 +293,23 @@ fn rig_of(world: World, paused: bool) -> (Rig, TrackId, Nanos) {
 
 /// `rig_of`, the conductor under `settings`.
 fn rig_under(settings: &FrameSettings, world: World, paused: bool) -> (Rig, TrackId, Nanos) {
+    rig_playing(settings, &systems(), world, paused)
+}
+
+/// `rig_under`, the track playing `systems`.
+fn rig_playing(
+    settings: &FrameSettings,
+    systems: &[StepSystem],
+    world: World,
+    paused: bool,
+) -> (Rig, TrackId, Nanos) {
     let mut rig = Rig::new(2, settings);
     let service = idle(&rig);
     let (track, _) = add_track_in(
         &mut rig,
         "consumers.track",
         StepTemplate::ordinary(),
-        &systems(),
+        systems,
         paused,
         service,
         world,
@@ -316,9 +350,9 @@ fn rig_with_channel(
 struct StageProbe {
     /// The images drawn.
     images: AtomicU64,
-    /// Whether the feeding is measured for its allocations.
+    /// Whether the placing and the feeding are measured for their allocations.
     measure: AtomicBool,
-    /// The allocations the feeding made while measured.
+    /// The allocations they made while measured.
     allocations: AtomicU64,
     /// The slots the feeding took into packages, all images together.
     taken: AtomicU64,
@@ -337,12 +371,24 @@ struct StageProbe {
     channel_written: Mutex<Vec<usize>>,
 }
 
-/// Adds a stage `name` at 120 images a second, that shows every step or may skip, drawn by
-/// `rule`, from `start`: its image applies its settings, presents late the records its probe
-/// names, then feeds its consumers. The stage, the generation of its place, and its probe.
+/// `add_stage_at`, at 120 images a second.
 fn add_stage(
     rig: &mut Rig,
     name: &str,
+    every_step: bool,
+    rule: OutputRedraw,
+    start: Nanos,
+) -> (OutputId, u32, Arc<StageProbe>) {
+    add_stage_at(rig, (name, 120), every_step, rule, start)
+}
+
+/// Adds a stage `name` at `hz` images a second, that shows every step or may skip, drawn by
+/// `rule`, from `start`: its image applies its settings, presents late the records its probe
+/// names, places its instant, then feeds its consumers. The stage, the generation of its place,
+/// and its probe.
+fn add_stage_at(
+    rig: &mut Rig,
+    (name, hz): (&str, u32),
     every_step: bool,
     rule: OutputRedraw,
     start: Nanos,
@@ -375,18 +421,16 @@ fn add_stage(
                 ));
             }
         }
-        let instant = DisplayInstant {
-            tau: SimInstant(0),
-            fraction: 0.0,
-        };
         let report = if seen.measure.load(Ordering::Acquire) {
             let mut report = None;
             let counted = allocations_of!(|| {
+                let instant = image.place_image();
                 report = Some(image.feed_consumers(instant));
             });
             seen.allocations.fetch_add(counted, Ordering::AcqRel);
             report.unwrap_or_default()
         } else {
+            let instant = image.place_image();
             image.feed_consumers(instant)
         };
         seen.taken
@@ -394,7 +438,7 @@ fn add_stage(
         seen.images.fetch_add(1, Ordering::AcqRel);
         Ok(ExclusiveOutcome::Finish)
     });
-    let mut stage = TestStage::new(graph, 120, start);
+    let mut stage = TestStage::new(graph, hz, start);
     stage.stalled = Arc::clone(&probe.stalled);
     stage.every_step = every_step;
     stage.rule = rule;
@@ -441,6 +485,10 @@ struct Seen {
     channel_rows: BTreeMap<u32, f64>,
     /// The complete publications of the channel it applied.
     channel_completes: u32,
+    /// The instant of each image.
+    instants: Vec<DisplayInstant>,
+    /// By step, its clock and where the first entity of the rows is at its end.
+    poses: BTreeMap<u64, (SimClock, f64)>,
 }
 
 /// A consumer of the tests: it gives back the packages of the images `lag` images before the one
@@ -494,6 +542,7 @@ impl SlotConsumer for TestConsumer {
         }
         let mut seen = self.seen.locked();
         seen.calls.push(image);
+        seen.instants.push(feed.instant);
         seen.late.push((feed.late.len(), feed.late_version));
         if let (Some(given), Some(lag)) = (given, self.lag) {
             let through = image.saturating_sub(lag);
@@ -535,6 +584,10 @@ impl SlotConsumer for TestConsumer {
                     }
                 }
                 saw.records.push(records);
+                let first = seen.rows.values().next().copied();
+                if let Some(x) = first {
+                    seen.poses.insert(step.clock.tick.0, (step.clock, x));
+                }
                 if let Some(channel) = self.channel {
                     let lanes = slot.channel(channel, step);
                     apply_rows(&mut seen, lanes);
@@ -2675,5 +2728,233 @@ fn a_stage_takes_its_records_presented_late_from_its_copies() {
             "the first image holds the reserve: {:?}",
             seen.late
         );
+    });
+}
+
+/// The images before the motion is looked at: the delay of display settles, and no image shows
+/// the start of the simulated time any more.
+const SETTLING_IMAGES: usize = 60;
+
+/// An entity at a constant speed, 120 steps and 90 images a second: where a consumer shows it, the
+/// state before and the state of the step mixed by the fraction, goes on evenly from image to
+/// image, but for what the delay of display may move in one image.
+#[test]
+fn a_constant_speed_is_shown_evenly_at_another_cadence() {
+    within(|| {
+        let (world, _, _) = scene_under(&l2_common::facts::test_rules(), 0, 1);
+        let glides = [StepSystem::core(&GLIDE)];
+        let (mut rig, _, start) = rig_playing(&FrameSettings::default(), &glides, world, false);
+        let images = Rate::whole(90);
+        let (output, generation, _) = add_stage_at(
+            &mut rig,
+            ("consumers_view", 90),
+            true,
+            OutputRedraw::Continuous,
+            start,
+        );
+        let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
+        let period = u64::try_from(images.instant_ns(1)).unwrap_or(u64::MAX);
+        // Two seconds: the instants the steps are due at and those of the images, in their order.
+        let mut instants: Vec<u64> = (1..240)
+            .map(|step| step * (STEP_120 + 1))
+            .chain((1..180).map(|image| image * period))
+            .collect();
+        instants.sort_unstable();
+        for at in instants {
+            rig.settle(start.saturating_add(NanoDuration(at)));
+        }
+        let seen = consumer.seen();
+        let shown: Vec<f64> = seen
+            .instants
+            .iter()
+            .skip(SETTLING_IMAGES)
+            .map(|instant| {
+                let (tick, x) = seen
+                    .poses
+                    .iter()
+                    .find(|(_, (clock, _))| clock.start <= instant.tau && instant.tau < clock.end)
+                    .map(|(&tick, &(_, x))| (tick, x))
+                    .unwrap_or_else(|| panic!("{instant:?} is in a step received"));
+                let (_, before) = seen.poses[&(tick - 1)];
+                before + (x - before) * f64::from(instant.fraction)
+            })
+            .collect();
+        assert!(shown.len() > SETTLING_IMAGES, "enough images: {shown:?}");
+        let even = GLIDE_METRES * 120.0 / 90.0;
+        // What the delay may move in one image, and the rounding of the steps to a nanosecond.
+        let slew = 1.0 / f64::from(FrameInterpolationSettings::DELAY_SLEW_FRACTION_DEFAULT);
+        let most = GLIDE_METRES * (slew + 1.0e-4);
+        for pair in shown.windows(2) {
+            let [before, after] = pair else { continue };
+            assert!(
+                (after - before - even).abs() <= most,
+                "{} for {even}: {shown:?}",
+                after - before
+            );
+        }
+    });
+}
+
+/// The history of the images says the delay, the fraction and the case of a stage that feeds a
+/// consumer, and nothing of them while it had none.
+#[test]
+fn the_history_says_the_delay_once_a_consumer_is_fed() {
+    within(|| {
+        let (world, _, _) = scene(STILL);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::Continuous, start);
+        let (board, reader) = StatusBoard::new();
+        let status = test_registry(&[&FRAME_SET], vec![Box::new(reader)])
+            .unwrap_or_else(|said| panic!("{said}"));
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        trial::play(&mut rig, start, 0..6);
+        let read = || -> HistoryPage {
+            result_now(
+                &status,
+                FrameHistoryReadCommand::NAME,
+                r#"{"kind":"image"}"#,
+            )
+            .unwrap_or_else(|said: String| panic!("the history of the images: {said}"))
+        };
+        let alone = read();
+        assert!(!alone.images.is_empty(), "images without a consumer");
+        assert!(
+            alone
+                .images
+                .iter()
+                .all(|image| image.delay_ns.is_none() && image.fraction.is_none()),
+            "nothing placed without a consumer: {alone:?}"
+        );
+        let now = start.saturating_add(NanoDuration(6 * STEP_120));
+        let _consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), now);
+        trial::play(&mut rig, start, 7..24);
+        let fed = read();
+        let last = fed
+            .images
+            .last()
+            .unwrap_or_else(|| panic!("an image fed: {fed:?}"));
+        assert!(last.delay_ns.is_some_and(|delay| delay > 0), "{last:?}");
+        assert!(last.fraction.is_some(), "{last:?}");
+        assert_eq!(last.case, "measured");
+    });
+}
+
+/// A stage that asks one image at each instant it is given, and keeps what each reports.
+struct ReportingStage {
+    asked: Option<Nanos>,
+    reports: Arc<Mutex<Vec<ImageReport>>>,
+}
+
+impl OutputStage for ReportingStage {
+    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
+        if self.asked.replace(now) == Some(now) {
+            return None;
+        }
+        Some(ImageRequest {
+            redraw: true,
+            ..ImageRequest::at(now)
+        })
+    }
+
+    fn next_due(&self) -> Option<Nanos> {
+        None
+    }
+
+    fn rate(&self) -> Option<Rate> {
+        None
+    }
+
+    fn image_done(&mut self, report: &ImageReport, _: &PublishedCopies) {
+        self.reports.locked().push(*report);
+    }
+
+    fn redraw(&self) -> OutputRedraw {
+        OutputRedraw::Continuous
+    }
+}
+
+/// A consumer that panics in its call while told to.
+struct PanickingConsumer {
+    wants: ConsumerWants,
+    reserve: ConsumerReserve,
+    panics: Arc<AtomicBool>,
+}
+
+impl SlotConsumer for PanickingConsumer {
+    fn wants(&self) -> &ConsumerWants {
+        &self.wants
+    }
+
+    fn reserve(&mut self) -> &mut ConsumerReserve {
+        &mut self.reserve
+    }
+
+    fn receive(&mut self, _: &SlotFeed<'_>) {
+        assert!(
+            !self.panics.load(Ordering::Acquire),
+            "the consumer panics as told"
+        );
+    }
+}
+
+/// An image whose consumer panicked in its call says so in its report, that image alone.
+#[test]
+fn a_panic_of_a_consumer_is_said_in_the_report_of_its_image() {
+    within(|| {
+        let (world, _, _) = scene(0);
+        let (mut rig, _, start) = rig_of(world, false);
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let stage = ReportingStage {
+            asked: None,
+            reports: Arc::clone(&reports),
+        };
+        let mut head = exclusive_node("consumers.reported", MODULE, |_, input| {
+            let image = l2_common::image(input);
+            image.apply_settings();
+            let instant = image.place_image();
+            let _ = image.feed_consumers(instant);
+            Ok(ExclusiveOutcome::Finish)
+        });
+        // A node of the stage itself: its panic fails the image, where a system is suspended.
+        head.origin = NodeOrigin::Template;
+        let spec = GraphSpec::new("consumers.reported", vec![head]);
+        let graph = bound(&rig.scheduler, spec);
+        let (output, generation) =
+            rig.add_output(name_key("consumers_reported"), Box::new(stage), graph);
+        let wants = ConsumerWants {
+            key: ConsumerKey(name_key("scene")),
+            module: MODULE,
+            tracks: ConsumerTracks::All,
+            placements: true,
+            channels: ChannelRanks::new(),
+        };
+        let reserve = ConsumerReserve::new(&wants, NonZeroU32::MIN, NonZeroU32::MIN)
+            .unwrap_or_else(|error| panic!("a reserve: {error}"));
+        let panics = Arc::new(AtomicBool::new(false));
+        let consumer = PanickingConsumer {
+            wants,
+            reserve,
+            panics: Arc::clone(&panics),
+        };
+        let Ok(mut lease) =
+            rig.conductor
+                .output_board()
+                .add_consumer(output, generation, Box::new(consumer))
+        else {
+            panic!("the board takes the consumer");
+        };
+        rig.settle(start);
+        assert_eq!(lease.state(), ConsumerState::Added);
+        for (step, told) in (1..4).zip([false, true, false]) {
+            panics.store(told, Ordering::Release);
+            reports.locked().clear();
+            trial::play(&mut rig, start, step..step + 1);
+            let said: Vec<(bool, bool)> = reports
+                .locked()
+                .iter()
+                .map(|report| (report.consumer_fault, report.failed))
+                .collect();
+            assert_eq!(said, [(told, told)], "the image of the step {step}");
+        }
     });
 }

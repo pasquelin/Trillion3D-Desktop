@@ -15,7 +15,9 @@ use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_profiling::{CpuZone, ZoneSite};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry};
+use t3dd_settings::{
+    Address, Lookup, PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry,
+};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, BoundGraph, CoreOccupancy, GraphError, GraphSlot,
     ModulePresence, PortId, PumpReport, RunInput, RunOutcome, RunReport, Scheduler, TaskError,
@@ -48,6 +50,7 @@ use super::request::ImageRequestHandle;
 use super::service::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
 use super::waiter_choice::WaitChange;
+use crate::cadence::DELAY_WINDOW;
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::commands::{
@@ -71,8 +74,8 @@ use crate::publish::{ConsumerTracks, FreeTask, GoneLanes, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::{
-    FrameHistorySettings, FrameOutputSettings, FrameRunSettings, FrameServiceSettings,
-    FrameTimeSettings, OutputBoardSettings, read_copy,
+    FrameHistorySettings, FrameInterpolationSettings, FrameOutputSettings, FrameRunSettings,
+    FrameServiceSettings, FrameSimSettings, FrameTimeSettings, OutputBoardSettings, read_copy,
 };
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, GroupId, SimTrack, TrackGroup, TrackSpec, TrackState, TrackTable};
@@ -3979,6 +3982,11 @@ impl FrameConductor {
             if over > 0 {
                 input.late.grow(room(over));
             }
+            if input.window_moved()
+                && let Some(placing) = input.placing.as_deref_mut()
+            {
+                placing.reload_window();
+            }
         }
         let waiting = core::mem::take(&mut self.consumer_hall.waiting);
         for (case, request) in waiting
@@ -4046,6 +4054,7 @@ impl FrameConductor {
                     }
                     return;
                 }
+                self.ready_placing(place);
                 self.touched.stage(place);
                 board.emit(
                     crate::commands::CONSUMER_ADDED.name,
@@ -4071,6 +4080,36 @@ impl FrameConductor {
                 );
             }
         }
+    }
+
+    /// The stage at `place`, its image home, has a consumer: what places its images is made at the
+    /// first one (`ImageInput::ready_placing`), at the rate of the main track, the declared one
+    /// while there is none. Off the image: it allocates.
+    fn ready_placing(&mut self, place: usize) {
+        let steps = self
+            .main_steps()
+            .map_or(FrameSimSettings::RATE_HZ_DEFAULT, |(_, steps)| steps);
+        let Some(input) =
+            held_at_mut(&mut self.stages, place).and_then(|stage| image_input(&mut stage.carrier))
+        else {
+            return;
+        };
+        if let Err(refused) = input.ready_placing(steps) {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the images of the stage {} are not placed between the steps: {}",
+                place,
+                refused.to_string().as_str()
+            );
+        }
+    }
+
+    /// The main track and the rate of its steps: what an image that feeds consumers is placed by.
+    #[inline]
+    fn main_steps(&self) -> Option<(TrackId, Rate)> {
+        let main = self.main_track?;
+        Some((main, self.tracks.get(main)?.clock.rate()))
     }
 
     /// A consumer inscribed has received nothing of the tracks it follows: each that published
@@ -5973,6 +6012,9 @@ impl FrameConductor {
             self.follow_history_waits(&mut load.history_waits);
             self.take_image_rings(&mut load.image_rings);
             self.follow_limit_wait(&mut load.limit_wait, services);
+            if let Some(settings) = load.settings.as_deref() {
+                self.follow_window_waits(settings);
+            }
             self.take_port(&mut load.port_order, scheduler, services);
         }
         let reload = lot.service.clock_reload.take();
@@ -6361,6 +6403,25 @@ impl FrameConductor {
         self.unsay_common_reloaded(FRAME_HISTORY);
         self.reserve_history_anew(target);
         self.say_history_reloaded();
+    }
+
+    /// Says the window of the delays reloaded (`frame.interpolation.delay_window_ticks`) while a
+    /// value of it waits in `settings`, the common one or that of a stage: the copies
+    /// of each stage then take its own value, and the stage reserves its ring anew off its image
+    /// (`apply_consumer_news`), the ring before measuring until then. Read as a lot of service of
+    /// the main track comes back: two values a stage, nothing said when none waits.
+    fn follow_window_waits(&mut self, settings: &SettingsService) {
+        let registry = settings.registry();
+        let name = FrameInterpolationSettings::DELAY_WINDOW_TICKS_NAME;
+        let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
+            return;
+        };
+        let waits = |at: Address| registry.effective(key, at) != registry.running(key, at);
+        let stages = self.stages.iter().flatten();
+        if waits(Address::Common) || stages.map(|stage| Address::Output(stage.name)).any(waits) {
+            self.unsay_common_reloaded(DELAY_WINDOW);
+            self.say_common_reloaded(DELAY_WINDOW);
+        }
     }
 
     /// `target`, a resource common to every track, said reloaded, for node S1 of the main track
@@ -6929,7 +6990,9 @@ impl FrameConductor {
         // first panic of a series of the consumer, the others are counted.
         input.feed.throw_left();
         let thrown = input.feed.take_thrown();
-        if let Some(panicked) = input.feed.take_panicked() {
+        let panicked = input.feed.take_panicked();
+        let consumer_fault = panicked.is_some();
+        if let Some(panicked) = panicked {
             let desk = self.board.consumers();
             desk.count_thrown(thrown);
             desk.count_panic();
@@ -6964,6 +7027,8 @@ impl FrameConductor {
                 }
                 self.consumer_news |= entry.short_now() || entry.reshape_now();
             }
+            // The window of its delays moved: its ring is reserved anew between two cycles.
+            self.consumer_news |= input.window_moved();
             let over = input.late.over();
             if over > 0 {
                 self.board.emit(
@@ -7023,6 +7088,7 @@ impl FrameConductor {
             gpu_ns: input.gpu_ns,
             settings_applied: input.applied(),
             failed,
+            consumer_fault,
         };
         let rate = stage.stage.rate();
         stage.stage.image_done(&report, &input.copies);
@@ -8685,6 +8751,7 @@ impl FrameConductor {
                 took.last = Some(took.last.map_or(last, |held| held.max(last)));
             }
             if !input.consumers.is_empty() {
+                input.main = self.main_steps();
                 // Slots of more steps than before (`frame.pipeline.max_pending_ticks` raised):
                 // the steps an image lends get their room now, before the image leaves; one
                 // comparison per slot otherwise.

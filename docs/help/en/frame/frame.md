@@ -545,6 +545,22 @@ allocating, and without copying a single record.
   whole state of the track, and its real anchor), the lanes of each step (the head lane first:
   the disappearance of an index always comes before the record of its new owner) and the values
   of each channel it wants, step by step.
+- **The instant shown.** The head node of the image asks it once, by `ImageInput::place_image`,
+  after `apply_settings`, and hands it to `ImageInput::feed_consumers`. It is the start of the image
+  less the **delay of display**, in the simulated time of the main track; its `fraction` says where
+  it falls in its step, and a consumer mixes the state before that step and the state after it by
+  it. The delay is measured on the steps the images take (`frame.interpolation.delay_*`), so motion
+  is even at any rate of the images. An image ahead of the newest step raises the delay by a step
+  divided by `frame.interpolation.starved_raise_fraction`, once per step received: a scene at rest
+  does not raise it. A paused track leaves the instant past the newest step: a consumer shows the
+  end of that step, and goes on from it at the resume. A new speed or a new rate of the steps
+  neither holds nor hurries what is shown: an image placed before the change goes on at the pace
+  the track had then. A new `frame.interpolation.delay_window_ticks` takes effect while the game
+  runs: the ring of the delays is reserved anew between two images, and the delay is kept. Before
+  the first step, the instant is 0 and the fraction 1. The delay, the fraction and the case are in the history of the images (`frame.history.read`, `kind: "image"`).
+  `frame.interpolation.mode` is obeyed; `follow_sim`, which needs a display that allows it, keeps
+  the case before, and the journal says it once. Not in effect yet: `frame.cadence.lock` and
+  `frame.cadence.lock_tolerance_ppm`, the delay being always measured.
 - **Nothing is copied.** The lanes the steps wrote are handed over whole: the vector of the
   lanes of a slot is exchanged against an empty one of the reserve, three words whatever the
   number of lanes. The consumer then holds them — its **packages** — until it gives them back
@@ -564,7 +580,8 @@ allocating, and without copying a single record.
 - **A panic in a call.** The packages a consumer was handed at the image its call panicked never
   reach its reserve: they are thrown when the image is home, and `frame.consumer.list` counts them
   (`packages_thrown`) and the calls that panicked (`consumer_panics`). The journal says the first
-  panic of a consumer, and nothing more until one of its calls returns.
+  panic of a consumer, and nothing more until one of its calls returns. The report of the image
+  given to its stage says it too (`ImageReport::consumer_fault`).
 - **One taking per key.** What a key took of a slot is no longer in it for the stages after: a
   consumer of the same key on another stage of the same device receives the numbers of the steps
   (`already_taken`) and nothing else, its scene having them already. A key takes the same on
@@ -663,7 +680,8 @@ leaves `frame.consumer_removed {output, consumer, generation, cause}`, its cause
 `frame.consumer_reserve_short {output, consumer, image}`; a channel presented late past its
 reserve `frame.late_overflow {output, image, records}`.
 
-Each costs, per image: nothing without a consumer but one read of a length; per consumer, one
+Each costs, per image: nothing without a consumer but two reads of a length; with one, the instant
+shown (a record per step received, at most 65 counters read, no allocation); per consumer, one
 call; per slot taken, an exchange of three words for the lanes and one per channel wanted, and
 the copy of the index of its steps (a few numbers, never a record).
 
