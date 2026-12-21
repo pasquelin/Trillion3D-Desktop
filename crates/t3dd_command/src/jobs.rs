@@ -201,6 +201,10 @@ pub(crate) struct JobTable {
     /// state of the place and its read of the generation.
     #[cfg(test)]
     pub(crate) between_sleep_and_generation: std::sync::OnceLock<PlaceHook>,
+    /// For the tests: called at each `SleepPoint` of a sleep and of a boundary that takes the
+    /// sleepers arrived.
+    #[cfg(test)]
+    pub(crate) at_sleep_point: std::sync::OnceLock<SleepPointHook>,
     /// For the tests: the moment a resume of a checkpoint panics, once, as the word of a
     /// `ResumePanic`; zero, never.
     #[cfg(test)]
@@ -215,6 +219,33 @@ pub(crate) type StepHook = Box<dyn Fn(&Registry, JobId) + Send + Sync>;
 /// state of the place (given by its number) and its read of the generation.
 #[cfg(test)]
 pub(crate) type PlaceHook = Box<dyn Fn(&Registry, u32) + Send + Sync>;
+
+/// A call a test places at the points of a sleep and of a boundary that takes its arrival.
+#[cfg(test)]
+pub(crate) type SleepPointHook = Box<dyn Fn(&Registry, SleepPoint) + Send + Sync>;
+
+/// For the tests: a point between two writes or reads a sleep (`sleep_until`) and a boundary
+/// (`wake_due_sleepers`) share, where the other may run whole.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SleepPoint {
+    /// In a sleep, its state written, before the bit of its place is raised.
+    StateWritten,
+    /// In a sleep, after the bit of its place is raised, before its deposit, if it makes one.
+    BitRaised,
+    /// In a sleep, its place in the arrivals, before the step of the track is lowered.
+    Deposited,
+    /// In a boundary, the step of the arrivals read as reached, before it is raised to none.
+    StepRead,
+    /// In a boundary, after that step is raised to none, before the arrivals are counted.
+    StepRaised,
+    /// In a boundary, an arrival taken out, before the bit of its place is lowered.
+    ArrivalTaken,
+    /// In a boundary, after that bit is lowered, before the state of the place is read.
+    BitLowered,
+    /// In a boundary, the state of the place read and its entry set, before the next arrival.
+    EntrySet,
+}
 
 /// For the tests: where a resume of a checkpoint panics.
 #[cfg(test)]
@@ -268,6 +299,8 @@ impl JobTable {
             before_sleep_kept: std::sync::OnceLock::new(),
             #[cfg(test)]
             between_sleep_and_generation: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            at_sleep_point: std::sync::OnceLock::new(),
             #[cfg(test)]
             resume_panics: AtomicU8::new(0),
         }
@@ -4038,14 +4071,46 @@ impl Registry {
         let place = job.raw().index();
         let index = usize::from(track.to_raw());
         if let Some(inbound) = self.tracks.get(index) {
-            arrive(inbound, place, tick.0);
+            self.arrive(inbound, place, tick.0);
             return;
         }
         let births = self.track_births.locked();
         if let Some(inbound) = self.tracks.get(index) {
-            arrive(inbound, place, tick.0);
+            self.arrive(inbound, place, tick.0);
         }
         drop(births);
+    }
+
+    /// The arrival of the place `place` asleep until `due` on the track of `inbound`: its bit
+    /// raised, and the place deposited when the bit was down; then the step of the arrivals of
+    /// the track lowered to `due`.
+    fn arrive(&self, inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
+        #[cfg(test)]
+        self.at_sleep_point(SleepPoint::StateWritten);
+        let listed = inbound
+            .sleepers_listed
+            .raise(crate::boundary::index_of(place), Ordering::SeqCst);
+        #[cfg(test)]
+        self.at_sleep_point(SleepPoint::BitRaised);
+        if !listed {
+            // One arrival at most per place: the queue, of a place per place of job, has room.
+            let deposited = inbound.sleepers_arrived.push(place);
+            debug_assert!(
+                deposited.is_ok(),
+                "the arrivals of a track hold every place"
+            );
+        }
+        #[cfg(test)]
+        self.at_sleep_point(SleepPoint::Deposited);
+        inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
+    }
+
+    /// Runs what a test placed at the points of the sleeps, if it did.
+    #[cfg(test)]
+    fn at_sleep_point(&self, point: SleepPoint) {
+        if let Some(hook) = self.jobs.at_sleep_point.get() {
+            hook(self, point);
+        }
     }
 
     /// Wakes the jobs asleep until `tick` of the track of `inbound` (`track`), or before:
@@ -4082,20 +4147,30 @@ impl Registry {
         sleepers: &mut crate::boundary::SleepHeap,
     ) {
         if inbound.sleepers_due.load(Ordering::SeqCst) <= tick.0 {
+            #[cfg(test)]
+            self.at_sleep_point(SleepPoint::StepRead);
             inbound.sleepers_due.swap(NO_SLEEPER_DUE, Ordering::SeqCst);
+            #[cfg(test)]
+            self.at_sleep_point(SleepPoint::StepRaised);
             for _ in 0..inbound.sleepers_arrived.len() {
                 #[cfg(test)]
                 crate::probe::count(crate::probe::Probe::SleeperArrival);
                 let Some(place) = inbound.sleepers_arrived.pop() else {
                     break;
                 };
+                #[cfg(test)]
+                self.at_sleep_point(SleepPoint::ArrivalTaken);
                 inbound
                     .sleepers_listed
                     .lower(crate::boundary::index_of(place), Ordering::SeqCst);
+                #[cfg(test)]
+                self.at_sleep_point(SleepPoint::BitLowered);
                 match self.sleep_of(place, track) {
                     Some(due) => sleepers.set(place, due),
                     None => sleepers.remove(place),
                 }
+                #[cfg(test)]
+                self.at_sleep_point(SleepPoint::EntrySet);
             }
         }
         while let Some((due, place)) = sleepers.top()
@@ -4949,24 +5024,6 @@ impl Registry {
             .slot(id)
             .is_some_and(|slot| slot.cancel.load(Ordering::Acquire))
     }
-}
-
-/// The arrival of the place `place` asleep until `due` on the track of `inbound`: its bit
-/// raised, and the place deposited when the bit was down; then the step of the arrivals of
-/// the track lowered to `due`.
-fn arrive(inbound: &crate::registry::TrackInbound, place: u32, due: u64) {
-    let listed = inbound
-        .sleepers_listed
-        .raise(crate::boundary::index_of(place), Ordering::SeqCst);
-    if !listed {
-        // One arrival at most per place: the queue, of a place per place of job, has room.
-        let deposited = inbound.sleepers_arrived.push(place);
-        debug_assert!(
-            deposited.is_ok(),
-            "the arrivals of a track hold every place"
-        );
-    }
-    inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
 }
 
 /// Thousandths of a finished job: the whole of it.
