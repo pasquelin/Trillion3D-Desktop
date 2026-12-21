@@ -57,29 +57,6 @@ static const float3 WIDE_RED = float3(0.627403896, 0.329283038, 0.043313066);
 static const float3 WIDE_GREEN = float3(0.069097289, 0.919540395, 0.011362316);
 static const float3 WIDE_BLUE = float3(0.016391439, 0.088013308, 0.895595253);
 
-#ifdef T3DD_TARGET_METAL
-uint2 metal_size_of(StructuredBuffer<uint64_t> resources, uint texture)
-{
-    __target_switch
-    {
-    case metal:
-        __intrinsic_asm "uint2(reinterpret_cast<const device texture2d<float>*>($0)[$1].get_width(), reinterpret_cast<const device texture2d<float>*>($0)[$1].get_height())";
-    }
-}
-#endif
-
-// The size of the whole texture `texture`, in texels: larger than the part drawn, maybe.
-uint2 size_of(uint texture)
-{
-#ifdef T3DD_TARGET_METAL
-    return metal_size_of(t3dd_resources, texture);
-#else
-    uint2 size;
-    t3dd_textures[NonUniformResourceIndex(texture)].GetDimensions(size.x, size.y);
-    return size;
-#endif
-}
-
 // The colour of the source under the centre `at` of a pixel of the output. A stretched read keeps half a
 // texel inside the part drawn: the filter never mixes a texel its producer did not draw.
 float3 source_at(float2 at)
@@ -87,7 +64,7 @@ float3 source_at(float2 at)
     if ((push.flags & FLAG_EXACT_READ) != 0)
         return read_texel(push.source, uint2(at)).rgb;
     float2 texel = clamp(at * push.source_scale, float2(0.5), float2(push.source_size) - 0.5);
-    return sample_texture(push.source, push.sampler, texel / float2(size_of(push.source))).rgb;
+    return sample_texture(push.source, push.sampler, texel / float2(texture_size(push.source))).rgb;
 }
 
 // A part of a colour with no value that is not finite. Read by its bits: a compiler told that every
