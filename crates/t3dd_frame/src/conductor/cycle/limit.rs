@@ -19,6 +19,7 @@ use t3dd_tasks::{CompletionPort, Scheduler};
 use super::FrameConductor;
 use crate::conductor::COMPLETION_PORT;
 use crate::conductor::lot::PortOrder;
+use crate::conductor::port::RetiredPort;
 use crate::conductor::service::ServiceSource;
 use crate::conductor::waiter::ConductorWaiter;
 use crate::step::Waiting;
@@ -177,6 +178,31 @@ impl FrameConductor {
             }
         }
         self.take_limit(limit, services);
+    }
+
+    /// A port replaced and unregistered, its lots all back, given to the lot of service of the
+    /// main track `order` leaves in, whose node S6 drops it: one per lot, the next waiting for
+    /// the next lot. No allocation, nor a port dropped, here; a test of a count when none waits.
+    /// `retired` the ports replaced, `released` those of them unregistered.
+    pub(super) fn give_released_port(
+        retired: &mut Vec<RetiredPort>,
+        released: &mut usize,
+        order: &mut PortOrder,
+    ) {
+        if *released == 0 || order.released.is_some() {
+            return;
+        }
+        if let Some(at) = retired.iter().position(|port| port.released) {
+            order.released = Some(retired.swap_remove(at).port);
+            *released -= 1;
+        }
+    }
+
+    /// The ports replaced the conductor still holds, registered or waiting to be dropped. Read by
+    /// the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn ports_replaced(&self) -> usize {
+        self.retired.len()
     }
 
     /// `limit` taken: the table of the tracks and the facade hold it, the conductor's settings

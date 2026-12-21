@@ -704,7 +704,7 @@ impl ExclusiveTask for ServiceEnd {
             served.progress = served.progress.saturating_add(1);
         }
         // The port of end reserved for a new `frame.tracks.limit`, off the steps; the one the
-        // conductor let go dropped here.
+        // conductor let go, and a port replaced whose lots all came back, dropped here.
         if let Some(load) = served.main.as_deref_mut()
             && load.port_order.reserve()
         {

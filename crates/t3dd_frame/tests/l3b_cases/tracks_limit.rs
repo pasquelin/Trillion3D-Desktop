@@ -8,10 +8,19 @@
 //! reserved nor dropped on the thread of the conductor: a reload in a steady state allocates
 //! nothing there, and neither does a step after it.
 
-use t3dd_base::test_support::allocations_of;
-use t3dd_base::{NanoDuration, Rate, TrackId};
+use core::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use t3dd_base::test_support::{
+    Lift, TEST_WAIT_LIMIT, allocations_and_frees_of, allocations_of, until_within,
+};
+use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
-use t3dd_frame::conductor::{ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs};
+use t3dd_frame::conductor::{
+    NoServices, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs,
+};
+use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::settings::FrameTracksSettings;
 use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_frame::track::codes;
@@ -21,9 +30,9 @@ use t3dd_settings::{Address, SettingValue};
 use super::clock::running_at;
 use super::commands::project_write;
 use super::home_settings::home_settings;
-use super::service::{served, two_tracks_of};
+use super::service::{served, service_held, two_tracks_of, two_tracks_with};
 use super::trial::{SECOND, add_track, bound_step, idle, trial_world};
-use crate::l2_common::{Rig, STEP_120, spec, within};
+use crate::l2_common::{Rig, STEP_120, cycle_with, spec, within};
 
 /// Fixed (test): the steps played before a write, for the conductor to reach its steady state.
 const WARM: u64 = 120;
@@ -169,6 +178,67 @@ fn a_reload_of_the_limit_allocates_nothing_on_the_conductor_thread() {
         let after =
             allocations_of!(|| served(&mut rig, &[main], start, WARM + STEPS..WARM + 2 * STEPS));
         assert_eq!(after, 0, "the steps after the reload allocate nothing");
+    });
+}
+
+/// Cycles at `now` until only `left` lots are in flight: those held stay out.
+fn settle_to(rig: &mut Rig, now: Nanos, left: usize) {
+    let back = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        cycle_with(&mut rig.conductor, &rig.scheduler, &mut NoServices, now);
+        rig.conductor.in_flight() == left
+    });
+    assert!(back, "the lots never came back");
+}
+
+/// A reload of the limit while two tracks play, the lot of service of the second in flight
+/// through the port before: that port is replaced while a lot comes back through it, then, its
+/// last lot back, unregistered and dropped by node S6 of a lot of service of the main track.
+/// From the write until the port before is gone, the thread of the conductor allocates and frees
+/// nothing. Fault caught: a port replaced dropped on the thread of the conductor.
+#[test]
+fn a_port_replaced_with_lots_in_flight_is_dropped_off_the_conductor_thread() {
+    within(|| {
+        let hold = Arc::new(AtomicBool::new(false));
+        let (mut rig, main, other) = two_tracks_with(
+            &[("frame", FrameTracksSettings::DECL)],
+            |_| {},
+            None,
+            &[StepSystem::core(&SECOND)],
+            |rig| service_held(rig, ServiceTemplate::track(), false, &hold),
+        );
+        let start = rig.conductor.time();
+        let at = |step: u64| start.saturating_add(NanoDuration(step * STEP_120));
+        served(&mut rig, &[main, other], start, 0..WARM);
+        let lift = Lift::holding(&hold);
+        rig.ask_service(other);
+        settle_to(&mut rig, at(WARM), 1);
+        write_limit(home_settings(&mut rig), RAISED, 1);
+        let (allocated, freed) = allocations_and_frees_of!(|| {
+            for step in WARM + 1..WARM + STEPS {
+                rig.ask_service(main);
+                settle_to(&mut rig, at(step), 1);
+            }
+        });
+        assert_eq!(rig.conductor.port_capacity(), RAISED + 1);
+        assert_eq!(
+            rig.conductor.ports_replaced(),
+            1,
+            "the port before is replaced while a lot comes back through it"
+        );
+        drop(lift);
+        let (allocated_after, freed_after) = allocations_and_frees_of!(|| {
+            for step in WARM + STEPS..WARM + 2 * STEPS {
+                rig.ask_service(main);
+                settle_to(&mut rig, at(step), 0);
+            }
+        });
+        assert_eq!(running(&mut rig), Some(unsigned(RAISED)));
+        assert_eq!(rig.conductor.ports_replaced(), 0, "the port before is gone");
+        assert_eq!(
+            (allocated + allocated_after, freed + freed_after),
+            (0, 0),
+            "the thread of the conductor allocates and frees nothing for the port before"
+        );
     });
 }
 

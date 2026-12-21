@@ -68,6 +68,9 @@ pub(crate) struct RetiredPort {
     pub(crate) id: t3dd_tasks::PortId,
     /// Its lots still in flight.
     pub(crate) flight: usize,
+    /// Unregistered, its lots all back: it waits for the next lot of service of the main track,
+    /// whose node S6 drops it, never the thread of the conductor.
+    pub(crate) released: bool,
 }
 
 /// A lot that came back: its input, its report, how it ended.

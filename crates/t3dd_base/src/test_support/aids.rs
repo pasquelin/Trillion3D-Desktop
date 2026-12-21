@@ -185,6 +185,26 @@ macro_rules! allocations_of {
 }
 pub use crate::allocations_of;
 
+/// The allocations `work` makes on this thread and the blocks it frees there, whoever allocated
+/// them, counted by `allocation-counter` as [`allocations_of!`] counts: a free is an allocation
+/// less in the count held. For a test that must see nothing dropped on a thread either. A macro,
+/// for the reason [`allocations_of!`] is one. Named by its place,
+/// `t3dd_base::test_support::allocations_and_frees_of!`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! allocations_and_frees_of {
+    ($work:expr) => {{
+        let counted = ::allocation_counter::measure($work);
+        (
+            counted.count_total,
+            counted
+                .count_total
+                .saturating_add_signed(counted.count_current.saturating_neg()),
+        )
+    }};
+}
+pub use crate::allocations_and_frees_of;
+
 /// Fixed (structure): the bound of a wait made inside one other wait bound by
 /// [`super::TEST_WAIT_LIMIT`] (a task held at a gate, a meeting of two elements, a thread held
 /// until a fact the outer wait looks for): half of it, so that the inner wait ends first and the
@@ -540,6 +560,14 @@ mod tests {
             allocations_of!(|| drop(std::hint::black_box(Box::new(1_u64)))),
             1
         );
+    }
+
+    /// The counter sees a block freed on the thread, allocated before the count: a count of no
+    /// free means something.
+    #[test]
+    fn the_counter_sees_a_free() {
+        let held = std::hint::black_box(Box::new(1_u64));
+        assert_eq!(allocations_and_frees_of!(|| drop(held)), (0, 1));
     }
 
     #[test]

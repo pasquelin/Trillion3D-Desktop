@@ -962,8 +962,12 @@ pub struct FrameConductor {
     port_id: PortId,
     /// The lots in flight that come back through `port`.
     port_flight: usize,
-    /// Ports replaced by another, until their lots came back.
+    /// Ports replaced by another, until their lots came back, then until a lot of service of the
+    /// main track takes them, to be dropped by its node S6.
     retired: Vec<RetiredPort>,
+    /// The ports of `retired` unregistered, which wait for a lot of service of the main track:
+    /// one is given to each, and the lot is asked for while one waits.
+    retired_released: usize,
     /// The reload of `frame.tracks.limit` under way: the value that waits and the port of end
     /// ordered for it.
     limit_reload: limit::LimitReload,
@@ -1665,6 +1669,7 @@ impl FrameConductor {
             port_id,
             port_flight: 0,
             retired: Vec::new(),
+            retired_released: 0,
             owners_target: owners,
             slots_target: 0,
             service_held: false,
@@ -3152,6 +3157,7 @@ impl FrameConductor {
                 port: old,
                 id: old_id,
                 flight,
+                released: false,
             })
         }
     }
@@ -4410,7 +4416,8 @@ impl FrameConductor {
                 scheduler.release_graph_slot(slot)
             }));
         }
-        for retired in self.retired.drain(..) {
+        // A port already unregistered is not unregistered twice.
+        for retired in self.retired.drain(..).filter(|retired| !retired.released) {
             first = first.and(once_free(|| scheduler.unregister_port(retired.id)));
         }
         first = first.and(once_free(|| scheduler.unregister_port(self.port_id)));
@@ -5379,16 +5386,22 @@ impl FrameConductor {
         }
         let mut at = 0;
         while let Some(retired) = self.retired.get_mut(at) {
-            if let Some(back) = retired.port.take() {
+            if retired.released {
+                at += 1;
+            } else if let Some(back) = retired.port.take() {
                 retired.flight = retired.flight.saturating_sub(1);
                 returned += 1;
                 self.in_flight = self.in_flight.saturating_sub(1);
                 self.returned(scheduler, services, back, now);
             } else if retired.flight == 0 && scheduler.unregister_port(retired.id).is_ok() {
-                // A port replaced whose lots all came back is unregistered; kept while a lot is
-                // in flight, or while a worker still ends its last lot through it
+                // A port replaced whose lots all came back is unregistered, then kept until the
+                // next lot of service of the main track takes it, for its node S6 to drop it: the
+                // thread of the conductor drops no port. Kept registered while a lot is in
+                // flight, or while a worker still ends its last lot through it
                 // (`task.graph_busy`): asked again at the next cycle.
-                let _ = self.retired.swap_remove(at);
+                retired.released = true;
+                self.retired_released += 1;
+                at += 1;
             } else {
                 at += 1;
             }
@@ -7014,8 +7027,9 @@ impl FrameConductor {
                 || resteps
                 || (is_main && self.history_owed.1 != 0);
             // A port of end ordered for a new `frame.tracks.limit`, which node S6 of the main
-            // track reserves: a flag.
-            let port_stale = is_main && self.limit_reload.owed();
+            // track reserves, or a port replaced and unregistered, which it drops: a flag and a
+            // count.
+            let port_stale = is_main && (self.limit_reload.owed() || self.retired_released != 0);
             // A lot of service asked again for a mode of authority, or for a graph of steps kept
             // after a refused installation, goes once its retry is due, as a lot refused does:
             // never in a loop. Asked for any other reason, or by the facade, it goes all the same.
@@ -7367,10 +7381,15 @@ impl FrameConductor {
             load.image_rings.generation = self.history_generation;
         }
         // The port of end ordered for a new `frame.tracks.limit`: node S6 of the main track
-        // reserves it.
+        // reserves it; and a port replaced and unregistered, which it drops.
         if let Some(load) = lot.service.main.as_deref_mut() {
             self.limit_reload
                 .ask_port(&mut load.port_order, &*self.waiter, self.retired.len());
+            Self::give_released_port(
+                &mut self.retired,
+                &mut self.retired_released,
+                &mut load.port_order,
+            );
         }
         // The lots of the other tracks of its group and the check, lent to node S0 (`hold`).
         if let Some(lent) = group_lent {
