@@ -15,7 +15,7 @@ use core::ops::{Deref, DerefMut};
 use t3dd_alloc::FrameBuffer;
 use t3dd_base::PERMILLE_U32;
 
-use super::channel::LaneEnds;
+use super::channel::ChannelStep;
 use super::lanes::GoneLanes;
 use super::record::TransformRecord;
 
@@ -251,7 +251,7 @@ impl<T: Send + 'static> ChannelRoomOf for ChannelRoom<T> {
 pub(crate) struct PublicationRoom {
     pub(crate) transforms: RoomPool<FrameBuffer<TransformRecord>>,
     pub(crate) sets: RoomPool<FrameBuffer<TransformRecord>>,
-    pub(crate) ends: RoomPool<LaneEnds>,
+    pub(crate) ends: RoomPool<ChannelStep>,
     pub(crate) channels: Vec<Option<Box<dyn ChannelRoomOf>>>,
     pub(crate) round: u64,
 }

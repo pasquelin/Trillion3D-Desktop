@@ -14,6 +14,7 @@ use t3dd_reflect::{
 };
 
 use crate::decl::CommandDecl;
+use crate::value::{PlaceKind, ValueSlots};
 
 /// The dialect of the schemas.
 pub const SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -31,6 +32,10 @@ pub const UNTRUSTED_MARK: &str = "x-t3dd-untrusted";
 /// The mark of the kind of a value a schema writes as a string (a text, a name, a key…), its
 /// label that of `t3dd_reflect::ValueKind::label`: its writer here, its readers in the tools.
 pub const VALUE_KIND_MARK: &str = "x-t3dd-kind";
+
+/// The kind `VALUE_KIND_MARK` gives a place of a value whose type the call names
+/// (`ValueText`): any JSON, read once a sibling argument names its type.
+pub const VALUE_PLACE_KIND: &str = "value";
 
 /// Fixed (format): the depth of the types of the arguments and results of a command, the
 /// deepest the schema and the search for a path go: a recursive type stops there, its deeper
@@ -59,18 +64,22 @@ pub fn schema_of(desc: &'static TypeDesc, style: SchemaStyle) -> Value {
     schema
 }
 
-/// The schema of the arguments of `decl`: that of `schema_of`, its nested arguments as
-/// objects, and the `default` of each field that has one, read from the value a call starts
+/// The schema of the arguments of `decl`: that of `schema_of`, and the `default` of each field
+/// that has one, read from the value a call starts
 /// from (a field it does not give keeps its value there). A field a call must give (its
 /// starting value is refused by its own bounds) has none and is listed in `required`; no
 /// `default` contradicts the schema it is written in. A result has no default: it is not read
 /// from a call.
 pub(crate) fn args_schema_of(decl: &'static CommandDecl, style: SchemaStyle) -> Value {
     let mut schema = schema_of(decl.args, style);
-    crate::batch::nested_args_in_schema(decl, &mut schema);
     if let Some(make) = decl.args.default_value
-        && let Ok(starting) = serde_json::to_value(ValueToSerde(make().as_ref()))
+        && let Ok(mut starting) = serde_json::to_value(ValueToSerde(make().as_ref()))
     {
+        // Its places as a client writes them: an absent value, or arguments that give none.
+        // Places out of reach are refused when the set is registered.
+        ValueSlots::of(decl.args)
+            .unwrap_or_default()
+            .as_objects(&mut starting);
         // The whole starting value read once: the reader checks field by field, so each
         // field it takes needs no reading of its own; only a refusal is probed field by
         // field.
@@ -169,7 +178,8 @@ fn collect_unclassified(
     out: &mut Vec<String>,
     depth: usize,
 ) {
-    if depth > TYPE_DEPTH_MAX {
+    // A place of a value is never trusted, whatever its field says.
+    if depth > TYPE_DEPTH_MAX || PlaceKind::of(desc).is_some() {
         return;
     }
     let fields: Vec<&'static FieldDesc> = match desc.kind {
@@ -207,6 +217,9 @@ fn visit_unclassified(
     out: &mut Vec<String>,
     depth: usize,
 ) {
+    if PlaceKind::of(field.type_desc()).is_some() {
+        return;
+    }
     let trust = trust_of(field.flags.with(carried));
     if is_text_kind(field.item_kind) {
         if trust == FieldFlags::NONE {
@@ -274,6 +287,20 @@ impl Writer {
     ) -> Value {
         if depth > TYPE_DEPTH_MAX {
             return json!({});
+        }
+        if let Some(place) = PlaceKind::of(desc) {
+            // A place: any JSON, never trusted (a result says what data holds); or the object
+            // of the arguments of the command a batch or a call names.
+            let mut schema = match place {
+                PlaceKind::Value => {
+                    json!({VALUE_KIND_MARK: VALUE_PLACE_KIND, UNTRUSTED_MARK: true})
+                }
+                PlaceKind::Args => json!({"type": "object"}),
+            };
+            if let (Value::Object(map), Some(field)) = (&mut schema, field) {
+                self.annotate(map, field);
+            }
+            return schema;
         }
         let own_kind = field.map_or(desc.value_kind, |field| field.value_kind);
         let kind = within

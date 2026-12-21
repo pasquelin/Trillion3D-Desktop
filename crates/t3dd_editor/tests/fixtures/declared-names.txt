@@ -81,6 +81,7 @@ setting command.search.synonyms
 setting command.stop_wait_max_ms
 setting command.suggestions
 setting command.undo_wait_permille
+setting command.value_max_bytes
 setting confirmation.max_pending
 setting confirmation.ttl_ms
 setting controls.look.about_mark
@@ -573,6 +574,8 @@ setting editor.history.depth
 setting editor.key_steps
 setting editor.key_turn
 setting editor.language
+setting editor.lock_pause_ms
+setting editor.lock_tries_most
 setting editor.log_lines
 setting editor.look.density
 setting editor.look.reduce_motion
@@ -589,6 +592,8 @@ setting editor.navigation.look_turn_per_point
 setting editor.navigation.orbit_turn_per_height
 setting editor.navigation.speed_choices
 setting editor.navigation.walk_seconds_per_point
+setting editor.preferences.durable
+setting editor.preferences.leftover_quiet_ms
 setting editor.present.assumed_rate_hz
 setting editor.present.busy_wait_most_us
 setting editor.present.changed_rects_most
@@ -1020,6 +1025,7 @@ setting scene.save.migrate
 setting scene.save.snapshot_budget_fraction
 setting scene.save.snapshot_page_objects
 setting scene.source_key.max_bytes
+setting script.hold_max_ms
 setting script.stop_on_error
 setting session.args_log_bytes
 setting session.calls_capacity

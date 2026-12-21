@@ -182,9 +182,9 @@ stops it again and waits: the workers never outlive the drop.
 
 A system can be switched off and on again while the engine runs, without recompiling
 anything: switched off, it plans nothing from its next step, exactly as a suspended one, and
-the other systems run as usual. The commands that will do it are `system.enable` and
-`system.disable`; they come with a later version of the engine. Until then, only the Rust
-interface does it (`Scheduler::switch_system`): no command switches a system today.
+the other systems run as usual. The commands `system.enable` and `system.disable` do it for a
+system of a track ([Systems](../world/systems.md)); in Rust, `Scheduler::switch_system` does it
+for a node.
 
 Switching it on never resumes a system suspended after a panic, and `task.system.resume`
 never switches on a system that was switched off: each has its own reason, and the system

@@ -227,6 +227,8 @@ pub(crate) struct CommandAttrs {
     pub(crate) switches_module: Option<LitStr>,
     /// How the end of the command, an event, is waited for.
     pub(crate) ending: Option<EndingAttr>,
+    /// The arguments that name a track whose world the call needs.
+    pub(crate) lends_tracks: Option<Vec<LitStr>>,
 }
 
 /// What `ending(…)` says: the topics of the end, how its answer is built, and the command that
@@ -375,6 +377,19 @@ pub(crate) enum ErrorsAttr {
     Codes(Vec<Path>),
     /// `errors = FAMILY`: the path of a constant `&[&ErrorCode]`.
     Family(Path),
+}
+
+/// Reads `("<argument>", …)`: the arguments that name a track whose world a call needs.
+fn texts_list(meta: &ParseNestedMeta) -> syn::Result<Vec<LitStr>> {
+    let content;
+    syn::parenthesized!(content in meta.input);
+    let texts = content.parse_terminated(<LitStr as syn::parse::Parse>::parse, Token![,])?;
+    if texts.is_empty() {
+        return Err(meta.error(
+            "`lends_tracks` names the arguments that hold a track: `lends_tracks(\"from_track\", \"to_track\")`",
+        ));
+    }
+    Ok(texts.into_iter().collect())
 }
 
 /// Reads `(<word>, …)`: the capabilities a command requires.
@@ -550,6 +565,8 @@ impl CommandAttrs {
             set_once(&mut self.switches_module, text_value(meta)?, meta)
         } else if path.is_ident("ending") {
             set_once(&mut self.ending, ending_value(meta)?, meta)
+        } else if path.is_ident("lends_tracks") {
+            set_once(&mut self.lends_tracks, texts_list(meta)?, meta)
         } else {
             Err(meta.error(
                 "a command takes `name`, `title`, `effect`, `phase`, `scope`, `undo`, `play`, \
@@ -557,7 +574,7 @@ impl CommandAttrs {
                  `destructive`, `connection_state`, `idempotent`, `alloc_free`, `gesture`, \
                  `takes_several_boundaries`, `priority`, `resumable`, \
                  `since`, `deprecated`, `available`, `checked_by`, `applied_at_boundary`, \
-                 `prepared_at_boundary`, `switches_module` and `ending`",
+                 `prepared_at_boundary`, `switches_module`, `ending` and `lends_tracks`",
             ))
         }
     }

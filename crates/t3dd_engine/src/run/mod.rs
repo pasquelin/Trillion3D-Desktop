@@ -879,7 +879,7 @@ mod tests {
     }
 
     /// The answer of `ticket` as JSON: at once, or taken from the answers sent since.
-    fn answer_of(
+    pub(super) fn answer_of(
         commands: &t3dd_command::Registry,
         ticket: t3dd_command::CallTicket,
     ) -> Option<serde_json::Value> {

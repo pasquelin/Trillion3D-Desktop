@@ -8,6 +8,7 @@
 //! high-water mark. The hot path therefore does no counting at all.
 
 use core::fmt;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -152,6 +153,8 @@ impl TagCounters {
 
     /// Its name, once declared.
     fn name(&self) -> Option<&'static str> {
+        #[cfg(test)]
+        tests::NAMES_READ.with(|read| read.set(read.get() + 1));
         self.name.get().copied()
     }
 }
@@ -167,19 +170,21 @@ static TABLE: [OnceLock<TagPage>; TAG_PAGES] = [const { OnceLock::new() }; TAG_P
 static NEXT_TAG: AtomicU32 = AtomicU32::new(0);
 
 /// Declarations are rare and never in a frame: one at a time, so that a name is declared
-/// once.
-static DECLARING: Mutex<()> = Mutex::new(());
+/// once. The lock holds the index of the declared names, made at the first declaration: a
+/// name is found in one lookup, never by walking the tags. The hash table of the standard
+/// library serves: the tables of the collections build on this crate, and the index lives off
+/// the frame, its growth included.
+static DECLARING: Mutex<Option<HashMap<&'static str, MemoryAccount>>> = Mutex::new(None);
 
 /// Declares the memory tag `name`, or gives back the tag already declared under that name.
 /// At a module's `declare` step, never in a frame.
 pub fn declare_account(name: &'static str) -> Result<MemoryAccount, AccountsFull> {
-    let _one_at_a_time = DECLARING.locked();
-    let declared = NEXT_TAG.load(Ordering::Acquire);
-    if let Some(existing) = declared_up_to(declared)
-        .find(|account| account.counters().and_then(TagCounters::name) == Some(name))
-    {
+    let mut index = DECLARING.locked();
+    let index = index.get_or_insert_with(HashMap::new);
+    if let Some(&existing) = index.get(name) {
         return Ok(existing);
     }
+    let declared = NEXT_TAG.load(Ordering::Acquire);
     let raw = u16::try_from(declared).map_err(|_| AccountsFull)?;
     let account = MemoryAccount(raw);
     let (page, slot) = account.place();
@@ -194,23 +199,25 @@ pub fn declare_account(name: &'static str) -> Result<MemoryAccount, AccountsFull
     if !named {
         return Err(AccountsFull);
     }
+    index.insert(name, account);
     NEXT_TAG.store(declared + 1, Ordering::Release);
     Ok(account)
 }
 
-/// The tags numbered below `declared`, in declaration order.
-fn declared_up_to(declared: u32) -> impl Iterator<Item = MemoryAccount> {
-    (0..declared).filter_map(|raw| u16::try_from(raw).ok().map(MemoryAccount))
+/// Every declared tag, in declaration order.
+fn declared_accounts() -> impl Iterator<Item = MemoryAccount> {
+    (0..NEXT_TAG.load(Ordering::Acquire))
+        .filter_map(|raw| u16::try_from(raw).ok().map(MemoryAccount))
 }
 
 /// Every declared tag and what it counts, in declaration order.
 pub fn accounts() -> impl Iterator<Item = AccountStats> {
-    declared_up_to(NEXT_TAG.load(Ordering::Acquire)).map(MemoryAccount::stats)
+    declared_accounts().map(MemoryAccount::stats)
 }
 
 /// The sum of one counter over every declared tag.
 fn sum_over_tags(counter: fn(&TagCounters) -> &AtomicU64) -> u64 {
-    declared_up_to(NEXT_TAG.load(Ordering::Acquire))
+    declared_accounts()
         .filter_map(MemoryAccount::counters)
         .map(|counters| counter(counters).load(Ordering::Relaxed))
         .fold(0, u64::saturating_add)
@@ -268,7 +275,9 @@ impl std::error::Error for AccountsFull {}
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountsFull, declare_account};
+    use std::cell::Cell;
+
+    use super::{AccountsFull, MemoryAccount, declare_account};
 
     #[test]
     fn a_name_is_declared_once_and_counts_its_blocks() -> Result<(), AccountsFull> {
@@ -439,5 +448,51 @@ mod tests {
         );
         account.block_given_back(64);
         Ok(())
+    }
+
+    std::thread_local! {
+        /// The names of tags read on this thread: what a declaration that walks the tags reads,
+        /// one per declared tag.
+        pub(super) static NAMES_READ: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Tags declared before the declarations that are watched: a walk over them reads as many
+    /// names, a lookup in the index none.
+    const DECLARED_BEFORE: usize = 64;
+
+    /// The names of tags a declaration of `name` reads.
+    fn names_read_declaring(name: &'static str) -> (Result<MemoryAccount, AccountsFull>, u64) {
+        let before = NAMES_READ.get();
+        let declared = declare_account(name);
+        (declared, NAMES_READ.get() - before)
+    }
+
+    /// The text the declared names of the lookup test are cut from, as `RACED_TEXT` is, past
+    /// the dot after `test.index`; a prefix of it is never `FRESH_NAME`.
+    const INDEX_TEXT: &str =
+        "test.index.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_";
+
+    /// A name that no prefix of `INDEX_TEXT` equals.
+    const FRESH_NAME: &str = "test.index.fresh";
+
+    #[test]
+    fn a_declaration_reads_no_name_of_the_declared_tags() {
+        let common = INDEX_TEXT.len() - DECLARED_BEFORE;
+        let names: Vec<&'static str> = (1..=DECLARED_BEFORE)
+            .filter_map(|at| INDEX_TEXT.get(..common + at))
+            .collect();
+        assert_eq!(names.len(), DECLARED_BEFORE);
+        for name in &names {
+            assert!(declare_account(name).is_ok());
+        }
+        let (fresh, read) = names_read_declaring(FRESH_NAME);
+        assert!(fresh.is_ok(), "{fresh:?}");
+        assert_eq!(read, 0, "a new name is looked up by walking the tags");
+        let first = names[0];
+        let (again, read) = names_read_declaring(first);
+        assert_eq!(read, 0, "a declared name is looked up by walking the tags");
+        let (same, _) = names_read_declaring(FRESH_NAME);
+        assert_eq!(same, fresh);
+        assert!(again.is_ok_and(|again| again.stats().name == first));
     }
 }

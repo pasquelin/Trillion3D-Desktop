@@ -263,4 +263,224 @@ concret de `t3dd_gpu`, que les réalisations reçoivent par référence : elles 
 `t3dd_gpu`, aucun générique public n'est nécessaire, et la résolution d'une poignée est une
 lecture et une comparaison en ligne.
 
+### Ce que la première image 3D attend de cette couche (G-R3 et G6)
 
+Précision du 2026-12-21. **État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).** Elle ne retire aucune promesse. Deux lots : `gpu-besoins-du-rendu`
+(G-R3) et `gpu-empreinte` (G6). G-R2 est déjà codée (`metal-pont-dessin`, `9db10a2fa` ; `metal-dessin`, `e124880a1`).
+
+#### G-R3 : l'anneau d'envoi lu par un shader, une cible entière, l'image exportée
+
+**G-R3.1** **Le manque, constaté dans le code le 2026-12-21.** (a) Un shader lit seulement `table[indice]`. Une vue
+nomme un `BufferId` ou un `TextureId` (`ViewResource`, `crates/t3dd_gpu/src/binding/mod.rs`). L'anneau d'envoi n'a ni
+l'un ni l'autre, et la réalisation Metal refuse une vue sur lui. Un bloc de l'image a donc une adresse
+(`ImageBlockAddress`) qu'aucun shader ne peut lire. La caméra du rendu et les placements d'un pas passent par là.
+(b) `TextureFormat` n'a aucun format entier. Le tampon de visibilité du rendu demande une cible entière de 32 bits.
+(c) `gpu.texture.export` refuse les demi-flottants. Le critère de fin de `rendu-L1` exporte une couleur en demi-flottants.
+
+**G-R3.2** **La surface.** Esquisse :
+
+```rust
+// t3dd_gpu
+/// Where a shader reads bytes of the upload ring: a view of one region, and the offset in it.
+pub struct UploadSpan { pub index: BindIndex, pub offset: u32 }
+impl PassRecorder<'_> {
+    /// The span of a range `upload` gave, in the region of the pass. Marks the tape as naming the ring.
+    pub fn upload_span(&mut self, range: &BufferRange) -> Result<UploadSpan, GpuError>;
+}
+pub struct GpuLimits { /* … */ pub buffer_view_bytes: u64, pub buffer_view_align_bytes: u32 }
+pub enum CreateRequest<'a> { /* … */ UploadView { ring: NativeSlot, offset: u64, bytes: u64, case: BindIndex } }
+// t3dd_gpu_words
+pub enum TextureFormat { /* … */ R32Uint }          // last, so that no written rank moves
+impl TextureFormat { pub const fn is_integer(self) -> bool; }
+// t3dd_render_graph
+pub struct ImageBlockAddress { pub region: u32, pub offset: u64, pub shader: UploadSpan }
+```
+
+`region` et `offset` ne changent pas : le nœud du verrou réécrit par eux.
+
+**G-R3.3** **Une vue par région, jamais une vue de tout l'anneau.** Vulkan garantit seulement 2^27 octets par vue de
+tampon (`maxStorageBufferRange`), et un anneau peut dépasser 4 Gio. Une région tient dans une vue, et un décalage de
+32 bits suffit. La taille d'une région est arrondie à `buffer_view_align_bytes` et bornée par `buffer_view_bytes`, à
+l'ouverture et à chaque croissance. Une taille réduite est dite une fois au journal.
+
+**G-R3.4** **Deux jeux de cases, pris à l'ouverture.** Chaque jeu a une case par région, celles du fond comprises. Le
+jeu en service change quand l'anneau change de tampon. La couche n'écrit jamais une case que la carte peut lire :
+l'autre jeu n'est écrit qu'après le rendu de l'ancien tampon et de ses vues. Au plus deux tampons vivent à la fois, la
+règle actuelle. Ces cases sont prises dans `gpu.table.resource_slots` : 8 au défaut (3 images et 1 région de fond).
+La table pleine refuse l'ouverture par `gpu.table_full`.
+
+**G-R3.5** **La croissance se fait en deux points de service.** Point N : la couche fait le tampon neuf, sous le
+budget. Point N+1 : le tampon est résident ; la couche écrit ses vues, puis change d'anneau, aucune région d'image
+ouverte. Une vue refusée laisse l'ancien anneau en service (`upload.switch_refused`). À l'ouverture, les vues sont
+écrites au premier point de service qui trouve l'anneau résident.
+
+**G-R3.6** **Les erreurs de `upload_span`.** `gpu.not_resident_yet` avant les vues ; `gpu.usage_mismatch` pour une plage
+hors de l'anneau ou une passe sans région ; `gpu.out_of_bounds` pour une plage d'une autre région. Rien n'est
+enregistré. L'auteur de la passe rend l'erreur, et la passe est sautée et comptée.
+
+**G-R3.7** **L'ordre et la sûreté.** Le processeur écrit avant la soumission ; la carte lit seulement. Une région ne se
+rouvre qu'après le compteur de sa dernière soumission. Aucune coupure n'est due pour cette lecture. Une vue modifiable
+de l'anneau reste refusée. Une bande qui prend un `UploadSpan` nomme l'anneau : elle ne se garde pas
+(`gpu.kept_tape_names_upload_ring`). La racine d'image (G1 du graphe) lèvera cette limite ; elle reste demandée.
+
+**G-R3.8** **Le coût par image.** Zéro allocation, zéro verrou, zéro attente. Un `UploadSpan` : une lecture atomique
+(le jeu en service), une soustraction et trois comparaisons. Mémoire : deux descripteurs par région.
+
+**G-R3.9** **Le format `R32Uint`.** Cible, lecture et écriture par un shader. Le mélange est refusé
+(`gpu.invalid_description`), sur toute réalisation. Un effacement autre que zéro est refusé de même : la couleur
+d'effacement est en `f32`, qui ne tient pas tout entier de 32 bits. Vulkan reçoit zéro par le membre `uint32`. Le
+tampon de visibilité n'a pas besoin d'une autre valeur : la profondeur dit si un pixel est couvert.
+`gpu.texture.export` le refuse : un PNG de 8 bits ne le tient pas.
+
+**G-R3.10** **L'export d'une couleur en demi-flottants.** `gpu.texture.export` prend `Rgba16Float` : valeurs linéaires
+bornées entre 0 et 1, puis fonction sRGB, 8 bits. La réponse gagne `clamped`, le nombre de texels bornés : l'image dit
+ce qu'elle a perdu. Aucune tonalité : celle de l'écran est à la passe finale, exportée par `gpu.surface.export`.
+
+**G-R3.11** **Réglages, commandes, événements.** Aucun réglage neuf. `gpu.memory.status` gagne `upload.readable` (les
+vues sont écrites) et `upload.view_bytes` (la borne lue). Aucun événement, aucun code neuf.
+
+**G-R3.12** **Écartés.** (a) *Pousser une adresse de la carte* : une quatrième sorte de liaison, contre la convention à
+trois liaisons. (b) *Copier chaque bloc dans un tampon de la carte* : une passe de copie et une coupure par image, contre
+la promesse « aucune passe ne copie la caméra ». (c) *Récrire la même case à la croissance* : la carte peut la lire.
+(d) *Ranger le tampon de visibilité dans `R32Float`* : un motif de bits « pas un nombre » peut être changé par la carte.
+
+**G-R3.13** **État de l'art, vérifié sur internet le 2026-12-21.**
+
+| Constat | Source | Ce que nous en faisons |
+|---------|--------|------------------------|
+| la plus petite borne garantie d'une vue de tampon est 2^27 octets, l'alignement va jusqu'à 256 | Khronos, *Required Limits*, https://docs.vulkan.org/refpages/latest/refpages/source/Required_Limits.html | une vue par région, deux limites lues |
+| un shader peut lire un tampon d'envoi sans copie, plus lentement à travers le bus | AMD, https://gpuopen.com/learn/using-d3d12-heap-type-gpu-upload/ | lecture directe pour de petits blocs |
+| cacher cette latence par une copie avant l'emploi | NVIDIA, https://developer.nvidia.com/blog/optimizing-dx12-resource-uploads-to-the-gpu-using-cpu-visible-vram | copie pour les gros envois d'une carte séparée (R2.12 du rendu) |
+| processeur et carte partagent la mémoire sur les puces Apple | Apple, https://developer.apple.com/documentation/metal/choosing-a-resource-storage-mode-for-apple-gpus | aucune copie là où la mémoire est partagée, lu par `gpu.memory_unified` |
+| une cible entière non signée s'efface par `uint32` | Khronos, https://docs.vulkan.org/refpages/latest/refpages/source/VkClearColorValue.html | zéro seulement |
+
+Non vérifié mot à mot : la garantie de Vulkan sur l'ordre des écritures du processeur avant une soumission. Le lot Vulkan
+relit la section « Host Write Ordering Guarantees ». Il y vérifie aussi la vidange d'une mémoire non cohérente.
+
+**G-R3.14** **Les défauts.**
+
+| # | Réponse | Vérification |
+|---|---------|--------------|
+| D2 | des passes de plusieurs workers prennent leur `UploadSpan` sans verrou | `a_shader_reads_what_the_ring_was_given` |
+| D3, D15 | aucune attente ; la croissance se fait entre deux images | `a_ring_that_grows_keeps_what_the_images_in_flight_read` |
+| D4 | zéro allocation à l'image | `reading_the_ring_allocates_nothing_once_warm` |
+| D8 | aucune coupure inutile : la carte ne fait que lire | jeu de conformité sous le contrôle des accès |
+| D16 | les vues sont écrites une fois par tampon, jamais par image | `a_ring_that_grows_keeps_what_the_images_in_flight_read` |
+
+D1, D5, D6, D7, D9 à D14 : sans objet. Aucun `unsafe` neuf, aucune dépendance neuve. C-10 : une passe de copie et une
+coupure de moins par image. C-11 : la caméra verrouillée au plus tard arrive telle quelle au shader.
+
+**G-R3.15** **Le lot `gpu-besoins-du-rendu`.** **Dépend de** : `metal-dessin` (fusionné). Jamais ouvert en même temps
+que `graphe-sortie` (`crates/t3dd_render_graph/src/nodes.rs`) : le second part de la fusion du premier. **Fichiers** :
+
+- `crates/t3dd_gpu_words/src/memory.rs` ;
+- `crates/t3dd_gpu/src/` : `memory/upload_ring.rs`, `binding/table.rs`, `backend/objects.rs`, `model/capability.rs`,
+  `tape/recorder.rs`, `retire.rs`, `device.rs`, `lib.rs`, `pipeline/mod.rs`, `commands/read.rs`, `commands/memory.rs`,
+  `reference/{memory,retire,execute,mod}.rs`, `conformance/{mod,copies,sealed}.rs`, et leurs essais ;
+- `crates/t3dd_metal_bridge/src/{memory,device}.rs` (la plage d'une vue de tampon), `src/sealed_tests.rs`,
+  `tests/shaders/{read_span,write_id}.slang` (neufs, pour les essais seulement) ;
+- `crates/t3dd_gpu_metal/src/{memory,adapter}.rs`, `src/tests/{draw,sealed_tests}.rs` ;
+- `crates/t3dd_render_graph/src/{record,nodes,nodes_tests}.rs` (le champ `shader`) ;
+- `docs/help/en/gpu-and-display/{gpu,gpu-tapes,gpu-drawing}.md`, `docs/help/en/rendering/render-graph.md`.
+
+**G-R3.16** **Les essais**, chacun vu rouge avec sa faute.
+
+| Essai | Ce qu'il montre | Faute |
+|-------|-----------------|-------|
+| `a_shader_reads_what_the_ring_was_given` (scellé, carte) | un noyau recopie une tranche de l'anneau ; les octets relus sont ceux écrits, dans chaque région | le décalage compté depuis le début de l'anneau |
+| `a_block_rewritten_before_the_submission_reaches_the_shader` (scellé, carte) | la valeur du verrou est lue, pas la première | la vue faite sur une copie du bloc |
+| `a_ring_that_grows_keeps_what_the_images_in_flight_read` (carte) | une image en vol lit l'ancien tampon pendant la croissance | un seul jeu de cases |
+| `a_ring_not_resident_is_not_read` | avant les vues : `gpu.not_resident_yet`, rien d'enregistré | la case neutre rendue |
+| `a_region_never_passes_the_view_of_the_card` | borne de 2^27 dans le profil de référence : région réduite et dite | la borne non lue |
+| `a_tape_that_reads_the_ring_is_not_kept` | `gpu.kept_tape_names_upload_ring` | la marque retirée |
+| `reading_the_ring_allocates_nothing_once_warm` | zéro allocation | une liste faite à chaque lecture |
+| `an_integer_target_holds_every_bit` (scellé, carte) | un entier au-dessus de 2^24 et un motif « pas un nombre » reviennent au bit près | le format fait en `R32Float` |
+| `an_integer_target_refuses_a_blend_and_a_clear_past_zero` | deux refus nommés | le contrôle retiré |
+| `a_half_float_image_is_exported_and_says_what_it_clamped` | le PNG et le compte | la fonction sRGB oubliée |
+
+**G-R3.17** **Critère de fin** : ces essais ; les étapes `sealed-draw`, `gpu-metal` et `bridge-alloc` ;
+`tools/check.sh --changed` ; le manuel ; relecture complète et conformité. Vulkan et Direct3D 12 réalisent
+`UploadView`, les deux limites et le format à leur lot de dessin ; d'ici là, chaque essai s'y dit « non joué ».
+
+#### G6 : l'empreinte mémoire d'une ressource
+
+**G6.1** **L'état, constaté dans le code le 2026-12-21.** La lecture existe dans chaque réalisation
+(`ObjectBackend::footprint` : Metal et référence) et sert à la couche (`GpuDevice::place`, l'anneau d'envoi). Elle n'a
+**aucune voie publique**. Le module du graphe de rendu répond donc `NoFootprints` : toute forme qui tient une ressource à
+elle est refusée par `render_graph.memory_over_budget`. La profondeur du rendu en est une : `rendu-L1` serait refusé.
+
+**G6.2** **La surface.** Esquisse :
+
+```rust
+// t3dd_gpu
+impl GpuDevice {
+    /// What `resource` takes placed in a heap: its bytes, and the alignment of its offset. Off the frame.
+    pub fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError>;
+}
+// t3dd_render_graph: `Footprint` is the one of t3dd_gpu, its own copy removed
+pub trait FootprintSource { fn footprint(&self, shape: &ResourceShape) -> Result<Footprint, RenderGraphError>; }
+pub(crate) struct DeviceFootprints { access: ImageAccess, account: MemoryAccount, name: NameId }
+```
+
+**G6.3** **Qui l'appelle, et quand.** La compilation d'une forme, sur un worker de service, une fois par ressource de la
+forme. Jamais dans une image. `RenderGraphs::post` fait une source par compilation, sur la porte de l'appareil **de la
+sortie** (`OutputDesc::access`) : deux sorties sur deux cartes lisent chacune la leur. `RenderGraphs::new` reçoit la
+fonction qui fait cette source, au lieu d'une source unique ; les essais y donnent la leur. `NoFootprints` disparaît.
+
+**G6.4** **La porte n'est tenue que le temps d'une question.** Un appareil qui se ferme n'attend donc jamais une
+compilation entière.
+
+**G6.5** **Une seule écriture de la description.** La question et la création emploient la même fonction
+(`texture_desc`, `buffer_desc` de `crates/t3dd_render_graph/src/graphs.rs`). Une description différente donnerait une
+place trop petite, et deux ressources se recouvriraient.
+
+**G6.6** **Les erreurs et les cas limites.**
+
+| Cas | Réponse |
+|-----|---------|
+| porte fermée, appareil perdu | `RenderGraphError::DeviceEnded` ; la forme en place reste |
+| description refusée (taille nulle, trop grande, format non pris) | code neuf `render_graph.footprint_refused`, avec la ressource et le code de la carte ; la forme en place reste |
+| la somme dépasse le budget | `render_graph.memory_over_budget`, comme aujourd'hui, avec la vraie somme |
+| Direct3D 12 rend `UINT64_MAX` pour une description fausse | sa réalisation le traduit en refus, jamais en taille |
+| Vulkan : tampons et textures voisins dans un tas | sa réalisation relève l'alignement à `bufferImageGranularity` |
+| ressource qui ne vit que dans la tuile (`TRANSIENT`) | hors de ce lot : le graphe n'en déclare pas encore (`graphe-tuiles`) |
+
+**G6.7** **Coût, réglages, commandes.** Rien dans une image : zéro allocation, zéro verrou, zéro attente. Par
+compilation, une question au pilote par ressource, sans créer d'objet. Aucun réglage neuf. `render_graph.status`
+perd sa ligne « bloqué » sur les empreintes ; `arena_bytes` montre les vraies tailles. Aucun événement neuf.
+
+**G6.8** **État de l'art, vérifié sur internet le 2026-12-21.** Chaque API donne cette taille sans créer la ressource :
+Vulkan 1.3, `vkGetDeviceImageMemoryRequirements`
+(https://docs.vulkan.org/refpages/latest/refpages/source/vkGetDeviceImageMemoryRequirements.html) ; Direct3D 12,
+`GetResourceAllocationInfo`
+(https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getresourceallocationinfo(uint_uint_constd3d12_resource_desc)) ;
+Metal, `heapTextureSizeAndAlign`
+(https://developer.apple.com/documentation/metal/mtldevice/heaptexturesizeandalign(descriptor:)). Écartés : calculer la
+taille nous-mêmes (faux dès qu'un pilote ajoute des données) ; créer une ressource d'essai puis la détruire (plus lent).
+
+**G6.9** **Les défauts.** D3, D13 et D15 : la question se pose en fond, jamais dans l'image
+(`a_form_with_a_transient_compiles_off_the_image`). D4 : rien à l'image. D14 : aucun `unsafe` neuf, aucune dépendance
+neuve. D16 : une question par compilation, jamais par image. Les autres : sans objet. C-10 et C-11 : les transitoires
+partagent leur mémoire, et la première image 3D devient possible.
+
+**G6.10** **Le lot `gpu-empreinte`.** **Dépend de** : `graphe-L1`, `graphe-compilation-de-fond`, `metal-L1` (fusionnés).
+Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : `crates/t3dd_gpu/src/memory/heap.rs`,
+`crates/t3dd_gpu/src/conformance/{mod,residency}.rs` ; dans `crates/t3dd_render_graph/src/` : `compile/mod.rs`,
+`compile/memory.rs`, `compile/tests.rs`, `compile_work.rs`, `graphs.rs`, `graphs_tests.rs`, `commands.rs`,
+`commands_tests.rs`, `module.rs`, `error.rs`,
+`lib.rs`, `test_kit.rs` ; `docs/help/en/rendering/render-graph.md`, `docs/help/en/gpu-and-display/gpu.md`.
+
+**G6.11** **Les essais**, chacun vu rouge avec sa faute.
+
+| Essai | Ce qu'il montre | Faute |
+|-------|-----------------|-------|
+| `the_footprint_is_what_the_realization_reads` | la voie publique rend la taille et l'alignement de la réalisation | l'alignement mis à 1 |
+| `neighbours_placed_by_their_footprint_keep_their_bytes` (conformité, carte) | deux textures côte à côte dans un tas gardent chacune leur contenu | la seconde placée un alignement trop tôt |
+| `a_form_with_a_transient_compiles_off_the_image` | une forme avec une profondeur transitoire entre en service | `NoFootprints` remis |
+| `the_question_and_the_creation_say_the_same_resource` | description posée égale à description créée, pour chaque sorte | un usage oublié dans la question |
+| `two_outputs_ask_their_own_device` | deux appareils aux tailles différentes : deux placements | la source de la première sortie partagée |
+| `a_device_that_ends_refuses_the_form_by_its_name` | `DeviceEnded`, jamais « budget dépassé » | la porte fermée rendue en taille infinie |
+| `a_refused_description_names_its_resource` | `render_graph.footprint_refused`, la ressource nommée | l'erreur avalée |
+
+**G6.12** **Critère de fin** : ces essais ; `a_form_with_a_transient_compiles_off_the_image` joué aussi sur Metal ;
+`tools/check.sh --changed` ; le manuel ; relecture complète et conformité.

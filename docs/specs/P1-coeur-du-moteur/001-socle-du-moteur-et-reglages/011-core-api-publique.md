@@ -236,6 +236,7 @@ pub fn read_memory_allowance() -> u64;                                // re-read
 pub type FastMap<K, V> = hashbrown::HashMap<K, V, FastHash>;           // FastHash = rustc_hash::FxBuildHasher (Q-F1)
 pub type SeededMap<K, V> = hashbrown::HashMap<K, V, SeededHash>;       // SeededHash = foldhash with an explicit seed: keys chosen outside the process
 pub fn table_bytes(count: usize, entry_size: usize, entry_align: usize) -> usize; // block bytes of a table of `count` entries (0 if none), no table made; the ECS asks it before remaking one smaller
+// (the group of control bytes it counts follows the target: A71.13 of the frame-loop spec, 002/012)
 pub fn install_hash_seed(seed: u64);                                   // once, by the facade at start, from system entropy (getrandom)
 // tables facing an attacker on the network: std's SipHash RandomState (§3.4)
 pub struct NameId(u32);
@@ -305,7 +306,7 @@ pub struct StartOutput { /* systems (&'static SystemDecl), graph nodes, resource
 pub struct StopContext<'a> { /* remove own systems, resources, runtime components; close lanes; disarm timers */ }
 pub struct ServiceContext<'a> { /* what an exclusive node of the service batch receives: &mut of the batch's owned input (worlds of the tracks at home, lent modules) */ }
 pub trait RunningModule: Send {
-    fn trim(&mut self, scope: TrimScope, report: &mut TrimReport);    // S5's exclusive node, module after module: own possessions only, never the world
+    fn trim(&mut self, scope: TrimScope, report: &mut TrimReport, gone: &mut RoomToFree); // S5's exclusive node, module after module: own possessions only, never the world; frees nothing itself: each block it gives up goes whole into `gone` (t3dd_ecs), freed by a worker of the background after the batch (issue 51)
     fn settings_changed(&mut self, set: &'static SettingSetDecl, changed: &FieldBits,
                         values: &dyn SettingSetValue, ctx: &mut ServiceContext<'_>) {}           // reglages.md; optional
     fn stop(self: Box<Self>, context: &mut StopContext<'_>);

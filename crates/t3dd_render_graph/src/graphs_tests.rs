@@ -2659,7 +2659,10 @@ fn a_code_deposited_as_the_arena_changes_is_bound_again_with_it() {
     );
     let (mut me, slot) = opened.install_ready();
     run_once(&mut me, slot);
-    assert_eq!(said(&opened.log), ["new", "show"]);
+    // Two passes, recorded each on a worker: which one is recorded first is free.
+    let mut said = said(&opened.log);
+    said.sort_unstable();
+    assert_eq!(said, ["new", "show"]);
 }
 
 /// A contribution deposited again with the same declarations while a compilation of other words

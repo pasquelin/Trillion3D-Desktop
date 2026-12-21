@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P4"
 couche = 5
-design = "docs/design/assets.md"
+design = "docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md"
 
 [lints]
 workspace = true

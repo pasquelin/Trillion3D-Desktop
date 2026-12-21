@@ -82,6 +82,11 @@ pub struct SlotStep {
     pub(crate) after: Option<PublishCursor>,
     /// Whether its placements left the slot unread: counted skipped once.
     folded: bool,
+    /// The consumer key that had its placements, taken or lent, 0 for none: a mark per step, which
+    /// goes with the step through the joins and the folds, so that a joined slot says exactly which
+    /// of its steps a key had (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` A38.14 (c), issue #61). Those of the
+    /// channels are in their index (`ChannelStep`).
+    pub(crate) placements_had_by: u32,
 }
 
 /// The room the slots of a ring join in, for the whole track: the vectors of the index of the
@@ -276,6 +281,46 @@ impl FrameSlot {
         &mut self.publication
     }
 
+    /// Marks each of its steps had by `key` in the family of the placements: a consumer of that
+    /// key took the family (`Package::take`) or had it lent (`mark_lent`). One word per step.
+    #[inline]
+    pub(crate) fn mark_placements_had(&mut self, key: u32) {
+        for step in &mut self.steps {
+            step.placements_had_by = key;
+        }
+    }
+
+    /// Marks what `taking` takes of the slot as lent to its key, nothing exchanged
+    /// (`SlotPublication::mark_lent`), each step marked had by it.
+    #[inline]
+    pub(crate) fn mark_lent(&mut self, taking: &crate::publish::Taking) {
+        self.publication.mark_lent(taking);
+        if taking.placements {
+            self.mark_placements_had(taking.key);
+        }
+    }
+
+    /// Whether the key of `taking` had the step of rank `step`, in a stage before: one of the
+    /// families it takes marks the step had by it. A key marks every family it takes of a slot
+    /// at once, and the marks of each step go with it through the joins and the folds: a family
+    /// that holds a value at the step marks it with the others. A family the slot held no lane of
+    /// when the key took it, or a part put in place since, holds no value there and no mark: the
+    /// other families say it. On the path of an image: a few words per step, no allocation.
+    #[inline]
+    pub(crate) fn had_at(&self, step: usize, taking: &crate::publish::Taking) -> bool {
+        let placements = taking.placements
+            && self
+                .steps
+                .get(step)
+                .is_some_and(|at| at.placements_had_by == taking.key);
+        placements
+            || taking.channels.as_slice().iter().any(|rank| {
+                self.publication
+                    .channels()
+                    .had_at(rank.raw(), step, taking.key)
+            })
+    }
+
     /// Notes the resume node 1 gave the publication at the first step of a lot
     /// (`SlotPublication::note_resumed`).
     #[inline]
@@ -460,6 +505,7 @@ impl FrameSlot {
             after_gap: false,
             after: closed.after,
             folded: false,
+            placements_had_by: 0,
         });
         self.end = TickIndex(self.end.0.saturating_add(1));
         Ok(())
@@ -528,11 +574,8 @@ impl FrameSlot {
             held.saturating_add(newer.steps.len()),
             &mut room.steps,
         );
-        self.publication.join(
-            &mut newer.publication,
-            &mut room.publication,
-            t3dd_base::saturated_u32(held),
-        );
+        self.publication
+            .join(&mut newer.publication, &mut room.publication);
         // It traded with the room: what it holds past its own may go back at its restart.
         self.room_tried = None;
         for step in &newer.steps {
@@ -3266,7 +3309,7 @@ mod tests {
                 panic!("a slot for steps");
             };
             if first > 16 {
-                slot.publication_mut().mark_lent(&lent);
+                slot.mark_lent(&lent);
             }
             if let Some(end) = end {
                 assert!(ring.joins_ahead(TickIndex(end)), "the lot may need a join");
@@ -3471,7 +3514,7 @@ mod tests {
             channels: crate::publish::ChannelRanks::new(),
         };
         ring.take_for_image(stage, false, |mut slot| {
-            slot.publication_mut().mark_lent(&taking);
+            slot.mark_lent(&taking);
             out.push(slot);
             Ok(())
         });
@@ -3496,9 +3539,9 @@ mod tests {
 
     /// The consumers of B change while C, behind it, is late (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14
     /// (c)): the master draws on news, and the key of B changes at each of its images. The slots
-    /// that wait for C join all the same, the newest key winning; B and C each hold an image out,
-    /// and a slot of nothing waits for B. The lot finds a slot at once, and at every step after,
-    /// and no step is lost.
+    /// that wait for C join all the same, each step keeping the key that had it (issue #61); B and
+    /// C each hold an image out, and a slot of nothing waits for B. The lot finds a slot at once,
+    /// and at every step after, and no step is lost.
     #[test]
     fn no_lot_lacks_a_slot_when_the_consumers_change_behind_a_late_view() {
         let mut ring = ring_of(6, RingOrder::new(3, 0));
@@ -3532,10 +3575,17 @@ mod tests {
             "the steps of three keys wait for C in one slot"
         );
         let joined = ring.waiting.front().map(|waiting| {
-            let publication = waiting.slot.publication();
-            (publication.transforms_had(3), publication.transforms_had(1))
+            let steps = waiting.slot.step_index();
+            steps
+                .iter()
+                .map(|step| step.placements_had_by)
+                .collect::<Vec<_>>()
         });
-        assert_eq!(joined, Some((Some(None), None)), "the newest key wins");
+        assert_eq!(
+            joined,
+            Some(vec![1, 2, 3]),
+            "each step keeps the key that had it"
+        );
         // B's image out, C still late: the lot finds a slot, and at every step after.
         assert!(ring.can_take_for_steps(TickIndex(6)), "a slot at once");
         read_all(&mut ring, 1, &news, &mut b);
@@ -3587,8 +3637,8 @@ mod tests {
     }
 
     /// A step that changed nothing, among the first steps a key had of a joined slot, is folded:
-    /// the key then had one step fewer, by its placements and by its channel (`Marks::forget_step`,
-    /// `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14 (c)).
+    /// its marks leave with it, by its placements and by its channel, the other steps keeping
+    /// theirs (`SlotChannels::forget_step`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 14 (c)).
     #[test]
     fn a_step_folded_before_the_bound_lowers_what_the_key_had() {
         let channel = crate::test_support::test_channel("test.frame.ring_folded_bound");
@@ -3618,7 +3668,7 @@ mod tests {
             ring.publish(slot, &[]);
             ring.take_for_image(0, false, |mut slot| {
                 if lent {
-                    slot.publication_mut().mark_lent(&taking);
+                    slot.mark_lent(&taking);
                 }
                 out.push(slot);
                 Ok(())
@@ -3634,16 +3684,17 @@ mod tests {
             "the empty step folded: {:?}",
             waiting_stages(&ring)
         );
-        let publication = waiting.slot.publication();
-        assert_eq!(
-            publication.transforms_had(1),
-            Some(Some(1)),
-            "by its placements"
-        );
-        assert_eq!(
-            publication.channels().had(channel.rank().raw(), 1),
-            Some(Some(1)),
-            "by its channel"
-        );
+        let placements: Vec<_> = waiting
+            .slot
+            .step_index()
+            .iter()
+            .map(|step| step.placements_had_by)
+            .collect();
+        assert_eq!(placements, [1, 0, 0], "by its placements");
+        let channels = waiting.slot.publication().channels();
+        let had: Vec<_> = (0..3)
+            .map(|step| channels.had_at(channel.rank().raw(), step, 1))
+            .collect();
+        assert_eq!(had, [true, false, false], "by its channel");
     }
 }

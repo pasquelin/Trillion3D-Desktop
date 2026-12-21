@@ -76,6 +76,9 @@ pub(crate) struct Program {
     pub(crate) intervals: Vec<(char, char)>,
     /// The most instructions it may hold.
     capacity: usize,
+    /// The most instructions it held at once while it was compiled: what the capacity must
+    /// hold, more than what is left when a repetition of none takes its block away.
+    pub(crate) peak: usize,
 }
 
 impl Program {
@@ -84,6 +87,7 @@ impl Program {
             return Err(PatternError::Program);
         }
         self.insts.push(inst);
+        self.peak = self.peak.max(self.insts.len());
         Ok(())
     }
 
@@ -94,6 +98,7 @@ impl Program {
             return Err(PatternError::Program);
         }
         self.insts.insert(at, inst);
+        self.peak = self.peak.max(self.insts.len());
         Ok(())
     }
 
@@ -488,6 +493,7 @@ pub(crate) fn compile(pattern: &str, capacity: usize) -> Result<Program, Pattern
             insts: Vec::new(),
             intervals: Vec::new(),
             capacity,
+            peak: 0,
         },
     };
     compiler.read()?;

@@ -380,6 +380,20 @@ déclaré. La provenance est `default` quand les deux valeurs sont égales, et
 `default, by the build` sinon. L'éditeur montre le réglage en lecture seule et dit que le build
 le fixe.
 
+**La crate qui montre la valeur la prouve aux deux bornes** (issue 55). La constante vit
+parfois dans une autre crate que le réglage qui la montre : `task.throttle.probe_pieces` est lu
+par `t3dd_topology`, et montré par les réglages de `t3dd_tasks`. L'étape `build-settings`
+(`dev.build_settings.check`) joue donc aussi les essais d'une crate qui déclare un réglage fixé
+par le build (`takes_effect = build(…)`) dont la clé est celle d'un réglage de build d'une autre
+crate, avec la variable de ce réglage. La clé se lit comme la dérivation l'écrit : le domaine
+de l'ensemble (`#[settings(domain = "…")]`) et le nom du champ, ou celui que donne
+`#[reflect(rename = "…")]`, joints par un point. L'outil la cherche dans les fichiers où Cargo
+lit le code de la crate, et dans ceux où ses cibles commencent. Choix de la voie : l'essai
+`the_settings_of_the_build_say_the_constants_compiled` reste dans `t3dd_tasks`, seule crate qui
+voit à la fois la constante et le réglage ; aucune liste n'est écrite dans l'outil. La même règle
+fait jouer `t3dd_engine`, qui montre des réglages de build de `t3dd_command`, `t3dd_reflect` et
+`t3dd_profiling`.
+
 **`memory.allocator` montre l'allocateur que le programme installe.** Aucune crate ne voit la ligne
 `install_engine_allocator!` du programme. Cette ligne écrit aussi la constante `ENGINE_ALLOCATOR`.
 Le programme la donne à `EngineBuilder::allocator`, avant le départ de l'hôte. Le compilateur

@@ -38,7 +38,7 @@ use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
 use crate::hand::{Hand, Pressed};
 use crate::input;
-use crate::kept_files::{KeptEnd, KeptFiles, RecentFile};
+use crate::kept_files::{KeptEnd, KeptFiles, Locking, RecentFile};
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::opening::{self, Opening};
@@ -47,6 +47,7 @@ use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
+use crate::scene_file::RestoredEnd;
 use crate::scene_thread::{ClosingFiles, NO_ANSWER, NotGiven, RescueEnd, begin_rescue};
 #[cfg(feature = "self-test")]
 use crate::selftest::SelfTest;
@@ -2537,7 +2538,9 @@ impl Running {
         }
         if due.is_some() {
             if let Some(file) = self.recent_file.as_mut() {
-                file.follow(self.session.recent_projects_shown(), &mut self.kept_files);
+                let durable = self.session.settings.followed().preferences.now().durable;
+                let projects = self.session.recent_projects_shown();
+                file.follow(projects, &mut self.kept_files, durable);
             }
             self.follow_project();
             self.follow_documents();
@@ -3842,7 +3845,7 @@ impl Running {
         labels::fill(&mut title, named, &[&self.session.editor.scene.name]);
         let question = asks::SaveQuestion {
             title,
-            message,
+            message: message.to_owned(),
             save,
             discard,
             stay: Label::SetCancel.text(self.language),
@@ -4111,7 +4114,13 @@ impl Running {
     /// kept for that project.
     fn search_rescue(&mut self) {
         let project = self.session.editor.scene.project.clone();
-        let most_bytes = self.session.settings.followed().scene_file.now().most_bytes;
+        let editor = self.session.settings.editor();
+        let (lock_tries, lock_pause) = (editor.lock_tries_most, editor.lock_pause_ms);
+        let bounds = crate::rescue::Bounds {
+            most_bytes: self.session.settings.followed().scene_file.now().most_bytes,
+            lock_tries,
+            lock_pause: Duration::from_millis(u64::from(lock_pause)),
+        };
         let rescue = &mut self.session.editor.rescue;
         let Some(folder) = rescue.folder.clone() else {
             return;
@@ -4125,14 +4134,16 @@ impl Running {
         }
         // Its lock is a file: let go off the images.
         if let Some(offer) = rescue.offered.take() {
-            let job = crate::scene_file::Job::ReleaseRescue(Box::new(offer));
+            let job = crate::scene_file::Job::RescueCopy(crate::scene_file::CopyJob::Release(
+                Box::new(offer),
+            ));
             self.give_scene_job(job, Label::RescueRestore);
         }
-        let job = crate::scene_file::Job::FindRescue {
+        let job = crate::scene_file::Job::RescueCopy(crate::scene_file::CopyJob::Find {
             folder,
             project,
-            most_bytes,
-        };
+            bounds,
+        });
         self.give_scene_job(job, Label::RescueRestore);
     }
 
@@ -4142,28 +4153,37 @@ impl Running {
             "rescue copy removed: {}",
             offer.copy.display()
         ));
-        let job = crate::scene_file::Job::RemoveRescue(Box::new(offer));
+        let job =
+            crate::scene_file::Job::RescueCopy(crate::scene_file::CopyJob::Remove(Box::new(offer)));
         self.give_scene_job(job, Label::RescueRemove);
     }
 
-    /// What the search of a rescue copy found: the one offered, and those damaged, said in the log.
+    /// What the search of a rescue copy found: the one offered, and those damaged, said in the
+    /// log; one offered without its lock, or as saved and not removed, is said there too.
     fn rescue_found(&mut self, found: crate::rescue::Found) {
+        tell_search(&found, &mut self.events);
         for (copy, why) in found.damaged {
             let lies = copy.display().to_string();
-            self.events
-                .fact(format_args!("rescue copy not read: {lies}: {why}"));
             self.log.noted(
                 [Label::RescueDamagedLog.text(self.language), &why, &lies],
                 (LogLevel::Warning, LogTopic::Document),
             );
         }
-        let rescue = &mut self.session.editor.rescue;
         if let Some(offer) = found.offer
             && offer.project == self.session.editor.scene.project
         {
-            self.events
-                .fact(format_args!("rescue copy found: {}", offer.copy.display()));
-            rescue.offered = Some(offer);
+            let lies = offer.copy.display().to_string();
+            self.events.fact(format_args!("rescue copy found: {lies}"));
+            if let Some(why) = &offer.unlocked {
+                self.events.fact(format_args!(
+                    "rescue copy offered without a lock: the disk keeps none: {lies}: {why}"
+                ));
+                self.log.noted(
+                    [Label::RescueUnlockedLog.text(self.language), why, &lies],
+                    (LogLevel::Warning, LogTopic::Document),
+                );
+            }
+            self.session.editor.rescue.offered = Some(offer);
         }
         self.woken = true;
     }
@@ -4188,20 +4208,15 @@ impl Running {
             || panels::SCENE_NAME.to_owned(),
             crate::scene_file::scene_name,
         );
-        let message = if offer.changed {
-            Label::RescueAskChanged
-        } else {
-            Label::RescueAskMessage
-        };
+        let message = offer.asked_words(self.language);
         let copy = offer.copy.clone();
         let words = [
             Label::RescueAskTitle,
-            message,
             Label::RescueRestore,
             Label::RescueRemove,
             Label::RescueLater,
         ];
-        let [named, message, save, discard, stay] = words.map(|label| label.text(self.language));
+        let [named, save, discard, stay] = words.map(|label| label.text(self.language));
         let mut title = String::new();
         labels::fill(&mut title, named, &[&name]);
         // Its first button, the one Enter plays, restores: it loses nothing.
@@ -4375,9 +4390,7 @@ impl Running {
                 crate::scene_file::Answer::RescueFound(found) => self.rescue_found(*found),
                 crate::scene_file::Answer::RescueRemoved(Ok(())) => {}
                 crate::scene_file::Answer::RescueRemoved(Err(why)) => {
-                    eprintln!("t3dd-editor: a rescue copy is not removed: {why}");
-                    self.events
-                        .fact(format_args!("rescue copy not removed: {why}"));
+                    tell_not_removed(&why, &mut self.events);
                 }
                 // Asked by the close alone, which reads it itself.
                 crate::scene_file::Answer::Rescued(_) => {}
@@ -4652,6 +4665,7 @@ impl Running {
             // What a failure quotes at most: the setting as it stands at each launch.
             let said = self.session.settings.followed().calibrator.now().said_bytes;
             let said = usize::try_from(said).unwrap_or(usize::MAX);
+            let lock_tries = self.session.settings.editor().lock_tries_most;
             let children = self.children.get_or_insert_with(|| {
                 let proxy = self.proxy.clone();
                 crate::child::Children::new(
@@ -4664,7 +4678,7 @@ impl Running {
             let pane = self.inputs.calibrator.laid_at(view.id);
             let launched = children.launch(
                 (view.id, view.launches),
-                (backend, said),
+                (backend, said, lock_tries),
                 (self.inputs.look, pane),
             );
             let state = match launched {
@@ -9632,6 +9646,29 @@ impl App {
         let space = Space::new(largest_pixels, followed.view.now());
         // The layout the person left, unless the self-test or a snapshot wants the opening's.
         let mut log = Log::of(session.settings.editor());
+        // The files a former writing of the preferences left beside them, a close cut short.
+        let quiet = session
+            .settings
+            .followed()
+            .preferences
+            .now()
+            .leftover_quiet_ms;
+        let quiet = std::time::Duration::from_millis(u64::from(quiet));
+        let now = std::time::SystemTime::now();
+        let kept = [
+            crate::layout::FILE_NAME,
+            command::SHORTCUTS_FILE,
+            crate::session::RECENT_PROJECTS_FILE,
+        ];
+        for name in kept {
+            let Some(path) = self.preferences_file(name) else {
+                continue;
+            };
+            tell_former_leftover(
+                crate::kept_files::remove_former_leftover(&path, now, quiet),
+                &mut self.events,
+            );
+        }
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
             let log = (&mut log, language);
             restore_layout(&path, &mut session.editor, log, &mut self.events);
@@ -11783,19 +11820,28 @@ impl App {
         let images = running.children.take().map(crate::child::Children::end);
         // The layout and the shortcuts kept for the next session, where the person's preferences
         // lie.
+        let durable = running
+            .session
+            .settings
+            .followed()
+            .preferences
+            .now()
+            .durable;
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
             let editor = &running.session.editor;
             let open = editor.panels_kept();
             let words = crate::layout::written(&editor.kept().layout, &open, editor.kept().readout);
-            running.kept_files.keep(&path, words, "the layout");
+            running.kept_files.keep(&path, words, "the layout", durable);
         }
         if let Some(path) = self.preferences_file(command::SHORTCUTS_FILE) {
             let words = running.session.shortcuts.written();
-            running.kept_files.keep(&path, words, "the shortcuts");
+            running
+                .kept_files
+                .keep(&path, words, "the shortcuts", durable);
         }
         if let Some(file) = running.recent_file.as_mut() {
             let projects = running.session.recent_projects_shown();
-            file.follow(projects, &mut running.kept_files);
+            file.follow(projects, &mut running.kept_files, durable);
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`). The main track the
@@ -12011,32 +12057,84 @@ fn tell_end(message: &str, events: &mut EventsLog) {
     events.fact(format_args!("{message}"));
 }
 
+/// Says in the journal of the events, and on the stream of errors, why a rescue copy with nothing
+/// left to keep is not removed.
+fn tell_not_removed(why: &str, events: &mut EventsLog) {
+    tell_end(&format!("rescue copy not removed: {why}"), events);
+}
+
+/// Says in the journal of the events what the search of a rescue copy left behind: the copies as
+/// saved and not removed, on the stream of errors too, and those not read, each with why.
+fn tell_search(found: &crate::rescue::Found, events: &mut EventsLog) {
+    for why in &found.not_removed {
+        tell_not_removed(why, events);
+    }
+    for (copy, why) in &found.damaged {
+        let lies = copy.display();
+        events.fact(format_args!("rescue copy not read: {lies}: {why}"));
+    }
+}
+
 /// Says in the journal of the events, and on the stream of errors, what became of the rescue copies
-/// as the editor closed.
+/// as the editor closed, the one the scene was restored from comprised.
 fn tell_rescue(end: &RescueEnd, events: &mut EventsLog) {
-    let said = match end {
+    let mut said = String::new();
+    if said_of_rescue(end, &mut said) {
+        eprintln!("t3dd-editor: {said}");
+    }
+    events.fact(format_args!("{said}"));
+    let RescueEnd::Written(rescued) = end else {
+        return;
+    };
+    match &rescued.restored {
+        None => {}
+        Some(RestoredEnd::NotRemoved(why)) => tell_not_removed(why, events),
+        Some(RestoredEnd::Unread(why)) => {
+            let said = format!(
+                "rescue copy restored not read, the new one made from the file of the scene: {why}"
+            );
+            tell_end(&said, events);
+        }
+    }
+}
+
+/// Writes into `said` what the journal says of the rescue copy `end`: whether the stream of errors
+/// says it too. A copy written without a lock, on a disk that keeps none, says so.
+fn said_of_rescue(end: &RescueEnd, said: &mut String) -> bool {
+    // Writing into a text never fails.
+    let _ = match end {
         RescueEnd::Written(rescued) => {
             let copy = rescued.copy.display();
             match (&rescued.written, &rescued.partial) {
-                (Err(why), _) => format!("the rescue copy is not written: {copy}: {why}"),
-                (Ok(()), None) => format!("rescue copy written: {copy}"),
-                (Ok(()), Some(why)) => format!(
+                (Err(why), _) => write!(said, "the rescue copy is not written: {copy}: {why}"),
+                (Ok(Locking::Held), None) => write!(said, "rescue copy written: {copy}"),
+                (Ok(Locking::Unheld), None) => write!(
+                    said,
+                    "rescue copy written without a lock (the disk keeps none): {copy}"
+                ),
+                (Ok(Locking::Held), Some(why)) => write!(
+                    said,
                     "rescue copy written without what the editor does not show: {copy}: {why}"
+                ),
+                (Ok(Locking::Unheld), Some(why)) => write!(
+                    said,
+                    "rescue copy written without a lock (the disk keeps none), without what the \
+                     editor does not show: {copy}: {why}"
                 ),
             }
         }
-        RescueEnd::Unanswered(copy) => format!(
+        RescueEnd::Unanswered(copy) => write!(
+            said,
             "the rescue copy is not written: {}: {NO_ANSWER}",
             copy.display()
         ),
         RescueEnd::Removed(Ok(())) => {
-            events.fact(format_args!("rescue copy removed: nothing left to keep"));
-            return;
+            let _ = write!(said, "rescue copy removed: nothing left to keep");
+            return false;
         }
-        RescueEnd::Removed(Err(why)) => format!("a rescue copy is not removed: {why}"),
+        RescueEnd::Removed(Err(why)) => write!(said, "a rescue copy is not removed: {why}"),
     };
-    eprintln!("t3dd-editor: {said}");
-    events.fact(format_args!("{said}"));
+    true
 }
 
 /// Says in the journal of the events what came of a file of the preferences as the editor closed;
@@ -13781,6 +13879,27 @@ pub(crate) fn put_aside(path: &std::path::Path) -> std::path::PathBuf {
     crate::kept_files::with_end(path, UNREAD_AFTER)
 }
 
+/// Says in the journal of the events what became of a file a former writing of the preferences
+/// left (`crate::kept_files::remove_former_leftover`); nothing when there was none.
+fn tell_former_leftover(leftover: crate::kept_files::Leftover, events: &mut EventsLog) {
+    use crate::kept_files::Leftover;
+    match leftover {
+        Leftover::None => {}
+        Leftover::Removed(left) => events.fact(format_args!(
+            "a file a cut writing of the preferences left is removed: {}",
+            left.display()
+        )),
+        Leftover::Left(left) => events.fact(format_args!(
+            "a file a writing of the preferences left is kept, held or changed lately: {}",
+            left.display()
+        )),
+        Leftover::Failed(left, why) => events.fact(format_args!(
+            "a file a writing of the preferences left is not removed: {}: {why}",
+            left.display()
+        )),
+    }
+}
+
 /// What the file kept at `path` says, as `read` reads it (`what` names it in the events log). No
 /// file: none, said nowhere. A file that cannot be read, of another version or wrong: none too,
 /// the file put aside ([`put_aside`]), so that the close does not write over what the person
@@ -14031,6 +14150,90 @@ mod tests {
         for route in [Route::Main, Route::Bubble, Route::Picker, Route::Unknown] {
             assert_eq!(closing(route), None, "{route:?}: no command closes it");
         }
+    }
+
+    /// A rescue copy written without a lock, on a disk that keeps none, is said so in the journal;
+    /// one written under its lock is not. The fault: nothing told the person that the copy had no
+    /// lock (issue #70).
+    #[test]
+    fn the_journal_says_a_copy_written_without_a_lock() {
+        let said = |written, partial: Option<&str>| {
+            let mut said = String::new();
+            let end = RescueEnd::Written(crate::scene_file::Rescued {
+                copy: std::path::PathBuf::from("a.rescue"),
+                partial: partial.map(str::to_owned),
+                written,
+                restored: None,
+            });
+            let told = said_of_rescue(&end, &mut said);
+            (said, told)
+        };
+        for partial in [None, Some("unread")] {
+            let (unheld, told) = said(Ok(Locking::Unheld), partial);
+            assert!(unheld.contains("without a lock"), "{unheld}");
+            assert!(told, "on the stream of errors too");
+            let (held, _) = said(Ok(Locking::Held), partial);
+            assert!(!held.contains("without a lock"), "{held}");
+        }
+    }
+
+    /// The journal says why the copy a scene was restored from is not removed, or was not read, as
+    /// the editor closes. The fault (issue #80): the first was on the stream of errors alone, the
+    /// second nowhere.
+    #[test]
+    fn the_journal_says_what_became_of_the_copy_restored() {
+        let journal = journal_of("journal-copy-restored", |events| {
+            for restored in [
+                RestoredEnd::NotRemoved("a.rescue: held".to_owned()),
+                RestoredEnd::Unread("b.rescue: cut".to_owned()),
+            ] {
+                let end = RescueEnd::Written(crate::scene_file::Rescued {
+                    copy: std::path::PathBuf::from("new.rescue"),
+                    partial: None,
+                    written: Ok(Locking::Held),
+                    restored: Some(restored),
+                });
+                tell_rescue(&end, events);
+            }
+        });
+        for said in [
+            "rescue copy not removed: a.rescue: held",
+            "made from the file of the scene: b.rescue: cut",
+        ] {
+            assert!(journal.contains(said), "{said}: {journal}");
+        }
+    }
+
+    /// The journal says why a copy as saved is not removed at a launch, and why another is not read.
+    /// The fault (issue #80): the first was on the stream of errors alone.
+    #[test]
+    fn the_journal_says_what_the_search_of_a_copy_left() {
+        let found = crate::rescue::Found {
+            offer: None,
+            damaged: vec![(std::path::PathBuf::from("b.rescue"), "cut".to_owned())],
+            not_removed: vec!["a.rescue: held".to_owned()],
+        };
+        let journal = journal_of("journal-copy-searched", |events| {
+            tell_search(&found, events);
+        });
+        for said in [
+            "rescue copy not removed: a.rescue: held",
+            "rescue copy not read: b.rescue: cut",
+        ] {
+            assert!(journal.contains(said), "{said}: {journal}");
+        }
+    }
+
+    /// The journal of the events `tell` writes, in a folder of the test `name`.
+    fn journal_of(name: &str, tell: impl FnOnce(&mut EventsLog)) -> String {
+        let folder = t3dd_base::test_support::TestFolder::new(name);
+        let path = folder.path().join("events.log");
+        let Ok(mut events) = EventsLog::open(Some(&path), Instant::now()) else {
+            panic!("the journal is opened");
+        };
+        tell(&mut events);
+        events.close(Instant::now() + t3dd_base::test_support::TEST_WAIT_LIMIT);
+        std::fs::read_to_string(&path).unwrap_or_default()
     }
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
@@ -14512,7 +14715,7 @@ mod tests {
             widgets::Mods::NONE.with_command(true),
         );
         assert!(given.set(Action::Undo, 0, command::Held::Given(Some(undo_u))));
-        assert!(crate::kept_files::write_whole(&path, &given.written()).is_ok());
+        assert!(crate::kept_files::write_whole(&path, &given.written(), true).is_ok());
         let mut log = Log::new(command::LOG_ROOM);
         let mut shortcuts = command::Shortcuts::new();
         let french = Language::French;
@@ -14561,7 +14764,7 @@ mod tests {
         // Put aside, whole: the close writes the file again, never over what the person kept.
         let aside = put_aside(&path);
         assert!(!path.exists(), "moved");
-        assert!(crate::kept_files::write_whole(&path, &shortcuts.written()).is_ok());
+        assert!(crate::kept_files::write_whole(&path, &shortcuts.written(), true).is_ok());
         let read_aside = std::fs::read_to_string(&aside);
         assert_eq!(read_aside.ok().as_deref(), Some(later), "kept aside");
         // No file: the defaults, said nowhere.

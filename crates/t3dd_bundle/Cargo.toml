@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P7"
 couche = 5
-design = "docs/design/application-native.md"
+design = "docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md"
 
 [lints]
 workspace = true

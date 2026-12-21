@@ -106,7 +106,7 @@ pub(crate) enum Keep {
 #[derive(Debug)]
 pub(crate) struct SaveQuestion {
     pub(crate) title: String,
-    pub(crate) message: &'static str,
+    pub(crate) message: String,
     pub(crate) save: &'static str,
     pub(crate) discard: &'static str,
     pub(crate) stay: &'static str,
@@ -120,7 +120,7 @@ pub(crate) fn save_alert(question: &SaveQuestion, parent: &Window) -> Pending<Ke
     let shown = AsyncMessageDialog::new()
         .set_level(MessageLevel::Warning)
         .set_title(question.title.as_str())
-        .set_description(question.message)
+        .set_description(question.message.as_str())
         .set_buttons(MessageButtons::YesNoCancelCustom(
             save.to_owned(),
             discard.to_owned(),

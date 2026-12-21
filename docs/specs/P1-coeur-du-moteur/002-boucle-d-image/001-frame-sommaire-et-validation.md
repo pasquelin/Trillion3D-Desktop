@@ -241,7 +241,7 @@ a que des passages de propriété.
 | Donnée | Allocateur | Durée de vie | Sur le chemin d'une frame ? |
 |--------|------------|--------------|-----------------------------|
 | état du conducteur, table des pistes | tas ; table qui double quand une piste s'ajoute (commande) | session | lu et écrit sans allocation en régime |
-| port de fin | `BoundedQueue` (`core.md`), capacité = lots en vol possibles : `frame.tracks.limit` + 1 (une piste n'a jamais qu'un lot en vol, de pas ou de service ; l'étage de sortie un lot d'image ; en P2, l'étage GPU ajoute ses images en vol, `gpu.md`) ; réservée au démarrage, refaite à la reprise de `frame.tracks.limit` quand aucun lot n'est en vol | session | une poussée, un retrait |
+| port de fin | `BoundedQueue` (`core.md`), capacité = lots en vol possibles : `frame.tracks.limit` + 1 (une piste n'a jamais qu'un lot en vol, de pas ou de service ; l'étage de sortie un lot d'image ; en P2, l'étage GPU ajoute ses images en vol, `gpu.md`) ; réservée au démarrage, refaite hors de l'image à la reprise de `frame.tracks.limit`, la file d'avant rendue quand aucun lot n'est plus en vol par elle (`010-reglages.md`, précision de la limite en marche) | session | une poussée, un retrait |
 | emplacements, voies | `FrameBuffer` ; sur la machine de mesure, tampons visibles par le GPU (P2) ; index des segments réservé pour `max_pending_ticks` pas (§3.6) | piste | sans allocation passé l'échauffement ; une voie qui dépasse son plus haut niveau grandit une fois, comptée |
 | cases de la publication, sauts reportés | `BlockOutput` du pendant : une case alignée sur `CacheAligned` par place de participant et par graphe de pas (point 12) ; la liste des sauts reportés, un `FrameBuffer<u32>` né vide (point 33) ; toutes deux sous `frame.publish` | graphe de pas | les cases réservées à la naissance du pendant, hors de la frame ; la liste ne grandit qu'après une faute, comptée, et garde sa capacité jusqu'à la chute du graphe, que le vidage n'atteint pas (point 20) |
 | tampons de commandes des systèmes | ceux des changements différés (`ecs.md`) | système | idem |
@@ -252,6 +252,10 @@ a que des passages de propriété.
 
 **Budget en régime établi** : 0 allocation du tas (C-2), y compris en pause, pas-à-pas, sommeil,
 réveil, service sans module à installer ; 0 verrou ; aucune I/O.
+Pour le conducteur, le premier cycle compte aussi, même dans un build instrumenté. Un site de zone
+de profilage alloue une fois, quand il est construit : le conducteur construit le sien à sa
+création. Les zones des tâches, des systèmes et des parcours construisent le leur à leur premier
+passage, dans un build instrumenté seulement : c'est l'échauffement que C-2 admet.
 
 **Ce que coûtent les passages** (seuils proposés, machine de mesure, `bench/frame-pipeline`) :
 

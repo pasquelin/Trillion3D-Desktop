@@ -10,11 +10,11 @@ use super::common::{
     Bench, Fault, Heard, Log, Step, WITNESS_SYSTEM, Witness, ask, behind, closed, command_settings,
     commands, head_of, history, host_facts, install_launch, prepared_host, present, present_now,
     scheduler, scheduler_of_two_services, scheduler_refusing_preparations, serve,
-    serve_until_holds, serve_with, settings_service, switch_and_serve, switch_of, until, values,
-    witness, world,
+    serve_until_holds, serve_with, settings_service, switch_and_serve, switch_of, trim_all, until,
+    values, witness, world,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
-use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_alloc::TrimReport;
 use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_command::{Capabilities, JobPriority, JobStep, RegistryBuilder};
 use t3dd_ecs::World;
@@ -488,7 +488,7 @@ fn switches_follow_requirements() -> Outcome {
     );
     assert_eq!(bench.host.board().state_of("root"), Some(ModuleState::On));
     let mut report = TrimReport::new();
-    bench.host.trim(TrimScope::All, &mut report, None);
+    trim_all(&mut bench.host, &mut report, None);
     assert_eq!(SWITCH_LOG.of(Step::Trim), ["root", "leaf"]);
     drop(
         bench
@@ -499,7 +499,7 @@ fn switches_follow_requirements() -> Outcome {
     let served = serve(&mut bench.host, &mut ctx);
     assert_eq!(served.stopped, 2);
     assert_eq!(SWITCH_LOG.of(Step::Stop), ["leaf", "root"]);
-    bench.host.trim(TrimScope::All, &mut report, None);
+    trim_all(&mut bench.host, &mut report, None);
     assert_eq!(
         SWITCH_LOG.of(Step::Trim).len(),
         2,

@@ -10,12 +10,12 @@ use t3dd_base::test_support::Outcome;
 use super::common::{
     Bench, CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, KeptOpener, Log, Step, Witness, ask,
     head_of, history, install_launch, open_thread, place, present, present_now, remove_nothing,
-    serve, serve_with, settings_service, trim_panics_if, until, witness,
+    serve, serve_with, settings_service, trim_all, trim_panics_if, until, witness,
 };
 use super::threads::LingerSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
-use t3dd_ecs::World;
+use t3dd_ecs::{RoomToFree, World};
 use t3dd_module::{
     ChangeCause, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, ModuleState,
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
@@ -138,7 +138,7 @@ impl PreparedModule for Shaky {
 }
 
 impl RunningModule for Shaky {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport, _gone: &mut RoomToFree) {
         trim_panics_if(self.panics_in == PanicsIn::Trim);
     }
 
@@ -243,7 +243,7 @@ fn a_panicking_serve_turns_its_module_off() -> Outcome {
     assert!(SERVE_LOG.of(Step::Stop).is_empty());
     assert_eq!(bench.host.board().state_of("steady"), Some(ModuleState::On));
     let mut trimmed = TrimReport::new();
-    assert!(bench.host.trim(TrimScope::All, &mut trimmed, None));
+    assert!(trim_all(&mut bench.host, &mut trimmed, None));
     assert_eq!(SERVE_LOG.of(Step::Trim), ["steady"]);
     assert_eq!(serve(&mut bench.host, &mut ctx).failed, 0);
     drop(opener);
@@ -521,7 +521,7 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
     let before = history(&bench.host).len();
     ask(&bench.host, "child", false, TRIM_CHILD_OFF)?;
     let mut trimmed = TrimReport::new();
-    bench.host.trim(TrimScope::All, &mut trimmed, None);
+    trim_all(&mut bench.host, &mut trimmed, None);
     for name in ["fragile", "child"] {
         assert!(
             !present_now(&bench.host, name),

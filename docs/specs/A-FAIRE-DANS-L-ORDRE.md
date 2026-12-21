@@ -4,19 +4,17 @@
 
 | Ordre | Spec |
 |---:|---|
-| 229 | [Boucle d'image : limite des pistes changée en marche](P1-coeur-du-moteur/377-boucle-d-image-limite-des-pistes-en-marche) |
-| 230 | [Commandes : rejeu daté sur toutes les pistes](P1-coeur-du-moteur/378-commandes-rejeu-date-par-piste) |
-| 231 | [Boucle d'image : le rejeu attend l'action du pas](P1-coeur-du-moteur/379-boucle-d-image-rejeu-attend-son-action) |
 | 232 | [Boucle d'image : mesure du retard du réveil](P1-coeur-du-moteur/380-boucle-d-image-mesure-du-reveil) |
 | 233 | [Boucle d'image : réveil à l'instant juste](P1-coeur-du-moteur/381-boucle-d-image-reveil-precis) |
 | 234 | [Shaders : banc chaîne vers Metal](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) |
 | 235 | [Shaders : Slang compilés pour Metal](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) |
 | 402 | [Boucle d'image : remplacement du graphe de sortie](P3-rendu-3d-editeur-et-personnages/400-boucle-d-image-remplacement-du-graphe-de-sortie) |
 | 236 | [Graphe de rendu : sortie](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) |
-| 237 | [Affichage : passe finale en SDR](P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr) |
+| 412 | [Carte graphique : besoins du rendu 3D](P2-fenetre-carte-graphique-et-affichage/410-carte-graphique-besoins-du-rendu-3d) |
+| 413 | [Carte graphique : empreinte mémoire](P2-fenetre-carte-graphique-et-affichage/411-carte-graphique-empreinte-memoire) |
 | 403 | [Affichage : consommateurs à la tête de l'image](P3-rendu-3d-editeur-et-personnages/401-affichage-consommateurs-a-la-tete-de-l-image) |
+| 237 | [Affichage : passe finale en SDR](P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr) |
 | 238 | [Rendu : première image 3D](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) |
-| 239 | [Carte graphique : noyaux somme préfixe et tri](P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri) |
 | 240 | [Rendu de base, deuxième partie](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) |
 | 405 | [Fenêtre : en-tête et boutons du système](P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete) |
 | 243 | [Éditeur : boutons du système](P3-rendu-3d-editeur-et-personnages/357-editeur-boutons-du-systeme) |
@@ -35,14 +33,11 @@
 | 404 | [Rendu : aides de dessin et grille](P3-rendu-3d-editeur-et-personnages/402-rendu-aides-de-dessin) |
 | 246 | [Éditeur : vue du rendu](P3-rendu-3d-editeur-et-personnages/360-editeur-vue-du-rendu) |
 | 247 | [Éditeur : sélection et inspecteur](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) |
-| 248 | [Commandes pour le monde](P1-coeur-du-moteur/069-commandes-pour-le-monde) |
-| 253 | [Monde : fenêtre de rangs](P1-coeur-du-moteur/077-monde-fenetre-de-rangs) |
 | 249 | [Monde : retour en arrière, deuxième partie](P1-coeur-du-moteur/249-monde-retour-en-arriere-ordre-des-lots) |
 | 250 | [Monde : valeurs des commandes du monde](P1-coeur-du-moteur/067-monde-valeurs-des-commandes-du-monde) |
 | 251 | [Monde : photo du monde pour le retour en arrière](P1-coeur-du-moteur/382-monde-photo-du-monde-par-archetype) |
 | 254 | [Boucle d'image : nœud parallèle](P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele) |
 | 252 | [Boucle d'image : retour en arrière](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) |
-| 255 | [Boucle d'image : table des systèmes](P1-coeur-du-moteur/097-boucle-d-image-table-des-systemes) |
 | 256 | [Boucle d'image : mondes prêtés](P1-coeur-du-moteur/098-boucle-d-image-mondes-pretes) |
 | 257 | [Boucle d'image : regel des types](P1-coeur-du-moteur/099-boucle-d-image-regel-des-types) |
 | 258 | [Boucle d'image : étalonnage de la photo](P1-coeur-du-moteur/100-boucle-d-image-etalonnage-de-la-photo) |
@@ -94,6 +89,7 @@
 | 305 | [Carte graphique : pont Direct3D 12, deuxième partie](P2-fenetre-carte-graphique-et-affichage/389-carte-graphique-pont-d3d12-deuxieme-partie) |
 | 306 | [Carte graphique : Direct3D 12, suite](P2-fenetre-carte-graphique-et-affichage/390-carte-graphique-d3d12-suite) |
 | 307 | [Carte graphique : pont Metal, deuxième partie](P2-fenetre-carte-graphique-et-affichage/391-carte-graphique-pont-metal-deuxieme-partie) |
+| 414 | [Carte graphique : dessins encodés par un noyau Metal](P2-fenetre-carte-graphique-et-affichage/412-carte-graphique-dessins-encodes-par-un-noyau-metal) |
 | 308 | [Carte graphique : Metal chemin de composition](P2-fenetre-carte-graphique-et-affichage/299-carte-graphique-metal-chemin-de-composition) |
 | 309 | [Affichage : fenêtre plateformes prises en charge](P2-fenetre-carte-graphique-et-affichage/305-affichage-fenetre-plateformes-prises-en-charge) |
 | 310 | [Affichage : caméra reprojection HDR](P2-fenetre-carte-graphique-et-affichage/300-affichage-camera-reprojection-hdr) |

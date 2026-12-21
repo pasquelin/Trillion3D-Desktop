@@ -27,6 +27,7 @@
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostSet, InitialState, LoadFingerprint, ModuleName, Nanos};
+use t3dd_ecs::RoomToFree;
 use t3dd_settings::{
     FactSet, FieldBits, FieldIndex, SettingSetDecl, SettingSetValue, SettingValue,
 };
@@ -177,8 +178,12 @@ pub trait PreparedModule: Send {
 /// A module installed and running.
 pub trait RunningModule: Send {
     /// Gives back what it keeps in reserve, within `scope`: only what it owns, never the
-    /// world.
-    fn trim(&mut self, scope: TrimScope, report: &mut TrimReport);
+    /// world. It frees nothing itself: each block it gives up goes into `gone` whole
+    /// (`RoomToFree::add`), and a worker of the background frees it after the lot, so that the
+    /// steps that wait for the lot never wait for the system to take the memory back. Only room
+    /// goes there, never a value whose drop runs code the simulation sees: such a value is
+    /// dropped here.
+    fn trim(&mut self, scope: TrimScope, report: &mut TrimReport, gone: &mut RoomToFree);
 
     /// A set of its settings changed (`changed` marks the fields): called at node S3 only
     /// for the sets that changed, and once at its installation with every field marked.
