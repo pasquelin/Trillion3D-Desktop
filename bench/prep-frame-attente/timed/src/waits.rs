@@ -162,7 +162,8 @@ mod semaphore {
         // The plain wait of the library: a signal, which nobody sends here, would be taken and
         // kept, as a wake is; its answer (zero for a signal) is not read, the clock is.
         SEMAPHORE.with(|cell| {
-            cell.get_or_init(|| DispatchSemaphore::new(0)).wait(deadline);
+            cell.get_or_init(|| DispatchSemaphore::new(0))
+                .wait(deadline);
         });
     }
 }

@@ -206,7 +206,10 @@ mod tests {
         };
         let refused = Err(pose_refused(FIFO, &thread_priority::Error::OS(denied)));
         check_fixed_pose(FIFO, "Fifo", 0, &refused);
-        let other = Err(pose_refused(FIFO, &thread_priority::Error::Priority("other")));
+        let other = Err(pose_refused(
+            FIFO,
+            &thread_priority::Error::Priority("other"),
+        ));
         assert!(
             std::panic::catch_unwind(|| check_fixed_pose(FIFO, "Fifo", 0, &other)).is_err(),
             "an error other than a refusal is not a valid result"
