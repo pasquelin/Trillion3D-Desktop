@@ -504,4 +504,5 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
 7. **`two_outputs_ask_their_own_device`** donne une taille de page à chaque appareil par la fonction de l'essai : la
    référence rend la même empreinte sur tous ses appareils.
 8. **`neighbours_placed_by_their_footprint_keep_their_bytes`** est un cas de la suite de conformité : la référence et
-   chaque réalisation le jouent.
+   chaque réalisation le jouent. Sa faute se voit sur la carte seulement : la référence garde chaque ressource dans des
+   octets à elle.

@@ -117,7 +117,7 @@ pub(super) fn neighbours_in_a_heap(stage: &mut Stage<'_>) -> Result<CaseOutcome,
     let pitch = row.next_multiple_of(device.read_row_step());
     // Every byte of the second is the complement of the byte of the first at the same place:
     // none of one reads as the other's.
-    let sent: [Vec<u8>; 2] = [0, u8::MAX].map(|mask| {
+    let sent = [0, u8::MAX].map(|mask| -> Vec<u8> {
         (0..pitch * u64::from(height))
             .map(|at| u8::try_from(at % u64::from(u8::MAX)).unwrap_or(0) ^ mask)
             .collect()
