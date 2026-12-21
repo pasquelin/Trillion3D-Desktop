@@ -4,7 +4,7 @@ Index : [ordonnanceur.md](001-ordonnanceur-sommaire-et-validation.md)
 ## 9. Surface de commande
 
 Noms selon la grammaire de `commandes.md` §9.3 (domaine du socle `task`). **Qui déclare** :
-`t3dd_tasks`, par le mécanisme de `commandes.md` (dépendance `t3dd_tasks` → `t3dd_command`,
+`t3dd_tasks`, par le mécanisme de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (dépendance `t3dd_tasks` → `t3dd_command`,
 proposée en §13). Toutes rendent l'enveloppe `t3dd.result.v1`.
 
 | Commande ou requête | Classe | Arguments | Résultat | Effet | Événements émis |
@@ -25,8 +25,8 @@ proposée en §13). Toutes rendent l'enveloppe `t3dd.result.v1`.
 | — sujets | — | `event.subscribe` | — | — | troisième passe : `task.system_suspended` (système, module, pas, message), `task.system_resumed`, `task.throttled` et `task.unthrottled` (rapport de la sonde de vitesse, §3.25 point 3) ; `task.thread.class_refused`, `task.topology.changed`, `task.workers.changed` (nombres appliqués, avec leur cause), `task.overflowed`, `task.batch_overran` et `task.step_overran` (nom du nœud ou du travail, durée, budget ; au plus un par nom et par `task.overflow_report_interval_ms`), `task.access_conflict` (deux noms), `task.run.failed` (nœud, code), `task.graph.installed` |
 
 Les réglages `task.*` se lisent et s'écrivent par `setting.get` et `setting.set`
-(`reglages.md`). Les travaux de fond se pilotent par `job.*` (`commandes.md`), les systèmes
-par les commandes de `ecs.md`, les modules par `module.*` (`core.md`).
+(`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`). Les travaux de fond se pilotent par `job.*` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`), les systèmes
+par les commandes de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, les modules par `module.*` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 
 **Ce qui ne peut pas être exposé** : soumettre une tâche quelconque, l'attendre ou
 l'annuler — une tâche est du code compilé, pas une donnée ; ce qui en tient lieu est
@@ -60,7 +60,7 @@ défaut reste), sauf là où la ligne nomme un budget absolu ; changer d'option 
 valeur, par amendement. Les points qui pèsent plus qu'une valeur sont repris un par un au §13
 (« Points à trancher par la mesure »).
 
-Sources (`reglages.md` : la portée « moteur » est le défaut, pas une source) et écrivain :
+Sources (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` : la portée « moteur » est le défaut, pas une source) et écrivain :
 « P » projet, « Pl » plateforme, « U » utilisateur, « S » session ; écrivain `author` sauf
 mention.
 
@@ -91,7 +91,7 @@ mention.
 | `task.max_searching_ratio` | réel | 0,5 | `machine = none` : une part des participants (Tokio, §8) ; `[à mesurer : bench/ordonnanceur, « équilibrage »]` | 0,1 à 1 | — | Pl | immédiat | — |
 | `task.steal_retries` | entier | 1 | `machine = none` : une prise ratée par conflit veut dire qu'un autre voleur a pris la même tâche ; réessayer plus d'une fois dispute la même ligne ; `[à mesurer : bench/ordonnanceur, « équilibrage »]` | 0 à 16 | essais | Pl | immédiat | — |
 | `task.batches_per_participant` | entier | 4 | `machine = none` : au moins trois tâches par cœur (Apple, §8), un rapport et non un nombre de cœurs ; `[à mesurer : bench/ordonnanceur, « équilibrage »]` | 1 à 64 | lots | P | immédiat | — |
-| `task.min_blocks_per_batch` | entier | 1 | `machine = none` : un bloc est déjà taillé pour le cache par `ecs.md` ; un nœud peut demander plus dans son plan | 1 à 65 535 | blocs | P | immédiat | — |
+| `task.min_blocks_per_batch` | entier | 1 | `machine = none` : un bloc est déjà taillé pour le cache par `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; un nœud peut demander plus dans son plan | 1 à 65 535 | blocs | P | immédiat | — |
 | `task.inline_plans_max` | entier | 64 | `machine = none` : rapport entre le coût d'un plan et celui d'un vol, qui varient ensemble d'une machine à l'autre ; `[à mesurer : bench/ordonnanceur, « pas vide »]` | 1 à 65 535 | nœuds | P | immédiat | — |
 | `task.wake_worth_ratio` | réel | 2 | `machine = none` : un multiple du coût d'un réveil **étalonné sur la machine où l'on tourne** (§3.20) ; 2 = le réveil, aller et retour ; `[à mesurer : bench/ordonnanceur, « équilibrage »]` | 0 à 64 | réveils | P, Pl | immédiat | — |
 | `task.cost_learning_weight` | réel | 1/8 | `machine = none` : le poids d'un nouveau relevé dans la moyenne glissante du coût par ligne ; 1/8 oublie un changement de charge en une quinzaine de relevés | 1/256 à 1 | — | P | immédiat | — |
@@ -112,7 +112,7 @@ mention.
 | `task.max_dedicated_threads` | entier | 16 | `machine = none` : les threads dédiés viennent des modules (point d'entrée, en P2 la soumission au GPU, en P6b l'audio) | 0 à 256 | threads | P | immédiat | — |
 | `task.stack_bytes.frame` | entier | 2 Mio | `machine = none` : suit la profondeur du code, pas le matériel ; `[à mesurer : plus profonde pile observée sur p1-simulation, × 4, au banc bench/ordonnanceur]` | 64 Kio à 64 Mio | octets | P | création du thread | — |
 | `task.stack_bytes.service` | entier | 1 Mio | `machine = none` : même raison ; le service n'exécute ni systèmes ni récursion de scène ; `[à mesurer : même relevé, sur les tâches de service et de fond]` | 64 Kio à 64 Mio | octets | P | création du thread | — |
-| `task.stack_bytes.dedicated.<rôle>` | entier | 256 Kio pour `link` | `machine = none` : même raison (`commandes.md` : pile réglée petite) | 64 Kio à 64 Mio | octets | P | création du thread | — |
+| `task.stack_bytes.dedicated.<rôle>` | entier | 256 Kio pour `link` | `machine = none` : même raison (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` : pile réglée petite) | 64 Kio à 64 Mio | octets | P | création du thread | — |
 | `task.counters` | booléen | vrai | `machine = none` ; `[à mesurer : bench/ordonnanceur]` (règle : coupés par défaut s'ils coûtent plus de 1 ns par tâche) | — | — | P | immédiat | — |
 | `task.node_timing` | booléen | `by_host(development = true, shipped = false)` | `machine = none` : dépend du profil de lancement, pas du matériel | — | — | P, S | immédiat | — |
 | `task.overflow_report_interval_ms` | entier | 1 000 | `machine = none` : un délai de lecture pour une personne | 0 à 60 000 | ms | S | immédiat | — |
@@ -125,7 +125,7 @@ mention.
 | `task.background.respect_energy` (seconde passe) | booléen | vrai | `machine = none` : le travail de fond n'est jamais pressé au point de chauffer une machine qui le dit | — | — | P, Pl, U | immédiat | — |
 | `task.background.pause_at_thermal` (seconde passe) | choix : `warm`, `hot`, `overheat` | `hot` | `machine = none` : notre échelle, où chaque plateforme range ses niveaux (§3.23, point 5 : table de correspondance) ; au niveau `hot`, le système bride déjà, et le fond cède avant que l'image n'en souffre | — | — | P, Pl | immédiat | — |
 | `task.dedicated_class.peripheral` (seconde passe) | choix | `prompt` | `machine = none` : un appareil qui attend une réponse (`core.md` §3.13) | — | — | P | création du thread | — |
-| `task.dedicated_class.peripheral_clock` (seconde passe) | choix | `critical` | `machine = none` : une horloge extérieure qui dirige la boucle ; son retard retarde chaque image (`frame.md` §3.16) | — | — | P | création du thread | — |
+| `task.dedicated_class.peripheral_clock` (seconde passe) | choix | `critical` | `machine = none` : une horloge extérieure qui dirige la boucle ; son retard retarde chaque image (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16) | — | — | P | création du thread | — |
 | `task.editor.class_while_playing` (troisième passe, étude de l'éditeur) | choix : `prompt`, `standard`, `economy` | `standard` | `machine = none` : sous la classe `critical` du conducteur du jeu enfant, au-dessus du fond ; l'éditeur reste vif sans prendre de cœur au jeu ; lu dans l'hôte `editor` seulement ; `only_in = development` (absent d'un jeu préparé) | — | — | P, U | au début et à la fin d'un jeu enfant | — |
 | `task.throttle.probe` (troisième passe, Q-S10) | choix : `auto`, `off` | `auto` | `machine = none` : la sonde de vitesse tourne sur un worker de frame qui va dormir ; `off`, ou `task.topology.reread_interval_ms` = 0, n'exécute rien (DEC-101) ; bloquée et dite là où l'horloge est trop grossière | — | — | P, Pl, S | immédiat | — |
 | `task.throttle.probe_iterations` (troisième passe) | entier ou `auto` | `auto` | `derived(probe_length_rule, reads = [clock.resolution_ns])` : la boucle est étalonnée au démarrage jusqu'à durer au moins `task.throttle.min_resolution_multiple` fois la résolution de l'horloge ; la borne haute est le **plafond déclaré** ; si le plafond ne suffit pas, la sonde est bloquée et le dit | 256 à 1 048 576 | itérations | Pl | démarrage | — |
@@ -156,7 +156,7 @@ Constantes gardées en dur :
 | format d'une `TaskRef` | 64 bits : 2 de forme, 14 d'emplacement, 16 de nœud, 32 de plage (16 bits de début, 16 de fin, en blocs) | invariant de structure : une tâche doit tenir dans un `AtomicU64` pour des files sans verrou en Rust sûr ; d'où au plus 65 535 blocs par nœud et par exécution, 65 535 nœuds par graphe et 16 384 graphes vivants (la table grandit jusque-là sans plafond fixé au démarrage, §3.7) |
 | nombre de bandes | 4 | invariant de structure de l'ordre de prise et des masques |
 | charge d'une tâche à charge fixe | 4 × `u64` | invariant de structure de la réserve |
-| alignement des états partagés | celui de `CacheAligned` (`core.md`) | constante de compilation par cible ; la ligne réelle est lue et vérifiée au démarrage par `core.md` |
+| alignement des états partagés | celui de `CacheAligned` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) | constante de compilation par cible ; la ligne réelle est lue et vérifiée au démarrage par `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` |
 | croissance de la table des graphes | segment de taille double du précédent | invariant d'implémentation : les segments ne bougent jamais ; la capacité de départ et la garde sont réglables |
 | nombre de segments de la table des graphes | 32 | invariant de structure : 32 segments doublés à partir de 2 emplacements dépassent déjà la limite de la `TaskRef` |
 

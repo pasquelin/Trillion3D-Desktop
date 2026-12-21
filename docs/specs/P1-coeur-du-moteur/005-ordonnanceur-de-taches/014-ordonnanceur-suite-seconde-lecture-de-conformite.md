@@ -5,10 +5,10 @@ Index : [ordonnanceur.md](001-ordonnanceur-sommaire-et-validation.md)
 lecture sont confirmés corrigés ; la correction en avait ouvert deux, corrigés ici. (A) Le
 lot L0 ne déclare plus que les clés qu'il ajoute (`gdt-cpus`, `objc2`, `objc2-foundation`,
 `atomic_refcell`) ; `loom`, `crossbeam-queue`, `sysctl` et `allocation-counter` viennent de
-la section « Foundation » de `core.md`, aux mêmes versions, reprises par `workspace = true`
+la section « Foundation » de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, aux mêmes versions, reprises par `workspace = true`
 (§14, §10). (B) Le nœud S6 ne remplace que le graphe de pas ; le graphe de service est
 installé par le conducteur au cycle où le lot de service rentre, avant le lot suivant de la
-piste (§3.7, §3.12, §4, §12, accordé avec `frame.md` §3.8).
+piste (§3.7, §3.12, §4, §12, accordé avec `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8).
 
 5. **Une bibliothèque de tâches ou notre boucle** (**retirée des questions le 2026-11-19 : à trancher par la mesure, TM-8** ; ancien texte : DEC-102, critère « rapide »). Mesuré
    (partie D, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère) : `rayon-core` avec `join` n'alloue rien et tient 79,8 %
@@ -60,7 +60,7 @@ graphe de service, fermés en §3.7, §3.8, §4 et §12. (B3) Une seule suite, e
 **compilé** hors de la frame sans le monde (`compile_graph` → `CompiledGraph`, chaque nœud
 avec une place vide), **lié** dans le lot de service hors d'un pas (`CompiledGraph::bind`,
 qui appelle `FrameTask::bind` et `ExclusiveTask::bind` avec un `&mut dyn Any` contenant la
-`StorageBinding` d'`ecs.md` ; S6 pour une piste qui tourne, S2 pour une piste qui naît ;
+`StorageBinding` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` ; S6 pour une piste qui tourne, S2 pour une piste qui naît ;
 seul endroit où les parts se prennent), **installé** (`install_graph` ne prend qu'un
 `BoundGraph`). La place vide ne coûte rien à l'exécution, qui ne voit jamais un graphe non
 lié. (B1) Une commande qui crée une piste n'arrive à S2 qu'avec ses deux premiers graphes
@@ -68,7 +68,7 @@ compilés ; S2 les lie, le conducteur les installe avant le premier lot ; une pi
 jamais sans ses graphes. (B2) Un changement du jeu de modules se fait en deux temps (graphes
 compilés d'abord, puis S3, S6 et le conducteur au même point de service) ; un nœud dont la
 cible a disparu a un plan nul et ne prend aucun accès — en P1, seulement pour les modules,
-puisqu'un magasin ne disparaît pas d'un monde en marche (`ecs.md` `0da3e15`, §3.2). Tests :
+puisqu'un magasin ne disparaît pas d'un monde en marche (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` `0da3e15`, §3.2). Tests :
 `unbound_graph_cannot_be_installed`, `bind_refused_returns_graph`,
 `service_graph_replaced_between_lots` (avec la naissance d'une piste),
 `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing`.
@@ -79,18 +79,18 @@ après un arrêt par S3 laisse l'ancien graphe, dont les nœuds du module arrêt
 (§3.7). (2) Une seule forme pour l'indicateur : `ModulePresence`, créé par l'hôte des modules
 à `declare`, posé par S3 seul, porté par `NodeSpec::presence`, lu par l'ordonnanceur avant le
 plan, une lecture (§3.7, §4). (3) Les tests qui demandent S3, S6, le conducteur et l'hôte des
-modules sont rattachés au lot L3 de `frame.md` (déplacés depuis au lot `core-L6`, dans
+modules sont rattachés au lot L3 de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (déplacés depuis au lot `core-L6`, dans
 `t3dd_module` : table « ce qui a changé » ci-dessus) ; ce design garde, avec des faux,
 `absent_node_plans_nothing` et `refused_bind_keeps_absent_nodes_idle` (§12, §14).
 
 **Point fermé (ouvert jusqu’au 2026-11-19) : le vidage d’un module au nœud S5.** Un nœud parallèle ne touche jamais
 l'entrée d'une exécution (§3.8) ; or la valeur `RunningModule` dont `trim(&mut self)` a
-besoin est dans l'entrée du lot de service (`ServiceBundle::served`, `frame.md`). Ce design
+besoin est dans l'entrée du lot de service (`ServiceBundle::served`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`). Ce design
 ne permet donc pas, tel quel, qu'un nœud **parallèle** de S5 vide un module. Repli : le
 vidage des modules se fait dans un **nœud exclusif**, qui a l'entrée en `&mut` et appelle
 `trim` module après module ; le vidage des magasins reste parallèle, un nœud par magasin. **Fermé le
-2026-11-19** : le repli est la forme retenue par les quatre designs (`frame.md` §3.8, `core.md`
-§3.7, `ecs.md` §5 et ce design, §3.7) ; aucun nœud par module.
+2026-11-19** : le repli est la forme retenue par les quatre designs (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
+§3.7, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §5 et ce design, §3.7) ; aucun nœud par module.
 
 **Ce qui n'a pas pu être vérifié.**
 

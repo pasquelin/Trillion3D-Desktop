@@ -96,11 +96,11 @@ la changer par amendement :
 
 L'auteur ne règle pas ces constantes : il règle les nombres eux-mêmes
 (`task.frame_workers`, `task.service_workers`, `task.service.max_blocking`), qui
-acceptent un nombre ou `auto`. Si `reglages.md` permet un jour à une règle dérivée de lire
+acceptent un nombre ou `auto`. Si `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` permet un jour à une règle dérivée de lire
 des réglages de son propre ensemble, ces constantes redeviendront des réglages (demande non
 bloquante, §13).
 
-Le conducteur de `frame.md` n'est compté nulle part : il ne calcule pas, il décide et dort.
+Le conducteur de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` n'est compté nulle part : il ne calcule pas, il décide et dort.
 Un thread attaché qui **participe** (rôle `Participant`) n'est pas un cœur de plus : il
 prend la place d'un worker de frame pendant qu'il attend.
 
@@ -193,11 +193,11 @@ voulue passe par l'**affinité** (ci-dessous).
 
 | Rôle | Classe par défaut | Pourquoi |
 |------|-------------------|----------|
-| conducteur de frame (attaché, `frame.md`) | `Critical` | il décide et lance chaque étape ; un retard chez lui retarde toute la frame |
+| conducteur de frame (attaché, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) | `Critical` | il décide et lance chaque étape ; un retard chez lui retarde toute la frame |
 | worker de frame | `Critical` | travail de frame ; classe que la documentation d'Apple réserve au travail que l'utilisateur voit (§8) ; le mainteneur a choisi de garder cette classe du système (question 2, DEC-108) : `FixedRealtime` reste un réglage que l'auteur peut prendre, jamais le défaut, même si `prep-ordonnanceur` A la trouve meilleure |
 | thread principal (attaché) | `Critical` (le système le lui donne déjà : relu « interactive » dans l'essai) | boucle d'événements (P2) |
 | worker de service | `auto`, relevé au plancher `task.service_class_floor` ([`064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous`](amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md)) : sous les systèmes d'Apple, la classe posée est au moins `Economy`, l'utilitaire du système. La règle, avant le plancher : sur une machine qui a des niveaux plus lents, **`Idle` sous macOS, défaut pris en attendant la remesure** (à trancher par la mesure, TM-1 ; §3.25 point 1, §13) : la règle commune le lit dans la mesure faite ; dans le bruit à la remesure, `Economy`, le repli (la combinaison `Idle` pendant qu'une image calcule et `Economy` sinon reste une candidate, seulement là où elle est mesurée) ; ailleurs, `Economy`, conçu, non mesuré ; `Standard` sur une machine d'un seul niveau, où ses workers aident la frame (§3.6) ; sous Windows, `Prompt` sur tout nombre de niveaux (« Les workers de service sous Windows », ci-dessous) | la documentation d'Apple : utilitaire = équilibre entre réactivité, vitesse et énergie ; arrière-plan = un thread qui peut ne pas tourner du tout pendant longtemps. Mesuré (partie A, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère) : un thread seul, de quelque classe, tourne aussi vite qu'un interactif tant que la machine n'est pas occupée ; à N = 4, l'utilitaire n'envoie que 7,3 % du service sur les cœurs efficacité, l'arrière-plan 74 % ; la classe exprime donc une intention, et le système place selon la charge. Sur un seul niveau, il n'y a pas de cœurs lents vers lesquels l'orienter, et une classe basse le ralentirait quand il aide la frame |
-| thread dédié du point d'entrée (`commandes.md`) | `Economy` ; `Prompt` sous Windows | demandé par `commandes.md` §5 : il ne doit pas prendre un cœur performance au repos. Il dort au repos, donc `Prompt` ne coûte rien alors (« Les fils qu'une personne attend », ci-dessous) |
+| thread dédié du point d'entrée (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) | `Economy` ; `Prompt` sous Windows | demandé par `commandes.md` §5 : il ne doit pas prendre un cœur performance au repos. Il dort au repos, donc `Prompt` ne coûte rien alors (« Les fils qu'une personne attend », ci-dessous) |
 | worker de l'attente, gardien du temps | `Standard` ; `Prompt` sous Windows | une personne attend leur travail (« Les fils qu'une personne attend », ci-dessous) |
 | travail de fond très long et sans attente de l'utilisateur | reste sur les workers de service, à leur classe (`task.service_class`, relevée au plancher : au moins `Economy` sous les systèmes d'Apple ; `Prompt` sous Windows ; `Economy` ailleurs) ; aucun thread n'est posé `Idle` en dehors de cette règle | l'exposé technique d'Apple prévient qu'un thread en arrière-plan peut ne pas tourner du tout pendant longtemps (§8) : c'est pourquoi les workers de frame prennent les pas de fond entre deux exécutions (§3.13) et pourquoi TM-1 se tranche au calme, avec le repli `Economy` dans le bruit |
 
@@ -331,7 +331,7 @@ verrou écrites en Rust sûr (§3.6).
 
 | Bande | Contenu | Servie par |
 |-------|---------|------------|
-| `Urgent` | ce qui est sur le chemin de la latence d'entrée à l'image (étapes que `frame.md` marque urgentes) | famille de frame, threads attachés qui y participent |
+| `Urgent` | ce qui est sur le chemin de la latence d'entrée à l'image (étapes que `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` marque urgentes) | famille de frame, threads attachés qui y participent |
 | `Frame` | les autres nœuds des graphes de frame | famille de frame, threads attachés qui y participent |
 | `Service` | tâches de service sans monde (vidage du journal, relecture de la pression et de la topologie, minuteurs) ; le lot de service d'une piste, vidage des caches compris (nœud S5), n'y est **pas** : il part en bande `Frame` (§3.12) | famille de service |
 | `Deferred` | travaux de fond (commandes, outils, chargement) | famille de service ; famille de frame entre deux étapes, pour les travaux écrits en pas (§3.13) |
@@ -356,7 +356,7 @@ verrou écrites en Rust sûr (§3.6).
 | File | Forme | Capacité | Pleine |
 |------|-------|----------|--------|
 | file locale d'un participant, **une par bande** (quatre, que le participant serve la bande ou non : un worker de service qui aide la frame, un worker de frame qui prend un pas de fond, un thread attaché `Participant` reposent leurs moitiés de plage dans leur propre file de la bande de la tâche) | file de vol à capacité fixe, à nous, en Rust sûr : emplacements `AtomicU64`, sommet et base alignés sur 128 octets ; algorithme de Chase et Lev dans sa forme pour modèles mémoire faibles (Lê, Pop, Cohen, Zappa Nardelli, PPoPP 2013, §8) ; le propriétaire pose et reprend à la base (dernier entré, premier sorti), les voleurs prennent au sommet | `task.local_queue_slots` (256 : 2 Kio par bande, 8 Kio par participant) | la tâche part à la file globale de sa bande |
-| file globale, une par bande | `BoundedQueue<u64>` de `core.md` (`crossbeam-queue` `ArrayQueue`) | `task.global_queue_slots` | selon qui pose et quelle bande (tableau suivant) : jamais d'attente, jamais de perte |
+| file globale, une par bande | `BoundedQueue<u64>` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`crossbeam-queue` `ArrayQueue`) | `task.global_queue_slots` | selon qui pose et quelle bande (tableau suivant) : jamais d'attente, jamais de perte |
 | emplacement de suite d'un participant | une `TaskRef`, non volable : la première tâche rendue prête par la fin d'un nœud (idée reprise de l'emplacement « tâche suivante » de Tokio, §8) | 1 | — |
 | boîte de réception d'un thread attaché, une par bande servie | `BoundedQueue<u64>` | `task.attached_inbox_slots` (256) | pour un nœud de graphe : **ne peut pas déborder**, la place est réservée à l'installation (tableau suivant) ; pour une tâche à charge fixe : refus rendu à l'appelant |
 
@@ -367,7 +367,7 @@ verrou écrites en Rust sûr (§3.6).
 | un participant qui sert les bandes de frame (worker de frame, worker de service qui aide, thread `Participant`) | une tâche de bande `Urgent` ou `Frame` (lot, moitié de plage, enfant d'un nœud) | il l'exécute **tout de suite** : c'est le travail de frame qu'il ferait de toute façon ; compté `overflow_inline` | `frame_overflow_runs_inline` |
 | un worker de frame | une tâche `Service` ou `Deferred`, bloquante ou non | **jamais exécutée sur place** : refus `task.queue_full` rendu à l'appelant (`spawn_*` rend l'erreur), compté ; l'appelant la garde et la repose à son cycle suivant | `background_never_runs_on_frame_worker` |
 | un worker de service | une tâche `Service` ou `Deferred` | refus `task.queue_full` rendu à l'appelant, compté (même règle : une tâche bloquante exécutée sur place dépasserait `task.service.max_blocking`) | même test |
-| un thread qui ne participe pas (conducteur, thread dédié, thread attaché d'un autre rôle) | toute tâche, départ d'une exécution compris | **jamais exécutée sur place** : refus `task.queue_full`, compté ; `run_graph_owned` rend alors l'entrée avec l'erreur (`RunRefused`), et le conducteur relance au cycle suivant (le lot est en retard, compté comme tout retard par `frame.md`) | `overflow_never_runs_on_conductor` |
+| un thread qui ne participe pas (conducteur, thread dédié, thread attaché d'un autre rôle) | toute tâche, départ d'une exécution compris | **jamais exécutée sur place** : refus `task.queue_full`, compté ; `run_graph_owned` rend alors l'entrée avec l'erreur (`RunRefused`), et le conducteur relance au cycle suivant (le lot est en retard, compté comme tout retard par `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`) | `overflow_never_runs_on_conductor` |
 
 **Un nœud lié à un thread ne perd jamais un lot.** Un nœud dont l'affinité est un thread
 attaché n'est ni découpé ni volé : c'est **une** tâche par exécution, posée dans la boîte

@@ -181,7 +181,7 @@ pub trait JobTask: Send + 'static { fn step(&mut self, ctx: &TaskContext<'_>) ->
 pub struct JobHandle; impl JobHandle { pub fn cancel(&self); }             // flag read between two steps
 ```
 
-Codes d'erreur (domaine `task`, liste fermée, `commandes.md` §3.5.3) : `task.pool_full`,
+Codes d'erreur (domaine `task`, liste fermée, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.3) : `task.pool_full`,
 `task.inbox_full`, `task.lane_full`, `task.graph_busy`, `task.graph_cycle`,
 `task.graph_band_inversion`, `task.graph_exclusive_unordered`, `task.unknown_graph`,
 `task.too_many_graphs`, `task.wait_inside_task`, `task.wait_on_worker`,
