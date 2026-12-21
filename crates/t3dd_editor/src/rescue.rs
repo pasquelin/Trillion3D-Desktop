@@ -452,7 +452,12 @@ fn find_by<'a>(
         };
         let bytes = match bytes_of(&copy, most_bytes) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if held.is_none() {
+                    remove_lock_left(&copy);
+                }
+                continue;
+            }
             Err(error) => {
                 found.damaged.push((copy, error.to_string()));
                 continue;

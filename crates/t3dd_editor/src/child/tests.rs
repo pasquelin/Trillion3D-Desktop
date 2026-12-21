@@ -733,6 +733,7 @@ fn a_disk_without_locks_is_told_from_a_lock_held() {
 /// The file of a lock the system had none to give for is left, though this taking made it: another
 /// editor may have taken it since, the want passed. The fault (issue #80): its lock was removed
 /// under it.
+#[cfg(unix)]
 #[test]
 fn the_file_of_a_lock_wanted_for_a_moment_is_left() {
     let folder = TestFolder::new("lock-wanted");

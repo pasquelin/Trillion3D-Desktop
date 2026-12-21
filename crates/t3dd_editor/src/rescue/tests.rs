@@ -354,6 +354,31 @@ fn a_copy_put_aside_leaves_no_file_of_its_lock() {
     assert!(!with_end(&copy, LOCK_AFTER).exists(), "its lock removed");
 }
 
+/// A copy another editor removed while its lock was waited for leaves no file of its lock. The fault
+/// (issue #80): the lock asked again made that file again, and it stayed for ever.
+#[cfg(unix)]
+#[test]
+fn a_copy_gone_during_the_wait_leaves_no_file_of_its_lock() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let copy = copied(&rescue, "gone", &project, None);
+    let found = find_by(
+        (&rescue, &project),
+        crate::test_kit::rescue_bounds(),
+        &mut wanting,
+        &mut |_| {
+            for gone in [&copy, &with_end(&copy, LOCK_AFTER)] {
+                let _ = std::fs::remove_file(gone);
+            }
+        },
+    );
+    assert!(
+        found.offer.is_none() && found.damaged.is_empty(),
+        "{found:?}"
+    );
+    assert!(!with_end(&copy, LOCK_AFTER).exists(), "its lock removed");
+}
+
 /// A copy offered without its lock and written by another editor since is not removed, and that is
 /// said; one gone is no error. The fault (issue #80): the work the other editor wrote went.
 #[test]
