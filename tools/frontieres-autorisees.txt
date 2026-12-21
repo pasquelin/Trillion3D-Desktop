@@ -42,9 +42,9 @@ t3dd_apple_pressure_signal    la source de pression mémoire de la file du syst�
 # n'installe rien. Le dossier (recherche, sources, raison, DEC-083 et DEC-086) est dans
 # docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, `001-socle-du-moteur-et-reglages/amendements/051-l-arret-sur-un-signal-du-systeme.md`, point 12 ; inscrite par l'agent qui conduit le 2026-12-10.
 t3dd_unix_signal_disposition    la disposition d'un signal sous les systèmes de la famille Unix, lue par sigaction sans action neuve (libc)    docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
-# t3dd_apple_process_energy (couche 0) lit, sous les systèmes d'Apple, l'énergie que le système compte pour le
+# t3dd_apple_process_energy (couche 0) lit, sous macOS, l'énergie que le système compte pour le
 # processus appelant (ri_energy_nj de rusage_info_v6), sans droits d'administrateur, pour l'énergie par image (B8)
 # du banc prep-frame-attente (spec 380, choix du mainteneur du 2026-12-21) ; un seul unsafe : proc_pid_rusage en
 # version 6. Le dossier (recherche, sources, raison, DEC-083 et DEC-086) est dans la documentation de la crate
 # (crates/t3dd_apple_process_energy/src/lib.rs) et dans docs/specs/P1-coeur-du-moteur/380-boucle-d-image-mesure-du-reveil/001-boucle-d-image-mesure-du-reveil.md.
-t3dd_apple_process_energy    l'énergie du processus appelant sous les systèmes d'Apple, lue par proc_pid_rusage en version 6 (libc)    docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md
+t3dd_apple_process_energy    l'énergie du processus appelant sous macOS, lue par proc_pid_rusage en version 6 (libc)    docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md
