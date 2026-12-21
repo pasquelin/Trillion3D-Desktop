@@ -33,18 +33,18 @@ struct Placement
 // The table of the scene, by the place of its buffer.
 struct Scene
 {
-    uint* table;
+    Words table;
 
     uint block_slots() { return table[0]; }
     uint entity_count() { return table[3]; }
     uint waiting_count() { return table[5]; }
     uint mesh_count() { return table[7]; }
 
-    uint* entities() { return buffer_of(table[2]); }
-    uint* waiting() { return buffer_of(table[4]); }
-    uint* meshes() { return buffer_of(table[6]); }
+    Words entities() { return buffer_of(table[2]); }
+    Words waiting() { return buffer_of(table[4]); }
+    Words meshes() { return buffer_of(table[6]); }
 
-    uint* block(uint slot)
+    Words block(uint slot)
     {
         return buffer_of(table[SCENE_TABLE_WORDS + slot / block_slots()]);
     }
@@ -71,7 +71,7 @@ Scene scene_at(uint place)
 }
 
 // The placement a record of 16 words holds.
-Placement placement_of_record(uint* words, uint at)
+Placement placement_of_record(Words words, uint at)
 {
     Placement placement;
     placement.position_high = float3_at(words, at + TRANSFORM_POSITION);
@@ -98,7 +98,7 @@ Placement read_placement(Scene scene, uint place)
     {
         return placement_of_record(scene.waiting(), (place & ~WAITING) * TRANSFORM_WORDS);
     }
-    uint* block = scene.block(place);
+    Words block = scene.block(place);
     uint position = scene.position_word(place);
     uint rotation = scene.rotation_scale_word(place);
     Placement placement;
@@ -114,14 +114,14 @@ void write_placement(Scene scene, uint place, Placement placement)
     if ((place & WAITING) != 0)
     {
         uint at = (place & ~WAITING) * TRANSFORM_WORDS;
-        uint* waiting = scene.waiting();
+        Words waiting = scene.waiting();
         write_float3(waiting, at + TRANSFORM_POSITION, placement.position_high);
         write_float3(waiting, at + TRANSFORM_POSITION + 3, placement.position_low);
         write_float4(waiting, at + TRANSFORM_ROTATION, placement.rotation);
         write_float3(waiting, at + TRANSFORM_SCALE, placement.scale);
         return;
     }
-    uint* block = scene.block(place);
+    Words block = scene.block(place);
     uint position = scene.position_word(place);
     uint rotation = scene.rotation_scale_word(place);
     write_float3(block, position, placement.position_high);

@@ -5,7 +5,7 @@
 // view by an atomic count, with its placement relative to the camera; then one group of one thread
 // writes the arguments of the dispatch of the meshlets.
 
-struct PushBlock
+struct CullInstancesPush
 {
     uint scene;
     uint views;
@@ -21,7 +21,8 @@ struct PushBlock
     uint reserved2;
 };
 
-#include "bindings.slang"
+#define T3DD_PUSH_BLOCK CullInstancesPush
+#include "words.slang"
 #include "placement.slang"
 #include "view.slang"
 #include "mesh.slang"
@@ -45,11 +46,11 @@ static const uint TALLIES = 7;
 groupshared uint tallies[TALLIES];
 
 // What becomes of one slot: the word of the count that says it, `NONE` for a slot nobody holds.
-uint test_slot(uint* view, uint slot, out SeenInstance seen)
+uint test_slot(Words view, uint slot, out SeenInstance seen)
 {
     seen = {};
     Scene scene = scene_at(push.scene);
-    uint* block = scene.block(slot);
+    Words block = scene.block(slot);
     uint record = scene.record_word(slot);
     uint mesh_place = block[record + RECORD_MESH];
     if (mesh_place >= scene.mesh_count())
@@ -84,8 +85,8 @@ uint test_slot(uint* view, uint slot, out SeenInstance seen)
 
     // Two 16-bit floats, zero for no bound: the nearest and the farthest point of the sphere.
     uint bounds = block[record + RECORD_DISTANCE];
-    float least = f16tof32(bounds & ((1 << DISTANCE_BITS) - 1));
-    float most = f16tof32(bounds >> DISTANCE_BITS);
+    float least = positive_half(bounds);
+    float most = positive_half(bounds >> DISTANCE_BITS);
     float distance = length(center);
     if (distance + radius < least || (most > 0 && distance - radius > most))
     {
@@ -114,7 +115,7 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     }
     GroupMemoryBarrierWithGroupSync();
 
-    uint* counts = counts_at(push.counts, group.z);
+    Words counts = counts_at(push.counts, group.z);
     uint slot = rank_of(group, push.grid_width) * GROUP_THREADS + thread;
     if (slot < push.slots)
     {
@@ -131,8 +132,7 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         if (end == COUNT_INSTANCES_KEPT)
         {
             // The part of a view holds every slot: nothing to bound.
-            uint rank;
-            InterlockedAdd(counts[COUNT_INSTANCES_KEPT], 1, rank);
+            uint rank = counts.add(COUNT_INSTANCES_KEPT, 1);
             write_seen(instances_at(push.list, group.z * push.instance_capacity), rank, seen);
             Scene scene = scene_at(push.scene);
             uint flags = scene.block(slot)[scene.record_word(slot) + RECORD_FLAGS];
@@ -146,12 +146,12 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
     if (thread == 0)
     {
-        InterlockedAdd(counts[COUNT_INSTANCES_TESTED], tallies[COUNT_INSTANCES_TESTED]);
-        InterlockedAdd(counts[COUNT_INSTANCES_HIDDEN], tallies[COUNT_INSTANCES_HIDDEN]);
-        InterlockedAdd(counts[COUNT_INSTANCES_DISTANCE], tallies[COUNT_INSTANCES_DISTANCE]);
-        InterlockedAdd(counts[COUNT_INSTANCES_FRUSTUM], tallies[COUNT_INSTANCES_FRUSTUM]);
-        InterlockedAdd(counts[COUNT_MESH_PENDING], tallies[tally_of(COUNT_MESH_PENDING)]);
-        InterlockedAdd(counts[COUNT_DOUBLE_SIDED], tallies[tally_of(COUNT_DOUBLE_SIDED)]);
+        counts.add(COUNT_INSTANCES_TESTED, tallies[COUNT_INSTANCES_TESTED]);
+        counts.add(COUNT_INSTANCES_HIDDEN, tallies[COUNT_INSTANCES_HIDDEN]);
+        counts.add(COUNT_INSTANCES_DISTANCE, tallies[COUNT_INSTANCES_DISTANCE]);
+        counts.add(COUNT_INSTANCES_FRUSTUM, tallies[COUNT_INSTANCES_FRUSTUM]);
+        counts.add(COUNT_MESH_PENDING, tallies[tally_of(COUNT_MESH_PENDING)]);
+        counts.add(COUNT_DOUBLE_SIDED, tallies[tally_of(COUNT_DOUBLE_SIDED)]);
     }
 }
 
@@ -167,7 +167,7 @@ void write_meshlet_dispatch()
     {
         kept = max(kept, counts_at(push.counts, view)[COUNT_INSTANCES_KEPT]);
     }
-    uint* arguments = buffer_of(push.arguments);
+    Words arguments = buffer_of(push.arguments);
     arguments[0] = min(kept, AXIS_GROUPS);
     arguments[1] = (kept + AXIS_GROUPS - 1) / AXIS_GROUPS;
     arguments[2] = push.view_count;

@@ -3,9 +3,10 @@
 // 005-groupes-de-tramage-et-dessins-indirects.md §3.16). Linear, neither shadow nor reflection. An
 // empty pixel shows the hemisphere in the direction of its ray.
 
-struct PushBlock
+struct ShadePush
 {
-    uint2 light;
+    uint light;
+    uint light_at;
     uint2 extent;
     uint scene;
     uint views;
@@ -21,7 +22,8 @@ struct PushBlock
     uint reserved1;
 };
 
-#include "bindings.slang"
+#define T3DD_PUSH_BLOCK ShadePush
+#include "words.slang"
 #include "placement.slang"
 #include "view.slang"
 #include "mesh.slang"
@@ -51,13 +53,13 @@ float3 tint_of(Scene scene, uint slot)
 }
 
 // The light of the hemisphere on a surface that faces `up_part` upwards, from -1 to 1.
-float3 hemisphere(uint* light, float up_part)
+float3 hemisphere(Words light, float up_part)
 {
     return lerp(float3_at(light, LIGHT_GROUND), float3_at(light, LIGHT_SKY), up_part * 0.5 + 0.5);
 }
 
 // The direction of the ray through the centre of `pixel`, in the axes of the world.
-float3 ray_of(uint* view, uint2 pixel)
+float3 ray_of(Words view, uint2 pixel)
 {
     float2 ndc = (float2(pixel) + 0.5) / float2(push.extent) * float2(2, -2) + float2(-1, 1);
     float3 back = float3_at(view, VIEW_ROWS + 8);
@@ -80,8 +82,8 @@ void shade_plain(uint3 thread : SV_DispatchThreadID)
     {
         return;
     }
-    uint* light = span_at(push.light);
-    uint* view = view_at(push.views, push.view);
+    Words light = span_at(push.light, push.light_at);
+    Words view = view_at(push.views, push.view);
     float3 color;
     if (read_depth_texel(push.depth, pixel) == 0)
     {
@@ -101,5 +103,5 @@ void shade_plain(uint3 thread : SV_DispatchThreadID)
             * (float3_at(light, LIGHT_SUN) * facing + hemisphere(light, surface.normal.y));
     }
     float exposure = asfloat(light[LIGHT_EXPOSURE]);
-    write_float4_texel(push.color, pixel, float4(color * DIFFUSE * exposure, 1));
+    write_texel(push.color, pixel, float4(color * DIFFUSE * exposure, 1));
 }

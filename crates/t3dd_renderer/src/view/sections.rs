@@ -194,9 +194,10 @@ impl PassRecord for ShadePass {
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
         let extent = ctx.extent();
-        let light = upload(ctx, core::iter::once(self.values.light()))?;
+        let [light, light_at] = upload(ctx, core::iter::once(self.values.light()))?;
         let push = ShadePush {
             light,
+            light_at,
             extent,
             scene: ctx.bind(self.scene.token()).0,
             views: ctx.bind(self.views.token()).0,

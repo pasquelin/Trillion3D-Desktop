@@ -15,7 +15,7 @@ use crate::scene::delta::{DeltaKind, MeshKey, NONE, SourceKind};
 use crate::scene::meshes::MeshTable;
 use crate::scene::slots::SlotAllocator;
 use crate::scene::table::{EntityTable, Place};
-use crate::shaders::generated::{DrawDelta, InstanceRecord};
+use crate::shaders::generated::{DrawDelta, InstanceRecord, PlacementMove};
 
 /// Fixed (format): the thousandths of a whole.
 const PER_MILLE: u64 = 1_000;
@@ -79,17 +79,6 @@ struct Waiting {
     seen: bool,
     leaving: bool,
     fresh: bool,
-}
-
-/// The placement a place takes before the steps of an image are applied: that of another place,
-/// or none yet. What `scene_apply` reads first.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct PlacementMove {
-    /// The place it comes from, a word of the table of the entities; `NONE`: no placement yet.
-    pub from: u32,
-    /// The place it goes to, a word of the table.
-    pub to: u32,
 }
 
 /// What the scene is made with: its settings and its memory accounts.

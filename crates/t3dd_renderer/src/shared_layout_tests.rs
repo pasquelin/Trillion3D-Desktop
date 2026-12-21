@@ -6,10 +6,10 @@ use core::mem::{offset_of, size_of};
 use t3dd_base::test_support::without_line_comment;
 use t3dd_frame::publish::TransformRecord;
 
-use crate::scene::model::PlacementMove;
 use crate::shaders::generated::{
     CameraBlock, CullCounts, CullInstancesPush, CullMeshletsPush, DrawDelta, InstanceRecord,
-    MeshRecord, PlainLight, RasterPush, SceneTable, ShadePush, ViewSetupPush,
+    MeshRecord, PlacementMove, PlainLight, RasterPush, SceneApplyPush, SceneTable, ShadePush,
+    ViewSetupPush,
 };
 
 const SOURCE: &str = include_str!("../shaders/scene.slang");
@@ -175,7 +175,7 @@ fn shared_structs_match_their_slang_source() {
 
 macro_rules! pushes {
     ($source:literal, $mirror:ident { $($field:ident),+ $(,)? }) => {{
-        let (fields, size) = fields_in(include_str!($source), "PushBlock");
+        let (fields, size) = fields_in(include_str!($source), stringify!($mirror));
         let mirror: Vec<(String, usize)> = vec![
             $((stringify!($field).to_owned(), offset_of!($mirror, $field))),+
         ];
@@ -189,9 +189,23 @@ macro_rules! pushes {
 #[test]
 fn the_pushed_blocks_match_their_shaders() {
     pushes!(
+        "../shaders/scene_apply.slang",
+        SceneApplyPush {
+            scene,
+            records,
+            records_word,
+            count,
+            grid_width,
+            reserved0,
+            reserved1,
+            reserved2,
+        }
+    );
+    pushes!(
         "../shaders/view_setup.slang",
         ViewSetupPush {
             cameras,
+            cameras_at,
             views,
             counts
         }
@@ -247,6 +261,7 @@ fn the_pushed_blocks_match_their_shaders() {
         "../shaders/shade_plain.slang",
         ShadePush {
             light,
+            light_at,
             extent,
             scene,
             views,
@@ -462,4 +477,25 @@ fn transform_record_layout_matches_its_shader_mirror() {
     }
     assert_eq!(fields.len(), known.len() + 1);
     assert_eq!(size, size_of::<TransformRecord>());
+}
+
+/// The recipes the module asks are those of the manifest, by their names and their entry points, and
+/// the one that subtracts two positions keeps the order of its operations. Fault to see failing: a
+/// recipe renamed on one side; the mode `precise` taken away.
+#[test]
+fn the_recipes_are_those_of_the_manifest() {
+    let manifest = include_str!("../shaders/manifest.toml");
+    let recipes = crate::pipelines::RECIPES;
+    assert_eq!(manifest.matches("[[recipe]]").count(), recipes.len());
+    for recipe in recipes {
+        let Some((_, rest)) = manifest.split_once(&format!("name = \"{}\"\n", recipe.name)) else {
+            panic!("{} is in the manifest", recipe.name);
+        };
+        let text = rest.split("[[recipe]]").next().unwrap_or(rest);
+        for (_, entry) in recipe.entries {
+            assert!(text.contains(&format!("name = \"{entry}\"")), "{entry}");
+        }
+        let precise = recipe.name == "render.cull_instances";
+        assert_eq!(text.contains("math = \"precise\""), precise, "{}", recipe.name);
+    }
 }

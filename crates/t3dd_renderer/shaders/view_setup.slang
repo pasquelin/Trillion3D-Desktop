@@ -5,14 +5,16 @@
 //
 // The depth is reversed: one at the near plane, zero at the far one, at infinity in perspective.
 
-struct PushBlock
+struct ViewSetupPush
 {
-    uint2 cameras;
+    uint cameras;
+    uint cameras_at;
     uint views;
     uint counts;
 };
 
-#include "bindings.slang"
+#define T3DD_PUSH_BLOCK ViewSetupPush
+#include "words.slang"
 #include "view.slang"
 
 // Fixed (format): the words of CameraBlock.
@@ -30,8 +32,8 @@ static const uint CAMERA_WORDS = 16;
 [numthreads(1, 1, 1)]
 void view_setup(uint3 group : SV_GroupID)
 {
-    uint* camera = span_at(push.cameras) + group.x * CAMERA_WORDS;
-    uint* view = view_at(push.views, group.x);
+    Words camera = span_at(push.cameras, push.cameras_at).from(group.x * CAMERA_WORDS);
+    Words view = view_at(push.views, group.x);
     float4 rotation = float4_at(camera, CAMERA_ROTATION);
     float half_width = asfloat(camera[CAMERA_HALF_WIDTH]);
     float half_height = asfloat(camera[CAMERA_HALF_HEIGHT]);
@@ -69,7 +71,7 @@ void view_setup(uint3 group : SV_GroupID)
     write_float3(view, VIEW_FORWARD, -back);
     view[VIEW_FAR] = asuint(flat ? near + depth : 0);
 
-    uint* counts = counts_at(push.counts, group.x);
+    Words counts = counts_at(push.counts, group.x);
     for (uint word = 0; word < COUNT_WORDS; word++)
     {
         counts[word] = 0;

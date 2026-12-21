@@ -1,13 +1,19 @@
-//! The structures this crate shares with the shaders, each the mirror of its Slang source,
-//! `shaders/scene.slang` (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` §3.7).
+//! What this crate shares with its shaders: the structures and the recipes of `shaders/manifest.toml`
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/002-architecture.md`
+//! §3.5, §3.7).
 //!
-//! The preparation of the shaders will write this file from the source, with the constant
-//! `LAYOUT_HASH` of each layout (`shader_build.bindings.generate`, lot `shader-build-L1`). Until
-//! then it is written by hand, field for field, and `shared_structs_match_their_slang_source`
-//! compares the names, the order and the offsets of the fields with the source. The structures
-//! only the shaders read have no mirror here.
+//! The command `shader_build.bindings.generate` writes this file from the sources, with the hash of
+//! each layout, which each recipe then names. Until that command has run here, the file is written by
+//! hand, field for field, under the names the command gives: `shared_structs_match_their_slang_source`
+//! and `the_recipes_are_those_of_the_manifest` compare it with the sources.
 
 use bytemuck::{Pod, Zeroable};
+use t3dd_gpu::{
+    CompareOp, CullMode, DepthBias, DepthState, FillMode, FixedState, FrontFace, PrimitiveKind,
+    RasterState, TARGET_SHAPE_COLORS, TargetBlend, TargetShape, TextureFormat, WRITE_ALL,
+};
+use t3dd_shader::RecipeDecl;
+use t3dd_shader_package::format::Stage;
 
 /// What the extraction says of one entity, or of a step: the value of the channel of the
 /// changes. 64 bytes; the packed words are described in the source.
@@ -59,6 +65,17 @@ pub struct InstanceRecord {
     pub object_id: u32,
     /// The place of the past states.
     pub mover: u32,
+}
+
+/// The placement a place takes before the steps of an image are applied: that of another place,
+/// or none yet. 8 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct PlacementMove {
+    /// The place it comes from, a word of the table of the entities; `NONE`: no placement yet.
+    pub from: u32,
+    /// The place it goes to, a word of the table.
+    pub to: u32,
 }
 
 /// A mesh the card holds; one without a meshlet draws nothing. 64 bytes; the packed
@@ -198,12 +215,36 @@ pub struct CullCounts {
     pub reserved: [u32; t3dd_math::VEC4_AXES],
 }
 
+/// The pushed data of `shaders/scene_apply.slang`: the scene, the records of one unit.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct SceneApplyPush {
+    /// The place of the table of the scene.
+    pub scene: u32,
+    /// The place of the buffer of the records.
+    pub records: u32,
+    /// The first word of the records there.
+    pub records_word: u32,
+    /// The records.
+    pub count: u32,
+    /// The groups on the first axis.
+    pub grid_width: u32,
+    /// Zero.
+    pub reserved0: u32,
+    /// Zero.
+    pub reserved1: u32,
+    /// Zero.
+    pub reserved2: u32,
+}
+
 /// The pushed data of `shaders/view_setup.slang`: the cameras, where its pass writes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct ViewSetupPush {
-    /// Where the cameras are in the upload ring: the place of the view, the offset in bytes.
-    pub cameras: [u32; t3dd_math::PAIR_PARTS],
+    /// The place of the region of the upload ring that holds the cameras.
+    pub cameras: u32,
+    /// Where they start there, in bytes.
+    pub cameras_at: u32,
     /// The place of the constants of the views.
     pub views: u32,
     /// The place of their counts.
@@ -296,8 +337,10 @@ pub struct RasterPush {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct ShadePush {
-    /// Where the light is in the upload ring: the place of the view, the offset in bytes.
-    pub light: [u32; t3dd_math::PAIR_PARTS],
+    /// The place of the region of the upload ring that holds the light.
+    pub light: u32,
+    /// Where it starts there, in bytes.
+    pub light_at: u32,
     /// The pixels of the image.
     pub extent: [u32; t3dd_math::PAIR_PARTS],
     /// The place of the table of the scene.
@@ -325,3 +368,109 @@ pub struct ShadePush {
     /// Zero.
     pub reserved1: u32,
 }
+
+/// The state of a recipe that draws into `targets` targets of colour, without a blending.
+const fn fixed(cull: CullMode, depth: Option<DepthState>, targets: usize) -> FixedState {
+    let mut blend = [TargetBlend {
+        blend: None,
+        write_mask: 0,
+    }; TARGET_SHAPE_COLORS];
+    let mut rank = 0;
+    while rank < targets {
+        blend[rank].write_mask = WRITE_ALL;
+        rank += 1;
+    }
+    FixedState {
+        raster: RasterState {
+            cull,
+            front: FrontFace::CounterClockwise,
+            fill: FillMode::Solid,
+            bias: DepthBias {
+                constant: 0,
+                slope: 0.0,
+                clamp: 0.0,
+            },
+            depth_clamp: false,
+        },
+        depth,
+        stencil: None,
+        blend,
+        topology: PrimitiveKind::Triangles,
+        samples: 1,
+        alpha_to_coverage: false,
+    }
+}
+
+/// A recipe of a computation.
+const fn compute(name: &'static str, entries: &'static [(Stage, &'static str)]) -> RecipeDecl {
+    RecipeDecl {
+        name,
+        entries,
+        axes: &[],
+        fixed: fixed(CullMode::None, None, 0),
+        targets: TargetShape::Fixed {
+            colors: [None; TARGET_SHAPE_COLORS],
+            depth: None,
+        },
+        structures: &[],
+    }
+}
+
+/// The recipe `render.apply_moves`.
+pub const RENDER_APPLY_MOVES: RecipeDecl =
+    compute("render.apply_moves", &[(Stage::Compute, "apply_moves")]);
+
+/// The recipe `render.apply_steps`.
+pub const RENDER_APPLY_STEPS: RecipeDecl =
+    compute("render.apply_steps", &[(Stage::Compute, "apply_steps")]);
+
+/// The recipe `render.view_setup`.
+pub const RENDER_VIEW_SETUP: RecipeDecl =
+    compute("render.view_setup", &[(Stage::Compute, "view_setup")]);
+
+/// The recipe `render.cull_instances`.
+pub const RENDER_CULL_INSTANCES: RecipeDecl =
+    compute("render.cull_instances", &[(Stage::Compute, "cull_instances")]);
+
+/// The recipe `render.write_meshlet_dispatch`.
+pub const RENDER_WRITE_MESHLET_DISPATCH: RecipeDecl =
+    compute("render.write_meshlet_dispatch", &[(Stage::Compute, "write_meshlet_dispatch")]);
+
+/// The recipe `render.cull_meshlets`.
+pub const RENDER_CULL_MESHLETS: RecipeDecl =
+    compute("render.cull_meshlets", &[(Stage::Compute, "cull_meshlets")]);
+
+/// The recipe `render.write_draw`.
+pub const RENDER_WRITE_DRAW: RecipeDecl =
+    compute("render.write_draw", &[(Stage::Compute, "write_draw")]);
+
+/// The recipe `render.shade_plain`.
+pub const RENDER_SHADE_PLAIN: RecipeDecl =
+    compute("render.shade_plain", &[(Stage::Compute, "shade_plain")]);
+
+/// The recipe `render.raster_instances`.
+pub const RENDER_RASTER_INSTANCES: RecipeDecl = RecipeDecl {
+    name: "render.raster_instances",
+    entries: &[
+        (Stage::Vertex, "raster_vertex"),
+        (Stage::Fragment, "raster_fragment"),
+    ],
+    axes: &[],
+    fixed: fixed(
+        CullMode::Back,
+        Some(DepthState {
+            compare: CompareOp::Greater,
+            write: true,
+        }),
+        1,
+    ),
+    targets: TargetShape::Fixed {
+        colors: {
+            let mut colors = [None; TARGET_SHAPE_COLORS];
+            colors[0] = Some(TextureFormat::R32Uint);
+            colors
+        },
+        depth: Some(TextureFormat::Depth32Float),
+    },
+    structures: &[],
+};

@@ -103,9 +103,10 @@ impl PassRecord for SetupPass {
         ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
-        let cameras = upload(ctx, self.values.iter().map(|values| values.camera()))?;
+        let [cameras, cameras_at] = upload(ctx, self.values.iter().map(|values| values.camera()))?;
         let push = ViewSetupPush {
             cameras,
+            cameras_at,
             views: ctx.bind(self.views.token()).0,
             counts: ctx.bind(self.counts.token()).0,
         };

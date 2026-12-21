@@ -4,7 +4,7 @@
 // next place of its list by an atomic count (§3.10 and §3.13, « Au premier lot »). Then one group of
 // one thread per view writes the record of its indirect draw: the processor never knows the count.
 
-struct PushBlock
+struct CullMeshletsPush
 {
     uint scene;
     uint views;
@@ -20,7 +20,8 @@ struct PushBlock
     uint reserved2;
 };
 
-#include "bindings.slang"
+#define T3DD_PUSH_BLOCK CullMeshletsPush
+#include "words.slang"
 #include "placement.slang"
 #include "view.slang"
 #include "mesh.slang"
@@ -41,7 +42,7 @@ groupshared uint group_rejected;
 [numthreads(GROUP_THREADS, 1, 1)]
 void cull_meshlets(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    uint* counts = counts_at(push.counts, group.z);
+    Words counts = counts_at(push.counts, group.z);
     uint rank = rank_of(group, AXIS_GROUPS);
     if (rank >= counts[COUNT_INSTANCES_KEPT])
     {
@@ -54,11 +55,11 @@ void cull_meshlets(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     }
     GroupMemoryBarrierWithGroupSync();
 
-    uint* view = view_at(push.views, group.z);
+    Words view = view_at(push.views, group.z);
     SeenInstance seen = read_seen(instances_at(push.instances, group.z * push.instance_capacity), rank);
     Mesh mesh = mesh_at(scene_at(push.scene), seen.mesh);
     float scale = largest_scale(seen.scale);
-    uint* list = meshlets_at(push.list, group.z * push.meshlet_capacity);
+    Words list = meshlets_at(push.list, group.z * push.meshlet_capacity);
     uint meshlets = mesh.meshlet_count();
     for (uint index = thread; index < meshlets; index += GROUP_THREADS)
     {
@@ -68,8 +69,7 @@ void cull_meshlets(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
             InterlockedAdd(group_rejected, 1);
             continue;
         }
-        uint place;
-        InterlockedAdd(counts[COUNT_MESHLETS_KEPT], 1, place);
+        uint place = counts.add(COUNT_MESHLETS_KEPT, 1);
         // Past the capacity, the meshlet is counted and not drawn.
         if (place < push.meshlet_capacity)
         {
@@ -82,9 +82,9 @@ void cull_meshlets(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
     if (thread == 0)
     {
-        InterlockedAdd(counts[COUNT_MESHLETS_TESTED], meshlets);
-        InterlockedAdd(counts[COUNT_MESHLETS_FRUSTUM], group_rejected);
-        InterlockedAdd(counts[COUNT_TRIANGLES], group_kept_triangles);
+        counts.add(COUNT_MESHLETS_TESTED, meshlets);
+        counts.add(COUNT_MESHLETS_FRUSTUM, group_rejected);
+        counts.add(COUNT_TRIANGLES, group_kept_triangles);
     }
 }
 
@@ -94,11 +94,11 @@ void cull_meshlets(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 [numthreads(1, 1, 1)]
 void write_draw(uint3 group : SV_GroupID)
 {
-    uint* counts = counts_at(push.counts, group.x);
+    Words counts = counts_at(push.counts, group.x);
     uint kept = counts[COUNT_MESHLETS_KEPT];
     uint drawn = min(kept, push.meshlet_capacity);
     counts[COUNT_MESHLETS_OVERFLOW] = kept - drawn;
-    uint* arguments = buffer_of(push.arguments) + group.x * DRAW_WORDS;
+    Words arguments = buffer_of(push.arguments).from(group.x * DRAW_WORDS);
     arguments[0] = push.max_triangles * CORNERS;
     arguments[1] = drawn;
     arguments[2] = 0;

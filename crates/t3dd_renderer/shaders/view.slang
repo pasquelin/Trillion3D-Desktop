@@ -42,27 +42,27 @@ static const uint TRIANGLE_BITS = 7;
 static const uint TRIANGLE_MASK = (1 << TRIANGLE_BITS) - 1;
 
 // The constants of the view of rank `view`.
-uint* view_at(uint place, uint view)
+Words view_at(uint place, uint view)
 {
-    return buffer_of(place) + view * VIEW_WORDS;
+    return buffer_of(place).from(view * VIEW_WORDS);
 }
 
 // The counts of the view of rank `view`.
-uint* counts_at(uint place, uint view)
+Words counts_at(uint place, uint view)
 {
-    return buffer_of(place) + view * COUNT_WORDS;
+    return buffer_of(place).from(view * COUNT_WORDS);
 }
 
 // The list of the visible instances, from the place `first`: the first one of a view.
-uint* instances_at(uint place, uint first)
+Words instances_at(uint place, uint first)
 {
-    return buffer_of(place) + first * VISIBLE_INSTANCE_WORDS;
+    return buffer_of(place).from(first * VISIBLE_INSTANCE_WORDS);
 }
 
 // The list of the visible meshlets, from the place `first`: the first one of a view.
-uint* meshlets_at(uint place, uint first)
+Words meshlets_at(uint place, uint first)
 {
-    return buffer_of(place) + first * VISIBLE_MESHLET_WORDS;
+    return buffer_of(place).from(first * VISIBLE_MESHLET_WORDS);
 }
 
 // An instance a view keeps, placed relative to its camera.
@@ -87,7 +87,7 @@ struct SeenInstance
     }
 };
 
-SeenInstance read_seen(uint* list, uint rank)
+SeenInstance read_seen(Words list, uint rank)
 {
     uint at = rank * VISIBLE_INSTANCE_WORDS;
     SeenInstance seen;
@@ -99,7 +99,7 @@ SeenInstance read_seen(uint* list, uint rank)
     return seen;
 }
 
-void write_seen(uint* list, uint rank, SeenInstance seen)
+void write_seen(Words list, uint rank, SeenInstance seen)
 {
     uint at = rank * VISIBLE_INSTANCE_WORDS;
     write_float4(list, at, seen.rotation);
@@ -111,7 +111,7 @@ void write_seen(uint* list, uint rank, SeenInstance seen)
 
 // Whether the sphere of centre `center`, relative to the camera, and of radius `radius` meets the
 // volume of the view. Never false for a sphere a pixel shows.
-bool meets_view(uint* view, float3 center, float radius)
+bool meets_view(Words view, float3 center, float radius)
 {
     for (uint plane = 0; plane < SIDE_PLANES; plane++)
     {

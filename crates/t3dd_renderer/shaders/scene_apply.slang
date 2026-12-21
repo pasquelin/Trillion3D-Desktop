@@ -7,7 +7,7 @@
 // The records are read in the buffer `records`, from the word `records_word`: the upload ring where
 // the memory is shared, `step_records` elsewhere.
 
-struct PushBlock
+struct SceneApplyPush
 {
     uint scene;
     uint records;
@@ -19,7 +19,8 @@ struct PushBlock
     uint reserved2;
 };
 
-#include "bindings.slang"
+#define T3DD_PUSH_BLOCK SceneApplyPush
+#include "words.slang"
 #include "placement.slang"
 
 // Fixed (format): the threads of a group, one per record.
@@ -38,7 +39,7 @@ void apply_moves(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     {
         return;
     }
-    uint* moves = buffer_of(push.records);
+    Words moves = buffer_of(push.records);
     uint at = push.records_word + rank * MOVE_WORDS;
     Scene scene = scene_at(push.scene);
     uint from = moves[at];
@@ -59,7 +60,7 @@ void apply_steps(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     {
         return;
     }
-    uint* records = buffer_of(push.records);
+    Words records = buffer_of(push.records);
     uint at = push.records_word + rank * TRANSFORM_WORDS;
     Scene scene = scene_at(push.scene);
     // An entity the render does not hold is passed.

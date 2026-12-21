@@ -4,7 +4,7 @@
 // the count of its meshlet gets a position no pixel is in. The target is empty where the depth is
 // zero.
 
-struct PushBlock
+struct RasterPush
 {
     uint scene;
     uint views;
@@ -16,7 +16,8 @@ struct PushBlock
     uint reserved;
 };
 
-#include "bindings.slang"
+#define T3DD_PUSH_BLOCK RasterPush
+#include "words.slang"
 #include "placement.slang"
 #include "view.slang"
 #include "mesh.slang"
@@ -30,7 +31,7 @@ struct RasterVertex
 [shader("vertex")]
 RasterVertex raster_vertex(uint vertex : SV_VertexID, uint rank : SV_InstanceID)
 {
-    uint* list = meshlets_at(push.list, push.first_meshlet);
+    Words list = meshlets_at(push.list, push.first_meshlet);
     SeenInstance seen = read_seen(instances_at(push.instances, push.first_instance), list[rank * VISIBLE_MESHLET_WORDS]);
     Mesh mesh = mesh_at(scene_at(push.scene), seen.mesh);
     Meshlet meshlet = meshlet_at(mesh, list[rank * VISIBLE_MESHLET_WORDS + 1]);
@@ -51,7 +52,7 @@ RasterVertex raster_vertex(uint vertex : SV_VertexID, uint rank : SV_InstanceID)
         corner = CORNERS - corner;
     }
     float3 relative = seen.place(corner_position(mesh, meshlet, triangle, corner));
-    uint* view = view_at(push.views, push.view);
+    Words view = view_at(push.views, push.view);
     float4 in_view = float4(
         dot(float3_at(view, VIEW_ROWS), relative),
         dot(float3_at(view, VIEW_ROWS + 4), relative),

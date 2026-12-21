@@ -9,7 +9,7 @@ struct Surface
 };
 
 // The surface of the payload of a pixel that is not empty.
-Surface surface_of(uint payload, Scene scene, uint* instances, uint* list)
+Surface surface_of(uint payload, Scene scene, Words instances, Words list)
 {
     uint rank = payload >> TRIANGLE_BITS;
     uint triangle = payload & TRIANGLE_MASK;
