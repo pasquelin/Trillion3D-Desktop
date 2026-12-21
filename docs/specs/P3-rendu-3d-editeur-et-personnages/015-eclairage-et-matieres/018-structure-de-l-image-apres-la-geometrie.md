@@ -34,7 +34,7 @@ avant `024` : sans ses passes, la visibilité vaut 1, dite (§3.29).
 **Calcul asynchrone (Q-9).** Les passes 0 et 2 sont déclarées `async_candidate` : elles ne lisent que
 des tables et des constantes. Le graphe (`012`, `MeasuredPolicy`) les met sur la seconde file seulement si
 la mesure de la paire le montre plus rapide. Sous Metal, la seconde file est `second_queue` ; jamais
-présumé (`gpu.md` ; table des chemins de `032` §3.9).
+présumé (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` ; table des chemins de `032` §3.9).
 
 **Les options ne déplacent rien (Q-10, SHG-F8).** Une option allume ou éteint une passe ; elle ne la
 déplace jamais. Le chemin `split` (défaut) tient la place 5 bis ; le chemin `fused`
@@ -113,7 +113,7 @@ lumières ni des matières. Le champ de classe a 8 bits et les traits 32 : aucun
 (EX-11).
 
 **Le passage `material_classify`.** Un groupe par tuile (`lighting.tile_px`² fils, coupé en sous-groupes
-quand la tuile dépasse le nombre de fils par groupe **lu sur l'appareil** au démarrage, `gpu.md`).
+quand la tuile dépasse le nombre de fils par groupe **lu sur l'appareil** au démarrage, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
 Aucune taille de groupe n'est écrite en dur. Chaque fil lit son pixel dans
 le tampon de visibilité (`014` §3.14), retrouve l'instance par la liste des paquets visibles, puis
 l'identifiant de matière (§3.17), puis les traits et les bits de masques de cette matière (§3.16). Il
@@ -326,7 +326,7 @@ section (`SectionHook::facts`, §4). Sans elle, une vue immobile dont une matiè
 publient leurs faits dans la version de leurs réglages de section, que `014` compte déjà dans
 `settings_version` (« les réglages du rendu et ceux des sections de la vue », `014` §3.17). Un fait qui
 bouge monte cette version : la vue se rallume par le mécanisme existant, et une image est demandée par la
-route de `frame.md` (`ImageRequestHandle::request`). Juste dans tout jeu livré ; le coût en plus (toutes
+route de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (`ImageRequestHandle::request`). Juste dans tout jeu livré ; le coût en plus (toutes
 les passes de la vue tournent, pas seulement les nôtres) est compté (`lighting.status`,
 `facts_by_settings`). Aucun module de diagnostic n'est requis.
 

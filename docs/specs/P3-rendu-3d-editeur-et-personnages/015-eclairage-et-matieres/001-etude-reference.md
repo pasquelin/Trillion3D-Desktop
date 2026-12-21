@@ -7,7 +7,7 @@
 | **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16 ; § 17 ajoutée le 2026-12-05 (DEC-290) ; § 18 ajoutée et valeurs par défaut corrigées le 2026-12-18 (DEC-290) |
 | **Modules de l'app de référence parcourus** | Renderer, Engine (partie matériaux, composants de lumière), RenderCore (table du G-buffer, réglages du modèle de matière en couches de l'app de référence), RHI (configuration des plateformes, lecture ponctuelle), shaders (formules d'éclairage, éclairage stochastique, shading de la géométrie virtualisée, cheveux), configuration livrée des plateformes |
-| **Design associé** | `docs/design/eclairage.md` |
+| **Design associé** | `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md` |
 
 ## 1. Périmètre
 

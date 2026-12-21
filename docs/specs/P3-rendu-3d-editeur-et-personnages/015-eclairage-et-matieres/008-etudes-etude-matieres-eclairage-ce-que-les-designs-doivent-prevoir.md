@@ -6,17 +6,17 @@ Index : [etude-matieres-eclairage.md](005-etudes-etude-matieres-eclairage.md)
 Aucun design de P3 ni de P3 n'est encore écrit pour ces sujets : ce qui suit va à leurs
 architectes comme conditions d'entrée.
 
-- **`renderer.md` (P3)** : scène GPU à identifiant stable et deltas à l'instance ; culling GPU en
+- **`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` (P3)** : scène GPU à identifiant stable et deltas à l'instance ; culling GPU en
   deux passes sans lecture en retard ; description de vue commune ; visibility buffer 64 bits avec
   plan B ; classe de complexité par tuile ; **la frame réserve la place des cheveux (tampon de
   couches), de l'eau, du verre et du brouillard local** (DEC-065).
-- **`eclairage.md` (P3)** : contrat OpenPBR + surensemble ; multi-diffusion et four blanc ;
+- **`docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md` (P3)** : contrat OpenPBR + surensemble ; multi-diffusion et four blanc ;
   identifiant de matière 32 bits ; grille unique (opaque, translucide, décalques, brouillard) ;
   arbre au-delà d'un seuil ; LTC ; **aucun réservoir de choix de lumière conservé** (DEC-149) ; table
   de 2.15.
-- **`niveaux-de-rendu.md` (P3)** : les cinq paliers de 2.15 comme départ ; bornes de brins,
+- **`docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` (P3)** : les cinq paliers de 2.15 comme départ ; bornes de brins,
   échantillons de peau, mode d'OIT en réglages (règle n° 4).
-- **`image-finale.md` (P3)** : OIT par palier, interaction avec l'upscaler, brouillard local sur
+- **`docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` (P3)** : OIT par palier, interaction avec l'upscaler, brouillard local sur
   le volume partagé, ordre eau/translucide (CL-14).
 - **P3** : aperçu de matière ; import OpenPBR à prévoir. **P4** : cuisson des brins (ordre
   aléatoire, bornes), cartes dérivées, tables de matière, décalques cuits. **P6** : simulation des
@@ -81,7 +81,7 @@ qualité d'abord.
   chantier propre (question 1).
 - **`docs/regles/03-techniques-de-pointe/00-sommaire.md`** : au verrouillage, y inscrire les dix
   recommandations avec chantier et banc.
-- **`etude-brevets-lumiere.md`** : ajouter à « à faire confirmer » US 9,659,404 (Disney), les
+- **`docs/specs/P10-rendu-avance/022-eclairage-global/002-etudes-etude-brevets-lumiere.md`** : ajouter à « à faire confirmer » US 9,659,404 (Disney), les
   tirages par tuile à réservoir, puis OIT, modèles de cheveux, sheen.
 
 ## 8. Questions pour le mainteneur (recommandation en premier)
@@ -141,7 +141,7 @@ qualité d'abord.
   https://www.advances.realtimerendering.com/s2025/content/AVBOIT_SIG2025_MDROBOT-final.pdf ;
   Hillaire : https://www.ea.com/frostbite/news/physically-based-unified-volumetric-rendering-in-frostbite
 - FLIP : https://github.com/NVlabs/flip ; capacités de Metal : https://developer.apple.com/metal/capabilities/
-- Dépôt : `etude-rendu.md`, `etude-brevets-lumiere.md`, les deux specs, `P3-renderer.md`,
+- Dépôt : `etude-rendu.md`, `docs/specs/P10-rendu-avance/022-eclairage-global/002-etudes-etude-brevets-lumiere.md`, les deux specs, `P3-renderer.md`,
   `P3-image-complete.md`.
 
 ## 10. Ce qui n'est pas vérifié

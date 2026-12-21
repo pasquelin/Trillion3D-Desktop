@@ -96,7 +96,7 @@ faire en demi-flottants ; elle ne s'allume que si B4 montre l'écart sous `mater
 
 **Une table unique**, indexée par l'identifiant de matière de 32 bits (`MaterialId`, poignée
 générationnelle côté processeur ; seul l'indice va sur la carte). Elle vit dans un tampon à plages de
-`gpu.md` (`RangeBuffer`), en blocs de `material.table.block_records` enregistrements, grandi au point de
+`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (`RangeBuffer`), en blocs de `material.table.block_records` enregistrements, grandi au point de
 service. L'enregistrement 0 est la **matière neutre** (gris 0,5, `standard`), jamais rendue.
 
 **L'enregistrement** (`MaterialRecord`, 128 octets, 32 mots, généré d'une source Slang) :
