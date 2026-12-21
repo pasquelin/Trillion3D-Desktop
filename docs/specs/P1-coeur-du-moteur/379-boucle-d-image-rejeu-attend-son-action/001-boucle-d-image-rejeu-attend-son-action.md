@@ -50,6 +50,28 @@ Lot `lot/frame-rejeu-attend-son-action`, parti de `lot/commandes-rejeu-date-par-
 | `a_track_held_for_a_replay_allocates_nothing` | sans coupe : la piste n'est pas tenue |
 | `a_lot_cut_short_plans_its_steps_left_no_more` | pas non joués gardés : 5 au lieu de 4 |
 
+**Relecture complète.** Elle a trouvé et corrigé sept défauts :
+
+| Défaut | Correction |
+|--------|------------|
+| 1. La fin d'une pause ne tenait pas la piste : un lot parti ouvrait le pas de la ligne suivante. | Le tour de la fin de pause tient la piste au pas 0, puis compte la pause jusqu'au premier pas non planifié. |
+| 2. Une piste tenue n'envoyait pas les appels de sa table. | Elle les envoie dans un lot sans pas, comme une piste en pause. |
+| 3. Un lot joué en entier gardait l'attente notée : une tenue plus tard au même pas n'attendait pas sa borne. | Le lot entier oublie l'attente notée. |
+| 4. Une tenue survivait à la fermeture et à la réouverture d'une table. | La réouverture retire la tenue ; une table fermée la relâche. |
+| 5. Après une pause, la ligne principale suivante tombait dans les pas d'un lot parti quand la ligne d'après la pause était d'une autre piste ; une attente tenue ne finissait pas à une coupe faite à un autre pas. | La pause compte jusqu'à la prochaine ligne principale, quelle que soit la piste de la ligne suivante ; une coupe à un autre pas finit l'attente. |
+| 6. Une pause finie dans la boucle du tour de `script.run` n'avait ni sa tenue au pas 0 ni son `submit_due` : la ligne suivante attendait un tour de plus. | La tenue au pas 0 précède chaque `submit_due` ; la boucle continue tant qu'une pause finie attend. |
+| 7. Après une pause, la recherche de la prochaine ligne principale relisait toutes les lignes. | Elle part de `hold_from`, où `main_hold` cherche : chaque ligne est relue une fois au plus. |
+
+Les corrections 6 et 7 ont eu leur propre relecture complète : aucun défaut trouvé. Elle a seulement précisé la doc de `ScriptRun::starts_now`.
+
+Essais ajoutés pendant la relecture, chacun vu en échec sans sa correction :
+
+| Essai | Échec vu sans la correction |
+|-------|-----------------------------|
+| `an_end_inside_the_turn_gives_the_line_after_it_in_that_turn` (`crates/t3dd_command/src/tests/started_record.rs`) | boucle du tour arrêtée aux mêmes pas : valeur 0 au lieu de 1 après le pas qui suit le tour |
+
+Cet essai passe par `script.run`. Un exécuteur de travaux d'essai finit `gi.check` dès qu'il le reçoit : la fin du travail arrive ainsi pendant le tour du rejeu.
+
 Les essais des commandes sont dans `crates/t3dd_command/src/tests/replay_hold.rs`, ceux de la boucle dans `crates/t3dd_frame/tests/l6b_cases/replay_hold.rs`. Aucun essai neuf ne lit l'horloge réelle.
 
 **Contrôles passés** : `tools/check.sh fmt clippy conformity hardcoded` ; `cargo test` de `t3dd_command`, `t3dd_frame` et `t3dd_engine` ; l'essai `declared_names` de `t3dd_editor` ; l'essai `replay` de `examples/p1-simulation` (8 sur 8). Le contrôle complet reste à faire.
