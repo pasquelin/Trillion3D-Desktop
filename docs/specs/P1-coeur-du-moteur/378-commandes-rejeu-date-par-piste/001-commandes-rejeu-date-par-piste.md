@@ -33,7 +33,7 @@ Lot `lot/commandes-rejeu-date-par-piste`, parti de `develop` `733ed7e7d` (2026-1
 2. Une ligne d'une piste fermée part tout de suite, sans date : la porte lui répond, comme avant.
 3. Les lignes partent dans l'ordre du script, quelle que soit leur piste.
 4. Le pas où arrive la réponse qui finit une pause se lit, pour une autre piste, quand le rejeu ramasse cette réponse.
-5. Comportement de l'app de référence : elle rejoue un monde sur sa propre horloge, et chaque monde ouvert a la sienne. La personne voit donc chaque piste rejouée à ses propres pas.
+5. Comportement de l'app de référence, vérifié dans son source à la relecture : chaque monde ouvert porte son propre lecteur de rejeu. Le temps de ce rejeu avance du temps écoulé de ce monde, à chacun de ses pas. Il s'arrête quand ce monde est en pause. Elle compte en secondes, pas en pas. La personne voit donc chaque piste rejouée à son propre rythme ; ce lot le fait sur les pas de chaque piste.
 
 **Essais** (`crates/t3dd_command/src/tests/replay_steps.rs`), chacun vu en échec sans le code :
 
@@ -45,7 +45,7 @@ Lot `lot/commandes-rejeu-date-par-piste`, parti de `develop` `733ed7e7d` (2026-1
 | `a_line_after_a_pause_of_another_track_is_given` | le rejeu attend sans fin |
 | `a_global_line_naming_another_track_is_paced_by_the_main_track` | vu en échec en retirant seulement la règle des commandes `global` : la ligne ne part jamais |
 
-L'essai `a_line_of_another_track_takes_the_next_step_of_its_track` est remplacé par le premier : il tenait l'ancien comportement. L'essai `a_replay_without_a_game_action_owes_no_mark` vérifie qu'un rejeu de la seule piste principale n'alloue aucune place de piste (`paces`). Aucun essai ne lit l'horloge réelle.
+L'essai `a_replay_asleep_on_a_track_that_closes_ends`, ajouté à la relecture, tient une piste fermée pendant que le rejeu dort jusqu'à son pas : la fermeture réveille le travail, sa ligne part tout de suite et le rejeu finit. Aucun code ne change pour lui : il garde ce cas. L'essai `a_line_of_another_track_takes_the_next_step_of_its_track` est remplacé par le premier : il tenait l'ancien comportement. L'essai `a_replay_without_a_game_action_owes_no_mark` vérifie qu'un rejeu de la seule piste principale n'alloue aucune place de piste (`paces`). Aucun essai ne lit l'horloge réelle.
 
 **Mémoire.** La liste des pistes est allouée une fois, au premier tour, et seulement si une ligne est réglée par une autre piste que la principale. Ensuite, aucun tour du rejeu n'alloue pour elle. `script.run` est un travail, pas un système de l'image.
 

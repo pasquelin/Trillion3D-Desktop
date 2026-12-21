@@ -343,6 +343,43 @@ fn a_line_after_a_pause_of_another_track_is_given() -> Outcome {
     Ok(())
 }
 
+/// The track that paces the next line closes while the replay sleeps until its step: the replay
+/// wakes at the closing, with no step of any track, its line is given at once and answered by
+/// the gate, and the replay ends: it never waits for ever on a step that no track will play.
+#[test]
+fn a_replay_asleep_on_a_track_that_closes_ends() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let mut other = Track::open(&registry, OTHER)?;
+    let line = |value: u64, tick: u64| {
+        format!(r#"{{"call":"demo.set","args":{{"value":{value}}},"track":1,"tick":{tick}}}"#)
+    };
+    let script = script_text(&[&line(3, 0), &line(5, SET_AT)]);
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    // The first line applied: the replay sleeps until the step before the second on `OTHER`.
+    while other.world.value != 3 {
+        runner.run_once(&registry);
+        main.step(&registry);
+        other.step(&registry);
+        if other.tick > SET_AT {
+            return Err("the first line is not applied".into());
+        }
+    }
+    runner.run_once(&registry);
+    assert_eq!(runner.run_once(&registry), 0, "the replay sleeps");
+    assert!(registry.close_track(OTHER));
+    let mut answers = KeptAnswers::default();
+    for _ in 0..ROUNDS {
+        runner.run_once(&registry);
+        if answers.take_final(&registry, pending.invocation).is_some() {
+            return Ok(());
+        }
+    }
+    Err("the replay waits for ever on a track closed".into())
+}
+
 /// A pause recorded at a step, the line after it one step later, replayed on a track whose pause
 /// comes by a pass that opens no step: no step comes any more, and the replay ends all the same.
 /// Fault posed: the step the pause was said at left out of `ScriptRun::step_now` → the line after
