@@ -212,6 +212,12 @@ pub struct OutputShared {
     /// The runs of a node of the module seen on another thread than `nodes_on`, for the tests.
     #[cfg(test)]
     pub(crate) nodes_elsewhere: AtomicU64,
+    /// Whether the allocations of the head of each image are counted, for the tests.
+    #[cfg(test)]
+    pub(crate) head_measured: AtomicBool,
+    /// Those counted, for the tests.
+    #[cfg(test)]
+    pub(crate) head_allocations: AtomicU64,
 }
 
 /// What goes wrong in a read of the capabilities, for the tests.
@@ -303,6 +309,10 @@ impl OutputShared {
             nodes_on: OnceLock::new(),
             #[cfg(test)]
             nodes_elsewhere: AtomicU64::new(0),
+            #[cfg(test)]
+            head_measured: AtomicBool::new(false),
+            #[cfg(test)]
+            head_allocations: AtomicU64::new(0),
             #[cfg(test)]
             form_image: Mutex::new(None),
         };
@@ -707,6 +717,19 @@ impl OutputShared {
             self.rereads.load(Ordering::Relaxed),
             self.capability_changes.load(Ordering::Relaxed),
         )
+    }
+
+    /// What `head`, the work of the head of an image, gives, its allocations counted while
+    /// `head_measured`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn measuring<R>(&self, head: impl FnOnce() -> R) -> R {
+        if !self.head_measured.load(Ordering::Acquire) {
+            return head();
+        }
+        let mut given = None;
+        let counted = t3dd_base::test_support::allocations_of!(|| given = Some(head()));
+        self.head_allocations.fetch_add(counted, Ordering::AcqRel);
+        given.unwrap_or_else(|| panic!("the head ran"))
     }
 
     /// Its shared state, the service of the module asked through `service` when the output must

@@ -152,10 +152,10 @@ impl RootTask {
     /// `present.consumer_panicked`: nothing after the head runs, the image is lost.
     fn root(&self, input: Option<&mut ImageInput>) -> Result<(), TaskFault> {
         if let Some(input) = input {
-            input.apply_settings();
-            self.shared.image.store(input.image.0, Ordering::Relaxed);
-            let instant = input.place_image();
-            self.feed(input, instant)?;
+            #[cfg(test)]
+            self.shared.measuring(|| self.place_and_feed(input))?;
+            #[cfg(not(test))]
+            self.place_and_feed(input)?;
         }
         #[cfg(test)]
         self.shared.note_node_thread();
@@ -165,6 +165,18 @@ impl RootTask {
             watch.most.fetch_max(out, Ordering::AcqRel);
         }
         Ok(())
+    }
+
+    /// The settings of the stage applied, the image noted, its instant placed, its consumers fed.
+    ///
+    /// # Errors
+    ///
+    /// As `root`.
+    fn place_and_feed(&self, input: &mut ImageInput) -> Result<(), TaskFault> {
+        input.apply_settings();
+        self.shared.image.store(input.image.0, Ordering::Relaxed);
+        let instant = input.place_image();
+        self.feed(input, instant)
     }
 
     /// Feeds the consumers of the image of `input` at `instant`. The panic of one ends here: let
