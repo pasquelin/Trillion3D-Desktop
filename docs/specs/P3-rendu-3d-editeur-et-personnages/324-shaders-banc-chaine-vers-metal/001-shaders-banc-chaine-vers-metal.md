@@ -2,7 +2,7 @@
 
 - **Famille** : P3
 - **État** : PAS FAIT
-- **Ce que c'est** : le choix mesuré de la chaîne vers Metal, parmi les chaînes admises
+- **Ce que c'est** : la comparaison mesurée, sans GPU, des chaînes vers Metal admises (choix du mainteneur, 2026-12-21)
 
 ## La ligne du plan, telle qu'écrite
 

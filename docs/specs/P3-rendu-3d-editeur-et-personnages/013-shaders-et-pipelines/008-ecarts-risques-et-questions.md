@@ -20,7 +20,7 @@ Index : [Sommaire et validation](001-shaders-et-pipelines-sommaire-et-validation
 
 | Risque | Ce qui le lève |
 |--------|----------------|
-| Le Metal de Slang est « expérimental » | B-GPU-8 compare les chaînes admises (trois, la quatrième après la question 7) avant `shader-build-L1` |
+| Le Metal de Slang est « expérimental » | B-GPU-8 compare sans GPU les chaînes admises (trois, la quatrième après la question 7) ; `shader-build-L1` mesure leur vitesse sur le GPU et choisit (choix du mainteneur, 2026-12-21) |
 | La variante à branchements dépasse la période (× 4,6 sur l'exemple d'Apple) | elle ne sert qu'au cas imprévu, compté ; bancs de C-6 et C-10 invalides s'il en reste (§1) |
 | La première porte d'un très grand jeu est longue (tout l'inventaire, au défaut) | ordre « le plus long d'abord », archives et cache du pilote ; mesuré à froid et avec cache ; la question 1 si le mainteneur veut une autre lecture |
 | Les créations d'avance pendant le jeu tiennent un worker de service (lecture (a)) | plafond et budget par seconde, C-6 mesuré |
@@ -76,7 +76,7 @@ chaîne (4) du banc attendent (question 7), le lot `shader-rust` ne part pas (qu
 2. **(à l'agent qui conduit) Un cas imprévu après le chargement.** (a) **Recommandé** : variante à branchements tout de suite,
    spécialisée au chargement suivant ; (b) spécialisée en fond tout de suite (comme Godot ; une
    création après le chargement, qui ferait bouger C-3) ; (c) sauter le dessin.
-3. **(à l'agent qui conduit) La chaîne de Metal.** (a) **Recommandé** : la trancher par B-GPU-8 entre quatre (`slangc` vers
+3. **(à l'agent qui conduit) La chaîne de Metal.** (a) **Recommandé** : la choisir à la ligne 235 (choix du mainteneur, 2026-12-21), après la comparaison de B-GPU-8, entre quatre (`slangc` vers
    `metallib` directement, par MSL, par SPIR-V, par DXIL et le convertisseur d'Apple), n'en garder
    qu'une ; la quatrième attend la question 7 et la lecture de la licence du convertisseur : le banc
    la dit « non mesurée », et le choix se fait entre les trois mesurées, sans conclure contre elle ;

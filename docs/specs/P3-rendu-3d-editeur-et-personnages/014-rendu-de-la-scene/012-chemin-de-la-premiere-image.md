@@ -17,7 +17,7 @@ démonstration.
 dont les outils sont de licence admise ou déjà sur la machine : `slangc` (Slang vers `metallib` direct,
 et vers MSL), `spirv-cross` (SPIR-V vers MSL), et `metal` et `metallib` de Xcode. Les chaînes par DXC et
 par le convertisseur d'Apple (DXIL vers Metal) **attendent le mainteneur** (téléchargement et lecture de
-leurs licences, T-GPU-14) ; le banc les déclare « non mesurées », sans conclure contre elles.
+leurs licences, T-GPU-14) ; le banc les déclare « non mesurées », sans conclure contre elles. Le banc ne choisit pas la chaîne : elle se choisit à la ligne 235, après la mesure sur le GPU (choix du mainteneur, 2026-12-21).
 
 **Ordre 0 : ce qui doit être écrit ou validé, et son état réel le 2026-12-14.**
 
@@ -44,7 +44,7 @@ shaders) et `shader-build-L1` (la chaîne Slang vers trois API) ; les autres son
 | 1 | `metal-pont-dessin` | `gpu.md` (G-R2) | la frontière Metal qui sait dessiner et calculer, tables d'arguments et contrôle des accès compris | G-R2 validé ; une place de frontière (DEC-242) | oui |
 | 1 | `gpu-L7` | `gpu.md` | les portées de temps de la carte | `gpu-L3` (fusionné) | oui |
 | 1 | `frame-consommateurs` | `frame.md` (F-R1, F-R3) | les mouvements des objets lus par le rendu, sans copie | F-R1, F-R3 validés | oui |
-| 1 | `bench-prep-shaders-metal` | `shaders-et-pipelines.md` (B-GPU-8) | le choix mesuré de la chaîne vers Metal, parmi les chaînes admises | un agent de mesures ; la chaîne (4), par DXC, attend la question 7 | oui, tout de suite |
+| 1 | `bench-prep-shaders-metal` | `shaders-et-pipelines.md` (B-GPU-8) | la comparaison mesurée, sans GPU, des chaînes vers Metal admises (choix du mainteneur, 2026-12-21) | un agent de mesures ; la chaîne (4), par DXC, attend la question 7 | oui, tout de suite |
 | 1 | `graphe-L1` | `render-graph.md` (VALIDÉ) | les passes déclarées, la liste des pipelines de chaque forme | lancé ; **fusion permise** (DEC-318) | oui |
 | 1 | `core-travail-de-fond` | `core.md` (§15.84) | le travail de fond d'un module (lecture des paquets de shaders, tables refaites) ; le champ `indivisible` d'un travail | l'amendement 86 validé | oui |
 | 1 | `core-lancements-ponctuels` | `core.md` (§15.88, partie B) | les compilateurs lancés sans attente, arbres arrêtés ; une seule recherche d'un programme dans le chemin | l'amendement 90 validé | oui |

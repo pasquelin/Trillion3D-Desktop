@@ -80,8 +80,8 @@ conformité. Il tranche aussi cinq des huit choix du §13.4 (2, 3, 4, 6 et 8), c
   mais absente de la liste blanche.
 
 **Les lots** (§14) : neuf lots de ce design (dont un seulement si la question 1 est tranchée (a)),
-plus un banc qui peut partir tout de suite (`bench-prep-shaders-metal`, B-GPU-8 : le choix mesuré
-de la chaîne vers Metal, parmi les chaînes dont l'outil est admis). Sur le chemin de la première image
+plus un banc qui peut partir tout de suite (`bench-prep-shaders-metal`, B-GPU-8 : la comparaison
+mesurée, sans GPU, des chaînes vers Metal dont l'outil est admis ; la chaîne se choisit à la ligne 235, choix du mainteneur du 2026-12-21). Sur le chemin de la première image
 3D (DEC-316, §14.1 de `renderer.md`) : `gpu-L6` (les types d'un pipeline), puis `shader-L1` (le
 module du jeu), puis `shader-build-L1` (la chaîne Slang ; sa part vers Direct3D 12 attend la
 question 7). Ils partent dès la validation de ce design par l'agent qui conduit.
@@ -171,7 +171,7 @@ correction de l'inventaire), et l'éditeur montre le cas pour que l'auteur le d�
 | EX-13 une seule source pour préparer et dessiner | spec §14 | §3.5, §3.9 |
 | EX-14 création Metal hors de tout fil critique, durée mesurée | spec §14 | §3.8 (compilateur de Metal 4 asynchrone ; sous Metal 3, création par fonction de fin et compilation concurrente maximale, demande G-S8) ; durée dans `gpu.pipeline.list` (§9) |
 | EX-15 cache alimentable hors ligne, invalidation signalée | spec §14 | §3.10 ; `shader.cache_invalidated` |
-| EX-16 une chaîne par plateforme, table des capacités | spec §14 | §3.3 (une seule chaîne de Metal reste après B-GPU-8) |
+| EX-16 une chaîne par plateforme, table des capacités | spec §14 | §3.3 (une seule chaîne de Metal reste après la ligne 235, choix du mainteneur du 2026-12-21) |
 | EX-17 compilation sur l'appareil = développement seulement | spec §14 | §3.12 |
 | EX-18 disposition générée d'une source, empreinte comparée | spec §14 | §3.7 |
 | EX-19 budget par shader et par matière, dépassement = échec | spec §14 | §3.5 |
@@ -334,7 +334,7 @@ correction de l'inventaire), et l'éditeur montre le cas pour que l'auteur le d�
 | SHD-F14 | archive produite à la préparation | B-GPU-7 |
 | SHD-F15 | aucune heuristique | revue |
 | SHD-F16 | aucun collecteur ; refus nommé d'un écart | `target_mismatch_is_refused_at_graph_compile` |
-| SHD-F17 | une seule chaîne de Metal après B-GPU-8 | `shader_build.status` |
+| SHD-F17 | une seule chaîne de Metal après la ligne 235 (choix du mainteneur, 2026-12-21) | `shader_build.status` |
 | SHD-F18 | budgets, échec nommé, coût d'un axe | `budget_exceeded_fails_the_build`, `new_axis_reports_its_cost` |
 | SHD-F19 | aucune purge en bloc | revue de `gpu.md` |
 | SHD-F20 | axe « constante » sur Vulkan et Metal, développé sous Direct3D 12 | `bench/shader-variantes` |
@@ -464,7 +464,7 @@ blanche de `deny.toml` ; DXIL est produit par DXC appelé par `slangc`.
 `slang`, `minislang`) ; toutes passent par une liaison C, donc `unsafe`. La projection en mémoire est
 écartée pour la même raison. Bibliothèques tierces à `unsafe` interne : `rkyv` (accès vérifié),
 `blake3` (par `t3dd_collections`), `ed25519-compact`, déjà admises. **B-GPU-8 mesure sans `unsafe` neuf** : les temps de
-compilation par lancement des outils ; la vitesse sur la carte par l'interface sûre de
+compilation par lancement des outils ; la vitesse sur la carte n'y est pas mesurée : elle se mesure à la ligne 235 (choix du mainteneur, 2026-12-21), par l'interface sûre de
 `t3dd_metal_bridge`, crate-frontière déjà inscrite.
 
 ## 11. Alternatives rejetées

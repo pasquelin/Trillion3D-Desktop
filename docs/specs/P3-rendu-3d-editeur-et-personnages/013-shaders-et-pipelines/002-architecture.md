@@ -58,7 +58,7 @@ Tout ce qui suit la compilation ne voit que cette forme.
 
 | Langage | Front end (processus lancé à part) | Vers Vulkan | Vers Direct3D 12 | Vers Metal |
 |---------|------------------------------------|-------------|------------------|------------|
-| Slang (moteur, défaut d'un projet) | `slangc` | SPIR-V direct | DXIL par DXC, appelé par `slangc` (validateur interne de DXC) | la chaîne retenue par B-GPU-8 (§3.3) |
+| Slang (moteur, défaut d'un projet) | `slangc` | SPIR-V direct | DXIL par DXC, appelé par `slangc` (validateur interne de DXC) | la chaîne choisie après la ligne 235 (§3.3 ; choix du mainteneur, 2026-12-21) |
 | Rust (option d'un projet) | `cargo gpu` (rust-gpu), dans l'outil isolé | SPIR-V direct | SPIR-V → HLSL (`spirv-cross`) → DXIL (DXC) | SPIR-V → MSL (`spirv-cross`) → bibliothèque Metal (outils d'Apple) |
 
 **Une chaîne par langage et par API** : EX-16 visait la double chaîne de Metal de l'app de référence pour un même
