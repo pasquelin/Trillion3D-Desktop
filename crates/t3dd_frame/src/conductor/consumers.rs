@@ -477,19 +477,19 @@ impl ConsumerEntry {
             };
             steps = steps.saturating_add(slot.ticks());
             let had = took_before(slot, &self.taking);
+            let skip = t3dd_base::saturated_u32(had);
             // The steps its key took already: their numbers only, then the others as any slot.
             let lent_from = (had > 0).then(|| {
                 let from = scratch.lend_steps(slot);
                 scratch.entries.push(FeedEntry::Already {
                     track: slot.track(),
-                    steps: (from, from.saturating_add(t3dd_base::saturated_u32(had))),
+                    steps: (from, from.saturating_add(skip)),
                 });
                 from
             });
             if had >= slot.step_index().len() {
                 continue;
             }
-            let skip = t3dd_base::saturated_u32(had);
             match reserve.take_for(slot, &self.taking) {
                 Ok(mut package) => {
                     if let Some(from) = lent_from {

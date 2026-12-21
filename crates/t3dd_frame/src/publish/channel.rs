@@ -735,7 +735,7 @@ impl SlotChannels {
             }
             let mut marks = kept.marks();
             marks.forget_step(step);
-            kept.had = marks.had;
+            kept.mark(marks);
         }
         self.closed = self.closed.saturating_sub(1);
     }

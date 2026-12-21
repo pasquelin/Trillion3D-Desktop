@@ -1850,6 +1850,14 @@ impl SlotPublication {
         }
     }
 
+    /// Takes `marks` as those of the family of the transforms.
+    #[inline]
+    fn mark_transforms(&mut self, marks: Marks) {
+        self.transforms_taken_by = marks.taken_by;
+        self.transforms_lent_to = marks.lent_to;
+        self.transforms_had = marks.had;
+    }
+
     /// What the key `key` had of the family of the transforms of this slot, taken or lent: the
     /// steps from the first, none for every one (`Marks::had_by`); none when it had nothing.
     #[inline]
@@ -2067,10 +2075,11 @@ impl SlotPublication {
     /// slots join, whatever consumers took them (`frame.md` amendment 38 point 14 (c)). Off the
     /// steps.
     pub(crate) fn join(&mut self, newer: &mut Self, room: &mut PublicationRoom, held: u32) {
-        let joined = Marks::joined(self.transforms_marks(), newer.transforms_marks(), held);
-        self.transforms_taken_by = joined.taken_by;
-        self.transforms_lent_to = joined.lent_to;
-        self.transforms_had = joined.had;
+        self.mark_transforms(Marks::joined(
+            self.transforms_marks(),
+            newer.transforms_marks(),
+            held,
+        ));
         self.channels
             .join_marks(&newer.channels, held, |key| newer.had_by_key(key));
         self.transforms
@@ -2134,7 +2143,7 @@ impl SlotPublication {
         self.channels.forget_step(step);
         let mut marks = self.transforms_marks();
         marks.forget_step(step);
-        self.transforms_had = marks.had;
+        self.mark_transforms(marks);
     }
 
     /// Starts again empty, when a lot of steps takes a free slot: the lanes kept with their
@@ -2150,9 +2159,7 @@ impl SlotPublication {
         self.through = None;
         self.noted = None;
         self.real = None;
-        self.transforms_taken_by = 0;
-        self.transforms_lent_to = 0;
-        self.transforms_had = None;
+        self.mark_transforms(Marks::default());
         self.channels.restart();
         self.settings.restart();
     }
