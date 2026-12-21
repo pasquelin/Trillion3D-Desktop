@@ -1159,7 +1159,7 @@ fn a_step_that_never_ends_says_what_it_leaves() -> Outcome {
     ));
     // An edit that asks to run again for ever, as a step of a batch, all or nothing or not.
     for (place, phrase) in [
-        (StepPlace::AtomicBatch, "every step it applied is put back"),
+        (StepPlace::AtomicBatch, "it undoes every step it applied"),
         (StepPlace::Batch, "the steps before it stay applied"),
     ] {
         let (outcome, _) = crate::batch::run_while_asked(

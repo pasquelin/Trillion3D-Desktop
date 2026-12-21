@@ -252,9 +252,9 @@ pub(crate) enum Aim {
 
 impl Aim {
     /// The aim as the registry stands, for `key` at `address`: a profile is placed in each source
-    /// whose choice, read at that address, of its selector is that profile or one that extends it; chosen by none, it fills no
-    /// place; masked when only a losing choice reaches it, or when the winning choice reaches it
-    /// through a closer profile that gives `key` itself.
+    /// whose choice of its selector, read at that address, is that profile or one that extends
+    /// it; chosen by none, it fills no place; masked when only a losing choice reaches it, or
+    /// when the winning choice reaches it through a closer profile that gives `key` itself.
     #[cfg(feature = "author-files")]
     pub(crate) fn resolved(
         self,

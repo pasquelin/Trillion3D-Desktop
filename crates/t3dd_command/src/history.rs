@@ -1767,7 +1767,7 @@ pub(crate) fn never_ends(most: u32, place: StepPlace) -> CommandError {
             hint = "raise history.max_slices, then call again: the step starts over and goes to its end"
         ),
         StepPlace::AtomicBatch => t3dd_base::message!(
-            "the step still goes on after {most} runs (`history.max_slices`): the batch is all or nothing, so every step it applied is put back",
+            "the step still goes on after {most} runs (`history.max_slices`): the batch is all or nothing, so it undoes every step it applied",
             most = most;
             hint = "raise history.max_slices, then call the batch again; or call this step alone, out of the batch: it goes on over several boundaries"
         ),

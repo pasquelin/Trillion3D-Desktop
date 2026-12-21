@@ -668,16 +668,9 @@ fn a_value_that_waits_in_a_track_written_again_to_the_project_is_said_again() ->
     Ok(())
 }
 
-/// A value of a platform that applies, written again the same by `setting.platform.set` while it
-/// waits for the reload of its resource. Fault seen failing: only a direct entry of the project
-/// said its wait again.
-#[test]
-fn a_value_that_waits_written_again_to_a_platform_is_said_again() {
-    let mut host = Host::new(Start {
-        project: Some(ROOMLESS),
-        room: true,
-        ..Start::default()
-    });
+/// Creates the platform `small`, which applies.
+#[track_caller]
+fn small_platform_applies(host: &mut Host) {
     for (command, args) in [
         (
             PlatformCreateCommand::NAME,
@@ -691,6 +684,19 @@ fn a_value_that_waits_written_again_to_a_platform_is_said_again() {
         let done = host.run(command, args);
         assert_eq!(done.status, Status::Done, "{done:?}");
     }
+}
+
+/// A value of a platform that applies, written again the same by `setting.platform.set` while it
+/// waits for the reload of its resource. Fault seen failing: only a direct entry of the project
+/// said its wait again.
+#[test]
+fn a_value_that_waits_written_again_to_a_platform_is_said_again() {
+    let mut host = Host::new(Start {
+        project: Some(ROOMLESS),
+        room: true,
+        ..Start::default()
+    });
+    small_platform_applies(&mut host);
     the_same_write_says_its_wait_again(
         &mut host,
         PlatformSetCommand::NAME,
@@ -745,7 +751,7 @@ fn a_profile_written_again_under_a_session_value_says_nothing() {
 #[test]
 fn a_value_that_waits_saved_the_same_is_said_again() {
     let set = project_value("room.lots", "9");
-    for to in ["project", "user"] {
+    for to in ["project", "platform", "user"] {
         for keep in [true, false] {
             let mut host = Host::new(Start {
                 project: Some(ROOMLESS),
@@ -753,7 +759,15 @@ fn a_value_that_waits_saved_the_same_is_said_again() {
                 user_place: true,
                 ..Start::default()
             });
-            let save = format!(r#"{{"names":["room.lots"],"to":"{to}","keep_in_session":{keep}}}"#);
+            let platform = if to == "platform" {
+                small_platform_applies(&mut host);
+                r#","platform":"small""#
+            } else {
+                ""
+            };
+            let save = format!(
+                r#"{{"names":["room.lots"],"to":"{to}"{platform},"keep_in_session":{keep}}}"#
+            );
             let begins = room_waits_of_call(&mut host, SetCommand::NAME, &set);
             assert_eq!(begins, [Some(9)], "to {to}, kept {keep}: the wait begins");
             // The first save writes the value in the file; the second finds it there.
