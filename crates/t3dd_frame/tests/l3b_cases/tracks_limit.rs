@@ -19,7 +19,8 @@ use t3dd_base::test_support::{
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
-    ConductorDrive, ConsumerState, FrameSettings, NoServices, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs,
+    ConductorDrive, ConsumerState, FrameSettings, NoServices, ServiceBundle, ServiceDemand,
+    ServiceSource, TrackGraphs,
 };
 use t3dd_frame::publish::{
     ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, SlotConsumer,
@@ -266,7 +267,11 @@ fn a_port_refused_by_the_scheduler_leaves_the_limit_before() {
         );
         assert_eq!(rig.conductor.tracks().limit(), at_start());
         assert_eq!(rig.conductor.port_capacity(), at_start() + 1);
-        assert_eq!(rig.conductor.port_ordered(), None, "no port is ordered again");
+        assert_eq!(
+            rig.conductor.port_ordered(),
+            None,
+            "no port is ordered again"
+        );
         served(&mut rig, &[main], start, WARM + STEPS..WARM + 2 * STEPS);
         assert_eq!(
             running(&mut rig),

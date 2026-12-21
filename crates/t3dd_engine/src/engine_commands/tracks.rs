@@ -95,7 +95,10 @@ impl TrackAsks {
     /// Asks a birth of `rate` and `name`: its number; the conductor woken. Refused when as many
     /// births wait as the limit allows. A number is drawn before the place is tried, so a refusal
     /// leaves a number no birth carries: the numbers of the births grow, without being
-    /// consecutive.
+    /// consecutive. The facade takes the births of calls that follow one another in their order;
+    /// calls that overlap, from two threads, have no order between them, and their numbers say
+    /// none either (a strict order would take a lock, and the calls of control play in the lot of
+    /// service of the main track).
     pub(crate) fn ask(&self, rate: Option<Rate>, name: Option<NameKey>) -> Option<u64> {
         let ticket = self.tickets.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         let room = self.room.load(Ordering::SeqCst);
@@ -113,8 +116,10 @@ impl TrackAsks {
     }
 
     /// Deposits `ask` in the last queue made; that one full, in the next, made now, twice as
-    /// large: what waits in the queues before was asked before, and the facade takes it first.
-    /// Gives `ask` back past the last queue, which a limit within its bounds never reaches.
+    /// large: what waits in the queues before was asked by a call that ended before, and the
+    /// facade takes it first. A call that overlaps one making the next queue may still deposit in
+    /// the one before, a place freed meanwhile: the two calls have no order between them. Gives
+    /// `ask` back past the last queue, which a limit within its bounds never reaches.
     fn deposit(&self, mut ask: OpenAsk) -> Result<(), OpenAsk> {
         let made = self
             .queues

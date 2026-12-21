@@ -3653,7 +3653,8 @@ fn a_followed_save_frees_no_value_of_the_objects_taken_again() -> Outcome {
     }
     let (few, many) = (frees.first().copied(), frees.last().copied());
     assert!(
-        many.zip(few).is_some_and(|(many, few)| many.saturating_sub(few) < 28),
+        many.zip(few)
+            .is_some_and(|(many, few)| many.saturating_sub(few) < 28),
         "{frees:?}"
     );
     assert!(many.is_some_and(|many| many < 32), "{frees:?}");

@@ -767,7 +767,14 @@ A raised limit lets more tracks be born at once, and more births wait for
 `world.track.open`. A lowered limit removes no track: every track that lives plays on, even past
 the new limit, and `world.track.close` can still close it. No track is born until fewer tracks
 live than the limit; until then a birth is refused with `frame.track_limit`. As many births may
-wait as the limit in force: births that already wait stay in the queue.
+wait as the limit in force: births that already wait stay in the queue. Births asked by calls
+that follow one another are taken in their order; two calls made at the same time from two
+threads have no order between them.
+
+The scheduler can refuse the new room, when its table of ports is full. Then the limit before
+stays in force, and the journal of the channel `frame` says so with a warning
+(`frame.tracks.limit stays at …: the scheduler refused the port of end of … lots`). The new
+value stays waiting and never runs on its own: write the value again to try once more.
 
 ## Swapping the game code
 
