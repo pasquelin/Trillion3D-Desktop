@@ -265,7 +265,7 @@ lecture et une comparaison en ligne.
 
 ### Ce que la première image 3D attend de cette couche (G-R3 et G6)
 
-Précision du 2026-12-21. **État : BROUILLON.** Elle ne retire aucune promesse. Deux lots : `gpu-besoins-du-rendu`
+Précision du 2026-12-21. **État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).** Elle ne retire aucune promesse. Deux lots : `gpu-besoins-du-rendu`
 (G-R3) et `gpu-empreinte` (G6). G-R2 est déjà codée (`metal-pont-dessin`, `9db10a2fa` ; `metal-dessin`, `e124880a1`).
 
 #### G-R3 : l'anneau d'envoi lu par un shader, une cible entière, l'image exportée
