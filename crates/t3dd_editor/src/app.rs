@@ -4128,15 +4128,17 @@ impl Running {
         }
         // Its lock is a file: let go off the images.
         if let Some(offer) = rescue.offered.take() {
-            let job = crate::scene_file::Job::ReleaseRescue(Box::new(offer));
+            let job = crate::scene_file::Job::RescueCopy(crate::scene_file::CopyJob::Release(
+                Box::new(offer),
+            ));
             self.give_scene_job(job, Label::RescueRestore);
         }
-        let job = crate::scene_file::Job::FindRescue {
+        let job = crate::scene_file::Job::RescueCopy(crate::scene_file::CopyJob::Find {
             folder,
             project,
             most_bytes,
             lock_tries,
-        };
+        });
         self.give_scene_job(job, Label::RescueRestore);
     }
 
@@ -4146,7 +4148,8 @@ impl Running {
             "rescue copy removed: {}",
             offer.copy.display()
         ));
-        let job = crate::scene_file::Job::RemoveRescue(Box::new(offer));
+        let job =
+            crate::scene_file::Job::RescueCopy(crate::scene_file::CopyJob::Remove(Box::new(offer)));
         self.give_scene_job(job, Label::RescueRemove);
     }
 
