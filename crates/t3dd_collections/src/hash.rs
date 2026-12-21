@@ -57,8 +57,6 @@ const GROUP_BYTES: usize = group_bytes(TableTarget {
         TableArch::Other
     },
     sse2: cfg!(target_feature = "sse2"),
-    neon: cfg!(target_feature = "neon"),
-    little_endian: cfg!(target_endian = "little"),
     word_64: cfg!(target_pointer_width = "64"),
     miri: cfg!(miri),
 });
@@ -78,25 +76,21 @@ enum TableArch {
 struct TableTarget {
     arch: TableArch,
     sse2: bool,
-    neon: bool,
-    little_endian: bool,
     word_64: bool,
     /// Under the interpreter that checks the code, which takes no vector instruction.
     miri: bool,
 }
 
 /// The group of the table of the collections on `target`, by the rule of the version the
-/// workspace pins: 16 bytes with SSE2 on x86, 8 with NEON on a little-endian aarch64, both
-/// outside the interpreter; otherwise a word of 8 bytes on a 64-bit target, on aarch64, on
-/// x86-64 and on wasm32, of 4 bytes elsewhere. The vector group of loongarch64 needs an option
-/// of the table the workspace does not turn on.
+/// workspace pins: 16 bytes with SSE2 on x86 outside the interpreter; otherwise 8 bytes on a
+/// 64-bit target, on aarch64, on x86-64 and on wasm32, 4 bytes elsewhere. On aarch64 the group
+/// of NEON, taken on a little-endian target outside the interpreter, and the word both hold 8
+/// bytes. The vector group of loongarch64 needs an option of the table the workspace does not
+/// turn on.
 const fn group_bytes(target: TableTarget) -> usize {
     let x86 = matches!(target.arch, TableArch::X86 | TableArch::X86_64);
-    let aarch64 = matches!(target.arch, TableArch::Aarch64);
     if !target.miri && x86 && target.sse2 {
         16
-    } else if !target.miri && aarch64 && target.neon && target.little_endian {
-        8
     } else if target.word_64
         || matches!(
             target.arch,
@@ -320,8 +314,6 @@ mod tests {
             TableTarget {
                 arch,
                 sse2: false,
-                neon: false,
-                little_endian: true,
                 word_64,
                 miri: false,
             }
@@ -334,10 +326,7 @@ mod tests {
             sse2: true,
             ..target(TableArch::X86, false)
         };
-        let aarch64 = TableTarget {
-            neon: true,
-            ..target(TableArch::Aarch64, true)
-        };
+        let aarch64 = target(TableArch::Aarch64, true);
         let wasm32 = target(TableArch::Wasm32, false);
         let cases = [
             ("x86-64 with SSE2", x86_64, 16),
@@ -356,19 +345,11 @@ mod tests {
                 4,
             ),
             ("x86 without SSE2", TableTarget { sse2: false, ..x86 }, 4),
-            ("aarch64 with NEON", aarch64, 8),
+            ("aarch64", aarch64, 8),
             (
                 "aarch64 under the interpreter",
                 TableTarget {
                     miri: true,
-                    ..aarch64
-                },
-                8,
-            ),
-            (
-                "aarch64 big-endian",
-                TableTarget {
-                    little_endian: false,
                     ..aarch64
                 },
                 8,
