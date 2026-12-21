@@ -132,7 +132,8 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
    `FootprintSource`, que le point de service réalisera par elle. **Tant que G6 n'est pas fait, toute
    forme qui tient une transitoire (ou une ressource à elle) est refusée par son budget**
    (`NoFootprints`, `render_graph.memory_over_budget`) : seules les formes faites d'importations
-   passent ; **le premier lot du renderer attend G6**, sa vue passant par des transitoires ; la mire de `graphe-sortie` n'en a aucune (R5.11, vérifié dans le code le 2026-12-21) ; (b) **`import_set`, `reads_set`,
+   passent ; **le premier lot du renderer attend G6**, sa vue passant par des transitoires ; la mire de `graphe-sortie` n'en a aucune (R5.11, vérifié dans le code le 2026-12-21).
+   **G6 est réalisé par le lot `gpu-empreinte`** ([partie 016](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/016-gpu-api-publique.md), G6.1 à G6.13) : la compilation pose la question elle-même et `NoFootprints` n'existe plus ; (b) **`import_set`, `reads_set`,
    `DeclaredSet`** attendent le type d'ensemble de textures liées par indice (`BindlessSet`), absent
    de `gpu.md` ; (c) **`accel_read`, `accel_build`, `DeclaredAccel`** attendent une voie de
    déclaration d'une structure d'accélération (le §4 n'a pas de méthode qui rende un

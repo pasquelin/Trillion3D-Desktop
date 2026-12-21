@@ -45,6 +45,21 @@ let access = device.image_access()?;
 Run each image to its end before you let the device go, and let it go on your own thread:
 nobody is then inside the gate, and the device ends on that thread.
 
+## The memory a resource takes
+
+`GpuDevice::footprint(resource)` gives the bytes a texture or a buffer takes in a heap, and the
+alignment of its offset, without making it. Ask it before you place resources yourself in a heap you
+made (`create_heap`, then `create_texture` or `create_buffer` with a `Placement`):
+
+```rust
+let taken = device.footprint(ResourceDesc::Texture(&desc))?;
+let offset = end_of_the_one_before.next_multiple_of(taken.align);
+```
+
+- Give the very description you create the resource by: another use may change its size.
+- Call it off the image: it asks the driver.
+- A description the card does not take is refused, with `gpu.invalid_description` for a size of zero.
+
 ## The nodes of the card, in their order
 
 The graph of one output places, in this order:
