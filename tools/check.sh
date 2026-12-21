@@ -528,7 +528,8 @@ command_parity() {
     run_ignored_test xtask commands::tests::parity_dev_commands_reach_every_surface_of_the_tool \
         && run_ignored_test t3dd_mcp parity_mcp_schemas --arg cargo_args --test --arg cargo_args surface \
         && run_ignored_test t3dd_cli terminal::tests::parity_terminal --arg cargo_args --lib \
-        && run_ignored_test t3dd_cli parity_terminal_to_catalog --arg cargo_args --test --arg cargo_args terminal
+        && run_ignored_test t3dd_cli parity_terminal_to_catalog --arg cargo_args --test --arg cargo_args terminal \
+        && run_ignored_test t3dd_utcp parity_utcp --arg cargo_args --test --arg cargo_args manual
 }
 
 # The boundary crates and the realizations on them, one test at a time: first without the debug
@@ -666,8 +667,9 @@ sealed_for_steps() {
 
 # The sealed tests of drawing, ignored by default, under the profile `test` with its debug
 # assertions: for each crate of `sealed_crates`, the count N of its tests under `sealed_tests::`,
-# listed with `--ignored`, then their run, one at a time, which must say "N passed" and no line
-# `skipped:`. N is never written here: a lot that adds a sealed test does not touch this script.
+# listed with `--ignored`, then their run, one at a time, under the validation of Metal
+# (`MTL_DEBUG_LAYER=1`), which must say "N passed" and no line `skipped:`. N is never written
+# here: a lot that adds a sealed test does not touch this script.
 # Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple
 # where the seal found no `slangc`, nothing runs, and the step says so and passes: it never claims
 # that the tests ran (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6).
@@ -689,8 +691,8 @@ sealed_draw() {
             printf 'sealed-draw: %s has no sealed test yet\n' "$crate"
             continue
         fi
-        output="$(cargo test -p "$crate" --lib -- --ignored --test-threads=1 --show-output \
-            sealed_tests:: 2>&1)"
+        output="$(env MTL_DEBUG_LAYER=1 cargo test -p "$crate" --lib -- --ignored \
+            --test-threads=1 --show-output sealed_tests:: 2>&1)"
         status=$?
         printf '%s\n' "$output"
         if [ "$status" -ne 0 ] \
@@ -785,8 +787,8 @@ step() {
             shown="cargo xtask call dev.settings_coverage.check --arg write_report false; its test: cargo test --locked --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument) --test commands_coverage -- --ignored --exact settings_coverage --show-output"
             set -- cargo xtask call dev.settings_coverage.check --arg write_report false ;;
         command-parity)
-            description="parity of the commands: the catalogue of the tooling follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue; every command of the catalogue is a subcommand of the terminal t3dd, on three compositions of modules, and the other way"
-            shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface), then tests terminal::tests::parity_terminal (--lib) and parity_terminal_to_catalog (--test terminal) of t3dd_cli"
+            description="parity of the commands: the catalogue of the tooling follows its schema; each command in it, its help and its gate; the tools of MCP and the manual of UTCP follow the catalogue; every command of the catalogue is a subcommand of the terminal t3dd, on three compositions of modules, and the other way"
+            shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface), then tests terminal::tests::parity_terminal (--lib) and parity_terminal_to_catalog (--test terminal) of t3dd_cli, then test parity_utcp of t3dd_utcp (--test manual)"
             set -- command_parity ;;
         bridge-alloc)
             # The boundary crates that exist and the realizations on them; each chooses its
@@ -797,8 +799,8 @@ step() {
             shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests::, which must say no line skipped: but the one of no adapter at the floor; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
             set -- bridge_alloc ;;
         sealed-draw)
-            description="the sealed tests of drawing of the boundary of Metal and of its realization, which read the package of the test shaders: their count N listed for each crate, then their run one at a time, which must say N passed and no line skipped:; none off Apple's systems; not run, and said, on a host of Apple without slangc"
-            shown="for t3dd_metal_bridge and t3dd_gpu_metal: cargo test -p <crate> --lib -- --ignored --list sealed_tests:: (N), then cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::, which must say \"N passed\" and no line skipped:"
+            description="the sealed tests of drawing of each crate of the list sealed_crates, which read the package of the test shaders, under the validation of Metal (MTL_DEBUG_LAYER=1, set by the step): their count N listed for each crate, then their run one at a time, which must say N passed and no line skipped:; none off Apple's systems; not run, and said, on a host of Apple without slangc"
+            shown="for each of $sealed_crates: cargo test -p <crate> --lib -- --ignored --list sealed_tests:: (N), then MTL_DEBUG_LAYER=1 cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::, which must say \"N passed\" and no line skipped:"
             set -- sealed_draw ;;
         gpu-metal)
             description="the conformance suite and the tests on the card of the realization of Metal, under the validation of Metal (MTL_DEBUG_LAYER=1); skipped by each test on a machine without an adapter at the floor"
@@ -895,7 +897,7 @@ step_reached() {
         fmt|conformity|deny|crate-graph|bench-locks|math-api|hardcoded) return 0 ;;
         settings-no-default) wanted="t3dd_settings" ;;
         profiling-full) wanted="t3dd_profiling p0-profilage" ;;
-        command-parity) wanted="xtask t3dd_mcp t3dd_cli" ;;
+        command-parity) wanted="xtask t3dd_mcp t3dd_cli t3dd_utcp" ;;
         bridge-alloc) wanted="t3dd_metal_bridge t3dd_gpu_metal" ;;
         sealed-draw) wanted="$sealed_crates" ;;
         shipped-build)

@@ -690,6 +690,44 @@ fn depth_test_keeps_the_nearest_surface() {
     }
 }
 
+/// `a_draw_without_a_state_of_depth_follows_one_that_had_one` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 5; F16b, P44): in one pass, the near red
+/// triangle drawn with the state "nearer passes", then the far green one without a state: every
+/// texel is green, the state before gone. Run too under the validation of Metal
+/// (`MTL_DEBUG_LAYER=1`, posed by the command), which stops the process at an empty state under
+/// Metal 3. Faults seen failing: an empty state posed; none posed, the state before kept. On each
+/// path.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_draw_without_a_state_of_depth_follows_one_that_had_one() {
+    for mut stage in stages() {
+        let (pipeline, nearer) = (stage.depth_pair(), stage.nearer());
+        let (target, depth) = (stage.target(), stage.depth_target());
+        stage.ready();
+        let mut batch = stage.batch();
+        stage.begin(&mut batch, target, Some(depth));
+        for (state, first_vertex) in [(Some(nearer), 0), (None, ONE_TRIANGLE.vertex_count)] {
+            batch
+                .set_render_pipeline(stage.device(), pipeline, state)
+                .must();
+            batch
+                .draw(&DrawCall {
+                    first_vertex,
+                    ..ONE_TRIANGLE
+                })
+                .must();
+        }
+        batch.end_render();
+        stage.run(batch);
+        let texels = stage.texels(target);
+        assert!(
+            all_texels(&texels, FAR_TEXEL),
+            "{:?}: {texels:?}",
+            stage.api
+        );
+    }
+}
+
 /// The two passes of a batch where a kernel writes the arguments a draw reads: the write in the
 /// pass of compute, the read in the pass of drawing, with or without the cut between them.
 fn write_then_read<'a>(args: &'a [AccessEntry; 2], cuts: &'a [CutEntry]) -> [Nested<'a>; 2] {
