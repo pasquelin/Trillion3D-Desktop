@@ -800,7 +800,7 @@ step() {
             set -- bridge_alloc ;;
         sealed-draw)
             description="the sealed tests of drawing of the boundary of Metal and of its realization, which read the package of the test shaders, under the validation of Metal (MTL_DEBUG_LAYER=1, set by the step): their count N listed for each crate, then their run one at a time, which must say N passed and no line skipped:; none off Apple's systems; not run, and said, on a host of Apple without slangc"
-            shown="for t3dd_metal_bridge and t3dd_gpu_metal: cargo test -p <crate> --lib -- --ignored --list sealed_tests:: (N), then MTL_DEBUG_LAYER=1 cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::, which must say \"N passed\" and no line skipped:"
+            shown="for each of $sealed_crates: cargo test -p <crate> --lib -- --ignored --list sealed_tests:: (N), then MTL_DEBUG_LAYER=1 cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::, which must say \"N passed\" and no line skipped:"
             set -- sealed_draw ;;
         gpu-metal)
             description="the conformance suite and the tests on the card of the realization of Metal, under the validation of Metal (MTL_DEBUG_LAYER=1); skipped by each test on a machine without an adapter at the floor"
@@ -897,7 +897,7 @@ step_reached() {
         fmt|conformity|deny|crate-graph|bench-locks|math-api|hardcoded) return 0 ;;
         settings-no-default) wanted="t3dd_settings" ;;
         profiling-full) wanted="t3dd_profiling p0-profilage" ;;
-        command-parity) wanted="xtask t3dd_mcp t3dd_cli" ;;
+        command-parity) wanted="xtask t3dd_mcp t3dd_cli t3dd_utcp" ;;
         bridge-alloc) wanted="t3dd_metal_bridge t3dd_gpu_metal" ;;
         sealed-draw) wanted="$sealed_crates" ;;
         shipped-build)
