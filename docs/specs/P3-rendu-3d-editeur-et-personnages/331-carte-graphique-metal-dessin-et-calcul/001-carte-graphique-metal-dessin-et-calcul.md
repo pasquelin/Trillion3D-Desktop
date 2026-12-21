@@ -10,7 +10,7 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 
 - **Ordre** : 3
 - **Lot** : `metal-dessin`
-- **Design** : `gpu.md` (G-R2)
+- **Design** : `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` (G-R2)
 - **Ce qu'il apporte à l'image** : les dessins et lancements encodés sous Metal
 - **Attend** : `metal-L1` (fusionné), `metal-pont-dessin`, `gpu-L6`, `gpu-L5`, `gpu-L7`
 - **Sans le mainteneur ?** : oui
