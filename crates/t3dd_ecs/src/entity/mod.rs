@@ -1,4 +1,4 @@
-//! The entities and the world that holds them (docs/design/ecs.md §3.3, §3.9): the handle of
+//! The entities and the world that holds them (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.3, §3.9): the handle of
 //! an entity, the entity recorded for creation, the table of the entities, the stores keyed by
 //! entity, the stores of the links, the observers of the structure, the bundles of values,
 //! and the world with its storage shared with the nodes of the graphs.

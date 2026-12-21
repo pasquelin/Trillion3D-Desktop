@@ -79,7 +79,7 @@ pub fn project_file(index: &DeclIndex, values: &[(&str, SettingValue)]) -> Parse
 /// The entry that swaps in the project file of the tests giving `values`, named through `index`,
 /// its content told apart by `made`: a file whose content differs from the one held is never
 /// taken as unchanged. How a running program takes new values of the settings of the project,
-/// the one writing of it for the tests of every crate (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md`).
+/// the one writing of it for the tests of every crate (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub fn project_swap(
     index: &DeclIndex,
     values: &[(&str, SettingValue)],

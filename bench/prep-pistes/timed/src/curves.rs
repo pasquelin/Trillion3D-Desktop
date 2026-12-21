@@ -7,7 +7,7 @@ use crate::rate_text::{gcd, rate_parts};
 use bench_runner::SplitMix64;
 
 /// A rate, `num / den` frames per second, reduced; both at least 1. The text form is the one of
-/// a document (`scene.md` §3.20): `24000/1001`, or `120` when `den` is 1.
+/// a document (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20): `24000/1001`, or `120` when `den` is 1.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rate {
     pub num: u32,
@@ -57,7 +57,7 @@ impl Rate {
 /// The instant of tick `value` of `from` in whole ticks of `to`, rounded down, and what is left of
 /// a tick: `(ticks, rem, den)`, the instant being `ticks + rem / den` ticks of `to`, with
 /// `0 <= rem < den`. Exact: the products in 128 bits, as a rational time is compared and rescaled
-/// across rates (`core.md` §3.13, `RationalTime`); `den` is a product of two `u32`, so it and `rem`
+/// across rates (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.13, `RationalTime`); `den` is a product of two `u32`, so it and `rem`
 /// fit a `u64`. A tick past an `i64` is held at its end.
 #[inline(always)]
 pub fn rescale_floor(value: i64, from: Rate, to: Rate) -> (i64, u64, u64) {
@@ -152,7 +152,7 @@ impl DrawF32 for SplitMix64 {
 /// one): a whole number below 2 to this power is exact in an `f32`. Part of the format.
 const F32_SIGNIFICANT_BITS: u32 = 24;
 
-/// The kinds of curve P1 knows and evaluates (`scene.md` §3.20); `event` has no value between
+/// The kinds of curve P1 knows and evaluates (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20); `event` has no value between
 /// its keys and is not evaluated here.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {

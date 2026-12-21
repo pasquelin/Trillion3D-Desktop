@@ -1,4 +1,4 @@
-//! The schema of the settings (`docs/design/reglages.md` §3.14; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 11): built
+//! The schema of the settings (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.14; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 11): built
 //! once, it says what the validation does; the page of the manual is drawn from it; every file
 //! of settings shipped validates against it; a setting of development is absent from a
 //! production.

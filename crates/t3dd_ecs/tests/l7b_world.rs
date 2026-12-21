@@ -1,4 +1,4 @@
-//! The tests of the lot `ecs-L7b` of `docs/design/ecs.md` (amendment 27): the points the
+//! The tests of the lot `ecs-L7b` of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md` (amendment 27): the points the
 //! placement and the hierarchy hold to in the rest of the world, tried on types of trial (the
 //! placement itself is the lot `ecs-L7`): a value that changes only through an application and
 //! its record `Replace` (point 11), the list of the entities that changed place for an observer

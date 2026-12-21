@@ -314,7 +314,7 @@ fn the_global_pass_stops_at_the_end_of_its_budget() -> Outcome {
 /// Fixed (test): how far past the start of the pass a distant end of its budget lies.
 const DISTANT_END_NS: u64 = 60 * t3dd_base::NS_PER_SECOND;
 
-/// The global pass ends at the instant given (`core.md` amendment 35 point 7): an end already
+/// The global pass ends at the instant given (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 7): an end already
 /// passed, the first element alone begins; a distant end, all of them.
 #[test]
 fn a_global_pass_ends_at_the_instant_given() -> Outcome {
@@ -1560,7 +1560,8 @@ static GI_SLICE_SET: CommandDecl = CommandDecl::new(
 )
 .examples(ONE)
 .plan(plan)
-.undo(crate::decl::UndoKind::Step);
+.undo(crate::decl::UndoKind::Step)
+.takes_several_boundaries(true);
 
 static GI_SLICE_SET_OF: CommandSet = CommandSet {
     module: Some(ModuleName("gi")),
@@ -4452,7 +4453,7 @@ fn a_job_end_without_its_command_ends_its_job() -> Outcome {
 
 /// The end of a job a track removed started is never applied to the track born at its place:
 /// it entered the queue of the place in a later generation, and ends with its job, the world of
-/// the track born untouched (`docs/design/frame.md` amendment 46).
+/// the track born untouched (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn a_job_end_of_a_track_removed_is_never_applied_to_the_track_born_at_its_place() -> Outcome {
     let (registry, runner) = ends_registry()?;

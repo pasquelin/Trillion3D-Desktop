@@ -1,5 +1,5 @@
 //! The icon of a rail carried by the pointer, and where it lands
-//! (`docs/references/trillion3d-interface.md` §5.5: « le rail de panneaux se glisse aussi
+//! (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/033-etudes-trillion3d-interface-interaction.md` §5.5: « le rail de panneaux se glisse aussi
 //! (placeholder en pointillé `accent` 1 px, fond accent à 14 %) »): the place it lands is a
 //! square of the side of a button of a rail, its ground the accent faint, its edge dashed in the
 //! accent; the icon carried is the button raised, its shadow under it, its middle on the pointer.

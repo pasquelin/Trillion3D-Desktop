@@ -12,7 +12,7 @@ use crate::document::{Document, DocumentKey, InstanceLink, OverrideAddress, Over
 use crate::format::KeptReason;
 use crate::format::syntax::value::stored;
 
-/// One edit of a document (docs/design/scene.md §3.14, §4). The objects are named by their
+/// One edit of a document (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.14, §4). The objects are named by their
 /// identity: the command resolves the reference it receives (an identity, a path, a handle)
 /// before it builds the edit. The values are borrowed from the caller: building an edit
 /// allocates nothing.
@@ -288,7 +288,7 @@ struct Leaving {
     type_name: (u32, u32),
 }
 
-/// The changes of one edit, in order, with their counts per kind (docs/design/scene.md §3.14),
+/// The changes of one edit, in order, with their counts per kind (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.14),
 /// and the blocks kept read only a removal takes away. Its buffers keep their capacity from
 /// one edit to the next.
 #[derive(Clone, Debug, Default)]

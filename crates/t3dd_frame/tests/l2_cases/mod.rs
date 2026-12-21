@@ -17,7 +17,7 @@ mod wakes;
 use t3dd_frame::conductor::{ConductorStatus, FrameSettings, TrackClockSettings};
 
 /// A stage that must show every step never skips one, its runs led by `run_with`, in real
-/// or in simulated time (`frame.md` amendment 9, points 28 and 30): with the defaults,
+/// or in simulated time (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, points 28 and 30): with the defaults,
 /// `max_pending_ticks` (16 steps at 120 Hz) never fills, the recording taking its steps
 /// sooner; with slots to spare and few steps pending allowed, the track is held by
 /// `max_pending_ticks` (`pending_blocked`), never by the want of a slot (`slot_blocked`).
@@ -34,7 +34,7 @@ fn every_step_kept(run_with: fn(&FrameSettings) -> ConductorStatus) -> Result<()
     }
     let settings = FrameSettings {
         track_clock: TrackClockSettings {
-            max_pending_ticks: Some(4),
+            max_pending_ticks: Some(3),
             ..defaults.track_clock
         },
         pipeline_slots: 16,

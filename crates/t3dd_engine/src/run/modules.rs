@@ -1,4 +1,4 @@
-//! The host of the modules at the start of a host given modules (`docs/design/core.md` §3.7
+//! The host of the modules at the start of a host given modules (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7
 //! steps 3 and 4, amendment 28 points 2 (b) and 7, amendment 29 point 2, amendment 63): born
 //! before the sets of the engine are inscribed, so that the keys of the families of its modules
 //! are declared once with them; its own sets and keys inscribed just after them, before the command
@@ -101,7 +101,7 @@ impl DeclaredModules {
 
     /// The modules present, the sets of settings and the lists of codes they declare, in the order
     /// of the start: what a host that only declares them keeps for its program, which reads and
-    /// follows those values and answers with those codes (`docs/design/core.md` amendment 110).
+    /// follows those values and answers with those codes (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 110).
     pub(crate) fn settings_held(&self) -> crate::host::DeclaredSettings {
         let mut held = crate::host::DeclaredSettings::default();
         for (module, declared) in self.host.declarations() {

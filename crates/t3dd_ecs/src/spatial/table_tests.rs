@@ -1,4 +1,4 @@
-//! What only the crate sees of the table of the hierarchy and of its keeper (docs/design/ecs.md
+//! What only the crate sees of the table of the hierarchy and of its keeper (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
 //! amendment 29): the slots moved and the pages looked at, the lookups and the walks of the
 //! keeper, its allocations, its writes left after a fault, what the table gives back at the
 //! trim. Each table is checked whole (`HierarchyTable::check`) after the changes it follows; the
@@ -395,7 +395,7 @@ fn a_new_tree_looks_at_one_page() -> Outcome {
 /// places the group of the roots alone, every new node going in its one run, never a group of
 /// a new node that holds new nodes only. A new chain of six under the deepest depth lowered to
 /// three still queues the group of its node at depth 3, which refuses its child: refused,
-/// counted, a root with the rest of the chain (docs/design/ecs.md amendment 31 point 13 (a)).
+/// counted, a root with the rest of the chain (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 13 (a)).
 #[test]
 fn a_new_tree_queues_no_group_for_nothing() -> Outcome {
     let mut world = world()?;
@@ -534,7 +534,7 @@ fn trim_gives_back_the_empty_pages() -> Outcome {
     checked(&world)
 }
 
-/// The trim gives the table its scope (docs/design/ecs.md amendment 29 point 15 (f)): the
+/// The trim gives the table its scope (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 15 (f)): the
 /// empty pages go back in the scope of the blocks, never in the scope of the buffers alone.
 #[test]
 fn the_empty_pages_go_back_in_the_scope_of_the_blocks() -> Outcome {
@@ -826,7 +826,7 @@ static DOOMED: ComponentSet = crate::component_set!(doomed: Doomed);
 
 /// Destroys every entity that has a rank, by deferred changes, in the order of its rows, which
 /// the tests make the order of the ranks: all in one application. Each row the view gives says
-/// itself (docs/design/ecs.md amendment 35 point 1): the order of the records is that of the
+/// itself (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 1): the order of the records is that of the
 /// rows, whatever the size of the blocks.
 #[crate::system(module = "doomed", always)]
 fn destroy_ranked(
@@ -946,7 +946,7 @@ fn leaves_destroyed_together_close_each_page_once() -> Outcome {
 /// it, leaves it a root with its child; then `set_parent_now` refuses it before any change. The
 /// roots beside it gain no link, the leaf keeps its own, the table and the placements are exact.
 /// The tree refused is then attached elsewhere, under the root before it, where it fits
-/// (docs/design/ecs.md amendment 31 points 9 and 13 (f)).
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 points 9 and 13 (f)).
 #[test]
 fn a_subtree_too_deep_is_refused_by_both_ways() -> Outcome {
     let mut world = world()?;
@@ -1003,7 +1003,7 @@ fn a_subtree_too_deep_is_refused_by_both_ways() -> Outcome {
 /// keeper, the room of the plan made large beforehand so that it does not grow: a rank given to
 /// each child of a root, every other one after its `Placement` is taken off. The account of the
 /// table follows the room of the list of the archetypes that hold a link, which grows in the
-/// test: a recount after each application finds it as it was (docs/design/ecs.md amendment 31
+/// test: a recount after each application finds it as it was (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31
 /// point 13 (c)).
 #[test]
 fn a_new_linked_archetype_is_counted() -> Outcome {

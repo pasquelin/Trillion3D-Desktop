@@ -1,5 +1,5 @@
 //! The settings of the projection and of the loading (`scene.load.*`, `scene.play.*`),
-//! declared by the lot scene-L4 with their reader (docs/design/scene.md §9): each once, here,
+//! declared by the lot scene-L4 with their reader (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/009-surface-de-commande.md §9): each once, here,
 //! its default and its bounds in its attributes. Their readers take them from these sets, never
 //! a number of their own: `ProjectionOptions::from_settings` (the reveal, the resume, the
 //! identities, the slice of handles), `load::admit_loading` and `load::estimate_peak` (the
@@ -105,7 +105,7 @@ pub struct SceneLoadSettings {
 
     /// What the reading of a text block by block weighs at its peak, the text included, in
     /// times the size of the text: the first term of the estimated peak of a loading
-    /// (docs/design/scene.md §6; amendment 27, draft).
+    /// (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md §6; amendment 27, draft).
     #[reflect(range(1.0..=4.0), unit = "ratio")]
     #[setting(default = 1.04, machine = none,
               origin = "measure: bench/resultats/P1/prep-scene-formats.json, Q-SC3 (1.04 times the file, text included, reading block by block)",

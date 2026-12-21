@@ -1,5 +1,5 @@
 //! The steps of the contract a module writes when it has nothing to do there, each written once
-//! (`001-socle-du-moteur-et-reglages/amendements/078-les-etapes-d-un-module-qui-n-a-rien-a-y-faire-ecrites.md`).
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 //!
 //! The contract keeps `declare`, `install`, `trim` and `stop` without a body: each module says
 //! what it does at each of them, a forgotten step is refused by the compiler. A module with

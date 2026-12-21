@@ -2,7 +2,7 @@
 //! (`009-editeur`).
 //!
 //! Every window of the editor submits through one queue, whose token only one submission holds at
-//! a time; another is refused at once by `gpu.queue_busy` (`docs/design/gpu.md` §10, invariant 6).
+//! a time; another is refused at once by `gpu.queue_busy` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §10, invariant 6).
 //! A thread refused does not turn in place: it waits on a word, the count of the submissions
 //! accepted, parked, and the thread whose submission was accepted, the token given back, raises
 //! the word and wakes **one** thread that waits, each in turn: the token serves one at a time,

@@ -1,4 +1,4 @@
-//! The memory of the table of the hierarchy (docs/design/ecs.md amendment 29 point 3): what it
+//! The memory of the table of the hierarchy (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 3): what it
 //! takes is counted in the account `ecs.hierarchy`, and given back at the trim. A program of its
 //! own, with one test, so that no other world counts in the same account while it reads it.
 

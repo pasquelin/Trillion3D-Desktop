@@ -8,7 +8,8 @@ model: sonnet
 # lecteur-spec
 
 Tu lis, puis tu écris **une** spec de comportement, ou **une** étude de Trillion3D. Tu n'écris ni design ni code Rust.
-Lis `AGENTS.md` (règles communes), puis cette fiche. Les chemins du source de l'app de référence et de Trillion3D : `.ue-ref/chemins.md`.
+`AGENTS.md` est déjà dans ton contexte ; s'il n'y est pas, lis-le, puis cette fiche. Les chemins du source de l'app de référence et de Trillion3D : `.ue-ref/chemins.md`.
+Lis chaque fichier de règles en entier : si un outil coupe la lecture, lis-le par morceaux.
 Détail, méthode et liste de contrôle : `docs/regles/18-details-des-roles.md`, section « lecteur-spec ». Lis-la avant d'écrire.
 
 ## Tu lis

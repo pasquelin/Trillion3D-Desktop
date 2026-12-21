@@ -1,4 +1,4 @@
-//! The queues of a device of Metal (`docs/design/gpu.md` §3.9): the native queue of the
+//! The queues of a device of Metal (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/005-gpu-files-compteurs-coupures-de-sync.md` §3.9): the native queue of the
 //! boundary under each queue of the layer, by its rank, and the waits between them.
 
 use t3dd_gpu::{GpuError, NativeQueue, NativeWait};

@@ -737,7 +737,7 @@ fn a_dry_run_of_an_auto_right_on_the_resolved_values_is_admitted() {
 fn a_dry_run_of_a_masked_auto_is_done_and_masked() {
     // The player's `auto` for the base would give it 6, over the top of 3 that runs; the base
     // of 2 of the session masks it. The write is answered done and masked by the session; its
-    // dry run too, outside the task and inside a pass, as the write (`docs/design/reglages.md`,
+    // dry run too, outside the task and inside a pass, as the write (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
     // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 58 (a)).
     let mut registry = qx_waiting();
     for tried in qx_auto_dry_runs(&mut registry, t3dd_settings::Source::User) {

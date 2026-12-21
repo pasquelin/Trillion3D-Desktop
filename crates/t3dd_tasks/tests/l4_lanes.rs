@@ -1,4 +1,4 @@
-//! The lanes (docs/design/ordonnanceur.md §3.14; amendment 21 points 10 and 11; lot L4): a
+//! The lanes (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md §3.14; amendment 21 points 10 and 11; lot L4): a
 //! sequencer never runs two elements at once and keeps the order of deposit; a limiter runs
 //! at most its places; a head whose prerequisite has not ended stops the lane, which no
 //! element overtakes, and the close of that run starts it again without a wake meanwhile; a

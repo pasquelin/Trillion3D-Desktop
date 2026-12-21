@@ -1,4 +1,4 @@
-//! The settings of the frame loop (`docs/design/frame.md` §9): every set `frame.*` enters a
+//! The settings of the frame loop (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9): every set `frame.*` enters a
 //! registry with its defaults and its scopes, and the blend of the interpolation lasts the
 //! same time on screen at any rate (DEC-224). A host that runs a conductor inscribes only the
 //! sets that code reads.
@@ -258,7 +258,7 @@ const TYPED: [(&SettingSetDecl, &str); 30] = typed!(
 );
 
 /// The sets that stay in `SETS_TO_RUN` before code reads them, each with the work that will
-/// read it (`docs/design/frame.md` amendment 69 point 6, option (a) decided by the driving agent
+/// read it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 6, option (a) decided by the driving agent
 /// on 2026-12-17: the window of settings of the editor shows them through its host until then).
 const READ_LATER: [(&SettingSetDecl, &str); 1] = [(
     FramePublishProbeSettings::DECL,

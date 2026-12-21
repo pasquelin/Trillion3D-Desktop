@@ -745,7 +745,7 @@ pub struct UnbuiltList {
     pub fields: Vec<UnbuiltField>,
 }
 
-/// What the editor shows and holds now, as `editor.state.get` reads it (docs/design/editeur.md
+/// What the editor shows and holds now, as `editor.state.get` reads it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md
 /// §9, « Ce que le pas 3 ajoute »): the entity chosen, the tool of the mouse, the document in
 /// front, the way the readout counts, the window of settings with its page, its search and its
 /// line.
@@ -4191,7 +4191,7 @@ pub mod commands {
 
     /// Put the name of a setting on the clipboard of the system.
     ///
-    /// Its technical name, as a terminal types it (docs/design/editeur-reglages.md §3.5): what
+    /// Its technical name, as a terminal types it (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/002-editeur-reglages-architecture.md §3.5): what
     /// « Copy the name » of the menu of a line of the window of settings plays.
     ///
     /// Refused for a name no setting has, of the host or of the example lines of the window.
@@ -4603,7 +4603,7 @@ pub(crate) fn entity_args(entity: EntityHandle) -> EntityArgs {
 
 impl Action {
     /// Gives `visit` the name of its command and its arguments, made on the stack and lent
-    /// (docs/design/editeur.md, step 1b); `paused` says whether the world stands still (the pause
+    /// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 1b); `paused` says whether the world stands still (the pause
     /// starts it again then). The registry copies lent arguments into the box its source keeps
     /// (`CallRequest::lent`): a step of a continuous gesture, whose arguments are numbers,
     /// allocates nothing; an action whose arguments carry a text (a page, a shortcut) makes it.
@@ -8031,7 +8031,7 @@ mod tests {
         assert_eq!(view(&session), asked, "nothing asked");
     }
 
-    /// The interior parity (`commandes.md` §3.10, `009-editeur`):
+    /// The interior parity (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §3.10, `009-editeur`):
     /// every binding of the interface names a command the registry holds, by the constant of
     /// its command (`REF`): each row of the menus of the system, each key and each action a key
     /// plays, each kind of action (the buttons, the bars of the view, the menus of a right click,

@@ -641,7 +641,7 @@ fn spread_outweighs(
     (field == wanted && whole(wanted)? < whole(least)?).then_some(least)
 }
 
-/// A rule `outweighs` links settings of one scope only (`docs/design/reglages.md`,
+/// A rule `outweighs` links settings of one scope only (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): a floor common to every world over a value per world is refused when the
 /// set comes in, named by the setting outweighed. Fault seen failing: the set taken in.
 #[test]

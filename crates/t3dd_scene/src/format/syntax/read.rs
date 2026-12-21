@@ -19,7 +19,7 @@ use crate::format::syntax::value::{
 use crate::format::syntax::write::{SHARD_COUNT_EXPECTED, is_shard_count};
 
 /// Fixed (format): the keys of the header the format reserves for a later use: kept and
-/// written again by this version, which says so (docs/design/scene.md §3.20, §3.22.2, §3.22.7).
+/// written again by this version, which says so (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.20, §3.22.2, §3.22.7).
 pub const RESERVED_HEAD_KEYS: [&str; 6] = [
     "sublayers",
     "up_axis",

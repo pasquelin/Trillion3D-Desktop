@@ -1,4 +1,4 @@
-//! The tests of the source format (docs/design/scene.md §12, « format », lot scene-L1): the
+//! The tests of the source format (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/011-plan-de-tests-et-de-mesures.md §12, « format », lot scene-L1): the
 //! canonical round trip byte for byte, the canonical rewriting of any valid TOML, the
 //! errors with their line and column, the conflict marker, the floats to the bit, the
 //! comments in their place, a block read alone, TOML 1.0 at the writing, the golden files,

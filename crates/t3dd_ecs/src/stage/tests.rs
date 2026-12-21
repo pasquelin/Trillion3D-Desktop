@@ -181,7 +181,7 @@ fn deaf(mut pings: EventInbox<'_, Ping>) -> Result<(), EcsError> {
 }
 
 /// Records one creation at each pass of each block, at the first row of its run of movers (the
-/// row said by the view: docs/design/ecs.md amendment 35 point 1): the test of the allocations
+/// row said by the view: docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 1): the test of the allocations
 /// runs it step after step, and applies what it recorded out of the measure.
 #[crate::system(module = "unit", always)]
 fn spawner(movers: Query<'_, &Speed>, deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
@@ -874,7 +874,7 @@ fn plan_binds(
 }
 
 /// A graph keeps the mode of authority it was built for and compares it itself where it binds
-/// to the world, at its point of application (docs/design/ecs.md amendment 24 points 42 (b)
+/// to the world, at its point of application (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 points 42 (b)
 /// and 43): a graph whose every system is left out, without any node of system, is refused by
 /// a world of another mode as a system is, with the same code; and by another world.
 #[test]

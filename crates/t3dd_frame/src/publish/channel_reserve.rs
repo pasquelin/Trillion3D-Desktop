@@ -10,6 +10,7 @@ use core::any::Any;
 use t3dd_alloc::MemoryAccount;
 
 use super::channel::{ChannelFamilies, KeptLane, PublishChannel, SlotChannels};
+use super::join_room::{ChannelRoom, ChannelRoomOf, PublicationRoom, hold_in};
 use super::lanes::{GoneLanes, KeptLanes, LaneReserve, TrimBytes, WindowBytes};
 use crate::ring::FrameSlot;
 
@@ -85,6 +86,31 @@ pub(crate) trait ChannelReserve: Any + Send {
     /// Takes back the lanes a free slot keeps past those of a step (`LaneFamily::give_idle_lanes`).
     fn take_idle(&mut self, kept: &mut KeptLane);
 
+    /// Lanes for `steps` more steps in `kept` (`LaneFamily::make_ready`).
+    fn make_ready(&mut self, kept: &mut KeptLane, steps: usize);
+
+    /// The index of each part kept for the slots made ready to hold `room` steps: before a lot
+    /// writes in a slot that holds more steps than its lots, where the channel may write for the
+    /// first time (`SlotChannels::lanes_mut`). Off the steps.
+    fn ready_parts(&mut self, room: usize);
+
+    /// The part kept for a slot of `steps` steps that holds no lane of the channel
+    /// (`ChannelReserves::take_part`).
+    fn part(&mut self, steps: usize) -> KeptLane;
+
+    /// Sets apart in the room of the joins of the channel, a `ChannelRoom` of its type made the
+    /// first time one is needed, `at` its rank among `rooms` and the round of the launch
+    /// (`hold_in`), a vector for each family of `kept` that `steps` more steps would make short
+    /// (`LaneFamily::room_wanted`). At the launch of a lot, off the steps; nothing when none is
+    /// short.
+    fn hold_join_room(
+        &self,
+        kept: &KeptLane,
+        steps: usize,
+        rooms: &mut Vec<Option<Box<dyn ChannelRoomOf>>>,
+        at: (usize, u64),
+    );
+
     /// The end of a step that wrote the channel in `kept`: the marks raised, the lanes made for
     /// `spare_steps` steps and the families of the slots that miss them. Whether the room or the
     /// width of a family moved.
@@ -131,6 +157,55 @@ impl<T: Copy + Send + 'static> ChannelReserve for ChannelReserves<T> {
         if let Some(families) = kept.families_mut::<T>() {
             families.head.give_idle_lanes(&mut self.head);
             families.blocks.give_idle_lanes(&mut self.blocks);
+        }
+    }
+
+    fn make_ready(&mut self, kept: &mut KeptLane, steps: usize) {
+        if let Some(families) = kept.families_mut::<T>() {
+            families.head.make_ready(&mut self.head, steps);
+            families.blocks.make_ready(&mut self.blocks, steps);
+        }
+    }
+
+    fn ready_parts(&mut self, room: usize) {
+        for part in &mut self.parts {
+            part.reserve_steps(room);
+        }
+    }
+
+    fn part(&mut self, steps: usize) -> KeptLane {
+        self.take_part(steps)
+    }
+
+    fn hold_join_room(
+        &self,
+        kept: &KeptLane,
+        steps: usize,
+        rooms: &mut Vec<Option<Box<dyn ChannelRoomOf>>>,
+        (rank, round): (usize, u64),
+    ) {
+        let Some(families) = kept.families::<T>() else {
+            return;
+        };
+        let head = families.head.room_wanted(&self.head, steps);
+        let blocks = families.blocks.room_wanted(&self.blocks, steps);
+        if head.is_none() && blocks.is_none() {
+            return;
+        }
+        if rooms.len() <= rank {
+            rooms.resize_with(rank + 1, || None);
+        }
+        let Some(place) = rooms.get_mut(rank) else {
+            return;
+        };
+        let room = place.get_or_insert_with(|| Box::new(ChannelRoom::<T>::default()));
+        if let Some(room) = room.as_any_mut().downcast_mut::<ChannelRoom<T>>() {
+            if let Some(total) = head {
+                hold_in(&mut room.head, total, 1, round);
+            }
+            if let Some(total) = blocks {
+                hold_in(&mut room.blocks, total, 1, round);
+            }
         }
     }
 
@@ -285,6 +360,49 @@ impl ChannelsReserve {
                 reserve.take_idle(kept);
             }
         }
+    }
+
+    /// Lanes for `steps` more steps in each channel `channels` holds (`LaneFamily::make_ready`);
+    /// for a channel it holds none of yet, the index of the parts made ready to the room of the
+    /// slot (`ChannelReserve::ready_parts`).
+    pub(crate) fn make_ready(&mut self, channels: &mut SlotChannels, steps: usize) {
+        let room = channels.room();
+        for (rank, reserve) in self.channels.iter_mut().enumerate() {
+            let Some(reserve) = reserve else {
+                continue;
+            };
+            match channels.kept_at_mut(rank) {
+                Some(kept) => reserve.make_ready(kept, steps),
+                None => reserve.ready_parts(room),
+            }
+        }
+    }
+
+    /// Makes the room, in `room`, of the joins `channels`, those of a slot a late view joins
+    /// `steps` more steps to, will need: the part kept for the slot put in place for each channel
+    /// a step of the track wrote that it holds none of (`SlotChannels::place_part`), then for each
+    /// channel a vector for its index and for each of its families that will be short. At the
+    /// launch of a lot, off the steps.
+    pub(crate) fn hold_join_room(
+        &mut self,
+        channels: &mut SlotChannels,
+        steps: usize,
+        room: &mut PublicationRoom,
+    ) {
+        let total = channels.closed().saturating_add(steps);
+        let mut short = 0;
+        for (rank, reserve) in self.channels.iter_mut().enumerate() {
+            let (Some(reserve), Ok(raw)) = (reserve, u16::try_from(rank)) else {
+                continue;
+            };
+            channels.place_part(raw, |slot_steps| reserve.part(slot_steps));
+            let Some(kept) = channels.kept(raw) else {
+                continue;
+            };
+            short += usize::from(!kept.holds_steps(total));
+            reserve.hold_join_room(kept, steps, &mut room.channels, (rank, room.round));
+        }
+        hold_in(&mut room.ends, total.next_power_of_two(), short, room.round);
     }
 
     /// The reserves of `channel`, made the first time a step writes it; `None` for a channel of

@@ -1,4 +1,4 @@
-//! The one writer of schemas (docs/design/commandes.md §3.3.1): JSON Schema 2020-12 drawn
+//! The one writer of schemas (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.3.1): JSON Schema 2020-12 drawn
 //! from the static descriptors of the reflection, built once when the registry is frozen.
 //! It reads names, kinds, bounds, units and documentation; it writes the rule of the
 //! 64-bit integers (a decimal text unless the declared range fits within ±2⁵³, the same in
@@ -25,7 +25,7 @@ pub const WIDE_INTEGER_PATTERN: &str = "^-?[0-9]{1,19}$";
 pub const WIDE_UNSIGNED_PATTERN: &str = "^[0-9]{1,20}$";
 
 /// The mark of a text field whose value comes from data, never trusted
-/// (docs/design/commandes.md §3.9.4): its writer here, its readers on the surfaces.
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.4): its writer here, its readers on the surfaces.
 pub const UNTRUSTED_MARK: &str = "x-t3dd-untrusted";
 
 /// The mark of the kind of a value a schema writes as a string (a text, a name, a key…), its
@@ -587,14 +587,14 @@ pub fn envelope_schema(result: Value) -> Value {
                 "properties": {
                     (CODE_KEY): {"type": "string"},
                     // The message and the hint may cite a value that comes from data (a line
-                    // of a file, a name in a scene): never trusted (commandes.md, §3.12.2).
+                    // of a file, a name in a scene): never trusted (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.12.2).
                     (MESSAGE_KEY): {"type": "string", UNTRUSTED_MARK: true},
                     "hint": {"type": "string", UNTRUSTED_MARK: true},
                     "field": {"type": "string"},
                     "hint_command": {"type": "string"},
                     "retryable": {"type": "boolean"},
                     // The end of the error output of a provider outside the host: its own text,
-                    // never trusted (commandes.md §3.14.1).
+                    // never trusted (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1).
                     "details": {
                         "type": "object",
                         "properties": {
@@ -616,7 +616,7 @@ pub fn envelope_schema(result: Value) -> Value {
             (WARNINGS_DROPPED_KEY): {"type": "integer"},
             "events_after": {"type": "integer"},
             "answer_follows": {"type": "boolean"},
-            // The help of a `pending` whose end is an event (commandes.md §3.7.3): the command
+            // The help of a `pending` whose end is an event (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3): the command
             // that reads the outcome again, and its arguments, the number of the call as text.
             // The registry writes the text from the name the module declares and that number;
             // marked as every hint is, never trusted.

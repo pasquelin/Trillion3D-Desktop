@@ -70,7 +70,7 @@ pub const FIXED_CONSTANT_WITHOUT_KIND: &str = "fixed-constant-without-kind";
 pub const SETTING_CONSTANT_NOT_PUBLIC: &str = "setting-constant-not-public";
 
 /// A constant or a static of a type of number whose initializer is one literal of the list
-/// admitted, without the phrase that says what it is: a constant always says it (reglages.md,
+/// admitted, without the phrase that says what it is: a constant always says it (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md,
 /// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 59 (f)).
 pub const CONSTANT_WITHOUT_PHRASE: &str = "constant-without-phrase";
 
@@ -774,7 +774,7 @@ impl Reader<'_> {
     }
 
     /// Reads the index between brackets: a literal is structure; any other expression is read,
-    /// a literal bound of a range with it, a length rather than an index (reglages.md,
+    /// a literal bound of a range with it, a length rather than an index (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md,
     /// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 59 (b)).
     fn index(&mut self, index: &Expr) {
         if literal_under(index).is_some() {

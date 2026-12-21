@@ -119,7 +119,7 @@ struct Work {
     keys_back: OrderKeys,
 }
 
-/// A scene document open for edition (docs/design/scene.md §3.14, §3.15).
+/// A scene document open for edition (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.14, §3.15).
 pub struct EditedDocument {
     document: Document,
     types: Arc<FrozenTypes>,

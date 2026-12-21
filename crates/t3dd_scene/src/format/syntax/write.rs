@@ -1,4 +1,4 @@
-//! The canonical writer of a syntax tree (docs/design/scene.md §3.4): the same tree gives the
+//! The canonical writer of a syntax tree (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4): the same tree gives the
 //! same bytes, whatever the order of the edits, the machine or the count of workers, and the
 //! text is TOML 1.0 that any TOML tool opens.
 //!
@@ -23,7 +23,7 @@ const SHARD_FOLD_TURN: u32 = u64::BITS / 2;
 /// Fixed (format): the fewest shards of a document laid out in shards, which the reading of
 /// the key `shards` and the writing both admit; the declaration of
 /// `scene.file.default_shard_count` (lot scene-L6) reads it as its lower bound
-/// (docs/design/scene.md §9, amendment 19 points 2 and 8).
+/// (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/009-surface-de-commande.md §9, amendment 19 points 2 and 8).
 pub(crate) const SHARD_COUNT_MIN: u32 = 2;
 
 /// Fixed (format): the most shards of a document laid out in shards, read and written; the
@@ -96,7 +96,7 @@ pub(crate) fn is_shard_count(count: u32) -> bool {
 }
 
 /// The shard of the object `id` among `shard_count` (a power of two, which the reading of the
-/// key `shards` checks), in a document laid out in shards (docs/design/scene.md §3.4): a fixed
+/// key `shards` checks), in a document laid out in shards (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4): a fixed
 /// mixing of its 128 bits, so that renaming or moving an object never changes its file.
 /// Always below `shard_count`, whatever it is; a count of zero or one gives the first shard.
 pub fn shard_of(id: StableId, shard_count: u32) -> u32 {

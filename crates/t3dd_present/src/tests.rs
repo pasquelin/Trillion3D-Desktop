@@ -1,4 +1,4 @@
-//! The tests of the surfaces of the windows (`docs/design/presentation.md` §12, lot
+//! The tests of the surfaces of the windows (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/031-presentation-plan-de-tests-et-de-mesures.md` §12, lot
 //! `presentation-L1`): the reference loop of the windows on a thread of its own, which stands for
 //! the main thread; a device of the reference backend, its watcher started; the line of the main
 //! thread registered with the loop; a thread of presentation started by hand on the case of a

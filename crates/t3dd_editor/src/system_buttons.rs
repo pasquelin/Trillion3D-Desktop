@@ -1,5 +1,5 @@
 //! The three buttons of the system of the main window (close, minimize, zoom), moved onto the line
-//! of the content of the header by the bridge (`docs/design/presentation.md` 15.1, 15.4): the
+//! of the content of the header by the bridge (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 15.1, 15.4): the
 //! system draws them and answers their clicks; the editor only says where their row is, and asks
 //! again whenever the system may have put them back at its own place. A call when they are in
 //! place only reads: nothing is asked at an image.

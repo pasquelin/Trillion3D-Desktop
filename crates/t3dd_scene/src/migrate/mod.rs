@@ -1,7 +1,7 @@
 //! Versions and migration: the migration steps declared by the modules that own the types,
 //! their registry, and their examples.
 //!
-//! Written by the lot scene-L1 (docs/design/scene.md §3.5, §3.22.5, §4).
+//! Written by the lot scene-L1 (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.5, §3.22.5, §4).
 //!
 //! A step brings a type from version `n` to `n + 1`. It works on the value of the block
 //! before it becomes the Rust type (`BlockValue`), so that a migration never keeps the old

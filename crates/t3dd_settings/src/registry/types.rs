@@ -1,5 +1,5 @@
 //! The requests the settings task takes, and what it answers: the envelope of a write
-//! (`docs/design/reglages.md` §3.8), the provenance (§3.7), the events (§3.10).
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8), the provenance (§3.7), the events (§3.10).
 
 use core::fmt::Write as _;
 
@@ -92,7 +92,7 @@ pub enum SettingTarget {
     Ref(SettingRef, Address),
 }
 
-/// A write: the same function for every path (`docs/design/reglages.md` §3.8).
+/// A write: the same function for every path (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8).
 #[derive(Clone, Debug)]
 pub struct WriteRequest {
     /// The setting.
@@ -367,7 +367,7 @@ pub enum WriteStatus {
     Unchanged,
 }
 
-/// The state read back after a write (`docs/design/reglages.md` §3.8).
+/// The state read back after a write (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WriteOutcome {
     /// Done, or unchanged.
@@ -594,7 +594,7 @@ pub struct Note {
 /// What the settings task gives back besides the version: the answers, the events, the sets
 /// changed for the modules outside the worlds, and what is to be freed off the frame.
 ///
-/// The settings task frees nothing (`docs/design/reglages.md` §6): whatever it replaces or
+/// The settings task frees nothing (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §6): whatever it replaces or
 /// empties goes to a `released_*` list. At each batch it moves the former answers to
 /// `released_replies` and the former notes to `released_notes`, and empties the events and
 /// the changed sets, which hold no heap, keeping every capacity. It never empties a

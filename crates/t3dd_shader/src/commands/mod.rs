@@ -1,4 +1,4 @@
-//! The commands of the domain `shader` of the lot `shader-L1` (`docs/design/shaders-et-pipelines.md`
+//! The commands of the domain `shader` of the lot `shader-L1` (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/006-surface-de-commande.md`
 //! §9): the reads of the packages, the recipes, the pipelines, the inventory, the preparation, the
 //! cases in fallback and the counters; the loading and the unloading of a package, the preparation
 //! of the inventory, its pause, and the trim. Each reads or changes the state of the module in the

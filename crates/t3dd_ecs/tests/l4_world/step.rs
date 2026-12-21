@@ -1,4 +1,4 @@
-//! The step of a world (docs/design/ecs.md §3.6, §3.9, §12): opened by node 1, closed by the
+//! The step of a world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, §3.9, §12): opened by node 1, closed by the
 //! node that reads the step's write summary or left after a fault; no share taken inside it,
 //! none opened while a binding lives; "did the step write?" without a shared counter; the
 //! boundary between two steps keeps a version of its own; the structure log keeps its window
@@ -555,7 +555,7 @@ fn a_step_past_the_bound_is_counted_and_read_at_the_boundary() -> Outcome {
     let read = world.log_since(WorldVersion(9), &mut |version, _| last = Some(version))?;
     assert!(read.gap.is_some());
     // The two rings of the log share `ecs.log.max_bytes`, each destruction written in both
-    // (docs/design/ecs.md amendment 31 point 45): of the 65 536 records the bound holds, some
+    // (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 45): of the 65 536 records the bound holds, some
     // two thirds are left to the ring of every record.
     assert!(read.records > 40_000, "{} records", read.records);
     assert_eq!(last, Some(boundary));

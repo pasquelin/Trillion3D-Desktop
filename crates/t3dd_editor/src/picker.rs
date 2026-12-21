@@ -1,4 +1,4 @@
-//! The picker of a colour in a window of the editor of its own (`docs/specs/editeur.md` §18.7): a
+//! The picker of a colour in a window of the editor of its own (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` §18.7): a
 //! window of the system at the editor's head (`WindowHead`), titled with the name of the property
 //! it sets, that only closes. It is not modal: it stays open while the editor is used, over the
 //! windows of the editor while the application is the active one. Its content is the component's

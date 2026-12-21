@@ -1,4 +1,4 @@
-//! The same values through the three inputs of the reader (docs/design/ecs.md §12, "lecteur
+//! The same values through the three inputs of the reader (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/015-plan-de-tests-et-de-mesures.md §12, "lecteur
 //! de valeurs"): the events of `toml_parser`, the tree of `toml_edit` with its positions,
 //! and `serde_json` through `ReflectSeed`. Same value, aliases resolved, errors with the
 //! path, what the field admits and the position.

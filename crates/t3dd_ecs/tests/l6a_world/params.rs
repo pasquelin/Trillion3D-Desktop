@@ -1,4 +1,4 @@
-//! The parameters of a system (docs/design/ecs.md §3.9): an alias, a function that receives a
+//! The parameters of a system (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9): an alias, a function that receives a
 //! query, a grouping; two accesses that contradict each other refused when the system is built,
 //! naming both; what conflicts between two systems; the activation each declaration gives.
 

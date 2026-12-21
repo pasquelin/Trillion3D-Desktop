@@ -1,4 +1,4 @@
-//! The record of the calls and the scripts (docs/design/commandes.md §3.8.3, §3.8.4,
+//! The record of the calls and the scripts (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.8.3, §3.8.4,
 //! §3.18.5). The boundary writes one fixed record per applied call in the ring of its
 //! track, without allocation; the arguments, canonical JSON, were written off the frame by
 //! the thread that read them, in the journal of their source. A script (`t3dd.script.v1`,
@@ -224,8 +224,8 @@ impl FixedRecord for CallRecordEntry {
 
 /// The fixed record of one job started at the gate, in the ring of the starts of its source:
 /// no size that varies, no reference, nine words. Its date is the cut it saw of the record of
-/// its track and of the global record, each in the ring that gave it (docs/design/
-/// commandes.md, §3.8.3).
+/// its track and of the global record, each in the ring that gave it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md
+/// , §3.8.3).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct JobStart {
     /// Its number in the source.
@@ -307,7 +307,7 @@ impl FixedRecord for JobStart {
 
 /// The ring of the starts of one source, its one writer the source itself: the gate writes it
 /// through the `&mut CallSource` it holds, and the commands of the session read it there, in
-/// place (docs/design/commandes.md, §3.8.3). None until the first start of the
+/// place (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3). None until the first start of the
 /// source, or its reservation; none at `session.starts_capacity` 0.
 #[derive(Debug, Default)]
 pub(crate) struct StartLog {
@@ -704,7 +704,7 @@ pub struct CallsPage {
 }
 
 /// The reader of a ring of the record, published with the number of that ring: a cut read
-/// in one ring is worth nothing in another (docs/design/commandes.md, §3.8.3).
+/// in one ring is worth nothing in another (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3).
 pub(crate) struct RecordReader {
     /// The number of the ring, drawn from `Registry::record_epochs`: never 0, never drawn
     /// again.
@@ -786,7 +786,7 @@ impl Registry {
         }));
     }
 
-    /// The date of a job started now on `track` (docs/design/commandes.md, §3.8.3), written into `start`: on the main track, the number of the global record and
+    /// The date of a job started now on `track` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3), written into `start`: on the main track, the number of the global record and
     /// its newest record; the number of the ring of the track and its newest record; the life
     /// of the track; the step a call deposited now would apply before. Read in that order,
     /// each by one load without a lock: a record numbered up to a cut was written before it.
@@ -923,7 +923,7 @@ impl Registry {
     /// global record) are merged with the calls of the track in the order they applied, each
     /// ring in the order of its numbers, from one ring to the other by step, then pass, a
     /// boundary after the passes begun before it, then rank. The jobs the source started at
-    /// the gate are placed each just after the last record it saw (docs/design/commandes.md,
+    /// the gate are placed each just after the last record it saw (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
     /// §3.8.3); the end of a job applied at a boundary or at node S2 is a line
     /// of end of the line of its call. Another track does not take the global commands nor
     /// the starts of the global jobs, as they count the steps of the main track: what it gives
@@ -1069,7 +1069,7 @@ impl Registry {
     /// The starts of `source` an export of `track` takes, each with the place it takes among
     /// `merged`: just after the last record of the track (`rings.0`) and, on the main track,
     /// of the global record (`rings.1`) it saw, its cut read only in the ring that gave it
-    /// (docs/design/commandes.md, §3.8.3). What is lost is counted:
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3). What is lost is counted:
     /// the starts the ring of the source overwrote or lost when it was made again, those of
     /// another life of the track and those whose cut names a record not written yet.
     fn place_starts(
@@ -1115,7 +1115,7 @@ impl Registry {
         placed
     }
 
-    /// Where the export of `track` places `start` (docs/design/commandes.md, §3.8.3), the track in its life `life`: its cut read only in the ring that gave it,
+    /// Where the export of `track` places `start` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3), the track in its life `life`: its cut read only in the ring that gave it,
     /// in the same life of the track; with no cut left, by its step.
     fn start_place(
         &self,
@@ -1292,7 +1292,7 @@ struct Item<'r> {
 /// The lines of `source` an export takes, in their order, within `steps`: each start before the
 /// record of its place, the records in their merged order. The step of a start is brought
 /// between those of the lines around it, so that the steps of a script never go back
-/// (docs/design/commandes.md, §3.8.3).
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3).
 fn export_items<'r>(
     source: SourceId,
     merged: &Merged<'r>,
@@ -1410,7 +1410,7 @@ struct PersonWait {
 }
 
 /// The line of the end of a job a replay waits at: nothing after it is given until the call
-/// line of that job answered its end (docs/design/commandes.md, §3.8.3).
+/// line of that job answered its end (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3).
 struct EndWait {
     /// The rank in `script.lines` of the call line whose job it waits for.
     of: usize,
@@ -1573,6 +1573,38 @@ impl ScriptRun {
         self.stopped.is_some() || self.person.is_some() || self.end_wait.is_some()
     }
 
+    /// The step to give the lines at now (`submit_due`, `at_step`): the one the main track plays
+    /// next. On a main track that stands paused, a line recorded one step later is given too: the
+    /// pass that paused the track may have opened that step or not, as may the last step of a
+    /// `frame.step`, and the line would otherwise wait for ever for a step the pause holds back.
+    /// Only once no line before it is due nor awaits its answer, a job aside: a line before it may
+    /// resume the track, and the step then comes by itself. Read again once answers are collected.
+    pub fn step_now(&self, registry: &Registry) -> TickIndex {
+        use core::sync::atomic::Ordering;
+        let Some(inbound) = registry.track(TrackId::MAIN) else {
+            return TickIndex(0);
+        };
+        let next = inbound.next_tick.load(Ordering::Acquire);
+        let after = next.saturating_add(1);
+        let held_back = inbound.paused_past.load(Ordering::Acquire) == after
+            && self
+                .start_at(next)
+                .and_then(|start| self.next_line_due(start))
+                == Some(after)
+            && self.waiting.iter().all(|awaited| awaited.job.is_some());
+        TickIndex(if held_back { after } else { next })
+    }
+
+    /// The step the replay started at, as the lines given at `tick` count it: moved by the length
+    /// of a pause of the replay that ended. `None` before its first line.
+    fn start_at(&self, tick: u64) -> Option<u64> {
+        let start = self.start?;
+        let moved = self
+            .pause_ended
+            .map_or(0, |pause| pause.length(tick, self.next_line_due(start)));
+        Some(start.saturating_add(moved))
+    }
+
     /// Whether calls given are waiting for their answer.
     pub fn answers_awaited(&self) -> bool {
         !self.waiting.is_empty()
@@ -1603,11 +1635,9 @@ impl ScriptRun {
             // possible, it reads none.
             self.ended = ended_named(&self.script);
         }
-        let mut start = *self.start.get_or_insert(tick.0);
-        if let Some(pause) = self.pause_ended.take() {
-            start = start.saturating_add(pause.length(tick.0, self.next_line_due(start)));
-            self.start = Some(start);
-        }
+        let start = self.start_at(tick.0).unwrap_or(tick.0);
+        self.start = Some(start);
+        self.pause_ended = None;
         let elapsed = tick.0.saturating_sub(start);
         while let Some(line) = self.script.lines.get(self.next) {
             let rank = self.next;
@@ -1661,7 +1691,7 @@ impl ScriptRun {
                     self.next += 1;
                     let track = TrackId::from_raw(call.track);
                     // A line recorded from a provider whose name another now holds: never played
-                    // by that other (docs/design/commandes.md, §3.8.3).
+                    // by that other (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3).
                     if let Some(provider) = call.provider.as_deref()
                         && let Some(error) = crate::scripts::held_elsewhere(
                             registry, &call.name, provider, call.line,
@@ -2018,7 +2048,7 @@ impl ScriptRun {
     }
 
     /// The ends of jobs that came at an earlier step than their line of end: not held back,
-    /// counted (docs/design/commandes.md, §3.8.3).
+    /// counted (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3).
     pub fn ends_early(&self) -> u32 {
         self.ends_early
     }

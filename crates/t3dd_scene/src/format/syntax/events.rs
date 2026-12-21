@@ -2,7 +2,7 @@
 //! the pieces of a scene file (a table header, the key of an entry, the events of its value,
 //! a comment), keys and scalars decoded. One block at a time, never a whole document: the
 //! lexer takes the whole of what it is given before the parser starts, so a block bounds
-//! the memory (docs/design/scene.md §3.4, Q-SC3).
+//! the memory (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4, Q-SC3).
 //!
 //! A text is decoded where it lies when it needs no escape, into a buffer kept from block to
 //! block otherwise: a warm driver allocates nothing.

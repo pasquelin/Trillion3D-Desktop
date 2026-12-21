@@ -1,4 +1,4 @@
-//! The journal of applied game actions (option `rollback`, docs/design/commandes.md §3.16):
+//! The journal of applied game actions (option `rollback`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/008-commandes-les-commandes-de-jeu-une-estamp.md §3.16):
 //! what a resimulation or a rewind replays. One lane per `input` command, its places
 //! reserved with the window, plus a ring of the order; full, its oldest steps go. Nothing of
 //! it exists without the option.

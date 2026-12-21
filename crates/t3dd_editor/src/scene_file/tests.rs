@@ -1,4 +1,4 @@
-//! The file of a scene read, changed, written and read again (docs/design/editeur.md, amendment
+//! The file of a scene read, changed, written and read again (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, amendment
 //! 27 point 10).
 
 use super::*;

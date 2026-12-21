@@ -1,6 +1,6 @@
 //! The reflection of the types of the socle, written by hand: the handles of entities and
 //! assets, the keys of cells, the identities and the data of the replication. A descriptor
-//! written by hand is worth a derived one (docs/design/ecs.md §3.14).
+//! written by hand is worth a derived one (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.14).
 
 use t3dd_base::{AssetId, RawHandle, StableId};
 use t3dd_collections::NameId;

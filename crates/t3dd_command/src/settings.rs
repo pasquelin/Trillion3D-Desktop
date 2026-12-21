@@ -1,4 +1,4 @@
-//! The values of the settings this crate reads (docs/design/commandes.md §9.4), as plain
+//! The values of the settings this crate reads (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4), as plain
 //! values. The settings themselves are declared by the facade, in `CommandCoreSettings`:
 //! `t3dd_settings` depends on this crate, so it cannot declare them itself. This crate gives
 //! what the declaration needs, written once: each default (none depends on the machine),
@@ -10,8 +10,9 @@
 //! cell of atomic words written by one writer and read by copy (`PathCell`): the newest
 //! value wins, a read torn by a write is detected and read again, nothing allocates on the
 //! frame. The settings of scope `track` (`command.boundary_budget_permille`,
-//! `command.busy_retry_permille`, `command.play.*`) do not come here: node 1 reads them in
-//! the version applied to the world of its track and hands them in `BoundaryInput`.
+//! `command.busy_retry_permille`, `command.undo_wait_permille`, `command.play.*`) do not come
+//! here: node 1 reads them in the version applied to the world of its track and hands them in
+//! `BoundaryInput`.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::path::PathBuf;
@@ -28,7 +29,7 @@ const KIB_BYTES: usize = t3dd_base::exact_usize_of_u64(KIB);
 
 /// The defaults of the settings, each written once, with its reason in the table of §9.4: the
 /// declaration of the facade (`CommandCoreSettings`) names these constants, never a copy
-/// (docs/design/reglages.md, amendment 19 point 7). None depends on the machine.
+/// (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/194-reglages-decision-019-2-reglages-amendement-19-suite-2.md, amendment 19 point 7). None depends on the machine.
 pub mod defaults {
     use t3dd_base::MIB;
 
@@ -47,6 +48,10 @@ pub mod defaults {
     /// Setting default (command.busy_retry_permille): a place frees at the next boundary at
     /// the latest, one step.
     pub const BUSY_RETRY_PERMILLE: u32 = super::PERMILLE_WHOLE;
+    /// Setting default (command.undo_wait_permille): half the queue for the calls that wait for a
+    /// long undo, a burst of an agent of a few hundred calls; the other half always left to the
+    /// calls on the other documents.
+    pub const UNDO_WAIT_PERMILLE: u32 = super::PERMILLE_WHOLE / 2;
     /// Setting default (command.play.max_per_second): several devices and continuous inputs
     /// of an honest player.
     pub const PLAY_MAX_PER_SECOND: u32 = 600;
@@ -129,7 +134,7 @@ pub mod defaults {
     /// each (a stamp and a box), make 2 KiB per local source open.
     pub const LOCAL_ANSWERS_CAPACITY: u32 = 64;
     /// Setting default (command.provider.read_bytes_max): the greatest output a provider makes
-    /// read is a catalogue, read whole before its names are sorted (docs/design/commandes.md,
+    /// read is a catalogue, read whole before its names are sorted (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md,
     /// §3.14.1); measured on 2026-12-13, the catalogue of the tooling makes 60 941
     /// bytes with texts and that of a host of the engine 347 801; 16 MiB leave twenty-five times
     /// the estimate of the catalogue of the tool `t3dd` (650 KiB); to measure by
@@ -181,7 +186,7 @@ pub mod defaults {
     /// Setting default (command.search.bm25_b): the usual value of BM25.
     pub const SEARCH_BM25_B: f64 = 0.75;
     /// Setting default (command.search.short_word_letters): a shorter word is not folded
-    /// (commandes.md, §3.7.1): its plural would fold to too little to tell
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): its plural would fold to too little to tell
     /// words apart.
     pub const SEARCH_SHORT_WORD_LETTERS: u32 = 3;
     /// Setting default (command.search.stop_words): a short English list of articles,
@@ -350,6 +355,11 @@ pub mod bounds {
     /// Setting bound (command.busy_retry_permille): the longest delay advised, a hundred
     /// steps.
     pub const BUSY_RETRY_PERMILLE_MOST: u32 = 100_000;
+    /// Setting bound (command.undo_wait_permille): a call or so in the largest queue.
+    pub const UNDO_WAIT_PERMILLE_LEAST: u32 = 1;
+    /// Setting bound (command.undo_wait_permille): nine tenths, so that a document being undone
+    /// never holds the whole queue, whatever the project asks.
+    pub const UNDO_WAIT_PERMILLE_MOST: u32 = 900;
     /// Setting bound (command.suggestions): none.
     pub const SUGGESTIONS_LEAST: u32 = 0;
     /// Setting bound (command.suggestions): the most near names.
@@ -477,7 +487,7 @@ pub mod bounds {
     /// Setting bound (command.local.envelope_reserve): a take looks for its command among the
     /// envelopes kept, one comparison each, and shifts at most as many words: at 64, within the
     /// routing budget of a call; and a source holds about 64 x 0.65 KiB of envelopes and kept
-    /// boxes, small beside the journal of its arguments (docs/design/commandes.md, §3.5.1).
+    /// boxes, small beside the journal of its arguments (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
     pub const LOCAL_ENVELOPE_RESERVE_MOST: u32 = 64;
     /// Setting bound (command.local.sources_max): no local source, `open_local_source` refused.
     pub const LOCAL_SOURCES_MAX_LEAST: u32 = 0;
@@ -1556,7 +1566,7 @@ const PATH_UNITS_MOST: usize = 32 * KIB_BYTES;
 /// one unit, four for one of two.
 const UTF8_BYTES_PER_UNIT: usize = 3;
 
-/// Fixed (format): the bytes a path setting may hold, the cell of a path (commandes.md, §4 and
+/// Fixed (format): the bytes a path setting may hold, the cell of a path (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, §4 and
 /// §3.4.1): room for the longest paths of Windows in any script, not in Latin letters alone; a
 /// longer path is refused when the setting is written.
 pub const PATH_SETTING_MAX_BYTES: usize = PATH_UNITS_MOST * UTF8_BYTES_PER_UNIT;
@@ -2041,7 +2051,7 @@ impl LiveSettings {
     }
 }
 
-/// The two settings of scope `track` of the boundary, read by node 1 from the version of
+/// The three settings of scope `track` of the boundary, read by node 1 from the version of
 /// settings applied to the world of its track, with the duration of a step of the track.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct BoundaryBudget {
@@ -2051,6 +2061,9 @@ pub struct BoundaryBudget {
     /// `command.busy_retry_permille`: the delay advised with `busy`, in thousandths of a
     /// step.
     pub busy_retry_permille: u32,
+    /// `command.undo_wait_permille`: the places of the queue of the track the calls that wait
+    /// for an undo or a redo cut between two boundaries may take, in thousandths.
+    pub undo_wait_permille: u32,
     /// The duration of one step of the track, in nanoseconds.
     pub step_ns: u64,
 }
@@ -2061,6 +2074,7 @@ impl BoundaryBudget {
         Self {
             budget_permille: defaults::BOUNDARY_BUDGET_PERMILLE,
             busy_retry_permille: defaults::BUSY_RETRY_PERMILLE,
+            undo_wait_permille: defaults::UNDO_WAIT_PERMILLE,
             step_ns,
         }
     }
@@ -2080,6 +2094,14 @@ impl BoundaryBudget {
     /// The delay advised with `busy`, in milliseconds, rounded up.
     pub fn retry_after_ms(self) -> u64 {
         permille_of(self.step_ns, self.busy_retry_permille).div_ceil(NS_PER_MS)
+    }
+
+    /// How many calls may wait for an undo or a redo cut between two boundaries, in a queue of
+    /// `places`: one at least.
+    pub(crate) fn undo_wait_places(self, places: usize) -> usize {
+        let places = u64::try_from(places).unwrap_or(u64::MAX);
+        let share = permille_of(places, self.undo_wait_permille);
+        usize::try_from(share).unwrap_or(usize::MAX).max(1)
     }
 }
 
@@ -2341,6 +2363,24 @@ mod tests {
             ..budget
         };
         assert_eq!(unlimited.budget_ns(), None);
+    }
+
+    /// The calls that wait for a long undo have a place at least, and leave one for the undo and
+    /// one for another call in the smallest queue, at the highest share.
+    #[test]
+    fn undo_wait_places_leave_room_in_the_smallest_queue() {
+        let least = usize::try_from(bounds::INBOUND_CAPACITY_LEAST).unwrap_or(usize::MAX);
+        let places = |undo_wait_permille, queue| {
+            BoundaryBudget {
+                undo_wait_permille,
+                ..BoundaryBudget::with_defaults(1)
+            }
+            .undo_wait_places(queue)
+        };
+        assert_eq!(places(defaults::UNDO_WAIT_PERMILLE, least), least / 2);
+        assert_eq!(places(bounds::UNDO_WAIT_PERMILLE_LEAST, least), 1);
+        assert!(places(bounds::UNDO_WAIT_PERMILLE_MOST, least) + 2 <= least);
+        assert_eq!(places(defaults::UNDO_WAIT_PERMILLE, 1), 1);
     }
 
     #[test]

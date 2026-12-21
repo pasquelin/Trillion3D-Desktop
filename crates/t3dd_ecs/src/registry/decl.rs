@@ -173,7 +173,7 @@ pub(crate) struct ComponentOps {
     pub(crate) keyed: fn(u32, MemoryAccount) -> Box<dyn KeyedColumn>,
     /// A store of pairs, for a type of link.
     pub(crate) pairs: fn(u32, MemoryAccount) -> Box<dyn PairColumn>,
-    /// The queue of the values of the type a deferred writer records (docs/design/ecs.md
+    /// The queue of the values of the type a deferred writer records (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md
     /// §3.8), made in its lane at its first use.
     pub(crate) queue: fn() -> Box<dyn ValueQueue>,
     /// A column outside any archetype.
@@ -191,7 +191,7 @@ pub(crate) struct ComponentOps {
     pub(crate) same_value: Option<SameValue>,
     /// The value an entity receives of the companion of the type, made where it is given.
     pub(crate) companion_value: Option<CompanionValue>,
-    /// The photo of the rows of a type `predicted` (docs/design/ecs.md §3.17.2, amendment 75
+    /// The photo of the rows of a type `predicted` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.2, amendment 75
     /// point 3): a shadow and segments made for the type, which copy its rows without the
     /// reflection; set by `predicted::<T>()`, none for any other type.
     #[cfg(feature = "rollback")]
@@ -215,7 +215,7 @@ pub(crate) type CompanionValue =
 /// held, compared field by field (`SameBits`); `None` when either is not of the type.
 pub(crate) type SameValue = fn(&dyn Reflect, &BundleValue<'_>) -> Option<bool>;
 
-/// The declaration of a type of component (docs/design/ecs.md §3.4): its reflection, where
+/// The declaration of a type of component (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md §3.4): its reflection, where
 /// its rows live, what is marked when they change, its switch, its role, and what the network
 /// and the rollback make of it. Built by the derivation, or by hand with `of` and the methods
 /// that follow; the registry checks it at the freeze.
@@ -231,7 +231,7 @@ pub struct ComponentDecl {
     /// Whether rows carry a switch: one bit per row, flipped without moving anything.
     pub toggle: bool,
     /// Whether the switch of a row is off when the row is born, rather than on
-    /// (docs/design/ecs.md amendment 27 point 7): read once, when the column is made, never at
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 7): read once, when the column is made, never at
     /// a birth. Only with `toggle`.
     pub switched_off_at_birth: bool,
     /// The role of the type to its module.
@@ -248,15 +248,15 @@ pub struct ComponentDecl {
     pub group_key: bool,
     /// The declaration of a type of link, stored as pairs; `None` for any other type.
     pub relation: Option<RelationDecl>,
-    /// Whether the value of the type changes only through an application (docs/design/ecs.md
+    /// Whether the value of the type changes only through an application (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
     /// amendment 27 point 11): a replacement of its value that changes its bits writes the
     /// record `Replace`, so that an observer of the structure sees it; never written in place.
     pub replace_recorded: bool,
-    /// The companion of the type (docs/design/ecs.md amendment 27 point 15): an entity that
+    /// The companion of the type (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 15): an entity that
     /// receives the type without it receives it too, its starting value, in the same move of
     /// archetype. Dense, never a link, never a group key, without a companion of its own.
     pub companion: Option<&'static ComponentDecl>,
-    /// Whether the fingerprints of the world read the type (docs/design/ecs.md amendment 75
+    /// Whether the fingerprints of the world read the type (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75
     /// point 21 (b)): true but for a type `derived` that is rebuilt from others and that no
     /// machine compares (`out_of_fingerprints`), such as the links of the hierarchy, whose order
     /// of siblings is not a simulated state.
@@ -361,7 +361,7 @@ impl ComponentDecl {
     }
 
     /// Predicted by a client: `T`, the type itself, is `Copy`, since the photo of a step
-    /// copies its rows (docs/design/ecs.md amendment 75 point 3). Called once per type, in the
+    /// copies its rows (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 3). Called once per type, in the
     /// constant of its declaration: it only takes the address of the functions of the photo
     /// made for `T`, so that no generic crosses the boundary between crates afterwards.
     pub const fn predicted<T: Reflected + Copy>(self) -> Self {
@@ -380,7 +380,7 @@ impl ComponentDecl {
         }
     }
 
-    /// Out of the fingerprints of the world (docs/design/ecs.md amendment 75 point 21 (b)): a
+    /// Out of the fingerprints of the world (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 21 (b)): a
     /// type `derived`, neither `predicted` nor `replicated`, that is rebuilt from others and
     /// whose bits hold what is not a simulated state (the order of siblings, a node number).
     /// The freeze refuses it on any other type (`ShapeRule::FingerprintOnlyRebuilt`).
@@ -415,7 +415,7 @@ impl ComponentDecl {
     /// bits recorded (`StructureKind::Replace`); `T` is the type itself, compared by its
     /// `SameBits`. Another `T` compares nothing, and every replacement is then recorded.
     ///
-    /// A write in place of such a type is refused when the code compiles (docs/design/ecs.md
+    /// A write in place of such a type is refused when the code compiles (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
     /// amendment 27 point 22 (c)), by a query, `get_mut` or `TrackedMut`:
     ///
     /// ```compile_fail,E0080
@@ -592,7 +592,7 @@ pub(crate) const COMPANION_IN_ARCHETYPE: &str =
     "a type with a companion lives in the archetype: dense, not a link";
 
 /// Refuses, in a constant, a write in place of the type `decl` declares when it is
-/// `replace_recorded` (docs/design/ecs.md amendment 27 point 22 (c)): what a query, `get_mut`,
+/// `replace_recorded` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (c)): what a query, `get_mut`,
 /// `TrackedMut` and the raw slice of a chunk assert when the code compiles, at no cost when
 /// it runs.
 pub(crate) const fn refuse_write_in_place(decl: &ComponentDecl) {
@@ -781,7 +781,7 @@ mod tests {
 
     /// A companion in the archetype is taken, its starting value given through it; what the
     /// rules of a companion refuse panics where the declaration is made (a constant: there, the
-    /// build fails), each with what it breaks (docs/design/ecs.md amendment 27 point 15).
+    /// build fails), each with what it breaks (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 15).
     #[test]
     fn the_rules_of_a_companion_hold_where_it_is_declared() {
         let decl = ComponentDecl::of::<f32>().with_companion::<Glow>();

@@ -1,5 +1,5 @@
 //! The settings of the edits (`scene.edit.*`), declared by the lot scene-L5 with their reader
-//! (docs/design/scene.md §9): each once, here, its default and its bounds in its attributes.
+//! (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/009-surface-de-commande.md §9): each once, here, its default and its bounds in its attributes.
 //! Their reader takes them from this set, never a number of its own: `EditedDocument::new`, then
 //! `EditedDocument::follow_settings` at each edit when they change (the grain of the redo stack
 //! of a document, the rows the buffer of its projection keeps, the bytes the copy of a

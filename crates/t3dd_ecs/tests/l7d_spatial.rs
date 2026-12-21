@@ -1,4 +1,4 @@
-//! The tests of the lot ecs-L7d of `docs/design/ecs.md` (amendment 46 points 1, 2 and 4): the
+//! The tests of the lot ecs-L7d of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md` (amendment 46 points 1, 2 and 4): the
 //! types an entity loses in one move (`World::remove_all_now`), their records in the order
 //! given, a refusal that changes nothing, no archetype made between; an entity that leaves every
 //! tree loses its links and its depth in one move of its row, without an allocation once the
@@ -161,7 +161,7 @@ fn a_refused_removal_changes_nothing() -> Outcome {
 }
 
 /// A root whose only child is taken away leaves every tree: its links and its depth go in one
-/// move of its row, where they went in two before the lot ecs-L7d (docs/design/ecs.md
+/// move of its row, where they went in two before the lot ecs-L7d (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md
 /// amendment 31 point 12, amendment 46 point 4).
 #[test]
 fn a_tree_left_in_one_move() -> Outcome {
@@ -192,7 +192,7 @@ fn a_tree_left_in_one_move() -> Outcome {
 
 /// A world of the placement and of the types of the tests, its structure log at the floor of
 /// `ecs.log.max_bytes`: its two rings reach their bound within the warm rounds, and stop
-/// growing (docs/design/ecs.md amendment 47).
+/// growing (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 47).
 fn small_log_world() -> Result<World, EcsError> {
     let mut types = TypeRegistry::new();
     types.declare(&SPATIAL_TYPES);
@@ -289,7 +289,7 @@ fn deferred_writer(world: &mut World) -> Result<t3dd_ecs::deferred::WriterId, Ec
 /// The last child of a root destroyed at once: the root leaves every tree, its links and its
 /// depth taken off by the keeper during the application of the destruction, which holds the
 /// list of the records of the world. Once the keeper made its room, the round allocates
-/// nothing (docs/design/ecs.md amendment 46 point 4).
+/// nothing (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46 point 4).
 #[test]
 fn a_tree_left_at_a_destruction_allocates_nothing() -> Outcome {
     let mut world = small_log_world()?;

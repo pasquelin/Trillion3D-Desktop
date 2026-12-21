@@ -1,4 +1,4 @@
-//! The tracked writes compared by their bits (docs/design/ecs.md §3.6, amendment 24 point 6):
+//! The tracked writes compared by their bits (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, amendment 24 point 6):
 //! a NaN written back with its own bits marks nothing, and the step's write summary says the
 //! step wrote nothing; zeros of opposite signs mark; the comparison a derivation writes is the
 //! one a person would write.
@@ -82,7 +82,7 @@ fn tracked_slice_compares_bits() -> Outcome {
             &Level { value, rank: 1 },
         )]))?;
     }
-    // A step played first: a first read sees every row born at version 0 (docs/design/ecs.md
+    // A step played first: a first read sees every row born at version 0 (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md
     // §3.7), and the steps below read from its boundary.
     let born = open_step(&mut world)?;
     close_step(&mut world, born);

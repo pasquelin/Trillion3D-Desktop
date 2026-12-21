@@ -1,4 +1,4 @@
-//! The priming tasks (docs/design/ordonnanceur.md §3.11): enlisted once, played once and only
+//! The priming tasks (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md §3.11): enlisted once, played once and only
 //! once on each thread that runs tasks, never between two tasks of an image; reported played
 //! everywhere, failed, or withdrawn; read by `task.priming.list`, told by their topics. Every
 //! test ends within a bound of time, or fails; none depends on a delay: each waits for a fact,

@@ -3,7 +3,7 @@
 //! compared with the reference kept in the repository (`tests/fixtures/declared-names.txt`).
 //! A name is a key of the files of a project, of the command line, of MCP and of the terminal:
 //! the constants of the declarations (`<FIELD>_NAME`, `fact_names`) follow a renamed field without
-//! a word, and only this reference says that a public key moved (docs/design/reglages.md,
+//! a word, and only this reference says that a public key moved (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/236-reglages-decision-058-le-nom-de-chaque-reglage-une-constante-une-le.md,
 //! amendment 58 point 9). A renaming meant writes the reference again; one not meant fails here.
 
 /// The reference: one line per name, `fact <name>` or `setting <name>` (a setting by key with its

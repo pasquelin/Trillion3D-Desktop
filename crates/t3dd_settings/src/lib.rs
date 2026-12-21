@@ -2,7 +2,7 @@
 //! bounds, its sources and its scope; read in a system as a plain field; changed by one writer
 //! at a time, applied at the next step of each world.
 //!
-//! Work package P1. Design: `docs/design/reglages.md` (§3, §4; lot L1 of §14).
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` (§3, §4; lot L1 of §14).
 //!
 //! - **The declaration** (`SettingSetDecl`, `SettingDecl`): static data, written by the
 //!   derivation `Settings` or by hand; the default is written once, in the `Default` of the

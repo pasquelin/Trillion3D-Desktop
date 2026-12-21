@@ -1,4 +1,4 @@
-//! Who has the hand: where the keys that are no field's go (`docs/specs/editeur.md` §18.5,
+//! Who has the hand: where the keys that are no field's go (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` §18.5,
 //! §18.19). A key a field taking typing does not take goes up to the editor of the scene, which
 //! holds three sorts of keys:
 //!

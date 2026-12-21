@@ -1,4 +1,4 @@
-//! The generations of the graphs of the modules (docs/design/core.md §3.7): a module asked on is
+//! The generations of the graphs of the modules (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7): a module asked on is
 //! installed only once the graphs in force reach the generation of its switch, whichever comes
 //! first, its preparation or its graphs; asked off, it stops without waiting for a graph; the
 //! generation in force never goes down; graphs refused fail the switch-ons that wait for them;

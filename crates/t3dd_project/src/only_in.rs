@@ -1,5 +1,5 @@
 //! The mark of a module a project takes, `only_in`, and the three outputs of a game it
-//! decides between (docs/design/core.md §3.2).
+//! decides between (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md §3.2).
 //!
 //! | Mark | Development | Output "test" | Output "production" |
 //! |------|:-----------:|:-------------:|:-------------------:|

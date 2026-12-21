@@ -1,4 +1,4 @@
-//! The settings of the going back (`ecs.rollback.*`, docs/design/ecs.md §9, amendment 75 point
+//! The settings of the going back (`ecs.rollback.*`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9, amendment 75 point
 //! 6): declared once here, with their reader, and inscribed by the one list a host reads
 //! (`settings::inscribed_sets`), under the option `rollback`.
 //!

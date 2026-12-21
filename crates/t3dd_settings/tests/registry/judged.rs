@@ -1,4 +1,4 @@
-//! The judgment of a set with a check, on its resolved structure (`docs/design/reglages.md`
+//! The judgment of a set with a check, on its resolved structure (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md`
 //! §3.8, step 7; `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 35, 38 and 40): the lines of a file judged together in
 //! the context of the file, a line the session masks judging nothing, the line that leaves
 //! chosen among the settings the refusal names, the source that arrives first, then the
@@ -1275,7 +1275,7 @@ fn a_keyed_line_is_judged_in_its_world_and_not_when_masked() {
     );
 }
 
-// ----- where a refusal is said, and what leaves (`docs/design/reglages.md`, point 47) -------
+// ----- where a refusal is said, and what leaves (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, point 47) -------
 
 #[test]
 fn a_selector_a_file_brings_leaves_and_the_former_profile_stays() {

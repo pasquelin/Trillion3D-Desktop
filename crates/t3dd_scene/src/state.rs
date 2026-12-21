@@ -10,7 +10,7 @@ use crate::compose::{CatalogLimits, DocumentCatalog};
 use crate::settings::SettingOutOfRange;
 
 /// The global state of the module, outside any world: lent to the node S2 of the service
-/// batch of the main track only (docs/design/scene.md §3.15, §4): one writer, no other
+/// batch of the main track only (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.15, §4): one writer, no other
 /// reader. Its room is reserved when the module is switched on.
 pub struct SceneCatalog {
     /// The open documents, the sources of the compositions included (lot scene-L3).

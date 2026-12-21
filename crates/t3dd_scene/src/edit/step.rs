@@ -5,7 +5,7 @@
 //! of the document when the step is undone, taken then into the redo stack of the document
 //! (`EditedDocument`): undo is linear, so when a step is undone the document is exactly as the
 //! step left it. A gesture that writes the same fields again therefore changes nothing of its
-//! step: the first old value stays, the last new one is the document's (docs/design/scene.md
+//! step: the first old value stays, the last new one is the document's (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md
 //! §3.14, « Regrouper un glisser »).
 
 use core::any::Any;
@@ -394,7 +394,7 @@ impl<T> OneOrMore<T> {
     }
 }
 
-/// The undo step of one edit of a scene document (docs/design/scene.md §3.14, §4).
+/// The undo step of one edit of a scene document (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.14, §4).
 pub struct SceneStep {
     /// The name of the outermost command.
     pub(crate) label: &'static str,
@@ -476,10 +476,15 @@ impl UndoEntry for SceneStep {
         self.keys.as_slice()
     }
 
+    // Undone and redone whole at one boundary.
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
+
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         scene_document(target)?
             .revert(self)
@@ -490,7 +495,7 @@ impl UndoEntry for SceneStep {
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         scene_document(target)?
             .reapply(self)
@@ -553,13 +558,18 @@ impl UndoEntry for GestureGoesOn {
         &[]
     }
 
+    // Undone and redone whole at one boundary.
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
+
     // Recorded alone only when its gesture's step has left the history (a trim of the
     // history under its bound while the gesture went on): the document already holds the
     // values, and there is nothing of before to give back.
     fn revert(
         &self,
         _target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         Ok(UndoProgress::Done)
     }
@@ -567,7 +577,7 @@ impl UndoEntry for GestureGoesOn {
     fn reapply(
         &self,
         _target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         Ok(UndoProgress::Done)
     }

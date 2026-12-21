@@ -2,7 +2,7 @@
 //! link a server of MCP (a crate of a tool never enters a game): it gives the program of the host
 //! what it serves with ([`ServedBy`]), and counts what its loop and its server do ([`HostState`],
 //! read by the command `engine.host.status`). A program that holds the main track
-//! (`docs/design/core.md` amendment 68) takes from it the opener of that track
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68) takes from it the opener of that track
 //! ([`ProgramTrackOpener`]), and holds the track by its guard ([`ProgramTrack`]) on a thread of its
 //! own, where it plays the boundary.
 
@@ -48,7 +48,7 @@ pub trait ServerCounters: Send + Sync {
 pub type SetFollower = Box<dyn Fn(&dyn Reflect) + Send + Sync>;
 
 /// What a host that only declares the modules of its program keeps of them for that program
-/// (`docs/design/core.md` amendment 110): the modules present, the sets of settings and the lists
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 110): the modules present, the sets of settings and the lists
 /// of error codes they declare. Empty for a host without declared modules.
 #[derive(Default)]
 pub(crate) struct DeclaredSettings {
@@ -216,7 +216,7 @@ impl LaunchGrants {
 /// modules starts on.
 pub struct ServedBy {
     pub(crate) commands: Arc<Registry>,
-    /// Who holds the main track of the host (`docs/design/core.md` amendment 68).
+    /// Who holds the main track of the host (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68).
     pub(crate) main_track: MainTrackHolder,
     /// Whether the opener of the main track can no longer be given: given once already, or the
     /// facade holds the track (set from the start).
@@ -326,7 +326,7 @@ impl ServedBy {
     }
 
     /// The resolved values of `set`, one of the sets the program passed or one a module it
-    /// declares declares (`docs/design/core.md` amendment 110), as the start resolved them; `None`
+    /// declares declares (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 110), as the start resolved them; `None`
     /// for another set. A read, no allocation.
     pub fn resolved(&self, set: &'static SettingSetDecl) -> Option<&dyn Reflect> {
         rank_of(&self.sets, set)
@@ -344,7 +344,7 @@ impl ServedBy {
     }
 
     /// Whether `module`, one the program declares, starts on: `module.<name>.initial_state` as the
-    /// start resolved it (`docs/design/core.md` amendment 110). `false` for a module the program
+    /// start resolved it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 110). `false` for a module the program
     /// does not declare: it is not in the host. A read, no allocation.
     pub fn module_initially_on(&self, module: ModuleName) -> bool {
         self.modules_on
@@ -364,7 +364,7 @@ impl ServedBy {
 const DEDICATED_THREAD: &str = "a dedicated thread of the server";
 
 /// Opens the main track for the program that holds it, its waker set, the calling thread becoming
-/// its holder (`docs/design/core.md` amendment 68 point 6 (i); `docs/design/commandes.md`
+/// its holder (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68 point 6 (i); `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`
 /// §3.5.1). Given once by [`ServedBy::program_track_opener`], sent to the thread
 /// that will hold the track, consumed by [`ProgramTrackOpener::open`].
 pub struct ProgramTrackOpener {
@@ -480,7 +480,7 @@ pub struct ProgramBoundaryReport {
     /// in slices, the stop that waits for reads, a read of the queue bounded by the tables, room
     /// come for its answers), or what node 2 would wake it for (`ReadReport::goes_on`: reads not
     /// begun at the end of the budget, room come for the answers it set aside). The holder never
-    /// wakes itself (`docs/design/commandes.md` §3.5.1): it plays again at its next
+    /// wakes itself (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.1): it plays again at its next
     /// turn.
     pub goes_on: bool,
 }

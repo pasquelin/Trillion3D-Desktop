@@ -1,4 +1,4 @@
-//! The node of plan of a point of application (docs/design/ecs.md §3.8), exclusive: in the
+//! The node of plan of a point of application (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8), exclusive: in the
 //! order of the key, for each record, the archetype of destination (by the edge kept), the
 //! row of destination, the moves by swap it causes, and the handles of the pending entities.
 //! It leaves, for each store of columns concerned, its list of steps, which its node replays
@@ -112,7 +112,7 @@ impl ApplyReport {
 }
 
 /// The entities that changed place in the application being made, for the observers of the
-/// structure that ask for them (docs/design/ecs.md amendment 27 point 12): moved to another
+/// structure that ask for them (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 12): moved to another
 /// archetype or group, or into the row of an entity that left. Written only once an observer
 /// asked: a world where none asks writes no entry, and pays one test of a flag per move. The
 /// keeper of the hierarchy, which every world holds, asks only while its table holds a node
@@ -178,7 +178,7 @@ impl MovedEntities {
 }
 
 /// What a plan refused, summed while it walks its writers and added to the tally of the world
-/// once, where the plan ends (docs/design/ecs.md amendment 52 point 2): a plan that refuses
+/// once, where the plan ends (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 2): a plan that refuses
 /// nothing writes nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct PlanRefusals {
@@ -255,7 +255,7 @@ pub(crate) struct ApplyState {
     doomed: BitSet,
     /// The types of links that hold a pair, in the order of their stable names, with the rule
     /// of each: found once per application, so that a destruction walks no type nothing links
-    /// (docs/design/ecs.md §3.18).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.18).
     occupied_links: Vec<(ComponentKey, OnTargetDestroyed)>,
     /// The keyed types that hold a value, found with them.
     occupied_keyed: Vec<ComponentKey>,
@@ -277,7 +277,7 @@ pub(crate) struct ApplyState {
     /// type that asks.
     companions: Vec<(&'static ComponentDecl, ComponentKey)>,
     /// The dense types of a creation, companions included, sorted: the set its archetype is
-    /// reached by at once (docs/design/ecs.md amendment 54).
+    /// reached by at once (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 54).
     adding: Vec<ComponentKey>,
     /// The types a creation gives, one bit per type, only while it is read: a type given twice
     /// is refused when it is read (amendment 54). Empty between two creations.
@@ -308,7 +308,7 @@ pub(crate) struct ApplyState {
     /// The room of its lists (`room`) when their bytes were last counted: an application that
     /// ends with another counts again, one that reallocated nothing counts nothing. The lists
     /// of the steps of the stores are apart: their bytes are a running sum
-    /// (`WorldCells::apply_steps_bytes`), moved where they change (docs/design/ecs.md
+    /// (`WorldCells::apply_steps_bytes`), moved where they change (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md
     /// amendment 79 point 5).
     pub(crate) room_counted: usize,
     /// The counts of the bytes, for the tests of their cost.
@@ -519,7 +519,7 @@ struct Staged {
     value: Option<(ComponentKey, ValueAt, bool)>,
     /// Whether the row holds the type of `value` and it has a switch: its row moves with its
     /// switch and its mark, then takes the value, rather than being dropped and pushed again
-    /// as at a birth (docs/design/ecs.md amendment 27 point 22 (g)). A caller gives `held &&
+    /// as at a birth (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (g)). A caller gives `held &&
     /// decl.toggle`; a change of group gives `decl.toggle` alone, the two being equal there:
     /// only a type the row holds changes its group. A type added gives `false`.
     keeps_switch: bool,
@@ -645,7 +645,7 @@ fn held_queue<'h, 'v: 'h, O: Copy + PartialEq>(
 }
 
 /// What an inline replay reads: the lane being applied, and the sink of the store when the
-/// world has sinks (docs/design/ecs.md amendment 75 point 4 (1)): a row the replay at once drops
+/// world has sinks (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 4 (1)): a row the replay at once drops
 /// goes to it, as a node of store hands it; its cell borrowed only by a step that drops a row.
 struct LaneSource<'l> {
     lane: &'l Lane,
@@ -788,7 +788,7 @@ impl World {
     /// is written, in the order of the key, and leaves the steps of each store. `Busy` when a
     /// cell is borrowed elsewhere (a defect of ordering, never a race).
     ///
-    /// A point where nothing waits has no plan (docs/design/ecs.md §5): one read of
+    /// A point where nothing waits has no plan (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md §5): one read of
     /// `DeferredCells::waiting`, and the point ends. It closes the rounds begun and left
     /// empty by counting itself among the points passed, marks where the step is, and gives
     /// the observers the moves an earlier change left them; it borrows no cell, walks no
@@ -978,7 +978,7 @@ impl World {
                 };
                 let sent = writer.sent.load(Ordering::Acquire);
                 // The room each lane reached, noted before it is emptied: the lanes are evened
-                // when a mark rose (docs/design/ecs.md amendment 84).
+                // when a mark rose (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 84).
                 let mut marks = writer.marks();
                 let mut rose = marks.as_ref().is_some_and(|(_, uneven)| *uneven);
                 for lane in &writer.lanes {
@@ -1476,7 +1476,7 @@ impl Planner<'_> {
 
     /// Replaces the pending entities held by the value `index` of the type `key` of the lane
     /// of `cx`, when the type may hold references: through the table of the freeze, one read
-    /// per value entered, the parts that hold none never looked at (docs/design/ecs.md
+    /// per value entered, the parts that hold none never looked at (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md
     /// amendment 34 point 12). Whether the walk refused the value.
     fn resolve_value(
         &self,
@@ -2713,7 +2713,7 @@ impl Planner<'_> {
     /// exclusive mode, before anything changes: one borrowed elsewhere refuses the first
     /// destruction before it begins. The plan, exclusive for the whole application, holds no
     /// other borrow of them, so none refuses a later destruction or a cascade half-way
-    /// (docs/design/ecs.md §3.18). Only the plan fills a store meanwhile, by `relate` and
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.18). Only the plan fills a store meanwhile, by `relate` and
     /// `keyed_insert`, which call for the stores to be found again (all of them checked again)
     /// when one was empty and is missing from the lists; a store emptied meanwhile stays in
     /// the lists, a walk for nothing, and filled again needs no new search.
@@ -2839,7 +2839,7 @@ impl Planner<'_> {
             return Ok(());
         };
         // What the sinks say of its index, read before anything changes: a sink borrowed
-        // elsewhere refuses the destruction whole (docs/design/ecs.md amendment 82, draft). The
+        // elsewhere refuses the destruction whole (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md amendment 82, draft). The
         // switches of its rows are read by the node of each store, at its replay, where the row
         // really is.
         let fate = if self.hooks.any_sink {
@@ -3567,7 +3567,7 @@ mod store_walk_tests {
 
     /// N destructions of one application search the stores once, and walk only the one
     /// that holds something: as many turns whatever the count of types declared
-    /// (docs/design/ecs.md §3.18).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.18).
     #[test]
     fn destructions_walk_only_the_stores_that_hold_something() -> Result<(), EcsError> {
         let few = walks_of(&FEW)?;
@@ -3625,7 +3625,7 @@ mod tests {
 
     /// A creation of many copies of one model is judged once for a type given twice, whatever
     /// its count of copies; each single creation once. The set of the types given is empty
-    /// between two creations: only the bits read are taken off (docs/design/ecs.md amendment
+    /// between two creations: only the bits read are taken off (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment
     /// 54).
     #[test]
     fn a_model_of_many_copies_is_judged_once() -> Result<(), EcsError> {
@@ -3852,7 +3852,7 @@ mod tests {
     /// each plan, follow by their running sum: after a burst, small applications count nothing
     /// more and `world.status` stays right. Faults caught: every application walking all its
     /// lists; the two lists of steps of a store of different rooms after a burst counted again
-    /// at every plan; an application out of a step leaving the status behind (docs/design/ecs.md
+    /// at every plan; an application out of a step leaving the status behind (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md
     /// amendment 79 point 5).
     #[test]
     fn an_application_counts_its_lists_only_when_they_grew() -> Result<(), EcsError> {

@@ -1,4 +1,4 @@
-//! The priming task a module enlists at its preparation (docs/design/core.md §3.7, §3.11): kept
+//! The priming task a module enlists at its preparation (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7, §3.11): kept
 //! in its prepared value, then in its running state, it falls with the module.
 
 use core::sync::atomic::{AtomicU32, Ordering};

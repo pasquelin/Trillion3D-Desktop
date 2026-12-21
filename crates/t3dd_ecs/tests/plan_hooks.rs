@@ -1,4 +1,4 @@
-//! The tests of the lot ecs-blocs-du-plan of `docs/design/ecs.md` (amendment 70): what the plan,
+//! The tests of the lot ecs-blocs-du-plan of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md` (amendment 70): what the plan,
 //! the walk and the building of a system give its parameters — the blocks of the query that
 //! gives the blocks and the rows per block of each archetype, the rank of the block a view
 //! comes from, a call without blocks, the version the run reads the changes after, a run asked

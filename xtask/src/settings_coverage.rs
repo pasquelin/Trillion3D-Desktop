@@ -22,7 +22,7 @@
 //!    read;
 //! 3. the join of the listed constants of a default or a bound of a setting
 //!    (`Setting default (<key>):`, `Setting bound (<key>):`, listed by `dev.hardcoded.check`)
-//!    to the constants the declarations name, as the test of point 1 prints them (reglages.md,
+//!    to the constants the declarations name, as the test of point 1 prints them (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md,
 //!    amendment 19, points 16 and 59 (c)), and to those the declarations of the games name, as
 //!    point 2 reads them. The games register the sets of their hosts only: the constants not
 //!    joined are said `unverified_setting_constants`, without a failure, until the declarations
@@ -250,7 +250,7 @@ impl GamePoint {
     /// settings, once the point has read them: none while it is not run. The games register the
     /// sets of their hosts only: the join fails for a constant joined by none once the
     /// declarations of every set are given too (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 59 (c);
-    /// commandes.md, §3.12.1).
+    /// docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.12.1).
     pub fn declarations_named(&self) -> Option<&[NamedConstant]> {
         match self {
             Self::NotRun(_) => None,
@@ -695,7 +695,7 @@ pub struct NamedConstant {
 }
 
 impl NamedConstant {
-    /// The constant the check of the set of a setting names: a bound (reglages.md, amendment
+    /// The constant the check of the set of a setting names: a bound (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md, amendment
     /// 19, point 46).
     pub fn bound(checked: &crate::hardcoded::checks::CheckedBound) -> Self {
         Self {
@@ -766,7 +766,7 @@ pub fn declared_names(passed: bool, printed: &[String]) -> Result<Vec<NamedConst
 /// name, the same type of its `impl` (the part before the name, when it starts with a capital),
 /// and the same crate when the path starts with one of `crates`. A constant listed by its module
 /// (`t3dd_reflect::pattern_syntax::MOST`) and read through the re-export at the root of its
-/// crate (`t3dd_reflect::MOST`) is the same constant (`008-modules-et-compilation/amendements/015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages.md`, point 6 (d));
+/// crate (`t3dd_reflect::MOST`) is the same constant (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, point 6 (d));
 /// a path the declaration writes from within the crate (`crate::…`, a name it imported) names
 /// no crate, and the setting the constant cites tells it apart.
 fn names(written: &str, listed: &crate::hardcoded::ListedConstant, crates: &[&str]) -> bool {
@@ -1155,13 +1155,26 @@ mod tests {
         let plain = test_selection("");
         let (workspace, target) = plain.split_at(plain.len() - 2);
         assert_eq!(target, [super::TEST_TARGET_OPTION, super::TEST_TARGET]);
-        let step = format!(
-            "set -- with_permitted_features cargo test {} ;;",
+        // The step leaves the tool out of the workspace (`left_out`), and says the command its
+        // selection gives: the tests through cargo-nextest, which builds what `cargo test` builds.
+        let left_out = format!("left_out={}", super::TOOL_PACKAGE);
+        let shown = format!(
+            "cargo nextest run --no-tests=warn {} $(cargo xtask call dev.features.list",
             workspace.join(" ")
         );
         assert!(
-            text.lines().any(|line| line.trim() == step),
-            "`{CHECK_SCRIPT}` has no line `{step}`"
+            text.lines().any(|line| line.trim() == left_out),
+            "`{CHECK_SCRIPT}` has no line `{left_out}`"
+        );
+        assert!(
+            text.lines()
+                .any(|line| line.replace('\\', "").contains(&shown)),
+            "`{CHECK_SCRIPT}` does not show `{shown}`"
+        );
+        assert!(
+            text.lines()
+                .any(|line| line.trim() == "set -- with_permitted_features tests_on_crates ;;"),
+            "`{CHECK_SCRIPT}` does not run the tests on the selection of its crates"
         );
         let features = "--features=a/b";
         let with = test_selection(features);
@@ -1250,7 +1263,7 @@ mod tests {
     /// A constant is joined when the declaration of the setting it cites names it, for what it
     /// holds, by any path: through the re-export at the root of its crate, by its whole path,
     /// or from within its crate; the join compares the constant, never the path written
-    /// (`008-modules-et-compilation/amendements/015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages.md`, point 6 (d); `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 16).
+    /// (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, point 6 (d); `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 16).
     #[test]
     fn the_join_compares_the_constant_not_the_path() -> Result<()> {
         let constant =

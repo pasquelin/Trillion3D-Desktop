@@ -1,5 +1,5 @@
 //! The one way a command writes files, and the one store of kept copies of the engine
-//! (docs/design/commandes.md §3.4.1, §3.18.7). Every file goes through `StorageBackend`, a
+//! (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.4.1, §3.18.7). Every file goes through `StorageBackend`, a
 //! logical path (`StoragePath`) and never an absolute path of the system: `NativeFiles` on
 //! the native platforms, `MemoryStorage` for the tests and the test host; the web brings its
 //! own. A write is six times: temporaries (locked, hashed, synced per `persist.sync`), kept
@@ -337,7 +337,7 @@ pub enum StorageStart {
     Later(StorageTicket),
 }
 
-/// The one path of a file (docs/design/commandes.md §3.18.7): every operation **begins** and
+/// The one path of a file (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md §3.18.7): every operation **begins** and
 /// answers at once or gives a ticket; a ticket's end is announced by a wake, collected by
 /// `Registry::service_storage`, and the job that waits on it is taken again by the
 /// scheduler. Nothing waits on a thread of a frame: the registry calls a backend from the
@@ -1803,7 +1803,7 @@ impl RemovedFiles {
 }
 
 /// Removes `paths`, keeping the last version of each in the common store of copies
-/// (docs/design/commandes.md §3.4.1, the class `persist`): `backup.list` lists it and
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.4.1, the class `persist`): `backup.list` lists it and
 /// `backup.restore` gives it back. In a job only, like `replace_files`. The interrupted writes
 /// of these files are resumed first (a write resumed later would bring a removed file back);
 /// each file is then linked or copied into its next kept copy, the folders of the copies
@@ -1979,7 +1979,7 @@ pub fn kept_in(mut error: StorageError, copy: &StoragePath) -> StorageError {
     error
 }
 
-/// Writes `files` in one batch, keeping the previous versions (docs/design/commandes.md
+/// Writes `files` in one batch, keeping the previous versions (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md
 /// §3.4.1). In a job only: `storage` comes from the `files` of its context. A path given twice is
 /// refused, nothing touched. A write that keeps no copy carries one file, put in place by its
 /// temporary (`put_by_temporary`), its previous version never read. Either way, an interrupted
@@ -2124,7 +2124,7 @@ pub fn replace_files(
 }
 
 /// Writes a file of one writer, a checkpoint, without keeping a copy of what it replaces
-/// (docs/design/commandes.md §3.6, §3.7.1): no resume record, none looked for, no reading of its
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.6, §3.7.1): no resume record, none looked for, no reading of its
 /// previous version. Its
 /// temporary is written under its lock (synced per `persist.sync`), renamed onto it, its
 /// folder synced per `persist.sync`. Cut, it leaves the new file, or the previous one and
@@ -2276,7 +2276,7 @@ static TORN: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
 /// ticket that ends only at `release`, as a slow disk or the web would. For the tests and the
 /// test host. Its levers of the tests (what makes an operation fail, answer later, or counts
 /// them) are aids of tests, under the two barriers of the option `test-support`
-/// (docs/design/commandes.md §4): the type and its operations ship, the levers
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4): the type and its operations ship, the levers
 /// never.
 #[derive(Default)]
 pub struct MemoryStorage {
@@ -2288,7 +2288,7 @@ pub struct MemoryStorage {
 }
 
 /// What the levers of the tests of a `MemoryStorage` set and count, in one place under the
-/// two barriers of the option `test-support` (docs/design/commandes.md §4): a shipped build holds none of it, and its operations take no lock
+/// two barriers of the option `test-support` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4): a shipped build holds none of it, and its operations take no lock
 /// nor atomic for it.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 #[derive(Default)]

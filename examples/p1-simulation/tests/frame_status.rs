@@ -1,4 +1,4 @@
-//! `frame.status` answers through the registry of the host of the example (`docs/design/core.md`
+//! `frame.status` answers through the registry of the host of the example (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 //! amendment 25 point 289, amendment 30 point 6 (c)): the set of the loop inscribed, the reader
 //! of the board published, the board given to the conductor, which writes the main track there.
 

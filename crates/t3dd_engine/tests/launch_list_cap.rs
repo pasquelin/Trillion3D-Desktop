@@ -1,4 +1,4 @@
-//! The cap of every list at the launch (`docs/design/reglages.md` §3.11, amendment 25): a
+//! The cap of every list at the launch (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11, amendment 25): a
 //! launch reads the file of the player and the command line before the freeze resolves
 //! `setting.max_list_items`, at the most it admits; the registry judges each list at the cap
 //! resolved. A project that raises the cap keeps the long lists of the player and of the

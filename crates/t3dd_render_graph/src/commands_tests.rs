@@ -1,5 +1,5 @@
 //! The tests of the commands of the domain `render_graph` on the reference backend
-//! (`docs/design/render-graph.md` §9), one per command, each named by the fault it catches.
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/006-surface-de-commande.md` §9), one per command, each named by the fault it catches.
 
 use std::sync::Arc;
 

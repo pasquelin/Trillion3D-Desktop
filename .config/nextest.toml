@@ -1,0 +1,26 @@
+# The test runner of the steps `test`, `test-all-features` and `settings-no-default` of
+# tools/check.sh (cargo-nextest, its version pinned by the CI). The documentation tests stay
+# with `cargo test --doc`, which the same steps run after it.
+
+[profile.default]
+# Every test runs, after a failure too: the step lists every test that failed.
+fail-fast = false
+# A test that runs longer than this is said slow while it runs, and listed again at the end; it
+# is not stopped. Half a minute is far beyond a test of a unit, and within a test that builds or
+# starts a program.
+slow-timeout = { period = "30s" }
+# The tests listed again at the end: those that failed, and the slow ones.
+final-status-level = "slow"
+# What a test that failed wrote, as it fails and again at the end.
+failure-output = "immediate-final"
+
+# The programs of tests that open real windows on the main thread, without the standard harness:
+# they run one at a time, in a group of one thread. Run beside each other, two windows could take
+# the focus or the screen from each other; the other tests still run beside them.
+[test-groups]
+windows = { max-threads = 1 }
+
+[[profile.default.overrides]]
+# Named with their crate: `t3dd_mcp` has a program `surface` of its own, without a window.
+filter = 'binary_id(/^(t3dd_gpu_metal::(surface_on_main|presents_alone)|t3dd_metal_bridge::(surface|window_buttons)|t3dd_platform::winit_wait|t3dd_present::(winit_child_view|stale_layer_image))$/)'
+test-group = "windows"

@@ -1,5 +1,5 @@
 //! A value passed from a module required to the module that requires it: an offer
-//! (`docs/design/core.md` §3.7, §4). The module that offers declares it (`offers`), its
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7, §4). The module that offers declares it (`offers`), its
 //! preparation makes it (`PrepareContext::offer`); the module that takes it declares it
 //! (`takes`), its preparation takes it (`PrepareContext::take_offer`) and receives a lease.
 //!

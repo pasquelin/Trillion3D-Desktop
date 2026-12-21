@@ -209,7 +209,7 @@ pub struct GlowSettings {
 }
 
 /// Bounds at the end of their type and an optional default of an operator: constants that
-/// compiled before the checks of the derivation, and still do (`docs/design/reglages.md`,
+/// compiled before the checks of the derivation, and still do (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 48 (b)).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "tilt.settings", version = 1, default)]

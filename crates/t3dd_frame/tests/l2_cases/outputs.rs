@@ -131,7 +131,7 @@ fn output_settings_apply_at_image_start() {
                 .iter()
                 .all(|image| image.rate_setting != Some(SettingValue::Unsigned(77)))
         );
-        // The master's list of returns was gathered when its image came back (`frame.md`
+        // The master's list of returns was gathered when its image came back (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
         // amendment 9, point 32); the buffer goes back to the service with the next lot of
         // service of the main track.
         assert!(

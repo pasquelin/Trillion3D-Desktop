@@ -1,5 +1,5 @@
 //! The rule of the numbers of workers played on the thirty topologies of the design
-//! (docs/design/ordonnanceur.md §3.3, its table of twenty-two machines, and §3.23 point 1,
+//! (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/003-ordonnanceur-architecture.md §3.3, its table of twenty-two machines, and §3.23 point 1,
 //! eight more), then on topologies drawn at random: the numbers expected, at least one worker
 //! per family, no permitted unit without work, the frame family at least half of the units
 //! past one; each worker in a domain, no domain with permitted units without a worker; the

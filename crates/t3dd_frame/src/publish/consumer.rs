@@ -1,4 +1,4 @@
-//! The consumers of the slots (`docs/design/frame.md` amendment 55 points 2 to 5): what a module
+//! The consumers of the slots (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 points 2 to 5): what a module
 //! receives at each image of its output stage, without waiting, without allocating, without
 //! copying a record.
 //!
@@ -202,6 +202,10 @@ pub struct TakenStep {
     pub complete: bool,
     /// The real anchor of the lot that played it.
     pub real: Option<RealAnchor>,
+    /// Whether placements of steps before it were left out, its stage being late: its records say
+    /// all they said, and what each entity was at the step before is not known, so that none
+    /// slides into it.
+    pub after_gap: bool,
     /// Its rank among the steps of its slot: what its values in a channel are read by.
     rank: u32,
     /// Where its segment of the lanes of the transforms starts and ends.
@@ -219,6 +223,7 @@ impl TakenStep {
                 clock: step.clock,
                 complete: step.complete,
                 real: step.real,
+                after_gap: step.after_gap,
                 rank: t3dd_base::saturated_u32(rank),
                 from: before,
                 to: step.ends.transforms,
@@ -241,6 +246,8 @@ pub(crate) enum FeedEntry {
     Held {
         /// Its place among the packages taken by the image.
         package: u16,
+        /// Its first steps its key took already, given apart (`FeedEntry::Already`).
+        skip: u32,
     },
     /// Lent for the call: read in the slot of this place among the slots taken, its steps at
     /// `steps` in the steps lent.
@@ -277,7 +284,8 @@ pub struct SlotFeed<'f> {
 }
 
 impl<'f> SlotFeed<'f> {
-    /// The slots taken at this image, in the order of the steps.
+    /// The slots taken at this image, in the order of the steps: a slot joined after its key
+    /// stopped taking comes twice, the steps that key took already, then the others.
     #[inline]
     pub fn taken(&self) -> TakenSlots<'f> {
         TakenSlots {
@@ -311,11 +319,14 @@ impl<'f> Iterator for TakenSlots<'f> {
                 .unwrap_or(&[])
         };
         let (track, steps, source) = match entry {
-            FeedEntry::Held { package } => {
+            FeedEntry::Held { package, skip } => {
                 let package = self.packages.get(usize::from(package))?;
+                let steps = package.steps();
                 (
                     package.track(),
-                    package.steps(),
+                    steps
+                        .get(usize::try_from(skip).unwrap_or(usize::MAX)..)
+                        .unwrap_or(&[]),
                     TakenSource::Package(package),
                 )
             }
@@ -385,7 +396,7 @@ impl<'f> TakenSlot<'f> {
     }
 
     /// The lanes `channel` published at `step`, its head lanes apart from the lanes of its blocks
-    /// (`frame.md` amendment 57 point 8 (b)); empty for a channel the consumer does not want, or
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 8 (b)); empty for a channel the consumer does not want, or
     /// a slot its key took already.
     #[inline]
     pub fn channel<T: Copy + Send + 'static>(

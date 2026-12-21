@@ -1,4 +1,4 @@
-//! The safe fallback of Windows (`docs/design/frame.md` §3.16 point 7, §10, amendment 9
+//! The safe fallback of Windows (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.16 point 7, §10, amendment 9
 //! points 8, 15 and 25): helpers sleep to the deadline by the most precise timer of the system
 //! and wake the conductor, which parks without a deadline and may be woken by anyone; when no
 //! helper is free, the conductor waits to the deadline itself, by the same rule. Under Windows
@@ -31,7 +31,7 @@ use crate::track::FrameError;
 /// The deadline word when the conductor waits without one.
 const NO_DEADLINE: u64 = u64::MAX;
 
-/// How a helper sleeps to its deadline (`frame.md` amendment 9, point 15).
+/// How a helper sleeps to its deadline (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 15).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum HelperSleep {
     /// A park to the deadline, which the stop interrupts: where a park is precise.
@@ -381,7 +381,7 @@ impl ConductorWaiter for HelperSleepWaiter {
         let shared = &*self.shared;
         let now = shared.clock.now();
         if deadline.is_some_and(|deadline| now >= deadline) {
-            // No wait took place: nothing to measure (`frame.md` amendment 9, point 8).
+            // No wait took place: nothing to measure (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 8).
             return WakeCause::Deadline;
         }
         if shared.woken.swap(false, Ordering::SeqCst) {

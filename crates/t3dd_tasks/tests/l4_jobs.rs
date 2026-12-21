@@ -1,4 +1,4 @@
-//! The background jobs (docs/design/ordonnanceur.md §3.13, §3.23 point 5, §3.24 point 3;
+//! The background jobs (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md §3.13, §3.23 point 5, §3.24 point 3;
 //! amendment 21 points 2 to 9; lot L4): a job of a command never runs on a frame worker, and
 //! its job goes with a registry gone; a job in steps is taken by the service while a run is
 //! open, cancelled between two steps or before its first; only the jobs of priority
@@ -676,7 +676,7 @@ fn a_job_paused_for_energy_is_reached_by_its_cancel() {
 
 /// A job of a command paused for energy, then cancelled by its registry, gives its place
 /// back: the registry tells its runner, which queues it again so that its last step sees the
-/// cancel (docs/design/commandes.md, §5).
+/// cancel (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, §5).
 #[test]
 fn a_command_job_paused_for_energy_and_cancelled_by_its_registry_gives_its_place_back() {
     within(|| {
@@ -709,7 +709,7 @@ fn a_command_job_paused_for_energy_and_cancelled_by_its_registry_gives_its_place
 
 /// The places of the jobs of the commands: `job.max_running` plus one per participant that
 /// may play a step at once (amendment 23 point 1) — never a helper of preparation, which takes
-/// the steps of preparation alone (`005-ordonnanceur-de-taches/amendements/076-ce-que-le-code-de-taches-pret-de-preparation-precise-de-15.md` point 13).
+/// the steps of preparation alone (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 13).
 #[test]
 fn the_places_of_the_commands_hold_one_more_per_participant() {
     /// The places of the helpers on the machine of the test: two sets of its four threads.
@@ -1149,7 +1149,7 @@ fn a_panicking_job_step_keeps_its_worker() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The handler of a job of a command that panics (docs/design/commandes.md §3.7.1): the
+/// The handler of a job of a command that panics (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.7): the
 /// registry closes the job in failure — its caller answered `command.internal`, `job.status`
 /// reading it failed, the panic written once to the journal —, and gives its place back: with
 /// `job.max_running` at one, a second job of the same command runs and answers too.
@@ -1242,7 +1242,7 @@ fn a_panicking_command_job_answers_its_caller() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The traits of an indivisible job in steps of `priority` (`005-ordonnanceur-de-taches/amendements/070-un-travail-en-pas-indivisible-et-les-etats-d-un-travail.md`).
+/// The traits of an indivisible job in steps of `priority` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
 fn indivisible(priority: JobPriority) -> JobTraits {
     JobTraits {
         indivisible: true,
@@ -1290,7 +1290,7 @@ fn indivisible_waits_for_the_service(priority: JobPriority) -> Result<(), TaskEr
 }
 
 /// An indivisible job never runs on a frame worker (amendment 70 point 1): its step goes to the
-/// shelf of the indivisible steps of the band `Deferred` (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 1), never to
+/// shelf of the indivisible steps of the band `Deferred` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 1), never to
 /// the shelf of steps the frame workers take between two runs.
 #[test]
 fn an_indivisible_job_never_runs_on_a_frame_worker() {
@@ -1299,7 +1299,7 @@ fn an_indivisible_job_never_runs_on_a_frame_worker() {
 }
 
 /// An indivisible job of priority `Interactive` without a waited worker goes to the shelf of the
-/// indivisible steps of the band `Deferred` (amendment 70 point 1, `001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 1),
+/// indivisible steps of the band `Deferred` (amendment 70 point 1, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 1),
 /// never back to the shelf of steps.
 #[test]
 fn an_indivisible_interactive_job_without_waited_worker_goes_to_the_deferred_band() {
@@ -1320,7 +1320,7 @@ fn an_indivisible_job_without_service_worker_waits_for_no_open_run() {
         scheduler.open_frame_run();
         let (job, ran, families) = steps(1);
         let handle = spawner.spawn_job(job, indivisible(JobPriority::Normal))?;
-        // The rest of the band `Deferred` is never held back by it (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md`): a
+        // The rest of the band `Deferred` is never held back by it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): a
         // task posted on its global shelf by a thread outside runs during the run.
         let deferred = std::thread::scope(|scope| {
             scope
@@ -1721,9 +1721,9 @@ fn a_job_paused_at_the_stop_reads_finished_and_leaves_the_paused_count() {
 }
 
 /// Without a worker of service no waited worker starts, however many are asked
-/// (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`): the promise « `Interactive`: the waited workers first » has
+/// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`): the promise « `Interactive`: the waited workers first » has
 /// no waited worker to keep there, and an indivisible step a person waits for goes to the shelf of
-/// the indivisible steps, which an attached participant takes between two runs (`core.md`
+/// the indivisible steps, which an attached participant takes between two runs (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// amendment 88 point 1). The premise the routing stands on, kept.
 #[test]
 fn no_waited_worker_lives_without_a_worker_of_service() {

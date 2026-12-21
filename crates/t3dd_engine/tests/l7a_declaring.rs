@@ -1,5 +1,5 @@
 //! A host without a track given the declarations of the modules its program links
-//! (`docs/design/core.md` amendment 63): their sets, their sets of keys, `module.*.initial_state`
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 63): their sets, their sets of keys, `module.*.initial_state`
 //! and the channels of their journal inscribed as a host with a conductor inscribes them; nothing
 //! of them prepared, served nor called. A program of its own: the channels of the journal are
 //! frozen once per process, here with those of the module of the tests. The tests run one at a
@@ -376,7 +376,7 @@ fn read_by_the_server(project: &Project, more: &[&str]) -> ReadByTheServer {
 
 /// The program of a host that only declares a module reads the values of the sets of that module
 /// as the start resolved them, follows their changes, and reads whether the module starts on, as
-/// `module.<name>.initial_state` resolves (`docs/design/core.md` amendment 110). Fault caught: a
+/// `module.<name>.initial_state` resolves (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 110). Fault caught: a
 /// program that declares a module and cannot read its settings, nor tell whether it is switched
 /// off.
 #[test]

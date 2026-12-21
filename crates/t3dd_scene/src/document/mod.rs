@@ -1,7 +1,7 @@
 //! The document in memory: object records, typed columns, kept blocks, comments and
 //! revisions.
 //!
-//! Written by the lot scene-L2 (docs/design/scene.md §3.3, §3.6 to §3.8, §3.10, §3.20,
+//! Written by the lot scene-L2 (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.3, §3.6 to §3.8, §3.10, §3.20,
 //! §3.22.2, §6).
 //!
 //! - **The records** (`Document`): one record per object in a dense table, named by a

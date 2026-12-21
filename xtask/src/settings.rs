@@ -895,6 +895,67 @@ pub struct CheckSettings {
     pub tail_lines: u32,
 }
 
+/// The settings of `dev.changed_crates.list`, which `tools/check.sh --changed` reads.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.changed_crates_settings", version = 1, default)]
+#[settings(domain = "dev.changed_crates", group = none)]
+pub struct ChangedCratesSettings {
+    /// The branch a change is read from when the call names no base: the change is what differs
+    /// between the last commit this branch and `HEAD` share and the working tree.
+    #[reflect(length(1..=PATH_MOST_BYTES))]
+    #[setting(default = String::from("develop"), machine = none,
+              origin = "reasoning: a lot branches from develop and merges into it (DEC-062): what it changed is what differs from the commit it left",
+              sources = "project, session", writer = author)]
+    pub base_branch: String,
+
+    /// The paths common to every crate, relative to the root of the repository, each a file or a
+    /// folder named whole: a change to one of them reaches every crate, and the check is the full
+    /// one. A path absent today stays, so that the file a lot adds is common at once.
+    #[reflect(length(1..=256), path)]
+    #[setting(default = SettingList::of(&[
+                  String::from("Cargo.toml"),
+                  String::from("Cargo.lock"),
+                  String::from("deny.toml"),
+                  String::from(".cargo"),
+                  String::from(".config"),
+                  String::from(".gitattributes"),
+                  String::from(".github"),
+                  String::from(".gitignore"),
+                  String::from("tools"),
+                  String::from("xtask"),
+                  String::from("rust-toolchain"),
+                  String::from("rust-toolchain.toml"),
+                  String::from("rustfmt.toml"),
+                  String::from(".rustfmt.toml"),
+                  String::from("clippy.toml"),
+                  String::from(".clippy.toml"),
+              ]), machine = none,
+              origin = "reasoning: the decision of the maintainer of 2026-12-21 (AGENTS.md, « Contrôle par changement »): the root manifest, the lock, deny.toml, .cargo/, tools/, xtask/, the toolchain; with them what every crate reads the same way, the configuration of the test runner (.config/) and of the formatter and of the lints, the workflow of the CI (.github/), which names the steps and the versions of their tools and which the tests of the tooling read, and the rules of git on the files (.gitignore, .gitattributes), which the tests of the conformity read",
+              sources = "project, session", writer = author)]
+    pub common_paths: SettingList<String>,
+
+    /// The files outside a crate that the tests of a crate read at run time, each entry
+    /// `<path> <member>`: a change under the path, or matching it when it holds a `*` (`*` within
+    /// a part, `**` for any number of parts), touches that member too. What a crate compiles or
+    /// embeds from elsewhere by a literal path is read in its code, never listed here. A member
+    /// that no longer exists is refused, so that the list keeps nothing dead.
+    #[reflect(length(0..=256))]
+    #[setting(default = SettingList::of(&[
+                  String::from("docs/help t3dd_mcp"),
+                  String::from("docs/help t3dd_settings"),
+                  String::from("**/settings/**/*.toml t3dd_settings"),
+                  String::from("**/settings/**/*.json t3dd_settings"),
+                  String::from("docs xtask"),
+                  String::from("crates xtask"),
+                  String::from("examples xtask"),
+                  String::from("bench xtask"),
+                  String::from("crates t3dd_editor"),
+              ]), machine = none,
+              origin = "reasoning: read in the code on 2026-12-21: the tests of t3dd_mcp and of t3dd_settings read their pages of docs/help, and those of t3dd_settings every file of settings of the repository (git ls-files of **/settings/**/*.toml and *.json); those of xtask read the manifests and the code of every member (the guards of the features, of the crate graph, of the maths), the code of every bench of bench/ (the guard of the benches left out of the values in code) and the specs and rules the manifests name; the guards of t3dd_editor read the sources and the manifests of every crate",
+              sources = "project, session", writer = author)]
+    pub read_by: SettingList<String>,
+}
+
 /// Every set of the settings of the tooling.
 pub static SETS: &[&SettingSetDecl] = &[
     HardcodedSettings::DECL,
@@ -906,6 +967,7 @@ pub static SETS: &[&SettingSetDecl] = &[
     BenchSettings::DECL,
     ConformitySettings::DECL,
     CheckSettings::DECL,
+    ChangedCratesSettings::DECL,
 ];
 
 /// The values a command gives its settings: the session, in the order given.

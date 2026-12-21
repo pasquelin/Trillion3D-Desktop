@@ -1,7 +1,7 @@
 //! What the tests of the crate and its programs of tests share, and nothing the crate ships:
 //! declared by `lib.rs` under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
 //! (docs/regles/07-conventions-rust.md): the declaration of a family of the tests, a stage
-//! drawn only when the system asks it, and a stage never due (frame.md amendment 47); for the
+//! drawn only when the system asks it, and a stage never due (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 47); for the
 //! tests of the crate alone, the one channel of a fresh registry they publish into.
 
 use std::sync::Arc;
@@ -51,7 +51,7 @@ pub fn declare_test_family(
 /// A stage of the tests drawn only when the system asks it, as a window redrawn on demand or an
 /// editor at rest: it keeps its own mark of a request, as a stage of presentation does, and
 /// counts the requests it receives. The one stage on demand of the tests of the crate and of the
-/// crates that draw on the conductor (frame.md amendment 47).
+/// crates that draw on the conductor (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 47).
 #[derive(Default)]
 pub struct OnDemandStage {
     /// Whether the system asked an image not drawn yet.
@@ -99,7 +99,7 @@ impl OutputStage for OnDemandStage {
 
 /// A stage of the tests never due, which draws by the rule it is given: what the tests that add,
 /// remove and count stages add, an image never in the way. The one stage never due of the tests
-/// of the crate (frame.md amendment 47).
+/// of the crate (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 47).
 pub struct NeverDueStage(pub OutputRedraw);
 
 impl OutputStage for NeverDueStage {

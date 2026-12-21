@@ -1,5 +1,5 @@
 //! The values of the settings `task.*` the scheduler runs with (§9), resolved by the facade
-//! (the settings are declared by lot L5, through `reglages.md`): a plain value, read at
+//! (the settings are declared by lot L5, through `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`): a plain value, read at
 //! start and at each change (`Scheduler::apply`), never by name on a hot path. Each default
 //! is written once, in the declaration of its setting (`TaskSettingSets`, amendment 26 point
 //! 1): `SchedulerConfig::default()` is the configuration of the declared defaults. A value
@@ -244,12 +244,12 @@ pub struct SchedulerConfig {
     /// service at the class in force then, and taking a change in play at its next wake.
     pub timekeeper_class: ThreadClass,
     /// The class of the service family: `task.service_class` lifted to its floor
-    /// `task.service_class_floor` (`005-ordonnanceur-de-taches/amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md`). `None` (no registry resolved
+    /// `task.service_class_floor` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`). `None` (no registry resolved
     /// it: a test, a bench): the rules the settings derive, on `host_kind` —
     /// `service_class_of_host`, then lifted to `service_class_floor_of_system`. A value set here by
     /// hand is taken as it is, never lifted.
     pub service_class: Option<ThreadClass>,
-    /// `task.waited_workers` (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`): the waited workers of the
+    /// `task.waited_workers` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`): the waited workers of the
     /// service family, counted apart from `service_workers`; 0: none, the steps of the commands
     /// declared `interactive` run on the workers of service.
     pub waited_workers: u32,
@@ -342,10 +342,10 @@ pub struct SchedulerConfig {
     /// `task.topology.same_level_ratio`: how the topology tells levels apart where it reads
     /// numbers (the dry run of `task.topology.reread` reads with it).
     pub same_level_ratio: f64,
-    /// `memory.arena.initial_bytes` (core.md §9): the arena of each participant; `None`:
+    /// `memory.arena.initial_bytes` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §9): the arena of each participant; `None`:
     /// its rule, four pages read (amendment 6, point 2).
     pub arena_initial_bytes: Option<usize>,
-    /// `memory.arena.retention` (`001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md` point 11): what each arena of a worker
+    /// `memory.arena.retention` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 11): what each arena of a worker
     /// keeps after its stage, passed to it at its next rest (`WorkerArena::set_policy`).
     pub arena_retention: ArenaRetention,
     /// `memory.arena.high_water_window_s`, as a duration: passed with the retention.

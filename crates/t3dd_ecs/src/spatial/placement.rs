@@ -1,4 +1,4 @@
-//! The components of the placement (docs/design/ecs.md §3.12): the local placement an author
+//! The components of the placement (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.12): the local placement an author
 //! edits, the global placement the propagation deduces, the link to the parent, and the links
 //! of the hierarchy the world keeps; the composition of a placement under its parent; the
 //! shear; the jump.
@@ -18,13 +18,13 @@ use crate::registry::error::EcsError;
 ///
 /// A node of a tree without one has the neutral placement (`Placement::default()`): a group
 /// is at the place of its parent, a root without one at the origin of the world
-/// (docs/design/ecs.md amendment 29 point 4). An entity without a parent nor a child and
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 4). An entity without a parent nor a child and
 /// without one is not computed.
 ///
 /// Its switch is the bit of the jump, reversed: off, the entity jumped since the last
 /// publication (a respawn, a load) and is not slid from its former place; on otherwise, as at
 /// the birth of an entity: a birth is no jump, its appearance is a flag of the publication
-/// (docs/design/ecs.md amendment 27 point 7). `World::mark_jump_now` turns it off.
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 7). `World::mark_jump_now` turns it off.
 #[derive(Clone, Copy, PartialEq, Debug, Reflect)]
 #[reflect(name = "spatial.placement", version = 1, default)]
 pub struct Placement {
@@ -96,7 +96,7 @@ impl GlobalPlacement {
     }
 
     /// This placement made ready to place children under it: its matrix widened to `f64` once,
-    /// for all of them (docs/design/ecs.md amendment 29 point 9).
+    /// for all of them (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 9).
     #[inline]
     pub(crate) fn as_parent(&self) -> ParentFrame {
         ParentFrame {
@@ -139,13 +139,13 @@ impl ParentFrame {
 }
 
 /// The link of an entity to its parent: its placement is then relative to the parent's. Read
-/// as the link `spatial.parent` (docs/design/ecs.md §3.18): the child is its source, the
+/// as the link `spatial.parent` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.18): the child is its source, the
 /// parent its target. A parent destroyed detaches its children; a link that would close a
 /// cycle, or name an entity that is not live, is refused and taken off.
 ///
 /// It changes only through an application (`World::set_parent_now`, `World::insert_now`, the
 /// deferred writer): a query that writes it is refused when the code compiles
-/// (docs/design/ecs.md amendment 27 point 11):
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 11):
 ///
 /// ```compile_fail,E0080
 /// fn reparent(types: &t3dd_ecs::FrozenTypes) {
@@ -174,7 +174,7 @@ impl Default for ParentLink {
 /// (never written by a system, nor by a game: its fields are read, never set): its first child,
 /// its next and previous siblings in the order of their attachment, and its node number in the
 /// table of the hierarchy, stable from its attachment to its leaving every tree
-/// (docs/design/ecs.md amendment 29 point 1 (b)). Carried by the entities of a tree only: an
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 1 (b)). Carried by the entities of a tree only: an
 /// entity without a parent nor a child carries none. Its size: `HIERARCHY_LINKS_BYTES`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(name = "spatial.hierarchy_links", version = 1, default)]
@@ -232,7 +232,7 @@ impl HierarchyLinks {
 /// The depth of an entity in its tree, 0 for a root: the key that groups the rows of the
 /// archetypes of the nodes of trees, so that a chunk holds the rows of one depth only, which
 /// the propagation by depths writes while it reads their parents in the chunks of the depth
-/// before (docs/design/ecs.md amendment 27 point 1). Kept by the world, with the links.
+/// before (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 1). Kept by the world, with the links.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(name = "spatial.hierarchy_depth", version = 1, default)]
 pub struct HierarchyDepth(#[reflect(read_only)] u16);
@@ -256,7 +256,7 @@ impl GroupKey for HierarchyDepth {
 }
 
 /// Fixed (format): the bytes of a `Placement`, three `f64`, a quaternion and a vector of
-/// `f32` (docs/design/ecs.md §3.12); checked when the crate compiles.
+/// `f32` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.12); checked when the crate compiles.
 pub const PLACEMENT_BYTES: usize = 56;
 
 /// Fixed (format): the bytes of a `GlobalPlacement`, three `f64` and a 3 × 3 matrix of `f32`.
@@ -266,7 +266,7 @@ pub const GLOBAL_PLACEMENT_BYTES: usize = 64;
 pub const PARENT_LINK_BYTES: usize = 8;
 
 /// Fixed (format): the bytes of `HierarchyLinks`, three optional handles and a node number
-/// (docs/design/ecs.md amendment 29 point 1 (b): no more than the 32 of the tree and the rank).
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 1 (b): no more than the 32 of the tree and the rank).
 pub const HIERARCHY_LINKS_BYTES: usize = 28;
 
 const _: () = assert!(size_of::<Placement>() == PLACEMENT_BYTES);
@@ -277,7 +277,7 @@ const _: () = assert!(size_of::<HierarchyLinks>() == HIERARCHY_LINKS_BYTES);
 impl Component for Placement {
     /// Its switch says the jump: off at birth, so that the few rows that jumped are the ones
     /// switched on, and a walk of the rows switched on skips the chunks where none jumped
-    /// (docs/design/ecs.md amendment 27 point 7). Its companion is `GlobalPlacement`: an entity
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 7). Its companion is `GlobalPlacement`: an entity
     /// placed has its place in the world from its birth (point 15).
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Placement>()
         .with_role(Role::Authored)
@@ -298,7 +298,7 @@ impl Component for GlobalPlacement {
 impl Component for ParentLink {
     /// It changes only through an application, each replacement that changes its parent
     /// recorded (`StructureKind::Replace`), which the keeper of the hierarchy reads as an
-    /// attachment (docs/design/ecs.md amendment 27 point 11): a write in place is refused when
+    /// attachment (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 11): a write in place is refused when
     /// the code compiles.
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<ParentLink>()
         .with_role(Role::Authored)
@@ -308,7 +308,7 @@ impl Component for ParentLink {
 }
 
 impl Component for HierarchyLinks {
-    /// Out of the fingerprints (docs/design/ecs.md amendment 75 point 21 (b)): every field it
+    /// Out of the fingerprints (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md amendment 75 point 21 (b)): every field it
     /// holds — the first child, the next and the previous sibling, the node number — says the
     /// order of the siblings or a place in the table, which is not a simulated state; the
     /// keeper rebuilds it from `ParentLink`, which is fingerprinted.
@@ -337,7 +337,7 @@ crate::query::same_bits_by_parts!(fields HierarchyLinks {
 crate::query::same_bits_by_parts!(wrapping HierarchyDepth);
 
 /// Fixed (format): the value of the switch of `Placement` that says « it jumped », as its
-/// declaration says it: the value it does not take at birth (docs/design/ecs.md amendment 31
+/// declaration says it: the value it does not take at birth (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31
 /// point 21). Every reader of the jump reads it here, or in the declaration.
 pub(crate) const JUMPED: bool = Placement::DECL.switched_off_at_birth;
 
@@ -366,7 +366,7 @@ impl World {
 }
 
 impl TrackedMut<'_, Placement> {
-    /// Marks that the entity of the row jumped, from a system (docs/design/ecs.md amendment 27
+    /// Marks that the entity of the row jumped, from a system (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27
     /// point 7): its switch set to « jumped », the row marked once, only when the bit changes;
     /// whether it did. The publication reads it with the row, and the propagation marks the
     /// global placement of the row even when its value does not change (amendment 31 point

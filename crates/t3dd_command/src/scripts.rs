@@ -1,4 +1,4 @@
-//! Scripts as commands (docs/design/commandes.md §3.8.3, §9.1): `script.run` replays a
+//! Scripts as commands (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.8.3, §9.1): `script.run` replays a
 //! script in a job, its calls through the one gate under a derived source; their envelopes
 //! come back to the job, not to the endpoint, and wake it. `session.export_script` gives the
 //! calls of its source as a script, or writes it to a logical path through a job.
@@ -690,7 +690,7 @@ pub(crate) struct LineCommand {
 }
 
 /// The command `name` of the line `line` of a script, recorded from `provider` when given
-/// (docs/design/commandes.md, §3.8.3): looked up among the commands of the
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3): looked up among the commands of the
 /// host first, as the gate does, then, under the option `federation`, among those the providers
 /// inscribed. A line that names its provider is played by that provider alone: a name the host
 /// now declares itself, one another provider inscribes, or one no provider held here inscribes
@@ -740,9 +740,9 @@ pub(crate) fn line_command(
 
 /// The refusal of the line `line`, recorded from `provider`, when another than that provider
 /// holds its name `name` now: the host, which declares it itself, or another provider, which
-/// inscribes it (docs/design/commandes.md, §3.8.3). `None` when the name is
+/// inscribes it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3). `None` when the name is
 /// that provider's, or nobody's: the gate then says it, as for any call. Read before a
-/// replay and again as each such line is given (commandes.md §3.8.3).
+/// replay and again as each such line is given (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.8.3).
 pub(crate) fn held_elsewhere(
     registry: &Registry,
     name: &str,
@@ -957,20 +957,27 @@ pub(crate) fn script_run(
         })
     })?;
     // The step of this turn, read first: the answers collected now came by it.
-    let tick = registry
-        .track(TrackId::MAIN)
-        .map_or(0, |track| track.next_tick.load(Ordering::Acquire));
-    state.run.at_step(TickIndex(tick));
+    state.run.at_step(state.run.step_now(registry));
     for envelope in registry.scripts.take(state.number) {
         state.run.collect(registry, &envelope);
     }
     // A line that waits for a person: the call approved is taken again, with this source.
     state.run.take_approved(registry);
-    while state.run.submit_due(registry, TickIndex(tick)).is_some() {
-        state.unchecked += 1;
-    }
-    for envelope in registry.scripts.take(state.number) {
-        state.run.collect(registry, &envelope);
+    // Read again after the answers: on a track paused, an answer is what makes the line after the
+    // pause due, and no step comes to wake this job.
+    let mut given_at = state.run.step_now(registry);
+    loop {
+        while state.run.submit_due(registry, given_at).is_some() {
+            state.unchecked += 1;
+        }
+        for envelope in registry.scripts.take(state.number) {
+            state.run.collect(registry, &envelope);
+        }
+        let now = state.run.step_now(registry);
+        if now == given_at {
+            break;
+        }
+        given_at = now;
     }
     // The pause said where `confirmation.list` and `job.status` read it, when it changed.
     let wait = state.run.waits_for_person();

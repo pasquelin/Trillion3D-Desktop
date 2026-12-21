@@ -1,4 +1,4 @@
-//! Reading what the calling thread is allocates nothing (docs/design/ordonnanceur.md §3.11,
+//! Reading what the calling thread is allocates nothing (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md §3.11,
 //! §6): once a thread touched its marks, ten thousand readings in a task of a frame worker,
 //! in a task of the frame bands on a worker of service that helps the frame and on an attached
 //! participant, and on a thread attached as the conductor ask nothing of the heap. The counting

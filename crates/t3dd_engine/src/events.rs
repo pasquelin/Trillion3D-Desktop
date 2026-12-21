@@ -1,4 +1,4 @@
-//! The one sorter of the events of a host, as its service loop holds it (`docs/design/core.md`
+//! The one sorter of the events of a host, as its service loop holds it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 //! amendments 64, 65 and 66): written once for both hosts. The loop takes it at its birth and
 //! sorts with it at each lot, after the last emitter of the lot; where it decides to sleep, it
 //! sorts without a lot what another thread emitted, two passes at rest at least an interval

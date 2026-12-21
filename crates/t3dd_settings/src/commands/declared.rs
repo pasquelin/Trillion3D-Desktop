@@ -1,5 +1,5 @@
 //! The settings `setting.*` that the files and the player's profiles read
-//! (`docs/design/reglages.md` §9, table « Réglages »; `001-socle-du-moteur-et-reglages/178-reglages-decision-003-validation.md` point 8, 13 point 4, 14
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9, table « Réglages »; `001-socle-du-moteur-et-reglages/178-reglages-decision-003-validation.md` point 8, 13 point 4, 14
 //! points 9 and 13, 16 point 12): declared by the derivation, as `own.rs` declares the
 //! settings of the registry (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 17). Two sets: the files (domain `setting`,
 //! global) and the user profiles (domain `setting.user`, one value per profile).

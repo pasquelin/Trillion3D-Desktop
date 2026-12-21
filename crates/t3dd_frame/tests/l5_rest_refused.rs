@@ -1,4 +1,4 @@
-//! A drain at rest whose next drain the queue refuses wakes the loop (`docs/design/frame.md`
+//! A drain at rest whose next drain the queue refuses wakes the loop (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md`
 //! §3.10): the loop goes through its arming again and
 //! drains at its next cycle, so that no record stays unwritten for want of a wake. One program
 //! of its own, and one test: the waker of the log, the observer of its records and the reserve

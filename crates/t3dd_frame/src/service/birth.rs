@@ -1,4 +1,4 @@
-//! The typed part of what a lot of service carries (`docs/design/frame.md` §3.8, S2
+//! The typed part of what a lot of service carries (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8, S2
 //! and S6): the graphs compiled for the track served, which node S6 binds and the
 //! conductor installs on the return of the lot; and the tracks to be born, which node S2 makes
 //! in the order of the bundle — world, settings, copies, the facts of its step, the graphs

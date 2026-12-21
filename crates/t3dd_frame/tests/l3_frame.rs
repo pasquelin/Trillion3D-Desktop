@@ -1,5 +1,5 @@
 //! The tests of lot frame-L3, the graph of a step and the lot of service
-//! (`docs/design/frame.md` §3.7, §3.8, §3.15, §3.16 point 9, §3.17 point 5, §12): one
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7, §3.8, §3.15, §3.16 point 9, §3.17 point 5, §12): one
 //! program, whose cases share the scheduler and the conductor of the tests of frame-L2 and the
 //! worlds, systems and tracks of `l3_cases::trial`.
 

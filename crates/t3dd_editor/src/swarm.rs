@@ -249,7 +249,7 @@ impl GivenNames {
     }
 }
 
-/// The stable identity of the object of the scene an entity stands for (docs/design/editeur.md,
+/// The stable identity of the object of the scene an entity stands for (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md,
 /// amendment 27 point 2): what its file names it by, from one saving to the next. Carried by what
 /// the history keeps of an entity removed: an undo gives back the same object.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]

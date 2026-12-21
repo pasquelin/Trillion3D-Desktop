@@ -1,4 +1,4 @@
-//! The point of extension "structure observer" (docs/design/ecs.md §14): functions
+//! The point of extension "structure observer" (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md §14): functions
 //! registered with the world and called, in the order of registration, at the end of each
 //! application of changes of structure, with the records of that application and where it
 //! comes from. The table of the hierarchy is kept by one; the rollback keeps one entry per
@@ -31,7 +31,7 @@ pub enum StructureKind {
     /// The target of the link of the record just before.
     LinkTarget,
     /// The value of a type declared `replace_recorded` was replaced by one of other bits: the
-    /// record names the entity and the type (docs/design/ecs.md amendment 27 point 11). A
+    /// record names the entity and the type (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 11). A
     /// replacement that keeps the bits writes none.
     Replace,
 }
@@ -158,7 +158,7 @@ pub trait StructureObserver: Send + Sync {
     fn applied(&mut self, world: &mut World, records: &[StructureRecord], from: &AppliedFrom);
 
     /// Whether the observer asks for the entities that changed place in each application
-    /// (docs/design/ecs.md amendment 27 point 12): read once, when it is registered. No by
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 12): read once, when it is registered. No by
     /// default: a world where no observer asks writes no entry, whatever moves.
     fn asks_moves(&self) -> bool {
         false
@@ -170,7 +170,7 @@ pub trait StructureObserver: Send + Sync {
     /// made while they were called included. The list is not made unique: an entity may come
     /// more than once, and one destroyed later in the same application comes too (it is no
     /// longer live); the reader reads the place each holds now in the world and skips one that
-    /// is not live (docs/design/ecs.md amendment 27 point 22 (g)). Called after a change that
+    /// is not live (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (g)). Called after a change that
     /// moved entities without a record too (a change of group alone), never with an empty
     /// list.
     fn moved(&mut self, _world: &World, _entities: &[EntityHandle]) {}

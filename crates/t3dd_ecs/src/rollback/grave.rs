@@ -1,4 +1,4 @@
-//! The graveyard (docs/design/ecs.md §3.17.2, amendment 75 points 4, 5 and 14): when the window
+//! The graveyard (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.2, amendment 75 points 4, 5 and 14): when the window
 //! is open, every store, of columns or keyed, has a sink of removed rows (its graveyard, owned by
 //! the slot of the sink of the store, `SlotSink::Grave`, never shared) that keeps
 //! each value an entity leaves the world with, whatever the path, in the order it left, and holds

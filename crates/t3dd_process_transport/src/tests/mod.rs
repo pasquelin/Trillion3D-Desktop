@@ -1,4 +1,4 @@
-//! The tests of the transport (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 16). They go through a real
+//! The tests of the transport (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 16). They go through a real
 //! registry (`t3dd_command`, options `federation` and `test-support`): the provider is declared by
 //! `provider_declaration`, its answers and its progress read from the registry; the program of the
 //! provider is this test binary, launched again in a role (`roles`). The states awaited are
@@ -517,7 +517,17 @@ pub(crate) fn description(variant: &str, dir: &Path) -> Outcome<LaunchDescriptio
 #[cfg(any(feature = "provider", feature = "runs"))]
 /// Whether a process holds the lock `lock`.
 fn holds(lock: &Path) -> bool {
-    File::open(lock).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+    File::open(lock).is_ok_and(|file| looks_held(&file))
+}
+
+#[cfg(any(feature = "provider", feature = "runs"))]
+/// Whether a process holds the lock of the open file `file`. The look takes the lock shared,
+/// never alone: a process of the trials holds it alone (`roles::mark`), and a launch by another
+/// thread of this program copies the descriptor of a look for a moment, until its exec. A look
+/// that took the lock alone would leave it held that moment, and the next look would read a
+/// process that ended as living; a shared one held a moment stops no other look.
+pub(crate) fn looks_held(file: &File) -> bool {
+    matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
 }
 
 #[cfg(any(feature = "provider", feature = "runs", all(unix, feature = "held")))]

@@ -1,4 +1,4 @@
-//! The peak a loading reaches, estimated before any decoding (docs/design/scene.md §6, « Sur
+//! The peak a loading reaches, estimated before any decoding (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md §6, « Sur
 //! une petite machine »): from the size of its text, by the factor the bench measured for the
 //! reading (`scene.load.read_peak_ratio`), plus two copies of the values (the batches, then the
 //! world, while it is applied). A loading starts only if that peak holds in

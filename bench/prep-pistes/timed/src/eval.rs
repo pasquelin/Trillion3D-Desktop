@@ -1,4 +1,4 @@
-//! The evaluator of the bench, written here with no code of the engine (`scene.md` §3.20): for
+//! The evaluator of the bench, written here with no code of the engine (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.20): for
 //! each curve, find the keys around the instant of the image, then the value between them, by
 //! the curve's kind. Only the time differs from one form to another: the search compares whole
 //! ticks or floats, and the parameter between two keys comes from ticks or from seconds; the

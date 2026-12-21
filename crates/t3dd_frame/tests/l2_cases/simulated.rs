@@ -1,4 +1,4 @@
-//! The logic of the conductor proven in simulated time (`frame.md` amendment 9, point 34): the
+//! The logic of the conductor proven in simulated time (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 34): the
 //! cycles are led by hand at given instants, a long image is one held a given number of
 //! cycles, and no assertion bounds a duration of real time. What the real-time tests of
 //! `wakes.rs` show of the timing on a machine at rest, these show of the rules on any machine:
@@ -72,10 +72,10 @@ impl<'a> Long<'a> {
     }
 }
 
-/// An image longer than the period of its stage never delays the steps (`frame.md`
+/// An image longer than the period of its stage never delays the steps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 9, points 23, 27, 28, 29 and 30; DEC-069), in simulated time: at every cycle the
-/// lot of the step due leaves, at that cycle; never blocked for want of a slot; the master
-/// never skips a step; a second stage, long, skips steps rather than hold the track.
+/// lot of the step due leaves, at that cycle; never blocked for want of a slot; a master in time
+/// never skips a step; a long stage, the master included, skips steps rather than hold the track.
 #[test]
 fn long_images_never_delay_the_steps_in_simulated_time() {
     within(|| {
@@ -137,12 +137,12 @@ fn long_images_in_simulated_time(stages: Stages) {
     assert!(long.images_count() >= 8, "{stages:?}: the long images left");
     let status = rig.conductor.status();
     assert_eq!(status.holds.slot_blocked, 0, "{stages:?}: {status:?}");
-    assert_eq!(
-        rig.conductor.steps_skipped(master),
-        Some(0),
-        "{stages:?}: the master skips nothing"
-    );
     if stages == Stages::SecondLong {
+        assert_eq!(
+            rig.conductor.steps_skipped(master),
+            Some(0),
+            "{stages:?}: the master, in time, skips nothing"
+        );
         // The second stage, long, skipped steps rather than hold the track; counted.
         let skipped = wall.and_then(|wall| rig.conductor.steps_skipped(wall));
         assert!(
@@ -150,9 +150,17 @@ fn long_images_in_simulated_time(stages: Stages) {
             "{stages:?}: {skipped:?} steps skipped"
         );
     }
+    if stages == Stages::MasterLong {
+        // The master, long, skipped steps rather than hold the track; counted.
+        let skipped = rig.conductor.steps_skipped(master);
+        assert!(
+            skipped.is_some_and(|skipped| skipped > 0),
+            "{stages:?}: {skipped:?} steps skipped"
+        );
+    }
 }
 
-/// A stage that must show every step never skips one, in simulated time (`frame.md`
+/// A stage that must show every step never skips one, in simulated time (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 9, points 28 and 30): its slots are never taken back, and it holds the track by
 /// `max_pending_ticks` (`pending_blocked`) with slots to spare and few steps pending allowed,
 /// never by the want of a slot; with the defaults, by neither. The want of a slot is checked by
@@ -287,7 +295,7 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
 }
 
 /// While the loop waits for an image, a lot of steps that comes back, not due before the next
-/// pass of the stage, wakes nothing (`frame.md` amendment 9, point 17), in simulated time: no
+/// pass of the stage, wakes nothing (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 17), in simulated time: no
 /// wait is ended by a lot of steps, and the waits an image are the same with one track and
 /// with eight.
 #[test]
@@ -334,7 +342,7 @@ fn steps_awaited_with_a_lot_held(waiting: bool) -> bool {
 }
 
 /// A lot another track waits on wakes the loop by its return, even when its own next step is
-/// due long after the deadline (`frame.md` amendment 9, point 2), in simulated time; not
+/// due long after the deadline (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 2), in simulated time; not
 /// awaited when no track waits on it.
 #[test]
 fn a_lot_another_track_waits_on_is_awaited_in_simulated_time() {
@@ -362,7 +370,7 @@ fn image_awaited_with_a_stage_at(hz: u32) -> bool {
 }
 
 /// An image in flight whose stage is due again before the deadline wakes the loop by its
-/// return (`frame.md` amendment 9, point 1), in simulated time: a stage at 240 images a second
+/// return (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 1), in simulated time: a stage at 240 images a second
 /// under a track at 30 Hz; not one due again only after the deadline, at 10 images a second.
 #[test]
 fn an_image_due_again_before_the_deadline_is_awaited_in_simulated_time() {

@@ -1,5 +1,5 @@
 //! The children of an object, linked both ways in their order — by order key, then by
-//! identity (docs/design/scene.md §3.8, §3.14, amendment 13 points 1 and 13): taking an
+//! identity (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.8, §3.14, amendment 13 points 1 and 13): taking an
 //! object out, putting it after a sibling, and reading the sibling after another never walk
 //! the siblings. Every change that places an object is given its place (`anchor`, `fits`);
 //! only the reading of a file sorts, once. The first child

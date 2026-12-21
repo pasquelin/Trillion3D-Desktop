@@ -1,4 +1,4 @@
-//! The settings the conductor reads (`docs/design/frame.md` §9): each default and each bound is
+//! The settings the conductor reads (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9): each default and each bound is
 //! written once, here, and `FrameSettings::read` turns them into the plain values of the
 //! conductor. The nine settings of the clock of a track take effect as the §9 says: three at the
 //! next boundary of the track, the others when the loop reloads the ring or the clock of the
@@ -32,7 +32,7 @@ pub const MAX_TICKS_PER_JOB_MOST: u32 = 64;
 pub const MAX_BACKLOG_TICKS_MOST: u32 = 4096;
 
 /// The name of `frame.sim.rate_hz`, which the rules of the settings of other modules read: the
-/// name its declaration holds, never a copy of it (`frame.md` amendment 54, point 1).
+/// name its declaration holds, never a copy of it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 54, point 1).
 pub const SIM_RATE_SETTING: &str = FrameSimSettings::RATE_HZ_NAME;
 
 /// Setting bound (frame.sim.rate_hz): the fewest steps per second of a track, one.
@@ -257,7 +257,7 @@ fn sim_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 
 /// Whether `rate` lies within `SIM_RATE_LOWEST` and `SIM_RATE_HIGHEST`, the bounds the
 /// declaration of `frame.sim.rate_hz` gives, by exact products: what a track asked at another rate
-/// than the main track's is held to (`docs/design/core.md` amendment 59).
+/// than the main track's is held to (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
 pub fn rate_within_bounds(rate: Rate) -> bool {
     rate_between(rate, SIM_RATE_LOWEST, SIM_RATE_HIGHEST)
 }
@@ -361,7 +361,7 @@ pub struct FrameOutputSettings {
     /// window reduced, a view nobody shows), beside `hidden_after_periods` of its own periods:
     /// every image launched, or a rest for want of news, shows it, and a stage at rest is never
     /// hidden. A hidden stage costs nothing more: its runs of publications close, and it receives
-    /// the whole scene when it draws again (`frame.md` amendment 38 point 2 (i)).
+    /// the whole scene when it draws again (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 2 (i)).
     #[reflect(range(1..=600_000), unit = "ms")]
     #[setting(default = 500, machine = none,
               origin = "reasoning: half a second without being shown is no drawing a person follows, and bounds what a hidden stage costs; a stage slower than that is judged on its own periods",
@@ -371,7 +371,7 @@ pub struct FrameOutputSettings {
     /// The periods of its own a stage that may skip goes without being shown, past which, and
     /// past `hidden_after_ms`, it counts as hidden: one image late is a stage that lags, two in a
     /// row one that no longer draws at its cadence. At least two: at one, an image a hair late
-    /// would hide a stage that draws (`frame.md` amendment 38 point 9).
+    /// would hide a stage that draws (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 38 point 9).
     #[reflect(range(2..=1000), unit = "count(periods)")]
     #[setting(default = 2, machine = none,
               origin = "reasoning: one image late is a stage that lags; two in a row, one that no longer draws at its cadence",
@@ -590,7 +590,7 @@ mod tests {
             FrameWaitSettings::TIMER_SLACK_NS_NAME,
             TakesEffectAt::Boundary,
         ),
-        // Read in the copies of the main track (`frame.md` amendment 14 point 135).
+        // Read in the copies of the main track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 135).
         (
             FrameOutputSettings::PHASE_MASTER_NAME,
             TakesEffectAt::Boundary,
@@ -626,7 +626,7 @@ mod tests {
             FramePipelineSettings::MAX_PENDING_TICKS_NAME,
             TakesEffectAt::Reload(FRAME_SLOTS),
         ),
-        // Read by node S5 at the next trim (`frame.md` amendment 21 point 5 (d)).
+        // Read by node S5 at the next trim (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 5 (d)).
         (
             FramePipelineSettings::TRIM_KEEP_PERMILLE_NAME,
             TakesEffectAt::Boundary,

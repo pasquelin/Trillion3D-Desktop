@@ -1,4 +1,4 @@
-//! The program `t3dd` (docs/design/commandes.md §3.1, §3.12): a host of the kind `tool`, started by
+//! The program `t3dd` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md §3.1, §3.12): a host of the kind `tool`, started by
 //! the facade with the arguments the facade reads (`--project`, `--set`, `--settings-file`,
 //! `--fact`, `--grant`), serving the terminal, MCP (`t3dd mcp`) or HTTP (`t3dd serve`). The
 //! commands of its domains are served by its registry; the others are relayed to the host it
@@ -181,7 +181,7 @@ fn close_providers_within(registry: Arc<Registry>, left: Duration) {
                 // Past the wait, the thread still holds the registry: this hold is kept for the
                 // life of the process, so that the end of the registry never runs on that thread
                 // while the process ends. Its end does not run then: its folder of checkpoints,
-                // left whole, goes at a later harvest (`commandes.md` §3.14.1).
+                // left whole, goes at a later harvest (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.14.1).
                 let _kept = KEPT_TILL_EXIT.set(registry);
             }
         }
@@ -462,7 +462,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
                 let wait = context.cli.locked().call_timeout();
                 // The transports of the providers closed, and the tree of each call stopped and
                 // reaped, whatever still holds the registry: a call of HTTP that outlives
-                // `cli.call_timeout_ms` keeps it on a thread of blocking (`commandes.md`
+                // `cli.call_timeout_ms` keeps it on a thread of blocking (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md`
                 // §3.14.1). Within the same wait: the close runs on a thread of its own,
                 // which a transport waiting for the end of a stream (Windows) may hold longer.
                 let closed = context.registry.upgrade().map(|registry| {
@@ -496,7 +496,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     }
 }
 
-/// The scopes of a person at the terminal (docs/design/commandes.md §3.9.2), those of a person at
+/// The scopes of a person at the terminal (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2), those of a person at
 /// the interface: `observe`, `control`, `edit`, `persist` and `admin`; `destroy` and `external`
 /// under confirmation, the question asked at the terminal; `approve`, to answer it. The scopes of
 /// `--grant` on top: a class granted there is out of confirmation.
@@ -532,7 +532,7 @@ struct DevLaunch {
     provider: Arc<Mutex<ProviderSettings>>,
     /// Dropped with the launch, which its transport drops only once the tree of each of its calls
     /// is stopped and reaped and its threads joined: the receiver hears the end, whatever thread
-    /// lets the registry go last (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md` point 19 (a)). Nothing is ever sent.
+    /// lets the registry go last (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 19 (a)). Nothing is ever sent.
     _told: mpsc::Sender<()>,
 }
 
@@ -574,7 +574,7 @@ fn copy_into<T: Reflect + Clone>(cell: &Mutex<T>, values: &dyn Reflect) {
 
 /// Follows every set of the tool: each new copy the registry publishes replaces the running one
 /// of `context`, read at the next call; a copy of `mcp.*` is posted too in the box of each server
-/// of MCP of the tool (commandes.md §3.12.2).
+/// of MCP of the tool (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
 fn follow_settings(served: &ServedBy, context: &'static ToolContext) {
     let followed = [
         served.follow(
@@ -1839,7 +1839,7 @@ mod tests {
     }
 
     /// A copy of `mcp.*` posted in the box of a server of MCP reaches it at its next request
-    /// (commandes.md §3.12.2).
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
     #[test]
     fn a_new_copy_of_the_settings_of_mcp_reaches_each_server() {
         let mut servers = [

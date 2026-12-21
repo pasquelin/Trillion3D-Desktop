@@ -1,4 +1,4 @@
-//! The parameter that says since when a system of publication publishes (`docs/design/frame.md`
+//! The parameter that says since when a system of publication publishes (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 //! amendment 55 point 8, amendment 57 point 5): the version after which its run reads the
 //! changes, read in the cursor of the channels of its graph, or « never » for a complete
 //! publication — a cursor « never », or a gap of the structure log after the cursor.

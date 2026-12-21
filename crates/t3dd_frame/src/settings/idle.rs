@@ -1,4 +1,4 @@
-//! The settings the sleep of a track reads (`docs/design/frame.md` §3.10, §9): read by the
+//! The settings the sleep of a track reads (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10, §9): read by the
 //! closing node of the steps from the copy of the track's world, when a version of its
 //! settings was applied; none asks to compile again nor to restart.
 

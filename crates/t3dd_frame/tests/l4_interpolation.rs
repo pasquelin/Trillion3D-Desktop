@@ -1,4 +1,4 @@
-//! The interpolation on the processor (`docs/design/frame.md` §3.9, §3.16, §12): what
+//! The interpolation on the processor (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9, §3.16, §12): what
 //! it shows against a truth computed from every state of every step, with steps without a
 //! move, bursts of steps in one slot, jumps, far positions and turns; an exact instant between
 //! two steps, the instants of a shutter, and the refusal of an instant not kept; and no

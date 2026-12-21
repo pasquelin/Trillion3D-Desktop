@@ -1,4 +1,4 @@
-//! How the mouse and the keys drive the camera of the view (`docs/references/trillion3d-interface.md`
+//! How the mouse and the keys drive the camera of the view (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/033-etudes-trillion3d-interface-interaction.md`
 //! §5.1, the profile `studio`, the editor's own and the one it opens on): Option and a drag of the
 //! left button turn the camera around what it looks at; the middle button, or Shift, Option and
 //! the left button, slide the view; Option and a drag of the right button bring it closer; the left

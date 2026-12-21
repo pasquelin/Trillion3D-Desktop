@@ -1,4 +1,4 @@
-//! The frame of the editor around its panels (`docs/references/trillion3d-interface.md` §1.3,
+//! The frame of the editor around its panels (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/029-etudes-trillion3d-interface-ce-qu-est-l-editeur-trillion3d.md` §1.3,
 //! §7.1): the header (the mark, then at its end the readout of the engine, the project, the
 //! scene and the settings), the two rails of icons, the status bar, and the table of the menus.
 //! The menus are never drawn in the window: the table feeds the menus of the system

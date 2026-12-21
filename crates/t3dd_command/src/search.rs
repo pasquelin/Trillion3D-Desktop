@@ -1,4 +1,4 @@
-//! The search of the catalogue (`command.search`, docs/design/commandes.md §3.12.2): a
+//! The search of the catalogue (`command.search`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2): a
 //! lexical score, BM25F over four fields (the name, the summary, the details, the
 //! examples), weighted per field before the saturation (Robertson, Zaragoza and Taylor,
 //! CIKM 2004). Words are cut into runs of letters and digits, lowered, the stop words
@@ -215,7 +215,7 @@ impl SearchIndex {
     /// The documents `documents` counted under the rules of this index: what a search reads
     /// after the documents of this one (`search_with`), the index itself never counted again
     /// (the commands a provider outside the host inscribed after those of the host,
-    /// docs/design/commandes.md §3.14.1).
+    /// docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.14.1).
     #[cfg(feature = "federation")]
     pub(crate) fn more_documents(&self, documents: &[[&str; FIELDS]]) -> MoreDocuments {
         let (documents, totals, frequencies) = count_documents(documents, &self.rules);

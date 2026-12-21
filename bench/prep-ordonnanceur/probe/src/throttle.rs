@@ -1,4 +1,4 @@
-//! The speed probe against a bridled process (`ordonnanceur.md` §3.25 point 3), played as the
+//! The speed probe against a bridled process (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 3), played as the
 //! design describes it, so that the bench publishes how often it would flag a slowdown that is
 //! not there (false alarms) and one that is (detections):
 //!
@@ -541,7 +541,7 @@ fn level_room(
 type ParticipantPlay = (Value, Vec<f64>, u64, u64);
 
 /// The saturated measure of the ratio of the levels, with the probe's loop itself
-/// (`ordonnanceur.md` §3.25 point 3): one interactive thread per logical processor given to the
+/// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 3): one interactive thread per logical processor given to the
 /// process, started together, each playing the loop of `iterations` steps, uncut, over and over
 /// until a common deadline, `duration` after the last of them is ready, so that every core stays
 /// busy to the end, and keeping one loop in `keep_one_in`; their durations read by
@@ -678,7 +678,7 @@ fn measure_level_ratio(
     }
 }
 
-/// The comparison the design asks of the bench (`ordonnanceur.md` §3.25 point 3): `starts`
+/// The comparison the design asks of the bench (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 3): `starts`
 /// measures at the engine's length, `pause` between two, then a long one.
 #[derive(Clone, Copy)]
 pub struct LevelStarts {

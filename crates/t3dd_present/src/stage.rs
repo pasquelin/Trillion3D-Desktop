@@ -1,4 +1,4 @@
-//! The stage of one output and the graph of its image (`docs/design/presentation.md` §3.12, §3.13,
+//! The stage of one output and the graph of its image (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md` §3.12, §3.13,
 //! §4; amendment 23 lines 2 to 5).
 //!
 //! **The graph**, posed by the module at its point of service, compiled by the board of the
@@ -946,7 +946,7 @@ impl CopyTask {
 }
 
 impl CopyTask {
-    /// Claims the cases of image of `device` before anything is recorded (`gpu.md` §3.10,
+    /// Claims the cases of image of `device` before anything is recorded (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10,
     /// amendment 10 line 212; amendment 25 line 7): the region is the number of the image among
     /// those of the device, every output of it counted together (`claims`), modulo the regions
     /// of image of the upload ring. Refused (the case of the image of its turn before still

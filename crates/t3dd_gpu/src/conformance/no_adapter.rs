@@ -1,5 +1,5 @@
 //! What a test says, skipped, on a machine where no adapter meets the floor, written once
-//! (`010-carte-graphique/amendements/054-les-programmes-d-essai-sans-le-harnais-standard-lisent-leurs.md`): a module of the suite, and included by path by the test
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`): a module of the suite, and included by path by the test
 //! programs of the bridge to Metal, which do not depend on this crate.
 
 /// What a test says, skipped, on a machine where no adapter meets the floor (`open_auto_device`

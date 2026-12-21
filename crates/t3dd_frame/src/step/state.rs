@@ -1,4 +1,4 @@
-//! The state of the boundary of a track, which travels with its lot (`docs/design/frame.md`
+//! The state of the boundary of a track, which travels with its lot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md`
 //! §3.7): the table of the commands of the track
 //! (`Registry::open_track`), the history of its documents, the hook of its boundary, and the
 //! budget and the bounds of node 1 with the version of the world it compared them at. Never in
@@ -28,8 +28,8 @@ use crate::track::FrameError;
 /// of the settings of the world of its track: the two sets that hold them, and the function that
 /// reads them, the declared defaults where the world has no copy. Given by the facade, which
 /// declares the sets (`command.boundary_budget_permille`, `command.busy_retry_permille`,
-/// `command.play.*`), to the template of the step and to that of the service, for the tracks
-/// being born.
+/// `command.undo_wait_permille`, `command.play.*`), to the template of the step and to that of
+/// the service, for the tracks being born.
 #[derive(Clone, Copy)]
 pub struct BoundarySettingsReader {
     /// The set of the budget of the boundary.
@@ -237,7 +237,7 @@ impl TrackBoundary {
         let (budget, play_limits) = (reader.read)(world, rate);
         // Refused, the registry changed nothing (`Registry::open_track_holding` refuses before
         // the place opens): the table before, if any, stays open. Two answers held by the
-        // commands of control of the loop (`frame.md` amendment 17 point 156 (a)).
+        // commands of control of the loop (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 156 (a)).
         let commands = registry
             .open_track_holding(track, &play_limits, LOOP_HELD_PLACES)
             .map_err(|error| error.0)?;
@@ -273,10 +273,10 @@ impl TrackBoundary {
     }
 
     /// Gives `world` its table of players with player 0, local, at the bounds the table of the
-    /// commands read (`docs/design/commandes.md` §3.16): what every track that plays commands
+    /// commands read (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/008-commandes-les-commandes-de-jeu-une-estamp.md` §3.16): what every track that plays commands
     /// holds from its opening, before its step 0, whether it is born in a lot of service or
     /// added by the host. The one writing of it, for the birth of a track and for the opening of
-    /// the boundary of a track the host added (`docs/design/frame.md` amendment 72). A table
+    /// the boundary of a track the host added (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 72). A table
     /// already in the world is kept as it is, its players and their numbers never handed out
     /// again: a boundary opened again, or a world its host gave its players. Nothing for a
     /// boundary not opened, a graph of steps that plays no command. Off the frame: it allocates.
@@ -321,7 +321,7 @@ impl TrackBoundary {
     }
 
     /// Whether commands keep the track of this boundary awake at the node that closes a step
-    /// (`docs/design/frame.md` §3.10): its boundary played one, a system sent one that the next
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10): its boundary played one, a system sent one that the next
     /// boundary plays, calls wait in its queue, or its table holds work a later boundary plays.
     /// Read once a lot, at its last step, and only when the track would fall asleep.
     #[inline]
@@ -336,9 +336,9 @@ impl TrackBoundary {
     /// sleep until: a game action dated by an instant, whose step only its time base says, or a
     /// read the deadline of the reads left, whose table is looked at by its key, only when a
     /// deadline was written since it was last seen empty. Actions all dated by a step keep it
-    /// awake no more: it sleeps until the nearest (`next_dated_step`, `frame.md` amendment 63
+    /// awake no more: it sleeps until the nearest (`next_dated_step`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 63
     /// point 5). An answer that waits only for its place in the outbound queue is no work: the
-    /// take of an envelope that frees a place wakes the track (`frame.md` amendment 43).
+    /// take of an envelope that frees a place wakes the track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 43).
     fn work_left(&self, world: &World) -> bool {
         let Some(open) = self.open.as_ref() else {
             return false;
@@ -349,7 +349,7 @@ impl TrackBoundary {
 
     /// The step of the nearest game action of the table of the track, when every action waiting
     /// is dated by a step: a step its sleep ends at, as the deadline of a system does
-    /// (`docs/design/commandes.md` §3.7.1). None without a table, or when no action waits
+    /// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1). None without a table, or when no action waits
     /// or one is dated by an instant. One comparison, no walk.
     #[inline]
     pub(crate) fn next_dated_step(&self) -> Option<TickIndex> {
@@ -369,7 +369,7 @@ impl TrackBoundary {
     }
 
     /// Closes the table of the commands of the track for good, its track removed
-    /// (`docs/design/frame.md` amendment 46): every call it holds, every call still in its
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46): every call it holds, every call still in its
     /// inbound queue and every read of `world` still pending answers that its track closed
     /// (`command.unavailable`), the reads finished go out (`Registry::close_track_for_good`). Nothing for a track whose graph
     /// of steps plays no command. Off the frame and off the thread of the conductor: it
@@ -384,7 +384,7 @@ impl TrackBoundary {
 
     /// The registry the table of the commands of the track was opened in, shared; none for a table
     /// not opened.
-    pub(super) fn registry(&self) -> Option<Arc<Registry>> {
+    pub(crate) fn registry(&self) -> Option<Arc<Registry>> {
         self.open.as_ref().map(|open| Arc::clone(&open.registry))
     }
 
@@ -640,6 +640,9 @@ impl FrameConductor {
         // The table before, closed, answered the calls it held: no end of theirs is given back.
         control.forget_receipts();
         // Its players, as a track born has them: player 0 plays from its first step.
-        boundary.seat_players(world)
+        let seated = boundary.seat_players(world);
+        let registry = boundary.registry();
+        self.say_pauses_of(track, registry);
+        seated
     }
 }

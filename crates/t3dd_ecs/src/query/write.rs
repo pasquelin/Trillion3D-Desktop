@@ -1,5 +1,5 @@
 //! Writing, without making everything "changed" to the readers that follow
-//! (docs/design/ecs.md §3.6): a row is marked only when it is really written, a tracked slice
+//! (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6): a row is marked only when it is really written, a tracked slice
 //! marks only the rows whose value changed, a raw slice marks the whole run and is declared.
 
 use core::ops::{Deref, DerefMut};
@@ -16,7 +16,7 @@ use crate::storage::ChunkMeta;
 pub struct TrackedMut<'r, T> {
     pub(crate) value: &'r mut T,
     /// The marks and the switches of the chunk of the row: one reference, as for a type
-    /// without a switch (docs/design/ecs.md amendment 27 point 22 (a)).
+    /// without a switch (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 22 (a)).
     pub(crate) marks: &'r mut ChunkMeta,
     pub(crate) row: usize,
     pub(crate) version: u64,
@@ -50,7 +50,7 @@ pub(crate) fn set_row_switch(
 }
 
 impl<T: Component> TrackedMut<'_, T> {
-    /// Sets the switch of the row (docs/design/ecs.md amendment 27 point 7): the row is marked
+    /// Sets the switch of the row (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 7): the row is marked
     /// as any write, once, only when the bit changes; returns whether it did. Refused when the
     /// code compiles for a type without a switch (`toggle`):
     ///

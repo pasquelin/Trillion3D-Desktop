@@ -1,4 +1,4 @@
-//! `#[system(…)]`: the declaration of a system (docs/design/ecs.md §3.9, §4). The function
+//! `#[system(…)]`: the declaration of a system (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9, §4). The function
 //! stays as it is; beside it, a `static` of its name in capitals holds its `SystemDecl`. The
 //! body of the system lives in the block that makes the `static`, out of sight of the module
 //! (its names start with `__`, which an author does not write, so that they shadow none of

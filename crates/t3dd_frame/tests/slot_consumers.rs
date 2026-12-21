@@ -1,4 +1,4 @@
-//! The consumers of the slots (`docs/design/frame.md` amendment 55): what a module inscribed on
+//! The consumers of the slots (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55): what a module inscribed on
 //! a stage receives at each image, without waiting, without allocating, without a record copied;
 //! the packages it holds until it gives them back; a reserve short that lends; one taking per
 //! key; a consumer added late that receives a complete publication; the channel presented late;
@@ -845,7 +845,7 @@ fn consumer_feed_allocates_nothing_once_warm() {
 }
 
 /// Fixed (format): the account of the cases, the lanes and the spares of the publication, and
-/// that of the lanes the consumers' packages are given (`frame.md` amendment 71).
+/// that of the lanes the consumers' packages are given (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71).
 const PUBLICATION_ACCOUNTS: [&str; 2] = ["frame.publish", "frame.consumer_lanes"];
 
 /// Fixed (format): what node S5 writes in the journal when it trims a track.
@@ -867,7 +867,7 @@ fn publication_memory() -> Vec<(u64, u64)> {
 
 /// A trim of the lot of service in the middle of the play brings the reserve of the publication
 /// down off the steps (node S5): the steps and the images after it make, free and resize no
-/// buffer of the publication nor of the consumers (`frame.md` amendment 71), the count of the
+/// buffer of the publication nor of the consumers (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71), the count of the
 /// records published varying from step to step; with a consumer that takes the slots, and
 /// without one, whose slots the trim brings down to their need.
 #[test]
@@ -1840,7 +1840,7 @@ fn reserve_room_is_said_by_the_list() {
     });
 }
 
-/// The repair (`frame.md` amendment 55 point 6 (c), amendment 57 point 12 (d)): a consumer of a
+/// The repair (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 6 (c), amendment 57 point 12 (d)): a consumer of a
 /// stage that may skip, whose slots the lots took back while it drew nothing, holds every jump at
 /// its next image, in its placements and in the channel of a module, the lots that took them back
 /// having published them again.
@@ -1964,9 +1964,8 @@ fn channel_values_come_in_block_order_whatever_the_workers() {
     });
 }
 
-/// A module's channel follows the resume (`frame.md` amendment 57 point 12 (b)): after slots of
-/// a stage that may skip were taken back, the cursor of the channels goes back and every writer
-/// runs again although none of its types moved since, reading from that cursor; then a consumer
+/// A module's channel follows the resume (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 12 (b)): a late stage that
+/// may skip steps loses no value of it, which no writer gives twice; then a consumer
 /// inscribed in play asks a resume « never », and the writer gives every row, its head saying
 /// « complete ».
 #[test]
@@ -2013,11 +2012,12 @@ fn a_module_channel_follows_the_resume() {
         assert_eq!(
             wall_consumer.seen().channel_rows,
             truth,
-            "read again from the cursor"
+            "every value kept for it"
         );
-        assert!(
-            channel_entry(&rig).rounds_redone > redone,
-            "the writer ran again without a change"
+        assert_eq!(
+            channel_entry(&rig).rounds_redone,
+            redone,
+            "no value written twice"
         );
         // The wall's consumer leaves, a consumer of another key is inscribed in play: a resume
         // « never », a complete publication of the channel though nothing moves.
@@ -2049,7 +2049,7 @@ fn channel_entry(rig: &Rig) -> t3dd_frame::commands::ChannelListEntry {
         .unwrap_or_else(|| panic!("the channel of the rows is listed"))
 }
 
-/// The values of a channel reach its consumer without a copy (`frame.md` amendment 57 point 12
+/// The values of a channel reach its consumer without a copy (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 12
 /// (e)): every lane the consumer receives is a buffer the slot held as node 10 handed it over.
 #[test]
 fn channel_values_reach_the_consumer_without_a_copy() {
@@ -2089,7 +2089,7 @@ fn channel_values_reach_the_consumer_without_a_copy() {
     });
 }
 
-/// The image that feeds a consumer of a channel allocates nothing once warm (`frame.md` amendment
+/// The image that feeds a consumer of a channel allocates nothing once warm (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment
 /// 57 point 12 (c)): the lanes of the channel it takes go round with those of the placements.
 #[test]
 fn a_consumer_of_a_channel_allocates_nothing_once_warm() {

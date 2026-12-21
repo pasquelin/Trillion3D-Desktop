@@ -1,4 +1,4 @@
-//! The tests of the saving (docs/design/scene.md §3.13, §3.22.7, §3.22.8; lot scene-L6): the
+//! The tests of the saving (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.13, §3.22.7, §3.22.8; lot scene-L6): the
 //! snapshot of a document is its state at the moment of the save, copied by pages, a page an
 //! edit is about to change copied first, and it writes the bytes the document writes; a list
 //! too long for the text refuses the save; the files go through the storage of the engine only,

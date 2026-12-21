@@ -1,4 +1,4 @@
-//! The in-process shortcut of paired tracks (option `paired-tracks`, docs/design/commandes.md
+//! The in-process shortcut of paired tracks (option `paired-tracks`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/008-commandes-les-commandes-de-jeu-une-estamp.md
 //! §3.16): never a gate. The mirror's node 1 reserves a place before applying an action,
 //! then writes its arguments, validated already in this process, and its whole stamp,
 //! unchanged; the authority's node 1 reads them in order. A full queue refuses the action

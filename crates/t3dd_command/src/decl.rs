@@ -1,4 +1,4 @@
-//! The declaration of a command (docs/design/commandes.md §3.3, §4): static, produced at
+//! The declaration of a command (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.3, §4): static, produced at
 //! compile time by the macros of `t3dd_command_macros`, which this crate uses for its own
 //! commands too (a declaration written by hand is worth one, as the tests write them).
 //! Nothing is built by reflection call by call. The class of effect is the variant of the
@@ -234,7 +234,7 @@ impl JobPriority {
 }
 
 t3dd_base::define_flags! {
-    /// The capabilities of a host a command may require (docs/design/commandes.md §3.13). The
+    /// The capabilities of a host a command may require (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.13). The
     /// registry holds the capabilities in force in one atomic word, `bits` and `of_bits`
     /// (`Registry::set_capabilities`).
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -285,7 +285,7 @@ pub enum Applied {
 /// What a handler answers.
 pub type HandlerResult = Result<Applied, CommandError>;
 
-/// A command whose end is an event (docs/design/commandes.md, §3.7.3): its
+/// A command whose end is an event (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3): its
 /// handler deposits a request that its module applies later, notes it
 /// (`ControlCtx::end_on_event`) and answers `pending`; the gate then waits, without a thread,
 /// for the outcome the module writes, read through `answer` and woken by an event of `done` or
@@ -331,7 +331,7 @@ pub struct Ending {
 }
 
 /// How the module of a command whose end is an event reads the outcome of a request it wrote,
-/// and builds the final answer from it (docs/design/commandes.md, §3.7.3). Never
+/// and builds the final answer from it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3). Never
 /// generic: the registry reaches it through its declaration.
 pub trait EndingAnswer: Sync {
     /// Whether the outcome of `ending` is written, read on the state the module published.
@@ -368,13 +368,13 @@ pub type PlayFn = fn(&dyn Reflect, &mut dyn Reflect, &mut PlayCtx<'_>) -> Handle
 /// One step of a background job: called again while it answers `JobStep::Continue`.
 pub type JobFn =
     fn(&dyn Reflect, &mut dyn Reflect, &mut JobCtx<'_>) -> Result<JobStep, CommandError>;
-/// The end of a background job applied at the boundary of its track (docs/design/
-/// commandes.md §3.7.1): what the job made, in its result, applied to the world and the
+/// The end of a background job applied at the boundary of its track (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md
+/// §3.7.1): what the job made, in its result, applied to the world and the
 /// documents; `JobStep::Continue` goes on at the next boundary, still one step.
 pub type ApplyFn =
     fn(&dyn Reflect, &mut dyn Reflect, &mut EditCtx<'_>) -> Result<JobStep, CommandError>;
 /// The preparation of a global command, played at node S2 of the service lot with what the
-/// lot lends (docs/design/commandes.md, §3.15): it answers alone,
+/// lot lends (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.15): it answers alone,
 /// hands a state to the job it starts, or waits. In a dry run (`CallSite::dry_run`) it takes
 /// nothing and poses nothing: it validates and answers as it would.
 pub type PrepareFn =
@@ -541,6 +541,14 @@ pub struct CommandDecl {
     /// The kind of gesture of an `edit` command with a `phase` argument (`begin`,
     /// `update`, `end`), which opens, feeds and closes one step.
     pub gesture: Option<&'static str>,
+    /// Whether an `edit` command may take several boundaries: whether it reads
+    /// `EditCtx::past_deadline` or calls `EditCtx::again` and goes on at the next boundary. Said by
+    /// every edit, with no default: `None` on an edit is refused by the registry, as `Some` off an
+    /// edit. Said before any effect: a batch refuses such a step, which ends at the boundary of the
+    /// batch, and says to call it alone. An edit that cannot know says `Some(true)`, the safe side.
+    /// One that says `Some(false)` runs to its end at the boundary of a batch: it reads no deadline
+    /// there, and its `again` runs it again there, in at most `history.max_slices` runs.
+    pub takes_several_boundaries: Option<bool>,
     /// The rank of a background job.
     pub priority: JobPriority,
     /// Whether a background job pauses and resumes.
@@ -572,7 +580,8 @@ pub struct CommandDecl {
 
 impl CommandDecl {
     /// A declaration with every optional field at its default: phase `frame_boundary`,
-    /// scope `track`, no example, no error, nothing required, level of API 1.
+    /// scope `track`, no example, no error, nothing required, level of API 1. An edit says
+    /// besides whether it takes several boundaries, which has no default.
     pub const fn new(
         name: &'static str,
         summary: &'static str,
@@ -602,6 +611,7 @@ impl CommandDecl {
             play: PlayKind::None,
             play_rate: 0,
             gesture: None,
+            takes_several_boundaries: None,
             priority: JobPriority::Normal,
             resumable: Resumable::None,
             since: 1,
@@ -628,6 +638,20 @@ impl CommandDecl {
             destructive: true,
             ..self
         }
+    }
+
+    /// Says whether an edit may take several boundaries: see
+    /// [`CommandDecl::takes_several_boundaries`].
+    pub const fn takes_several_boundaries(self, several: bool) -> Self {
+        Self {
+            takes_several_boundaries: Some(several),
+            ..self
+        }
+    }
+
+    /// Whether the command is an edit said to take several boundaries: a batch refuses it.
+    pub const fn is_long_edit(&self) -> bool {
+        matches!(self.takes_several_boundaries, Some(true))
     }
 
     /// With the application of the end of its job at the boundary of its track: the job
@@ -840,7 +864,7 @@ impl CommandRef {
 }
 
 /// A command whose types are known at compile time: what the macro implements, and what a
-/// system sends through `DeferredWriter::send` (docs/design/ecs.md §3.8).
+/// system sends through `DeferredWriter::send` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8).
 pub trait TypedCommand: 'static {
     /// The arguments.
     type Args: Reflected;

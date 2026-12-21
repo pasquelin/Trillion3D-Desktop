@@ -1,4 +1,4 @@
-//! The inbox of the settings of a server (docs/design/commandes.md, §3.12.2):
+//! The inbox of the settings of a server (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.12.2):
 //! the host posts the new copy of `mcp.*` while the server serves, the server takes it at its
 //! next request.
 //!

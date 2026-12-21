@@ -1,5 +1,5 @@
 //! A topology given as data: what a reading of the system gives, what a test or the given
-//! facts of the settings describe (docs/design/ordonnanceur.md §3.21). One form for both, so
+//! facts of the settings describe (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/006-ordonnanceur-suivre-le-materiel-en-marche-de.md §3.21). One form for both, so
 //! that a machine read and a machine described go through the same building and the same
 //! checks.
 

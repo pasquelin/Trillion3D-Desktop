@@ -1,4 +1,4 @@
-//! The generation of the facts (docs/design/reglages.md §3.10, §4): it moves when an entry of
+//! The generation of the facts (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/167-reglages-lire-sans-cout.md §3.10, §4): it moves when an entry of
 //! facts changes a value, or when a fact that waited matures, and never otherwise.
 
 use t3dd_base::{HostKind, HostProfile, Nanos};

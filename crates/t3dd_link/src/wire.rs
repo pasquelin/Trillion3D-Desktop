@@ -1,4 +1,4 @@
-//! The wire `t3dd.link.v1` (docs/design/commandes.md §3.1, §3.9.4, §9.4): the one language
+//! The wire `t3dd.link.v1` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md §3.1, §3.9.4, §9.4): the one language
 //! between a host and a tool, whatever the transport.
 //!
 //! A message is a prefix of 4 bytes, its length in the order of the network, then that many

@@ -1,4 +1,4 @@
-//! What the commands of the four preparatory benches of `commandes.md` share: the builds of
+//! What the commands of the four preparatory benches of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` share: the builds of
 //! their measured programs (release profile restated, CPU level of the machine, checked), the
 //! folder of their temporary files, the run of a measured program, the merge of its runs and
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).

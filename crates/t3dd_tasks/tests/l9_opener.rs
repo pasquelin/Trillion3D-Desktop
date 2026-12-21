@@ -1,4 +1,4 @@
-//! What the opener opens for a module, and closes after its stop (docs/design/ordonnanceur.md
+//! What the opener opens for a module, and closes after its stop (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md
 //! §3.11, §3.12, §4): the timers of the module disarmed, its threads never asked to stop
 //! asked, a watch of those asked before; nothing of another module touched; a watch reads the
 //! thread of its handle. What a module posted and that still waits never outlives the stop of

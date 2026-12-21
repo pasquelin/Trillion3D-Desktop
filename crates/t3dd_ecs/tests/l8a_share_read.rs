@@ -1,4 +1,4 @@
-//! The tests of the lot L8a of `docs/design/ecs.md`:
+//! The tests of the lot L8a of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md`:
 //! - amendment 26 point 1: the share of the storage read by the commands, through
 //!   `t3dd_command::WorldRead`, like the world; from several tasks at once, each borrow
 //!   shared, none waited for, none refused; a read that meets a write answers no, without

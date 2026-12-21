@@ -1,4 +1,4 @@
-//! The reserve of a consumer (`docs/design/frame.md` amendment 55 point 3 (c), (d), point 14):
+//! The reserve of a consumer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 3 (c), (d), point 14):
 //! the empty families of lanes it exchanges against those of the slots, and the packages it
 //! holds, each with the image that took it, until it gives them back.
 //!
@@ -118,7 +118,7 @@ impl Package {
                 .all(|lane| lane.holds_steps(steps))
     }
 
-    /// Whether its family of the transforms has the shape `shape` a slot keeps (`frame.md`
+    /// Whether its family of the transforms has the shape `shape` a slot keeps (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 71), or a larger one; any family, without a shape.
     #[inline]
     fn holds_shape(&self, shape: Option<FamilyShape>) -> bool {
@@ -472,8 +472,10 @@ impl ConsumerReserve {
         let family = publication.transforms().family();
         // A consumer that does not take the placements is given no shape of their family.
         let shape = family.shape().filter(|_| taking.placements);
+        // The index of the slot may hold more steps than its lots write, for a late view: the
+        // package left in it gets that many, so that no lot after grows it.
         let mut package = self
-            .take_empty(slot.track(), slot.capacity(), shape)
+            .take_empty(slot.track(), slot.room(), shape)
             .ok_or(NotTaken::Packages)?;
         let idle = self.held.is_empty();
         // A slot whose steps wrote no lane of the placements keeps its own.
@@ -559,7 +561,7 @@ impl ConsumerReserve {
     /// Grows the reserve by the packages of `images` images more (the slots an image takes, as
     /// its consumer said, per image), never past `most` images more than its consumer said
     /// (`frame.consumers.reserve_growth_max_images`): past them, its slots are lent and counted,
-    /// the vectors it holds bounded (`frame.md` amendment 55 point 14 (b)). Each package gets an
+    /// the vectors it holds bounded (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 14 (b)). Each package gets an
     /// index of `steps` steps at least, and each new one the shape of the largest family of lanes
     /// the reserve holds, so that the lots of steps that take it allocate nothing; the room of both
     /// lists follows, so that moving a package never allocates. Off the image: at the
@@ -723,7 +725,7 @@ fn reserve_too_large(images: NonZeroU32, slots: NonZeroU32) -> FrameError {
 }
 
 /// Fixed (format): the account the lanes of the transforms a consumer's packages are given are
-/// made under (`frame.md` amendment 71).
+/// made under (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71).
 const CONSUMER_LANES_ACCOUNT: &str = "frame.consumer_lanes";
 
 /// A channel the consumer does not want.
@@ -773,7 +775,7 @@ mod tests {
 
     /// A package smaller than the shape its slot keeps takes the slot all the same; at the point
     /// of service only the empty packages are given the shape, a package held (in flight) keeps
-    /// its lanes, and the shape stays asked until it came back and took it (`frame.md`
+    /// its lanes, and the shape stays asked until it came back and took it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 71).
     #[test]
     fn a_package_in_flight_is_never_reshaped() {
@@ -862,7 +864,7 @@ mod tests {
 
     /// A package added after the shapes converged is given the last shape every package took;
     /// after a trim, a slot asks a smaller shape, which takes the place of the one asked before
-    /// instead of being covered by it (`frame.md` amendment 71).
+    /// instead of being covered by it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71).
     #[test]
     fn a_package_added_late_has_the_last_shape() {
         let wants = ConsumerWants {

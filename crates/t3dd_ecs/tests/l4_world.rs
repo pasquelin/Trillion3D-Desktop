@@ -1,4 +1,4 @@
-//! The tests of the lot L4 of `docs/design/ecs.md` (§12): the versions and the marks of the
+//! The tests of the lot L4 of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/015-plan-de-tests-et-de-mesures.md` (§12): the versions and the marks of the
 //! changes, the step and `written_in`, the structure log, the queries and their walks, the
 //! groups, the rows changed, and the observers that change nothing.
 

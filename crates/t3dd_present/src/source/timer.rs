@@ -1,4 +1,4 @@
-//! The timer of fallback (`docs/design/presentation.md` §3.12, line `[clock]`): a refresh at each
+//! The timer of fallback (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md` §3.12, line `[clock]`): a refresh at each
 //! period of the display read, counted from the first; a refresh missed is skipped, never caught
 //! up in a burst. The period is given at each look (amendment 28): a new one takes the refresh
 //! after the next. Read by the stage of the output on the thread of the conductor, which sleeps

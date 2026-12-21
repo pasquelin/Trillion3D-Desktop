@@ -812,7 +812,7 @@ impl RenderGraphs {
     /// The outputs of a module `module`, under `settings`, its contributions through a queue of
     /// `queue` places (`render_graph.contribution_queue`), its objects under `account`, its
     /// compilations dated by `clock`. The footprints of the device are read by `footprints`
-    /// (`gpu.md` demand G6), a frozen value every compilation in flight shares; until the device
+    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` demand G6), a frozen value every compilation in flight shares; until the device
     /// gives them (`NoFootprints`), an output whose form holds a transient is refused and said.
     pub fn new(
         module: ModuleName,
@@ -1496,7 +1496,7 @@ impl RenderGraphs {
 
     /// Opens the regions of the upload ring of the images of every device of an output whose
     /// form holds image blocks, for the images to come: a region already open stays, one whose
-    /// image has not ended waits (`gpu.md` §3.8: at the point of service only). Each image of
+    /// image has not ended waits (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.8: at the point of service only). Each image of
     /// such a form asks the point of service, so that the region it sealed opens again.
     fn open_regions(&self) {
         for output in self.outputs.iter().flatten() {
@@ -2778,7 +2778,7 @@ fn release_output(mut output: Output) {
     give_back(&output.desc, core::mem::take(&mut output.made));
 }
 
-/// A source of footprints that has none: the device does not give them yet (`gpu.md` demand
+/// A source of footprints that has none: the device does not give them yet (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` demand
 /// G6), and a form that holds a resource of its own is refused by its budget.
 pub(crate) struct NoFootprints;
 

@@ -1,4 +1,4 @@
-//! The walks of a query (docs/design/ecs.md §3.7): by runs of rows (`for_each_chunk`,
+//! The walks of a query (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.7): by runs of rows (`for_each_chunk`,
 //! `for_each_run`), row by row (`for_each`), only the rows changed since a version
 //! (`for_each_changed`), one group (`group`), one row by its handle (`get`).
 //!
@@ -12,7 +12,7 @@
 //! of consecutive rows: a chunk kept whole is one run.
 //!
 //! In a node cut into blocks that changes the structure, the query that gives the blocks says
-//! the row of its block the task is at, which keys each deferred record (docs/design/ecs.md
+//! the row of its block the task is at, which keys each deferred record (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md
 //! amendment 35 point 1, amendment 39 point 11): `for_each` before each row, `ChunkView::rows`
 //! for each row of a run; at the entry of a run, at the start of the body and at the end of each
 //! walk, no row is said. A read by handle (`get`, `get_mut`) says none: whether an entity is in
@@ -494,7 +494,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// handle whose entity is gone, `Busy` when its chunk is borrowed to write.
     ///
     /// It says no row: in a node cut into blocks that changes the structure, a record made after
-    /// it, out of a walk, is refused on every machine (docs/design/ecs.md amendment 39 point
+    /// it, out of a walk, is refused on every machine (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 39 point
     /// 11); a record is made inside the walk that gives its row.
     pub fn get(&self, entity: EntityHandle) -> Result<D::ReadItem<'_>, EcsError> {
         let (at, row) = self.place_of(entity)?;

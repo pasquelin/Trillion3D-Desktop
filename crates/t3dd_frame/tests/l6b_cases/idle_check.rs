@@ -1,4 +1,4 @@
-//! `frame.idle.check` (`docs/design/frame.md` amendment 14 point 131, amendment 66 point 16):
+//! `frame.idle.check` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 131, amendment 66 point 16):
 //! the steps of a `frame.step`, each watched as `frame.idle.verify` watches them; the answer says
 //! the first step the sleep would have skipped and each system that wrote in such a step, at
 //! its first. On a track of a group, the whole group plays the steps, each track watched.

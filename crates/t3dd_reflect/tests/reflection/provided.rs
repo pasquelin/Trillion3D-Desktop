@@ -1,4 +1,4 @@
-//! The types the crate provides beyond the numbers and texts (docs/design/ecs.md, amendment
+//! The types the crate provides beyond the numbers and texts (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md, amendment
 //! 2, point 15): color spaces, units of light, keys of names, indices and durations of the
 //! foundation; and what the containers and the copy do with items without a starting value.
 

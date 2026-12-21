@@ -1763,7 +1763,7 @@ impl Samples {
     }
 }
 
-/// A family of test scenes, one per phenomenon (docs/design/mires.md §3.2), in the order of the
+/// A family of test scenes, one per phenomenon (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/003-mires-architecture.md §3.2), in the order of the
 /// contract: the heading the debug menu and the list of the calibrator rank them under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SceneFamily {
@@ -1812,7 +1812,7 @@ pub(crate) struct SceneSample {
 
 /// Fixed (structure): data of example: what each test scene of [`SCENES`] shows and does not
 /// judge, what is right, and what it measures, in each language of the style, in the order of
-/// [`Language::ALL`] (the English words the contract's, docs/design/mires.md §3.5, §3.7), under
+/// [`Language::ALL`] (the English words the contract's, docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/003-mires-architecture.md §3.5, §3.7), under
 /// the name of its scene, in the order of [`SCENES`].
 #[rustfmt::skip]
 static SCENE_WORDS: [(&str, [[&str; SCENE_SENTENCES]; LANGUAGE_COUNT]); SCENE_COUNT] = [
@@ -2244,7 +2244,7 @@ pub(crate) fn scene_words(place: usize, language: Language) -> [&'static str; SC
 pub(crate) const SCENE_COUNT: usize = 24;
 
 /// Fixed (structure): data of example: the test scenes of the catalogue, by family in the order
-/// of the contract, then in the order of their tables (docs/design/mires.md §3.5, §3.7). None
+/// of the contract, then in the order of their tables (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/003-mires-architecture.md §3.5, §3.7). None
 /// plays yet: each waits for the lots named.
 #[rustfmt::skip]
 pub(crate) static SCENES: [SceneSample; SCENE_COUNT] = [

@@ -355,7 +355,7 @@ fn status_board_sees_a_clock_read_again() -> Outcome {
         "no lot of the track left"
     );
     assert_eq!(speed(&rig), Some(2.0), "the speed taken is said");
-    // The value asked is said beside the value in effect (`frame.md` amendment 14 point 137
+    // The value asked is said beside the value in effect (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137
     // (b)).
     assert_eq!(
         asked(&rig).and_then(|asked| asked.max_step_ticks_asked),

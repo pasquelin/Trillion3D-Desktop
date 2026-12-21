@@ -1,5 +1,5 @@
 //! The origin of a published value: whether the rule of its setting gives it, carried by the
-//! copies and said apart from a change of value (`docs/design/reglages.md` §4).
+//! copies and said apart from a change of value (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/170-reglages-api-publique.md` §4).
 
 use t3dd_base::{HostProfile, ModuleName, TrackId};
 use t3dd_reflect::Reflect;

@@ -24,6 +24,7 @@ of the workspace in one go.
 | `dev.shipped_build.check` | check that no shipped program holds a test or an aid of the tests, the test pattern excepted |
 | `dev.test_shaders.generate` | seal the test shaders: compile them with `slangc`, sign their table with the key of development of the machine, write their package |
 | `dev.check.run` | run steps of `tools/check.sh` and answer one entry per step |
+| `dev.changed_crates.list` | list the crates a change reaches, for the check by change of `tools/check.sh --changed` |
 | `dev.ignored_test.run` | run one ignored test alone, and fail unless it ran |
 | `dev.crate_skeleton.create` | make the crates of `tools/crates.tsv` that do not exist yet, empty |
 | `dev.conformity.check` | check the rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code |
@@ -159,6 +160,9 @@ format = "t3dd.settings.v1"
 | `dev.conformity.header_stem_chars` | the letters, digits or `_` a name needs before `.h` for the documentation section to read it as the name of a C header | `3` | `0` to `4294967295` | session |
 | `dev.check.shell` | the bash that runs `tools/check.sh` | `auto` | `1` to `4096` characters | project, session |
 | `dev.check.tail_lines` | the last lines of each step `dev.check.run` keeps | `20` | `0` to `4294967295` | project, session |
+| `dev.changed_crates.base_branch` | the branch `dev.changed_crates.list` reads a change from when the call names no base: what differs between the last commit this branch and `HEAD` share and the working tree | `develop` | `1` to `4096` characters | project, session |
+| `dev.changed_crates.common_paths` | the paths common to every crate, each a file or a folder named whole: a change to one of them makes the check by change the full check. A path absent today stays, so that the file a lot adds is common at once | `["Cargo.toml","Cargo.lock","deny.toml",".cargo",".config",".gitattributes",".github",".gitignore","tools","xtask","rust-toolchain","rust-toolchain.toml","rustfmt.toml",".rustfmt.toml","clippy.toml",".clippy.toml"]` | `1` to `256` items | project, session |
+| `dev.changed_crates.read_by` | the files outside a crate that the tests of a crate read at run time, each entry `<path> <member>`: a change under the path, or matching it when it holds a `*` (`*` within a part, `**` for any number of parts), touches that member too. What a crate compiles or embeds from elsewhere by a literal path is read in its code, never listed here; a member that no longer exists is refused | `["docs/help t3dd_mcp","docs/help t3dd_settings","**/settings/**/*.toml t3dd_settings","**/settings/**/*.json t3dd_settings","docs xtask","crates xtask","examples xtask","bench xtask","crates t3dd_editor"]` | `0` to `256` items | project, session |
 
 `<date>` in a folder stands for the date of the call, in UTC, so that each call writes a folder
 of its own. `dev.bench.load_limit_percent` takes `auto`, in any source, for its rule. The
@@ -1946,11 +1950,47 @@ since Cargo 1.88) cleans only its global cache, under `CARGO_HOME`. Cleaning a t
 is not in Cargo yet, only a goal of the Rust project for 2025 and 2026; a third-party tool,
 `cargo-sweep`, removes its files by date. So the command does not prune the folder itself.
 
+## List the crates a change reaches: `dev.changed_crates.list`
+
+```
+cargo xtask call dev.changed_crates.list
+cargo xtask call dev.changed_crates.list --args '{"base": "HEAD~3"}'
+```
+
+It reads with git every file that differs between a base commit and the working tree, the files
+git does not track yet but would included; a file renamed counts under its old name and its new
+one. The base is `base`, any name git reads, or else the last commit `HEAD` shares with the
+branch of the setting `dev.changed_crates.base_branch` (`develop`), given as `base_branch` too.
+Then each file:
+
+- under a path of `dev.changed_crates.common_paths` (the root manifest, the lock, `deny.toml`,
+  `.cargo/`, `.config/`, `.github/`, `.gitignore`, `.gitattributes`, `tools/`, `xtask/`, the
+  toolchain, the files of the formatter and of the lints) reaches every crate: `everything` is set, and `reason` names the file and its path;
+- under the folder of a member of the workspace touches that member, the deepest one when
+  members nest;
+- under the path of an entry of `dev.changed_crates.read_by`, or matching it when the path
+  holds a `*`, touches the member it names too;
+- named by a literal path of `#[path]`, `include!`, `include_str!` or `include_bytes!` in the
+  Rust files of a member outside its folder touches that member too: the code is read at each
+  call, so a crate that starts to borrow a file of another is seen at once;
+- anywhere else (the specs, the reports, a bench outside the workspace) touches no crate.
+
+The crates reached (`crates`) are those touched (`touched`) and every member that depends on
+one of them, directly or through other members, with the members whose tests use one of those.
+Among them, `libraries`, `programs` and `benches` have a library, a program or a bench target,
+and `features_argument` turns on their features permitted on this system, as
+[`dev.features.list`](#list-the-features-of-a-system-devfeatureslist) gives them for the
+workspace. `shell_exports` holds the same as lines of a shell that `tools/check.sh` evaluates.
+It changes nothing. It fails (`dev.changed_crates.read_failed`) when git or Cargo cannot be read;
+an entry of `read_by` that names no member is refused (status `2`).
+
 ## Run steps of the checks: `dev.check.run`
 
 ```
 cargo xtask call dev.check.run
 cargo xtask call dev.check.run --args '{"steps": ["fmt", "crate-graph"], "tail_lines": 40}'
+cargo xtask call dev.check.run --args '{"changed": true}'
+cargo xtask call dev.check.run --args '{"base": "develop"}'
 ```
 
 It runs `tools/check.sh` through `bash`, on every system, with its default steps (read from
@@ -1963,6 +2003,11 @@ itself ends badly, stopped in the middle of a step. A step the script does not k
 refused (status `2`), and so is a word it would take for an option or for its help (one that
 starts with `-`, or `help`): it would run no step; a dry run refuses the same words.
 `tools/check.sh` stays the one list of the steps.
+
+`changed` makes the run a check by change (`tools/check.sh --changed`, see
+[Check by change](#check-by-change)); `base` names the commit the change is read from
+(`--base`), and makes the run one too. A step the change does not reach ends with the line
+`== <step>: skipped`: its entry has `skipped` set, and `passed` too.
 
 The bash that runs the script is the setting `dev.check.shell`, given as the argument
 `shell`, or by the project file. Its default, `auto`, is the first `bash` (`bash.exe` on Windows) of the `PATH`,
@@ -2217,9 +2262,9 @@ Without an argument, the script runs these steps in this order:
 | `fmt` | format of every crate | `cargo fmt --all --check` |
 | `clippy` | lints, default features | `cargo clippy --workspace --all-targets` |
 | `clippy-all-features` | lints, every feature permitted on this system on | `cargo clippy --workspace --all-targets $(cargo xtask call dev.features.list --result-text argument)` |
-| `test` | tests, default features | `cargo test --workspace` |
-| `test-all-features` | tests, every feature permitted on this system on, without `xtask` | `cargo test --workspace --exclude xtask $(cargo xtask call dev.features.list --result-text argument)` |
-| `settings-no-default` | lints and tests of the settings as a shipped game builds them, without the files of the author: no other step builds them so; then their graph without options holds neither `toml_edit` nor `toml_parser` | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_settings --no-default-features`; then `cargo xtask call dev.bare_graph.check` |
+| `test` | tests, default features: every test but the documentation tests through `cargo-nextest`, each test in a process of its own, then the documentation tests | `cargo nextest run --no-tests=warn --workspace`, then `cargo test --doc --workspace` |
+| `test-all-features` | tests, every feature permitted on this system on, without `xtask`, as `test` runs them | `cargo nextest run --no-tests=warn --workspace --exclude xtask $(cargo xtask call dev.features.list --result-text argument)`, then `cargo test --doc` with the same selection |
+| `settings-no-default` | lints and tests of the settings as a shipped game builds them, without the files of the author: no other step builds them so; then their graph without options holds neither `toml_edit` nor `toml_parser` | `cargo clippy --all-targets`, then `cargo nextest run --no-tests=warn` and `cargo test --doc`, `--package t3dd_settings --no-default-features`; then `cargo xtask call dev.bare_graph.check` |
 | `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask call dev.features.list --result-text argument)` |
 | `profiling-full` | lints and tests of the profiler recording from the start: with every feature on, it records on demand | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation`: the feature of the example turns on the profiler's, and runs the example's test of the exchange with a profiler |
 | `command-parity` | the catalogue of the tooling follows the schema of the catalogue, and each command of the tooling is in it, in its help and in its gate; the parity tests of the surfaces of the tool `t3dd` join this step with their lots | `cargo xtask call dev.ignored_test.run` on the test `commands::tests::parity_dev_commands_reach_every_surface_of_the_tool` of `xtask`, then on `parity_mcp_schemas` of `t3dd_mcp`, then on `terminal::tests::parity_terminal` and `parity_terminal_to_catalog` of `t3dd_cli` |
@@ -2250,6 +2295,19 @@ installs the pinned version. To print that command:
 ```
 tools/check.sh --cargo-deny-install
 ```
+
+`test`, `test-all-features` and `settings-no-default` need `cargo-nextest`, found the same
+way; the CI pins its version beside the one of `cargo-deny`. If it is missing, the step fails
+and prints the command that installs it. To print that command:
+
+```
+tools/check.sh --cargo-nextest-install
+```
+
+`cargo-nextest` reads its settings from `.config/nextest.toml`: every test runs, after a failure
+too; a test that runs longer than 30 seconds is said `SLOW` while it runs and listed again at
+the end, without being stopped; the programs of tests that open real windows run one at a time,
+beside the other tests.
 
 ### Steps that run only when named
 
@@ -2287,6 +2345,49 @@ tools/check.sh --help
 ```
 
 `--help` lists every step with its command.
+
+### Check by change
+
+```
+tools/check.sh --changed
+tools/check.sh --changed --base HEAD~3
+tools/check.sh --changed clippy test
+```
+
+A lot passes the check by change: the steps that build or test the workspace take only the
+crates the change reaches, read once at the start by
+[`dev.changed_crates.list`](#list-the-crates-a-change-reaches-devchanged_crateslist). The change
+is read since `--base <commit>`, by default since the last commit `HEAD` shares with `develop`;
+`--base` alone makes the run a check by change. The full check, without `--changed`, checks
+`develop` each night and before `main`.
+
+| What the change holds | What runs |
+|-----------------------|-----------|
+| a file common to every crate (`dev.changed_crates.common_paths`) | the full check, the file named |
+| files of some crates | `clippy`, `clippy-all-features`, `test`, `doc`, `release` and `test-optimized` on the crates touched and every crate that depends on one of them, tests included; `test-all-features` on the same crates but `xtask`; the features of the crates reached only (a feature of a crate they depend on, not reached, stays off: the full check of each night turns it on); `settings-coverage` on the whole workspace |
+| — | `settings-no-default`, `profiling-full`, `command-parity`, `bridge-alloc` and `sealed-draw` when one of their crates is reached; `shipped-build` when a crate reached builds a program |
+| no file of a crate | none of the steps above |
+
+`fmt`, `conformity`, `deny`, `crate-graph`, `bench-locks`, `math-api` and `hardcoded` read the
+whole repository, and always run; so does a step run only when named. A step that does not run
+says why, then `== <step>: skipped`. When the change cannot be read (a lot whose tooling does
+not compile), the run is the full check, and says so.
+
+### Keep the machine usable
+
+The script lowers its priority, and that of every program it starts, by
+`T3DD_CHECK_NICE` (`10`; `0` leaves it). When `CARGO_BUILD_JOBS` is unset, Cargo takes the
+logical cores of the machine divided by `T3DD_CHECK_JOBS_DIVISOR` (`2`; one job at least), and
+the tests take as many threads (`RUST_TEST_THREADS`, `NEXTEST_TEST_THREADS`), unless those are
+set. The CI sets `T3DD_CHECK_JOBS_DIVISOR` to `1`: its machines run nothing else.
+
+With `T3DD_CHECK_SCCACHE=1`, `sccache` on the `PATH` and `RUSTC_WRAPPER` unset, the script sets
+`RUSTC_WRAPPER` to `sccache`, a cache of compiled objects: it keeps the dependencies of the
+registry; the crates of the workspace, built incrementally, go through it unchanged. It is off
+by default. Two working trees share nothing through it, since their paths differ, unless the
+server of `sccache` was started with every tree listed in `SCCACHE_BASEDIRS`; the variable given
+to a build alone does nothing. `build-time-tool` and `bench` never run under it: they time
+builds.
 
 ### In the CI
 

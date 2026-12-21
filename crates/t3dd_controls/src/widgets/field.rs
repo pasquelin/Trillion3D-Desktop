@@ -398,7 +398,7 @@ impl TextField {
 
     /// Its window got the focus back (an alert closed, the application came back in front): if
     /// it held the keys, it keeps them with all its text selected, so that typing at once
-    /// replaces it all (`docs/specs/editeur.md`, 18.15). A field not edited stays so.
+    /// replaces it all (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.15). A field not edited stays so.
     pub fn focus_back(&mut self) {
         if self.editing {
             self.selecting = false;

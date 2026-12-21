@@ -1,4 +1,4 @@
-//! The delay of display D (`docs/design/frame.md` §3.9): from the instant a step is due to
+//! The delay of display D (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9): from the instant a step is due to
 //! the instant an image takes its publication, measured on the last steps, a centile of them
 //! plus a margin. In constant time and without allocation: a ring of the last delays, a
 //! histogram of fixed classes in geometric progression, and, for the delays past the last

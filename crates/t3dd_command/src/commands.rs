@@ -1,7 +1,7 @@
-//! The commands of the foundation that this crate owns (docs/design/commandes.md §9.1):
+//! The commands of the foundation that this crate owns (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md §9.1):
 //! the domains `command`, `session`, `script`, `job`, `event`, `confirmation`, `history`,
 //! `gesture`, `backup`, `persist` and `play`. Declared with the macros of
-//! `t3dd_command_macros`, as any module declares its own (docs/design/commandes.md, §4 and §3.3); the facade adds `CORE_SET` to the registry at its step
+//! `t3dd_command_macros`, as any module declares its own (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md, §4 and §3.3); the facade adds `CORE_SET` to the registry at its step
 //! `declare`.
 
 /// The commands and topics of the foundation this crate owns.
@@ -81,9 +81,9 @@ mod declared {
     use crate::envelope::Status;
     use crate::error::{CommandError, built};
     use crate::history::{
-        HistoryFailed, OpenDocuments, UndoRequest, selective_blocked, unknown_document,
+        HistoryFailed, OpenDocuments, UndoCall, UndoRequest, selective_blocked, unknown_document,
     };
-    use crate::ids::{DocumentId, JobId, StepNumber};
+    use crate::ids::{DocumentId, JobId, StepGroup, StepNumber};
     use crate::persist::{self, StoragePath};
     use crate::play::{PlayerKnown, PlayerTable};
     use crate::registry::Registry;
@@ -315,8 +315,8 @@ mod declared {
             });
         }
         // The commands the providers outside the host inscribed, after those of the host, in
-        // the order of their names: of no module, available while inscribed (docs/design/
-        // commandes.md, §3.14.1).
+        // the order of their names: of no module, available while inscribed (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md
+        // , §3.14.1).
         #[cfg(feature = "federation")]
         if page.next_cursor == 0
             && args.module.as_deref().is_none_or(str::is_empty)
@@ -584,7 +584,7 @@ mod declared {
         pub local_answers_late: u64,
         /// The answers to a local source let go because the overflow of its place was full.
         pub local_answers_dropped: u64,
-        /// Each local source open, with its counts (docs/design/commandes.md, §3.5.1).
+        /// Each local source open, with its counts (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
         pub local_sources: Vec<LocalSourceStatus>,
     }
 
@@ -1996,7 +1996,7 @@ mod declared {
         DocumentId,
         &HistoryArgs,
         &mut OpenDocuments,
-        t3dd_base::TickIndex,
+        UndoCall<'_>,
     ) -> Result<crate::history::HistoryOutcome, Box<HistoryFailed>>;
 
     fn history_edit(
@@ -2008,12 +2008,16 @@ mod declared {
     ) -> HandlerResult {
         let document = document_of(&args.document)?;
         let tick = ctx.site.tick;
+        let mut call = UndoCall::at(tick).until(ctx.site.registry, ctx.site.deadline);
+        if matches!(ctx.scope.group, StepGroup::Batch(_)) {
+            call = call.in_batch();
+        }
         let EditCtx { world, steps, .. } = ctx;
         let store = steps.store().ok_or_else(unknown_document)?;
         let invocation = ctx.scope.invocation;
         let (outcome, changed) =
             crate::context::with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
-                let outcome = act(store, document, args, documents, tick)
+                let outcome = act(store, document, args, documents, call)
                     .map_err(|failed| store.give_up(invocation, failed));
                 if outcome.as_ref().is_ok_and(|done| done.unfinished) {
                     store.claim_cut(invocation);
@@ -2029,7 +2033,8 @@ mod declared {
         ctx.site
             .registry
             .history_changed(ctx.site.track, tick, invocation, &changed);
-        let outcome = outcome.map_err(|failed| failed.said())?;
+        let outcome =
+            outcome.map_err(|failed| failed.said(&crate::history::STOPPED_BEFORE_ITS_END))?;
         if outcome.unfinished {
             // An entry goes on over several boundaries: the call runs again at the next one,
             // still one step; its result is written by the run that ends it.
@@ -2081,6 +2086,9 @@ mod declared {
     #[command(
         name = "history.undo",
         effect = edit,
+        // A long undo or redo is said by its entry (`UndoEntry::takes_several_boundaries`), which a
+        // batch reads before any effect; the command stays a step of a batch for a short one.
+        takes_several_boundaries = false,
         example(args = "{\"document\":\"0v1\"}"),
         errors(
             codes::SELECTIVE_UNDO_BLOCKED,
@@ -2099,9 +2107,9 @@ mod declared {
             out,
             ctx,
             codes::NOTHING_TO_UNDO,
-            |store, document, args, documents, tick| {
+            |store, document, args, documents, call| {
                 let request = undo_request(args, store)?;
-                store.undo(document, request, documents, tick)
+                store.undo(document, request, documents, call)
             },
         )
     }
@@ -2115,6 +2123,7 @@ mod declared {
     #[command(
         name = "history.redo",
         effect = edit,
+        takes_several_boundaries = false,
         example(args = "{\"document\":\"0v1\"}"),
         errors(codes::NOTHING_TO_REDO, codes::STEP_FAILED),
     )]
@@ -2128,7 +2137,7 @@ mod declared {
             out,
             ctx,
             codes::NOTHING_TO_REDO,
-            |store, document, _, documents, tick| store.redo(document, documents, tick),
+            |store, document, _, documents, call| store.redo(document, documents, call),
         )
     }
     /// What `history.redo` would change.
@@ -2141,6 +2150,7 @@ mod declared {
     #[command(
         name = "history.clear",
         effect = edit,
+        takes_several_boundaries = false,
         example(args = "{\"document\":\"0v1\"}"),
         undo = recoverable,
         errors(codes::NOTHING_TO_CLEAR),
@@ -2168,6 +2178,7 @@ mod declared {
     #[command(
         name = "history.restore",
         effect = edit,
+        takes_several_boundaries = false,
         example(args = "{\"document\":\"0v1\"}"),
         errors(codes::NOTHING_TO_RESTORE),
     )]
@@ -2926,6 +2937,7 @@ mod declared {
     #[command(
         name = "command.run_batch",
         effect = edit,
+        takes_several_boundaries = false,
         example(args = "{\"steps\":[{\"name\":\"command.list\",\"args\":{}}],\"atomic\":true}"),
         errors(codes::REF_DANGLING, codes::LIMIT_EXCEEDED),
         checked_by = crate::batch::check_batch,

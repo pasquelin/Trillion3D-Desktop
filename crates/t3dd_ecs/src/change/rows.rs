@@ -1,4 +1,4 @@
-//! The rows of one type changed since a version (docs/design/ecs.md §3.22.3): a subscription
+//! The rows of one type changed since a version (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/010-grands-mondes-interface-effets-et-son.md §3.22.3): a subscription
 //! to a field reads them, never a poll. A type whose version did not move reads nothing; a
 //! column whose version did not move is skipped, so is a chunk whose mark did not; the rows of
 //! a chunk are found 64 at a time by their marks; a type marked by chunk gives every row of a

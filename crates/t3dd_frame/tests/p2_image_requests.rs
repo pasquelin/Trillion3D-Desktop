@@ -1,4 +1,4 @@
-//! The images the system asks for (`docs/design/frame.md` §3.10, §3.17 point 8): one image per
+//! The images the system asks for (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10, §3.17 point 8): one image per
 //! stage asked, drawn without a new step from the last state published, however many requests
 //! and sources come between two images; a request at rest wakes the conductor, never the
 //! simulation of a sleeping track; and while nobody asks, a cycle pays one atomic read, nothing

@@ -1,4 +1,4 @@
-//! What the commands that run at once read (`docs/design/reglages.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point
+//! What the commands that run at once read (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point
 //! 6): `setting.search` and `setting.get_schema`; and the coverage of the declarations, which
 //! `setting.coverage.check` computes at node S2 from the state of the service (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`,
 //! point 48 (a)). Nothing live in what is frozen: the
@@ -49,7 +49,7 @@ pub struct SettingsSearch {
     name_order: NameOrder,
 }
 
-/// Every key of a registry in the order of its names, made once (`docs/design/reglages.md`,
+/// Every key of a registry in the order of its names, made once (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 1): at the freeze of the search, in the job of a preview, or once per call
 /// of a tool. Made only by [`NameOrder::of`], so that an order a page walks is always sorted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,7 +276,7 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
     result
 }
 
-/// What a set lacks whose check names a setting it does not hold (`docs/design/reglages.md`,
+/// What a set lacks whose check names a setting it does not hold (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 43 (b)).
 const MISNAMED_CHECK: &str = "a check that names the settings of its set by their full names";
 

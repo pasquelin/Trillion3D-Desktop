@@ -1,4 +1,4 @@
-//! What the document answers about its objects (docs/design/scene.md §3.8, §3.20, §3.22.2):
+//! What the document answers about its objects (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.8, §3.20, §3.22.2):
 //! the readable path of an object and the objects a path names, a reference resolved, a free
 //! name among siblings, the stable path of an element of a screen, the objects of a key of
 //! source. A lookup reads the document without changing it and allocates nothing: it walks

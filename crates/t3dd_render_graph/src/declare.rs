@@ -1,4 +1,4 @@
-//! Declaring a contribution (`docs/design/render-graph.md` §3.6): its resources, its imports and
+//! Declaring a contribution (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/002-architecture.md` §3.6): its resources, its imports and
 //! exports, its histories, its image blocks and its passes, each use of a pass a typed method that
 //! gives back a token. Made off the image, by its author, with a builder that allocates freely.
 //!

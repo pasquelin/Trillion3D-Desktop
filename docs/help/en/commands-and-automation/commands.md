@@ -113,8 +113,19 @@ it the whole result is taken.
 
 With `"atomic": true`, the batch is all or nothing, so it refuses what it could not undo: a control
 command, and `history.undo`, `history.redo`, `history.clear` or `history.restore`. Without it, an undo
-or a redo too large for one step fails as a step of the batch, and its documents are put back as they
-were.
+or a redo too large for one step of the engine is refused as a step of the batch, before it changes
+anything; the `message` of the failed step says so. Call `history.undo` or `history.redo` alone
+instead: it then goes on over several steps. A short undo stays a step of the batch. An undo said to be short that never ends also fails after `history.max_slices` slices (`history.step_failed`), and it leaves its document half done.
+
+An edit that may take several steps of the engine is refused the same way, in every batch, before
+it changes anything; an `atomic` batch that holds one is refused before its first step. Call it
+alone: it then goes on over several steps, and each step keeps its time budget. A short edit stays
+a step of the batch, and always ends in it. Every edit command says in its declaration whether it
+may take several steps: `takes_several_boundaries = true` or `= false`. A declaration without it is
+refused; an edit that cannot know says `true`. An edit that says `false` and asks to go on all the
+same runs again at once, to its end, inside the batch; a debug build reports its false declaration.
+After `history.max_slices` runs, its step fails (`history.step_failed`). The `history.*` commands
+say `false`: the batch reads the length of their undo before it changes anything.
 
 A reference holds these two keys alone. Anything else beside `$step`, or a step that does not come
 before, is refused before the first command runs (`command.ref_dangling`). When your own arguments

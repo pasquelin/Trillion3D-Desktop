@@ -1,5 +1,5 @@
-//! An application that fails on its way never leaves the world half changed (docs/design/
-//! ecs.md amendment 23 point 1): a reserve refused at the bound of the entities, a store busy
+//! An application that fails on its way never leaves the world half changed (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md
+//! amendment 23 point 1): a reserve refused at the bound of the entities, a store busy
 //! at its replay, a value that does not copy.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

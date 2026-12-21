@@ -1,4 +1,4 @@
-//! The reading of the machine the tests run on (docs/design/ordonnanceur.md §3.3): every
+//! The reading of the machine the tests run on (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/003-ordonnanceur-architecture.md §3.3): every
 //! unit the standard library counts is in the topology; under macOS, each level is what the
 //! kernel keys of the level say, read here by the system's own tool, and the rule gives its
 //! numbers from them; the energy state is read where the system gives it, and absent with

@@ -1,4 +1,4 @@
-//! The generic history of undo (docs/design/commandes.md §3.8.2): one stack of steps per
+//! The generic history of undo (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.8.2): one stack of steps per
 //! document, kept by the foundation, since scenes, materials and interfaces each have
 //! documents with the same rules. The identity of a step is its call, its batch or its
 //! gesture, never a key drawn from the content. Undo is linear in P1: undoing a step that is
@@ -13,6 +13,7 @@ use t3dd_base::{ErrorMessage, MessageTemplate, TickIndex};
 use crate::codes;
 use crate::error::CommandError;
 use crate::ids::{Author, DocumentId, InvocationId, Revision, StepGroup, StepNumber, StepScope};
+use crate::registry::Registry;
 
 /// What a step touched: an object, a component, a field.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -36,7 +37,7 @@ pub enum UndoProgress {
 }
 
 /// What an entry receives when it is undone or redone.
-pub struct UndoCtx {
+pub struct UndoCtx<'a> {
     /// The step of the boundary.
     pub tick: TickIndex,
     /// The slice: 0 for the first call, then one more at each boundary the entry answered
@@ -45,6 +46,115 @@ pub struct UndoCtx {
     /// announces (`UndoEntry::bytes`) do not count there. After a step that failed, the next
     /// call starts again at 0: an entry then puts every value back, those already there too.
     pub slice: u32,
+    /// The clock and the instant the budget of the boundary ends; none without a boundary.
+    until: Option<(&'a Registry, u64)>,
+}
+
+impl UndoCtx<'_> {
+    /// Whether the budget of the boundary is spent: an entry of many objects reads it between two
+    /// of them, then answers `Continue`. Never without a budget
+    /// (`command.boundary_budget_permille` at 0), nor in a batch or its rollback.
+    pub fn past_deadline(&self) -> bool {
+        self.until
+            .is_some_and(|(registry, deadline)| crate::boundary::past_deadline(registry, deadline))
+    }
+}
+
+/// The call that undoes or redoes: its step, the deadline of its boundary, and whether it may go
+/// on at the next one.
+#[derive(Clone, Copy)]
+pub struct UndoCall<'a> {
+    /// The step of the boundary.
+    tick: TickIndex,
+    pace: Pace,
+    /// The clock and the instant the budget of the boundary ends.
+    until: Option<(&'a Registry, u64)>,
+}
+
+impl<'a> UndoCall<'a> {
+    /// A call applied alone at step `tick`: an entry that answers `Continue` goes on at the next
+    /// boundary. Without a deadline.
+    pub const fn at(tick: TickIndex) -> Self {
+        Self {
+            tick,
+            pace: Pace::Slices,
+            until: None,
+        }
+    }
+
+    /// The same call, the budget of its boundary ending at `deadline` on the clock of `registry`.
+    pub(crate) fn until(self, registry: &'a Registry, deadline: u64) -> Self {
+        Self {
+            until: Some((registry, deadline)),
+            ..self
+        }
+    }
+
+    /// The same call as a step of a batch: it ends at its boundary, so it is refused before any
+    /// effect when an entry takes several (`UndoEntry::takes_several_boundaries`).
+    pub(crate) fn in_batch(self) -> Self {
+        Self {
+            pace: Pace::Batch,
+            ..self
+        }
+    }
+
+    /// Refuses, before any effect, a step of a batch when one of `steps` takes several boundaries
+    /// to be undone or redone.
+    fn fits_its_boundary<'s>(
+        self,
+        steps: impl IntoIterator<Item = &'s Step>,
+    ) -> Result<(), Box<HistoryFailed>> {
+        if self.pace == Pace::Batch
+            && steps
+                .into_iter()
+                .any(|step| step.entry.takes_several_boundaries())
+        {
+            return Err(crate::batch::too_long_in_batch(
+                "this undo or redo",
+                "history.undo or history.redo",
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+
+/// How far an undo or a redo goes at its boundary.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    /// One slice, the next at the next boundary.
+    Slices,
+    /// To its end, an entry that takes several boundaries refused before the first is run.
+    Batch,
+    /// To its end, whatever it takes: the rollback of a batch.
+    ToItsEnd,
+}
+
+impl Pace {
+    /// Where an undo or a redo at this pace runs. A batch all or nothing refuses an undo at its
+    /// check: a step of a batch undone or redone is one of a batch that is not.
+    const fn place(self) -> StepPlace {
+        match self {
+            Self::Slices => StepPlace::Alone,
+            Self::Batch => StepPlace::Batch,
+            Self::ToItsEnd => StepPlace::Rollback,
+        }
+    }
+}
+
+/// Where a step that never ends ran: what its failure leaves, and so its text (`never_ends`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StepPlace {
+    /// An undo or a redo called alone, one slice per boundary.
+    Alone,
+    /// An edit as a step of a batch all or nothing: the batch puts back every step it applied.
+    AtomicBatch,
+    /// An edit, an undo or a redo as a step of a batch that is not all or nothing: the steps
+    /// before stay.
+    Batch,
+    /// The undo of a step by the rollback of a batch all or nothing.
+    Rollback,
 }
 
 /// The document side, implemented by the module that owns the kind of document.
@@ -75,17 +185,22 @@ pub trait UndoEntry: Send + Sync {
     fn bytes(&self) -> usize;
     /// What it touched, for the selective undo of P8.
     fn keys(&self) -> &[ChangeKey];
+    /// Whether its undo or its redo takes several boundaries: whether `revert` or `reapply` may
+    /// answer `Continue`. Said before any effect: a batch refuses such a step, which ends at the
+    /// boundary of the batch. An entry that cannot know says `true`, the safe side. One that says
+    /// `false` and goes on runs to its end at the boundary of the batch.
+    fn takes_several_boundaries(&self) -> bool;
     /// Undoes the step on `target`.
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        ctx: &mut UndoCtx,
+        ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError>;
     /// Redoes the step on `target`.
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        ctx: &mut UndoCtx,
+        ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError>;
     /// Takes the next value of a gesture in place: a drag stays one step of a few bytes.
     fn absorb(&mut self, next: &dyn UndoEntry) -> bool;
@@ -593,9 +708,10 @@ impl HistoryFailed {
     }
 
     /// The error the call answers: it names each document the call undid steps of before the one
-    /// that failed, and the oldest of them. Its text is built, as that of a batch: a call that
-    /// failed, never the steady path of a boundary.
-    pub(crate) fn said(self) -> CommandError {
+    /// that failed, and the oldest of them, its hint that of `stopped` (`STOPPED_BEFORE_ITS_END`
+    /// for a call, `ROLLBACK_STOPPED` for the rollback of a batch). Its text is built, as that of
+    /// a batch: a call that failed, never the steady path of a boundary.
+    pub(crate) fn said(self, stopped: &'static MessageTemplate) -> CommandError {
         let Self {
             mut error, steps, ..
         } = self;
@@ -618,17 +734,28 @@ impl HistoryFailed {
                 "{comma} document {document} down to step {oldest}"
             ));
         }
-        error.0.message = ErrorMessage::built(&STOPPED_BEFORE_ITS_END, text, Vec::new());
+        error.0.message = ErrorMessage::built(stopped, text, Vec::new());
         error
     }
 }
 
 /// The template of the error of a call that stopped after it undid steps.
-static STOPPED_BEFORE_ITS_END: MessageTemplate = MessageTemplate::checked(
+pub(crate) static STOPPED_BEFORE_ITS_END: MessageTemplate = MessageTemplate::checked(
     "{what}",
     &["what"],
     Some(
         "history.list shows what is applied; the same call goes on with what is left; history.redo puts a step back",
+    ),
+    Some("history.list"),
+);
+
+/// The template of the error of the rollback of a batch that stopped after it undid steps: the
+/// batch does not go on, so the steps left are undone by hand.
+static ROLLBACK_STOPPED: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some(
+        "history.list shows what is applied; undo each step of the batch left with history.undo: each starts over and goes to its end; raise history.max_slices first when a step never ends",
     ),
     Some("history.list"),
 );
@@ -866,7 +993,7 @@ impl HistoryStore {
         document: DocumentId,
         request: UndoRequest,
         documents: &mut OpenDocuments,
-        tick: TickIndex,
+        call: UndoCall<'_>,
     ) -> Result<HistoryOutcome, Box<HistoryFailed>> {
         match request {
             UndoRequest::Selective(step) => {
@@ -877,10 +1004,10 @@ impl HistoryStore {
                 if last != Some(step) {
                     return Err(selective_blocked().into());
                 }
-                self.undo_steps(document, 1, documents, tick, true)
+                self.undo_steps(document, 1, documents, call)
             }
             UndoRequest::ByAuthor => Err(selective_blocked().into()),
-            UndoRequest::Last => self.undo_steps(document, 1, documents, tick, true),
+            UndoRequest::Last => self.undo_steps(document, 1, documents, call),
             UndoRequest::Cascade(step) => {
                 let history = self.history(document).ok_or_else(unknown_document)?;
                 let count = history
@@ -890,9 +1017,9 @@ impl HistoryStore {
                     .position(|candidate| candidate.number == step)
                     .map(|back| back + 1)
                     .ok_or_else(unknown_step)?;
-                self.undo_steps(document, count, documents, tick, true)
+                self.undo_steps(document, count, documents, call)
             }
-            UndoRequest::Group(group) => self.undo_group(document, group, documents, tick),
+            UndoRequest::Group(group) => self.undo_group(document, group, documents, call),
         }
     }
 
@@ -903,7 +1030,7 @@ impl HistoryStore {
         document: DocumentId,
         group: StepGroup,
         documents: &mut OpenDocuments,
-        tick: TickIndex,
+        call: UndoCall<'_>,
     ) -> Result<HistoryOutcome, Box<HistoryFailed>> {
         let mut outcome = HistoryOutcome::default();
         // A document where a newer step covers the group: undoing it would be the
@@ -936,11 +1063,16 @@ impl HistoryStore {
                 if history.covers(count) {
                     return Err(selective_blocked().into());
                 }
+                call.fits_its_boundary(
+                    history
+                        .steps
+                        .range(history.applied - count..history.applied),
+                )?;
                 targets.push((target, count));
             }
         }
         for (target, count) in targets {
-            let done = match self.undo_steps(target, count, documents, tick, true) {
+            let done = match self.undo_steps(target, count, documents, call) {
                 Ok(done) => done,
                 Err(mut failed) => {
                     // The documents before it stay undone: the failure names them too.
@@ -1065,52 +1197,15 @@ impl HistoryStore {
         failed
     }
 
-    /// Puts back what the call `by` did and left cut, as it was before it: a step of a batch ends
-    /// at its boundary, so it cannot go on at the next. Every slice at once, as the rollback of a
-    /// batch. A failure names the steps that stay undone.
-    pub(crate) fn put_back(
-        &mut self,
-        by: InvocationId,
-        documents: &mut OpenDocuments,
-        tick: TickIndex,
-    ) -> Result<(), Box<HistoryFailed>> {
-        while let Some(rank) = self.slicing.iter().position(|cut| cut.by == Some(by)) {
-            let mut cut = self.slicing.swap_remove(rank);
-            let history = self.history(cut.document).ok_or_else(unknown_document)?;
-            // The step cut, taken as gone to its end, then run the other way from its first slice.
-            let mut back = if cut.undo {
-                history.applied -= 1;
-                self.redo_step(cut.document, documents, tick, false)
-            } else {
-                history.applied += 1;
-                self.undo_steps(cut.document, 1, documents, tick, false)
-            };
-            while back.is_ok()
-                && let Some((document, _)) = cut.done.last()
-            {
-                back = self.redo_step(*document, documents, tick, false);
-                if back.is_ok() {
-                    cut.done.pop();
-                }
-            }
-            if let Err(mut failed) = back {
-                failed.steps = cut.done;
-                return Err(failed);
-            }
-        }
-        Ok(())
-    }
-
-    /// Undoes the last `count` applied steps of `document`, newest first. With `slices`, an
-    /// entry that answers `Continue` stops the call there (`unfinished`), to go on at the
-    /// next boundary; without, it runs to its end now (the rollback of a batch).
+    /// Undoes the last `count` applied steps of `document`, newest first. An entry that answers
+    /// `Continue` stops a call alone there (`unfinished`), to go on at the next boundary; a batch
+    /// refuses it before the first step is undone, and its rollback runs it to its end.
     fn undo_steps(
         &mut self,
         document: DocumentId,
         count: usize,
         documents: &mut OpenDocuments,
-        tick: TickIndex,
-        slices: bool,
+        call: UndoCall<'_>,
     ) -> Result<HistoryOutcome, Box<HistoryFailed>> {
         let most = self.bounds.max_slices;
         let access = documents.get_mut(document).ok_or_else(unknown_document)?;
@@ -1119,6 +1214,11 @@ impl HistoryStore {
         if history.covers(count) {
             return Err(selective_blocked().into());
         }
+        call.fits_its_boundary(
+            history
+                .steps
+                .range(history.applied.saturating_sub(count)..history.applied),
+        )?;
         let mut slicing = take_cut(&mut self.slicing, document, true)?;
         let mut outcome = HistoryOutcome::default();
         if let Some(cut) = slicing.as_mut() {
@@ -1131,16 +1231,10 @@ impl HistoryStore {
             let step = &history.steps[last];
             let number = step.number;
             let first = slice_of(slicing.as_ref(), document, number, true);
-            let progress = run_slices(
-                |ctx| step.entry.revert(access, ctx),
-                most,
-                tick,
-                first,
-                slices,
-            )
-            .map_err(|failed| {
-                failed.leaves(history, number, core::mem::take(&mut outcome.steps))
-            })?;
+            let progress = run_slices(|ctx| step.entry.revert(access, ctx), most, call, first)
+                .map_err(|failed| {
+                    failed.leaves(history, number, core::mem::take(&mut outcome.steps))
+                })?;
             if let Some(slice) = progress {
                 history.stays_halfway(number);
                 self.slicing.push(Slicing {
@@ -1165,40 +1259,24 @@ impl HistoryStore {
     }
 
     /// Redoes the last undone step of `document`; an entry that answers `Continue` goes on
-    /// at the next boundary (`unfinished`).
+    /// at the next boundary (`unfinished`), and a batch refuses it before any effect.
     pub fn redo(
         &mut self,
         document: DocumentId,
         documents: &mut OpenDocuments,
-        tick: TickIndex,
-    ) -> Result<HistoryOutcome, Box<HistoryFailed>> {
-        self.redo_step(document, documents, tick, true)
-    }
-
-    /// `redo`; without `slices`, the step runs to its end now.
-    fn redo_step(
-        &mut self,
-        document: DocumentId,
-        documents: &mut OpenDocuments,
-        tick: TickIndex,
-        slices: bool,
+        call: UndoCall<'_>,
     ) -> Result<HistoryOutcome, Box<HistoryFailed>> {
         let most = self.bounds.max_slices;
         let access = documents.get_mut(document).ok_or_else(unknown_document)?;
-        let slicing = take_cut(&mut self.slicing, document, false)?;
         let history = history_in(&mut self.documents, document).ok_or_else(unknown_document)?;
+        call.fits_its_boundary(history.steps.get(history.applied))?;
+        let slicing = take_cut(&mut self.slicing, document, false)?;
         let mut outcome = HistoryOutcome::default();
         if let Some(step) = history.steps.get(history.applied) {
             let number = step.number;
             let first = slice_of(slicing.as_ref(), document, number, false);
-            let progress = run_slices(
-                |ctx| step.entry.reapply(access, ctx),
-                most,
-                tick,
-                first,
-                slices,
-            )
-            .map_err(|failed| failed.leaves(history, number, Vec::new()))?;
+            let progress = run_slices(|ctx| step.entry.reapply(access, ctx), most, call, first)
+                .map_err(|failed| failed.leaves(history, number, Vec::new()))?;
             if let Some(slice) = progress {
                 history.stays_halfway(number);
                 self.slicing.push(Slicing {
@@ -1486,6 +1564,10 @@ impl StepSink for HistoryStore {
             })
             .filter_map(|history| history.document)
             .collect();
+        let call = UndoCall {
+            pace: Pace::ToItsEnd,
+            ..UndoCall::at(TickIndex(0))
+        };
         for document in targets {
             let count = {
                 let history = self.history(document).ok_or_else(unknown_document)?;
@@ -1496,8 +1578,8 @@ impl StepSink for HistoryStore {
                     .take_while(|step| step.invocation == scope.invocation)
                     .count()
             };
-            self.undo_steps(document, count, documents, TickIndex(0), false)
-                .map_err(|failed| failed.said())?;
+            self.undo_steps(document, count, documents, call)
+                .map_err(|failed| failed.said(&ROLLBACK_STOPPED))?;
             if let Some(history) = self.history(document) {
                 history.steps.truncate(history.applied);
                 history.forget_halves();
@@ -1583,19 +1665,22 @@ impl SlicesFailed {
     }
 }
 
-/// Runs an undo or a redo from slice `first`: one slice when `slices` (the next slice to
+/// Runs an undo or a redo from slice `first`: one slice for a call alone (the next slice to
 /// run when it answers `Continue`), every slice to its end otherwise (`None`: done). A step
 /// of many slices stays one step. An entry that still goes on after `most` slices
 /// (`history.max_slices`) is taken for one that never ends: its step fails, so that neither a
 /// boundary nor the documents it holds are ever kept by it.
 fn run_slices(
-    mut slice: impl FnMut(&mut UndoCtx) -> Result<UndoProgress, CommandError>,
+    mut slice: impl FnMut(&mut UndoCtx<'_>) -> Result<UndoProgress, CommandError>,
     most: u32,
-    tick: TickIndex,
+    call: UndoCall<'_>,
     first: u32,
-    slices: bool,
 ) -> Result<Option<u32>, Box<SlicesFailed>> {
-    let mut ctx = UndoCtx { tick, slice: first };
+    let mut ctx = UndoCtx {
+        tick: call.tick,
+        slice: first,
+        until: call.until,
+    };
     loop {
         match slice(&mut ctx) {
             Ok(UndoProgress::Done) => return Ok(None),
@@ -1609,21 +1694,44 @@ fn run_slices(
         }
         if ctx.slice >= most {
             return Err(Box::new(SlicesFailed {
-                error: CommandError::new(
-                    codes::STEP_FAILED,
-                    t3dd_base::message!(
-                        "the step still goes on after {most} slices (`history.max_slices`): the document stays halfway, part of the step done",
-                        most = most;
-                        hint = "raise history.max_slices, then call again: the step starts over and goes to its end"
-                    ),
-                ),
+                error: never_ends(most, call.pace.place()),
                 halfway: true,
             }));
         }
-        if slices {
+        if call.pace == Pace::Slices {
             return Ok(Some(ctx.slice));
         }
     }
+}
+
+/// The failure of a step that still goes on after `most` slices (`history.max_slices`): an undo
+/// or a redo, or an edit run to its end as a step of a batch. Its text says what the failure
+/// leaves at `place`; this is the one place that writes it, but for a rollback stopped after it
+/// undid a step, whose advice is that of `ROLLBACK_STOPPED` (`HistoryFailed::said`).
+pub(crate) fn never_ends(most: u32, place: StepPlace) -> CommandError {
+    let message = match place {
+        StepPlace::Alone => t3dd_base::message!(
+            "the step still goes on after {most} slices (`history.max_slices`): the document stays halfway, part of the step done",
+            most = most;
+            hint = "raise history.max_slices, then call again: the step starts over and goes to its end"
+        ),
+        StepPlace::AtomicBatch => t3dd_base::message!(
+            "the step still goes on after {most} runs (`history.max_slices`): the batch is all or nothing, so every step it applied is put back",
+            most = most;
+            hint = "raise history.max_slices, then call the batch again; or call this step alone, out of the batch: it goes on over several boundaries"
+        ),
+        StepPlace::Batch => t3dd_base::message!(
+            "the step still goes on after {most} runs or slices (`history.max_slices`): it stops there, its document halfway, part of the step done; the steps before it stay applied",
+            most = most;
+            hint = "raise history.max_slices; called again, an undo or a redo starts over and goes to its end, but an edit goes on from the document as this step left it"
+        ),
+        StepPlace::Rollback => t3dd_base::message!(
+            "the step still goes on after {most} slices (`history.max_slices`): the batch stops putting its steps back there, this document halfway, part of the step undone; its other steps may stay applied",
+            most = most;
+            hint = "raise history.max_slices, then undo each step of the batch left, with history.undo: each starts over and goes to its end"
+        ),
+    };
+    CommandError::new(codes::STEP_FAILED, message)
 }
 
 /// The refusal of the selective undo, blocked until the reading of the patents.

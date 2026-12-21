@@ -1,4 +1,4 @@
-//! The snapshot of a save (docs/design/scene.md §3.13 step 2): the state of a document at the
+//! The snapshot of a save (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.13 step 2): the state of a document at the
 //! moment of `scene.save`, copied page by page into a document of its own, owned, that a job of
 //! the background writes. Written by the lot scene-L6.
 //!
@@ -1180,7 +1180,7 @@ struct Origin {
 }
 
 /// The text of each block a reading brought to the version of the code by its steps, as the
-/// file had it (`scene.save.migrate = touched`, docs/design/scene.md §3.18): the writer writes
+/// file had it (`scene.save.migrate = touched`, docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.18): the writer writes
 /// it again while its object is not touched since the reading. One arena of text and one list
 /// sorted by object, beside the texts of the document: none of its ranges moves when the
 /// document compacts. The room of an object removed or touched is counted dead when it leaves

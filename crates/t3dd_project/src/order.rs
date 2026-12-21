@@ -1,4 +1,4 @@
-//! The start order of modules, total and reproducible (docs/design/core.md §3.7): the rank
+//! The start order of modules, total and reproducible (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7): the rank
 //! of a module is the length of the longest chain of `requires` down from it; modules start
 //! by rising rank, then by name. Never the order of a hash table, never the clock. They stop
 //! in the reverse order.

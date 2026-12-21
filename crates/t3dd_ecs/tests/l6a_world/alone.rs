@@ -1,4 +1,4 @@
-//! The systems run alone (docs/design/ecs.md §3.9, amendment 24 point 12): a run alone adds its
+//! The systems run alone (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.9, amendment 24 point 12): a run alone adds its
 //! readers and its writer without retiring those of the others; a `TestWorld` has its own graph;
 //! a run alone that fails drops only its own deferred changes; a system run alone never shares
 //! the writer of a node of a graph bound. A run that fails, alone or in a step abandoned, is

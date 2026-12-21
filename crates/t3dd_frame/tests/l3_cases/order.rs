@@ -1,4 +1,4 @@
-//! The order of a phase (`docs/design/frame.md` §3.7):
+//! The order of a phase (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7):
 //! a family of several passes is one unit, placed pass by pass; an edge goes to the last node
 //! of a name; a name of one segment names a module, whose systems of the phase it aims at; a
 //! cycle, inside a phase or through a family, is refused; ties keep the order of the list; a

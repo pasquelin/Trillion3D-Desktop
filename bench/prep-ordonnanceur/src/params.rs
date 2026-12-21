@@ -130,7 +130,7 @@ pub const PARTS: [&str; 15] = [
 
 /// The runs of the bench, each its parts, its result and its command (`RUN`): the main measure,
 /// and the measures that follow it, each with a result of its own so that none overwrites
-/// another (`ordonnanceur.md` §3.25 and §12, « Avant la porte »).
+/// another (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 and §12, « Avant la porte »).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Run {
     /// The main measure (parts A to F).
@@ -167,7 +167,7 @@ pub const RUNS: [(Run, &str, &str); 7] = [
 /// The defaults of a run of their own, where the run asks another value than the setting's: the
 /// calm remeasure's slice of part A, ten times longer (2 000 µs), where a step of the clock weighs
 /// about 0.002 % of a slice and the medians of the threads are no longer rounded to it
-/// (`ordonnanceur.md` §3.25 point 1, question 7: « at a resolution that makes the noise
+/// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.25 point 1, question 7: « at a resolution that makes the noise
 /// readable »). That step, 41.67 ns, is the one read on the measuring machine: the default holds
 /// for this bench there, and on any other machine `slice_in_clock_steps` says whether the slice
 /// is enough. The slice of Aservice, its own: 1 000 µs, four slices in an image's computing part
@@ -544,7 +544,7 @@ const SETTINGS: [Setting; 95] = [
     // The slice of Aservice's frame and service threads, at most half an image's computing part.
     s(A_SERVICE_SLICE_US_SETTING, "200", "200", Kind::Whole(1)),
     // The speed probe against a bridled process (Aprobe, A5, A5start, E2), its bounds those of
-    // the design (`ordonnanceur.md`, `task.throttle.*`): the loop from 256 iterations, doubled up
+    // the design (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, `task.throttle.*`): the loop from 256 iterations, doubled up
     // to the declared most, 1 048 576
     s(
         PROBE_ITERATIONS_SETTING,
@@ -594,7 +594,7 @@ const SETTINGS: [Setting; 95] = [
         Kind::WholeIn(1, MOST_LEVEL_ROOM_BYTES),
     ),
     // Aprobe of the calm run only: so many measures at PROBE_LEVEL_CALIBRATION_MS, then a long
-    // one, compared by a variant of the common rule, with the clock's margin (`ordonnanceur.md`
+    // one, compared by a variant of the common rule, with the clock's margin (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
     // §3.25 point 3); 5, the fewest odd
     // count whose quartiles are values observed, for about 4.1 s (4 pauses and 5 × 20 ms)
     s(LEVEL_STARTS_SETTING, "5", "5", Kind::WholeIn(2, 1_000)),

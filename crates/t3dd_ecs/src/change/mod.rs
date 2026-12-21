@@ -1,4 +1,4 @@
-//! The detection of change (docs/design/ecs.md §3.6): versions per type, column, chunk and
+//! The detection of change (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6): versions per type, column, chunk and
 //! row, rebasing, `written_in`, the structure log. Lot L4.
 //!
 //! **The versions.** Each node of the graph of a step has a version: the base of the step

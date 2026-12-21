@@ -1,4 +1,4 @@
-//! The classes of the systems and of the types (docs/design/ecs.md §3.17.1, §3.20, §3.22.3,
+//! The classes of the systems and of the types (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.1, §3.20, §3.22.3,
 //! amendment 24 points 9, 27 and 35): what a system `predicted`, `cosmetic` or `derived` may
 //! read, filter on and write, checked when it is built and over its graph; the systems of the
 //! authority left out of a world whose authority is elsewhere; the filter of the entities

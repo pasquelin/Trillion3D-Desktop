@@ -1,7 +1,7 @@
 //! The icons of the window: the glyphs of the set the web editor draws with, Material Design Icons
 //! (their outlines in `glyphs`, on a square of 24 units: each glyph as the set draws it, in
 //! strokes or filled, the strokes the chart prefers where the set has them:
-//! `docs/references/trillion3d-interface.md`, §2.9). Each outline is read (`outline`), scaled to
+//! `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md`, §2.9). Each outline is read (`outline`), scaled to
 //! the size asked and filled by its coverage, smoothed, in the color asked.
 //!
 //! Sizes of the chart, in points: 12 (ticks of menus, small chevrons), 14 (rows of trees, menus,

@@ -1,4 +1,4 @@
-//! The check of the load fingerprint of a module (`docs/design/core.md` §3.16): a module
+//! The check of the load fingerprint of a module (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/010-core-le-temps-du-film-et-de-la-video-l.md` §3.16): a module
 //! rebuilt with another compiler, other options or another catalogue entry is refused with a
 //! readable reason before it is loaded in its place. The fingerprint itself is a shape of the
 //! foundation (`t3dd_base::LoadFingerprint`), which the generation of the list computes too.

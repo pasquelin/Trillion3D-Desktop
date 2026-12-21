@@ -296,7 +296,7 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
 }
 
 /// A key without value written with one is refused by its name, in the words every macro of
-/// the engine gives that fault (`008-modules-et-compilation/amendements/032-audit-des-macros-et-des-aides-d-outillage.md`, point 4), rather than
+/// the engine gives that fault (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, point 4), rather than
 /// in the words of the parser.
 #[test]
 fn a_reflect_flag_with_a_value_names_its_key() -> Result<(), String> {

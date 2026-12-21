@@ -1,4 +1,4 @@
-//! The variants of the chart a host chooses (docs/references/trillion3d-interface.md §2.1 to
+//! The variants of the chart a host chooses (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to
 //! §2.3, §2.7): the light theme (`controls.look_light.*`, [`LightValues`]), the compact density
 //! (`controls.look_compact.*`, [`CompactValues`]), and the family of an accent a person picks
 //! (the colour written on it, its fill under the pointer, the row chosen with it), derived as the
@@ -335,7 +335,7 @@ fn hover_for(fill: u32, ink: u32, (step, seen): (f64, f64)) -> u32 {
 /// The accent `accent` written as text on `backdrop` (the ink of the accent, `--color-accent-ink`
 /// of the style): moved towards white or black, whichever contrasts most with the backdrop (a
 /// grey of middle luminance reads only in black), the first step that reads at the contrast of a
-/// normal text, 4.5 (docs/references/trillion3d-interface.md §2.3).
+/// normal text, 4.5 (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.3).
 pub fn ink_for(accent: u32, backdrop: u32) -> u32 {
     let target = if contrast(WHITE, backdrop) >= contrast(BLACK, backdrop) {
         WHITE

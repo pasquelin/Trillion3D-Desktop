@@ -853,10 +853,13 @@ impl UndoEntry for SlowSet {
     fn keys(&self) -> &[ChangeKey] {
         &[]
     }
+    fn takes_several_boundaries(&self) -> bool {
+        true
+    }
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        ctx: &mut UndoCtx,
+        ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         let document = test_document(target)?;
         if ctx.slice == 0 {
@@ -869,7 +872,7 @@ impl UndoEntry for SlowSet {
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        _ctx: &mut UndoCtx,
+        _ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         let document = test_document(target)?;
         document.value = self.after;
@@ -979,9 +982,20 @@ fn sliced_undo_finishes_alone() -> Outcome {
 struct SlowBoth {
     before: i64,
     after: i64,
+    /// What it says of its length (`UndoEntry::takes_several_boundaries`), true or not.
+    long: bool,
 }
 
 impl SlowBoth {
+    /// An entry from `before` to `after`, said `long` or not.
+    fn boxed(before: i64, after: i64, long: bool) -> Box<Self> {
+        Box::new(Self {
+            before,
+            after,
+            long,
+        })
+    }
+
     fn run(
         &self,
         target: &mut dyn DocumentAccess,
@@ -1009,17 +1023,20 @@ impl UndoEntry for SlowBoth {
     fn keys(&self) -> &[ChangeKey] {
         &[]
     }
+    fn takes_several_boundaries(&self) -> bool {
+        self.long
+    }
     fn revert(
         &self,
         target: &mut dyn DocumentAccess,
-        ctx: &mut UndoCtx,
+        ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         self.run(target, ctx.slice, self.before)
     }
     fn reapply(
         &self,
         target: &mut dyn DocumentAccess,
-        ctx: &mut UndoCtx,
+        ctx: &mut UndoCtx<'_>,
     ) -> Result<UndoProgress, CommandError> {
         self.run(target, ctx.slice, self.after)
     }
@@ -1051,7 +1068,7 @@ fn three_documents(registry: &Registry) -> Outcome<(Track, [DocumentId; 3])> {
                 }),
             );
     }
-    let (before, after) = (0, 10);
+    let (before, after, long) = (0, 10, true);
     let group = super::history::scope(1, StepGroup::Batch(crate::ids::BatchId(7)));
     let alone = super::history::scope(2, StepGroup::Call);
     track
@@ -1059,10 +1076,10 @@ fn three_documents(registry: &Registry) -> Outcome<(Track, [DocumentId; 3])> {
         .record(&group, ids[0], Box::new(SetValue { before, after }))?;
     track
         .history
-        .record(&group, ids[1], Box::new(SlowBoth { before, after }))?;
+        .record(&group, ids[1], SlowBoth::boxed(before, after, long))?;
     track
         .history
-        .record(&alone, ids[2], Box::new(SlowBoth { before, after }))?;
+        .record(&alone, ids[2], SlowBoth::boxed(before, after, long))?;
     Ok((track, ids))
 }
 
@@ -1092,10 +1109,22 @@ fn values(track: &mut Track, ids: [DocumentId; 3]) -> [Option<i64>; 3] {
     ids.map(|id| value_of(track, id))
 }
 
-/// An undo or a redo that goes on over several boundaries is refused as a step of a batch: what
-/// it did is put back, in every document, and the next step edits them.
+/// The revisions of `ids`: one more at each slice of a `SlowBoth` and each run of a `SetValue`.
+fn revisions(track: &mut Track, ids: [DocumentId; 3]) -> Outcome<[crate::ids::Revision; 3]> {
+    let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+    let mut read = [crate::ids::Revision::default(); 3];
+    for (revision, id) in read.iter_mut().zip(ids) {
+        *revision = documents.get_mut(id).ok_or("a document")?.revision();
+    }
+    Ok(read)
+}
+
+/// An undo or a redo that takes several boundaries is refused as a step of a batch before any
+/// effect: no slice is run in any document, the steps before it in a cascade or a group neither.
+/// The answer says to launch it alone. Fault caught: the long undo begun, or run to its end, in
+/// the boundary of the batch.
 #[test]
-fn a_batch_puts_back_the_undo_it_refuses() -> Outcome {
+fn a_batch_refuses_a_long_undo_before_any_effect() -> Outcome {
     let registry = registry()?;
     for (name, asked) in [
         ("history.undo", r#""document":"DOC2""#),
@@ -1116,15 +1145,16 @@ fn a_batch_puts_back_the_undo_it_refuses() -> Outcome {
                 .record(&call, ids[2], Box::new(SetValue { before, after }))?;
         }
         if name == "history.redo" {
-            let tick = TickIndex(0);
+            let call = crate::history::UndoCall::at(TickIndex(0));
             let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
             while track
                 .history
-                .undo(ids[2], crate::history::UndoRequest::Last, documents, tick)?
+                .undo(ids[2], crate::history::UndoRequest::Last, documents, call)?
                 .unfinished
             {}
         }
         let before = values(&mut track, ids);
+        let revisions_before = revisions(&mut track, ids)?;
         let applied = |track: &Track| ids.map(|id| track.history.steps(id).map(|(_, count)| count));
         let applied_before = applied(&track);
         let mut asked = asked.to_owned();
@@ -1138,6 +1168,16 @@ fn a_batch_puts_back_the_undo_it_refuses() -> Outcome {
             .result_as::<crate::batch::BatchResult>()
             .ok_or("a result")?;
         assert_eq!(result.steps[0].status, "failed", "{name} {asked}");
+        let said = &result.steps[0].message;
+        assert!(
+            said.contains("call history.undo or history.redo alone, out of the batch"),
+            "{said}"
+        );
+        assert_eq!(
+            revisions(&mut track, ids)?,
+            revisions_before,
+            "{name} {asked}: no slice"
+        );
         assert_eq!(values(&mut track, ids), before, "{name} {asked}");
         assert_eq!(applied(&track), applied_before, "{name} {asked}");
         for id in ids {
@@ -1154,6 +1194,183 @@ fn a_batch_puts_back_the_undo_it_refuses() -> Outcome {
         .commands;
         registry.close_track_for_good(commands, None);
     }
+    Ok(())
+}
+
+/// A short undo and its redo stay steps of a batch that is not all or nothing.
+#[test]
+fn a_batch_plays_a_short_undo() -> Outcome {
+    let registry = registry()?;
+    let (mut track, ids) = three_documents(&registry)?;
+    let step = |name: &str| format!(r#"{{"name":"{name}","args":{{"document":"{}"}}}}"#, ids[0]);
+    for (names, value) in [
+        (vec!["history.undo"], 0),
+        (vec!["history.redo", "history.undo", "history.redo"], 10),
+    ] {
+        let steps: Vec<String> = names.iter().map(|name| step(name)).collect();
+        let steps = format!(r#"{{"steps":[{}]}}"#, steps.join(","));
+        let request = CallRequest::json(RUN_BATCH, &steps);
+        let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
+        let result = answer
+            .result_as::<crate::batch::BatchResult>()
+            .ok_or("a result")?;
+        assert_eq!(result.status, "done", "{result:?}");
+        assert_eq!(value_of(&mut track, ids[0]), Some(value));
+    }
+    Ok(())
+}
+
+/// An undo entry said to end at one boundary that answers `Continue` all the same, undone then
+/// redone as a step of a batch: it goes to its end in the boundary of the batch, every slice run,
+/// the document left whole and free. Fault caught: one slice run, the document left halfway.
+#[test]
+fn a_batch_runs_an_undo_said_short_to_its_end() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    open_doc(&mut track, 10)?;
+    let (before, after, long) = (0, 10, false);
+    let call = super::history::scope(1, StepGroup::Call);
+    track
+        .history
+        .record(&call, doc(), SlowBoth::boxed(before, after, long))?;
+    let revision = |track: &mut Track| -> Outcome<crate::ids::Revision> {
+        let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+        Ok(documents.get_mut(doc()).ok_or("a document")?.revision())
+    };
+    let first = revision(&mut track)?;
+    for (rank, (name, value)) in [("history.undo", before), ("history.redo", after)]
+        .into_iter()
+        .enumerate()
+    {
+        let steps = format!(
+            r#"{{"steps":[{{"name":"{name}","args":{{"document":"{}"}}}}]}}"#,
+            doc()
+        );
+        let request = CallRequest::json(RUN_BATCH, &steps);
+        let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
+        let result = answer
+            .result_as::<crate::batch::BatchResult>()
+            .ok_or("a result")?;
+        assert_eq!(result.status, "done", "{name}: {result:?}");
+        assert_eq!(
+            value_of(&mut track, doc()),
+            Some(value),
+            "{name}: to its end"
+        );
+        // Three slices, each a revision more.
+        let slices = 3 * (u64::try_from(rank)? + 1);
+        assert_eq!(
+            revision(&mut track)?,
+            crate::ids::Revision(first.0 + slices),
+            "{name}: every slice"
+        );
+        assert!(!track.history.is_sliced(doc()), "{name}: free");
+    }
+    Ok(())
+}
+
+/// An undo entry said to end at one boundary that answers `Continue` for ever: each slice moves its
+/// document halfway, a revision more.
+struct NeverEnds;
+
+impl NeverEnds {
+    /// The value its document holds once a slice ran.
+    const HALFWAY: i64 = 5;
+
+    fn run(target: &mut dyn DocumentAccess) -> Result<UndoProgress, CommandError> {
+        let document = test_document(target)?;
+        document.revision += 1;
+        document.value = Self::HALFWAY;
+        Ok(UndoProgress::Continue)
+    }
+}
+
+impl UndoEntry for NeverEnds {
+    fn label(&self) -> &'static str {
+        "demo.set_value"
+    }
+    fn bytes(&self) -> usize {
+        16
+    }
+    fn keys(&self) -> &[ChangeKey] {
+        &[]
+    }
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
+    fn revert(
+        &self,
+        target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx<'_>,
+    ) -> Result<UndoProgress, CommandError> {
+        Self::run(target)
+    }
+    fn reapply(
+        &self,
+        target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx<'_>,
+    ) -> Result<UndoProgress, CommandError> {
+        Self::run(target)
+    }
+    fn absorb(&mut self, _next: &dyn UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// An undo entry said to end at one boundary that never ends, undone as a step of a batch that is
+/// not all or nothing: its step fails (`history.step_failed`) after `history.max_slices` slices,
+/// all in the boundary of the batch, in the text of a step of such a batch. Its document stays
+/// halfway, its step kept, the document free. Faults caught: a loop with no end; one slice per
+/// boundary; the step failed in another code or text; the step lost or its document held.
+#[test]
+fn a_batch_fails_an_undo_said_short_that_never_ends() -> Outcome {
+    let most = crate::settings::bounds::HISTORY_MAX_SLICES_LEAST;
+    let values = crate::settings::CommandSettingsValues {
+        history_max_slices: most,
+        ..settings()
+    };
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    open_doc(&mut track, 10)?;
+    let revision = |track: &mut Track| -> Outcome<crate::ids::Revision> {
+        let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+        Ok(documents.get_mut(doc()).ok_or("a document")?.revision())
+    };
+    let first = revision(&mut track)?;
+    let call = super::history::scope(1, StepGroup::Call);
+    track.history.record(&call, doc(), Box::new(NeverEnds))?;
+    let steps = format!(
+        r#"{{"steps":[{{"name":"history.undo","args":{{"document":"{}"}}}}]}}"#,
+        doc()
+    );
+    let request = CallRequest::json(RUN_BATCH, &steps);
+    let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
+    let result = answer
+        .result_as::<crate::batch::BatchResult>()
+        .ok_or("a result")?;
+    assert_eq!(result.status, "partial", "{result:?}");
+    assert_eq!(result.steps[0].error, codes::STEP_FAILED.as_str());
+    let said = crate::envelope::message_text(&crate::history::never_ends(
+        most,
+        crate::history::StepPlace::Batch,
+    ));
+    assert_eq!(result.steps[0].message, said);
+    // Each slice, a revision more.
+    assert_eq!(
+        revision(&mut track)?,
+        crate::ids::Revision(first.0 + u64::from(most)),
+        "every slice, in the boundary of the batch"
+    );
+    assert_eq!(value_of(&mut track, doc()), Some(NeverEnds::HALFWAY));
+    assert_eq!(
+        track.history.steps(doc()).map(|(_, applied)| applied),
+        Some(1)
+    );
+    assert_eq!(track.history.halves(doc()), 1, "halfway");
+    assert!(!track.history.is_sliced(doc()), "free");
     Ok(())
 }
 
@@ -1311,6 +1528,252 @@ fn a_call_that_waits_for_an_undo_that_fails_is_applied() -> Outcome {
         [(undo, Status::Failed), (edit, Status::Done)]
     );
     assert_eq!(doc_value(&mut track), Some(3));
+    Ok(())
+}
+
+/// Fixed (test): the slices of a long undo, one per boundary.
+const LONG_UNDO: u32 = 12;
+
+/// A step that writes nothing, undone in `LONG_UNDO` slices.
+struct LongUndo;
+
+impl UndoEntry for LongUndo {
+    fn label(&self) -> &'static str {
+        "demo.set_value"
+    }
+    fn bytes(&self) -> usize {
+        16
+    }
+    fn keys(&self) -> &[ChangeKey] {
+        &[]
+    }
+    fn takes_several_boundaries(&self) -> bool {
+        true
+    }
+    fn revert(
+        &self,
+        _target: &mut dyn DocumentAccess,
+        ctx: &mut UndoCtx<'_>,
+    ) -> Result<UndoProgress, CommandError> {
+        Ok(if ctx.slice + 1 < LONG_UNDO {
+            UndoProgress::Continue
+        } else {
+            UndoProgress::Done
+        })
+    }
+    fn reapply(
+        &self,
+        _target: &mut dyn DocumentAccess,
+        _ctx: &mut UndoCtx<'_>,
+    ) -> Result<UndoProgress, CommandError> {
+        Ok(UndoProgress::Done)
+    }
+    fn absorb(&mut self, _next: &dyn UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The main track with a long undo of the first document begun, and a second document free: the
+/// track, the undo, the edits of the two documents at a value.
+pub(super) fn long_undo_begun(
+    registry: &Registry,
+    source: &mut CallSource,
+) -> Outcome<(Track, InvocationId, [DocumentId; 2])> {
+    let mut track = Track::open(registry, TrackId::MAIN)?;
+    open_doc(&mut track, 10)?;
+    let ids = [0, 1].map(|rank| DocumentId::from_raw(handle_at(rank)));
+    let free = TestDocument {
+        value: 10,
+        revision: 0,
+    };
+    let documents = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+    documents.open(ids[1], Box::new(free));
+    let call = super::history::scope(1, StepGroup::Call);
+    track.history.record(&call, ids[0], Box::new(LongUndo))?;
+    let undo = format!(r#"{{"document":"{}"}}"#, ids[0]);
+    let undo = queued(registry, source, "history.undo", &undo)?;
+    track.step(registry);
+    assert!(track.history.is_sliced(ids[0]));
+    Ok((track, undo, ids))
+}
+
+/// The arguments of an edit of `id` to `value`.
+fn edit_of(id: DocumentId, value: usize) -> String {
+    format!(r#"{{"document":"{id}","value":{value}}}"#)
+}
+
+/// More calls on a document being undone than the queue holds: those past their share of it are
+/// refused `busy`, the setting named, and a call on another document passes at its boundary. Those
+/// that wait are applied in their order once the undo ends. Fault posed: no share → the calls that
+/// wait fill the queue, and the gate refuses the call on the other document.
+#[test]
+fn the_calls_that_wait_for_a_long_undo_leave_room_for_the_others() -> Outcome {
+    let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    let registry = registry_with(
+        &crate::settings::CommandSettingsValues {
+            inbound_capacity: places,
+            ..settings()
+        },
+        host(true),
+        |_| Ok(()),
+    )?;
+    let mut source = interface();
+    let (mut track, undo, [held, free]) = long_undo_begun(&registry, &mut source)?;
+    let places = usize::try_from(places)?;
+    let share = track.budget.undo_wait_places(places);
+    assert!(share < places);
+    let mut asked = Vec::new();
+    let mut refused = Vec::new();
+    // The last round asks nothing: it reads what the others left in the queue.
+    for round in 0..5 {
+        for rank in 0..if round < 4 { places / 2 } else { 0 } {
+            let edit = edit_of(held, round * places + rank);
+            asked.push(queued(&registry, &mut source, "demo.set_value", &edit)?);
+        }
+        track.step(&registry);
+        for answer in drain(&registry) {
+            assert_eq!(answer.error_code(), Some(codes::BUSY), "{answer:?}");
+            let said = answer.error_text().ok_or("a reason")?;
+            assert!(said.contains("command.undo_wait_permille"), "{said}");
+            assert_eq!(answer.applied_at_tick, None);
+            refused.push(answer.invocation);
+        }
+    }
+    assert!(asked.len() > places);
+    assert_eq!(refused, asked[share..], "the first ones keep their places");
+    assert!(track.history.is_sliced(held));
+    let edit = edit_of(free, 8);
+    let other = queued(&registry, &mut source, "demo.set_value", &edit)?;
+    track.step(&registry);
+    assert_eq!(answered(&registry), [(other, Status::Done)]);
+    while track.history.is_sliced(held) {
+        track.step(&registry);
+    }
+    let waited: Vec<_> = core::iter::once(undo)
+        .chain(asked[..share].iter().copied())
+        .map(|call| (call, Status::Done))
+        .collect();
+    assert_eq!(answered(&registry), waited);
+    Ok(())
+}
+
+/// A job on a document, its end applied at the boundary.
+static DOCUMENT_JOB: CommandDecl = CommandDecl::new(
+    "gi.run",
+    "Make a value of a document in a job, applied at a boundary.",
+    desc!(EditArgs),
+    desc!(ValueResult),
+    Entry::Background {
+        effect: Effect::Edit,
+        run: probe_run,
+    },
+)
+.examples(&[Example {
+    args: "{\"document\":\"0v1\",\"value\":2}",
+    result: None,
+}])
+.plan(plan)
+.job(JobPriority::Background, Resumable::None)
+.applied_at_boundary(probe_apply);
+static DOCUMENT_JOB_SET: CommandSet = gi_set(&[&DOCUMENT_JOB], &[]);
+
+/// The end of a job on a document being undone waits for the end of the undo however many calls
+/// wait, its work being done: it is never refused. Fault posed: the end of a job counted as any
+/// call → it fails `busy`, its work lost.
+#[test]
+fn the_end_of_a_job_waits_for_a_long_undo_past_the_share() -> Outcome {
+    let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    let registry = registry_with(
+        &crate::settings::CommandSettingsValues {
+            inbound_capacity: places,
+            ..settings()
+        },
+        host(true),
+        |builder| builder.add_set(&DOCUMENT_JOB_SET).map(|_| ()),
+    )?;
+    let runner = held_jobs(&registry);
+    let mut source = interface();
+    let (mut track, undo, [held, _]) = long_undo_begun(&registry, &mut source)?;
+    let job = called_at_once(&registry, &mut source, "gi.run", &edit_of(held, 2))?;
+    assert_eq!(job.status, Status::Pending, "{job:?}");
+    let share = track.budget.undo_wait_places(usize::try_from(places)?);
+    let mut expected = vec![(undo, Status::Done)];
+    for value in 0..share {
+        let edit = queued(
+            &registry,
+            &mut source,
+            "demo.set_value",
+            &edit_of(held, value),
+        )?;
+        expected.push((edit, Status::Done));
+    }
+    track.step(&registry);
+    // The share is full: a call more is refused, the end of the job is not.
+    runner.run_once(&registry);
+    let refused = queued(&registry, &mut source, "demo.set_value", &edit_of(held, 1))?;
+    track.step(&registry);
+    assert_eq!(answered(&registry), [(refused, Status::Failed)]);
+    expected.push((job.invocation, Status::Done));
+    let mut done = Vec::new();
+    for _ in 0..2 * LONG_UNDO {
+        track.step(&registry);
+        done.extend(answered(&registry));
+    }
+    assert_eq!(done, expected);
+    Ok(())
+}
+
+/// A long undo whose every slice spends the budget of its boundary takes turns with the calls on
+/// the other documents: each goes on, and neither holds the other back. Fault posed: the undo
+/// always first → no other call is applied before its end.
+#[test]
+fn a_long_undo_that_spends_the_budget_takes_turns_with_the_others() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    let (mut track, undo, [held, free]) = long_undo_begun(&registry, &mut source)?;
+    // Spent as soon as a call is applied: one call or one slice per boundary.
+    track.budget = crate::settings::BoundaryBudget {
+        budget_permille: 1,
+        ..crate::settings::BoundaryBudget::with_defaults(1)
+    };
+    let waits = queued(&registry, &mut source, "demo.set_value", &edit_of(held, 3))?;
+    let mut others = Vec::new();
+    let mut done = Vec::new();
+    // A call on the other document every second boundary: the undo has the other half of them.
+    for rank in 0..4 * usize::try_from(LONG_UNDO)? {
+        if rank % 2 == 0 {
+            let edit = edit_of(free, rank);
+            others.push(queued(&registry, &mut source, "demo.set_value", &edit)?);
+        }
+        track.step(&registry);
+        let applied = answered(&registry);
+        if rank == 3 {
+            assert!(
+                done.contains(&(others[0], Status::Done)) && track.history.is_sliced(held),
+                "{done:?}"
+            );
+        }
+        done.extend(applied);
+    }
+    while done.len() < others.len() + 2 {
+        track.step(&registry);
+        let applied = answered(&registry);
+        assert!(
+            !applied.is_empty() || track.history.is_sliced(held),
+            "{done:?}"
+        );
+        done.extend(applied);
+    }
+    let rank_of = |call| done.iter().position(|(answered, _)| *answered == call);
+    assert!(done.iter().all(|(_, status)| *status == Status::Done));
+    assert!(rank_of(undo) < rank_of(waits), "its order kept");
+    assert!(
+        rank_of(undo) < rank_of(*others.last().ok_or("a call")?),
+        "the undo goes on while others come"
+    );
     Ok(())
 }
 
@@ -1873,7 +2336,7 @@ fn effect_matches_reach() -> Outcome {
         let describe: serde_json::Value = serde_json::from_slice(&registry.describe(decl.name)?)?;
         let hints = &describe["hints"];
         // Read only: an observation that opens or ends no state of its connection
-        // (`commandes.md` §3.7.3).
+        // (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.3).
         assert_eq!(
             hints["readOnlyHint"].as_bool(),
             Some(decl.effect() == Effect::Observe && !decl.connection_state),
@@ -3292,7 +3755,7 @@ static DESTRUCTIVE_SET_OF: CommandSet = CommandSet {
     topics: &[],
 };
 
-/// An observation said destructive: refused, as no observation is (`commandes.md` §3.9.2), even one that keeps a state of its connection.
+/// An observation said destructive: refused, as no observation is (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2), even one that keeps a state of its connection.
 static DESTRUCTIVE_READ: CommandDecl = CommandDecl {
     destructive: true,
     connection_state: true,
@@ -3307,7 +3770,7 @@ static DESTRUCTIVE_READ: CommandDecl = CommandDecl {
 };
 
 /// A control said to keep a state of its connection: refused, the mark is an observation's
-/// (`commandes.md` §3.7.3).
+/// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.3).
 static CONTROL_OF_CONNECTION: CommandDecl = CommandDecl {
     connection_state: true,
     ..CommandDecl::new(
@@ -3324,18 +3787,59 @@ static CONTROL_OF_CONNECTION: CommandDecl = CommandDecl {
     .plan(plan)
 };
 
+/// A control said to take several boundaries: refused, the mark is an edit's (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`
+/// §3.7.2).
+static CONTROL_OF_SEVERAL_BOUNDARIES: CommandDecl = CommandDecl::new(
+    "gi.set",
+    "Set a value, said to take several boundaries.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Control(demo_set),
+)
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(plan)
+.takes_several_boundaries(true);
+
+/// An edit that does not say whether it takes several boundaries: refused, the saying has no
+/// default (`005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.2).
+static EDIT_UNSAID: CommandDecl = CommandDecl::new(
+    "gi.set",
+    "Set a value, without saying whether it takes several boundaries.",
+    desc!(EditArgs),
+    desc!(ValueResult),
+    Entry::Edit(demo_edit),
+)
+.examples(ONE)
+.plan(plan)
+.undo(crate::decl::UndoKind::Step);
+
 /// The marks of what a command does stand in their class: an observation is never destructive
-/// (`commandes.md` §3.9.2); elsewhere, the refusal of `destructive` off an
+/// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2); elsewhere, the refusal of `destructive` off an
 /// external command by `check_decl` stays until the lot `commandes-destruction-annulable`
-/// (commandes.md §3.9.2); `connection_state` stands on an observation alone.
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2); `connection_state` stands on an observation alone; several boundaries
+/// on an edit alone, and every edit says it.
 #[test]
 fn the_marks_of_what_a_command_does_stand_in_their_class() {
     static DESTRUCTIVE_READ_OF: CommandSet = gi_set(&[&DESTRUCTIVE_READ], &[]);
     static CONTROL_OF_CONNECTION_OF: CommandSet = gi_set(&[&CONTROL_OF_CONNECTION], &[]);
+    static CONTROL_OF_SEVERAL_BOUNDARIES_OF: CommandSet =
+        gi_set(&[&CONTROL_OF_SEVERAL_BOUNDARIES], &[]);
+    static EDIT_UNSAID_OF: CommandSet = gi_set(&[&EDIT_UNSAID], &[]);
     for (set, said) in [
         (&DESTRUCTIVE_SET_OF, "destructive"),
         (&DESTRUCTIVE_READ_OF, "destructive"),
         (&CONTROL_OF_CONNECTION_OF, "state of its connection"),
+        (
+            &CONTROL_OF_SEVERAL_BOUNDARIES_OF,
+            "only an edit command says whether",
+        ),
+        (
+            &EDIT_UNSAID_OF,
+            "an edit says whether it takes several boundaries",
+        ),
     ] {
         let name = set.commands[0].name;
         let refused = registry_with(&settings(), host(true), |builder| {
@@ -3864,6 +4368,7 @@ const fn gi_gesture(args: &'static t3dd_reflect::TypeDesc) -> CommandDecl {
     .plan(plan)
     .gesture("drag")
     .undo(crate::decl::UndoKind::Step)
+    .takes_several_boundaries(false)
 }
 
 static GI_SHUFFLED: CommandDecl = gi_gesture(desc!(ShuffledEditArgs));

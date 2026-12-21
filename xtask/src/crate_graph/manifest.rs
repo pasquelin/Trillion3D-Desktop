@@ -17,13 +17,13 @@ use serde_json::Value;
 /// or [`KIND_TOOL`].
 const KIND_KEY: &str = "kind";
 
-/// Kind of a crate of the foundation, always present in a program (`core.md` §3.2).
+/// Kind of a crate of the foundation, always present in a program (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.2).
 pub const KIND_SOCLE: &str = "socle";
 
-/// Kind of a crate that a project chooses, a module (`core.md` §3.6).
+/// Kind of a crate that a project chooses, a module (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.6).
 pub const KIND_MODULE: &str = "module";
 
-/// Kind of a crate of the tools, never in a program a host runs (`core.md` §3.2).
+/// Kind of a crate of the tools, never in a program a host runs (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.2).
 pub const KIND_TOOL: &str = "tool";
 
 /// Key of the project table that lists the dependencies the crate's interface shows.

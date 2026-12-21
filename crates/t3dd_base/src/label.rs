@@ -78,7 +78,7 @@ impl NameKey {
 
 /// Fixed (format): the longest name of the engine made of segments joined by dots (a
 /// setting, a command, `domain.path`), in bytes: the grammar of the commands
-/// (`commandes.md` §9.3).
+/// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §9.3).
 pub const NAME_MAX_BYTES: usize = 64;
 
 /// Whether `text` is one segment of a name of the engine, `[a-z][a-z0-9_]*`: the one place

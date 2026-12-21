@@ -1,4 +1,4 @@
-//! The merge of three versions of a file of the author (`docs/design/reglages.md` §3.11;
+//! The merge of three versions of a file of the author (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11;
 //! `001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md` and `001-socle-du-moteur-et-reglages/190-reglages-decision-015-validation.md`): by name of setting and by section, in either form of a section, one
 //! conflict per entry kept in the file, nothing lost without a conflict.
 

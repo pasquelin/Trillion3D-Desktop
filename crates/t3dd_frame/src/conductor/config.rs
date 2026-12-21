@@ -1,4 +1,4 @@
-//! What the conductor reads of the settings of the domain `frame` (`docs/design/frame.md`
+//! What the conductor reads of the settings of the domain `frame` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md`
 //! §9): plain values, read from the declarations of
 //! `crate::settings` by `FrameSettings::read`, and checked against their declared bounds
 //! when a conductor is made, so that a conductor made without a registry refuses a value out

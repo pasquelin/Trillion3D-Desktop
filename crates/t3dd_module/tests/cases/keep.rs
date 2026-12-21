@@ -1,4 +1,4 @@
-//! What a module hands the host for the whole life of the host (docs/design/core.md §3.7, §4):
+//! What a module hands the host for the whole life of the host (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7, §4):
 //! written at once in a cell the host holds, it outlives a preparation that fails, panics or is
 //! abandoned, is read back by the next preparations and never taken, and drops, caught, when
 //! the host ends. And the frozen registry a preparation shares with a thread of its module.

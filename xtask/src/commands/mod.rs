@@ -24,6 +24,7 @@ mod bare_graph;
 mod bench;
 mod build_settings;
 pub(crate) mod build_time;
+mod changed_crates;
 pub(crate) mod check;
 mod conformity;
 mod crate_graph;
@@ -85,6 +86,7 @@ pub static SETS: &[&CommandSet] = &[
     &bench::commands::SET,
     &build_settings::commands::SET,
     &build_time::commands::SET,
+    &changed_crates::commands::SET,
     &check::commands::SET,
     &conformity::commands::SET,
     &crate_graph::commands::SET,

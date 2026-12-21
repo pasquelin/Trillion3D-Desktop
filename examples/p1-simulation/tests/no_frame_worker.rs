@@ -1,6 +1,6 @@
-//! A game set to run on the calling thread alone (`task.frame_workers` at 0, `ordonnanceur.md`
+//! A game set to run on the calling thread alone (`task.frame_workers` at 0, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
 //! §3.24 point 6): the conductor plays its images itself, so the loop goes on and stops on
-//! `engine.stop` (`frame.md` §3.5, amendment 34). Bounded in time: a loop that never
+//! `engine.stop` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.5, amendment 34). Bounded in time: a loop that never
 //! plays its image fails the test, it never holds it.
 
 mod common;

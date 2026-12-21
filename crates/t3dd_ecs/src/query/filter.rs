@@ -1,4 +1,4 @@
-//! What a query keeps of the rows besides what it reads (docs/design/ecs.md §3.7): the types an
+//! What a query keeps of the rows besides what it reads (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.7): the types an
 //! entity must have (`With<T>`) or must not (`Without<T>`), the rows changed since the last run
 //! (`RowsChanged<T>`, or `AnyRowsChanged<(A, B, …)>` when one mark of several suffices), the
 //! rows whose switch is on (`Enabled<T>`); a tuple of filters keeps the rows all keep.

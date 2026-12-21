@@ -1,4 +1,4 @@
-//! The state of the frame loop, read by command (`docs/design/frame.md` §5, §9): the conductor
+//! The state of the frame loop, read by command (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §5, §9): the conductor
 //! writes it on its board at each cycle, the host publishes the reading end with the registry,
 //! and `frame.status`, `frame.track.list` and `frame.track.describe` read it on the caller's
 //! thread. The cycles of the conductor are led by hand, at instants given: no test waits for a
@@ -209,7 +209,7 @@ fn frame_commands_reachable() {
             assert!(decl.plan.is_none(), "{name} changes nothing: no plan");
             assert!(!decl.examples.is_empty(), "{name}: an example");
         }
-        // The event a wait follows beside its own (`frame.md` amendment 19 point 176), declared
+        // The event a wait follows beside its own (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point 176), declared
         // with the set: a subscriber reaches it.
         assert!(
             none.topic(STATE_PUBLISHED.name).is_some(),

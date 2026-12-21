@@ -1,5 +1,5 @@
 //! The error codes this crate gives. They belong to the domain `task` of the scheduler
-//! (docs/design/ordonnanceur.md §4, a closed list): this crate, under it, declares the
+//! (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/009-ordonnanceur-api-publique.md §4, a closed list): this crate, under it, declares the
 //! two it returns, once, and the scheduler's crate lists them with the rest of its domain.
 
 t3dd_base::error_codes! {

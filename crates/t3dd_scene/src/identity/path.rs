@@ -1,4 +1,4 @@
-//! The readable path of an object (docs/design/scene.md §3.8): `/Level/Props/Crate`, from the
+//! The readable path of an object (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.8): `/Level/Props/Crate`, from the
 //! root of its document, one segment per name, separated by `/`; `\/` and `\\` stand for a
 //! `/` and a `\` inside a name. A path is computed on demand, never stored: renaming or moving
 //! an object changes its path, never its identity. An object without a name is written by its

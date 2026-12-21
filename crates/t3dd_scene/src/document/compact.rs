@@ -1,4 +1,4 @@
-//! The compaction of the buffers of a document (docs/design/scene.md §6, amendment 11 point
+//! The compaction of the buffers of a document (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md §6, amendment 11 point
 //! 3, amendment 13 point 7): a change never writes a text, a list of components or a kept
 //! block in place — it appends — so the room of what it replaced is dead. Each buffer is built
 //! again from the live objects as soon as it has dead room and its whole length passes the

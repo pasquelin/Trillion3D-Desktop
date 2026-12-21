@@ -1,4 +1,4 @@
-//! The semantic comparison of two syntax trees (docs/design/scene.md §3.19, §9 `scene.diff`):
+//! The semantic comparison of two syntax trees (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.19, §9 `scene.diff`):
 //! each difference a typed entry, with the readable path of its object on each side.
 //!
 //! An object is compared by identity: moved (a new parent, a new order key: one entry each)

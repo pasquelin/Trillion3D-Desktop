@@ -1,4 +1,4 @@
-//! The settings `memory.*` (docs/design/core.md §9): declared here for
+//! The settings `memory.*` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md §9): declared here for
 //! `t3dd_alloc`, which cannot see the registry, each default and each bound named by the
 //! constant of the crate that reads it, a bound the crate neither reads nor checks written
 //! once here. One set per domain; a closed choice is the type of `t3dd_alloc` itself, whose

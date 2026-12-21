@@ -1,4 +1,4 @@
-//! A continuous gesture allocates nothing once warm (docs/design/editeur.md, §6 and step 1b),
+//! A continuous gesture allocates nothing once warm (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, §6 and step 1b),
 //! neither by the registry nor by the journal of the events, open: each move of the pointer folded
 //! into the step of its image ([`super::GestureMoves`]), the step of the camera made from it
 //! ([`super::camera_step`]) and played as the window plays it ([`crate::command::Action::now`]),

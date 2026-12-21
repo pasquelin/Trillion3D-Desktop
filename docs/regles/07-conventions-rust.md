@@ -29,7 +29,7 @@
 | Règle | Sert |
 |-------|------|
 | Petites crates, une responsabilité chacune. Préfixe `t3dd_`. | D14 |
-| Chaque fonctionnalité du moteur est un module que le projet choisit (DEC-101). Non choisi : il n'est ni compilé dans le jeu livré, ni chargé. Choisi mais éteint pendant le jeu : il ne coûte rien — aucun système ordonnancé, aucune mémoire, aucune ressource GPU. Le socle (ce dont tout dépend) est la seule partie toujours présente ; `core.md` dit ce qui en fait partie. Un nouveau projet part d'un jeu de modules actifs par défaut : son auteur retire, il n'a pas tout à activer. | D14, D16 |
+| Chaque fonctionnalité du moteur est un module que le projet choisit (DEC-101). Non choisi : il n'est ni compilé dans le jeu livré, ni chargé. Choisi mais éteint pendant le jeu : il ne coûte rien — aucun système ordonnancé, aucune mémoire, aucune ressource GPU. Le socle (ce dont tout dépend) est la seule partie toujours présente ; la spec `P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/` dit ce qui en fait partie. Un nouveau projet part d'un jeu de modules actifs par défaut : son auteur retire, il n'a pas tout à activer. | D14, D16 |
 | Dépendances acycliques, en couches (`docs/regles/16-decoupage-en-crates.md`). Une crate ne dépend que de crates de sa couche ou d'une couche inférieure, sans cycle. | D14 |
 | Pas de génériques dans les API publiques entre crates, sauf justification dans le design. Préférer types concrets, traits objets aux frontières froides, fonctions non génériques qui délèguent. | D14 |
 | Les macros procédurales vivent dans des crates `*_macros` séparées et légères. | D14, D5 |
@@ -48,7 +48,7 @@
 | Composants en SoA, `Copy` quand c'est possible, sans pointeur vers d'autres composants. | D1, T-CPU-1 |
 | Aucune allocation dans un système chaud. Mémoire temporaire : aréna de frame. Mémoire durable : pool ou capacité réservée au chargement. | D4, C-2 |
 | Tout système chaud a un test d'allocation qui échoue à la première allocation. | C-2 |
-| Données partagées entre threads alignées pour éviter le faux partage (128 octets sur la machine de mesure). | T-CPU-1 |
+| Données partagées entre threads alignées pour éviter le faux partage (taille jamais supposée, `10-tout-reglable.md` ; 128 octets sur la machine de mesure du moment). | T-CPU-1 |
 | Changements structurels de l'ECS différés et appliqués en lot aux points de synchronisation. | T-CPU-8 |
 
 ## Concurrence
@@ -79,6 +79,7 @@
 ## Code propre
 
 Décision du mainteneur (DEC-042) : **aucun `unsafe`, rien qui contourne le compilateur.**
+L'`unsafe` vit seulement dans une crate-frontière, dossier fait (DEC-083, DEC-086).
 Quand le compilateur refuse un code, on revoit la structure du code. On ne fait pas
 taire le compilateur.
 
@@ -97,10 +98,10 @@ le web si une solution existe sans lui. Le détail est plus bas, « Avant tout `
 | Conversion `as` qui tronque en silence | `try_from`, ou une conversion nommée et bornée |
 | `todo!`, `unimplemented!`, `dbg!`, code mort | finir, ou retirer |
 
-Un gain de vitesse ne justifie un `unsafe` qu'en dernier recours (DEC-086). Si un chemin
-chaud semble l'exiger, on mesure, on restructure, on cherche une bibliothèque éprouvée.
-L'`unsafe` ne vient qu'après, quand une mesure rejouable montre qu'aucun code sûr ni
-aucune bibliothèque éprouvée n'atteint le seuil visé, et avec ses trois écrits. Le
+Un gain de vitesse justifie un `unsafe` quand une mesure rejouable montre qu'aucun code
+sûr ni aucune bibliothèque éprouvée ne fait aussi bien. D'abord on mesure, on restructure,
+on cherche une bibliothèque éprouvée. L'`unsafe` vient avec les trois écrits de DEC-083.
+Alors la voie la plus rapide prime, dans une crate-frontière (DEC-086, DEC-311). Le
 `unsafe` interne d'une bibliothèque tierce n'est pas le nôtre : on la choisit éprouvée,
 et le design la cite.
 
@@ -167,7 +168,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 - Les bancs vivent dans `bench/`, chacun avec sa fiche (`docs/regles/gabarits/banc.md`).
 - Un correctif de bug arrive avec le test qui l'aurait attrapé.
 - **Les aides d'essai partagées entre crates** (décision du conducteur du 2026-12-06, versée par
-  `commandes.md` [`010-commandes-api-publique.md` §4](../specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md), `ordonnanceur.md` amendement [`040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology`](../specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/amendements/040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology.md), `001-socle-du-moteur-et-reglages/208-reglages-decision-029-validation.md` et
+  `commandes.md` [`010-commandes-api-publique.md` §4](../specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md), `ordonnanceur.md` amendement `040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology`, `001-socle-du-moteur-et-reglages/208-reglages-decision-029-validation.md` et
   `workspace.md` amendement [`032-audit-des-macros-et-des-aides-d-outillage`](../specs/P1-coeur-du-moteur/008-modules-et-compilation/amendements/032-audit-des-macros-et-des-aides-d-outillage.md)). Une aide d'essai qu'emploient les essais d'autres crates (ce qui
   fabrique, règle ou compte pour un essai : un constructeur, une doublure, une machine d'essai, un
   levier, un crochet, un compteur) vit une seule fois, dans la crate qui possède
@@ -185,16 +186,16 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   design et dans un commentaire au-dessus de l'aide : (1) `SchedulerConfig::for_tests`,
   `CpuTopology::given_levels`, `CpuTopology::given_one_level` et
   `t3dd_topology::test_support::one_level_machine`, avec `t3dd_topology::test_support::levels_machine`
-  qu'elle appelle (`ordonnanceur.md` amendement [`041-la-machine-d-une-rangee-donnee-aux-essais-qui-ne-portent`](../specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/amendements/041-la-machine-d-une-rangee-donnee-aux-essais-qui-ne-portent.md), validé, et amendement 45 point 6), sous
+  qu'elle appelle (`ordonnanceur.md` amendement `041-la-machine-d-une-rangee-donnee-aux-essais-qui-ne-portent`, validé, et amendement 45 point 6), sous
   `cfg(any(test, feature = "test-support"))`, parce que les essais de `t3dd_gpu_metal` les
   appellent sous le profil `bridge-alloc`, qui éteint les assertions de débogage pour compter les
   allocations ; (2) l'option `table-measure` de `t3dd_metal_bridge`, qui doit tourner dans une
-  mesure sans assertions (`gpu.md` amendement [`033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu`](../specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu.md) ligne 6 (b)) ; (3) l'option `conformance` de
+  mesure sans assertions (`gpu.md` amendement `033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu` ligne 6 (b)) ; (3) l'option `conformance` de
   `t3dd_gpu` (la suite de conformité et ses aides), que les essais des réalisations jouent aussi
   sous le profil `bridge-alloc`, sans assertions ; (4) `t3dd_gpu::test_images::TestImages`, sous
   `cfg(any(test, feature = "test-support"))`, que les essais de `t3dd_gpu_metal` construisent sous
-  le même profil (`gpu.md` amendement [`039-le-graphe-des-images-des-essais-ecrit-une-fois`](../specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/039-le-graphe-des-images-des-essais-ecrit-une-fois.md), validé), et avec lui `GpuDevice::watcher_looping` et
-  son champ, qu'attend `TestImages::new` (`gpu.md` amendement [`050-les-cases-de-lots-de-la-reference-reprises-dans-l-ordre`](../specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/050-les-cases-de-lots-de-la-reference-reprises-dans-l-ordre.md) (f), validé) ; (5) une aide de
+  le même profil (`gpu.md` amendement `039-le-graphe-des-images-des-essais-ecrit-une-fois`, validé), et avec lui `GpuDevice::watcher_looping` et
+  son champ, qu'attend `TestImages::new` (`gpu.md` amendement `050-les-cases-de-lots-de-la-reference-reprises-dans-l-ordre` (f), validé) ; (5) une aide de
   `t3dd_base::test_support`, sous `cfg(any(test, feature = "test-support"))` : la borne d'une
   attente des essais (`TEST_WAIT_LIMIT`, une constante), parce que le profil `bridge-alloc`, qui
   éteint les assertions de débogage pour compter les allocations, construit les essais de
@@ -207,7 +208,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   `self_test_loop`, et les aides des composants qu'il lit), sous `cfg(feature = "self-test")` sans
   `debug_assertions`, parce que l'auto-essai se joue sur une construction `--release` en plein écran,
   comme la personne voit l'éditeur ; jamais dans le livré, l'option n'étant allumée que par la ligne de
-  commande de qui le lance, et la liste `tools/hors-livre.tsv` les nommant (`009-editeur`, validé par l'agent qui conduit le 2026-12-14). Toute autre exception se demande par un amendement qui dit pourquoi les
+  commande de qui le lance, et la liste `tools/hors-livre.tsv` les nommant (`009-editeur`, validé par l'agent qui conduit le 2026-12-14). Toute autre exception se demande au mainteneur, par une précision de la spec qui dit pourquoi les
   deux barrières ne peuvent pas tenir.
 
 ## Lints et format

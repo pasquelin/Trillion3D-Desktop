@@ -1,4 +1,4 @@
-//! The commands `frame.*` that read the state of the loop (`docs/design/frame.md` §9): global,
+//! The commands `frame.*` that read the state of the loop (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9): global,
 //! immediate, read on the caller's thread from the board the conductor writes at each cycle,
 //! which the host publishes with the registry (`StatusReader`).
 
@@ -1156,7 +1156,7 @@ mod set {
         }
     }
 
-    /// A call of control on a track of a group (`frame.md` amendment 17 point 151), or a resume
+    /// A call of control on a track of a group (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 151), or a resume
     /// judged on the return of its lot (`ControlView::served`): only the conductor sees the group,
     /// the graph that lot brings and its failure, so the handler never answers itself. It holds
     /// the answer and leaves `ask` with its receipt; the conductor judges it when the lot comes
@@ -1291,7 +1291,10 @@ mod set {
         if view.grouped {
             return hold_for_conductor(ctx, ControlAsk::Pause);
         }
+        // Said before the answer goes out: a replay gives its next line then, whether this pass
+        // opened the step or not.
         if let ControlState::Paused { at } = view.state {
+            ctx.registry().track_paused_at(track, at);
             result.paused_at = at.0;
             return Ok(Applied::Unchanged);
         }
@@ -1303,6 +1306,7 @@ mod set {
             stall_after_ms: 0,
             by,
         });
+        ctx.registry().track_paused_at(track, tick);
         result.paused_at = tick.0;
         Ok(Applied::Done)
     }
@@ -1591,6 +1595,8 @@ mod set {
             stall_after_ms: 0,
             by,
         });
+        // Said before the answer goes out: a replay waits for the steps again.
+        ctx.registry().track_resumed(track);
         result.resumed_at = at.0;
         Ok(Applied::Done)
     }
@@ -1602,7 +1608,7 @@ mod set {
     }
 
     /// The plan of a command of control: judged at node 2, where the cell is not lent
-    /// (`commandes.md` §3.7.1); what the call would do, without a promise: the
+    /// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1); what the call would do, without a promise: the
     /// boundary judges it on the state of the track then.
     fn control_plan(would: &str) -> Plan {
         Plan {
@@ -2321,7 +2327,7 @@ mod set {
     const WAIT_UNTIL_PAUSED: u64 = 2;
 
     /// The condition of `frame.wait`, judged on the board the host published
-    /// (`docs/design/frame.md` amendment 17 point 159): words `{track, condition, step}`;
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 159): words `{track, condition, step}`;
     /// what it finds, `{next step, state, reached}`.
     struct WaitCondition;
 
@@ -2487,7 +2493,7 @@ mod set {
         let registry = ctx.registry();
         let topic = |name: &str| registry.topic(name);
         // Its own topic, and the publication of the state it asks when its condition is not
-        // true at once (`docs/design/frame.md` amendment 19 point 176): two topics at most.
+        // true at once (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point 176): two topics at most.
         let own = match condition {
             WAIT_UNTIL_TICK => TRACK_TICKED.name,
             WAIT_UNTIL_ASLEEP => TRACK_SLEPT.name,

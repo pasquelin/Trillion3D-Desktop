@@ -16,7 +16,7 @@
 //! change the executable. That first run builds the profiler client twice and is slow.
 //!
 //! Without instrumentation, the proof also shows that the feature `sink-platform`, reserved
-//! for the tracer of each platform and compiled empty (`docs/design/workspace.md`,
+//! for the tracer of each platform and compiled empty (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md`,
 //! §15.17), adds nothing: the loop that calls the whole interface, built with the release
 //! profile and the feature on, is the same file as the same loop built with it off. One
 //! build more. In the release profile only: the dev profile keeps in the file the names of

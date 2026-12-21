@@ -227,7 +227,7 @@ impl ColorField {
     }
 
     /// Validates the fields of the channels typed in its open picker, as leaving them does
-    /// (`docs/specs/editeur.md`, 18.5): the color follows each. The last change, if any.
+    /// (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.5): the color follows each. The last change, if any.
     pub fn leave_channels(&mut self, look: &Look, text: &Text) -> ColorIntent {
         let mut typed = ColorIntent::None;
         for index in 0..self.channels.len() {
@@ -496,7 +496,7 @@ impl ColorField {
     }
 
     /// The window of its picker got the focus back: the field of a channel that held the keys
-    /// keeps them, all its text selected (`docs/specs/editeur.md`, 18.15).
+    /// keeps them, all its text selected (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`, 18.15).
     pub fn focus_back(&mut self) {
         for channel in &mut self.channels {
             channel.focus_back();

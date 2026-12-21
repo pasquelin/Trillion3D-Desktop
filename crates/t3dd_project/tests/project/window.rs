@@ -1,4 +1,4 @@
-//! Each action of the module window of the editor (docs/design/core.md §9, « Dans
+//! Each action of the module window of the editor (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md §9, « Dans
 //! l'éditeur ») played through the command behind it, and the check that asks to generate
 //! the list again after a dependency added by hand.
 

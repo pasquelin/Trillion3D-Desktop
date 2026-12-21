@@ -1,5 +1,5 @@
 //! Whether the giving back of a head held in the full screen of the system takes the window of
-//! the system's bar off the screen (`docs/design/presentation.md` 16.17 (d)).
+//! the system's bar off the screen (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` 16.17 (d)).
 //!
 //! The boundary only reads and carries out: it hands what it read at the giving back, a
 //! [`GiveBackReading`], to the plan [`GiveBackOnExit`], and the one choice,

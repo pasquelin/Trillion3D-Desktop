@@ -26,7 +26,7 @@ public-deps = ["t3dd_command", "t3dd_settings", "t3dd_reflect"]
 # (`McpHost`); served by `rmcp`, pinned exactly, behind our trait, or by our minimal server
 # (the plan B), which share the same code. The settings `mcp.*` are declared here, by the
 # derivation of `t3dd_settings`, with the reflection every set derives (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md,
-# commandes.md §9.4); without the files of the author, which the host that inscribes the
+# docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §9.4); without the files of the author, which the host that inscribes the
 # set chooses. A domain of `mcp.domains` is checked as a segment of a name, by the one rule of
 # the foundation.
 [dependencies]

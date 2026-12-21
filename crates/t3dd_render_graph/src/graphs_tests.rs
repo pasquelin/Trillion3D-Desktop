@@ -1,5 +1,5 @@
 //! The tests of the outputs and their point of service on the reference backend
-//! (`docs/design/render-graph.md` §3.3, §3.7, §3.9, §3.10, §12), each named by the fault it
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/002-architecture.md` §3.3, §3.7, §3.9, §3.10, §12), each named by the fault it
 //! catches.
 
 use core::num::NonZeroUsize;

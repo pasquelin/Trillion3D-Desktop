@@ -1,4 +1,4 @@
-//! The text form of a comparison (docs/design/scene.md §3.19, §9 `scene.diff {format:
+//! The text form of a comparison (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.19, §9 `scene.diff {format:
 //! "text"}`): one line per entry, for a terminal or the comment of a merge request in a
 //! continuous integration. The same entries give the same bytes.
 //!

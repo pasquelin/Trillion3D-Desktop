@@ -1,6 +1,6 @@
 //! Catching up, dropping time, resuming without a burst, the segment index of a slot that
 //! never grows, and a time scale that changes nothing the simulation computes
-//! (`docs/design/frame.md` §3.3, §3.6, §12). The conductor is played by the test: it wakes
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.3, §3.6, §12). The conductor is played by the test: it wakes
 //! when told, plans a lot, and the lot ends at once.
 
 use t3dd_base::Fnv;

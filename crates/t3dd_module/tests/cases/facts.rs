@@ -1,4 +1,4 @@
-//! The facts a module gives (docs/design/core.md §3.6, §3.7): declared, checked against the
+//! The facts a module gives (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-core-t3dd-journal-le-journal-du-moteu.md §3.6, §3.7): declared, checked against the
 //! facts the engine knows at the declaration, published through the outbox the preparation
 //! hands, and taken off the board by the facade; and what the preparation is handed to open
 //! its threads under its name.

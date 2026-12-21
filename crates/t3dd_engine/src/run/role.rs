@@ -1,4 +1,4 @@
-//! The role a program plays, judged at its start (`docs/design/core.md` §3.12, DEC-136): the
+//! The role a program plays, judged at its start (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/009-core-le-multijoueur-par-defaut-compo.md` §3.12, DEC-136): the
 //! role decides the tracks the facade makes, and a role whose option, module or host is missing
 //! is refused before anything of the conductor is made, with what unblocks it. The facade names
 //! no type of an option: it reads whether the command that makes the tracks of a role is in the

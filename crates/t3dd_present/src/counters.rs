@@ -1,4 +1,4 @@
-//! The counts of an output (`docs/design/presentation.md` §3.13, « Les images perdues, comptées par
+//! The counts of an output (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md` §3.13, « Les images perdues, comptées par
 //! raison »; amendment 23 line 5): the images rendered, presented, and those lost, by reason. One
 //! writer per field, read by `present.status` without a lock.
 

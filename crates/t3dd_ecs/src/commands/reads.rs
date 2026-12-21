@@ -1,5 +1,5 @@
 //! What the commands of the world read, on the cells the world shares with the share of its
-//! storage (docs/design/ecs.md §3.16, amendment 26 point 1): the same reads at node 1, on the
+//! storage (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.16, amendment 26 point 1): the same reads at node 1, on the
 //! world, and at node 2, on a share, several at once. Every borrow is shared and taken without
 //! waiting: a read that meets a write answers `Busy`, never waits. A page is read in the world
 //! of its step: between two pages, the entities may move.

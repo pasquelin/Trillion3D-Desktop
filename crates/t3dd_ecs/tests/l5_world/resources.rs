@@ -1,4 +1,4 @@
-//! The resources of a world, its generator and its events (docs/design/ecs.md §3.10): one
+//! The resources of a world, its generator and its events (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md §3.10): one
 //! datum per type with its version; the resources in the step's write summary but the one
 //! that changes at each step; the copies of the settings and their version; the draws of the
 //! world; the rings of queues of events, read by cursor, their losses counted.
@@ -107,7 +107,7 @@ fn written_in_ignores_a_resource_that_changes_every_step() -> Outcome {
     only_first.insert(NodeRank(1));
     assert!(!world.written_in(step(20), &only_first));
     // Written outside the nodes, by a command at node 1 (a player who joins): written, even
-    // when no node declares the resource (ecs.md amendment 23 point 8).
+    // when no node declares the resource (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md amendment 23 point 8).
     let limits =
         t3dd_command::PlayLimits::with_rules(core::num::NonZeroU32::new(120).ok_or("a rate")?);
     world.insert_resource(t3dd_command::PlayerTable::new(&limits)?)?;
@@ -361,7 +361,7 @@ fn settings_copies_are_applied_at_their_version() -> Outcome {
     world.enter_node(WorldVersion(11))?;
     world.apply_delta(&mut delta);
     assert_eq!(read(&world)?, (SettingValue::Unsigned(6), true));
-    // One version per copy: only the set changed moves (ecs.md amendment 23 point 7).
+    // One version per copy: only the set changed moves (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md amendment 23 point 7).
     assert_eq!(
         world.settings_version(GameSettings::DECL)?,
         Some(WorldVersion(11))

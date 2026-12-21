@@ -1,5 +1,5 @@
 //! The state of the world on a share, the events of its structure and the reload of its types
-//! in a running host (docs/design/ecs.md amendment 52 points 2, 3, 6 (a) and 10).
+//! in a running host (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 points 2, 3, 6 (a) and 10).
 
 use t3dd_base::test_support::Outcome;
 use t3dd_base::{StableId, TickIndex, TrackId};
@@ -365,7 +365,7 @@ fn component_changed_names_each_type_once_per_boundary() -> Outcome {
 
 /// A track paused plays no step: the commands of each of its lots are applied at the version of
 /// its last step, which the end of its lot before said already. What they write is said all the
-/// same, at the next telling, and once (docs/design/ecs.md amendment 79 point 2).
+/// same, at the next telling, and once (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 79 point 2).
 #[test]
 fn a_paused_track_says_what_its_boundary_writes() -> Outcome {
     let mut bench = Bench::new()?;
@@ -637,7 +637,7 @@ const INVOCATION_ASKED: u64 = 7;
 const CHUNK_GIVEN: u32 = 4096;
 
 /// A reload asked while a graph is bound (a running host) is refused (`ecs.binding_open`), by the
-/// call and by its dry run, until a service of the host gives the new keys (docs/design/ecs.md
+/// call and by its dry run, until a service of the host gives the new keys (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md
 /// amendment 79 point 4); that service, asked by the world (`World::ask_rekey`), gives them in
 /// two phases and keeps their outcome.
 #[test]

@@ -1,9 +1,9 @@
 //! MCP server generated from the command registry.
 //!
 //! Work package P1, lots `commandes-L4`, `commandes-L4d` and `commandes-L4c`. Design:
-//! `docs/design/commandes.md` (§3.7.3, §3.9.2, §3.9.4, §3.12.2, §5, §9.4, §12, §14; amendments
+//! `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` (§3.7.3, §3.9.2, §3.9.4, §3.12.2, §5, §9.4, §12, §14; amendments
 //! 26 to 30, 32, 33). The topics of events are resources an agent lists, reads and subscribes
-//! to, at both revisions of MCP and on both servers (commandes.md §9.4).
+//! to, at both revisions of MCP and on both servers (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §9.4).
 //!
 //! An agent of AI reaches the commands of the engine as tools of MCP: one tool per command of
 //! the catalogue `t3dd.catalog.v1`, named as the command, with the schema of its arguments
@@ -16,7 +16,7 @@
 //!   are those of [`McpSettings::grants`]: read-only by default, every change confirmed by a
 //!   person (DEC-210).
 //! - [`McpSettings`]: the settings `mcp.*`, declared here by the derivation of `t3dd_settings`
-//!   (commandes.md §9.4), each default and each bound written once, in its declaration;
+//!   (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §9.4), each default and each bound written once, in its declaration;
 //!   the host that serves MCP inscribes the set.
 //! - [`McpServer`]: what both servers share: the pages of `tools/list`, serialized once per
 //!   generation of the catalogue ([`McpServer::page_builds`]); `tools/call` through the host,

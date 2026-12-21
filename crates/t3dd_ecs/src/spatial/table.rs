@@ -1,4 +1,4 @@
-//! The table of the hierarchy (docs/design/ecs.md §3.12, amendment 29 points 1 to 3): the order
+//! The table of the hierarchy (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md §3.12, amendment 29 points 1 to 3): the order
 //! of the walk of the whole forest — parents before children, each tree in one run — held in
 //! pages of the same room ranked in an order, and the forest by node number, which the keeper
 //! of the structure edits without reading the world. A resource of the world, kept by the
@@ -54,7 +54,7 @@ pub(crate) const UNPLACED: u32 = u32::MAX - 1;
 const PAGE_PARTS: usize = 2;
 
 /// A parent widened for its children in the series, with the number of the node it is: the
-/// frame of a depth says whose it is (docs/design/ecs.md amendment 31 point 13 (d)).
+/// frame of a depth says whose it is (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 13 (d)).
 #[derive(Clone, Debug)]
 pub(crate) struct OwnedFrame {
     /// The node whose global placement it is.
@@ -71,18 +71,18 @@ pub(crate) const DEEPEST: u16 = u16::MAX;
 const GROWTH: usize = 2;
 
 /// Fixed (format): the bytes of a slot, its entity, its number, its archetype, its row and its
-/// depth (docs/design/ecs.md amendment 29 point 1 (a)); checked when the crate compiles.
+/// depth (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 1 (a)); checked when the crate compiles.
 pub(crate) const SLOT_BYTES: usize = 24;
 
 const _: () = assert!(size_of::<Slot>() == SLOT_BYTES);
 
 /// Fixed (format): the bytes of an entry of a node number: seven numbers, a stamp and its marks
-/// (docs/design/ecs.md amendment 29 point 15 (a)); checked when the crate compiles.
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 15 (a)); checked when the crate compiles.
 const NODE_ENTRY_BYTES: usize = 36;
 
 const _: () = assert!(size_of::<NodeEntry>() == NODE_ENTRY_BYTES);
 
-/// The name of the memory account of the table of the hierarchy (docs/design/ecs.md §6.2).
+/// The name of the memory account of the table of the hierarchy (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/012-memoire.md §6.2).
 pub const HIERARCHY_ACCOUNT: &str = "ecs.hierarchy";
 
 /// One node in the order of the walk.
@@ -168,7 +168,7 @@ pub struct PropagationCosts {
     /// The frame workers the passes by depths are shared among.
     pub workers: u32,
     /// The cost of waking the workers for one pass, in nanoseconds: the wake the scheduler
-    /// calibrates (docs/design/ordonnanceur.md §3.9).
+    /// calibrates (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md §3.9).
     pub wake_ns: f64,
 }
 
@@ -209,7 +209,7 @@ pub struct HierarchyStatus {
     /// The parents read and widened for children computed: by depths, found in the table of
     /// the entities, one per run of siblings; in series, the parent of the root of a dirty
     /// subtree, read by the table, one per parent of dirty roots that follow one another
-    /// (docs/design/ecs.md amendment 31 point 4). Never one per sibling.
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 4). Never one per sibling.
     pub parents_located: u64,
     /// The slots the keeper moved in the pages: a slot written at another place.
     pub slots_moved: u64,
@@ -285,7 +285,7 @@ pub struct HierarchyTable {
     /// Whether the order of the pages changed since the ranks were made.
     order_changed: bool,
     /// The slots a page holds: `ecs.chunk.target_bytes` over the bytes of a slot, read once, when
-    /// the table is made; a change of the setting after it is not followed (docs/design/ecs.md
+    /// the table is made; a change of the setting after it is not followed (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
     /// amendment 29 point 1 (a)).
     room: usize,
     /// The pages that hold their room in memory: in the order, or in the reserve until the
@@ -315,7 +315,7 @@ pub struct HierarchyTable {
     pub(crate) links_refused: u64,
     /// The deepest depth a slot may hold: `DEEPEST`, lowered by the tests alone, so that a
     /// refusal for a tree too deep is tried without a chain of that many nodes
-    /// (docs/design/ecs.md amendment 31 point 9).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 9).
     deepest: u16,
     /// The applications that changed the table.
     pub(crate) applications: u64,
@@ -359,7 +359,7 @@ impl Resource for HierarchyTable {
         &ResourceDecl::opaque::<Self>(&HIERARCHY_TABLE_DESC).with_trim(trim_table);
 }
 
-/// What the table gives back at `World::trim`, in the scope given (docs/design/ecs.md
+/// What the table gives back at `World::trim`, in the scope given (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
 /// amendment 29 point 3).
 fn trim_table(
     value: &mut dyn core::any::Any,
@@ -826,7 +826,7 @@ impl HierarchyTable {
 
     /// Inserts `run`, its depths set, right after the slot of the node `after`: in its page
     /// when it has the room; past the last slot of a full page, in its free room then in the
-    /// pages after it, nothing moved (docs/design/ecs.md amendment 31 point 2); else the page
+    /// pages after it, nothing moved (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 2); else the page
     /// split in two halves, the run in the half of its place; a run longer than half a page
     /// goes to pages of its own, the end of the page after it. `spill` is room of the keeper's.
     pub(crate) fn insert_after(&mut self, after: u32, run: &[Slot], spill: &mut Vec<Slot>) {
@@ -921,7 +921,7 @@ impl HierarchyTable {
     /// that follow stay in their pages until `close_pages`, their numbers freed and their
     /// depths off the counts; each page touched is listed in `closing`, once. A run read again
     /// is a run already taken: the removals of an application go highest first, so that an
-    /// ancestor takes its removed descendants with it (docs/design/ecs.md amendment 31 point 3).
+    /// ancestor takes its removed descendants with it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 3).
     pub(crate) fn take_run_off(&mut self, number: u32, closing: &mut Vec<u32>) {
         let Some(entry) = self.nodes.get(as_index(number)).copied() else {
             return;
@@ -978,7 +978,7 @@ impl HierarchyTable {
                 .position(|slot| !live(slot))
                 .unwrap_or(found.slots.len());
             // From the first dead slot on only: those before it are neither read again nor
-            // moved (docs/design/ecs.md amendment 31 point 13 (b)).
+            // moved (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 13 (b)).
             let mut kept = from;
             for at in from.saturating_add(1)..found.slots.len() {
                 let Some(&slot) = found.slots.get(at) else {
@@ -1113,7 +1113,7 @@ impl HierarchyTable {
     /// Brings the memory account up to the room of the table and of the work of the
     /// propagation and of the keeper: the pages, the entries of the numbers, the lists, the set
     /// of the dirty nodes, the parents and the chunks kept per depth, and the lists of the plan
-    /// (docs/design/ecs.md §6.2, amendment 29 point 3).
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/012-memoire.md §6.2, amendment 29 point 3).
     pub(crate) fn recount(&self) {
         let bytes = |count: usize, each: usize| count.saturating_mul(each);
         let slots = self.rooms.saturating_mul(self.room);
@@ -1142,7 +1142,7 @@ impl HierarchyTable {
     /// Makes the room of the lists of the plan of the propagation, out of a step: the chunks
     /// of entities alone `alone_chunks`, the chunks of nodes of trees `node_chunks`, the
     /// archetypes `archetypes`; so that a world which grows between two steps does not allocate
-    /// at the plan (docs/design/ecs.md amendment 27 point 20 (f)). Through a shared borrow: the
+    /// at the plan (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27 point 20 (f)). Through a shared borrow: the
     /// table is not written, and does not wake the propagation.
     pub(crate) fn reserve_plan(
         &self,
@@ -1183,7 +1183,7 @@ impl HierarchyTable {
         }
     }
 
-    /// Gives back what the table holds past its need (docs/design/ecs.md amendment 29 point 3),
+    /// Gives back what the table holds past its need (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 29 point 3),
     /// at `World::trim`, never at a point of application nor in a step, by the scope given
     /// (amendment 29 point 15 (f)): in the scope of the blocks (`pools`), the pages of the
     /// reserve past `ecs.spatial.spare_pages`; in the scope of the buffers, the lists of the
@@ -1209,7 +1209,7 @@ impl HierarchyTable {
         let keep = usize::try_from(self.rules.spare_pages).unwrap_or(usize::MAX);
         if self.live_nodes == 0 {
             // No slot: every page is empty, in the reserve; `keep` pages that hold their room
-            // kept, wherever an older trim left them (docs/design/ecs.md amendment 31 point 8),
+            // kept, wherever an older trim left them (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md amendment 31 point 8),
             // the others dropped, the order empty.
             let mut kept = 0_usize;
             for at in 0..self.pages.len() {

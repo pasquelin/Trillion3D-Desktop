@@ -1,5 +1,5 @@
 //! The route of the stop signals, on the systems that send them: what the thread that hears them
-//! does, the system's handler aside (`core.md` amendment 53). The signals themselves are sent to
+//! does, the system's handler aside (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 53). The signals themselves are sent to
 //! a process of the engine by the test `stop_on_signal` of `p1-simulation`, on the systems of the
 //! Unix family.
 

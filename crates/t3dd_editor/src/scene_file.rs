@@ -13,7 +13,7 @@
 //! view of the editor shows them all at the root, each where its file places it.
 //!
 //! This goes when the engine saves and reloads its scenes by its own commands (`scene.save`,
-//! `scene.reload`, docs/design/scene.md, lots L6 and L7): the editor then calls them.
+//! `scene.reload`, docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md, lots L6 and L7): the editor then calls them.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,7 +40,7 @@ use crate::swarm::{
     Visibility,
 };
 
-/// Fixed (format): the end of the name of a file of a scene (docs/design/scene.md §3.4).
+/// Fixed (format): the end of the name of a file of a scene (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4).
 pub(crate) const SCENE_EXTENSION: &str = ".scene.toml";
 
 /// Fixed (name): the thread that reads and writes the files of the scenes, as a profiler lists
@@ -50,7 +50,7 @@ const SCENE_FILES_THREAD: &str = "scene-files";
 /// Fixed (structure): the least count of copies `PersistOptions` holds, unread here: a saving keeps
 /// no copy of the version it replaces (`PersistOptions::keeps_copies` off), the rename alone never
 /// leaving a file half written; the kept copies and the restoring after a crash are those of the
-/// engine's saving (docs/design/scene.md, lot L6).
+/// engine's saving (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md, lot L6).
 const BACKUPS_KEPT: u32 = 1;
 
 /// Fixed (name): the code of the refusal of a saving into another file whose copy could not be
@@ -603,7 +603,7 @@ fn parse(
 }
 
 /// Writes `bytes` in the file at `path` by the engine's one safe writing of a file
-/// (`replace_files`, docs/design/commandes.md §3.4.1): into a file beside it, locked and synced,
+/// (`replace_files`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.4.1): into a file beside it, locked and synced,
 /// renamed over it, its folder synced (when `durable`); a temporary a writing cut short left
 /// beside it is taken away first. Never a file half written: cut anywhere, the file holds what it
 /// held, or what is written.

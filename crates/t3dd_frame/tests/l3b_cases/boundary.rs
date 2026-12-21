@@ -1,4 +1,4 @@
-//! The boundary in the step (`docs/design/frame.md` §3.7): the commands of the systems then those
+//! The boundary in the step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7): the commands of the systems then those
 //! of the surfaces in one order of ranks, the same on every machine; the budget and the bounds
 //! read from the copies of the settings of each track, and only when they change; the state of
 //! the boundary in the lot; a track without a table that pays nothing; the reads of node 2 after
@@ -917,7 +917,7 @@ fn a_track_sleeps_until_its_dated_action() {
             Some(DateTarget::Tick(at)),
         );
         // Its boundary dates the action for a step to come, and the step writes nothing: the
-        // track sleeps until the step of the action (`docs/design/commandes.md` §3.7.1),
+        // track sleeps until the step of the action (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1),
         // where it plays it, which writes the tally.
         let mut slept = false;
         for _ in 0..=LEAD {

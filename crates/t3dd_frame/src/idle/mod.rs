@@ -2,7 +2,7 @@
 //! keep a track awake, the jump over the steps a track slept through, and the wake of the
 //! engine's log armed while the loop rests.
 //!
-//! `docs/design/frame.md` §3.7 node 10, §3.10.
+//! `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7 node 10, §3.10.
 //!
 //! - **A step that changed nothing ends the play.** At the last step of a lot, the closing
 //!   node asks the write summary of the world whether the step wrote; the track falls asleep

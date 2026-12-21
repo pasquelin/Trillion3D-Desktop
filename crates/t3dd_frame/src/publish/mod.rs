@@ -1,4 +1,4 @@
-//! Publication by step (`docs/design/frame.md` §3.9): the lanes of a frame slot, the 64-byte
+//! Publication by step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9): the lanes of a frame slot, the 64-byte
 //! record of a transform, the typed channels of the modules, and the copy, at extraction, of
 //! the sets of settings the preparation of the render reads.
 //!
@@ -25,6 +25,7 @@ mod channel;
 mod channel_out;
 mod channel_reserve;
 mod consumer;
+mod join_room;
 mod lanes;
 mod node;
 mod record;
@@ -42,6 +43,10 @@ pub use consumer::{
     SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
 };
 pub(crate) use consumer::{FeedEntry, NotTaken, Package, Taking};
+pub(crate) use join_room::{
+    PublicationRoom, RoomPool, fit_from, give_room_back, hold_in, lend_pool, take_back_pool,
+    trim_pool,
+};
 #[cfg(test)]
 pub(crate) use lanes::LaneReserve;
 pub(crate) use lanes::TrimShare;
@@ -91,7 +96,7 @@ pub mod codes {
         /// (`StepTemplate::with_channels`): it rests, and never runs. Information, said once per
         /// graph in the journal; built without any host (outside the template of a step), once per
         /// building of a system, a repeat after a second building of the same system noted and
-        /// not treated (`frame.md` amendment 58 point 24 (c)).
+        /// not treated (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 24 (c)).
         pub CHANNEL_OUT_IDLE = "frame.channel_out_idle";
     }
 }

@@ -1,4 +1,4 @@
-//! What the graph of a game of the workspace may hold (`core.md` §3.2, §3.6, §3.12): no
+//! What the graph of a game of the workspace may hold (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.2, §3.6, §3.12): no
 //! crate of the tools, no module of the editor only; in a program built for the server
 //! host, no module that does not name that host and no crate of the visual effects; and no
 //! module a game keeps in more outputs than a module it requires.
@@ -8,7 +8,7 @@
 //! `--locked` makes it fail rather than rewrite the lock file. Only the dependencies a
 //! build links are followed: normal ones, and not those of a crate of procedural macros,
 //! built for the machine that compiles
-//! (`008-modules-et-compilation/amendements/055-les-crates-de-macros-ce-que-le-lot-p1-audit-macros-ecrit.md`).
+//! (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`).
 //!
 //! `cargo metadata` resolves the features of the whole workspace at once: a dependency that a
 //! feature of another member turns on is in its graph too. `cargo tree --package <game>`
@@ -16,11 +16,11 @@
 //!
 //! A program is built for the server host when its graph holds the module of the
 //! dedicated server, the only module that composition takes besides the ones that name
-//! the server (`core.md` §3.12).
+//! the server (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.12).
 //!
 //! The helpers of the crates of macros (`t3dd_macro_support`) reach a game only through a
 //! crate of procedural macros, built for the machine that compiles and never linked into
-//! the program; any other path to them is refused (`008-modules-et-compilation/amendements/032-audit-des-macros-et-des-aides-d-outillage.md`, point 2).
+//! the program; any other path to them is refused (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, point 2).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic;
@@ -39,18 +39,18 @@ use super::modules::MARKS;
 use super::platform_features::{DEPENDENCY_PREFIX, PLATFORM_TARGETS};
 use super::violation::Violation;
 
-/// The host of the editor (`core.md` §3.6).
+/// The host of the editor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.6).
 const EDITOR_HOST: &str = "editor";
 
-/// The host of the dedicated server (`core.md` §3.12).
+/// The host of the dedicated server (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.12).
 const SERVER_HOST: &str = "server";
 
 /// The module of the dedicated server: its presence makes a program one built for the
-/// server host (`core.md` §3.12).
+/// server host (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §3.12).
 const SERVER_MODULE: &str = "server";
 
 /// The helpers the crates of procedural macros share: only those crates take it
-/// (`008-modules-et-compilation/amendements/032-audit-des-macros-et-des-aides-d-outillage.md`, point 2).
+/// (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, point 2).
 pub const MACRO_SUPPORT_CRATE: &str = "t3dd_macro_support";
 
 /// Where the description comes from, for error messages.
@@ -64,7 +64,7 @@ struct GameGraph {
     /// The packages the build links or builds for the game, the game left out, in the order
     /// of their names: its normal dependencies, the crates of procedural macros among them,
     /// but not the dependencies of those, built for the machine that compiles
-    /// (`008-modules-et-compilation/amendements/055-les-crates-de-macros-ce-que-le-lot-p1-audit-macros-ecrit.md`).
+    /// (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`).
     linked: Vec<Package>,
     /// The crates from the game to [`MACRO_SUPPORT_CRATE`], both included, when a path that
     /// goes through no crate of procedural macros reaches it.

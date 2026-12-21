@@ -1,4 +1,4 @@
-//! The tests of the lot ecs-archetypes-directs of `docs/design/ecs.md` (amendment 54): several
+//! The tests of the lot ecs-archetypes-directs of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md` (amendment 54): several
 //! types given at once, to an entity that has some or at its birth, reach the archetype of
 //! arrival in one step, none made between: at once (`World::insert_all_now`, `World::create_now`,
 //! `World::insert_now` with a companion, `World::reserve_rows`), by the deferred writer (a
@@ -37,7 +37,7 @@ static ARRIVAL: t3dd_ecs::ComponentSet =
     component_set!(kinds: Count, Mark, Tally, Flag, Spot, Note, Follows);
 
 /// A world of the types of the tests, its structure log at the floor of `ecs.log.max_bytes`:
-/// its two rings reach their bound within the warm rounds and stop growing (docs/design/ecs.md
+/// its two rings reach their bound within the warm rounds and stop growing (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md
 /// amendment 47).
 fn world() -> Result<World, EcsError> {
     let mut types = TypeRegistry::new();
@@ -284,7 +284,7 @@ fn deferred_creation(
 
 /// A creation by the deferred writer that gives a type twice is refused before its values are
 /// read: a stable identity held already, after it or before it, is neither refused nor counted
-/// (docs/design/ecs.md amendment 54 point 3).
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 54 point 3).
 #[test]
 fn a_deferred_birth_of_a_type_twice_is_refused_when_met() -> Outcome {
     let mut world = world()?;
@@ -606,7 +606,7 @@ wide_marks!(
 
 /// The first deferred birth after a rekey that takes the world past 64 types allocates
 /// nothing: the set of the types a birth gives is made again for the new types by the rekey,
-/// beside the world, never by the first application (docs/design/ecs.md amendment 54).
+/// beside the world, never by the first application (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md amendment 54).
 #[test]
 fn a_deferred_birth_after_a_rekey_past_64_types_allocates_nothing() -> Outcome {
     let mut world = world()?;

@@ -473,7 +473,7 @@ const VERBS: [(&str, &str); 52] = [
 ];
 
 /// In ten synthetic names, how many take a sub-domain (`domain.object.verb`); the others take a
-/// verb and its object (`domain.verb_object`): the two forms of `commandes.md` §9.3 for a thing
+/// verb and its object (`domain.verb_object`): the two forms of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §9.3 for a thing
 /// with several verbs, and for one with a single verb. Data of the grammar.
 const SUB_DOMAIN_IN_TEN: u64 = 7;
 

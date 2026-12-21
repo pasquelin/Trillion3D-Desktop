@@ -1,4 +1,4 @@
-//! The settings of `t3dd_command` (docs/design/commandes.md §9.4; core.md §9):
+//! The settings of `t3dd_command` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4; docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §9):
 //! `t3dd_settings` depends on `t3dd_command`, so the facade declares them, in its own sets,
 //! each default and each bound named by the constants `t3dd_command` publishes for them.
 //! `CommandCoreSettings` gathers them; its values become `CommandSettingsValues` at the
@@ -138,6 +138,15 @@ pub struct CommandSettings {
               origin = "reasoning: a place frees at the latest at the next boundary, one step",
               scope = track, sources = "project, session", writer = author)]
     pub busy_retry_permille: u32,
+
+    /// The share of the queue of a track that the calls waiting for a long undo or redo take;
+    /// past it, a call on a document held is refused `busy`.
+    #[reflect(range(b::UNDO_WAIT_PERMILLE_LEAST..=b::UNDO_WAIT_PERMILLE_MOST),
+              unit = "count(permille)")]
+    #[setting(default = d::UNDO_WAIT_PERMILLE, machine = none,
+              origin = "reasoning: half the queue, a burst of an agent of a few hundred calls; the other half stays to the other documents",
+              scope = track, sources = "project, session", writer = author)]
+    pub undo_wait_permille: u32,
 
     /// The near names given for an unknown command.
     #[reflect(range(b::SUGGESTIONS_LEAST..=b::SUGGESTIONS_MOST), unit = "count(names)")]
@@ -423,7 +432,7 @@ pub struct CommandLocalSettings {
 }
 
 /// The settings `command.provider.*`: the providers outside the host whose commands the registry
-/// inscribes (docs/design/commandes.md, §3.14.1). Declared under the option
+/// inscribes (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1). Declared under the option
 /// `federation` of the facade only: a shipped game holds neither them nor the commands of the
 /// federation.
 #[cfg(feature = "federation")]

@@ -1,4 +1,4 @@
-//! The doorbell of the link (docs/design/commandes.md §3.2, §5): the loop of `mio` and its
+//! The doorbell of the link (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md §3.2, §5): the loop of `mio` and its
 //! waker, made once for the life of the host.
 //!
 //! The registry takes one waker for its whole life (`Registry::set_waker`), and the waker of a

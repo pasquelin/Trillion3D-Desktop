@@ -1,5 +1,5 @@
 //! The settings `render_graph.*` of the lots `graphe-L1` and `graphe-compilation-de-fond`
-//! (`docs/design/render-graph.md` §9, amendment 3 point 9): each declared once with its default,
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/006-surface-de-commande.md` §9, amendment 3 point 9): each declared once with its default,
 //! its bounds, its sources and when it takes effect.
 
 use t3dd_reflect::Reflect;

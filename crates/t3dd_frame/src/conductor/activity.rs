@@ -1,4 +1,4 @@
-//! The board of the outputs and the activity of an output stage (`docs/design/frame.md`
+//! The board of the outputs and the activity of an output stage (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md`
 //! amendment 22 points 2 and 3, amendment 24 points 3 and 4): what changes the image of a stage
 //! continuously says so, so that a stage that draws only on news draws while it moves and sleeps
 //! once it stops.
@@ -33,7 +33,7 @@
 //! 1; at the end of a module, one read for a module that holds no place. No lock, no allocation on
 //! these paths.
 //!
-//! **The places of the stages and their generation** (`frame.md` amendment 39 point 5). The board
+//! **The places of the stages and their generation** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 5). The board
 //! keeps the places of the stages: at most 65 536, each with one atomic word, its generation,
 //! raised when its stage leaves, a bit held and a bit leaving. A place given back is taken again
 //! by the next stage added whose bound of activity is the one of the table already made for it;
@@ -186,7 +186,7 @@ enum ReleaseCause {
     ModuleStopped,
     /// `frame.output.activity.clear` cleared the holds of the place, which stays taken.
     Command,
-    /// The stage of the place was removed (`frame.md` amendment 39 point 5).
+    /// The stage of the place was removed (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 5).
     StageRemoved,
 }
 
@@ -324,7 +324,7 @@ struct StageActivity {
     /// The holds of every place of the stage, alone on its line: read at each image of the stage.
     total: CacheAligned<AtomicU64>,
     /// The word of the place of the stage: its generation, whether a stage holds it, whether that
-    /// stage leaves (`frame.md` amendment 39 point 5). Written by the conductor, and by a lease
+    /// stage leaves (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 5). Written by the conductor, and by a lease
     /// that drops for the bit leaving.
     life: AtomicU64,
     places: Box<[Place]>,
@@ -445,7 +445,7 @@ struct Board {
     /// What compiles the graph of a stage, lent by the conductor.
     compiler: OnceLock<GraphCompiler>,
     /// The consumers of the slots: the requests of their inscription and their places
-    /// (`frame.md` amendment 55 point 2).
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 2).
     consumers: Arc<ConsumerDesk>,
     /// The registry of the channels of publication (amendment 55 point 13).
     channels: ChannelRegistry,
@@ -747,7 +747,7 @@ pub(crate) fn room(count: u32) -> usize {
     usize::try_from(count).unwrap_or(usize::MAX)
 }
 
-/// The board of the outputs (`frame.md` amendment 24 point 4): the table of the image requests,
+/// The board of the outputs (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 24 point 4): the table of the image requests,
 /// the places of activity of each stage and the count of the places of each module. Shared
 /// infrastructure, made off the frame before the conductor, on the thread that will lead it;
 /// clone it for each module that asks images or holds an activity.
@@ -893,7 +893,7 @@ impl OutputBoard {
         self.board.emit(topic, words);
     }
 
-    /// Asks the conductor to add a stage of a module (`frame.md` amendment 39 point 2): `request`
+    /// Asks the conductor to add a stage of a module (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 2): `request`
     /// names it, and holds the stage and the bound graph of its image, compiled by
     /// `graph_compiler`. A case of answer and a place of the queue taken, the news said to the
     /// conductor, which adds the stage when the load of the main track is home, between two
@@ -914,7 +914,7 @@ impl OutputBoard {
     }
 
     /// Inscribes `consumer` as a consumer of the slots of the stage `stage` of `generation` (as
-    /// `StageState::Added`, or `FrameConductor::add_output_stage`, gave them) (`frame.md`
+    /// `StageState::Added`, or `FrameConductor::add_output_stage`, gave them) (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 55 point 2): a case of answer and a place of the queue taken, the news said to
     /// the conductor, which inscribes it between two cycles, once the input of the stage is home,
     /// never during an image. The lease given back says the answer, and takes the consumer out
@@ -943,7 +943,7 @@ impl OutputBoard {
         }
     }
 
-    /// The registry of the channels of publication: the one way to declare a channel (`frame.md`
+    /// The registry of the channels of publication: the one way to declare a channel (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 55 point 6 (a)).
     pub fn channels(&self) -> &ChannelRegistry {
         &self.board.channels
@@ -1200,7 +1200,7 @@ fn unknown_holder(output: OutputId) -> FrameError {
     )
 }
 
-/// The activity of one module on one stage (`frame.md` amendment 22 point 3): what changes the
+/// The activity of one module on one stage (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 22 point 3): what changes the
 /// image of the stage continuously takes a place of it, then holds it while its output moves.
 /// `Send + Sync`; clone it for each thread that takes a place.
 #[derive(Clone, Debug)]
@@ -1452,7 +1452,7 @@ impl Drop for ActivityHold {
 }
 
 /// The handle that gives back the places of a module without holding the conductor
-/// (`frame.md` amendment 24 point 3): the host of the modules holds it.
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 24 point 3): the host of the modules holds it.
 #[derive(Clone, Debug)]
 pub struct ActivityReleaser {
     board: Arc<Board>,
@@ -1466,7 +1466,7 @@ impl ActivityReleaser {
     /// A place still in writing (taken by `register` this very moment) is passed over: its
     /// names are not yet its own. The host calls `release` after the stop of the module, when no
     /// `register` of it runs any more, and before the next instance of the module starts
-    /// (`frame.md` amendment 36 point 12): no place of it is then in writing.
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 36 point 12): no place of it is then in writing.
     pub fn release(&self, module: ModuleName) -> u32 {
         let Some(name) = t3dd_collections::find_name(module.0) else {
             return 0;
@@ -1529,7 +1529,7 @@ const CASE_CANCELLED: u64 = 4;
 const CASE_GENERATION_SHIFT: u32 = CASE_STATE_BITS + u16::BITS;
 
 /// Fixed (format): the codes a request of a stage or of a consumer may be refused by, in the order
-/// of their ranks in a case (`frame.md` amendment 39 point 3, amendment 55 point 9); the last one
+/// of their ranks in a case (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 3, amendment 55 point 9); the last one
 /// says any other refusal of the scheduler, which the conductor's adding cannot meet in a slot it
 /// reserved itself.
 static REFUSALS: [&ErrorCode; 14] = [
@@ -1588,7 +1588,7 @@ fn final_of(word: u64) -> Option<LeaseHold> {
     }
 }
 
-/// The requests a board holds of one kind, and their cases of answer (`frame.md` amendment 39
+/// The requests a board holds of one kind, and their cases of answer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39
 /// points 2 and 2 bis, amendment 55 point 2 (c)): both reserved when the board is made, for a
 /// bound of requests in flight. The stages and the consumers each have one: the same machine of
 /// the cases, the same lease.
@@ -1866,7 +1866,7 @@ pub(crate) struct StageRequestCounts {
 }
 
 /// A request of a module to add an output stage while the conductor runs (`OutputBoard::add_stage`,
-/// `frame.md` amendment 39 point 2).
+/// `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 2).
 pub struct StageRequest {
     /// The name of the stage: the scope of its settings.
     pub name: NameKey,
@@ -2002,7 +2002,7 @@ mod tests {
     }
 
     /// A lease kept past its stage never removes the stage that took its place again: the bit
-    /// leaving is raised only in the generation of the lease (`frame.md` amendment 39 point 5).
+    /// leaving is raised only in the generation of the lease (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 5).
     /// A board serves one conductor (`frame.board_served`), so a lease that outlives its stage
     /// is made here, at the board: its stage given back, its place taken again.
     #[test]
@@ -2025,7 +2025,7 @@ mod tests {
     }
 
     /// The table of the places of the stages holds the 65 536 places of an identifier of a stage
-    /// (`frame.md` amendment 39 point 5), and refuses one more; a place given back is taken
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 39 point 5), and refuses one more; a place given back is taken
     /// again, one generation higher, and only by a stage whose bound of activity is its table's.
     #[test]
     fn a_full_table_of_places_refuses_the_add() {
