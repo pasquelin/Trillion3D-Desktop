@@ -19,6 +19,35 @@ fn copied(rescue: &Path, name: &str, project: &Path, file: Option<&Path>) -> Pat
     copy
 }
 
+std::thread_local! {
+    /// What [`noting`] was asked on this thread: whether the folder of the copy was there, and
+    /// whether the writing was synced.
+    static NOTED: std::cell::RefCell<Vec<(bool, bool)>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+/// The safe writing of the scenes, what it is asked written down first ([`NOTED`]).
+fn noting(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
+    let there = path.parent().is_some_and(Path::is_dir);
+    NOTED.with(|noted| noted.borrow_mut().push((there, durable)));
+    write_whole(path, bytes, durable)
+}
+
+/// A copy in a folder of copies not made yet is given whole, synced, to the safe writing, which
+/// makes the folder and syncs it. The fault: the folder made before it, the safe writing found it
+/// and never synced it; a cut of the power could take it away with the copy (issue #66).
+#[test]
+fn a_new_folder_of_the_copies_is_made_by_the_safe_writing() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let copy = rescue.join(format!("new{EXTENSION}"));
+    assert_eq!(write_by(&copy, (&project, None), TEXT, noting), Ok(()));
+    assert_eq!(text_of(&copy, u64::MAX).as_deref(), Ok(TEXT));
+    let noted = NOTED.with(|noted| noted.take());
+    assert_eq!(noted, [(false, true)], "(folder there, synced)");
+}
+
 /// A copy is found again with its scene's file and its text; a scene never saved too. The fault:
 /// the copy of a scene without a file was lost.
 #[test]
