@@ -429,6 +429,7 @@ pub struct SimSettings {
 pub const ROOM_MODULE: ModuleName = ModuleName("room");
 
 /// The resource `room.lots` waits for.
+#[cfg(feature = "author-files")]
 pub const ROOM_RELOAD: t3dd_settings::ReloadTarget = t3dd_settings::ReloadTarget::Resource("room");
 
 /// A value of the project that takes effect at the reload of its resource, as a room reserved
@@ -452,6 +453,7 @@ pub struct RoomSettings {
 }
 
 /// The resource `room.shelves` waits for, in each track.
+#[cfg(feature = "author-files")]
 pub const SHELVES_RELOAD: t3dd_settings::ReloadTarget =
     t3dd_settings::ReloadTarget::Resource("room_shelves");
 
@@ -1006,6 +1008,7 @@ impl Host {
 
     /// Calls, settles with `watch` shown the service after each service batch
     /// ([`Host::settle_watching`]), and gives the final answer.
+    #[cfg(feature = "author-files")]
     pub fn run_watching(
         &mut self,
         name: &str,

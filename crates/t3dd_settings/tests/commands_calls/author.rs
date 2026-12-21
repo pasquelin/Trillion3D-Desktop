@@ -8,10 +8,10 @@ use t3dd_base::TrackId;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
-use t3dd_settings::commands::FileSettings;
 use t3dd_settings::commands::forms::{
     CheckResult, DiffResult, FileWritten, MigrateResult, ProfileRow, SelectorList, SelectorRow,
 };
+use t3dd_settings::commands::{FileSettings, SettingsService};
 
 use crate::host::{
     Host, ROOM_RELOAD, SHELVES_RELOAD, Start, project_path, queued, reloaded_unchanged,
@@ -28,7 +28,7 @@ use t3dd_settings::commands::commands::{
     ProfileSetCommand, ProjectClearCommand, ProjectSetCommand, SaveCommand, SelectorListCommand,
     SetCommand, UserSetCommand,
 };
-use t3dd_settings::{Reloaded, SettingValue, SettingsEntry};
+use t3dd_settings::{ReloadTarget, Reloaded, SettingValue, SettingsEntry};
 
 /// A project that orders its platforms and holds a profile of the tier.
 const SHAPED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n\n[platforms]\norder = [\"small\"]\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 6\n";
@@ -509,28 +509,51 @@ fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
 /// A project that holds nothing of the room.
 const ROOMLESS: &str = "format = \"t3dd.settings.v1\"\n";
 
-/// The values of `room.lots` each service batch of a write of `value` to the project said
-/// waiting for the reload of the room (`None`: its wait ended), in their order.
+/// What `say` reads of the service after each service batch of a write of `value` to `name` in
+/// the project, in their order; the write is done or unchanged.
 #[track_caller]
-fn room_waits_of(host: &mut Host, value: &str) -> Vec<Option<u64>> {
+fn project_waits_of<T>(
+    host: &mut Host,
+    name: &str,
+    value: &str,
+    mut say: impl FnMut(&SettingsService, &mut Vec<T>),
+) -> Vec<T> {
     let mut said = Vec::new();
     let written = host.run_watching(
         ProjectSetCommand::NAME,
-        &format!(r#"{{"name":"room.lots","value":"{value}"}}"#),
-        &mut |service| {
-            said.extend(
-                service
-                    .pending_common_reloads(ROOM_RELOAD)
-                    .iter()
-                    .map(|wait| wait.value.as_ref().and_then(SettingValue::as_unsigned)),
-            );
-        },
+        &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        &mut |service| say(service, &mut said),
     );
     assert!(
         matches!(written.status, Status::Done | Status::Unchanged),
         "{written:?}"
     );
     said
+}
+
+/// Says `target` reloaded, in `track` (`None`: the common value), and settles.
+fn say_reloaded(host: &mut Host, target: ReloadTarget, track: Option<TrackId>) {
+    let reloaded = SettingsEntry::Reloaded(Reloaded {
+        target,
+        module: None,
+        track,
+    });
+    assert!(host.lent.0.push(reloaded).is_ok());
+    host.settle();
+}
+
+/// The values of `room.lots` each service batch of a write of `value` to the project said
+/// waiting for the reload of the room (`None`: its wait ended), in their order.
+#[track_caller]
+fn room_waits_of(host: &mut Host, value: &str) -> Vec<Option<u64>> {
+    project_waits_of(host, "room.lots", value, |service, said| {
+        said.extend(
+            service
+                .pending_common_reloads(ROOM_RELOAD)
+                .iter()
+                .map(|wait| wait.value.as_ref().and_then(SettingValue::as_unsigned)),
+        );
+    })
 }
 
 /// A value of the project that waits for the reload of its resource, written again the same:
@@ -559,13 +582,7 @@ fn a_value_that_waits_written_again_to_the_project_is_said_again() -> Outcome {
         "the file is not written again"
     );
     // The room reloaded: the value in force, written again the same, waits for nothing.
-    let reloaded = SettingsEntry::Reloaded(Reloaded {
-        target: ROOM_RELOAD,
-        module: None,
-        track: None,
-    });
-    assert!(host.lent.0.push(reloaded).is_ok());
-    host.settle();
+    say_reloaded(&mut host, ROOM_RELOAD, None);
     assert!(
         room_waits_of(&mut host, "9").is_empty(),
         "a value in force written again asks nothing"
@@ -577,24 +594,14 @@ fn a_value_that_waits_written_again_to_the_project_is_said_again() -> Outcome {
 /// waiting for the reload of the shelves of a track (`None`: its wait ended), in their order.
 #[track_caller]
 fn shelf_waits_of(host: &mut Host, value: &str) -> Vec<(TrackId, Option<u64>)> {
-    let mut said = Vec::new();
-    let written = host.run_watching(
-        ProjectSetCommand::NAME,
-        &format!(r#"{{"name":"room.shelves","value":"{value}"}}"#),
-        &mut |service| {
-            said.extend(service.pending_reloads(SHELVES_RELOAD).iter().map(|wait| {
-                (
-                    wait.track,
-                    wait.value.as_ref().and_then(SettingValue::as_unsigned),
-                )
-            }));
-        },
-    );
-    assert!(
-        matches!(written.status, Status::Done | Status::Unchanged),
-        "{written:?}"
-    );
-    said
+    project_waits_of(host, "room.shelves", value, |service, said| {
+        said.extend(service.pending_reloads(SHELVES_RELOAD).iter().map(|wait| {
+            (
+                wait.track,
+                wait.value.as_ref().and_then(SettingValue::as_unsigned),
+            )
+        }));
+    })
 }
 
 /// A value of the project for a setting per track, which a track follows and which waits there
@@ -619,17 +626,37 @@ fn a_value_that_waits_in_a_track_written_again_to_the_project_is_said_again() ->
         "the wait of the track is said again"
     );
     // The shelves reloaded: the value in force, written again the same, waits for nothing.
-    let reloaded = SettingsEntry::Reloaded(Reloaded {
-        target: SHELVES_RELOAD,
-        module: None,
-        track: Some(TrackId::MAIN),
-    });
-    assert!(host.lent.0.push(reloaded).is_ok());
-    host.settle();
+    say_reloaded(&mut host, SHELVES_RELOAD, Some(TrackId::MAIN));
     assert!(
         shelf_waits_of(&mut host, "5").is_empty(),
         "a value in force written again asks nothing"
     );
+    Ok(())
+}
+
+/// A name addressed to a track is refused by `setting.project.set` before any file is written:
+/// the project holds common values only, so no entry of a track waits there. The name of the same
+/// setting without its address is taken.
+#[test]
+fn a_name_addressed_to_a_track_is_refused_before_the_project() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(ROOMLESS),
+        room: true,
+        ..Start::default()
+    });
+    host.main_world_born();
+    let before = host.storage.snapshot();
+    let refused = host.run(
+        ProjectSetCommand::NAME,
+        r#"{"name":"room.shelves@0","value":"5"}"#,
+    );
+    assert_eq!(
+        refused.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    assert_eq!(host.storage.snapshot(), before, "no file is written");
+    assert!(!shelf_waits_of(&mut host, "5").is_empty(), "the common name");
     Ok(())
 }
 
