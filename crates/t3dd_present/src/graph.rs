@@ -84,6 +84,15 @@ pub(crate) struct PresentHooks {
     shared: Arc<OutputShared>,
 }
 
+impl PresentHooks {
+    /// The nodes of the output `shared`.
+    pub(crate) fn new(shared: &Arc<OutputShared>) -> Self {
+        Self {
+            shared: Arc::clone(shared),
+        }
+    }
+}
+
 impl OutputHooks for PresentHooks {
     fn head(&self, _image: &Arc<OutputImage>) -> Vec<NodeSpec> {
         vec![exclusive(
@@ -408,9 +417,7 @@ impl OutputGraph {
                     views: WINDOW_VIEWS,
                     owner: opening.owner.clone(),
                 },
-                Box::new(PresentHooks {
-                    shared: Arc::clone(shared),
-                }),
+                Box::new(PresentHooks::new(shared)),
             )
             .map_err(refused)?;
         // The thread of presentation writes the extent from now on, as it makes its output.
