@@ -29,9 +29,10 @@ t3dd_alloc::install_counting_allocator!();
 /// The workers of service of the test.
 const SERVICE_WORKERS: u32 = 2;
 
-/// Fixed (test): the most threads the test makes to hold every node of the reads of a command
-/// (`t3dd_command::prime_this_thread`), far above the threads of a scheduler that ended.
-const MOST_HOLDERS: u32 = 64;
+/// Fixed (test): the threads the test makes to hold every node of the reads of a command
+/// (`t3dd_command::prime_this_thread`): far above the threads of the program ever alive at once,
+/// the most nodes there may be free.
+const HOLDERS: u32 = 64;
 
 /// What the test and the provider share.
 #[derive(Default)]
@@ -158,25 +159,22 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
 }
 
 /// Makes threads that each take a node of the reads of a command and hold it, one after the
-/// other, until one had to make its node: no node is free then. Their handles.
+/// other: more of them than nodes may be free, so that no node is free then. Their handles.
 fn hold_every_node(held: &Arc<Held>) -> Vec<JoinHandle<()>> {
     let mut holders = Vec::new();
-    for _ in 0..MOST_HOLDERS {
-        // Whether the holder made its node, said once it took it.
-        let (says, made) = mpsc::channel();
+    for _ in 0..HOLDERS {
+        // Said once the holder took its node.
+        let (says, took) = mpsc::channel();
         let held_by_it = Arc::clone(held);
         holders.push(std::thread::spawn(move || {
-            let before = COUNTING_ALLOCATOR.total_allocated();
             t3dd_command::prime_this_thread();
-            let _ = says.send(COUNTING_ALLOCATOR.total_allocated() != before);
+            let _ = says.send(());
             held_until(&held_by_it.holders_released);
         }));
-        let made = made
-            .recv_timeout(TEST_WAIT_LIMIT)
-            .unwrap_or_else(|_| panic!("a holder of a node never took it"));
-        if made {
-            return holders;
-        }
+        assert!(
+            took.recv_timeout(TEST_WAIT_LIMIT).is_ok(),
+            "a holder of a node never took it"
+        );
     }
-    panic!("{MOST_HOLDERS} holders took a node back: one is never made")
+    holders
 }
