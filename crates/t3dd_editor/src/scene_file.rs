@@ -629,7 +629,8 @@ fn persist_options(durable: bool) -> PersistOptions {
 }
 
 /// Writes `bytes` in the file `file` of the files `backend` the same way as [`write_whole`]: the one
-/// safe writing of a file of the editor, its files given.
+/// safe writing of a file of the editor, its files given (a disk of a test that watches it).
+#[cfg(test)]
 pub(crate) fn write_on(
     backend: &dyn StorageBackend,
     file: &StoragePath,

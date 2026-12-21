@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
-use t3dd_command::{CommandError, StorageBackend, StoragePath};
-
 /// Fixed (structure): a file of the person's preferences is always synced to the disk before it
 /// replaces the one it follows, then its folder: a cut of the power never leaves it empty.
 const SYNCED: bool = true;
@@ -24,26 +22,16 @@ pub(crate) fn with_end(path: &Path, end: &str) -> PathBuf {
 }
 
 /// Writes `words` in the file at `path`, its folder made if need be, whole or not at all, by the
-/// editor's one safe writing of a file (`crate::scene_file::write_on`: a file beside it, synced,
-/// renamed over it, its folder synced), so that neither a close cut short nor a cut of the power
-/// ever leaves half a file, or an empty one. **The one writing** of a file of the person's
-/// preferences.
+/// editor's one safe writing of a file (`crate::scene_file::write_whole`: a file beside it, synced
+/// ([`SYNCED`]), renamed over it, its folder synced), so that neither a close cut short nor a cut
+/// of the power ever leaves half a file, or an empty one. **The one writing** of a file of the
+/// person's preferences.
 pub(crate) fn write_whole(path: &Path, words: &str) -> Result<(), String> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)
             .map_err(|error| format!("{}: {error}", folder.display()))?;
     }
-    let (backend, file) = crate::scene_file::local_file(path)?;
-    write_kept(&backend, &file, words).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-/// Writes `words` in the file `file` of the files `backend`, synced ([`SYNCED`]).
-fn write_kept(
-    backend: &dyn StorageBackend,
-    file: &StoragePath,
-    words: &str,
-) -> Result<(), CommandError> {
-    crate::scene_file::write_on(backend, file, words.as_bytes(), SYNCED)
+    crate::scene_file::write_whole(path, words.as_bytes(), SYNCED)
 }
 
 /// What came of a file given to the thread: what it is, where, and whether it is written; none when
@@ -191,6 +179,7 @@ impl RecentFile {
 mod tests {
     use super::*;
     use std::time::Duration;
+    use t3dd_command::{StorageBackend, StoragePath};
 
     /// A time the disk of a test always has enough of.
     fn later() -> Instant {
@@ -314,7 +303,7 @@ mod tests {
             files,
             asked: std::sync::Mutex::new(Vec::new()),
         };
-        assert!(write_kept(&watched, &file, "new").is_ok());
+        assert!(crate::scene_file::write_on(&watched, &file, b"new", SYNCED).is_ok());
         assert!(std::fs::read_to_string(&path).is_ok_and(|words| words == "new"));
         let asked: Vec<Asked> = watched
             .asked
