@@ -282,8 +282,8 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    **Une image incomplète** (`Incomplete`) va à son terme, mais la carte n'a pas tout reçu : un objet a été détruit entre
    l'enregistrement et l'encodage, et ses commandes sont sautées ; ou la carte a refusé l'image. Elle ne prouve pas la
    forme et ne compte pas contre elle. L'image suivante enregistre tout. `holds_content` ne change pas : la fenêtre montre
-   l'image, sans les commandes sautées, car un objet détruit pour de bon ne doit pas figer la fenêtre. La reprise des bandes le lit dans `ImageTapesReport::ran_whole`, deux mots atomiques (essai
-   `an_image_the_card_skipped_proves_no_form`)
+   l'image, sans les commandes sautées, car un objet détruit pour de bon ne doit pas figer la fenêtre. La reprise des bandes le lit dans `ImageTapesReport::shortfall`, deux mots atomiques (essai
+   `an_image_the_card_skipped_proves_no_form`). Les autres commandes sautées et l'objet détruit pour toujours : R5.12 (p)
 
 **R5.5** **Le propriétaire est réveillé** (`OutputDesc::owner`) quand un graphe est prêt, quand une compilation est
    refusée, et quand une forme en place prend le code d'un dépôt. Avant, rien ne lui disait de revenir
@@ -351,13 +351,40 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    `take_ready_graph` rend `None` tant que ni `graph_in_force` ni `graph_refused` n'a répondu. (i) *Mots
    rejetés* : ils sont gardés jusqu'à la contribution suivante, tous, pour qu'une capacité qui change deux
    fois ne ramène pas une forme rejetée. (j) *Capacité sans borne* (R5.7) : `render_graph.status` montre le plus
-   grand nombre. (k) *Couche graphique* : `ImageTapesReport` gagne `begin_image`, `last` et `ran_whole` ; `ImageAccess`
+   grand nombre. (k) *Couche graphique* : `ImageTapesReport` gagne `begin_image`, `last`, `shortfall` et `take_code` ; `ImageAccess`
    gagne `same_gate`, que R5.9 demande ; deux aides n'existent que sous l'option des essais
 
    Avec le temps 2 : (l) *`RenderGraphs::form_in_force(id)`* rend le numéro de la forme dont le graphe est en
    vigueur, celle à l'essai ou l'éprouvée ; le possesseur y compare la forme qu'il abandonne. (m)
-   *`OutputOutcome::gives_up_after(failed)`* compare à la borne le plus grand de deux comptes : les pertes de la
-   forme et les images dont le tour du graphe a échoué (`ImageReport::failed`), que seul l'étage connaît. (n)
+   *`OutputOutcome::gives_up_after(forme, échecs)`* compare à la borne le plus grand de deux comptes : les pertes de
+   cette forme et ses images dont le tour du graphe a échoué (`ImageReport::failed`), que seul l'étage connaît. Les
+   pertes d'une autre forme ne comptent pas. (n)
    *Option `test-support`* de la crate : `test_support::image_of_currents` fait l'image d'une contribution sans
    hôte, et `OutputImage::lose_tapes_for_tests` retire la liste des bandes. Les deux n'existent que dans un
-   essai ou sous l'option avec les assertions de débogage
+   essai ou sous l'option avec les assertions de débogage. `RenderGraphs::faults` et `OutputOutcome::gathered_for_tests` jouent les
+   fautes, aux mêmes conditions. (o) *`ImageEnd::begun`* est le nombre d'images commencées, et `OutputOutcome::bound` la
+   borne en vigueur : une image qui finit avant son plan ne laisse aucun mot, et le possesseur le voit à ce nombre.
+   (p) *Commandes sautées* : une image a une seule cause, la première de cette liste.
+
+   | Ce que la carte n'a pas reçu (`ImageShortfall`) | Perte | Forme à l'essai |
+   |---|---|---|
+   | toute l'image (`Refused`) | `Incomplete` | ne prouve rien, ne compte pas |
+   | un objet détruit (`ObjectGone`) | `Incomplete` | ne prouve rien ; abandonnée au bout de la borne, voir plus bas |
+   | une ressource pas encore résidente (`NotResidentYet`) | `NotResidentYet` | ne prouve rien, ne compte pas |
+   | une commande fautive d'elle-même (`Faulty`) | `CommandFault` | compte comme une faute de passe : elle revient à chaque image |
+   | une commande que cette carte n'encode pas (`PathBlocked`) | `PathBlocked` | ne prouve rien, ne compte pas ; l'image suivante ne réenregistre pas tout |
+
+   Un objet détruit passe avant une commande fautive, car il peut la causer : une coupure sautée laisse un usage non
+   déclaré. *Objet détruit pour toujours* (`names_gone_objects`) : la forme à l'essai est abandonnée quand
+   `render_graph.trial.lost_images` images de suite, avant la dernière, ont nommé un objet détruit, et la dernière aussi.
+   Au défaut, c'est la troisième image. Une image ne compte pas si une texture que son plan a lue a été remplacée **et**
+   n'existe plus : c'est un glissé de fenêtre. Une texture remplacée mais encore là n'explique rien : un producteur qui
+   publie à chaque image ne cache donc pas la faute. Une forme éprouvée n'est jamais abandonnée pour cela. Limite : un
+   possesseur qui détruit et remplace sa texture à chaque image retarde l'abandon jusqu'à la fin de ce changement.
+   (q) *`RenderGraphs::loss_code(id, forme)`* rend le code de la passe en faute, ou de la première commande sautée,
+   lu avant `graph_before` ; `None` quand la perte n'a pas d'autre cause connue de la crate. (r)
+   *`OutputImage::texture_read(place)`* rend la texture que le plan a lue pour une importation. (s) *Compilation qui finit
+   sans forme* (interrompue, annulée par une commande, refusée pour de bon par l'ordonnanceur) : `failure` rend
+   `render_graph.compile_interrupted`, le possesseur est réveillé et `render_graph.compile_failed` part. La forme en place
+   reste. Le module ne le dit pas quand il annule lui-même pour une demande plus neuve, ni quand la fenêtre de chargement
+   relance la compilation (R2.4)

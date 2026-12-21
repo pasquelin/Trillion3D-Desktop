@@ -2565,8 +2565,11 @@ impl RenderGraphs {
 
     /// Says to the owner of the output at `slot`, and by the events, that its compilation gave no
     /// form and is not posted again of itself: without a form in place, nothing would draw and
-    /// nothing would say it.
+    /// nothing would say it. Not said while a window of loading starts it again.
     fn say_no_form(&mut self, slot: usize) {
+        if self.shapes.would_restart(slot) {
+            return;
+        }
         let id = id_at(&self.generations, slot);
         let error = RenderGraphError::Refused {
             code: crate::codes::COMPILE_INTERRUPTED,
