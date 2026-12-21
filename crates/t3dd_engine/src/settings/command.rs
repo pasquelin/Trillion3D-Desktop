@@ -206,6 +206,16 @@ pub struct CommandSettings {
               origin = "reasoning: calls that do not move for a second are held by a reader that reads no more; a person who asked the stop waits no longer than that for it",
               sources = "project, session", writer = author)]
     pub stop_wait_max_ms: u32,
+
+    /// Bytes of the JSON of one value whose type the call names (a value of a component, of a
+    /// resource, of an event; the arguments a batch or `command.call` carries): past it, the
+    /// call is refused at the place of that value. Read by the gate for the commands that carry
+    /// such values only.
+    #[reflect(range(b::VALUE_MAX_BYTES_LEAST..=b::VALUE_MAX_BYTES_MOST), unit = "bytes")]
+    #[setting(default = d::VALUE_MAX_BYTES, machine = none,
+              origin = "reasoning: a value of a component, of a resource or of an event makes a few hundred bytes; a heavier datum is an asset",
+              sources = "project", writer = author)]
+    pub value_max_bytes: u64,
 }
 
 /// The page of a list is at most its greatest page.
@@ -899,6 +909,7 @@ impl CommandCoreSettings {
             local_answers_capacity: self.local.answers_capacity,
             provider_read_bytes_max: self.provider_read_bytes_max(),
             provider_commands_max: self.provider_commands_max(),
+            value_max_bytes: self.command.value_max_bytes,
             confirmation_ttl_ms: self.confirmation.ttl_ms,
             confirmation_max_pending: self.confirmation.max_pending,
             gesture_max_duration_ms: self.gesture.max_duration_ms,
@@ -957,6 +968,7 @@ t3dd_base::named_below! {
     CommandSearchSettings::SYNONYMS_NAME => n::COMMAND_SEARCH_SYNONYMS,
     CommandSettings::STOP_WAIT_MAX_MS_NAME => n::COMMAND_STOP_WAIT_MAX_MS,
     CommandSettings::SUGGESTIONS_NAME => n::COMMAND_SUGGESTIONS,
+    CommandSettings::VALUE_MAX_BYTES_NAME => n::COMMAND_VALUE_MAX_BYTES,
     ConfirmationSettings::MAX_PENDING_NAME => n::CONFIRMATION_MAX_PENDING,
     ConfirmationSettings::TTL_MS_NAME => n::CONFIRMATION_TTL_MS,
     EventSettings::MAX_SOURCE_SUBSCRIPTIONS_NAME => n::EVENT_MAX_SOURCE_SUBSCRIPTIONS,
