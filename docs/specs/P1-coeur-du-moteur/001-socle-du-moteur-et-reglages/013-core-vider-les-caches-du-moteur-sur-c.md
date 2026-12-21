@@ -177,6 +177,12 @@ threads, ni message aux abonnés).
   lecture), pour tenir son plus haut niveau.
 - Les compteurs existent dans tous les builds, livré compris (EX-7). Le tas global non
   étiqueté se lit par différence avec le résident.
+- Un nom déjà déclaré se retrouve en une seule recherche, sans parcourir les étiquettes.
+  L'index des noms vit sous le verrou des déclarations, hors de l'image. Il prend la table de
+  hachage de la bibliothèque standard, car `t3dd_collections` dépend de `t3dd_alloc`. L'essai
+  `a_declaration_reads_no_name_of_the_declared_tags` le prouve : il compte les lectures du nom
+  d'une étiquette. Le champ `name` n'est lu qu'à un seul endroit, `TagCounters::name()`, et c'est
+  là que le compteur est placé ; une seconde lecture du champ échapperait au compteur.
 
 Ce que ce suivi ne fait pas, et pourquoi : il ne compte pas chaque allocation du tas global
 par étiquette. Il le faudrait pour attribuer une allocation isolée ; ce serait une

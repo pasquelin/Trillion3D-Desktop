@@ -467,19 +467,32 @@ mod tests {
         (declared, NAMES_READ.get() - before)
     }
 
+    /// The text the declared names of the lookup test are cut from, as `RACED_TEXT` is, past
+    /// the dot after `test.index`; a prefix of it is never `FRESH_NAME`.
+    const INDEX_TEXT: &str =
+        "test.index.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_";
+
+    /// A name that no prefix of `INDEX_TEXT` equals.
+    const FRESH_NAME: &str = "test.index.fresh";
+
     #[test]
     fn a_declaration_reads_no_name_of_the_declared_tags() {
-        for tag in 0..DECLARED_BEFORE {
-            let name: &'static str = Box::leak(format!("test.index.{tag}").into_boxed_str());
+        let common = INDEX_TEXT.len() - DECLARED_BEFORE;
+        let names: Vec<&'static str> = (1..=DECLARED_BEFORE)
+            .filter_map(|at| INDEX_TEXT.get(..common + at))
+            .collect();
+        assert_eq!(names.len(), DECLARED_BEFORE);
+        for name in &names {
             assert!(declare_account(name).is_ok());
         }
-        let (fresh, read) = names_read_declaring("test.index.fresh");
+        let (fresh, read) = names_read_declaring(FRESH_NAME);
         assert!(fresh.is_ok(), "{fresh:?}");
         assert_eq!(read, 0, "a new name is looked up by walking the tags");
-        let (again, read) = names_read_declaring("test.index.0");
+        let first = names[0];
+        let (again, read) = names_read_declaring(first);
         assert_eq!(read, 0, "a declared name is looked up by walking the tags");
-        let (same, _) = names_read_declaring("test.index.fresh");
+        let (same, _) = names_read_declaring(FRESH_NAME);
         assert_eq!(same, fresh);
-        assert!(again.is_ok_and(|again| again.stats().name == "test.index.0"));
+        assert!(again.is_ok_and(|again| again.stats().name == first));
     }
 }
