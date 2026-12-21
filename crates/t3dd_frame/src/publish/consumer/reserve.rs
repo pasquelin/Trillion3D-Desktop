@@ -16,7 +16,7 @@ use t3dd_alloc::{FrameBuffer, MemoryAccount};
 use t3dd_base::{EngineError, FrameIndex, TrackId, message};
 
 use super::stock::{ChannelStock, LaneStock, channel_stock};
-use super::{ChannelRanks, ConsumerWants, TakenStep, Taking};
+use super::{ChannelRanks, ConsumerWants, KeptSlots, TakenStep, Taking};
 use crate::publish::channel::{KeptLane, PublishChannel, StepLanes};
 use crate::publish::lanes::{FamilyShape, GoneLanes, segment_of};
 use crate::publish::record::TransformRecord;
@@ -161,6 +161,10 @@ impl Package {
         self.image = image;
         self.track = slot.track();
         TakenStep::copy_index(slot, &mut self.steps);
+        // Before the taking marks them all.
+        for (rank, step) in self.steps.iter_mut().enumerate() {
+            step.had = slot.had_at(rank, taking);
+        }
         if taking.placements {
             slot.mark_placements_had(taking.key);
         }
@@ -396,6 +400,21 @@ impl ConsumerReserve {
             self.empty.push(package);
         }
         t3dd_base::saturated_u32(through)
+    }
+
+    /// The slots taken at the image `image`, read again after its call: their steps and their lanes
+    /// as the call gave them, by a borrow, without a copy nor an allocation. For a consumer whose
+    /// image was lost before its passes copied them: it applies them again at a later image, in the
+    /// order of the images. `None` once they are given back (`release_through`), and for an image
+    /// that took no slot into the reserve: the number of an image never comes twice on a stage, so
+    /// the lanes of a package taken again since are never read for those of `image`. A slot lent
+    /// for its call only (`TakenSlot::held` false) is not among them. During a call, the packages
+    /// of that very image are read by its feed, not here.
+    pub fn kept(&self, image: FrameIndex) -> Option<KeptSlots<'_>> {
+        let from = self.held.partition_point(|package| package.image < image);
+        let to = self.held.partition_point(|package| package.image <= image);
+        let packages = self.held.get(from..to).filter(|held| !held.is_empty())?;
+        Some(KeptSlots::new(packages, &self.channels))
     }
 
     /// The packages held.

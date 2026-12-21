@@ -40,7 +40,7 @@ pub(crate) use channel_out::ChannelHost;
 pub use channel_out::{ChannelFill, ChannelOut, ChannelRemovals, ChannelValue};
 pub use consumer::{
     ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, FeedReport,
-    SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
+    KeptSlots, SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
 };
 pub(crate) use consumer::{FeedEntry, FeedSource, NotTaken, Package, Taking};
 pub(crate) use join_room::{

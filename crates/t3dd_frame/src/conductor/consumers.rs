@@ -1536,6 +1536,115 @@ mod tests {
         );
     }
 
+    /// What a consumer reads again of one image: for each slot, whether its key had it already,
+    /// the count of its steps, and the instance and the address of each record it still holds.
+    type KeptSeen = Vec<(bool, usize, Vec<(u32, usize)>)>;
+
+    /// What the one consumer of `input` reads again of the image `image`.
+    fn kept_of(input: &mut ImageInput, image: u64) -> Option<KeptSeen> {
+        let reserve = input.consumers.first_mut()?.consumer.reserve();
+        let slots = reserve.kept(FrameIndex(image))?;
+        let seen = slots.map(|slot| {
+            let records = slot
+                .steps()
+                .iter()
+                .flat_map(|step| slot.placements(step))
+                .flat_map(|lane| lane.iter())
+                .map(|record| (record.instance, core::ptr::from_ref(record).addr()));
+            (slot.already_taken(), slot.steps().len(), records.collect())
+        });
+        Some(seen.collect())
+    }
+
+    /// Feeds the consumer of `input`, at the image `image`, a slot that holds a record of the
+    /// instance `instance`: the address the step wrote it at.
+    fn feed_instance(input: &mut ImageInput, image: u64, instance: u32) -> usize {
+        let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+        let mut case = FrameBuffer::new(account(), 1);
+        case.push(TransformRecord::new(
+            instance,
+            0,
+            t3dd_math::WorldPosition::from_array([0.0; 3]),
+            t3dd_math::Quat::IDENTITY,
+            t3dd_math::Vec3::ONE,
+        ));
+        let written = case.as_ptr().addr();
+        slot.publication_mut().transforms_mut().exchange(&mut case);
+        assert!(slot.close_tick(SimClock::default()).is_ok());
+        input.taken.clear();
+        input.taken.push(slot);
+        input.image = FrameIndex(image);
+        assert_eq!(input.feed_consumers(SHOWN).slots_taken, 1);
+        written
+    }
+
+    /// A package held is read again at the images after its own: the records its step wrote, where
+    /// it wrote them, nothing copied nor allocated. Given back, it is read no more, its lanes taken
+    /// again by another image included. Faults: the packages of every image given for the one asked;
+    /// a package given back still found by its image.
+    #[test]
+    fn a_package_kept_is_read_again_until_given_back() {
+        let (mut input, _) = counting_input();
+        let first = feed_instance(&mut input, 7, 42);
+        assert_eq!(
+            kept_of(&mut input, 7),
+            Some(vec![(false, 1, vec![(42, first)])])
+        );
+        let second = feed_instance(&mut input, 8, 43);
+        assert_eq!(
+            kept_of(&mut input, 7),
+            Some(vec![(false, 1, vec![(42, first)])]),
+            "the same bytes at the next image"
+        );
+        assert_eq!(
+            kept_of(&mut input, 8),
+            Some(vec![(false, 1, vec![(43, second)])])
+        );
+        assert_eq!(kept_of(&mut input, 9), None, "an image that took nothing");
+        let Some(entry) = input.consumers.first_mut() else {
+            panic!("the consumer");
+        };
+        let reserve = entry.consumer.reserve();
+        let allocated = t3dd_base::test_support::allocations_of!(|| {
+            let kept = reserve.kept(FrameIndex(7)).into_iter().flatten();
+            assert_eq!(kept.map(|slot| slot.steps().len()).sum::<usize>(), 1);
+        });
+        assert_eq!(allocated, 0, "a borrow");
+        assert_eq!(reserve.release_through(FrameIndex(7)), 1);
+        assert_eq!(kept_of(&mut input, 7), None, "given back");
+        assert_eq!(
+            kept_of(&mut input, 8),
+            Some(vec![(false, 1, vec![(43, second)])])
+        );
+        // Its place and its lanes taken again, by another image.
+        let _ = feed_instance(&mut input, 9, 44);
+        assert_eq!(kept_of(&mut input, 7), None, "never what another image took");
+    }
+
+    /// A slot whose key had some of its steps already is read again as it was given: those steps by
+    /// their numbers alone, the others with their lanes. Fault: every step of a package given again
+    /// as taken here.
+    #[test]
+    fn a_package_kept_says_the_steps_its_key_had() {
+        let mut ring = two_views();
+        let (mut input, _) = counting_input();
+        publish_read(&mut ring, 0, true);
+        publish_read(&mut ring, 1, false);
+        ring.take_for_image(1, false, |slot| {
+            input.taken.push(slot);
+            Ok(())
+        });
+        input.image = FrameIndex(3);
+        input.feed_consumers(SHOWN);
+        let kept: Option<Vec<_>> = kept_of(&mut input, 3).map(|slots| {
+            slots
+                .iter()
+                .map(|(had, steps, records)| (*had, *steps, records.len()))
+                .collect()
+        });
+        assert_eq!(kept, Some(vec![(true, 1, 0), (false, 1, 1)]));
+    }
+
     /// A slot joined after its key stopped taking, fed once its reserve is warm: the steps the key
     /// took already, then the others, held or lent, nothing allocated in the image
     /// (`FeedScratch::push_runs`, two runs for the slot, read in the package or in the steps

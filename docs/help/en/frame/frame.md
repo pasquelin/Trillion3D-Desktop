@@ -552,7 +552,10 @@ allocating, and without copying a single record.
   lanes of a slot is exchanged against an empty one of the reserve, three words whatever the
   number of lanes. The consumer then holds them — its **packages** — until it gives them back
   (`ConsumerReserve::release_through`, with the last image the graphics card finished): their
-  lanes are emptied and kept with their room, ready for the next exchange.
+  lanes are emptied and kept with their room, ready for the next exchange. Until then it reads
+  them again by the number of their image (`ConsumerReserve::kept`), without a copy: a consumer
+  whose image was lost before its passes copied them applies them again at a later one. Given
+  back, they are read no more: the answer is `None`. A slot lent for its call only is not kept.
 - **A short reserve makes nothing wait.** When a reserve has no empty package (more images in
   flight than it said), the slot is lent for the call only (`TakenSlot::held` is false): the
   consumer copies what it keeps of it. It is counted, said once per image

@@ -481,6 +481,22 @@ rendu de la scène ([§13.6](../../P3-rendu-3d-editeur-et-personnages/014-rendu-
   - *Les essais* du temps 2 vivent dans `crates/t3dd_present/src/stage_tests/consumers.rs` (neuf), `every_follower_hears_of_a_new_output` compris. Un essai s'ajoute : `a_consumer_panic_fails_its_image_alone`, rouge avec l'origine `System`, rouge aussi si la panique sort de la tête. `the_instant_goes_on_through_a_new_graph` porte à la fenêtre le critère de PC.18, à 90 images et 120 pas par seconde
   - *`a_consumer_that_panics_never_rejects_a_form`* relève `render_graph.trial.lost_images` au-dessus de trois : au défaut (deux), trois paniques de suite font échouer la sortie, ce que montre `a_consumer_that_always_panics_fails_its_output`
 
+- (PC.21) **Relire un paquet gardé** (précision du 2026-12-21). PC.7 et R2.13 du rendu demandent d'appliquer de nouveau les paquets d'une image perdue ; la réserve ne laissait pas les relire après l'appel. Elle le permet :
+
+  ```rust
+  // t3dd_frame::publish
+  impl ConsumerReserve {
+      pub fn kept(&self, image: FrameIndex) -> Option<KeptSlots<'_>>;   // a borrow: no copy, no allocation
+  }
+  pub struct KeptSlots<'r> { /* … */ }   // Iterator<Item = TakenSlot<'r>>
+  ```
+
+  - *Ce qu'elle donne* : les emplacements pris à cette image, comme l'appel les a donnés. Les pas que la clé avait déjà restent à part (`already_taken`)
+  - *Le refus* : `None` pour une image rendue par `release_through`, ou qui n'a rien pris. Le numéro d'une image ne revient jamais sur un étage : il tient lieu de génération. Des voies reprises par une autre image ne se lisent donc jamais sous l'ancien numéro. L'emprunt empêche de rendre un paquet pendant sa lecture
+  - *Pendant l'appel* : les paquets de l'image en cours se lisent par `SlotFeed`, ceux des images d'avant par `kept`
+  - *Un emplacement prêté* (`held()` faux) n'est pas gardé. Si son image est perdue, le consommateur se réinscrit, comme pour une réserve qui déborde (PC.7)
+  - *Essais*, dans `crates/t3dd_frame/src/conductor/consumers.rs` : `a_package_kept_is_read_again_until_given_back`, `a_package_kept_says_the_steps_its_key_had`
+
 #### La passe finale en SDR (PF)
 
 Précision du 2026-12-21, lot `present-passe-finale` (spec 335). Elle écrit la demande P-R3 du
