@@ -228,15 +228,22 @@ pub(crate) enum Leftover {
 /// again, unlocked, between the reading of its date and its removal: that one writing is lost, the
 /// file of the preference it replaces left whole. On a disk that keeps no lock
 /// (`t3dd_base::keeps_no_lock`), its date alone says. Opened to be written, never made nor emptied:
-/// a network disk may lock only a file open to be written. At the launch, before the preferences
-/// are read.
+/// a network disk may lock only a file open to be written; a file the person may not write is
+/// opened to be read, its removal asking only the right to write its folder. At the launch,
+/// before the preferences are read.
 pub(crate) fn remove_former_leftover(path: &Path, now: SystemTime, quiet: Duration) -> Leftover {
     let left = with_end(path, FORMER_WRITING);
-    let held = match std::fs::OpenOptions::new()
+    let opened = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(&left)
-    {
+        .or_else(|error| match error.kind() {
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
+                std::fs::File::open(&left)
+            }
+            _ => Err(error),
+        });
+    let held = match opened {
         Ok(held) => held,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Leftover::None,
         Err(error) => return Leftover::Failed(left, error.to_string()),
@@ -704,5 +711,27 @@ mod tests {
         );
         assert!(left.exists(), "a file a program holds is removed");
         drop(held);
+    }
+
+    /// The fault: a file of that form the person may not write (read alone, or another's in their
+    /// folder) failed to open to be written and stayed for ever, said at each launch. Opened to be
+    /// read, it is removed, its folder being the person's.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_a_writing_left_read_alone_is_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = t3dd_base::test_support::TestFolder::new("kept-files-leftover-read-alone");
+        let (path, left, changed) = left_beside(&folder);
+        let read_alone = std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o444));
+        assert!(
+            read_alone.is_ok(),
+            "the file of the test is made read alone: {read_alone:?}"
+        );
+        let now = changed + quiet() + Duration::from_millis(1);
+        assert_eq!(
+            remove_former_leftover(&path, now, quiet()),
+            Leftover::Removed(left.clone())
+        );
+        assert!(!left.exists(), "a file read alone a cut writing left stays");
     }
 }
