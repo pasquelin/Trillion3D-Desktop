@@ -369,6 +369,11 @@ fn not_measured_here() -> Vec<Value> {
             "coverage of rust-gpu 0.11.0 (second part of B-GPU-8)",
             "waits for the question 5 of the spec of the shaders (a nightly toolchain)",
         ),
+        bench_runner::case_not_measured(
+            "time of the creation of a pipeline by the driver",
+            "B-GPU-7 of the spec of the shaders measures it (bench/prep-gpu-pipelines); this \
+             bench runs nothing on the GPU",
+        ),
         bench_runner::machine_blocked_here(
             "hosts that are not macOS (the compiler of Metal for Windows)",
             "no such host here; the times of compilation are those of this machine only",

@@ -25,25 +25,27 @@ pub struct Tools {
 }
 
 /// The program `name`: itself when it holds a separator of folders, otherwise the first file
-/// of that name in a folder of the path.
+/// of that name in a folder of the path; always made absolute, each step running in the folder
+/// of its case.
 fn on_the_path(name: &str, setting: &str) -> Result<PathBuf, Stop> {
     let given = Path::new(name);
-    if given.components().count() > 1 {
-        return if given.is_file() {
-            Ok(given.to_path_buf())
-        } else {
-            Err(Stop::Failed(format!("{setting}: no program at {name}")))
-        };
-    }
-    let path = env::var_os("PATH").unwrap_or_default();
-    env::split_paths(&path)
-        .map(|folder| folder.join(name))
-        .find(|candidate| candidate.is_file())
-        .ok_or_else(|| {
-            Stop::Failed(format!(
-                "{name} is not on the path; install it or name it with {setting}"
-            ))
-        })
+    let found = if given.components().count() > 1 {
+        given
+            .is_file()
+            .then(|| given.to_path_buf())
+            .ok_or_else(|| Stop::Failed(format!("{setting}: no program at {name}")))?
+    } else {
+        let path = env::var_os("PATH").unwrap_or_default();
+        env::split_paths(&path)
+            .map(|folder| folder.join(name))
+            .find(|candidate| candidate.is_file())
+            .ok_or_else(|| {
+                Stop::Failed(format!(
+                    "{name} is not on the path; install it or name it with {setting}"
+                ))
+            })?
+    };
+    std::path::absolute(&found).map_err(|e| Stop::Failed(format!("{setting}: {name}: {e}")))
 }
 
 /// Runs `program` with `args`, its outputs read; a failure to launch or a status other than
@@ -152,4 +154,17 @@ pub fn slang_stages(tools: &Tools) -> Result<Value, Stop> {
         "tile_stage": tile_stage,
         "text": text.split_whitespace().collect::<Vec<_>>().join(" "),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program named by a relative path is made absolute: the steps run in the folder of their
+    /// case, where the relative path would name nothing.
+    #[test]
+    fn a_relative_program_is_made_absolute() {
+        let found = on_the_path("src/tools.rs", "TEST_SETTING");
+        assert!(found.is_ok_and(|path| path.is_absolute() && path.is_file()));
+    }
 }

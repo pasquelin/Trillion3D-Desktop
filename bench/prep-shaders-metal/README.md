@@ -170,8 +170,8 @@ Sans objet : banc préparatoire, sans scène `cmp-*`.
 
 Le JSON de `bench/shared/` : machine, OS, commit, commande, date, réglages, conditions avant et
 après, charge. Sous `result` : `tools` (versions lues), `slang_stages`, `chains`, `comparisons`,
-`cases`, `designed_not_measured_here` (la chaîne (4), la vitesse sur la carte, rust-gpu, les hôtes
-autres que macOS).
+`cases`, `designed_not_measured_here` (la chaîne (4), la vitesse sur la carte, rust-gpu, le
+temps de création du pipeline par le pilote, les hôtes autres que macOS).
 
 ## Seuils
 

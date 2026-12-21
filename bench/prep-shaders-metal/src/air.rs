@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 /// The AIR of one library, read.
 #[derive(Debug, Default)]
 pub struct Air {
-    /// Each function defined, by name, and its instructions.
+    /// Each function defined, by name, and its instructions, summed over the modules that
+    /// define the same name (a helper copied in each module of a library).
     pub functions: BTreeMap<String, u64>,
     /// The line of the definition of each function.
     pub signatures: BTreeMap<String, String>,
@@ -107,8 +108,10 @@ pub fn read(text: &str) -> Air {
         }
         if line.starts_with("define ") {
             if let Some(name) = defined_name(line) {
-                air.signatures.insert(name.clone(), line.to_owned());
-                air.functions.insert(name.clone(), 0);
+                air.signatures
+                    .entry(name.clone())
+                    .or_insert_with(|| line.to_owned());
+                air.functions.entry(name.clone()).or_insert(0);
                 current = Some(name);
             }
             continue;
@@ -311,6 +314,13 @@ define void @layout_main(<3 x i32> noundef %0, %struct.Shared_natural_0 addrspac
         assert!(air.tile_read);
         assert_eq!(air.pointee_bytes("layout_main", 1), vec![28]);
         assert_eq!(air.pointee_bytes("layout_main", 2), vec![48]);
+    }
+
+    /// A function defined in two modules of the library counts the instructions of both.
+    #[test]
+    fn a_function_in_two_modules_counts_both() {
+        let twice = format!("{PRINTED}{PRINTED}");
+        assert_eq!(read(&twice).functions.get("layout_main"), Some(&4));
     }
 
     /// An output target alone is no read of the tile.
