@@ -2237,8 +2237,8 @@ impl EngineSettings {
                 let own = link.is_own_call(event.invocation);
                 if value_moved {
                     self.changed_by(&event, own);
-                } else if !own {
-                    self.origin_moved(event.key);
+                } else {
+                    self.origin_moved(&event, own);
                 }
             }
         }
@@ -2318,15 +2318,40 @@ impl EngineSettings {
         }
     }
 
-    /// Another writer moved the origin of the line `key` alone (`setting.origin.changed`): its value
-    /// stayed, the level that gives it and the mark « modified » are read again
-    /// ([`Self::read_events`]). The version the line holds stays: no value of another writer came,
-    /// what the window keeps at the end of a gesture is not another's. The window's own calls are
-    /// left to their answers, which hold the state.
-    fn origin_moved(&mut self, key: SettingKey) {
-        if self.lines.get(key.index()).is_some() {
-            reread_once(&mut self.reread, key);
+    /// The origin of the line of `event` moved alone (`setting.origin.changed`), by another writer
+    /// (`own` false) or as a side effect of a call of the window on another line (a selector of
+    /// profile written): its value stayed, the level that gives it and the mark « modified » are
+    /// read again ([`Self::read_events`]), its provenance kept for the former origin forgotten. The version
+    /// the line holds stays: no value of another writer came, what the window keeps at the end of
+    /// a gesture is not another's. The line a call of the window wrote is left to its answer,
+    /// which holds its state ([`Self::wrote_line`]).
+    fn origin_moved(&mut self, event: &SettingChangedEvent, own: bool) {
+        let key = event.key;
+        if own && self.wrote_line(event.invocation, key) {
+            return;
         }
+        let Some(line) = self.lines.get_mut(key.index()) else {
+            return;
+        };
+        if line.live.forget_origin() {
+            self.version += 1;
+        }
+        reread_once(&mut self.reread, key);
+    }
+
+    /// Whether the call of the window `invocation` (the word of an event) wrote or returned the
+    /// line `key`: still in flight, or answered, the line then holding its version. Its answer
+    /// gives that line its state; every other line it moved is read again.
+    fn wrote_line(&self, invocation: u64, key: SettingKey) -> bool {
+        let in_flight = self.asked.iter().any(|(id, asked)| {
+            invocation_word(*id) == invocation
+                && matches!(asked, Asked::Write(line, _) | Asked::Settled(line) if *line == key)
+        });
+        in_flight
+            || self
+                .lines
+                .get(key.index())
+                .is_some_and(|line| line.answered_by == invocation)
     }
 
     /// Reads the lines `keys` again, by one `setting.get`; nothing for none.
@@ -4707,6 +4732,71 @@ mod tests {
         assert_eq!(window.value(key), Some(&declared));
         assert_eq!(window.given(key), Some(&Given::Default));
         assert!(!window.changed(key));
+    }
+
+    /// An origin moved alone: the line is read again and the provenance it held for the former
+    /// origin is forgotten, for another writer and for a call of the window that wrote another
+    /// line; the line the window's call wrote is left to its answer. Faults caught: a call of the
+    /// window that moved the origin of other lines (a selector of profile) left them stale; a
+    /// provenance of the former origin still shown when the level stays (`"auto"` written).
+    #[test]
+    fn an_origin_moved_alone_reads_the_line_again_unless_the_window_wrote_it() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        let Some(other) = settings.key(EditorSettings::WHEEL_ROWS_NAME) else {
+            panic!("{} has a line", EditorSettings::WHEEL_ROWS_NAME);
+        };
+        let held = |settings: &mut EngineSettings, key: SettingKey| {
+            if let Some(line) = settings.lines.get_mut(key.index()) {
+                line.live.set_origin(Origin {
+                    candidates: Box::default(),
+                    would_return: None,
+                    reads: Box::default(),
+                    outweighed_by: None,
+                });
+            }
+        };
+        let moved = |settings: &EngineSettings, key: SettingKey, invocation: u64| {
+            let mut event = event_of(
+                settings,
+                EngineHistorySettings::MAX_STEPS_NAME,
+                (40, invocation),
+                0,
+            );
+            event.key = key;
+            event.new = None;
+            event
+        };
+        // The window's call of `key` answered: its line is left; another line it moved is read.
+        settings.take_answered(
+            key,
+            &state_of(EngineHistorySettings::MAX_STEPS_NAME, "611"),
+            (Some(40), WINDOW_CALL),
+            false,
+        );
+        held(&mut settings, key);
+        held(&mut settings, other);
+        settings.origin_moved(&moved(&settings, key, WINDOW_CALL), true);
+        assert!(settings.reread.is_empty());
+        assert!(settings.origin(key).is_some(), "its answer holds its state");
+        settings.origin_moved(&moved(&settings, other, WINDOW_CALL), true);
+        assert_eq!(settings.reread, [other]);
+        assert!(
+            settings.origin(other).is_none(),
+            "the former provenance is forgotten"
+        );
+        // A call of the window still in flight for `other`: its line is left as well.
+        settings.reread.clear();
+        let call = (3 << 32) | 5;
+        settings.asked.push((
+            t3dd_settings::commands::invocation_of(call),
+            Asked::Write(other, false),
+        ));
+        settings.origin_moved(&moved(&settings, other, call), true);
+        assert!(settings.reread.is_empty());
+        // Another writer: read again, whichever line.
+        settings.origin_moved(&moved(&settings, key, OTHER_CALL), false);
+        assert_eq!(settings.reread, [key]);
+        assert!(settings.origin(key).is_none());
     }
 
     /// A window that waits for nothing sends nothing and moves nothing: no call, no reading, no
