@@ -7,7 +7,7 @@
 //! the capacity, and each group past the count does nothing, so that the processor never waits
 //! for the card to know it.
 
-use t3dd_gpu::{AccessMask, BindIndex, GpuError, PassRecorder, StageMask, SyncCut};
+use t3dd_gpu::{AccessMask, BindIndex, GROUP_AXES, GpuError, PassRecorder, StageMask, SyncCut};
 
 use crate::format::{KernelPush, NO_CASE, OPTION_ZERO_TAIL, RADIX_BITS};
 use crate::kernel::{Kernel, KernelPipelines};
@@ -21,8 +21,11 @@ const BETWEEN_DISPATCHES: SyncCut = SyncCut::Stages {
     after_access: AccessMask::SHADER_READ.with(AccessMask::SHADER_WRITE),
 };
 
+/// Fixed (structure): the buffers of a pair a sort reads and writes in turn.
+pub const SORT_PAIR: usize = 2;
+
 /// Fixed (format): one group, for the scan of the spine.
-const ONE_GROUP: [u32; 3] = [1, 1, 1];
+const ONE_GROUP: [u32; GROUP_AXES] = [1, 1, 1];
 
 /// How many items a kernel reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,9 +71,9 @@ pub struct ScanBuffers {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SortBuffers {
     /// The keys, and a buffer of as many words; the keys to sort in the first.
-    pub keys: [BindIndex; 2],
+    pub keys: [BindIndex; SORT_PAIR],
     /// The values the keys carry, likewise; none for keys alone.
-    pub values: Option<[BindIndex; 2]>,
+    pub values: Option<[BindIndex; SORT_PAIR]>,
     /// The table of the counts, [`SortPlan::table_words`] words.
     pub table: BindIndex,
     /// The spine of its scan, [`SortPlan::spine_words`] words.
@@ -145,7 +148,7 @@ fn dispatch(
     pipelines: &KernelPipelines,
     kernel: Kernel,
     push: &KernelPush,
-    groups: [u32; 3],
+    groups: [u32; GROUP_AXES],
 ) -> Result<(), GpuError> {
     pass.set_pipeline(pipelines.of(kernel))?;
     pass.push_data(push.bytes())?;

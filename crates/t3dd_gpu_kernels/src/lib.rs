@@ -48,6 +48,6 @@ pub use error::KernelError;
 pub use kernel::{Kernel, KernelPipelines, check_limits, pipeline_desc};
 pub use plan::{CompactPlan, Grid, ScanPlan, SortPlan};
 pub use record::{
-    CompactBuffers, CompactRule, ItemCount, ScanBuffers, SortBuffers, Sorted, record_compaction,
-    record_scan, record_sort,
+    CompactBuffers, CompactRule, ItemCount, SORT_PAIR, ScanBuffers, SortBuffers, Sorted,
+    record_compaction, record_scan, record_sort,
 };

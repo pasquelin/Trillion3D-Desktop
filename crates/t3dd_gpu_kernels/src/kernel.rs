@@ -33,7 +33,7 @@ pub enum Kernel {
 }
 
 impl Kernel {
-    /// Every kernel, in the order of [`KernelPipelines`].
+    /// Fixed (structure): every kernel, in the order of [`KernelPipelines`].
     pub const ALL: [Self; 7] = [
         Self::ScanReduce,
         Self::ScanSpine,
@@ -60,17 +60,9 @@ impl Kernel {
         }
     }
 
-    /// Its rank in [`Kernel::ALL`].
+    /// Its rank in [`Kernel::ALL`]: the order of the variants, which `ALL` follows.
     const fn rank(self) -> usize {
-        match self {
-            Self::ScanReduce => 0,
-            Self::ScanSpine => 1,
-            Self::ScanDownsweep => 2,
-            Self::SortCount => 3,
-            Self::SortScatter => 4,
-            Self::ArgsMark => 5,
-            Self::ArgsScatter => 6,
-        }
+        self as usize
     }
 }
 

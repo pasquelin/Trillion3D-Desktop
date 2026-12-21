@@ -30,16 +30,16 @@ t3dd_base = { path = "../t3dd_base" }
 bytemuck = { workspace = true }
 
 # For the tests only: the check that the codes of the domain `gpu_kernels` are distinct, and the
-# count of the allocations of the planning and of the recording.
+# bound of a wait of the sealed tests.
 [dev-dependencies]
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
-allocation-counter = { workspace = true }
 
 # For the sealed tests only, on the Apple systems that have Metal: the kernels run on the card
 # through the realization of Metal, the package of sealed test shaders read through the layer
 # (its signed table read by `t3dd_gpu_words`), each result compared with the calculation on the
-# processor.
+# processor; the count of the allocations of the recording.
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
+allocation-counter = { workspace = true }
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "test-support"] }
 t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
 t3dd_gpu_words = { path = "../t3dd_gpu_words" }

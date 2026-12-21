@@ -426,7 +426,8 @@ fn prefix_sum_matches_the_processor() {
 /// `segmented_prefix_sum_matches_the_processor`: the sum restarts at each start of a segment,
 /// in place; with a count written on the card under the capacity, the items past it are left as
 /// they are. Fault seen failing: the start of a segment ignored across the boundary of two
-/// tiles, the first sums of the next tile carrying the segment before.
+/// tiles (the spine told no segment starts in a tile), the first sums of the next tile carrying
+/// the segment before.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn segmented_prefix_sum_matches_the_processor() {
@@ -514,8 +515,8 @@ fn sorted_on_the_card(
 /// `radix_sort_matches_the_processor`: keys of 24 bits with many equal ones, their rank as their
 /// values, sorted on the card in three passes as the stable sort of the processor sorts them:
 /// equal keys keep the order of their values; then keys alone of 32 bits in four passes. Fault
-/// seen failing: the split of a bit of the local sort placing the ones before the zeros of the
-/// threads before, the order of equal keys lost.
+/// seen failing: the split of a bit of the local sort placing its ones in the reverse order, the
+/// order of equal keys lost.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn radix_sort_matches_the_processor() {
@@ -638,7 +639,7 @@ fn compaction_matches_the_processor() {
 
 /// `recording_allocates_nothing_once_warm`: once a first pass took its chunks, recording a scan,
 /// a sort and a compaction into a pass allocates nothing on the thread that records (the part
-/// of an image). Fault seen failing: the block of pushed data built in a `Vec` per dispatch.
+/// of an image). Fault seen failing: the block of pushed data copied into a `Vec` per dispatch.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn recording_allocates_nothing_once_warm() {
