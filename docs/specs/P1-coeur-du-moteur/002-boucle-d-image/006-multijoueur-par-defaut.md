@@ -61,7 +61,7 @@ constante de format ; P9 lèvera la limite avec les pistes `predicting`, pas ave
 - **Naissance.** `frame.pairing.create {authority?}` prend une piste qui n'a encore joué aucun pas
   et qui est en pause — par défaut la piste principale, que la façade crée au démarrage comme en
   solo (`core.md` §3.12) — et lui adjoint, au nœud S2 de la frontière de cette piste, un miroir
-  neuf : un monde neuf qui reçoit la `WorldSeed` de l'autorité (`ecs.md` §3.17 ; l'autorité
+  neuf : un monde neuf qui reçoit la `WorldSeed` de l'autorité (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17 ; l'autorité
   garde la sienne, celle de son rang de création, donc la même qu'un monde solo), les réglages
   `simulation` de l'autorité **imposés** (`reglages.md` §3.17), le joueur 0. Le miroir devient
   la **piste principale** (celle que visent par défaut les commandes, `commandes.md` §3.15),
@@ -78,10 +78,10 @@ constante de format ; P9 lèvera la limite avec les pistes `predicting`, pas ave
   (test `pair_player_changes_apply_same_step`). Les liaisons ne sont pas dans le monde : rien à
   apparier. Les réglages `simulation` : imposés au même pas (`reglages.md` §3.17).
 - **Un niveau se charge dans une paire en pause** (DEC-169). `scene.open {into: <piste>}` dans chacune
-  (`scene.md` §3.18) ; mêmes document, mêmes identités, mêmes handles. Les deux chargements
+  (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.18) ; mêmes document, mêmes identités, mêmes handles. Les deux chargements
   finissent quand ils finissent ; l'ordre n'importe pas **parce que la paire est en pause** :
   `frame.resume` sur une piste de la paire ne reprend la paire que si les empreintes par
-  composant des deux mondes sont égales (`fingerprint_components`, `ecs.md` §3.17), sinon il
+  composant des deux mondes sont égales (`fingerprint_components`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17), sinon il
   rend `frame.pairing_out_of_step` avec les types qui diffèrent (la pause d'un groupe arrête
   ses pistes au même pas : un écart est un chargement pas fini dans l'une, qu'on attend, ou une
   vraie divergence). Ce contrôle tourne au nœud S0 du lot de service de la première piste du groupe (A17.153), les deux
@@ -91,7 +91,7 @@ constante de format ; P9 lèvera la limite avec les pistes `predicting`, pas ave
   niveau entre
   donc au pas 0 des deux mondes (test `pair_resumes_only_when_worlds_match`). Sur une paire en
   marche, `scene.open` vers l'une de ses pistes est refusé, et de même une édition dont le
-  document est projeté vers elle (`scene.pair_running`, `scene.md` §3.18 ; tests
+  document est projeté vers elle (`scene.pair_running`, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.18 ; tests
   `pair_load_refused_while_running`, `pair_edit_refused_while_running`), puisque rien ne ferait
   entrer le niveau ou l'édition au même pas dans les deux mondes : chaque piste applique un
   paquet de projection à son propre pas, et le miroir est en avance ; la commande qui le permettrait est à P9 (chargement daté :
@@ -160,7 +160,7 @@ constante de format ; P9 lèvera la limite avec les pistes `predicting`, pas ave
   ce que le miroir avait de propre (rien, si la paire est restée égale) est perdu : commande
   destructrice (classe `destroy`, essai à blanc, confirmation, PIL-9) ; sans retour par nature
   quand la paire a divergé : elle porte la marque « ne peut pas être annulée » de DEC-270
-  (A23.1 et `004-monde-entites-et-composants` 24.1 ; `commandes.md` [`004-commandes-la-declaration-d-une-commande.md` §3.4.1](../007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md)).
+  (A23.1 et `004-monde-entites-et-composants` 24.1 ; `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` [`004-commandes-la-declaration-d-une-commande.md` §3.4.1](../007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md)).
 - **Ce que P9 y branche, sans second chemin** : à la place de la copie typée, le format du fil et
   le simulateur de conditions (latence, pertes, gigue, à graine fixe), passés par la porte ; à la
   place du miroir en marche liée, une piste `predicting` qui se corrige par resimulation, et
@@ -179,7 +179,7 @@ la piste prend le rôle `predicting`, et son journal des actions (le `PlayLog` d
 tenu par `frame-L9`) commence à ce pas, qui est le premier plancher. `frame.resim.disable`
 rend la piste à son rôle d'avant et libère sa fenêtre. **Rendre une piste `predicting` ne change
 rien à ce que fait le jeu** : le graphe du pas reste le même (le filtre des entités `Predicted`
-ne s'y ajoute que dans un monde dont l'autorité est sur une autre machine, `ecs.md` §3.17.1) ;
+ne s'y ajoute que dans un monde dont l'autorité est sur une autre machine, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.1) ;
 seuls s'ajoutent la photo de chaque pas et le journal. `frame.resim.enable` est **refusée sur une
 piste d'un groupe** (`frame.resim_in_group`) : un miroir qui prédit et se corrige est la forme
 de P9, et une autorité qui reviendrait en arrière désaccorderait son miroir. En P1, c'est ainsi qu'un agent, un test
@@ -188,22 +188,22 @@ même. **La règle du journal** est la même pour tous : une piste `predicting` 
 sa fenêtre, une piste d'un autre rôle n'en tient aucun ; `frame.resim.run` et
 `frame.rollback.restore` ne valent que pour une piste `predicting` (`frame.no_rollback_window`
 sinon). Ce qui revient en arrière est ce que le monde photographie, et c'est exactement ce que
-la rafale rejoue ; **la portée** se choisit à `frame.resim.enable` (`ecs.md` §3.17.2) :
+la rafale rejoue ; **la portée** se choisit à `frame.resim.enable` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2) :
 
 | Portée (`scope`) | Pour qui | Ce qui revient et se rejoue |
 |------------------|----------|-----------------------------|
 | `all` (défaut d'une piste dont l'autorité est locale, `Predicting { authority: None }` : rembobiner une partie, DEC-132) | une partie solo, un agent, un test | **toute entité qui porte un type `predicted`**, celles qui naîtront comprises, sans aucun bit par entité : ses types `predicted`, sa structure (naissances et destructions défaites), et les ressources `predicted` ; le graphe de resimulation fait tourner tous les systèmes `predicted`, sans filtre, sur toutes ces entités |
-| `marked` (celle d'un client de P9, `Predicting { authority: Some(..) }` ; admise en P1 pour les tests et les agents qui la demandent) | un client qui prédit | les seules entités qui portent `Predicted` (commutateur basculé par `component.enable` et `component.disable`, `ecs.md` §9), leurs types `predicted` et leur structure ; la rafale ne voit qu'elles ; une entité non marquée n'est ni remise ni rejouée (test `resim_on_unmarked_track_is_identity`) |
+| `marked` (celle d'un client de P9, `Predicting { authority: Some(..) }` ; admise en P1 pour les tests et les agents qui la demandent) | un client qui prédit | les seules entités qui portent `Predicted` (commutateur basculé par `component.enable` et `component.disable`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §9), leurs types `predicted` et leur structure ; la rafale ne voit qu'elles ; une entité non marquée n'est ni remise ni rejouée (test `resim_on_unmarked_track_is_identity`) |
 
 En portée `all`, un retour est exact pour tout ce qui est `predicted` ; les types non prédits (le
 rendu, l'interface, ce qui est local) ne reviennent pas et leurs systèmes ne sont pas rejoués,
 puisque les rejouer sur un état non remis appliquerait deux fois leur effet. D'où **la règle de
 la portée `all`**, qui sépare exactement ce qui est remis et rejoué de ce qui ne l'est pas
-(`ecs.md` §3.17.2), lue sur les descripteurs des systèmes, sans rien coûter à un pas :
+(`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2), lue sur les descripteurs des systèmes, sans rien coûter à un pas :
 
 1. un système non `predicted` n'écrit aucun type `predicted`, ni en valeur ni en structure : un
    écrivain structurel (`DeferredWriter`) dit les types qu'il crée, ajoute ou retire et les
-   entités qu'il peut détruire (`ecs.md` §3.8) ; celui qui ne les dit pas compte comme les
+   entités qu'il peut détruire (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.8) ; celui qui ne les dit pas compte comme les
    touchant tous ;
 2. un système `predicted` n'écrit que des types et ressources `predicted`, ou des sorties datées
    et dédoublonnées : un effet (`EffectOutbox`, son registre le dédouble), un sujet (aucun n'est
@@ -221,7 +221,7 @@ d'abord la piste ordinaire par `frame.resim.disable`, ou on déclare les systèm
 d'application, dans un monde en portée `all` seulement, un enregistrement différé qui sort de ce
 que son système a déclaré est refusé et compté : c'est le contrôle des enregistrements du nœud de
 plan (`RecordCheck`, point d'accroche d'`ecs-L5`, lu une fois par application), que `ecs-L10`
-branche (`ecs.md` §3.17.1). Un jeu qui veut
+branche (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.1). Un jeu qui veut
 rembobiner sa partie déclare donc `predicted` ses types et ses systèmes de jeu ; il n'a rien à
 marquer. Le coût n'existe qu'avec l'option `rollback` et sur une piste rendue `predicting`
 (tests `rewind_all_scope_restores_births_and_deaths`, `resim_rejects_unpredicted_structural_writer`,
@@ -237,11 +237,11 @@ la fenêtre. `frame.resim.enable` est **refusée** sur un monde où aucun type `
 inscrit (`frame.resim_nothing_to_track`, avec la page du manuel) : rien n'y reviendrait.
 `frame.rollback.restore` rend ce qu'il a remis : entités, lignes, naissances défaites,
 destructions rendues, ressources ; un retour qui n'a rien remis le dit (`restored: 0`). La
-position monde revient avec le reste (`GlobalPlacement` est `predicted`, `ecs.md` §14, L7) :
+position monde revient avec le reste (`GlobalPlacement` est `predicted`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §14, L7) :
 après un retour sur une piste en pause, `entity.get` montre un `GlobalPlacement` qui découle du
 `Placement` remis (test `rewind_keeps_world_position_coherent`). **On ne revient jamais avant un
 chargement** : le plancher monte au pas de la dernière application d'un lot d'origine `Service`
-(`BatchOrigin`, `ecs.md` §3.8 : ce qu'applique le nœud S4 d'un chargement de scène), parce que
+(`BatchOrigin`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.8 : ce qu'applique le nœud S4 d'un chargement de scène), parce que
 l'état du service de scène, qui n'est pas dans le monde, ne reviendrait pas avec lui ; un retour
 plus ancien rend `ecs.rollback_before_load`, avec le pas du chargement et le service (test
 `rewind_before_load_refused`). Un lot du jeu (origine `World` : un préfabriqué, une vague
@@ -251,7 +251,7 @@ chargement daté de P9 (DEC-169) pourra revoir cette règle. La page
 `predicted`, que tout système qui écrit un type `predicted` doit l'être aussi (la physique de
 P5 comprise, puisqu'elle écrit `Placement`), qu'on ne revient pas avant un chargement, et
 qu'une partie éditée en direct ne se rembobine pas avant sa dernière édition (chaque paquet de
-projection ou édition de la scène fait monter le plancher, `ecs.md` §3.17.2).
+projection ou édition de la scène fait monter le plancher, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2).
 
 - La piste a un **troisième graphe**, le **graphe de resimulation**, compilé hors de la frame
   comme les deux autres (§3.4), **lié et installé par S6** comme le graphe de pas (aucune rafale
@@ -264,9 +264,9 @@ projection ou édition de la scène fait monter le plancher, `ecs.md` §3.17.2).
   2026-11-19, qui donne au troisième graphe son lieur et son installeur) ; graphe : nœud 1 qui ne prend que les actions du journal de la piste
   (`replay_logged_inputs`) et rejoue l'étape (a) des commandes des systèmes ; les seuls systèmes
   `predicted`, dont les requêtes ne voient, en portée `marked`, que les entités `Predicted`, et
-  en portée `all` toutes les entités (`ecs.md` §3.17) ; **la phase `react` et son point
+  en portée `all` toutes les entités (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17) ; **la phase `react` et son point
   d'application**, comme dans le graphe du pas : la propagation des placements y tourne
-  (`#[system(predicted)]`, `ecs.md` §14, L7), si bien qu'au pas k + 1 rejoué les systèmes lisent
+  (`#[system(predicted)]`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §14, L7), si bien qu'au pas k + 1 rejoué les systèmes lisent
   la position monde de la fin du pas k rejoué, exactement comme au premier passage ; les autres
   points d'application ; les nœuds de photo ; le bilan, qui réarme sans décider du sommeil ; pas
   de nœud de lecture ; la publication au dernier pas seulement.
@@ -299,7 +299,7 @@ gardées et s'appliqueront à leur pas. Ce que la piste a joué après `tick` n'
 actions sont gardées en une branche abandonnée, que `frame.rollback.replay` rejoue à l'identique
 tant que le pas du rembobinage est dans la fenêtre de retour (A24.1, DEC-270) ; la
 commande reste **destructrice** (classe `destroy`, essai à blanc, relevée ; un agent l'obtient par
-`--grant`, `commandes.md` §3.9.2). Dans un jeu solo, elle n'existe que dans un build qui a
+`--grant`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2). Dans un jeu solo, elle n'existe que dans un build qui a
 l'option `rollback` (un build de développement), sur la piste principale rendue `predicting`
 par `frame.resim.enable` ; un jeu solo livré ne l'a pas.
 
@@ -315,7 +315,7 @@ temps (`frame.time_scale`, qui ne règle que l'heure de départ des pas, §3.3).
 `send`, après la publication : vide en P1, elle n'a aucun nœud (un module absent n'a pas de
 nœud, §3.2) et ne coûte rien. P9 y placera son nœud d'envoi, qui ne joue que tous les k pas
 (`net.send.rate_hz`, son réglage) en lisant les marques de ligne depuis son dernier envoi
-(`ecs.md` §3.13) : un serveur peut simuler à 120 et envoyer à 30, sans rien changer ici.
+(`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.13) : un serveur peut simuler à 120 et envoyer à 30, sans rien changer ici.
 
 **Tout le code des options vit dans `frame-L9`** (pour qu'aucun lot n'appelle ce qui naît après
 lui). Les lots du socle de la boucle ne posent que des **points d'accroche génériques**, qui ne
@@ -325,13 +325,13 @@ savent rien des options et ne coûtent rien quand rien ne s'y branche :
 |-----|------------------|---------------------------|
 | `frame-L1` | le rôle de la piste (`TrackRole`) ; le **groupe** d'une piste (`TrackGroup` : des pistes mises en pause et reprises ensemble, avec un contrôle facultatif avant la reprise) | un champ, vide |
 | `frame-L2` | un **crochet de piste** (`TrackHook`) : avant de lancer un lot de pas, le conducteur lui demande quel graphe de la piste jouer et combien de pas au plus (`LotChoice::Run`), ou « pas encore » (`LotChoice::NotYet { wake_on }`), auquel cas il ne lance rien et redemande à la fin de chaque lot de pas de `wake_on` ; à chaque compilation d'un graphe de la piste, hors de la frame, `frame-L3` lui soumet les descripteurs du graphe (`validate_graph`), et un graphe refusé n'est pas installé ; une piste peut avoir plus de deux graphes | une comparaison à un pointeur nul par lot |
-| `frame-L3` | des **variantes du gabarit**, choisies à la compilation du graphe (`StepVariant`) : une source des actions du nœud 1 (les surfaces, ou une source fournie), des nœuds parallèles placés à côté de la publication, un bilan qui ne décide pas du sommeil, une publication au seul dernier pas d'un lot ; un **crochet de frontière** (`BoundaryHook`) que le nœud 1 appelle avant d'appliquer une action de jeu (il peut la refuser : c'est là que la `PairQueue` réserve sa place), après l'avoir appliquée (copie vers l'autorité, journal des actions), et pour une commande qui change les joueurs d'un monde (la paire la date dans les deux files) ; un **crochet de réglages** au nœud S1 (`SettingsFanout`), appelé quand S1 dépose une version pour la piste (la paire y impose les mêmes valeurs au miroir, au même pas, par `impose` de `reglages.md`) | rien dans un pas : le graphe ordinaire est celui d'aujourd'hui ; une lecture d'un `Option` par action et par version déposée |
+| `frame-L3` | des **variantes du gabarit**, choisies à la compilation du graphe (`StepVariant`) : une source des actions du nœud 1 (les surfaces, ou une source fournie), des nœuds parallèles placés à côté de la publication, un bilan qui ne décide pas du sommeil, une publication au seul dernier pas d'un lot ; un **crochet de frontière** (`BoundaryHook`) que le nœud 1 appelle avant d'appliquer une action de jeu (il peut la refuser : c'est là que la `PairQueue` réserve sa place), après l'avoir appliquée (copie vers l'autorité, journal des actions), et pour une commande qui change les joueurs d'un monde (la paire la date dans les deux files) ; un **crochet de réglages** au nœud S1 (`SettingsFanout`), appelé quand S1 dépose une version pour la piste (la paire y impose les mêmes valeurs au miroir, au même pas, par `impose` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`) | rien dans un pas : le graphe ordinaire est celui d'aujourd'hui ; une lecture d'un `Option` par action et par version déposée |
 | `frame-L6b` | `frame.pause` fixe un pas d'arrêt commun au groupe (le premier pas non planifié de la plus avancée), chaque piste joue jusqu'à lui ; `frame.step` avance tout le groupe ; `frame.resume` reprend tout le groupe depuis le pas commun, après son contrôle (`frame.pairing_out_of_step` s'il refuse) ; `frame.status` dit le rôle et le groupe | un groupe d'une piste : aujourd'hui |
 
 `frame-L9` y branche, sans toucher les fichiers de ces lots, la marche liée (un `TrackHook`), la
 copie des actions et le journal (un `BoundaryHook`), les joueurs au même pas (le même), les
 valeurs imposées (un `SettingsFanout`), la reprise de la paire et son contrôle d'empreintes (un
-`TrackGroup`), les rafales (un `TrackHook` et une `StepVariant`), les nœuds de photo d'`ecs.md`
+`TrackGroup`), les rafales (un `TrackHook` et une `StepVariant`), les nœuds de photo d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
 et le registre des effets ; il possède aussi `EffectOutbox` et ses deux formes, et il **tient le
 `PlayLog` de `commandes-L1`** (le type est à `commandes-L1`, ses instances à `frame-L9`).
 
@@ -339,7 +339,7 @@ et le registre des effets ; il possède aussi `EffectOutbox` et ses deux formes,
 `rollback`, ni clé d'effet) ; une comparaison de pas par action à la frontière, comptée avec la
 porte (`commandes.md` §3.16) ; `bench/session-solo` le vérifie `[à mesurer]`. Le serveur : rien de
 plus qu'une piste par canal. L'hôte apparié : le miroir, la copie des actions, la marche
-liée. Le client : la photo de chaque pas (`ecs.md` §3.17) et les rafales.
+liée. Le client : la photo de chaque pas (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17) et les rafales.
 
 **Ce qui reste à P9 et P9b.** Le transport, le format du fil, le simulateur de réseau, la
 correction des clients distants, l'ajustement de l'horloge du client, le lissage des
@@ -374,12 +374,12 @@ unique de cette section.
 
 - (A23.1) **`frame.pairing.destroy` et `frame.rollback.restore` se déclarent `destroy` avec la confirmation de leur classe.** `frame.pairing.destroy` porte `undo = none` et la marque `no_way_back`, admise parce qu'elle est nommée à l'écart daté du §13 de `commandes.md` (§15.42, point 63) ; son essai à blanc et son résultat disent « ne se défait pas ». Elle ne perd rien quand la paire est restée égale (les empreintes de `frame.pairing.status` le disent) : seul le monde d'un miroir qui a divergé est perdu. `frame.rollback.restore` garde ce qu'il abandonne (A24.1) : `undo = recoverable`, `undone_by = "frame.rollback.replay"`. Lot : `frame-L9` (après `commandes-destruction-annulable`). Essai : `pairing_destroy_equal_loses_nothing` (une paire égale : l'essai à blanc dit « rien de propre au miroir »).
 
-- (A23.2) **La colonne « Destructrice ? » dit le retour de chaque commande qui retire ou remplace** (`commandes.md` [`004-commandes-la-declaration-d-une-commande.md` §3.4.1](../007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md)), sous la définition de `commandes.md` (une seule, celle de l'indice MCP) ; `frame.resim.run`, `frame.resim.disable` et `frame.output.activity.clear` se lisent comme dit en A24.2 ; `frame.output.activity.list` est `observe`, non destructrice.
+- (A23.2) **La colonne « Destructrice ? » dit le retour de chaque commande qui retire ou remplace** (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` [`004-commandes-la-declaration-d-une-commande.md` §3.4.1](../007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md)), sous la définition de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (une seule, celle de l'indice MCP) ; `frame.resim.run`, `frame.resim.disable` et `frame.output.activity.clear` se lisent comme dit en A24.2 ; `frame.output.activity.list` est `observe`, non destructrice.
 
-- (A24.1) (DEC-270 : quand garder de quoi revenir coûte peu, le moteur le garde) **Rembobiner une partie de test garde ce qu'il abandonne, et le rejoue à l'identique.** (a) **Ce qui est gardé** : à `frame.rollback.restore {track, tick}`, les actions de jeu que le journal des actions (`PlayLog`) tenait **après** `tick` ne sont plus effacées : elles passent, avec le pas où la piste les a quittées, dans une **branche abandonnée** de la piste, une seule (la plus récente). (b) **Le retour** : `frame.rollback.replay {track, dry_run?}` (option `rollback`) ramène la piste au pas du rembobinage (le monde, l'horloge et le journal, comme `restore`), puis rejoue les actions de la branche jusqu'au pas où elle avait été quittée, en une rafale (le même chemin que `frame.resim.run`) : le moteur étant déterministe, le monde est celui d'avant le rembobinage (`resim_without_change_is_identity`, §12, le prouve déjà pour un rejeu sans changement). Ce que la piste a joué entre le rembobinage et le rejeu devient à son tour la branche gardée : `replay` de nouveau échange les deux branches. (c) **La borne** : un rejeu n'est possible que si le pas du rembobinage est encore dans la fenêtre de retour (`ecs.rollback.window_ticks@<piste>`, dérivée de `command.play.max_lead_ms`) : au-delà, la branche est rendue, et `replay` est refusé par son nom (`frame.rollback_branch_expired`, avec le plancher de la fenêtre ; sans branche du tout, `frame.rollback_no_branch`) ; le résultat de `restore` le dit alors (`way_back` `{kind: "none", reason}`, `commandes.md` §3.5.2). **Chiffré** : une action garde au plus `PLAY_ARGS_MAX_BYTES` (64) octets d'arguments et son estampille (de l'ordre de 32 octets) ; la branche tient au plus les actions de la fenêtre, `command.play.max_per_tick` × joueurs × pas de la fenêtre : pour un essai solo à 120 pas par seconde, 250 ms de fenêtre (30 pas) et 5 actions par pas au plus, **150 actions, environ 14 Kio** ; au défaut de P1 (64 joueurs), 9 600 actions, environ 900 Kio ; la capacité suit celle du journal (`command.play.pending_capacity`, jusqu'à 1 048 576 actions, environ 100 Mio à sa borne) ; la taille de l'estampille est `[à vérifier au départ de frame-L9]`. (d) **Le réglage** : `frame.rollback.keep_abandoned` (booléen, défaut vrai ; `reasoning` : DEC-270 ; portée projet et session ; pris à `frame.resim.enable`) ; faux, aucune branche, aucune mémoire, et `restore` porte la marque. La place de la branche est réservée avec le journal, à `frame.resim.enable` (la même capacité que le `PlayLog` de la fenêtre) : **aucune allocation** au rembobinage ni au rejeu. (e) **Déclarations** : `frame.rollback.restore` : `destroy`, `undo = recoverable`, `undone_by = "frame.rollback.replay"` (`commandes.md` [`004-commandes-la-declaration-d-une-commande.md` §3.4.1](../007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md)) ; `frame.rollback.replay` : `destroy` (il remplace la branche jouée depuis), `undo = recoverable`, `undone_by = "frame.rollback.replay"` ; tous deux sous la confirmation de leur classe (une partie de test : pas d'accord de plus, DEC-270). Essais (`frame-L9`) : voir §12.
+- (A24.1) (DEC-270 : quand garder de quoi revenir coûte peu, le moteur le garde) **Rembobiner une partie de test garde ce qu'il abandonne, et le rejoue à l'identique.** (a) **Ce qui est gardé** : à `frame.rollback.restore {track, tick}`, les actions de jeu que le journal des actions (`PlayLog`) tenait **après** `tick` ne sont plus effacées : elles passent, avec le pas où la piste les a quittées, dans une **branche abandonnée** de la piste, une seule (la plus récente). (b) **Le retour** : `frame.rollback.replay {track, dry_run?}` (option `rollback`) ramène la piste au pas du rembobinage (le monde, l'horloge et le journal, comme `restore`), puis rejoue les actions de la branche jusqu'au pas où elle avait été quittée, en une rafale (le même chemin que `frame.resim.run`) : le moteur étant déterministe, le monde est celui d'avant le rembobinage (`resim_without_change_is_identity`, §12, le prouve déjà pour un rejeu sans changement). Ce que la piste a joué entre le rembobinage et le rejeu devient à son tour la branche gardée : `replay` de nouveau échange les deux branches. (c) **La borne** : un rejeu n'est possible que si le pas du rembobinage est encore dans la fenêtre de retour (`ecs.rollback.window_ticks@<piste>`, dérivée de `command.play.max_lead_ms`) : au-delà, la branche est rendue, et `replay` est refusé par son nom (`frame.rollback_branch_expired`, avec le plancher de la fenêtre ; sans branche du tout, `frame.rollback_no_branch`) ; le résultat de `restore` le dit alors (`way_back` `{kind: "none", reason}`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.2). **Chiffré** : une action garde au plus `PLAY_ARGS_MAX_BYTES` (64) octets d'arguments et son estampille (de l'ordre de 32 octets) ; la branche tient au plus les actions de la fenêtre, `command.play.max_per_tick` × joueurs × pas de la fenêtre : pour un essai solo à 120 pas par seconde, 250 ms de fenêtre (30 pas) et 5 actions par pas au plus, **150 actions, environ 14 Kio** ; au défaut de P1 (64 joueurs), 9 600 actions, environ 900 Kio ; la capacité suit celle du journal (`command.play.pending_capacity`, jusqu'à 1 048 576 actions, environ 100 Mio à sa borne) ; la taille de l'estampille est `[à vérifier au départ de frame-L9]`. (d) **Le réglage** : `frame.rollback.keep_abandoned` (booléen, défaut vrai ; `reasoning` : DEC-270 ; portée projet et session ; pris à `frame.resim.enable`) ; faux, aucune branche, aucune mémoire, et `restore` porte la marque. La place de la branche est réservée avec le journal, à `frame.resim.enable` (la même capacité que le `PlayLog` de la fenêtre) : **aucune allocation** au rembobinage ni au rejeu. (e) **Déclarations** : `frame.rollback.restore` : `destroy`, `undo = recoverable`, `undone_by = "frame.rollback.replay"` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` [`004-commandes-la-declaration-d-une-commande.md` §3.4.1](../007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md)) ; `frame.rollback.replay` : `destroy` (il remplace la branche jouée depuis), `undo = recoverable`, `undone_by = "frame.rollback.replay"` ; tous deux sous la confirmation de leur classe (une partie de test : pas d'accord de plus, DEC-270). Essais (`frame-L9`) : voir §12.
 
-- (A62.1) **La part de `ecs.rollback.max_bytes`.** `ecs.md` §9 dit la borne « pour tout le processus, partagée à parts égales entre les mondes qui prédisent », recalculée « au lot de service de chaque piste qui prédit » ; le monde n'a aucune donnée globale (`ecs.md` §3.17.1) et ne connaît pas les autres pistes. **`frame-L9` appelle `World::set_rollback_share(bytes)`** (`004-monde-entites-et-composants` 75.9 ; hors d'un pas) : au lot de service de chaque piste qui prédit, quand le nombre de pistes qui prédisent change (`frame.resim.enable`, `frame.resim.disable`, une piste qui naît ou s'arrête) ou quand `ecs.rollback.max_bytes` change, il donne à chaque monde qui prédit `max_bytes / n` ; une piste qui ne prédit pas ne reçoit rien. **Deux lectures par lot** quand rien ne change : le compte des pistes qui prédisent, et la version du réglage `ecs.rollback.max_bytes`. Essai (`frame-L9`) : `rollback_share_split_between_predicting_tracks` — deux pistes qui prédisent reçoivent chacune la moitié ; une troisième qui commence à prédire fait passer chacune au tiers au lot de service suivant ; celle qui s'arrête rend sa part. **Fichiers** : `src/resim/**`
+- (A62.1) **La part de `ecs.rollback.max_bytes`.** `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §9 dit la borne « pour tout le processus, partagée à parts égales entre les mondes qui prédisent », recalculée « au lot de service de chaque piste qui prédit » ; le monde n'a aucune donnée globale (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.1) et ne connaît pas les autres pistes. **`frame-L9` appelle `World::set_rollback_share(bytes)`** (`004-monde-entites-et-composants` 75.9 ; hors d'un pas) : au lot de service de chaque piste qui prédit, quand le nombre de pistes qui prédisent change (`frame.resim.enable`, `frame.resim.disable`, une piste qui naît ou s'arrête) ou quand `ecs.rollback.max_bytes` change, il donne à chaque monde qui prédit `max_bytes / n` ; une piste qui ne prédit pas ne reçoit rien. **Deux lectures par lot** quand rien ne change : le compte des pistes qui prédisent, et la version du réglage `ecs.rollback.max_bytes`. Essai (`frame-L9`) : `rollback_share_split_between_predicting_tracks` — deux pistes qui prédisent reçoivent chacune la moitié ; une troisième qui commence à prédire fait passer chacune au tiers au lot de service suivant ; celle qui s'arrête rend sa part. **Fichiers** : `src/resim/**`
 
-- (A62.2) **L'étalonnage de la photo.** `ecs.md` §3.17.2 choisit, par bloc, la forme ligne ou bloc par une part `p*` étalonnée « au démarrage, à côté de celui de la propagation », sur les workers de frame. Le monde écrit la fonction (`ecs-L10c`, dans `t3dd_ecs::rollback`) ; **la piste l'appelle au même endroit que `t3dd_ecs::spatial::calibrate_propagation`** (`src/conductor/cycle.rs`, hors de l'image, sur les workers de frame), sous l'option `rollback`, et en pose le résultat sur chaque monde qui prédit. Tant que l'appel n'est pas fait, le monde prend la forme ligne partout : le résultat est le même au bit près (`photo_forms_agree`), seul le coût change.
+- (A62.2) **L'étalonnage de la photo.** `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2 choisit, par bloc, la forme ligne ou bloc par une part `p*` étalonnée « au démarrage, à côté de celui de la propagation », sur les workers de frame. Le monde écrit la fonction (`ecs-L10c`, dans `t3dd_ecs::rollback`) ; **la piste l'appelle au même endroit que `t3dd_ecs::spatial::calibrate_propagation`** (`src/conductor/cycle.rs`, hors de l'image, sur les workers de frame), sous l'option `rollback`, et en pose le résultat sur chaque monde qui prédit. Tant que l'appel n'est pas fait, le monde prend la forme ligne partout : le résultat est le même au bit près (`photo_forms_agree`), seul le coût change.
 
 - (A62.5) **L'ordre des frères n'est pas un état simulé** (`004-monde-entites-et-composants` 75.21) : `ecs-L10a` retire `HierarchyLinks` (ordre des frères et numéro de nœud) des empreintes complète et par composant ; **la reprise d'une paire (§3.15) compare donc des empreintes par composant qui ne dépendent plus de l'ordre des frères** : deux mondes qui ne diffèrent que par cet ordre reprennent. `frame-L9` n'a rien à écrire pour cela ; son essai `pair_resumes_only_when_worlds_match` le couvre une fois `ecs-L10a` fusionné.
