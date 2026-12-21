@@ -1685,6 +1685,18 @@ impl ScriptRun {
         Some((track, self.start_of(track)?.saturating_add(at)))
     }
 
+    /// The step the next dated line the main track paces is due at, from the start of that track
+    /// not moved by a pause that ended; `None` before the first line, or when none is left. Read
+    /// once a pause ended alone: nothing allocated.
+    fn next_main_due(&self, registry: &Registry) -> Option<u64> {
+        let at = (self.next..self.script.lines.len()).find_map(|rank| {
+            self.line_step(registry, rank)
+                .filter(|(track, _)| *track == TrackId::MAIN)
+                .map(|(_, at)| at)
+        })?;
+        Some(self.start?.saturating_add(at))
+    }
+
     /// Whether nothing is given now: stopped, or paused on a person or on the end of a job.
     fn paused(&self) -> bool {
         self.stopped.is_some() || self.person.is_some() || self.end_wait.is_some()
@@ -1750,10 +1762,16 @@ impl ScriptRun {
                 at: pace.at,
             }
         };
-        let due = self
-            .next_line_due(registry)
-            .filter(|(on, _)| *on == track)
-            .map(|(_, due)| due);
+        // For a host that holds the main track, the next line that track paces, whatever the
+        // track of the lines before it: none of its lines left falls before `step`, past the
+        // steps a lot out planned (`past_lots_out`), even when the answer came at once.
+        let due = if track == TrackId::MAIN && self.holds_main {
+            self.next_main_due(registry)
+        } else {
+            self.next_line_due(registry)
+                .filter(|(on, _)| *on == track)
+                .map(|(_, due)| due)
+        };
         Some(start.saturating_add(pause.length(step, due)))
     }
 

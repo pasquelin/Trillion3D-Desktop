@@ -7745,9 +7745,14 @@ impl FrameConductor {
             None
         };
         let mut held = false;
-        // A lot that goes whole is past no hold: the next hold the track reaches, even at the
-        // same step for another replay, waits its own `script.hold_max_ms`.
-        if plan.ticks > 0 && cut.is_none() {
+        // A lot planned past no hold, or cut at another step, ends the wait noted: the next hold
+        // the track reaches, even at the same step for another replay, waits its own
+        // `script.hold_max_ms`.
+        if plan.ticks > 0
+            && entry
+                .replay_wait
+                .is_some_and(|wait| cut.is_none_or(|(hold, _)| hold != wait.at))
+        {
             entry.replay_wait = None;
         }
         if let Some((hold, max_ns)) = cut {

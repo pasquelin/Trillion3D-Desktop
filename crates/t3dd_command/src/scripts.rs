@@ -1058,18 +1058,18 @@ pub(crate) fn script_run(
     }
     // A line that waits for a person: the call approved is taken again, with this source.
     state.run.take_approved(registry);
-    // The first turn at its recorded steps, or the turn its pause ended at, holds the main track
-    // at once, before `submit_due` reads its start: no lot plans a step from then on until the
-    // replay holds it further.
-    if state.run.starts_now() {
-        registry.hold_for_replay(state.number, Some(TickIndex(0)));
-    }
     // Read again after the answers: on a track paused, an answer is what makes the line after the
     // pause due, and no step comes to wake this job. The main track and the track that paces the
     // next line are both read: another track has its own pause.
     let steps = |run: &ScriptRun| (run.step_now(registry), run.step_now_of_next_line(registry));
     let mut given_at = steps(&state.run);
     loop {
+        // The first turn at its recorded steps, or a pause that ended by the answers collected,
+        // holds the main track at once, before `submit_due` reads its start: no lot plans a step
+        // from then on until the replay holds it further.
+        if state.run.starts_now() {
+            registry.hold_for_replay(state.number, Some(TickIndex(0)));
+        }
         while state.run.submit_due(registry, given_at.0).is_some() {
             state.unchecked += 1;
         }

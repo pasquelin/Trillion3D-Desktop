@@ -723,3 +723,62 @@ fn a_line_after_a_resume_keeps_its_recorded_step() -> Outcome {
     assert_eq!(applied_steps(report)?, [SET_AT, SET_AT + 1], "{report:?}");
     Ok(())
 }
+
+/// Fixed (test): the steps a lot of the main track planned while the replay waited for the end
+/// of a job.
+const PLANNED_OUT: u32 = 16;
+
+/// The end of a job comes at once, a lot of the main track out planned far past it, and the line
+/// after the end is on another track: the next line of the main track, after it, still falls past
+/// the steps that lot planned, for a host that holds the main track (005-commandes-la-porte-unique-
+/// et-l-enveloppe.md, « La piste principale attend la ligne de son pas »). Fault posed: the pause
+/// counted on the next line alone, of another track → the main start kept, and its line falls on
+/// a step the lot out opens without reading the hold.
+#[test]
+fn the_main_line_after_a_pause_falls_past_the_steps_a_lot_out_planned() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let _other = Track::open(&registry, OTHER)?;
+    let job = r#"{"call":"demo.run","args":{},"track":0,"tick":0}"#;
+    let end = r#"{"job_end":{"of":2,"at":0}}"#;
+    let on_other = set_line(OTHER, 5, GAP);
+    let on_main = set_line(TrackId::MAIN, 6, GAP + 1);
+    let mut run = replay_of(
+        REPLAY_RUN,
+        &[job, end, &on_other, &on_main],
+        crate::endpoint::Grants::interface(),
+    )?
+    .holding_main();
+    // The job starts, held by its runner; the line of its end waits for it: the pause begins.
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    collect_answers(&registry, &mut run);
+    assert!(run.answers_awaited(), "the line of end waits");
+    // A lot leaves while nothing is held, then the job ends at once.
+    let planned = main.tick + u64::from(PLANNED_OUT);
+    assert_eq!(
+        registry.plan_steps(TrackId::MAIN, TickIndex(main.tick), PLANNED_OUT),
+        None
+    );
+    for _ in 0..GAP {
+        runner.finish(&registry);
+        collect_answers(&registry, &mut run);
+        if !run.answers_awaited() {
+            break;
+        }
+        main.step(&registry);
+    }
+    assert!(!run.answers_awaited(), "the end of the job comes");
+    assert!(
+        run.starts_now(),
+        "the turn of the end holds the track first"
+    );
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    let hold = run.main_hold(&registry);
+    assert!(
+        hold.is_some_and(|hold| hold.0 >= planned),
+        "{hold:?} before {planned}"
+    );
+    run.end(&registry);
+    Ok(())
+}
