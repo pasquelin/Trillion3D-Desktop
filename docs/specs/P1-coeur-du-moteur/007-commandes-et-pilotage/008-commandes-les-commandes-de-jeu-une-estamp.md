@@ -18,9 +18,9 @@ le même code ; seule l'origine change.
 |-------|------|-------------|---------|
 | `player` | le joueur pour qui l'action est faite (`PlayerId`, 32 bits, `t3dd_base`, `core.md` §3.12 ; un numéro de joueur n'est jamais réutilisé dans un monde) | **la porte**, d'après la liaison de la source (ci-dessous) ; **jamais l'appelant** : ni le fil `t3dd.link.v1` ni l'appel interne n'ont de champ « joueur ». Un argument peut nommer un autre joueur comme **cible** (donner un objet au joueur 3) ; l'auteur de l'action reste celui de l'estampille | le joueur local 0 |
 | `source` | d'où vient la suite des numéros : la source de l'appel (`InvocationId::source`, §3.15 : une connexion, l'interface), la connexion pour une origine `network`, et pour un rejeu une source **dérivée** `(rejeu, source relevée)` (ci-dessous). **Une copie appariée garde la source d'origine** : le couple `(source, seq)` est le même de bout en bout | la porte | la source de l'appel |
-| `seq` | numéro de l'action **dans sa source**, croissant, toujours présent : avec `source`, il rend chaque action unique, donc l'ordre total et le doublon sûr | à l'**acceptation**, par le thread qui possède la source (un compteur par source, un seul écrivain) pour une source locale ou `link` ; l'émetteur pour une source qui peut renvoyer (un client distant, P9 ; une ligne de script, qui porte le numéro relevé) ; pour un système, son rang dans l'ordre de la clé d'`ecs.md`. Une copie appariée le garde tel quel | posé à l'acceptation |
+| `seq` | numéro de l'action **dans sa source**, croissant, toujours présent : avec `source`, il rend chaque action unique, donc l'ordre total et le doublon sûr | à l'**acceptation**, par le thread qui possède la source (un compteur par source, un seul écrivain) pour une source locale ou `link` ; l'émetteur pour une source qui peut renvoyer (un client distant, P9 ; une ligne de script, qui porte le numéro relevé) ; pour un système, son rang dans l'ordre de la clé d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`. Une copie appariée le garde tel quel | posé à l'acceptation |
 | `target_tick` (seconde passe : `target`, une date sur le pas, le temps d'une séquence, un échantillon audio ou un code temporel ; « Dater sur une autre base », plus bas ; la forme `Tick` garde ce sens) | le pas que l'action vise | l'émetteur s'il le donne (un client qui prédit ou qui retarde ses entrées, P9 ; une ligne de script) ; sinon le premier pas que la piste n'a pas commencé | le pas suivant |
-| `origin` | `local` (interface, appel interne), `link` (outil `t3dd`, agent), `script` (rejeu), `system` (envoyée par un système), `pair_copy` (copie d'une piste appariée du même processus, option `paired-tracks`, `frame.md` §3.15), `network` (**réservée** à P9 : aucune source ne la produit en P1). Un joueur factice de P9b arrive par `network` ou par `link` : il n'a pas d'origine à lui | la porte, d'après le transport | `local`, `link` ou `script` |
+| `origin` | `local` (interface, appel interne), `link` (outil `t3dd`, agent), `script` (rejeu), `system` (envoyée par un système), `pair_copy` (copie d'une piste appariée du même processus, option `paired-tracks`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15), `network` (**réservée** à P9 : aucune source ne la produit en P1). Un joueur factice de P9b arrive par `network` ou par `link` : il n'a pas d'origine à lui | la porte, d'après le transport | `local`, `link` ou `script` |
 | `sub_step` | fraction du pas, sur 16 bits, pour ordonner deux actions d'un même pas à l'instant près (une option que relève l'étude, `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md`) | **réservé** : 0 en P1 ; P9 dira s'il le remplit | 0 |
 
 **Chaque contrôle a une place, et une seule** (§3.5.1) :
@@ -29,7 +29,7 @@ le même code ; seule l'origine change.
 |----|------|-----------------|
 | porte, étape 2 (portée) | une origine `network` n'est admise que pour une commande `input` : toute autre rend `command.not_from_remote` (ce qu'une origine distante pourra lire est à P9, qui le filtre par pertinence) | celui qui lit l'appel, hors de la frame |
 | porte, fin de l'étape 4 (après la validation des arguments) | l'estampille : `player` lu dans la table des liaisons, `source`, `seq` (le compteur de la source, s'il ne vient pas de l'émetteur), `origin`, `target_tick` par défaut ; rien d'autre | idem |
-| nœud 1 du pas, étape (a′) (`frame.md` §3.7, §3.15), après les commandes des systèmes et avant celles des surfaces, **hors du budget** de la frontière (différer une action de jeu selon l'heure ferait dépendre la partie de l'heure, comme pour les commandes des systèmes, §5) | dans l'ordre `(target_tick, player, source, seq)`, **total** (le couple `(source, seq)` est unique ; les numéros d'une source qui repartent à 0 passent après ses derniers, `(at, call)` des changements de joueurs compris : après le tri, une passe sur place, faite seulement quand deux numéros du pas sont à 2³¹ ou plus l'un de l'autre) et qui ne dépend que des estampilles, donc le même dans le monde qui fait foi et dans ses copies : joueur connu (`play.unknown_player`), doublon pour une origine qui peut renvoyer — `network`, `script` — (`unchanged`, avertissement `play.duplicate`), quota du joueur pour ce pas (`play.rate_limited`, compté) ; puis l'exécution | le worker du nœud 1, monde en exclusif |
+| nœud 1 du pas, étape (a′) (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7, §3.15), après les commandes des systèmes et avant celles des surfaces, **hors du budget** de la frontière (différer une action de jeu selon l'heure ferait dépendre la partie de l'heure, comme pour les commandes des systèmes, §5) | dans l'ordre `(target_tick, player, source, seq)`, **total** (le couple `(source, seq)` est unique ; les numéros d'une source qui repartent à 0 passent après ses derniers, `(at, call)` des changements de joueurs compris : après le tri, une passe sur place, faite seulement quand deux numéros du pas sont à 2³¹ ou plus l'un de l'autre) et qui ne dépend que des estampilles, donc le même dans le monde qui fait foi et dans ses copies : joueur connu (`play.unknown_player`), doublon pour une origine qui peut renvoyer — `network`, `script` — (`unchanged`, avertissement `play.duplicate`), quota du joueur pour ce pas (`play.rate_limited`, compté) ; puis l'exécution | le worker du nœud 1, monde en exclusif |
 
 Une action dont le `target_tick` est futur n'entre pas dans le pas : elle attend dans la **table
 des actions datées** de la piste, réservée à la création de la piste
@@ -47,7 +47,7 @@ actions d'un pas sont rangées dans un tampon du monde de la piste, à capacité
 par la clé de l'ordre (`sort_unstable_by_key`, qui n'alloue pas ; la clé étant unique, un tri
 instable donne le même ordre qu'un tri stable) : test `play_order_allocates_nothing`. Les bornes
 du nœud 1 (`command.play.*`, de portée `track`) sont celles **de sa piste** : le nœud 1 de
-`frame.md` les lit dans la version de réglages appliquée au monde, comme le budget de la
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` les lit dans la version de réglages appliquée au monde, comme le budget de la
 frontière, et les passe dans `BoundaryInput::play_limits` (`frame-L3`) ; `Registry::apply_settings`
 ne porte que les réglages globaux (test `play_limits_follow_track_settings`, deux pistes à quotas
 différents).
@@ -67,12 +67,12 @@ moins de 2³¹ est neuf ; les autres sont derrière.
 
 | Donnée | Un seul écrivain | Ce qu'il en fait |
 |--------|------------------|------------------|
-| la table des joueurs d'un monde (`PlayerTable`, dans la ressource `PlayersResource` du monde, `ecs.md` §3.17) | le **nœud 1** de la piste (commandes `play.player.add`, `play.player.remove`, et l'étape (a′)) | ajoute un joueur (le numéro suivant, jamais réutilisé dans ce monde, donc le même au rejeu), en retire un, tient fenêtres et compteurs ; publie la liste des joueurs dans un `SequencedRing` (`core.md`) à chaque changement |
+| la table des joueurs d'un monde (`PlayerTable`, dans la ressource `PlayersResource` du monde, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17) | le **nœud 1** de la piste (commandes `play.player.add`, `play.player.remove`, et l'étape (a′)) | ajoute un joueur (le numéro suivant, jamais réutilisé dans ce monde, donc le même au rejeu), en retire un, tient fenêtres et compteurs ; publie la liste des joueurs dans un `SequencedRing` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) à chaque changement |
 | la table des liaisons (source, piste) → joueur | le **thread qui possède la source** (point d'entrée, interface, lecteur de script), par `play.binding.set` | pose la liaison ; il lit la liste publiée pour refuser tout de suite un joueur inconnu ou retiré (elle peut dater d'un pas : c'est un premier tri, pas la vérité) |
 
 Les liaisons ne sont pas dans le monde : l'autorité d'une paire ne les lit pas, elle prend le
 joueur de l'estampille copiée. Ce qui change les joueurs d'un monde apparié (`play.player.add`,
-`play.player.remove`) s'applique **au même pas dans tous les mondes de la paire** (`frame.md`
+`play.player.remove`) s'applique **au même pas dans tous les mondes de la paire** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 §3.15). Un joueur retiré ne touche pas aux liaisons (elles ont un autre écrivain) : une liaison
 vers lui devient inerte, et chaque action qu'elle porte est refusée au nœud 1 (`play.unknown_player`) ;
 `play.binding.get` le dit (« joueur retiré »). Par défaut, chaque source est liée au joueur
@@ -84,9 +84,9 @@ sa table avant le pas 0 ; un monde du rôle `server` naît sans joueur.
 par `Registry::call` et **toutes** ses étapes : ses octets sont lus et validés comme ceux d'une
 source non sûre, ses droits et ses quotas contrôlés, comme pour un agent par `link` ; il n'y a
 pas de seconde entrée pour le réseau (D12). La **copie appariée** (option `paired-tracks`,
-`frame.md` §3.15) est autre chose : un **raccourci à l'intérieur du processus**, jamais une
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15) est autre chose : un **raccourci à l'intérieur du processus**, jamais une
 porte d'entrée. Le nœud 1 du miroir **réserve** d'abord une place dans la **file appariée** de
-son autorité (`PairQueue` : une voie `SpscRing` de `core.md` par commande `input`, un seul
+son autorité (`PairQueue` : une voie `SpscRing` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` par commande `input`, un seul
 producteur — le nœud 1 du miroir — et un seul consommateur — le nœud 1 de l'autorité —, plus un
 anneau de l'ordre, capacités `command.play.pair_queue_capacity`) ; s'il n'y en a pas, l'action
 est refusée **avant** d'être appliquée (`play.pair_queue_full`, `retryable`, comptée) : elle
@@ -112,13 +112,13 @@ qui garde le raccourci. Aucune donnée venue de l'extérieur du processus n'empr
 raccourci.
 
 **Les commandes des systèmes.** Une commande `input` envoyée par un système
-(`DeferredWriter::send`, `ecs.md` §3.8) porte le joueur réservé `PlayerId::WORLD`, l'origine
+(`DeferredWriter::send`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.8) porte le joueur réservé `PlayerId::WORLD`, l'origine
 `system`, la source réservée `SourceId::SYSTEM`, pour `seq` son rang dans l'ordre de la clé, le
 pas k+1 (celui où elle s'applique) ; elle n'est pas soumise au quota, et son ordre
-reste celui de la clé d'`ecs.md`. Elle n'est **ni copiée vers l'autorité, ni gardée dans le
+reste celui de la clé d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`. Elle n'est **ni copiée vers l'autorité, ni gardée dans le
 journal des actions** (`PlayLog`) : chaque monde la recalcule, puisque ses systèmes la renvoient ;
 dans une resimulation, elle revient par l'étape (a) du nœud 1, que la rafale rejoue
-(`frame.md` §3.15).
+(`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15).
 
 **Le relevé et les scripts.** L'enregistrement fixe du relevé (§3.8.3) garde l'estampille entière
 d'une commande `input`, `source` et `seq` compris ; une ligne de `t3dd.script.v1` porte `player`,
@@ -132,8 +132,8 @@ plusieurs joueurs, en solo, et la rejouer à l'identique, dans un monde seul com
 
 **Défaire une action prédite n'est pas `history.undo`.** `history.undo` défait une édition de
 document (§3.8.2). Une action prédite chez un client, puis corrigée par le monde qui fait foi,
-est défaite par le **retour en arrière du monde** (`ecs.md` §3.17) suivi d'une resimulation qui
-rejoue les actions gardées (`frame.md` §3.15). Les deux mécanismes ne se mêlent pas : une
+est défaite par le **retour en arrière du monde** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17) suivi d'une resimulation qui
+rejoue les actions gardées (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15). Les deux mécanismes ne se mêlent pas : une
 commande `input` est `undo = none`.
 
 **Le gestionnaire** d'une commande `input` reçoit un `PlayCtx` : le monde de la piste (comme
@@ -157,21 +157,21 @@ ni séquenceur, ni audio daté, ni source de code temporel : aucune base n'est i
 actions datées par base reste vide (DEC-101). Ni sérialisation, ni copie vers une autre
 piste, ni doublon cherché (une source locale ne renvoie jamais), ni journal de
 resimulation (ce journal et la file appariée n'existent qu'avec leurs options). Que cela ne se
-mesure pas est vérifié par `bench/session-solo` (`frame.md` §12) : `[à mesurer :
+mesure pas est vérifié par `bench/session-solo` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §12) : `[à mesurer :
 bench/session-solo, partie « porte »]`.
 
 **Dater sur une autre base que le pas** (seconde passe, DEC-181, `etude-usages-hors-jeu.md` §2.1,
 §9.5 ; `etude-audio.md` §4, recommandation 4). Un séquenceur déclenche une action à un instant de
 **sa** ligne de temps ; un son doit partir à l'**échantillon** près ; une régie déclenche sur un
 **code temporel**. Le champ `target_tick` de l'estampille devient `target`, une date à quatre
-formes, toutes à valeurs entières, dont les types viennent de `core.md` (`core-L1`) :
+formes, toutes à valeurs entières, dont les types viennent de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`core-L1`) :
 
 | Forme | Valeur | Qui la convertit en pas | En P1 |
 |-------|--------|-------------------------|-------|
 | `Tick(TickIndex)` | le pas visé : la forme d'aujourd'hui | — | oui |
-| `SequenceTime { sequence: StableId, at: RationalTime }` | un instant de la séquence en ticks entiers à sa cadence rationnelle (`RationalTime` de `core.md`) | la base de temps de la séquence (un `TimeBase` inscrit par son module, P6e) | forme et chemin écrits ; aucune base inscrite, sauf celle de l'hôte de test |
-| `AudioSample { clock: AudioClockId, at: RationalTime }` | un échantillon de l'horloge d'un périphérique audio (DEC-185 : chaque commande sonore se date à l'échantillon ou sur le temps de séquence, l'horloge du périphérique fait foi ; la commande passe au fil audio par la file sans attente `rtrb` du socle, `SpscRing` de `core.md`) : un `RationalTime` dont la cadence est celle de l'appareil (`48000/1`), nom arrêté avec `core.md` §3.13, qui n'ajoute aucun type ; jamais un `u64` nu ; la comparaison exacte à un pas vient du produit croisé de `RationalTime` ; une cadence qui n'est pas celle de l'horloge nommée est refusée (`command.sample_rate_mismatch`) | la base de temps du module audio (P6b), qui garde la correspondance entre son horloge et les pas | idem |
-| `Timecode { source: TimeBaseName, at: Timecode, format: Option<TimecodeFormat> }` | un code temporel, images sautées comprises. `core.md` sépare la valeur (`Timecode` : heures, minutes, secondes, images) de son **format** (`TimecodeFormat { rate, drop_frame }`) : sans format, un code temporel ne désigne aucun instant. Le format vient de la **source nommée** (`source`), comme `SequenceTime` nomme sa séquence et `AudioSample` son horloge : chaque source de codes temporels inscrite (une régie, un générateur de synchronisation, l'horloge d'une séquence) déclare son format en s'inscrivant, et `command.time_base.list` le montre. S'il y a plusieurs sources, la commande en nomme toujours une : il n'y a pas de source par défaut implicite, une date sans source inscrite rend `command.no_time_base`. Le champ `format`, facultatif, sert de vérification : s'il est donné et diffère de celui de la source, la date est refusée (`command.timecode_format_mismatch`), jamais convertie en silence. Un code temporel revient à zéro chaque jour : la source garde le jour qu'elle sert et y place le code (`Timecode::from_index` rend le nombre de jours, `core.md` §4) | la base de temps de la source nommée (`frame.md` §3.16 : une source d'horloge extérieure inscrite comme `TimeBase`, P9c) | idem |
+| `SequenceTime { sequence: StableId, at: RationalTime }` | un instant de la séquence en ticks entiers à sa cadence rationnelle (`RationalTime` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) | la base de temps de la séquence (un `TimeBase` inscrit par son module, P6e) | forme et chemin écrits ; aucune base inscrite, sauf celle de l'hôte de test |
+| `AudioSample { clock: AudioClockId, at: RationalTime }` | un échantillon de l'horloge d'un périphérique audio (DEC-185 : chaque commande sonore se date à l'échantillon ou sur le temps de séquence, l'horloge du périphérique fait foi ; la commande passe au fil audio par la file sans attente `rtrb` du socle, `SpscRing` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) : un `RationalTime` dont la cadence est celle de l'appareil (`48000/1`), nom arrêté avec `core.md` §3.13, qui n'ajoute aucun type ; jamais un `u64` nu ; la comparaison exacte à un pas vient du produit croisé de `RationalTime` ; une cadence qui n'est pas celle de l'horloge nommée est refusée (`command.sample_rate_mismatch`) | la base de temps du module audio (P6b), qui garde la correspondance entre son horloge et les pas | idem |
+| `Timecode { source: TimeBaseName, at: Timecode, format: Option<TimecodeFormat> }` | un code temporel, images sautées comprises. `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` sépare la valeur (`Timecode` : heures, minutes, secondes, images) de son **format** (`TimecodeFormat { rate, drop_frame }`) : sans format, un code temporel ne désigne aucun instant. Le format vient de la **source nommée** (`source`), comme `SequenceTime` nomme sa séquence et `AudioSample` son horloge : chaque source de codes temporels inscrite (une régie, un générateur de synchronisation, l'horloge d'une séquence) déclare son format en s'inscrivant, et `command.time_base.list` le montre. S'il y a plusieurs sources, la commande en nomme toujours une : il n'y a pas de source par défaut implicite, une date sans source inscrite rend `command.no_time_base`. Le champ `format`, facultatif, sert de vérification : s'il est donné et diffère de celui de la source, la date est refusée (`command.timecode_format_mismatch`), jamais convertie en silence. Un code temporel revient à zéro chaque jour : la source garde le jour qu'elle sert et y place le code (`Timecode::from_index` rend le nombre de jours, `core.md` §4) | la base de temps de la source nommée (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 : une source d'horloge extérieure inscrite comme `TimeBase`, P9c) | idem |
 
 Le trait `TimeBase` (dans `t3dd_command`, sans dépendance vers la frame) rend, pour un pas qui
 commence, l'intervalle `[début, fin)` de sa base que ce pas couvre ; le nœud 1, à l'étape (a′),
@@ -193,7 +193,7 @@ L'estampille ne garde pas les noms : la porte, à l'étape 4, résout le nom d'u
 (`TimeBaseIndex`) et un code temporel en un numéro d'image par le format de sa source
 (`Timecode::to_index`), après la vérification du format ; l'estampille range la forme compacte
 `StampTarget` (24 octets, §4), que le relevé et `t3dd.script.v1` écrivent sous la forme nommée,
-relisible sur une autre machine. Esquisse (noms des bases ; `NameKey` de `core.md`) :
+relisible sur une autre machine. Esquisse (noms des bases ; `NameKey` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) :
 
 ```rust
 pub struct TimeBaseName(pub NameKey);   // the name a time base registered under: an audio clock, a timecode source
@@ -211,7 +211,7 @@ pub trait TimeBase: Send + Sync {
 }
 ```
 
-**Jouer un son passe par un événement nommé, jamais par un chemin** (`etude-audio.md`, demande à
+**Jouer un son passe par un événement nommé, jamais par un chemin** (`docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md`, demande à
 ce design ; DEC-185 pour le mélangeur qui les sert). Une commande ou un système qui fait entendre quelque chose nomme un **événement
 sonore** déclaré par le projet (un nom stable, `ui.click`, `weapon.rifle.fire`), que le module
 audio (P6b) relie à ses sons ; aucune commande n'accepte un chemin de fichier audio comme argument
