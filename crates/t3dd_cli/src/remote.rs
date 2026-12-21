@@ -390,6 +390,9 @@ mod tests {
         fn holds_root(&self, root: StorageRoot) -> bool {
             self.files.holds_root(root)
         }
+        fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
+            self.files.link_out_of_project(path)
+        }
     }
 
     /// A file of the terminal is on the disk before it takes its name, and its name after; a
