@@ -69,8 +69,9 @@ use crate::backend::submit::{
     KeptBatch, KeptStale, NativeBatch, PASS_COMMAND_REFUSED, PIPELINE_ON_ANOTHER_OBJECT,
     READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId,
     SKIPPED_CUT_BEFORE_NEXT_TAPE, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
-    SlotRead, SubmitBackend, WaitOutcome, check_apart, check_clear, check_copy_destination, check_copy_source,
-    check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command, misused_command,
+    SlotRead, SubmitBackend, WaitOutcome, check_apart, check_clear, check_copy_destination,
+    check_copy_source, check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command,
+    misused_command,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};

@@ -170,10 +170,14 @@ fn a_half_float_image_is_exported_and_says_what_it_clamped() {
         .flat_map(|channel| to_half(*channel).to_le_bytes())
         .collect();
     let mut leased = lease(&device);
-    let tape = copy_tape(&device, &PassHeader::main(1, leased.pass_region()), |pass| {
-        pass.upload_texels(&halves, texture, extent, TextureFormat::Rgba16Float)
-            .unwrap_or_else(|error| panic!("an upload: {error}"));
-    });
+    let tape = copy_tape(
+        &device,
+        &PassHeader::main(1, leased.pass_region()),
+        |pass| {
+            pass.upload_texels(&halves, texture, extent, TextureFormat::Rgba16Float)
+                .unwrap_or_else(|error| panic!("an upload: {error}"));
+        },
+    );
     let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
     assert!(
         matches!(sent, Ok(BackgroundSubmit::Submitted(_))),

@@ -1057,15 +1057,12 @@ impl SpanStage {
             kernel(SealedKernel::MarkGroups),
         );
         let written = BufferUsage::SHADER_WRITE.with(BufferUsage::COPY_SOURCE);
-        let [copied, marks] = [
-            u64::from(SPAN_WORDS) * 4,
-            FoldedCompute::MARKS_BYTES,
-        ]
-        .map(|bytes| {
-            device
-                .create_buffer(&buffer_desc(bytes, MemoryKind::Device, written), None)
-                .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
-        });
+        let [copied, marks] =
+            [u64::from(SPAN_WORDS) * 4, FoldedCompute::MARKS_BYTES].map(|bytes| {
+                device
+                    .create_buffer(&buffer_desc(bytes, MemoryKind::Device, written), None)
+                    .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
+            });
         let ring = device
             .create_readback_ring(1, u64::from(SPAN_WORDS) * 4)
             .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
@@ -1189,7 +1186,11 @@ fn a_shader_reads_what_the_ring_was_given() {
         });
         let (read, ticket) = stage.read_copied();
         run_tapes(&device, &[&copy, &read], Some(lease));
-        assert_eq!(stage.words(ticket), pattern, "{api:?}: the background region");
+        assert_eq!(
+            stage.words(ticket),
+            pattern,
+            "{api:?}: the background region"
+        );
     }
 }
 
@@ -1308,7 +1309,11 @@ fn a_ring_that_grows_keeps_what_the_images_in_flight_read() {
             });
             let (read, ticket) = stage.read_copied();
             stage.submit_image(0, vec![copy, read]);
-            assert_eq!(stage.words(ticket), after, "{api:?} {growth}: the new buffer");
+            assert_eq!(
+                stage.words(ticket),
+                after,
+                "{api:?} {growth}: the new buffer"
+            );
         }
         assert_eq!(device.upload_ring().switch_refused(), 0, "{api:?}");
     }

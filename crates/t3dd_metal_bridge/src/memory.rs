@@ -1201,7 +1201,8 @@ pub(crate) fn new_view(
             if !buffer.usage.contains(use_needed) {
                 return Err(BridgeError::UsageMismatch);
             }
-            let start = part.map_or(Ok(0), |part| part.check(buffer.bytes).map(|()| part.offset))?;
+            let start =
+                part.map_or(Ok(0), |part| part.check(buffer.bytes).map(|()| part.offset))?;
             let case = table.take(desc.case)?;
             (
                 case,

@@ -3109,11 +3109,7 @@ pub(crate) mod tests {
         let Some(mut opened) = metal3() else {
             return;
         };
-        let named = buffer(
-            &opened.device,
-            MemoryKind::Upload,
-            BufferUsage::SHADER_READ,
-        );
+        let named = buffer(&opened.device, MemoryKind::Upload, BufferUsage::SHADER_READ);
         let texture = target(
             &opened.device,
             TextureUsage::SHADER_READ.with(TextureUsage::RENDER_TARGET),

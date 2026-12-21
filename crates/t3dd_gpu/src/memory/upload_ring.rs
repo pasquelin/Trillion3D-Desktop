@@ -199,7 +199,7 @@ impl RegionFit {
 
 /// Fixed (structure): the sets of cases of the views of the ring: the one in service, and the one
 /// of the buffer that comes or that leaves.
-const VIEW_SETS: usize = 2;
+pub(crate) const VIEW_SETS: usize = 2;
 
 /// One set of cases of the resource table, one per region, and the views of one buffer of the ring
 /// written there.
@@ -1141,8 +1141,8 @@ impl GpuDevice {
     /// it), else of the size a sealed region that refused slices wanted, when it is larger; at the
     /// next one, once that buffer is resident, its views written and the ring switched to it.
     /// Returns whether a shrink stays asked (the ring still larger than the size of the setting),
-    /// whether a buffer the ring left still waits for its return, whether it left at this point, and the bytes a shrink
-    /// done here gave back. Off the frame; a change makes a buffer and retires one, and
+    /// whether a buffer the ring left still waits for its return, whether it left at this point, and
+    /// the bytes a shrink done here gave back. Off the frame; a change makes a buffer and retires one, and
     /// allocates nothing in this layer.
     pub(crate) fn serve_upload_ring(&self, shrink: bool) -> RingServed {
         let ring = &self.objects.upload;
