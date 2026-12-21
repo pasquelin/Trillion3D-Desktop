@@ -573,9 +573,8 @@ impl ImageTapesReport {
     }
 
     /// Says the list taken back, its image given `whole` to the card or not, as the last node of
-    /// an image does: for the tests of another
-    /// crate that play the nodes of an image without those of the card (under the option of the
-    /// tests only, absent otherwise).
+    /// an image does: for the tests of another crate that play the nodes of an image without those
+    /// of the card (under the option of the tests only, absent otherwise).
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn taken_back_for_tests(&self, whole: bool) {
         self.say_taken_back(whole);

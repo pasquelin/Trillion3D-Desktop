@@ -1167,8 +1167,8 @@ impl OutputImage {
 
     /// Whether the pass at `position` failed by `code` for a texture replaced during the image
     /// alone: the card says the object gone, or destroyed and not retired yet, and the pass
-    /// itself touches a current import published again since the plan read it. Any other fault is its own, whatever its owner
-    /// publishes meanwhile.
+    /// itself touches a current import published again since the plan read it. Any other fault is
+    /// its own, whatever its owner publishes meanwhile.
     fn failed_for_a_replacement(&self, position: usize, code: ErrorCode) -> bool {
         let gone = [
             t3dd_gpu::codes::STALE_HANDLE,
