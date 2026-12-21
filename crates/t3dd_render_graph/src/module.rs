@@ -408,4 +408,18 @@ mod tests {
         let (slot, generation) = crate::graphs::RenderGraphs::words(output);
         assert_eq!(event_words(said), [slot, generation, 2, 3, 0, 0]);
     }
+
+    /// `render_graph.form_rejected` says the output, the images lost, then whether a form before
+    /// draws again. Fault seen failing: the last word left zero.
+    #[test]
+    fn form_rejected_says_the_images_then_the_form_before() {
+        let output = crate::graphs_tests::Opened::new(1).id;
+        let said = Said::Rejected {
+            output,
+            lost: 2,
+            form_before: true,
+        };
+        let (slot, generation) = crate::graphs::RenderGraphs::words(output);
+        assert_eq!(event_words(said), [slot, generation, 2, 1, 0, 0]);
+    }
 }

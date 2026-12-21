@@ -317,3 +317,25 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    refusée (R1.5 (a)). La forme de la fenêtre ne tient que deux importations : elle passe. **G6 retient la
    première forme du renderer** (la profondeur est une transitoire), et aucune ligne du plan ne le porte au
    2026-12-21. Les essais de ce lot qui demandent deux formes emploient des importations
+
+**R5.12** **Précisions de réalisation du temps 1** (2026-12-21, écrites avec le code ; la conformité les relit).
+   (a) *Lecture d'une cellule* (R5.1) : les mots s'écrivent entre deux valeurs d'un compte, impaire pendant
+   l'écriture. Une lecture qui trouve une écriture à chaque essai rend une cellule vide pour cette image.
+   (b) *Première entrée* : le premier des passes **qui tournent** à cette image la porte. Elle part d'une
+   disposition indéfinie, même si l'importation entre déjà dans la disposition que la passe demande (une
+   coupure s'ajoute, sa place est réservée). Une API sans disposition n'a pas de première entrée, et garde
+   la bande. Une cellule appartient à une seule sortie. (c) *Cellule vide* (R5.2) : ce qui lit une transitoire
+   qu'une passe sautée aurait écrite est sauté aussi, avec le même mot. Ces sauts sont dans `skipped`, jamais
+   dans l'événement `render_graph.pass_skipped`. (d) *`holds_content`* (R5.3) : une passe éteinte ou non due
+   laisse la réponse à la passe qui écrit l'importation avant elle. (e) *Image perdue* : ce que son plan a noté
+   ne prouve rien ; l'image suivante de la forme enregistre tout. Sans cela, une passe `keeps_output` serait
+   sautée comme inchangée sans avoir jamais atteint la carte. (f) *Pertes comptées* (R5.4, R5.6) :
+   `lost_images` compte de suite `PassFault` et `Interrupted` ; une perte passagère ne compte pas et ne rompt
+   pas la suite ; une image partie, ou une autre forme, la remet à zéro. `OutputOutcome::gives_up` compare ce
+   compte à `render_graph.trial.lost_images` : le réglage a un seul lecteur. (g) *Numéro de forme* : chaque
+   graphe fait en porte un, celui de `graph_before` et celui d'un code repris aussi. (h) *Un seul dépôt* :
+   `take_ready_graph` rend `None` tant que ni `graph_in_force` ni `graph_refused` n'a répondu. (i) *Mots
+   rejetés* : ils sont gardés jusqu'à la contribution suivante, tous, pour qu'une capacité qui change deux
+   fois ne ramène pas une forme rejetée. (j) *Capacité sans borne* (R5.7) : `render_graph.status` montre le plus
+   grand nombre. (k) *Couche graphique* : `ImageTapesReport` gagne `begin_image` et `last` ; `ImageAccess`
+   gagne `same_gate`, que R5.9 demande ; deux aides n'existent que sous l'option des essais

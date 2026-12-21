@@ -1376,7 +1376,7 @@ fn the_output_enters_its_first_image_without_content() {
     window.shown.publish(Some(published(&device)));
     let outcome = OutputOutcome::new(LOST_IMAGES);
     let image = shown_image(&device, &window, ApiFamily::Vulkan, outcome.clone());
-    let mut entry = |image: &OutputImage, left: bool| {
+    let entry = |image: &OutputImage, left: bool| {
         // The same texture given again: its copy records at each image.
         window.shown.publish(window.shown.read());
         open_upload_regions(&device);
