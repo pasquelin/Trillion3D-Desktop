@@ -13,6 +13,7 @@ use t3dd_base::{
 use t3dd_command::InvocationId;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
+use t3dd_profiling::{CpuZone, ZoneSite};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry};
 use t3dd_tasks::{
@@ -1251,6 +1252,10 @@ pub struct FrameConductor {
     /// those a lot of service out is taking out included: free for a birth, whose lot takes them
     /// out first, and never given to a track the host adds (`add_track`).
     vacated: Vec<TrackId>,
+    /// The site of the zone of a cycle, built with the conductor: a site allocates when it is
+    /// built, and no cycle of the steady state allocates on the conductor, the first one included.
+    /// Nothing without instrumentation.
+    cycle_zone: ZoneSite,
 }
 
 /// Fixed (structure): the name of the participant the conductor's thread attaches as, to play
@@ -1853,6 +1858,7 @@ impl FrameConductor {
             removing: 0,
             removed: Vec::with_capacity(settings.tracks_initial),
             vacated: Vec::with_capacity(settings.tracks_initial),
+            cycle_zone: Self::cycle_zone_site(),
         };
         // The hook of end of the lots of steps: a step a failed run leaves is closed
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
@@ -3859,53 +3865,50 @@ impl FrameConductor {
             let Some((case, graph)) = stage.next_graph.take() else {
                 continue;
             };
-            let swap = if desk.cancelled_given_back(case) {
+            if desk.cancelled_given_back(case) {
                 // Let go by its lease, for a graph deposited since: it never draws.
                 drop_graph_apart(scheduler, graph);
-                None
             } else {
-                Some(swap_image_graph(scheduler, stage.graph, graph))
-            };
-            if let Some(GraphSwap::PutOff(graph)) = swap {
-                stage.next_graph = Some((case, graph));
-                self.status.events.graph_swaps_put_off += 1;
-                continue;
+                match swap_image_graph(scheduler, stage.graph, graph) {
+                    GraphSwap::Done => {
+                        let output = t3dd_base::saturated_u16(place);
+                        // Let go by its lease meanwhile: its case is given back, the graph draws
+                        // all the same.
+                        let _ = desk.answer_added(case, output, stage.generation);
+                        stage.graphs_replaced += 1;
+                        self.board.emit(
+                            crate::commands::OUTPUT_GRAPH_REPLACED.name,
+                            [
+                                u64::from(output),
+                                u64::from(stage.generation),
+                                stage.graphs_replaced,
+                                stage.next_image,
+                                0,
+                                0,
+                            ],
+                        );
+                        stage.ask_image(&mut self.resting, self.last_now);
+                    }
+                    GraphSwap::PutOff(graph) => {
+                        stage.next_graph = Some((case, graph));
+                        self.status.events.graph_swaps_put_off += 1;
+                        continue;
+                    }
+                    GraphSwap::Refused(code, graph) => {
+                        desk.answer_refused(case, code);
+                        t3dd_journal::journal!(
+                            warn,
+                            crate::CHANNEL,
+                            "the graph deposited for the output stage {} is refused ({}): the one before goes on drawing",
+                            place,
+                            code.as_str()
+                        );
+                        drop_graph_apart(scheduler, graph);
+                    }
+                }
             }
             self.graphs_waiting = self.graphs_waiting.saturating_sub(1);
             self.touched.stage(place);
-            match swap {
-                Some(GraphSwap::Done) => {
-                    let output = t3dd_base::saturated_u16(place);
-                    // Let go by its lease meanwhile: its case is given back, the graph draws all
-                    // the same.
-                    let _ = desk.answer_added(case, output, stage.generation);
-                    stage.graphs_replaced += 1;
-                    self.board.emit(
-                        crate::commands::OUTPUT_GRAPH_REPLACED.name,
-                        [
-                            u64::from(output),
-                            u64::from(stage.generation),
-                            stage.graphs_replaced,
-                            stage.next_image,
-                            0,
-                            0,
-                        ],
-                    );
-                    stage.ask_image(&mut self.resting, self.last_now);
-                }
-                Some(GraphSwap::Refused(code, graph)) => {
-                    desk.answer_refused(case, code);
-                    t3dd_journal::journal!(
-                        warn,
-                        crate::CHANNEL,
-                        "the graph deposited for the output stage {} is refused ({}): the one before goes on drawing",
-                        place,
-                        code.as_str()
-                    );
-                    drop_graph_apart(scheduler, graph);
-                }
-                Some(GraphSwap::PutOff(_)) | None => {}
-            }
         }
     }
 
@@ -5112,6 +5115,12 @@ impl FrameConductor {
         self.cycle_with(scheduler, services, now, None)
     }
 
+    /// The site of the zone of `cycle_with`. Written beside it: a profiler shows the place where
+    /// a site is written, not the place that enters it.
+    fn cycle_zone_site() -> ZoneSite {
+        t3dd_profiling::zone_site!("frame conductor cycle")
+    }
+
     fn cycle_with(
         &mut self,
         scheduler: &Scheduler,
@@ -5119,7 +5128,7 @@ impl FrameConductor {
         now: Nanos,
         forced: Option<ImageRequest>,
     ) -> Result<CycleReport, FrameError> {
-        let _zone = t3dd_profiling::cpu_zone!("frame conductor cycle");
+        let _zone = CpuZone::enter(self.cycle_zone);
         self.status.tally.cycles += 1;
         self.last_now = now;
         // The requests, read once: the stop, for the loop of a conduct of its own; a
@@ -10142,6 +10151,30 @@ mod tests {
         Ok((scheduler, conductor, board))
     }
 
+    /// A graph put in the desk of `board` for the stage at the place 0, of `generation`, without a
+    /// lease: its case.
+    fn graph_deposited(
+        scheduler: &Scheduler,
+        board: &OutputBoard,
+        generation: u32,
+    ) -> Outcome<u16> {
+        let request = GraphRequest {
+            output: OutputId(0),
+            generation,
+            graph: idle_graph(scheduler, "frame_test.replaced"),
+        };
+        let Ok(case) = board.graphs().deposit(request, board.requests()) else {
+            return Err("the graph came back".into());
+        };
+        Ok(case)
+    }
+
+    /// The answer in the case `case` of the desk of the graphs of `board`, the case given back
+    /// once final.
+    fn graph_answer(board: &OutputBoard, case: u16) -> LeaseHold {
+        board.graphs().read(&mut LeaseHold::Case(case))
+    }
+
     /// A graph deposited for a stage gone never reaches the stage that took its place: refused by
     /// `frame.unknown_output`, the graph of the new stage kept. The request is put in the desk
     /// here: a lease alive keeps its stage, and one dropped cancels its request, so no module ends
@@ -10166,20 +10199,11 @@ mod tests {
             assert_eq!(output, OutputId(0));
             assert_eq!(generation, u32::from(name == "again"));
         }
-        let deposit = |generation: u32| {
-            let request = GraphRequest {
-                output: OutputId(0),
-                generation,
-                graph: idle_graph(&scheduler, "frame_test.replaced"),
-            };
-            board.graphs().deposit(request, board.requests()).ok()
-        };
-        let old = deposit(0).ok_or("the graph of the stage gone came back")?;
+        let old = graph_deposited(&scheduler, &board, 0)?;
         now = now.saturating_add(NanoDuration(1));
         conductor.cycle(&scheduler, &mut NoServices, now)?;
-        let said = |case| board.graphs().read(&mut LeaseHold::Case(case));
         assert_eq!(
-            said(old),
+            graph_answer(&board, old),
             LeaseHold::Refused(super::super::codes::UNKNOWN_OUTPUT)
         );
         assert_eq!(
@@ -10187,11 +10211,40 @@ mod tests {
             Some((0, false)),
             "the graph of the stage that took the place kept"
         );
-        let new = deposit(1).ok_or("the graph of the stage held came back")?;
+        let new = graph_deposited(&scheduler, &board, 1)?;
         now = now.saturating_add(NanoDuration(1));
         conductor.cycle(&scheduler, &mut NoServices, now)?;
-        assert!(matches!(said(new), LeaseHold::Added { .. }));
+        assert!(matches!(graph_answer(&board, new), LeaseHold::Added { .. }));
         assert_eq!(conductor.output_graph_swaps(OutputId(0)), Some((1, false)));
+        Ok(())
+    }
+
+    /// Two graphs of one stage met by the conductor before the lease let the first go: the first
+    /// answered `frame.output_graph_superseded`, the last exchanged, no case kept. The requests
+    /// are put in the desk here: a lease lets its first graph go at once, and the conductor meets
+    /// both only in between (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` F1.9).
+    #[test]
+    fn a_graph_met_with_the_one_after_it_is_superseded() -> Outcome {
+        let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
+        let now = conductor.time();
+        let Ok(_lease) = board.add_stage(unseen_request(&scheduler, "window")?) else {
+            return Err("the request came back".into());
+        };
+        conductor.cycle(&scheduler, &mut NoServices, now)?;
+        let first = graph_deposited(&scheduler, &board, 0)?;
+        let last = graph_deposited(&scheduler, &board, 0)?;
+        let now = now.saturating_add(NanoDuration(1));
+        conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert_eq!(
+            graph_answer(&board, first),
+            LeaseHold::Refused(super::super::codes::OUTPUT_GRAPH_SUPERSEDED)
+        );
+        assert!(matches!(
+            graph_answer(&board, last),
+            LeaseHold::Added { .. }
+        ));
+        assert_eq!(conductor.output_graph_swaps(OutputId(0)), Some((1, false)));
+        assert_eq!(conductor.graph_request_counts().in_flight, 0);
         Ok(())
     }
 

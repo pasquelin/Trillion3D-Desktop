@@ -1,7 +1,7 @@
 # 379 — `frame-rejeu-attend-son-action`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-21)
 - **Ce que c'est** : Boucle d'image : le rejeu attend l'action du pas
 
 ## Contenu
@@ -71,3 +71,7 @@ Les essais des commandes sont dans `crates/t3dd_command/src/tests/replay_hold.rs
 **Contrôles passés** : `tools/check.sh fmt clippy conformity hardcoded` ; `cargo test` de `t3dd_command`, `t3dd_frame` et `t3dd_engine` ; l'essai `declared_names` de `t3dd_editor` ; l'essai `replay` de `examples/p1-simulation` (8 sur 8). Le contrôle complet reste à faire.
 
 **État de l'art.** Deux sources vérifiées le 2026-12-21 sont citées dans `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, ligne 577.
+
+### À la fusion (2026-12-21)
+
+Relecture complète et conformité faites. Contrôle complet des lots réunis du 2026-12-21 (nuit) : toutes les étapes passent ; quatre essais ou listes corrigés à la réunion, puis relancés.

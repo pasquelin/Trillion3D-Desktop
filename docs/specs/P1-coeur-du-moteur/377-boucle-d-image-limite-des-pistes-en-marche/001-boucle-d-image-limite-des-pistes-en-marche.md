@@ -1,7 +1,7 @@
 # 377 — `frame-limite-des-pistes-en-marche`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-21)
 - **Ce que c'est** : Boucle d'image : limite des pistes changée en marche
 
 ## Contenu
@@ -65,3 +65,7 @@ Mise à jour par copie (RCU) : préparer hors du chemin, publier d'un coup, rend
 | (b) | « Quand aucun lot n'est en vol » se lit pour le port d'avant : le port neuf sert dès son retour, le port d'avant reste inscrit jusqu'au retour de son dernier lot. | Sous charge, un instant sans aucun lot en vol peut ne jamais venir : la valeur n'entrerait jamais en vigueur. |
 | (d) | Après un refus du port, récrire la même valeur réessaie (choix du conducteur, issue #71). Le registre redit l'attente d'une valeur récrite pareille qui attend encore son rechargement ; le conducteur commande alors un port. Une valeur en vigueur récrite ne relance rien ; un port déjà commandé pour la même valeur n'est pas commandé deux fois ; le fichier du projet relu sans changement ne relance rien. La réponse reste `Unchanged`, au contraire du texte de l'issue. Le graphe des étapes, qui attend lui aussi des valeurs, se reconstruit une fois de plus pour une valeur récrite pendant sa reconstruction, hors de l'image. | `Unchanged` dit que la valeur n'a pas changé : aucun fichier écrit, aucune version neuve. Un appelant qui lit ce statut reste juste. Le réessai passe par l'attente redite, pas par le statut. Le graphe ne garde pas la valeur de sa recette en vol : il ne peut pas reconnaître une valeur redite. Le coût est une compilation de plus, hors de l'image ; elle réessaie aussi un graphe refusé. Une écriture pareille à chaque lot retarde le nouveau graphe tant qu'elle dure. Dans l'app de référence, réécrire une variable de console à la même valeur relance son effet : la variable ne compare pas la valeur et appelle de nouveau ses rappels de changement. La personne réessaie donc en récrivant la valeur. Trillion3D Desktop garde ce geste, sans relancer ce qui est déjà en vigueur. Un réessai seul, sans écriture, commanderait un port refusé à chaque lot. |
 | (e) | Une limite baissée sous les pistes vivantes n'en retire aucune. Aucune piste ne naît tant qu'il en vit autant que la limite. | Les autres moteurs font ainsi : une limite borne les créations, elle ne détruit rien. |
+
+### À la fusion (2026-12-21)
+
+Relecture complète et conformité faites. Contrôle complet des lots réunis du 2026-12-21 (nuit) : toutes les étapes passent ; quatre essais ou listes corrigés à la réunion, puis relancés.

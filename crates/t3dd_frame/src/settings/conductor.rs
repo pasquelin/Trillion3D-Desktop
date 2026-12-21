@@ -671,7 +671,7 @@ mod tests {
         Reload(ReloadTarget),
     }
 
-    /// The twelve settings the conductor reads when it is made take effect when the host starts,
+    /// The eleven settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
     /// clock of a track, the clock mode and the most tracks take effect as the §9 says, by the
     /// resources the loop reloads, and the share a trim keeps at the next trim.

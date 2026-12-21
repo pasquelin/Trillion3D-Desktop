@@ -252,6 +252,10 @@ a que des passages de propriété.
 
 **Budget en régime établi** : 0 allocation du tas (C-2), y compris en pause, pas-à-pas, sommeil,
 réveil, service sans module à installer ; 0 verrou ; aucune I/O.
+Pour le conducteur, le premier cycle compte aussi, même dans un build instrumenté. Un site de zone
+de profilage alloue une fois, quand il est construit : le conducteur construit le sien à sa
+création. Les zones des tâches, des systèmes et des parcours construisent le leur à leur premier
+passage, dans un build instrumenté seulement : c'est l'échauffement que C-2 admet.
 
 **Ce que coûtent les passages** (seuils proposés, machine de mesure, `bench/frame-pipeline`) :
 

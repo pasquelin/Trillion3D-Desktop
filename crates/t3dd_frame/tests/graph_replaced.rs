@@ -11,35 +11,35 @@
 )]
 mod l2_common;
 
+#[path = "l2_common/board.rs"]
+mod board;
+
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{Lift, TEST_MODULE, allocations_of, held_while, name_key};
+use t3dd_base::test_support::{Lift, allocations_of, held_while};
 use t3dd_base::{HasErrorCode, NanoDuration, Nanos, Rate};
-use t3dd_command::test_support::{listen, result_at_once, test_registry};
-use t3dd_command::{Registry, SourceId};
+use t3dd_command::Registry;
 use t3dd_frame::clock::StepMode;
-use t3dd_frame::commands::{FRAME_SET, FrameStatus, FrameStatusCommand, StatusBoard};
 use t3dd_frame::conductor::{
-    ConductorDrive, FrameConductor, FrameSettings, GraphState, ImageReport, ImageRequest, LotKind,
-    NoServices, OutputBoard, OutputId, OutputStage, ParkWaiter, StageLease, StageRequest,
-    StageState, WakeHandle, codes,
+    ConductorDrive, FrameSettings, GraphState, ImageReport, ImageRequest, LotKind, OutputBoard,
+    OutputId, OutputStage, StageLease, WakeHandle, codes,
 };
 use t3dd_frame::settings::{FrameOutputSettings, OutputBoardSettings};
 use t3dd_frame::test_support::OnDemandStage;
 use t3dd_settings::PublishedCopies;
-use t3dd_tasks::test_support::{
-    WorkerRole, bound, current_worker_role, exclusive_node, install_bound, reserved_slot,
-};
+use t3dd_tasks::test_support::{WorkerRole, current_worker_role, install_bound, reserved_slot};
 use t3dd_tasks::{
-    AttachedRole, Band, BoundGraph, CoreOccupancy, ExclusiveOutcome, GraphSpec, InstallRefused,
-    Scheduler, SchedulerConfig, TaskTraits, graph_codes,
+    Band, BoundGraph, ExclusiveOutcome, InstallRefused, Scheduler, TaskTraits, graph_codes,
 };
 
+use board::{
+    added, asked, board_rig, close, deposit, events_of, events_sent, gone_thread, held_service,
+    payloads_of, quiet_graph, status, unplaced_graph, watched,
+};
 use l2_common::{
-    ImageProbe, MS, Probe, Rig, config, graph_of, image_graph, images_made, start_scheduler,
-    wait_for, wakes, within,
+    ImageProbe, MS, Probe, Rig, config, graph_of, image_graph, images_made, wait_for, within,
 };
 
 /// The bound of the graphs retired of the scheduler of the test that fills their list: enough for
@@ -115,18 +115,9 @@ fn stage_added(
     graph: BoundGraph,
     now: Nanos,
 ) -> (StageLease, OutputId) {
-    let request = StageRequest {
-        name: name_key(name),
-        stage: Box::new(stage),
-        graph,
-    };
-    let Ok(mut lease) = rig.conductor.output_board().add_stage(request) else {
-        panic!("the request of {name} came back");
-    };
+    let mut lease = deposit(&rig.conductor.output_board(), asked(name, stage, graph));
     rig.settle(now);
-    let StageState::Added { output, .. } = lease.state() else {
-        panic!("the stage {name} was not added");
-    };
+    let (output, _) = added(&mut lease);
     (lease, output)
 }
 
@@ -160,61 +151,12 @@ fn after(start: Nanos, n: u64) -> Nanos {
     start.saturating_add(NanoDuration(n * MS))
 }
 
-/// A rig on a board of `settings`, its scheduler of `config`: the board made before the conductor,
-/// as a host makes it.
-fn rig_on(config: &SchedulerConfig, settings: &OutputBoardSettings) -> Rig {
-    let scheduler = start_scheduler(config);
-    let handle = WakeHandle::of_current_thread();
-    let board = OutputBoard::new(handle.clone(), scheduler.clock(), 1, settings);
-    let attached = scheduler
-        .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
-        .unwrap_or_else(|error| panic!("the conductor was not attached: {error}"));
-    let frame = FrameSettings::default();
-    let waiter = ParkWaiter::woken_by(
-        handle,
-        scheduler.clock(),
-        NanoDuration(0),
-        wakes(frame.wait_precision_window),
-    );
-    let conductor = FrameConductor::with_output_board(
-        &frame,
-        Box::new(waiter),
-        attached,
-        &scheduler,
-        ConductorDrive::Owned,
-        board,
-    )
-    .unwrap_or_else(|error| panic!("the conductor did not start: {error}"));
-    Rig {
-        conductor,
-        scheduler,
-        services: NoServices,
-    }
-}
-
 /// The settings of a board that holds one graph in flight.
 fn one_graph() -> OutputBoardSettings {
     OutputBoardSettings {
         graph_requests_max: 1,
         ..OutputBoardSettings::default()
     }
-}
-
-/// The registry of the commands `frame.*`, the board of the state of the conductor of `rig` read
-/// by it.
-fn watched(rig: &mut Rig) -> Registry {
-    let (status, reader) = StatusBoard::new();
-    rig.conductor.set_status_board(Some(Box::new(status)));
-    test_registry(
-        &[&FRAME_SET],
-        vec![Box::new(reader), Box::new(rig.conductor.output_board())],
-    )
-    .unwrap_or_else(|said| panic!("{said}"))
-}
-
-/// What `frame.status` answers now.
-fn status(registry: &Registry) -> FrameStatus {
-    result_at_once(registry, FrameStatusCommand::NAME, "{}")
 }
 
 /// The graphs of `frame.status`: refused, cancelled, in flight, their bound.
@@ -281,19 +223,16 @@ fn replace_allocates_nothing_on_the_image() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let board = rig.conductor.output_board();
-        let events = Arc::new(
-            test_registry(&[&FRAME_SET], Vec::new()).unwrap_or_else(|said| panic!("{said}")),
-        );
-        assert!(board.send_events_to(Arc::clone(&events)));
+        let _events = events_sent(&board);
         let start = rig.conductor.time();
         let quiet = |name| graph_of(&rig.scheduler, name, |_, _| Ok(ExclusiveOutcome::Finish));
         // The names of the nodes of both graphs are of this test alone: new to the process.
-        let graphs = [
-            quiet("test.replaced.first"),
-            quiet("test.replaced.warm"),
-            quiet("test.replaced.fresh"),
-        ];
-        let [first, warm, fresh] = graphs;
+        let [first, warm, fresh] = [
+            "test.replaced.first",
+            "test.replaced.warm",
+            "test.replaced.fresh",
+        ]
+        .map(quiet);
         let (mut lease, output) =
             stage_added(&mut rig, "window", OnDemandStage::new(), first, start);
         // Warmed: images, and one exchange.
@@ -325,13 +264,7 @@ fn a_graph_is_taken_at_the_return_of_the_main_lot() {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let board = rig.conductor.output_board();
         let held = Arc::new(AtomicBool::new(false));
-        let service = {
-            let held = Arc::clone(&held);
-            graph_of(&rig.scheduler, "test.held_service", move |_, _| {
-                held_while(&held);
-                Ok(ExclusiveOutcome::Finish)
-            })
-        };
+        let service = held_service(&rig.scheduler, &held);
         let track = rig.add_track_with(
             l2_common::spec("replaced.main", Rate::whole(120), StepMode::Fixed, true),
             &Arc::new(Probe::default()),
@@ -431,7 +364,7 @@ fn the_last_of_two_graphs_wins() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let board = rig.conductor.output_board();
-        let registry = watched(&mut rig);
+        let registry = watched(&mut rig, &board);
         let start = rig.conductor.time();
         let (old, graph) = probed(&rig.scheduler);
         let (mut lease, output) =
@@ -470,6 +403,63 @@ fn the_last_of_two_graphs_wins() {
 }
 
 #[test]
+fn a_graph_taken_then_let_go_never_draws() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let board = rig.conductor.output_board();
+        let registry = watched(&mut rig, &board);
+        let held = Arc::new(AtomicBool::new(false));
+        let service = held_service(&rig.scheduler, &held);
+        let track = rig.add_track_with(
+            l2_common::spec("replaced.let_go", Rate::whole(120), StepMode::Fixed, true),
+            &Arc::new(Probe::default()),
+            service,
+            Vec::new(),
+        );
+        let start = rig.conductor.time();
+        let (old, graph) = probed(&rig.scheduler);
+        let (mut lease, output) =
+            stage_added(&mut rig, "window", OnDemandStage::new(), graph, start);
+        // The first taken by the conductor, waiting for the image out.
+        let image = image_held(&mut rig, output, &old, after(start, 1));
+        let (first, graph) = probed(&rig.scheduler);
+        replace(&board, &lease, graph);
+        rig.cycle(after(start, 2));
+        assert!(status(&registry).outputs[0].place.graph_waiting, "taken");
+        // The second deposited while the main lot is out: it stays in the queue, the first let go.
+        let release = Lift::holding(&held);
+        rig.ask_service(track);
+        rig.cycle(after(start, 3));
+        assert_eq!(
+            rig.conductor.in_flight(),
+            2,
+            "the image and the lot of service out"
+        );
+        let (second, graph) = probed(&rig.scheduler);
+        replace(&board, &lease, graph);
+        drop(image);
+        wait_for("the image home", || rig.conductor.lots_back() > 0);
+        rig.conductor.image_requests().request(output);
+        rig.cycle(after(start, 4));
+        wait_for("an image after", || {
+            old.images_count() == 2 || first.images_count() > 0
+        });
+        assert_eq!(first.images_count(), 0, "let go, it never draws");
+        assert_eq!(lease.graph_state(), GraphState::Waiting, "the second waits");
+        drop(release);
+        rig.settle(after(start, 5));
+        assert_eq!(lease.graph_state(), GraphState::InForce);
+        assert_eq!((first.images_count(), second.images_count()), (0, 1));
+        rig.cycle(after(start, 6));
+        assert_eq!(
+            graph_requests(&registry),
+            (0, 1, 0, OutputBoardSettings::default().graph_requests_max),
+            "one let go, no case lost"
+        );
+    });
+}
+
+#[test]
 fn a_refused_graph_leaves_the_one_before() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
@@ -479,30 +469,13 @@ fn a_refused_graph_leaves_the_one_before() {
         let (mut lease, output) =
             stage_added(&mut rig, "window", OnDemandStage::new(), graph, start);
         // A node bound to an attached thread that left: refused at its installation.
-        let gone = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    rig.scheduler
-                        .attach_current_thread(
-                            AttachedRole::Participant("test.gone"),
-                            CoreOccupancy::Sleeping,
-                        )
-                        .ok()
-                        .and_then(|attached| attached.id())
-                })
-                .join()
-        });
-        let Ok(Some(gone)) = gone else {
-            panic!("an attached thread had a place");
-        };
+        let gone = gone_thread(&rig.scheduler);
         let kept = Arc::new(());
         let held = Arc::clone(&kept);
-        let mut node = exclusive_node("test.unplaced", TEST_MODULE, move |_, _| {
+        let refused = unplaced_graph(&rig.scheduler, gone, move |_, _| {
             let _ = &held;
             Ok(ExclusiveOutcome::Finish)
         });
-        node.affinity = Some(gone);
-        let refused = bound(&rig.scheduler, GraphSpec::new("test.unplaced", vec![node]));
         replace(&board, &lease, refused);
         rig.settle(after(start, 1));
         assert_eq!(
@@ -522,8 +495,11 @@ fn a_graph_put_off_is_tried_again_at_rest() {
     within(|| {
         let mut config = config(2, None);
         config.graph.graphs_limit = RETIRED_MOST;
-        let mut rig = rig_on(&config, &OutputBoardSettings::default());
-        let board = rig.conductor.output_board();
+        let (mut rig, board) = board_rig(
+            &config,
+            &OutputBoardSettings::default(),
+            ConductorDrive::Owned,
+        );
         let start = rig.conductor.time();
         let (old, graph) = probed(&rig.scheduler);
         let (mut lease, output) =
@@ -546,12 +522,12 @@ fn a_graph_put_off_is_tried_again_at_rest() {
             busy.load(Ordering::Acquire)
         });
         let spare = reserved_slot(&rig.scheduler);
-        install_bound(&rig.scheduler, spare, graph_holding(&rig.scheduler, ()));
+        install_bound(&rig.scheduler, spare, quiet_graph(&rig.scheduler));
         let mut full = false;
         for _ in 0..=RETIRED_MOST {
             full = match rig
                 .scheduler
-                .install_graph(spare, graph_holding(&rig.scheduler, ()))
+                .install_graph(spare, quiet_graph(&rig.scheduler))
             {
                 Ok(()) => false,
                 Err(InstallRefused { error, .. }) => {
@@ -597,9 +573,8 @@ fn a_graph_put_off_is_tried_again_at_rest() {
 fn a_failed_image_of_a_new_graph_keeps_it_until_the_module_replaces_it() {
     within(|| {
         // One graph in flight: a case not given back refuses the second deposit.
-        let mut rig = rig_on(&config(2, None), &one_graph());
-        let board = rig.conductor.output_board();
-        let registry = watched(&mut rig);
+        let (mut rig, board) = board_rig(&config(2, None), &one_graph(), ConductorDrive::Owned);
+        let registry = watched(&mut rig, &board);
         let start = rig.conductor.time();
         let (old, graph) = probed(&rig.scheduler);
         let (mut lease, output) =
@@ -625,14 +600,51 @@ fn a_failed_image_of_a_new_graph_keeps_it_until_the_module_replaces_it() {
 }
 
 #[test]
+fn a_deposit_gives_back_the_answer_not_read() {
+    within(|| {
+        // One graph in flight: the case of the answer not read is the only one.
+        let (mut rig, board) = board_rig(&config(2, None), &one_graph(), ConductorDrive::Owned);
+        let registry = watched(&mut rig, &board);
+        let start = rig.conductor.time();
+        let graph = quiet_graph(&rig.scheduler);
+        let (mut lease, _) = stage_added(&mut rig, "window", OnDemandStage::new(), graph, start);
+        replace(&board, &lease, quiet_graph(&rig.scheduler));
+        rig.settle(after(start, 1));
+        assert_eq!(
+            graph_requests(&registry),
+            (0, 0, 1, 1),
+            "answered, not read"
+        );
+        let (last, graph) = probed(&rig.scheduler);
+        replace(&board, &lease, graph);
+        rig.settle(after(start, 2));
+        assert_eq!(lease.graph_state(), GraphState::InForce);
+        assert_eq!(last.images_count(), 1, "the graph deposited last draws");
+        rig.cycle(after(start, 3));
+        assert_eq!(graph_requests(&registry), (0, 0, 0, 1), "no case lost");
+        // A graph that waits keeps its case: the one after comes back, and it goes on waiting.
+        replace(&board, &lease, quiet_graph(&rig.scheduler));
+        assert!(
+            board
+                .replace_graph(&lease, quiet_graph(&rig.scheduler))
+                .is_err()
+        );
+        rig.settle(after(start, 4));
+        assert_eq!(lease.graph_state(), GraphState::InForce);
+        rig.cycle(after(start, 5));
+        assert_eq!(graph_requests(&registry), (1, 0, 0, 1), "none let go");
+    });
+}
+
+#[test]
 fn a_dropped_lease_lets_its_graph_go() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let board = rig.conductor.output_board();
-        let registry = watched(&mut rig);
+        let registry = watched(&mut rig, &board);
         let start = rig.conductor.time();
         // In the queue.
-        let (_, graph) = probed(&rig.scheduler);
+        let graph = quiet_graph(&rig.scheduler);
         let (lease, _) = stage_added(&mut rig, "queued", OnDemandStage::new(), graph, start);
         let queued = Arc::new(());
         replace(
@@ -689,27 +701,26 @@ fn a_closed_conductor_refuses_the_graphs_that_wait() {
             let (old, graph) = probed(&rig.scheduler);
             let (mut taken, output) =
                 stage_added(&mut rig, "taken", OnDemandStage::new(), graph, start);
-            let (_, graph) = probed(&rig.scheduler);
+            let graph = quiet_graph(&rig.scheduler);
             let (mut queued, _) =
                 stage_added(&mut rig, "queued", OnDemandStage::new(), graph, start);
             let held = image_held(&mut rig, output, &old, after(start, 1));
-            replace(&board, &taken, graph_holding(&rig.scheduler, ()));
+            replace(&board, &taken, quiet_graph(&rig.scheduler));
             rig.cycle(after(start, 2));
-            replace(&board, &queued, graph_holding(&rig.scheduler, ()));
+            replace(&board, &queued, quiet_graph(&rig.scheduler));
             drop(held);
-            let late = graph_holding(&rig.scheduler, ());
-            let Rig {
-                conductor,
-                scheduler,
-                mut services,
-            } = rig;
-            if closed {
-                let _ = conductor
-                    .close(&scheduler, &mut services)
-                    .unwrap_or_else(|error| panic!("{error}"));
+            let late = quiet_graph(&rig.scheduler);
+            let _scheduler = if closed {
+                close(rig).1
             } else {
+                let Rig {
+                    conductor,
+                    scheduler,
+                    ..
+                } = rig;
                 drop(conductor);
-            }
+                scheduler
+            };
             let refused = GraphState::Refused(codes::CONDUCTOR_CLOSED);
             assert_eq!(taken.graph_state(), refused, "taken, closed: {closed}");
             assert_eq!(
@@ -728,16 +739,14 @@ fn a_closed_conductor_refuses_the_graphs_that_wait() {
 #[test]
 fn a_full_desk_gives_the_graph_back() {
     within(|| {
-        let mut rig = rig_on(&config(2, None), &one_graph());
-        let board = rig.conductor.output_board();
-        let registry = watched(&mut rig);
+        let (mut rig, board) = board_rig(&config(2, None), &one_graph(), ConductorDrive::Owned);
+        let registry = watched(&mut rig, &board);
         let start = rig.conductor.time();
-        let quiet = |rig: &Rig| graph_holding(&rig.scheduler, ());
-        let graph = quiet(&rig);
+        let graph = quiet_graph(&rig.scheduler);
         let (mut first, _) = stage_added(&mut rig, "first", OnDemandStage::new(), graph, start);
-        let graph = quiet(&rig);
+        let graph = quiet_graph(&rig.scheduler);
         let (mut second, _) = stage_added(&mut rig, "second", OnDemandStage::new(), graph, start);
-        replace(&board, &first, quiet(&rig));
+        replace(&board, &first, quiet_graph(&rig.scheduler));
         let (probe, graph) = probed(&rig.scheduler);
         let Err(graph) = board.replace_graph(&second, graph) else {
             panic!("a second graph in flight passed the bound of one");
@@ -756,22 +765,24 @@ fn a_full_desk_gives_the_graph_back() {
         assert_eq!(second.graph_state(), GraphState::InForce);
         assert_eq!(probe.images_count(), 1);
         // A stage not added yet, and a lease of another board: the graph comes back, counted.
-        let request = StageRequest {
-            name: name_key("third"),
-            stage: Box::new(OnDemandStage::new()),
-            graph: quiet(&rig),
-        };
-        let Ok(third) = board.add_stage(request) else {
-            panic!("the request of a stage came back");
-        };
-        assert!(board.replace_graph(&third, quiet(&rig)).is_err());
+        let graph = quiet_graph(&rig.scheduler);
+        let third = deposit(&board, asked("third", OnDemandStage::new(), graph));
+        assert!(
+            board
+                .replace_graph(&third, quiet_graph(&rig.scheduler))
+                .is_err()
+        );
         let other = OutputBoard::new(
             WakeHandle::of_current_thread(),
             rig.scheduler.clock(),
             1,
             &OutputBoardSettings::default(),
         );
-        assert!(other.replace_graph(&first, quiet(&rig)).is_err());
+        assert!(
+            other
+                .replace_graph(&first, quiet_graph(&rig.scheduler))
+                .is_err()
+        );
         rig.settle(after(start, 3));
         assert_eq!(graph_requests(&registry), (2, 0, 0, 1));
     });
@@ -794,7 +805,7 @@ fn the_graph_replaced_falls_off_the_conductor() {
             stage_added(&mut rig, "window", OnDemandStage::new(), graph, start);
         // Drawn once: the workers of the frame hold it in their caches.
         draw(&mut rig, output, after(start, 1));
-        replace(&board, &lease, graph_holding(&rig.scheduler, ()));
+        replace(&board, &lease, quiet_graph(&rig.scheduler));
         rig.settle(after(start, 2));
         assert_eq!(lease.graph_state(), GraphState::InForce);
         wait_for("the graph replaced fell", || on.locked().is_some());
@@ -811,22 +822,11 @@ fn a_replaced_graph_is_said() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let board = rig.conductor.output_board();
-        let registry = watched(&mut rig);
-        let events = Arc::new(
-            test_registry(&[&FRAME_SET], Vec::new()).unwrap_or_else(|said| panic!("{said}")),
-        );
-        assert!(board.send_events_to(Arc::clone(&events)));
-        let (topics, mut sorter) =
-            listen(&events, &["frame.output_graph_replaced"], SourceId::live(7))
-                .unwrap_or_else(|said| panic!("{said}"));
-        let mut said = || -> Vec<t3dd_command::EventPayload> {
+        let registry = watched(&mut rig, &board);
+        let (events, topics, mut sorter) = events_of(&board, &["frame.output_graph_replaced"]);
+        let mut said = || {
             events.sort_events(&mut sorter);
-            events
-                .read_events(&topics, 0, usize::MAX)
-                .events
-                .iter()
-                .map(|event| event.payload)
-                .collect()
+            payloads_of(&events, &topics)
         };
         // What `frame.status` says of the one stage: its exchanges, a graph that waits.
         let exchanges = || {
