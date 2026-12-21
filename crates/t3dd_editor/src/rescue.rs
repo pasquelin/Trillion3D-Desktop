@@ -272,9 +272,14 @@ pub(crate) fn remove_as_read(copy: &Path, mark: &Mark) -> Result<(), String> {
         Err(error) => return Err(format!("{}: {error}", copy.display())),
     }
     remove_copy(copy)?;
-    // One that stays is an empty file no search reads.
-    let _ = std::fs::remove_file(with_end(copy, LOCK_AFTER));
+    remove_lock_left(copy);
     Ok(())
+}
+
+/// Removes the file of the lock a want of locks left beside `copy`, gone. One that stays is an empty
+/// file no search reads.
+fn remove_lock_left(copy: &Path) {
+    let _ = std::fs::remove_file(with_end(copy, LOCK_AFTER));
 }
 
 /// Removes the copy at `copy`; one already gone is no error.
@@ -322,28 +327,29 @@ enum Taken {
     Unkept(String),
 }
 
-/// The locks of the copies of one search, all in one folder, so on one disk: whether that disk
-/// keeps locks, once one of them said it.
+/// The locks of the copies of one search, all in one folder, so on one disk.
 struct Locks<'a> {
     take: &'a mut TakeLock<'a>,
     /// Waits before a lock is asked again.
     rest: &'a mut dyn FnMut(Duration),
-    bounds: Bounds,
-    kept: Option<bool>,
+    pause: Duration,
+    /// The waits left to the whole search, whatever its copies.
+    waits_left: u32,
+    /// Whether the disk gave a lock, or held another editor's: it keeps locks.
+    kept: bool,
 }
 
 impl Locks<'_> {
     /// The lock of the copy at `copy`. A want of locks that may pass
-    /// (`t3dd_base::lock_want_may_pass`) is asked again, after a rest, within the bound of the
-    /// takings; past it, the disk is taken for one that keeps no lock, and no other copy waits. But
-    /// a disk that already gave a lock, or held another editor's, keeps them: the want is then told
-    /// as an error, as the copy may be another editor's.
+    /// (`t3dd_base::lock_want_may_pass`) is asked again, after a rest, within the waits left to the
+    /// search; past them, the disk is taken for one that keeps no lock. But a disk that already
+    /// gave a lock, or held another editor's, keeps them: the want is then told as an error, as the
+    /// copy may be another editor's.
     fn of(&mut self, copy: &Path) -> std::io::Result<Taken> {
-        let mut tries = 1;
         loop {
             let error = match Held::take(copy, self.take) {
                 Ok(held) => {
-                    self.kept = Some(true);
+                    self.kept = true;
                     return Ok(held.map_or(Taken::Others, Taken::Held));
                 }
                 Err(error) => error,
@@ -351,29 +357,25 @@ impl Locks<'_> {
             if !t3dd_base::keeps_no_lock(&error) {
                 return Err(error);
             }
-            if t3dd_base::lock_want_may_pass(&error)
-                && self.kept != Some(false)
-                && tries < self.bounds.lock_tries
-            {
-                tries += 1;
-                (self.rest)(self.bounds.lock_pause);
+            if t3dd_base::lock_want_may_pass(&error) && self.waits_left > 0 {
+                self.waits_left -= 1;
+                (self.rest)(self.pause);
                 continue;
             }
-            if self.kept == Some(true) {
+            if self.kept {
                 return Err(std::io::Error::other(format!(
-                    "{error}: the disk keeps locks, and gave none within {tries} takings \
-                     (editor.lock_tries_most, editor.lock_pause_ms)"
+                    "{error}: the disk keeps locks, and gave none within the takings of this \
+                     search (editor.lock_tries_most, editor.lock_pause_ms)"
                 )));
             }
-            self.kept = Some(false);
             return Ok(Taken::Unkept(error.to_string()));
         }
     }
 }
 
-/// The bounds of a search for a copy: the most bytes of the scene of one, the most takings of the
-/// lock of each (`editor.lock_tries_most`), and the wait before a lock the system had none to give
-/// for is asked again (`editor.lock_pause_ms`).
+/// The bounds of a search for a copy: the most bytes of the scene of one; the most takings
+/// (`editor.lock_tries_most`) of a lock removed under them, and of the locks of the whole search when
+/// the system has none to give; the wait before each of these (`editor.lock_pause_ms`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Bounds {
     pub(crate) most_bytes: u64,
@@ -391,9 +393,9 @@ pub(crate) struct Found {
 }
 
 /// The newest copy of a scene of `project` in `folder` that no other editor holds, within `bounds`,
-/// a want of locks that may pass waited for ([`Locks::of`]), off the images. A copy damaged is put aside, never offered; one whose lock the
-/// system did not let be taken is told, never offered; one that holds what the file of its scene
-/// holds is removed, nothing being lost. On a disk that keeps no lock, a copy is read without its
+/// a want of locks that may pass waited for ([`Locks::of`]), off the images. A copy damaged is put
+/// aside, never offered; one whose lock the system did not let be taken is told, never offered; one
+/// that holds what the file of its scene holds is removed, nothing being lost. On a disk that keeps no lock, a copy is read without its
 /// lock, removed as well when nothing is lost, else offered without it ([`Offer::unlocked`]):
 /// losing the work is worse than a question asked twice (point 6 of the rescue copy,
 /// `018-editeur-calibreur-et-document-de-scene.md`).
@@ -417,8 +419,9 @@ fn find_by<'a>(
     let mut locks = Locks {
         take,
         rest,
-        bounds,
-        kept: None,
+        pause: bounds.lock_pause,
+        waits_left: bounds.lock_tries.saturating_sub(1),
+        kept: false,
     };
     let mut found = Found::default();
     let Ok(entries) = std::fs::read_dir(folder) else {
@@ -460,7 +463,11 @@ fn find_by<'a>(
             Ok(read) => read,
             Err(why) => {
                 let aside = crate::app::put_aside(&copy);
-                let lies = std::fs::rename(&copy, &aside).map_or(copy, |()| aside);
+                let renamed = std::fs::rename(&copy, &aside);
+                if renamed.is_ok() && held.is_none() {
+                    remove_lock_left(&copy);
+                }
+                let lies = renamed.map_or(copy, |()| aside);
                 found.damaged.push((lies, why));
                 continue;
             }

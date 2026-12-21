@@ -177,8 +177,9 @@ pub(crate) struct EditorSettings {
     pub(crate) lock_tries_most: u32,
 
     /// The time the search of a rescue copy waits before it asks a lock again, when the system
-    /// says it has no lock to give: a want that may pass on a disk that keeps locks. Asked at most
-    /// `editor.lock_tries_most` times; past them, the disk is taken for one that keeps no lock.
+    /// says it has no lock to give: a want that may pass on a disk that keeps locks. Within
+    /// `editor.lock_tries_most` takings for the whole search; past them, the disk is taken for one
+    /// that keeps no lock.
     #[reflect(range(0..=1000), unit = "ms", editor(title = "Wait before a lock is asked again", category = "debug"))]
     #[setting(default = 25, machine = none,
               origin = "reasoning: sixteen takings wait less than half a second in all, off the images, once a launch",

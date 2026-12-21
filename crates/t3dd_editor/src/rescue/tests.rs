@@ -309,6 +309,50 @@ fn a_want_of_locks_that_stays_is_a_disk_without_locks() {
     assert!(!copy.exists() && !with_end(&copy, LOCK_AFTER).exists());
 }
 
+/// All the copies of one search share the bound of its waits: a disk that keeps locks and has none to
+/// give is not waited for again at each copy. The fault: a launch waited the whole bound for each of
+/// its copies, the savings behind it too.
+#[cfg(unix)]
+#[test]
+fn the_waits_of_a_search_are_bounded_for_all_its_copies() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    for name in ["one", "two", "three"] {
+        copied(&rescue, name, &project, None);
+    }
+    let bounds = crate::test_kit::rescue_bounds();
+    let (mut first, mut waits) = (true, 0);
+    let found = find_by(
+        (&rescue, &project),
+        bounds,
+        &mut |lock| {
+            if std::mem::take(&mut first) {
+                Ok(None)
+            } else {
+                wanting(lock)
+            }
+        },
+        &mut |_| waits += 1,
+    );
+    assert_eq!(found.damaged.len(), 2, "both told: {found:?}");
+    assert_eq!(waits, bounds.lock_tries - 1);
+}
+
+/// A copy damaged and read without its lock is put aside, the file of that lock removed. The fault
+/// (issue #80): left after "no locks available", it named no copy and stayed for ever.
+#[cfg(unix)]
+#[test]
+fn a_copy_put_aside_leaves_no_file_of_its_lock() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let copy = copied(&rescue, "cut", &project, None);
+    assert!(std::fs::write(&copy, "unread").is_ok());
+    let (found, _) = find_wanting(&rescue, &project, u32::MAX);
+    assert_eq!(found.damaged.len(), 1, "{found:?}");
+    assert!(!copy.exists(), "put aside");
+    assert!(!with_end(&copy, LOCK_AFTER).exists(), "its lock removed");
+}
+
 /// A copy offered without its lock and written by another editor since is not removed, and that is
 /// said; one gone is no error. The fault (issue #80): the work the other editor wrote went.
 #[test]

@@ -409,11 +409,12 @@ A copy read without its lock is removed only if nothing changed it since: writte
 stays, and the journal says "rescue copy not removed" with why. A copy restored that is still there
 but does not read any more is said in the journal too, with why. Some disks that keep locks have none
 to give for a moment ("no locks available"): the editor asks again, at most `editor.lock_tries_most`
-times, `editor.lock_pause_ms` apart (default 25), before it takes the disk for one that keeps no
-lock. When that disk already gave a lock, or another editor holds one there, the copy is not offered:
-it stays for the next launch, and the log says why. Two editors of yours may write the same file of your preferences on such a
-disk at the same instant: the file stays whole, and one of the two writings says that it failed.
-A folder of the preferences that is missing is made by that writing; it is synced only when
+times for all its copies together, `editor.lock_pause_ms` apart (default 25), before it takes the
+disk for one that keeps no lock. When that disk already gave a lock, or another editor holds one
+there, the copy is not offered: it stays for the next launch, and the log says why. Two editors of
+yours may write the same file of your preferences on such a disk at the same instant: the file stays
+whole, and one of the two writings says that it failed. A folder of the preferences that is missing
+is made by that writing; it is synced only when
 `editor.preferences.durable` is on. A folder of the rescue copies that is missing is made by the
 writing of a copy, and always synced, as a copy always is. An editor of an earlier version wrote
 each file of your preferences into `<file>.writing` first, without a lock, and a close cut short

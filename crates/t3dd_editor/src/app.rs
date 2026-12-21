@@ -4158,13 +4158,9 @@ impl Running {
     /// What the search of a rescue copy found: the one offered, and those damaged, said in the
     /// log; one offered without its lock, or as saved and not removed, is said there too.
     fn rescue_found(&mut self, found: crate::rescue::Found) {
-        for why in &found.not_removed {
-            tell_not_removed(why, &mut self.events);
-        }
+        tell_search(&found, &mut self.events);
         for (copy, why) in found.damaged {
             let lies = copy.display().to_string();
-            self.events
-                .fact(format_args!("rescue copy not read: {lies}: {why}"));
             self.log.noted(
                 [Label::RescueDamagedLog.text(self.language), &why, &lies],
                 (LogLevel::Warning, LogTopic::Document),
@@ -12064,6 +12060,18 @@ fn tell_not_removed(why: &str, events: &mut EventsLog) {
     tell_end(&format!("rescue copy not removed: {why}"), events);
 }
 
+/// Says in the journal of the events what the search of a rescue copy left behind: the copies as
+/// saved and not removed, on the stream of errors too, and those not read, each with why.
+fn tell_search(found: &crate::rescue::Found, events: &mut EventsLog) {
+    for why in &found.not_removed {
+        tell_not_removed(why, events);
+    }
+    for (copy, why) in &found.damaged {
+        let lies = copy.display();
+        events.fact(format_args!("rescue copy not read: {lies}: {why}"));
+    }
+}
+
 /// Says in the journal of the events, and on the stream of errors, what became of the rescue copies
 /// as the editor closed, the one the scene was restored from comprised.
 fn tell_rescue(end: &RescueEnd, events: &mut EventsLog) {
@@ -14171,31 +14179,58 @@ mod tests {
     /// second nowhere.
     #[test]
     fn the_journal_says_what_became_of_the_copy_restored() {
-        let folder = t3dd_base::test_support::TestFolder::new("journal-copy-restored");
-        let path = folder.path().join("events.log");
-        let Ok(mut events) = EventsLog::open(Some(&path), Instant::now()) else {
-            panic!("the journal is opened");
-        };
-        for restored in [
-            RestoredEnd::NotRemoved("a.rescue: held".to_owned()),
-            RestoredEnd::Unread("b.rescue: cut".to_owned()),
-        ] {
-            let end = RescueEnd::Written(crate::scene_file::Rescued {
-                copy: std::path::PathBuf::from("new.rescue"),
-                partial: None,
-                written: Ok(Locking::Held),
-                restored: Some(restored),
-            });
-            tell_rescue(&end, &mut events);
-        }
-        events.close(Instant::now() + t3dd_base::test_support::TEST_WAIT_LIMIT);
-        let journal = std::fs::read_to_string(&path).unwrap_or_default();
+        let journal = journal_of("journal-copy-restored", |events| {
+            for restored in [
+                RestoredEnd::NotRemoved("a.rescue: held".to_owned()),
+                RestoredEnd::Unread("b.rescue: cut".to_owned()),
+            ] {
+                let end = RescueEnd::Written(crate::scene_file::Rescued {
+                    copy: std::path::PathBuf::from("new.rescue"),
+                    partial: None,
+                    written: Ok(Locking::Held),
+                    restored: Some(restored),
+                });
+                tell_rescue(&end, events);
+            }
+        });
         for said in [
             "rescue copy not removed: a.rescue: held",
             "made from the file of the scene: b.rescue: cut",
         ] {
             assert!(journal.contains(said), "{said}: {journal}");
         }
+    }
+
+    /// The journal says why a copy as saved is not removed at a launch, and why another is not read.
+    /// The fault (issue #80): the first was on the stream of errors alone.
+    #[test]
+    fn the_journal_says_what_the_search_of_a_copy_left() {
+        let found = crate::rescue::Found {
+            offer: None,
+            damaged: vec![(std::path::PathBuf::from("b.rescue"), "cut".to_owned())],
+            not_removed: vec!["a.rescue: held".to_owned()],
+        };
+        let journal = journal_of("journal-copy-searched", |events| {
+            tell_search(&found, events);
+        });
+        for said in [
+            "rescue copy not removed: a.rescue: held",
+            "rescue copy not read: b.rescue: cut",
+        ] {
+            assert!(journal.contains(said), "{said}: {journal}");
+        }
+    }
+
+    /// The journal of the events `tell` writes, in a folder of the test `name`.
+    fn journal_of(name: &str, tell: impl FnOnce(&mut EventsLog)) -> String {
+        let folder = t3dd_base::test_support::TestFolder::new(name);
+        let path = folder.path().join("events.log");
+        let Ok(mut events) = EventsLog::open(Some(&path), Instant::now()) else {
+            panic!("the journal is opened");
+        };
+        tell(&mut events);
+        events.close(Instant::now() + t3dd_base::test_support::TEST_WAIT_LIMIT);
+        std::fs::read_to_string(&path).unwrap_or_default()
     }
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
