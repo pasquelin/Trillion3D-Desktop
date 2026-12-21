@@ -1713,9 +1713,9 @@ pub(crate) fn never_ends(most: u32, place: StepPlace) -> CommandError {
             hint = "raise history.max_slices; called again, an undo or a redo starts over and goes to its end, but an edit goes on from the document as this step left it"
         ),
         StepPlace::Rollback => t3dd_base::message!(
-            "the step still goes on after {most} slices (`history.max_slices`): the batch could not put it back, its document halfway, part of the step undone",
+            "the step still goes on after {most} slices (`history.max_slices`): the batch stops putting its steps back there, this document halfway, part of the step undone; its other steps may stay applied",
             most = most;
-            hint = "raise history.max_slices, then undo the step with history.undo: it starts over and goes to its end"
+            hint = "raise history.max_slices, then undo each step of the batch left, with history.undo: each starts over and goes to its end"
         ),
     };
     CommandError::new(codes::STEP_FAILED, message)

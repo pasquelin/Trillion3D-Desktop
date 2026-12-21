@@ -1113,9 +1113,11 @@ fn an_entry_that_never_ends_fails_its_step() -> Outcome {
 /// A step that never ends says what its failure leaves, as it ran: an undo alone leaves its
 /// document halfway and starts over when called again; the edit of a batch all or nothing has
 /// every step put back; a step of a batch that is not keeps the steps before; a rollback that
-/// never ends leaves its document halfway. The undo of a batch that is not all or nothing is
-/// `a_batch_fails_an_undo_said_short_that_never_ends`. Faults caught: one text for every place,
-/// one that says a state the failure does not leave, a place lost on the way.
+/// never ends stops there, its document halfway, the other steps of the batch maybe applied. The
+/// undo of a batch that is not all or nothing is `a_batch_fails_an_undo_said_short_that_never_ends`.
+/// Faults caught: one text for every place, one that says a state the failure does not leave, the
+/// place of an undo lost on the way (an edit is given its place here: a debug build stops a batch
+/// whose edit asks to run again).
 #[test]
 fn a_step_that_never_ends_says_what_it_leaves() -> Outcome {
     use crate::history::{StepPlace, never_ends};
@@ -1142,7 +1144,11 @@ fn a_step_that_never_ends_says_what_it_leaves() -> Outcome {
         .rollback_scope(&batch, &mut documents)
         .err()
         .ok_or("the rollback fails")?;
-    said.push((StepPlace::Rollback, text(&failed), "could not put it back"));
+    said.push((
+        StepPlace::Rollback,
+        text(&failed),
+        "its other steps may stay applied",
+    ));
     // An edit that asks to run again for ever, as a step of a batch, all or nothing or not.
     for (place, phrase) in [
         (StepPlace::AtomicBatch, "every step it applied is put back"),
