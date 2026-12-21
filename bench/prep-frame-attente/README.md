@@ -13,7 +13,7 @@ comparées vivent dans le banc, comme prototypes de mesure.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; les remesures de la troisième passe : « Remesures » ; la mesure du lot `frame-attente-mesure` : « Mesure du retard du réveil » |
 | **Sortie** | `bench/resultats/P1/prep-frame-attente.json` avec les réglages par défaut ; une variante prend un autre nom (« Remesures ») ; sorties brutes (log du build, un JSON par lancement et ses échantillons, le relevé de `top` de chaque période de la partie C) dans `bench/resultats/brut/prep-frame-attente/<date>/`, ignoré par git |
-| **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 dans une classe, 5 h 20 dans les deux, 3 h 40 en grille réduite dans les deux (« Remesures ») ; partie D seule, quelques minutes (voir « Durée ») ; mesure du retard du réveil, environ 3 h 30 par commande, trois commandes (estimée) |
+| **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 dans une classe, 5 h 20 dans les deux, 3 h 40 en grille réduite dans les deux (« Remesures ») ; partie D seule, quelques minutes (voir « Durée ») ; mesure du retard du réveil, environ 4 h 25 par commande, plus 12 h 30 de deuxième passe dans la commande 2, soit environ 25 h 45 pour les trois commandes (estimée) |
 
 **Résultats publiés** : `bench/resultats/P1/prep-frame-attente.json`, versé par le commit
 `838186d` (mesure du commit `51bdf39`), dépouillé dans
@@ -827,8 +827,9 @@ sous charge, cœurs saturés (A-charge-12, A22.7 et A22.8). La voie qui tient le
 coût devient le défaut (lot `frame-attente-precise`). Deux coûts dans le bruit se départagent
 par DEC-130 : la voie dont le retard est le plus bas au-delà du bruit est prise, quel que soit
 l'écart, sans seuil relatif (`002-boucle-d-image`, TM-F1). Aucune voie ne tient le budget : la
-question va au mainteneur, avec les chiffres de chaque voie et leur coût. Le banc donne les
-chiffres ; il ne choisit pas.
+question va au mainteneur, avec les chiffres de chaque voie et leur coût. Le banc choisit
+seulement la voie à reprendre en deuxième passe (`rules::chosen_way`). Le défaut du moteur
+reste au lot `frame-attente-precise`.
 
 **Ce que le banc mesure.** Le retard du réveil : `Instant::now()` au retour de l'attente, moins
 l'instant voulu (« Métriques », `lateness_ns`). Pour chaque série : médiane (`p50`), écart
@@ -946,7 +947,7 @@ de plus**.
 | 3 | environ 4 h 25 | aucune | environ 4 h 25 |
 | les trois | environ 13 h 15 | environ 12 h 30 | **environ 25 h 45** |
 
-Avec 10⁵ attentes partout et en une seule passe, chaque commande prendrait environ 11 jours.
+Avec 10⁵ attentes partout et en une seule passe, chaque commande prendrait environ 11 jours. Ce chiffre compte aussi les grilles de cadences, que les 4,6 jours de la spec 380 ne comptent pas : il est donc plus grand.
 
 **Réglages qui diffèrent du défaut, et pourquoi.**
 
@@ -980,6 +981,9 @@ en une fois.
 - Le système refuse la version 6, ou ne compte pas l'énergie (le champ vaut 0) : la série dit
   « not measured » avec sa raison. Un zéro n'est jamais publié comme une mesure. Une seule
   lecture manquée suffit : la série ne publie jamais l'énergie d'une partie de ses attentes.
+- La résolution de `ri_energy_nj` n'est pas vérifiée : le système peut la mettre à jour par pas.
+  Une attente courte peut tomber sous le pas du compteur. L'énergie d'une série entière est alors
+  juste, mais la valeur par image n'a pas été comparée à la résolution du compteur.
 - L'énergie est celle du processus entier : le thread qui attend, le thread principal, et sous
   charge les threads de charge. A-repos donne donc l'énergie de l'attente presque seule.
 
@@ -1002,6 +1006,9 @@ en une fois.
 - **Le code du moteur** (`ParkWaiter`) : le banc mesure les appels de la plateforme. L'essai du
   moteur (`conductor_wake_within_budget_1_to_33_ms`) appartient au lot `frame-attente-precise`.
 - **Le réveil par un autre thread** dans ces classes (partie B) : la spec 380 ne le demande pas.
+- **Les 10⁵ attentes, pour les voies non choisies et sous les commandes 1 et 3** : elles ne sont
+  pas mesurées (choix du mainteneur du 2026-12-21, spec 380). Seule la voie choisie les reçoit,
+  sous la commande 2.
 
 **État de l'art de la mesure d'un réveil (DEC-313), lu le 2026-12-21.**
 
@@ -1195,7 +1202,7 @@ fiche de la demande fixe 60 s.
 | Poste | Durée |
 |-------|-------|
 | une charge, par commande : 21 séries aux échéances relatives (28 min), 21 séries × 5 cadences × 34 s sur les grilles (60 min) | environ 1 h 30 |
-| A-repos, refait par chaque commande : la règle de Q-W1 le lit dans chaque résultat | environ 1 h 30 par commande, dont 2 h 55 pour les deux reprises des commandes 2 et 3 |
+| A-repos, refait par chaque commande : la règle de Q-W1 le lit dans chaque résultat | environ 1 h 30 par commande, soit environ 2 h 55 pour les reprises des commandes 2 et 3 |
 | une commande, première passe : trois charges, plus le build, la pause de 60 s et l'attente du calme | environ 4 h 25 |
 | les trois commandes, première passe | **environ 13 h 15** (10 h 30 avant la grille à 30 Hz) |
 | deuxième passe, pour la seule voie choisie, par charge : 10⁵ attentes aux cinq échéances relatives (2 h 13), 10⁵ pas à chacune des cinq cadences (1 h 56) | environ 4 h 10 |

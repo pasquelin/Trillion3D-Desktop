@@ -144,9 +144,10 @@ mod tests {
     /// processor to spend energy the system counts.
     const ROUNDS: u64 = 50_000_000;
 
-    /// Two readings around a computation: the system gives the version 6, and the energy does
-    /// not go down. A machine that does not count the energy (a virtual one, for example) leaves
-    /// the field at zero: the call still succeeds, and the reading gives none.
+    /// Two readings around a computation: the energy does not go down. A system that refuses the
+    /// version 6 gives an answer that is not zero, and the reading gives none. A machine that does
+    /// not count the energy (a virtual one, for example) leaves the field at zero: the call still
+    /// succeeds, and the reading gives none.
     #[test]
     fn the_energy_does_not_go_down_across_a_computation() {
         let before = read_usage();
@@ -156,9 +157,14 @@ mod tests {
         }
         std::hint::black_box(sum);
         let after = read_usage();
-        let (Some((0, before)), Some((0, after))) = (before, after) else {
-            panic!("the system gives the version 6 of the resource usage: {before:?}, {after:?}");
+        let (Some((read_before, before)), Some((read_after, after))) = (before, after) else {
+            panic!("the number of the process fits the system's: {before:?}, {after:?}");
         };
+        if read_before != 0 || read_after != 0 {
+            // The system refuses the version 6: the reading gives none, never a measure.
+            assert_eq!(process_energy_nj(), None, "{read_before}, {read_after}");
+            return;
+        }
         assert!(
             after >= before,
             "the energy went down: {before} then {after}"
