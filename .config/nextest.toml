@@ -21,5 +21,6 @@ failure-output = "immediate-final"
 windows = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary(/^(surface_on_main|presents_alone|surface|window_buttons|winit_wait|winit_child_view|stale_layer_image)$/)'
+# Named with their crate: `t3dd_mcp` has a program `surface` of its own, without a window.
+filter = 'binary_id(/^(t3dd_gpu_metal::(surface_on_main|presents_alone)|t3dd_metal_bridge::(surface|window_buttons)|t3dd_platform::winit_wait|t3dd_present::(winit_child_view|stale_layer_image))$/)'
 test-group = "windows"
