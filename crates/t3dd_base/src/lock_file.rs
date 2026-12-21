@@ -173,7 +173,10 @@ mod tests {
     const SHARE_REFUSALS: &[i32] = &[122];
 
     /// Fixed (standard): `ENOTSUP` and `EOPNOTSUPP` on Linux for the SPARC processors.
-    #[cfg(all(target_os = "linux", any(target_arch = "sparc", target_arch = "sparc64")))]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
     const SHARE_REFUSALS: &[i32] = &[45];
 
     /// Fixed (standard): `ENOTSUP` (45), then `EOPNOTSUPP` (102), on Apple's systems.

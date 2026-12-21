@@ -454,9 +454,15 @@ mod tests {
             Asked::FolderSynced,
         ] = asked.as_slice()
         else {
-            panic!("written aside in a folder not there, the folder made synced, renamed: {asked:?}");
+            panic!(
+                "written aside in a folder not there, the folder made synced, renamed: {asked:?}"
+            );
         };
-        assert_eq!(holder, folder.path(), "the new folder synced in the one that holds it");
+        assert_eq!(
+            holder,
+            folder.path(),
+            "the new folder synced in the one that holds it"
+        );
     }
 
     /// On a disk that keeps no lock (a network share without its service of locks), a file of the
