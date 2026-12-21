@@ -55,7 +55,7 @@ pub struct PatternSettings {
     /// The instructions of one compiled pattern.
     #[reflect(range(PATTERN_PROGRAM_CAPACITY_MIN..=PATTERN_PROGRAM_CAPACITY_MAX), unit = "count(instructions)")]
     #[setting(default = DEFAULT_PATTERN_PROGRAM_CAPACITY, machine = none,
-              origin = "reasoning: the patterns of the engine compile in a few dozen instructions",
+              origin = "reasoning: room above the longest pattern of the engine (141 instructions, the least bound) for the longer patterns of a game",
               writer = author,
               takes_effect = build(value = compiled(PATTERN_PROGRAM_CAPACITY),
                                    reason = "the derivation compiles each pattern when its crate compiles"))]

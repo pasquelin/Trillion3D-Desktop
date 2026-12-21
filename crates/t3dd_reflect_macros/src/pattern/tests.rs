@@ -11,7 +11,7 @@ use super::tables::{
     PATTERN_PROGRAM_CAPACITY_MIN, PATTERN_TABLE_ENTRIES_MOST, PROGRAM_CAPACITY_SETTING, search,
 };
 use super::utf8::char_set;
-use super::{PatternError, compiled, pattern_expression, program_refusal, refusal};
+use super::{PatternError, compiled, pattern_expression, program_needs, program_refusal, refusal};
 
 /// Whether the tables find their pattern in `text`, by the search the reflection ships.
 fn found(tables: &Tables, text: &str) -> bool {
@@ -416,6 +416,31 @@ fn a_pattern_nested_deep_or_counted_past_any_number_meets_the_ordinary_refusals(
 }
 
 #[test]
+fn a_refusal_gives_the_instructions_a_pattern_needs() {
+    // Each optional repetition a split and its character, and one instruction to end.
+    assert_eq!(program_needs("a{0,99}"), Ok(Some(199)));
+    let said = refusal(PatternError::Program, "a{0,99}", "this pattern");
+    assert!(
+        said.starts_with("this pattern needs 199 instructions once its repetitions are unrolled"),
+        "{said}"
+    );
+    // More than any value admits: the pattern to simplify, not a value to raise to.
+    assert_eq!(program_needs("a{70000}"), Ok(None));
+    let beyond = refusal(PatternError::Program, "a{70000}", "this pattern");
+    assert!(
+        beyond.contains("simplify it") && !beyond.contains("raise"),
+        "{beyond}"
+    );
+    // Read in full, a pattern refused for another reason says that reason.
+    assert_eq!(program_needs("\\x09"), Err(PatternError::Unsupported));
+    let outside = refusal(PatternError::Program, "\\x09", "this pattern");
+    assert!(
+        outside.starts_with("this pattern is outside the subset the reflection checks"),
+        "{outside}"
+    );
+}
+
+#[test]
 fn a_pattern_fills_its_program_capacity() {
     // Each optional repetition a split and its character, and one instruction to end: an
     // automaton of a few states, whatever the count.
@@ -474,7 +499,7 @@ fn each_refusal_says_what_to_write() -> Result<(), String> {
         usize::try_from(PATTERN_PROGRAM_CAPACITY_MAX).map_err(|error| error.to_string())?;
     let said = |pattern: &str| match compiled(pattern, capacity) {
         Ok(_) => Err(format!("`{pattern}` was admitted")),
-        Err(error) => Ok(refusal(error, "this pattern")),
+        Err(error) => Ok(refusal(error, pattern, "this pattern")),
     };
     let holds = |text: &str, part: &str| {
         if text.contains(part) {
@@ -515,24 +540,34 @@ fn each_refusal_says_what_to_write() -> Result<(), String> {
         "this pattern is outside the subset the reflection checks",
     )?;
     holds(&outside, "`\\n` `\\r` `\\t` `\\f` `\\v`, `\\-` in a class")?;
-    // Past the room of its program: the setting to raise while it may rise, the pattern to
-    // simplify once the setting is at its most.
-    let under = program_refusal("this pattern", PATTERN_PROGRAM_CAPACITY_MIN);
+    // Past the room of its program: the value to raise the setting to while one admits the
+    // pattern, the pattern to simplify when none does.
+    let under = program_refusal("this pattern", Some(200), PATTERN_PROGRAM_CAPACITY_MIN);
+    holds(
+        &under,
+        &format!(
+            "this pattern needs 200 instructions once its repetitions are unrolled, more than \
+             the {PATTERN_PROGRAM_CAPACITY_MIN} of this build"
+        ),
+    )?;
     holds(
         &under,
         &format!(
             "raise the build setting `reflect.pattern.program_capacity` \
              (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`, compiled at \
-             {PATTERN_PROGRAM_CAPACITY_MIN}, at most {PATTERN_PROGRAM_CAPACITY_MAX})"
+             {PATTERN_PROGRAM_CAPACITY_MIN}, at most {PATTERN_PROGRAM_CAPACITY_MAX}) to 200 or \
+             more"
         ),
     )?;
-    let at_most = program_refusal("this pattern", PATTERN_PROGRAM_CAPACITY_MAX);
+    let at_most = program_refusal("this pattern", None, PATTERN_PROGRAM_CAPACITY_MAX);
     holds(
         &at_most,
         &format!(
             "this pattern needs more than {PATTERN_PROGRAM_CAPACITY_MAX} instructions once its \
              repetitions are unrolled, the most the build setting \
-             `reflect.pattern.program_capacity` admits: simplify it, with fewer repetitions"
+             `reflect.pattern.program_capacity` (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`, \
+             compiled at {PATTERN_PROGRAM_CAPACITY_MAX}) admits: simplify it, with fewer \
+             repetitions"
         ),
     )?;
     assert!(!at_most.contains("raise"), "{at_most}");
@@ -610,7 +645,7 @@ fn the_program_capacity_keeps_its_key_default_and_bounds() {
             "T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY"
         )
     );
-    assert_eq!((program.default(), program.bounds()), (256, (16, 4_096)));
+    assert_eq!((program.default(), program.bounds()), (256, (141, 4_096)));
     // The value this build was compiled with is the value read.
     assert_eq!(u64::try_from(PATTERN_PROGRAM_CAPACITY), Ok(program.value()));
 }
@@ -640,7 +675,7 @@ fn a_refused_build_setting_says_its_variable_and_bounds() {
     assert!(
         said.is_err_and(|said| said.starts_with(
             "the build setting `reflect.pattern.program_capacity` \
-             (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`) takes a whole number from 16 to 4096"
+             (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`) takes a whole number from 141 to 4096"
         )),
         "{said:?}"
     );
