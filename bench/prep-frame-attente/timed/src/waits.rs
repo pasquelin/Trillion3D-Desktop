@@ -37,7 +37,8 @@ enum Form {
     /// W4: `spin_sleep`, with the default sleeper or another spin strategy.
     SpinSleep(SpinSleeper),
     /// W5: a wait on a semaphore of the dispatch library of Apple, with what is left as its
-    /// deadline; another thread wakes it by a signal (`002-boucle-d-image` A22.7, way A2').
+    /// deadline (`002-boucle-d-image` A22.7, way A2'). The primitive wakes by `signal`; the bench
+    /// does not wake it.
     Semaphore,
 }
 
@@ -124,28 +125,45 @@ fn wait(form: Form, deadline: Instant, woken: &AtomicBool, tally: &mut Tally) ->
     }
 }
 
-/// W5: the semaphore of the calling thread, made at its first wait (the warm-up, before any wait
-/// is timed), never signalled here: each wait ends at its deadline, as W1 does when nobody wakes
-/// it. A time left that the library cannot write (past `i64::MAX` ns) waits for no time, and the
-/// rule of the early returns waits again.
+/// W5: the semaphore of the calling thread, made by [`semaphore::make`] when its waiting thread is
+/// born, before any wait is timed, even with no warm-up wait; never signalled here: each wait ends
+/// at its deadline, as W1 does when nobody wakes it. A time left that the library cannot write
+/// (past `i64::MAX` ns) waits for no time, and the rule of the early returns waits again.
 #[cfg(target_vendor = "apple")]
 mod semaphore {
     use dispatch2::{DispatchRetained, DispatchSemaphore, DispatchTime};
+    use std::cell::OnceCell;
     use std::time::Duration;
 
     /// The form exists on this system.
     pub const EXISTS: bool = true;
 
     thread_local! {
-        static SEMAPHORE: DispatchRetained<DispatchSemaphore> = DispatchSemaphore::new(0);
+        static SEMAPHORE: OnceCell<DispatchRetained<DispatchSemaphore>> = const { OnceCell::new() };
     }
 
-    /// Waits on the semaphore of the calling thread for at most `left`.
+    /// Makes the semaphore of the calling thread, at 0, if it has none yet.
+    pub fn make() {
+        SEMAPHORE.with(|cell| {
+            cell.get_or_init(|| DispatchSemaphore::new(0));
+        });
+    }
+
+    /// Whether the calling thread has its semaphore.
+    #[cfg(test)]
+    pub fn made() -> bool {
+        SEMAPHORE.with(|cell| cell.get().is_some())
+    }
+
+    /// Waits on the semaphore of the calling thread for at most `left`; one made before a timed
+    /// wait is only read here.
     pub fn wait(left: Duration) {
         let deadline = DispatchTime::try_from(left).unwrap_or(DispatchTime::NOW);
         // The plain wait of the library: a signal, which nobody sends here, would be taken and
         // kept, as a wake is; its answer (zero for a signal) is not read, the clock is.
-        SEMAPHORE.with(|semaphore| semaphore.wait(deadline));
+        SEMAPHORE.with(|cell| {
+            cell.get_or_init(|| DispatchSemaphore::new(0)).wait(deadline);
+        });
     }
 }
 
@@ -156,6 +174,9 @@ mod semaphore {
 
     /// The form does not exist on this system.
     pub const EXISTS: bool = false;
+
+    /// Never called with W5 asked: the form is refused first.
+    pub fn make() {}
 
     /// Never called: the form is refused first.
     pub fn wait(_left: Duration) {}
@@ -282,8 +303,9 @@ type Task<'a> = Box<dyn FnOnce() -> Result<Series, String> + Send + 'a>;
 
 /// A waiting thread, made for part A in one class, which runs every wait of that class: the
 /// conductor of the engine is a thread it makes, not a main thread. It poses its class at its
-/// birth, then runs the tasks it is given, one at a time, and gives each series back; it ends
-/// when it is given no more.
+/// birth, makes the semaphore of W5 when that form is asked (before any wait, timed or not), then
+/// runs the tasks it is given, one at a time, and gives each series back; it ends when it is given
+/// no more.
 struct Waiter<'a> {
     class: String,
     /// What the thread read and posed at its birth (`class::pose_at_birth`).
@@ -293,13 +315,21 @@ struct Waiter<'a> {
 }
 
 impl<'a> Waiter<'a> {
-    fn start<'env>(scope: &'a thread::Scope<'a, 'env>, class: &str) -> Result<Self, String> {
+    fn start<'env>(
+        scope: &'a thread::Scope<'a, 'env>,
+        class: &str,
+        semaphore_asked: bool,
+    ) -> Result<Self, String> {
         let (tasks, to_run) = mpsc::channel::<Task<'a>>();
         let (give_back, done) = mpsc::channel();
         let (say_born, born) = mpsc::channel();
         let asked = class.to_owned();
         scope.spawn(move || {
-            if say_born.send(class::pose_at_birth(&asked)).is_err() {
+            let posed = class::pose_at_birth(&asked);
+            if semaphore_asked {
+                semaphore::make();
+            }
+            if say_born.send(posed).is_err() {
                 return;
             }
             for task in to_run {
@@ -348,11 +378,12 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let mut rng = SplitMix64::new(p.seed);
     let (mut series, mut raw, mut born) = (Vec::new(), Vec::new(), Vec::new());
     let mut load_classes_born = Vec::new();
+    let semaphore_asked = p.forms.iter().any(|(_, f)| matches!(f, Form::Semaphore));
     let outcome = thread::scope(|scope| {
         let waiters = p
             .conductor_classes
             .iter()
-            .map(|c| Waiter::start(scope, c))
+            .map(|c| Waiter::start(scope, c, semaphore_asked))
             .collect::<Result<Vec<_>, _>>()?;
         born = waiters
             .iter()
@@ -700,6 +731,28 @@ mod tests {
         // A second wait on the same thread reuses its semaphore, and waits again.
         let again = back + Duration::from_millis(1);
         assert!(wait(Form::Semaphore, again, &woken, &mut tally) >= again);
+    }
+
+    /// The waiting thread of W5 has its semaphore before its first task, so that no timed wait
+    /// makes it, even with no warm-up wait; without W5 it makes none.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn the_semaphore_is_made_before_any_timed_wait() {
+        let made = |asked: bool| {
+            let seen = AtomicBool::new(false);
+            thread::scope(|scope| {
+                let waiter = Waiter::start(scope, fields::UNSET, asked)?;
+                let seen = &seen;
+                waiter.run(Box::new(move || {
+                    seen.store(semaphore::made(), Ordering::Relaxed);
+                    Ok(Series::new(0))
+                }))?;
+                Ok::<(), String>(())
+            })
+            .map(|()| seen.load(Ordering::Relaxed))
+        };
+        assert_eq!(made(true), Ok(true));
+        assert_eq!(made(false), Ok(false));
     }
 
     /// The load threads take the classes in turn: one class for all, or a mixed load.
