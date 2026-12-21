@@ -328,6 +328,38 @@ fn a_value_not_made_says_why() {
     assert_eq!(made_from::<Vec<u32>>(&vec![1u32]), Ok(vec![1]));
 }
 
+/// A text that is not a key of name is refused as an invalid text wherever the key is written:
+/// alone, as an item of a list, as the inside of an empty option or of a full one, made on its
+/// own, or read into a list; what was there stays, the list read aside. A value of another kind stays a mismatch of
+/// types. Fault seen failing: a list and an empty option that answered a mismatch of types.
+#[test]
+fn a_text_not_a_key_keeps_its_code_in_a_container() -> Outcome {
+    let bad = "Studio Log".to_owned();
+    let key = NameKey::new("studio")?;
+
+    let mut alone = key;
+    assert_eq!(alone.set_from(&bad), Err(ReflectError::TextInvalid));
+    let mut list = vec![key];
+    assert_eq!(list.push_item(&bad), Err(ReflectError::TextInvalid));
+    assert_eq!(list.push_item(&true), Err(ReflectError::TypeMismatch));
+    assert_eq!((alone, list.as_slice()), (key, [key].as_slice()));
+
+    let mut empty: Option<NameKey> = None;
+    assert_eq!(empty.set_from(&bad), Err(ReflectError::TextInvalid));
+    assert_eq!(empty.set_from(&true), Err(ReflectError::TypeMismatch));
+    let mut full = Some(key);
+    assert_eq!(full.set_from(&bad), Err(ReflectError::TextInvalid));
+    assert_eq!((empty, full), (None, Some(key)));
+
+    assert_eq!(
+        t3dd_reflect::derive_support::made_from::<NameKey>(&bad).err(),
+        Some(ReflectError::TextInvalid)
+    );
+    let read = read_into(&mut list, &[E::ListStart, E::Text("Studio Log"), E::ListEnd]);
+    assert_eq!(read[0].error, ReflectError::TextInvalid);
+    Ok(())
+}
+
 /// A wrapper without a starting value, made from a value of its type all the same.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Link(u32);
