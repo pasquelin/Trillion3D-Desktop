@@ -817,6 +817,38 @@ fn a_value_under_its_floor_names_the_floor() -> Outcome {
     Ok(())
 }
 
+/// A setting of the build answers the value compiled, never its default, says that the build
+/// gives it, and keeps its declared default in its description; a write is refused. Fault seen
+/// failing: `setting.get` answered 4, the default, where the build had compiled 9.
+#[test]
+fn a_setting_of_the_build_answers_the_value_compiled() -> Outcome {
+    let mut host = Host::new(Start {
+        forged: true,
+        ..Start::default()
+    });
+    let get = host.run(
+        GetCommand::NAME,
+        r#"{"names":["forged.room","forged.depth"]}"#,
+    );
+    let states = get.result_as::<GetResult>().ok_or("states")?;
+    let said: Vec<(&str, &str)> = states
+        .states
+        .iter()
+        .map(|state| (state.value.as_str(), state.position.as_str()))
+        .collect();
+    assert_eq!(said, [("9", "default, by the build"), ("3", "default")]);
+    let described = host.run(DescribeCommand::NAME, r#"{"name":"forged.room"}"#);
+    let description = described.result_as::<Description>().ok_or("described")?;
+    assert_eq!(description.default, "4");
+    let write = host.run(SetCommand::NAME, r#"{"name":"forged.room","value":"5"}"#);
+    assert_eq!(
+        write.error.as_ref().map(|error| error.code()),
+        Some(codes::BUILD_TIME),
+        "{write:?}"
+    );
+    Ok(())
+}
+
 /// The dry run of a write says in its plan what another setting of its set would do to the
 /// value (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): outweighed by the floor under it; the floor
 /// written over the value, outweighing it; a value masked by the session, only that. Nothing

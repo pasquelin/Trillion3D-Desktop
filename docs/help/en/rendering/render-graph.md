@@ -127,13 +127,29 @@ Each graph that comes into place is handed to the module `shader` through the de
 loading; a graph replaced or an output closed is handed as let go. Without the module `shader`,
 nothing is handed. A `shader` started late or again receives every graph in place.
 
+## A pass at fault
+
+A pass whose recording fails, or whose commands the graphics card refuses, is skipped with the
+passes that read what it makes. It is recorded again at the next image. When the window depends on
+it, the image is lost and the image before stays on the screen.
+
+`render_graph.stats.read` says what went wrong: `faults` counts the passes at fault,
+`last_fault_pass` names the last one noted, and `last_fault_code` says why. For example,
+`gpu.tape_full` says that the commands of the image do not fit: raise `gpu.tape.commands_per_image`
+or `gpu.tape.tapes_per_image`. `gpu.kept_tape_names_upload_ring` says that a pass declared unchanged
+sends new data at each image: give it no stamp.
+
+A pass that declares more images and buffers than the whole place of a list is refused before any
+image, with `render_graph.pass_over_declared`: the graph in place stays, and `render_graph.status`
+names the pass. Raise `gpu.validate.declared_per_pass`, or declare fewer resources in the pass.
+
 ## Events
 
 | Event | When |
 |-------|------|
 | `render_graph.compiled` | a new graph of an output is ready |
 | `render_graph.compile_failed` | a compilation was refused; the graph in place stays |
-| `render_graph.pass_skipped` | passes were skipped since the last service, counted |
+| `render_graph.pass_skipped` | passes were skipped, or at fault, since the last service: two counts |
 | `render_graph.import_lost` | an imported image or buffer lost its producer; a neutral image or buffer, all zeros, is read instead, and a pass that writes it or copies from it is skipped |
 | `render_graph.pass_state_changed` | an optional pass was switched on or off |
 | `render_graph.declared_unused` | a use a pass never bound during `render_graph.unused.window_ms` of its recordings; said only |
@@ -153,7 +169,7 @@ nothing is handed. A `shader` started late or again receives every graph in plac
 | `render_graph.resource.get` | one resource, named by `resource`, and the passes that use it |
 | `render_graph.memory.get` | the working memory of each graphics card and of each output, or of one `output`: all of it and for one image in flight (`region_arena_bytes`), its lower bound, its resources by range |
 | `render_graph.memory.trim` | gives back the working memory held past what the graphs in place need |
-| `render_graph.stats.read` | the counts of the images and of the compilations of an output, each named, and the passes culled |
+| `render_graph.stats.read` | the counts of the images and of the compilations of an output, each named, the passes culled, and the last pass at fault with its error code |
 | `render_graph.timing.read` | the processor time of the plan, the recording and the gathering of each recent image, at most `images`; the times of the passes on the card once the card's timers are read |
 | `render_graph.policy.list`, `render_graph.policy.set` | the table of policy of each graphics card, or of one `device`: each line its kind, choice, how it was decided and its measured gain; forcing one of its lines, in the words the list writes |
 

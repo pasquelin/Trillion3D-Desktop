@@ -38,8 +38,9 @@ permission of the indirect command buffers is asked at its making.
 A tape is one pass. A render pass opens at its first command: up to the colour targets of a
 pass under Metal, and one target of depth. Each target is checked before the pass opens: the use
 `RENDER_TARGET`, a colour format for a colour target and a depth format for a depth target, its
-residency. Under Metal 3, a render pass that is suspended or resumed is refused with
-`gpu.path_blocked` (`render_pass_suspension`): only Metal 4 carries it.
+residency. A render pass may be recorded in several tapes: each tape but the last stores its
+targets, and each tape but the first loads them once the one before is done. Each tape more
+therefore costs a store and a load of the targets.
 
 When a render pipeline is posed, the viewport and the scissor cover the whole targets of the
 pass, depths from 0 to 1. A pipeline is posed only in a pass of its sort: a render pipeline
@@ -55,13 +56,27 @@ skipped and counted with `gpu.usage_mismatch` ("a copy inside a render pass"), o
 API and on the reference. A read back skipped this way reads as never written. Record the copies
 in a pass of copies or of compute.
 
-Metal writes no cut inside a render pass. A cut recorded inside one is kept, and written when
-the pass ends: what it orders for the passes that follow holds. What it orders for the draws left
-in the same pass does not: such a cut (it holds back the render passes) is skipped and counted
-with `gpu.path_blocked` (`cut_inside_render_pass`), and kept all the same. The reference skips it
-the same way. When a render pass
-reads what an earlier pass wrote (its indirect arguments, for example), record the cut at the end
-of the earlier pass: the encoding writes it at the start of the render pass.
+A cut recorded inside a render pass orders the draws of that pass, and the passes that follow. On a
+card that renders by tiles, as every card Metal drives here, no draw of a pass can wait for the
+fragments of another draw of the same pass. So the encoding writes the cut around the pass:
+
+| Where the cut is recorded | What the encoding does | What it costs |
+|---------------------------|------------------------|---------------|
+| before the first draw | writes it before the pass: the clears and the loads wait too | nothing more |
+| after a draw, and a draw follows | ends the pass, writes the cut, opens the pass again | one store and one load of the targets |
+| after the last draw | writes it when the pass ends, for the passes that follow | nothing more |
+
+When the pass opens again, its targets, its pipeline and its pushed data are those it had: the image
+is the same. A cut between attachments alone (colour and depth on both sides) does not end the pass:
+the draws reach each texel in their order. A draw of no vertex or no instance does not count as a
+draw.
+
+A render pass can be recorded in several tapes. A cut recorded after the last draw of a tape cannot
+hold back the draws of the next tape: it is skipped and counted with `gpu.path_blocked`
+(`cut_between_tapes_of_a_render_pass`), on every graphics API and on the reference. It still orders
+the passes that follow. Record the cut in the next tape, before its draw.
+
+To keep a pass fast, record its cuts before its first draw.
 
 ## Passes of compute
 

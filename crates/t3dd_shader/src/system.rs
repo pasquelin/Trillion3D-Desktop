@@ -553,7 +553,15 @@ pub struct ShaderSystem {
     clock: MonotonicClock,
     /// The durations of the creations ended.
     durations: Durations,
+    /// What a test runs between the asking of a creation and the first reading of its state.
+    #[cfg(test)]
+    after_asked: Option<AfterAsked>,
 }
+
+/// What a test runs once a creation is asked of the layer, before its state is first read: it
+/// decides whether the creation ended by then.
+#[cfg(test)]
+pub(crate) type AfterAsked = Box<dyn FnMut(&GpuDevice) + Send + Sync>;
 
 /// A creation that waits for bytes given back, read again (§3.10); its need kept beside it
 /// (`parked_needs`).
@@ -722,6 +730,8 @@ impl ShaderSystem {
             counts: ShaderCounts::default(),
             clock,
             durations: Durations::default(),
+            #[cfg(test)]
+            after_asked: None,
         };
         // Every output is real time until an output off line exists: `wait_offline` is refused
         // from the start, by `configure`, and `never` kept.
@@ -2374,6 +2384,10 @@ impl ShaderSystem {
             asked_ns: now,
             took_us: None,
         };
+        #[cfg(test)]
+        if let Some(after_asked) = &mut self.after_asked {
+            after_asked(device);
+        }
         // A creation the layer refused at once (a description refused before any call) ends here:
         // counted, out of the gate, never waited for.
         let ended = Ends {
@@ -2864,6 +2878,12 @@ impl ShaderSystem {
     /// The queue the tables deposit their unforeseen cases in.
     pub(crate) fn unforeseen_queue(&self) -> &std::sync::Arc<UnforeseenQueue> {
         &self.unforeseen
+    }
+
+    /// Runs `after_asked` at each creation asked from now on, before its state is first read.
+    #[cfg(test)]
+    pub(crate) fn run_after_asked(&mut self, after_asked: AfterAsked) {
+        self.after_asked = Some(after_asked);
     }
 
     /// The recipes of the creations waiting in the queue of the gate, in their order: what the

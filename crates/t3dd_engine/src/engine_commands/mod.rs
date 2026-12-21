@@ -42,7 +42,7 @@ pub(crate) const STOP_COMMAND: &t3dd_command::CommandDecl =
 pub(crate) struct FoundationFacts {
     /// The facts of the memory of the machine, each with how it was known.
     pub(crate) machine: MachineMemoryFacts,
-    /// The global allocator the build installs, as `memory.allocator` chooses it; none when
+    /// The global allocator the program installs, as `memory.allocator` shows it; none when
     /// that choice has no build on this target (mimalloc in WebAssembly, `mimalloc_v2` without
     /// its option).
     pub(crate) allocator: Option<InstalledAllocator>,

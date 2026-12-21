@@ -598,30 +598,18 @@ pub const DRAW_WITHOUT_PIPELINE: GpuError = GpuError::InvalidDescription {
     reason: "a draw without a render pipeline posed in its render pass",
 };
 
-/// The skip of a cut recorded inside a render pass that holds back the draws left in it
-/// ([`cut_holds_draws`]): no realization writes such a cut inside its pass yet, so each skips it
-/// by its path, the same way (spec `331-carte-graphique-metal-dessin-et-calcul` point 20).
-pub const SKIPPED_CUT_INSIDE_RENDER_PASS: SkippedCommand = (
+/// The skip of a cut recorded after the last draw of a tape that suspends its render pass, and that
+/// holds back the draws of the next tape ([`crate::RenderCuts::left_to_next_tape`]): the two tapes are
+/// one render pass, which a card by tiles cannot cut, and which neither tape can split alone. Said
+/// and counted the same way on every realization (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20).
+pub const SKIPPED_CUT_BEFORE_NEXT_TAPE: SkippedCommand = (
     SkipReason::PathBlocked,
     GpuError::PathBlocked {
-        capability: "cut_inside_render_pass",
-        reason: "a cut inside a render pass that holds back its draws is carried by no realization yet",
+        capability: "cut_between_tapes_of_a_render_pass",
+        reason: "a cut that holds back the draws of the next tape of its render pass: record it before a draw of that tape",
     },
 );
-
-/// Whether `cut`, recorded inside a render pass, holds back the draws left in it: a cut of stages
-/// whose side before names a sort of pass and whose side after names the render passes. A cut of
-/// another sort, or with a side of no sort, orders nothing a render pass draws.
-#[inline]
-pub fn cut_holds_draws(cut: &SyncCut) -> bool {
-    match cut {
-        SyncCut::Stages { before, after, .. } => {
-            !PassKinds::of_stages(*before).is_empty()
-                && PassKinds::of_stages(*after).contains(PassKinds::RENDER)
-        }
-        _ => false,
-    }
-}
 
 /// The table a pass declares its accesses in, which `gpu.table_full` names past the place of the
 /// accesses of a list (`gpu.tape.tapes_per_image` times `gpu.validate.declared_per_pass`, the

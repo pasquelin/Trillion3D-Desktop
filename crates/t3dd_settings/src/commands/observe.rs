@@ -97,7 +97,7 @@ pub(crate) fn state_of(
         value: texts.value(key, &row.effective),
         running,
         waits_for,
-        position: position_text(registry, row.position),
+        position: position_text(registry, key, row.position),
         limit,
         clamped: row.clamped,
         derived_reads: derived_reads_of(row.derived_reads),
@@ -631,7 +631,7 @@ pub fn settings_page(
             name: String::from(registry.name(key)),
             kind: info.map_or_else(String::new, |info| kind_text(info.kind)),
             value: texts.value(key, &resolved.value),
-            source: position_text(registry, resolved.position),
+            source: position_text(registry, key, resolved.position),
             unit: unit_of(registry, key),
             module_on: info.is_none_or(|info| registry.module_on(info.set)),
             pending: registry.pending.iter().any(|held| held.key == key),
@@ -873,7 +873,7 @@ fn candidate_row(
         _ => None,
     };
     CandidateRow {
-        position: position_text(registry, candidate.position),
+        position: position_text(registry, key, candidate.position),
         value: texts.value(key, &candidate.value),
         origin: given.map_or_else(
             || origin_text(candidate.origin),
@@ -1286,7 +1286,7 @@ pub(crate) fn selector_list(service: &SettingsService) -> SelectorList {
                 chooses,
                 profiles,
                 chosen: texts.value(key, &common.value),
-                source: position_text(registry, common.position),
+                source: position_text(registry, key, common.position),
                 departing,
                 level_chooses: level.map_or_else(String::new, |level| texts.value(key, &level)),
             })

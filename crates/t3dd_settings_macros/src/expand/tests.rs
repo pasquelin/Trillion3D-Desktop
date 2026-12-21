@@ -820,7 +820,7 @@ fn the_rule_adds_all_projects_by_the_whole_name() -> Result<(), String> {
     assert_eq!(declared("world", simulation)?, 0, "simulation");
     let built = quote::quote! {
         default = false, machine = none, origin = "reasoning: a build", writer = author,
-        takes_effect = build(reason = "compiled in")
+        takes_effect = build(value = BUILT, reason = "compiled in")
     };
     assert_eq!(declared("world", built)?, 0, "fixed by the build");
     Ok(())
@@ -1046,7 +1046,7 @@ fn reload_without_reason_refused() -> Result<(), String> {
         quote::quote!(reload(module)),
         quote::quote!(reload(host, reason = " ")),
         quote::quote!(build),
-        quote::quote!(build(reason = "")),
+        quote::quote!(build(value = 4, reason = "")),
     ] {
         holds(
             &refused(&one_setting(quote::quote! {
@@ -1224,7 +1224,7 @@ fn attribute_forms_refused() -> Result<(), String> {
             "say why: `reason = \"…\"`",
         ),
         (
-            quote::quote!(takes_effect = build(reason = "fixed by the build", extra)),
+            quote::quote!(takes_effect = build(value = 4, reason = "fixed by the build", extra)),
             "the reason is the last key",
         ),
         (
@@ -1739,12 +1739,18 @@ fn setting_of_the_build_needs_no_source() -> Result<(), String> {
     // Fixed by the build, it is in no file: no source, and none written.
     let built = one_setting(quote::quote! {
         default = 4, machine = none, origin = "reasoning: a choice", writer = author,
-        takes_effect = build(reason = "the cascades are compiled in")
+        takes_effect = build(value = CASCADES_BUILT, reason = "the cascades are compiled in")
     });
     let code = written_by(derive, &built)?;
     holds(
         &code,
         "sources : :: t3dd_settings :: SourceSet :: of (& [])",
+    )?;
+    // The set starts with the value compiled in; the declaration keeps the default beside it.
+    holds(&code, "cascades : CASCADES_BUILT")?;
+    holds(
+        &code,
+        "DefaultRule :: Built { declared : || { let declared : u8 = 4 ;",
     )?;
     // Any other setting without a source is refused: it would be a constant.
     let constant = one_setting(quote::quote! {
@@ -1757,11 +1763,33 @@ fn setting_of_the_build_needs_no_source() -> Result<(), String> {
     )
 }
 
+/// Fault seen: a setting of the build that declared its default alone was shown at that default,
+/// whatever the build gave it.
+#[test]
+fn setting_of_the_build_says_its_compiled_value() -> Result<(), String> {
+    holds(
+        &refused(&one_setting(quote::quote! {
+            default = 4, machine = none, origin = "reasoning: a choice", writer = author,
+            takes_effect = build(reason = "the cascades are compiled in")
+        }))?,
+        "the setting `shadow.cascades` is fixed by the build without saying the value this build \
+         was compiled with",
+    )?;
+    holds(
+        &refused(&one_setting(quote::quote! {
+            default = by_host(development = 4, shipped = 2), machine = none,
+            origin = "reasoning: a choice", writer = author,
+            takes_effect = build(value = 4, reason = "the cascades are compiled in")
+        }))?,
+        "its default is the one value a build takes when it says nothing",
+    )
+}
+
 #[test]
 fn setting_of_the_build_with_a_source_is_refused() -> Result<(), String> {
     let input = one_setting(quote::quote! {
         default = 4, machine = none, origin = "reasoning: a choice", sources = "project",
-        writer = author, takes_effect = build(reason = "the cascades are compiled in")
+        writer = author, takes_effect = build(value = CASCADES_BUILT, reason = "the cascades are compiled in")
     });
     holds(
         &refused(&input)?,

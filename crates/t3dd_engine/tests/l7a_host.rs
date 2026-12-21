@@ -646,11 +646,11 @@ fn build_settings_read_and_refused_on_write() {
             "{name}"
         );
     }
-    let refused = set(
-        &mut host,
-        t3dd_engine::settings::memory::MemorySettings::ALLOCATOR_NAME,
-        "system",
-    );
+    // This program installs no allocator: the system's is the one it runs on. Fault seen failing:
+    // the default of the setting was shown.
+    let allocator = t3dd_engine::settings::memory::MemorySettings::ALLOCATOR_NAME;
+    assert_eq!(get(&mut host, allocator).0, "\"system\"");
+    let refused = set(&mut host, allocator, "system");
     assert_eq!(
         refused.error_code().map(|code| code.as_str()),
         Some("setting.build_time")

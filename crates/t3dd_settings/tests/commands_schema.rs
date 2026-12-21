@@ -126,7 +126,7 @@ pub struct ProbeSettings {
 
     /// A switch fixed by the build: no file sets it.
     #[setting(default = false, machine = none, origin = "reasoning: a test", writer = author,
-              takes_effect = build(reason = "a test of the build"))]
+              takes_effect = build(value = true, reason = "a test of the build"))]
     pub fixed: bool,
 
     /// A note, for the tools only.

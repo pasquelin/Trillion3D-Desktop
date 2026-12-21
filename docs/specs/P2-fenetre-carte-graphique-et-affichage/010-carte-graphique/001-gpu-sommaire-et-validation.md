@@ -734,6 +734,9 @@ Les précisions sont rangées en sections amendement [`001-les-neuf-reponses-du-
 
 Précisions écrites par les lots (amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4.md) à amendement [`079-gpu-pipelines-vie-ce-que-le-code-de-15-77-tient`](amendements/079-gpu-pipelines-vie-ce-que-le-code-de-15-77-tient.md)). Une ligne par validation, recopiée de l'en-tête de l'ancien texte ; « ancien amendement » donne la correspondance avec les anciens renvois.
 
+**Choix du mainteneur (2026-12-20) : chaque ligne de ce registre garde en clair ce qu'elle a validé.** Les anciennes précisions sont supprimées. Une ligne qui en nommait une dit son sujet en mots, sans lien ni numéro de précision.
+
+
 - 2026-11-27 : amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4.md) (ancien amendement 1) : validées par DEC-241 et DEC-242.
 - 2026-11-27 : amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md) (ancien amendement 2) : DEC-233.
 - 2026-11-28 : amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md) (ancien amendement 3) : DEC-233.

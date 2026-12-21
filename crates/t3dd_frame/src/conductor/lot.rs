@@ -31,7 +31,7 @@ use crate::commands::{MainServiceCounts, TrackControl};
 use crate::history::{HistoryWaits, ImageRecord, ImageShown};
 use crate::idle::ImagesWanted;
 use crate::interp::DisplayInstant;
-use crate::publish::{FeedReport, PublishCursor};
+use crate::publish::{FeedReport, FreeTask, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
 use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
@@ -273,6 +273,14 @@ pub struct ServiceLoad {
     /// while the ring grew (`FrameRing::take_back_lent`): the list keeps its room then, never
     /// given back on the thread of the conductor, until the next lot that trims takes it.
     pub trim_slots: Vec<FrameSlot>,
+    /// Whether the lot gives back the memory a peak of publication took (`PeakWatch`): node S5
+    /// trims the lanes of the publication alone, unless its demand carries the whole trim, and
+    /// lets it down.
+    pub(crate) after_peak: bool,
+    /// The task that frees the buffers node S5 gave up in that lot, made by that node: the
+    /// conductor posts it to the background on the return and allocates nothing, so that the steps
+    /// that wait for the lot never wait for the system to take a large room back.
+    pub(crate) gone: Option<FreeTask>,
     /// The mode of authority the world waits for, as node S6 read it.
     pub authority_waiting: Option<AuthorityCheck>,
     /// The costs of the propagation measured on this machine: given to each track born in the

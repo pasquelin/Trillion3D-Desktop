@@ -21,7 +21,7 @@ use crate::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, LotKind, MainServiceLoad, NoServices,
     ParkWaiter, ServiceBundle, ServiceDemand, TrackLot,
 };
-use crate::publish::TransformRecord;
+use crate::publish::{GoneLanes, Reserved, TransformRecord};
 use crate::ring::FrameSlot;
 use crate::settings::{FramePipelineSettings, FrameReloadSettings};
 use crate::step::tests::commands::{
@@ -391,6 +391,43 @@ fn a_lot_without_trim_allocates_nothing_and_walks_nothing() -> Outcome {
     Ok(())
 }
 
+/// Node S5 of a lot that trims the world frees none of its memory: the lot carries the task that
+/// does, for a worker of the background; the next lot, with nothing left to give, carries none.
+#[test]
+fn a_whole_trim_leaves_the_memory_of_the_world_to_a_task() -> Outcome {
+    let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
+        lot.world.set_trim_requested(true);
+        lot.service.bundle = Some(ServiceBundle::new(TrackId::MAIN, ServiceDemand::TRIM));
+        Ok(())
+    };
+    let tasks = core::cell::RefCell::new(Vec::new());
+    let mut after = |lot: &mut TrackLot, _: u32| -> Outcome {
+        tasks.borrow_mut().push(lot.service.gone.take());
+        Ok(())
+    };
+    let world = emptied_world()?;
+    let held = world.status()?.resident_bytes;
+    let mut input = counted_service_of(
+        MainServiceLoad::new(2, 1),
+        2,
+        world,
+        settings(),
+        true,
+        (&mut before, &mut after),
+    )?;
+    let lot = lot_in(&mut *input)?;
+    let given = i64::try_from(held - lot.world.status()?.resident_bytes)?;
+    assert!(given > 0);
+    let mut tasks = tasks.into_inner().into_iter();
+    let first = tasks.next().flatten().ok_or("the task of the first lot")?;
+    let freed = allocation_counter::measure(|| drop(first)).bytes_current;
+    // The task holds the chunks and the lists of the entities, the bulk of it; the log of these
+    // rows, kept above half of its block, is cut in place.
+    assert!(freed < -given / 3, "{freed} freed by the task of {given}");
+    assert!(tasks.all(|task| task.is_none()), "nothing left to give");
+    Ok(())
+}
+
 /// What a lot of one step of `records` records leaves in the first lane of `slot`, through the
 /// case `case`, as the closing node of a step does: the case emptied and filled, exchanged
 /// against the lane, then the step closed in the index of the slot.
@@ -513,6 +550,54 @@ fn a_second_trim_keeps_the_need_of_the_last_lot() -> Outcome {
     publish_into(&mut slot, &mut case, NEED);
     slot.release_capacity_keeping(1_000);
     assert_eq!(first_lane_room(&mut slot)?, NEED);
+    Ok(())
+}
+
+/// A trim asked out of any peak frees none of the buffers it gives up in the lot, which the steps of
+/// the track wait for: those of the reserve of the publication, and those of the slots the reserve
+/// does not bring, leave with the lot.
+#[test]
+fn a_trim_asked_leaves_its_buffers_with_the_lot() -> Outcome {
+    for marked in [true, false] {
+        let (world, service) = main_world_of(FramePipelineSettings::DECL)?;
+        let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
+            lot.service.bundle = Some(ServiceBundle::new(TrackId::MAIN, ServiceDemand::TRIM));
+            let (slot, _case) = swollen_slot()?;
+            lot.service.trim_slots.push(slot);
+            if marked {
+                lot.reserves.mark_placements(PEAK, lanes_account());
+            }
+            Ok(())
+        };
+        let mut after = |lot: &mut TrackLot, _: u32| -> Outcome {
+            assert!(
+                lot.service.gone.is_some(),
+                "freed in the lot, reserve marked: {marked}"
+            );
+            Ok(())
+        };
+        counted_service_of(
+            conductor_load()?,
+            1,
+            world,
+            service,
+            false,
+            (&mut before, &mut after),
+        )?;
+    }
+    Ok(())
+}
+
+/// A slot trimmed again at a lower share, without a lot between, leaves the buffers it gives up
+/// whole too, though no need is measured.
+#[test]
+fn a_second_trim_leaves_its_buffers_whole() -> Outcome {
+    let (mut slot, _case) = swollen_slot()?;
+    slot.release_capacity_keeping(1_000);
+    let mut gone = GoneLanes::default();
+    let (given, _, _) = slot.trim_measured(500, Reserved::default(), &mut gone);
+    assert!(given > 0 && !gone.is_empty(), "{given} bytes");
+    assert_eq!(first_lane_room(&mut slot)?, NEED / 2);
     Ok(())
 }
 

@@ -4,6 +4,8 @@
 
 use t3dd_alloc::MemoryAccount;
 
+use crate::room_to_free::{Counted, RoomToFree};
+
 /// Fixed (structure): the bytes of an entry, a `u32`; its size fits a `u32`, checked when the
 /// crate compiles.
 const ENTRY_BYTES: u32 = t3dd_base::exact_u32_of_usize(size_of::<u32>());
@@ -102,17 +104,21 @@ impl PageTable {
     }
 
     /// Gives back the pages left empty; returns the bytes given back.
-    pub(crate) fn trim(&mut self) -> u64 {
+    pub(crate) fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
         let page_bytes = self.page_bytes();
         let mut given_back = 0_u64;
+        let mut emptied = Vec::new();
         for (page, count) in self.pages.iter_mut().zip(&self.counts) {
             if *count == 0
                 && let Some(taken) = page.take()
             {
-                self.account
-                    .block_given_back(taken.len().saturating_mul(size_of::<u32>()));
+                let bytes = taken.len().saturating_mul(size_of::<u32>());
+                emptied.push(Counted::new(taken, self.account, bytes));
                 given_back = given_back.saturating_add(page_bytes);
             }
+        }
+        if !emptied.is_empty() {
+            gone.keep(emptied);
         }
         // The empty pages at the end of the table leave it; its room goes back only when the
         // cut removed pages.
@@ -126,11 +132,13 @@ impl PageTable {
         self.pages.truncate(used);
         self.counts.truncate(used);
         if cut {
-            self.pages.shrink_to_fit();
-            self.counts.shrink_to_fit();
+            gone.shrink(&mut self.pages, 0);
+            gone.shrink(&mut self.counts, 0);
             self.recount_table();
         }
-        given_back.saturating_add(before.saturating_sub(self.table_bytes()))
+        let table = before.saturating_sub(self.table_bytes());
+        gone.count_until_freed(self.account, table);
+        given_back.saturating_add(table)
     }
 
     /// The room of the table of the pages and of their counts.
@@ -197,17 +205,21 @@ mod tests {
         table.set(1000, EMPTY);
         // The page, and the table of pages cut after the last page still used.
         let before = table.bytes();
-        let given = table.trim();
+        let mut gone = RoomToFree::default();
+        let given = table.trim(&mut gone);
         assert!(given > 1024);
         assert_eq!(table.bytes(), before - given);
         assert_eq!(table.get(0), 7);
         assert_eq!(table.get(1), 8);
         assert_eq!(table.get(1000), EMPTY);
+        // Counted until what the trim gave up is freed.
+        assert_eq!(account.stats().reserved_bytes, before);
+        drop(gone);
         assert_eq!(account.stats().blocks, 2);
         assert_eq!(account.stats().reserved_bytes, table.bytes());
         // A trim that cuts nothing leaves the room of the table.
         let room = table.bytes();
-        assert_eq!(table.trim(), 0);
+        assert_eq!(table.trim(&mut RoomToFree::default()), 0);
         assert_eq!(table.bytes(), room);
         drop(table);
         assert_eq!(account.stats().blocks, 0);

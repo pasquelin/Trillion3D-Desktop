@@ -37,7 +37,7 @@
 ///     pub struct DemoSettings {
 ///         /// The editor of the files, compiled in or left out.
 ///         #[setting(default = true, machine = none, origin = "reasoning: a build",
-///                   writer = author, takes_effect = build(reason = "compiled in"))]
+///                   writer = author, takes_effect = build(value = true, reason = "compiled in"))]
 ///         editor: bool,
 ///     }
 /// }
@@ -647,7 +647,7 @@ mod build_setting_with_a_source_refused {
     //!     /// The editor of the files, compiled in or left out.
     //!     #[setting(default = true, machine = none, origin = "reasoning: a build",
     //!               sources = "project", writer = author,
-    //!               takes_effect = build(reason = "compiled in"))]
+    //!               takes_effect = build(value = true, reason = "compiled in"))]
     //!     editor: bool,
     //! }
     //! ```

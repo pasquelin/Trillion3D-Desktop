@@ -131,6 +131,15 @@ pub enum RenderGraphError {
     },
     /// The device of the output ends: its gate is closed.
     DeviceEnded,
+    /// A pass that declares more buffers and textures than the whole place of a list.
+    PassOverDeclared {
+        /// The pass.
+        pass: NameKey,
+        /// The buffers and textures it declares.
+        accesses: u32,
+        /// The place of a list of the device.
+        place: u32,
+    },
     /// What another layer refused (the card, the scheduler), by its own code.
     Refused {
         /// The code of the refusal.
@@ -154,7 +163,8 @@ impl RenderGraphError {
             | Self::AliasedReadUninitialized { pass, .. }
             | Self::UndeclaredPipeline { pass }
             | Self::NotOptional { pass }
-            | Self::RangeOnImport { pass } => Some(pass),
+            | Self::RangeOnImport { pass }
+            | Self::PassOverDeclared { pass, .. } => Some(pass),
             _ => None,
         }
     }
@@ -218,6 +228,7 @@ impl HasErrorCode for RenderGraphError {
             Self::NotOptional { .. } => codes::NOT_OPTIONAL,
             Self::RangeOnImport { .. } => codes::RANGE_ON_IMPORT,
             Self::DeviceEnded => codes::DEVICE_ENDED,
+            Self::PassOverDeclared { .. } => codes::PASS_OVER_DECLARED,
             Self::Refused { code } => *code,
         }
     }
@@ -243,6 +254,19 @@ impl fmt::Display for RenderGraphError {
             | Self::RangeOnImport { pass } => {
                 t3dd_base::write_code_head(f, code)?;
                 write!(f, "pass {}", pass.as_str())
+            }
+            Self::PassOverDeclared {
+                pass,
+                accesses,
+                place,
+            } => {
+                t3dd_base::write_code_head(f, code)?;
+                write!(
+                    f,
+                    "pass {}, {accesses} declared, {place} held by a list, set by {}",
+                    pass.as_str(),
+                    t3dd_gpu::GpuValidateSettings::DECLARED_PER_PASS_NAME
+                )
             }
             Self::ReadBeforeWrite { pass, resource }
             | Self::ConflictingUses { pass, resource }

@@ -48,11 +48,12 @@ pub enum ProfileLimitPolicy {
 pub struct RegistrySettings {
     /// Whether this build reads and edits the author's TOML files. Off in a shipped game,
     /// which reads only its prepared table and the player's file.
-    #[setting(default = cfg!(feature = "author-files"), machine = none,
+    #[setting(default = true, machine = none,
               origin = "measure: reading the author's TOML files against reading the prepared \
                         table (bench/resultats/P1/prep-reglages-formats.json)",
               writer = author,
-              takes_effect = build(reason = "the reader of the files of the author is compiled \
+              takes_effect = build(value = cfg!(feature = "author-files"),
+                                   reason = "the reader of the files of the author is compiled \
                                              in or left out"))]
     pub author_files: bool,
 

@@ -648,7 +648,7 @@ fn check_field(
     if let Some(takes_effect) = &attrs.takes_effect {
         let reason = match &takes_effect.value {
             TakesEffectAttr::NextBoundary => None,
-            TakesEffectAttr::Reload { reason, .. } | TakesEffectAttr::Build { reason } => {
+            TakesEffectAttr::Reload { reason, .. } | TakesEffectAttr::Build { reason, .. } => {
                 Some(reason)
             }
         };
@@ -664,6 +664,29 @@ fn check_field(
                      `reason = \"…\"`"
                 ),
             );
+        }
+        if let TakesEffectAttr::Build { value, .. } = &takes_effect.value {
+            if value.is_none() {
+                refusals.at(
+                    takes_effect.span,
+                    format!(
+                        "the setting `{name}` is fixed by the build without saying the value this \
+                         build was compiled with, which every reader of the setting is shown: \
+                         `build(value = …, reason = \"…\")`"
+                    ),
+                );
+            }
+            if let Some(DefaultAttr::ByHost { .. } | DefaultAttr::Derived { .. }) =
+                attrs.default_rule()
+            {
+                refusals.at(
+                    takes_effect.span,
+                    format!(
+                        "the setting `{name}` is fixed by the build: its default is the one value \
+                         a build takes when it says nothing, never by host nor derived"
+                    ),
+                );
+            }
         }
     }
     for former in attrs.renamed_from.iter().flatten() {
@@ -1448,6 +1471,18 @@ fn setting_decl(field: &SettingField) -> TokenStream {
     let name = LitStr::new(&field.name, field.field_name_span);
     let rank = u32::from(field.rank);
     let default = match attrs.default_rule() {
+        // Shown beside the value compiled in, which the set starts with.
+        Some(DefaultAttr::Value(expr)) if built_value(field).is_some() => {
+            let ty = default_type(field);
+            quote! {
+                #s::DefaultRule::Built {
+                    declared: || {
+                        let declared: #ty = #expr;
+                        #s::SettingType::to_value(&declared)
+                    },
+                }
+            }
+        }
         Some(DefaultAttr::ByHost { .. }) => quote!(#s::DefaultRule::ByHost),
         Some(DefaultAttr::Derived { rule, reads }) => {
             quote!(#s::DefaultRule::Derived { rule: #rule, reads: &[#(#reads),*] })
@@ -1522,7 +1557,7 @@ fn setting_decl(field: &SettingField) -> TokenStream {
             };
             quote!(#s::TakesEffect::Reload { target: #target, reason: #reason })
         }
-        Some(TakesEffectAttr::Build { reason }) => {
+        Some(TakesEffectAttr::Build { reason, .. }) => {
             let reason = reason_text(reason.as_ref());
             quote!(#s::TakesEffect::Build { reason: #reason })
         }
@@ -1590,8 +1625,22 @@ fn naming_the_set(tokens: TokenStream, owner: &Ident) -> TokenStream {
         .collect()
 }
 
-/// The value a field of the set `owner` starts with: its default, written here and nowhere
-/// else, or read from its constant `<FIELD>_DEFAULT`, which holds it. `shipped` is the local
+/// The expression of the value this build was compiled with, when the build fixes `field`.
+fn built_value<'a>(field: &'a SettingField) -> Option<&'a Expr> {
+    match field
+        .attrs
+        .takes_effect
+        .as_ref()
+        .map(|effect| &effect.value)
+    {
+        Some(TakesEffectAttr::Build { value, .. }) => value.as_deref(),
+        _ => None,
+    }
+}
+
+/// The value a field of the set `owner` starts with: the value compiled in, for a setting the
+/// build fixes; its default otherwise, written here and nowhere else, or read from its constant
+/// `<FIELD>_DEFAULT`, which holds it. `shipped` is the local
 /// that says whether the host is a shipped game; `derived` the function that runs a rule on an
 /// unknown machine.
 fn starting_value(
@@ -1601,8 +1650,9 @@ fn starting_value(
     derived: &Ident,
 ) -> TokenStream {
     let s = settings_crate();
-    let value = match field.attrs.default.as_ref() {
-        Some(default) => match &default.value {
+    let value = match (built_value(field), field.attrs.default.as_ref()) {
+        (Some(value), _) => naming_the_set(quote!(#value), owner),
+        (None, Some(default)) => match &default.value {
             // The constant of the default, when there is one, holds the expression: it is
             // written there once.
             DefaultAttr::Value(expr) => match default_constant(field) {
@@ -1621,7 +1671,7 @@ fn starting_value(
                 quote_spanned!(default.span => #derived(#rank))
             }
         },
-        None => quote!(::core::default::Default::default()),
+        (None, None) => quote!(::core::default::Default::default()),
     };
     if field.holder == Holder::Keyed {
         quote!(#s::KeyedSetting::new(#value))

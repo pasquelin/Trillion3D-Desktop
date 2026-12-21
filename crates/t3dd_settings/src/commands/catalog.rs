@@ -295,9 +295,14 @@ fn default_values(registry: &SettingsRegistry) -> Map<String, Value> {
         })
         .collect();
     let entry = |key: SettingKey| {
-        let value = registry
-            .info(key)
-            .map_or(SettingValue::Empty, |info| info.declared.clone());
+        // The default of the declaration, where the build gave another value too.
+        let value =
+            registry
+                .info(key)
+                .map_or(SettingValue::Empty, |info| match info.decl.default {
+                    DefaultRule::Built { declared } => declared(),
+                    _ => info.declared.clone(),
+                });
         (
             key,
             SourceEntry {
@@ -675,7 +680,9 @@ fn annotate(
     let index = registry.decl_index();
     let default = match decl.default {
         DefaultRule::Derived { .. } => Value::from(AUTO),
-        DefaultRule::Fixed | DefaultRule::ByHost => default.cloned().unwrap_or(Value::Null),
+        DefaultRule::Fixed | DefaultRule::ByHost | DefaultRule::Built { .. } => {
+            default.cloned().unwrap_or(Value::Null)
+        }
     };
     map.insert(schema_words::DEFAULT.to_owned(), default);
     if let DefaultRule::Derived { reads, .. } = decl.default {

@@ -15,9 +15,10 @@ use core::ops::Range;
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
 use t3dd_base::{EngineError, FrameIndex, TrackId, message};
 
+use super::stock::{ChannelStock, LaneStock, channel_stock};
 use super::{ChannelRanks, ConsumerWants, TakenStep, Taking};
 use crate::publish::channel::{KeptLane, PublishChannel, StepLanes};
-use crate::publish::lanes::{FamilyShape, segment_of};
+use crate::publish::lanes::{FamilyShape, GoneLanes, segment_of};
 use crate::publish::record::TransformRecord;
 use crate::publish::registry::ChannelRegistry;
 use crate::ring::FrameSlot;
@@ -134,11 +135,17 @@ impl Package {
     /// Room for the index of `steps` steps, and its family of the transforms given `shape`: the
     /// family a slot gets in the exchange holds the lanes it keeps, at their room, and room for
     /// every lane the slot may hold, so that no step takes a spare for it nor grows it. Off the
-    /// image.
-    fn reserve_steps(&mut self, steps: usize, shape: Option<FamilyShape>, account: MemoryAccount) {
+    /// image; the buffers given up left in `gone`.
+    fn reserve_steps(
+        &mut self,
+        steps: usize,
+        shape: Option<FamilyShape>,
+        account: MemoryAccount,
+        gone: &mut Vec<FrameBuffer<TransformRecord>>,
+    ) {
         self.steps.reserve(steps.saturating_sub(self.steps.len()));
         if let Some(shape) = shape {
-            shape.give_to(&mut self.transforms, account);
+            shape.give_to(&mut self.transforms, account, gone);
         }
         for lane in self.lanes.iter_mut().flatten() {
             lane.reserve_steps(steps);
@@ -172,6 +179,18 @@ impl Package {
         }
     }
 
+    /// Its lanes of the channel of place `place`.
+    #[inline]
+    pub(super) fn channel(&self, place: usize) -> Option<&KeptLane> {
+        self.lanes.get(place)?.as_ref()
+    }
+
+    /// The same, to write.
+    #[inline]
+    pub(super) fn channel_mut(&mut self, place: usize) -> Option<&mut KeptLane> {
+        self.lanes.get_mut(place)?.as_mut()
+    }
+
     /// Empties it, its lanes kept with their capacity: one emptying of length per lane.
     #[inline]
     fn recycle(&mut self) {
@@ -200,6 +219,16 @@ impl Package {
     }
 }
 
+/// Why a slot is lent to a consumer instead of taken (`ConsumerReserve::take_for`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NotTaken {
+    /// No empty package is left, or none holds the index of the steps of the slot.
+    Packages,
+    /// The stock of lanes does not cover the backlog the slot holds: the packages in flight hold
+    /// one already.
+    Lanes,
+}
+
 /// The bit of the place `place` in a word of places.
 #[inline]
 fn bit(place: usize) -> u64 {
@@ -226,28 +255,14 @@ pub struct ConsumerReserve {
     /// The account the lanes of the transforms its packages are given are made under
     /// (`frame.consumer_lanes`).
     account: MemoryAccount,
-    /// The shape of the family of the transforms each package holds: one covering every shape
-    /// a slot asked since its packages last took one (`frame.md` amendment 71); none before a
-    /// slot asked one.
-    shape: Option<FamilyShape>,
-    /// The last shape every package took: what a package made later is given, so that a
-    /// package added after the shapes converged is never short of it; brought down with the
-    /// shape a trim brings down.
-    floor: Option<FamilyShape>,
-    /// The track whose slots ask shapes, while one track alone asks them: only a smaller shape
-    /// of that track is the mark of a trim (`want_shape`).
-    shape_track: Option<TrackId>,
-    /// Whether slots of two tracks asked a shape (a consumer of every track): no smaller shape
-    /// is then the mark of a trim, the shapes only covered.
-    tracks_asked: bool,
+    /// The lanes of the placements its packages share, and the shape the slots ask of them.
+    placements: LaneStock<TransformRecord>,
+    /// The same for each channel it wants, by place, once its lanes are added.
+    stocks: Vec<Option<Box<dyn ChannelStock>>>,
     /// The images a package of it was lent at, its reserve short.
     short: u64,
     /// Whether an image found it short since the conductor last grew it.
     short_now: bool,
-    /// Whether a package taken had a family of the transforms smaller than the shape its slot
-    /// keeps, since the conductor last grew it: every package is given that shape at the next
-    /// point of service of its stage, off the image (`frame.md` amendment 71).
-    reshape: bool,
     /// Whether its index of steps was found too short for a slot since it last grew.
     steps_wanted: bool,
     /// Whether it holds its bound of packages (`frame.consumers.reserve_growth_max_images`):
@@ -294,6 +309,7 @@ impl ConsumerReserve {
             )
         })?;
         let makers = vec![None; wants.channels.as_slice().len()];
+        let stocks = makers.iter().map(|_| None).collect();
         let mut empty = Vec::with_capacity(packages);
         empty.extend((0..packages).map(|_| Package::new(&makers, 0)));
         Ok(Self {
@@ -305,13 +321,10 @@ impl ConsumerReserve {
             slots_per_image: usize::try_from(slots_per_image.get()).unwrap_or(usize::MAX),
             steps: 0,
             account,
-            shape: None,
-            floor: None,
-            shape_track: None,
-            tracks_asked: false,
+            placements: LaneStock::default(),
+            stocks,
             short: 0,
             short_now: false,
-            reshape: false,
             steps_wanted: false,
             at_bound: false,
             bound_said: false,
@@ -348,6 +361,9 @@ impl ConsumerReserve {
             Some(_) => return Ok(()),
             None => *held = Some(maker),
         }
+        if let Some(stock) = self.stocks.get_mut(place) {
+            *stock = Some(channel_stock::<T>(maker.account));
+        }
         let steps = self.steps;
         for package in self.empty.iter_mut().chain(self.held.iter_mut()) {
             if let Some(lane) = package.lanes.get_mut(place) {
@@ -368,6 +384,12 @@ impl ConsumerReserve {
             .unwrap_or(self.held.len());
         for mut package in self.held.drain(..through) {
             package.recycle();
+            self.placements.collect(&mut package.transforms);
+            for (place, stock) in self.stocks.iter_mut().enumerate() {
+                if let (Some(stock), Some(lane)) = (stock, package.channel_mut(place)) {
+                    stock.collect(lane);
+                }
+            }
             self.empty.push(package);
         }
         t3dd_base::saturated_u32(through)
@@ -395,21 +417,14 @@ impl ConsumerReserve {
         steps: usize,
         shape: Option<FamilyShape>,
     ) -> Option<Package> {
-        if shape.is_some() && !self.tracks_asked && self.shape_track != Some(track) {
-            self.note_track(track);
+        if let Some(shape) = shape {
+            self.placements.note(track, shape);
         }
         if let Some(package) = self.empty.last()
             && package.holds_steps(steps)
         {
             if !package.holds_shape(shape) {
                 return self.take_short_of(steps, shape);
-            }
-            if let Some(shape) = shape
-                && self.trims(shape, self.shape.or(self.floor))
-            {
-                // A trim of the track brought its shape under the one asked or the floor: both
-                // follow, so that no package is made again at the peak gone.
-                self.lower_to(shape);
             }
             return self.empty.pop();
         }
@@ -424,12 +439,14 @@ impl ConsumerReserve {
     /// The cold path of `take_empty` when its last empty package is short of `shape`: an empty
     /// package that holds it and the index of `steps` steps, if any (one given back since the
     /// shape was given, from an image in flight then), taken first, so that no slot gets a family
-    /// short of its shape; otherwise the last one, all the same, the shape asked (`want_shape`).
+    /// short of its shape; otherwise the last one, all the same, the shape asked (`LaneStock::want`).
     /// A walk of the empty packages, no allocation.
     #[cold]
     #[inline(never)]
     fn take_short_of(&mut self, steps: usize, shape: Option<FamilyShape>) -> Option<Package> {
-        self.want_shape(shape);
+        if let Some(shape) = shape {
+            self.placements.want(shape);
+        }
         match self
             .empty
             .iter()
@@ -440,63 +457,76 @@ impl ConsumerReserve {
         }
     }
 
-    /// The cold path of `take_empty`: `shape`, larger than the family of the package taken,
-    /// joins the shape every empty package is given at the next point of service of its stage.
-    /// A shape of a smaller room than the one asked, while one track alone asks shapes, which
-    /// only a trim of that track brings, takes its place instead, and that of the floor, never
-    /// covered by a peak gone; once two tracks asked (a consumer of every track), shapes are
-    /// only covered, so that no family is made too small for a track. The shape asked is
-    /// forgotten once every package holds it.
-    #[cold]
-    #[inline(never)]
-    fn want_shape(&mut self, shape: Option<FamilyShape>) {
-        if let Some(shape) = shape {
-            if self.trims(shape, self.shape.or(self.floor)) {
-                self.lower_to(shape);
-                self.shape = Some(shape);
-            } else {
-                self.shape = Some(shape.covering(self.shape));
+    /// The package that takes `slot`, what `taking` wants of it: an empty one (`take_empty`) given
+    /// as many lanes as it takes, by the stock of each family, so that the slot goes back with the
+    /// lanes of the backlog it held and the reserve of the publication stays whole. `NotTaken` when
+    /// the slot is to be lent: no package is left, or the stock does not cover the backlog. No
+    /// allocation.
+    #[inline]
+    pub(crate) fn take_for(
+        &mut self,
+        slot: &FrameSlot,
+        taking: &Taking,
+    ) -> Result<Package, NotTaken> {
+        let publication = slot.publication();
+        let family = publication.transforms().family();
+        // A consumer that does not take the placements is given no shape of their family.
+        let shape = family.shape().filter(|_| taking.placements);
+        let mut package = self
+            .take_empty(slot.track(), slot.capacity(), shape)
+            .ok_or(NotTaken::Packages)?;
+        let idle = self.held.is_empty();
+        // A slot whose steps wrote no lane of the placements keeps its own.
+        let placed = taking.placements && family.used() != 0;
+        let mut covered = !placed
+            || self.placements.covers(
+                (&package.transforms, package.transforms.capacity()),
+                family.held().len(),
+                shape,
+                idle,
+            );
+        let wanted = || taking.channels.as_slice().iter().enumerate();
+        for (place, rank) in wanted() {
+            if let Some(stock) = self.stocks.get_mut(place).and_then(Option::as_mut)
+                && let Some(lane) = package.channel(place)
+                && let Some(kept) = publication.channels().kept(rank.raw())
+            {
+                covered &= stock.covers(slot.track(), lane, kept, idle);
             }
         }
-        self.reshape = true;
-    }
-
-    /// The cold path of a trim of the track: the shape asked, if any, and the floor brought
-    /// down to `shape`.
-    #[cold]
-    #[inline(never)]
-    fn lower_to(&mut self, shape: FamilyShape) {
-        if self.shape.is_some() {
-            self.shape = Some(shape);
+        if !covered {
+            self.empty.push(package);
+            return Err(NotTaken::Lanes);
         }
-        self.floor = Some(shape);
+        if placed {
+            self.placements
+                .balance(&mut package.transforms, family.held().len(), shape);
+        }
+        for (place, rank) in wanted() {
+            if let Some(stock) = self.stocks.get_mut(place).and_then(Option::as_mut)
+                && let Some(lane) = package.channel_mut(place)
+                && let Some(kept) = publication.channels().kept(rank.raw())
+            {
+                stock.balance(lane, kept);
+            }
+        }
+        Ok(package)
     }
 
-    /// Whether `shape`, of a smaller room than `than`, is the mark of a trim: only while one
-    /// track alone asks shapes (`want_shape`).
+    /// Notes an image that lent a slot for want of lanes alone, its packages enough: counted once
+    /// per image as a slot lent, and no growth asked; the stock covers one backlog, and the next
+    /// image given back brings its lanes back.
     #[inline]
-    fn trims(&self, shape: FamilyShape, than: Option<FamilyShape>) -> bool {
-        !self.tracks_asked && than.is_some_and(|than| shape.room < than.room)
+    pub(crate) fn note_lent(&mut self) {
+        self.short = self.short.saturating_add(1);
     }
 
-    /// The cold path of `take_empty`: a slot of `track` asks a shape, the first or of a track
-    /// other than the one that asked before, while one track alone asked; never called again
-    /// once two tracks asked.
-    #[cold]
-    #[inline(never)]
-    fn note_track(&mut self, track: TrackId) {
-        if self.shape_track.is_some() {
-            self.tracks_asked = true;
-        }
-        self.shape_track = Some(track);
-    }
-
-    /// Whether a package taken since it last grew had a family of the transforms smaller than
-    /// the shape its slot keeps: its packages are given that shape at the next point of service
-    /// of its stage, none added.
+    /// Whether a package taken since it last grew had a family smaller than the shape its slot
+    /// keeps, or a stock is to be made whole: its packages and its stocks are given that shape at
+    /// the next point of service of its stage, none added.
     #[inline]
     pub(crate) fn reshape_now(&self) -> bool {
-        self.reshape
+        self.placements.reshape() || self.stocks.iter().flatten().any(|stock| stock.reshape())
     }
 
     /// Notes an image that found it short: counted once per image; below its bound, or with an
@@ -562,21 +592,56 @@ impl ConsumerReserve {
         }
         // Only the empty packages are given the index and the shape: a package held is in flight,
         // its lanes read by its consumer. The shape stays asked while one held lacks it, for the
-        // next point of service, once its image gave it back.
-        let (steps, shape, account) = (self.steps, self.shape.or(self.floor), self.account);
+        // next point of service, once its image gave it back. One that holds more is given it too:
+        // a package no image reaches would keep the room of a peak a trim gave back.
+        let (steps, shape, account) = (self.steps, self.placements.wanted(), self.account);
         for package in &mut self.empty {
-            if !package.holds(steps, shape) {
-                package.reserve_steps(steps, shape, account);
-            }
+            package.reserve_steps(steps, shape, account, &mut self.placements.gone);
         }
         let lacking = self.held.iter().any(|package| !package.holds(steps, shape));
-        self.short_now = false;
-        self.reshape = lacking;
-        if !lacking && let Some(shape) = self.shape.take() {
-            self.floor = Some(shape);
+        let lent = self
+            .held
+            .iter()
+            .map(|package| self.placements.lent_to(&package.transforms))
+            .sum();
+        self.placements.settle(lent, lacking, account);
+        for (place, stock) in self.stocks.iter_mut().enumerate() {
+            if let Some(stock) = stock {
+                stock.grow(place, &mut self.empty, &self.held);
+            }
         }
+        self.short_now = false;
         self.steps_wanted = false;
         self.at_bound = total >= bound;
+    }
+
+    /// Forgets the shapes of the tracks `lives` says gone (`LaneStock::keep_tracks`): its packages
+    /// come down at the next point of service of its stage. Off the image.
+    pub(crate) fn keep_tracks(&mut self, lives: &dyn Fn(TrackId) -> bool) {
+        self.placements.keep_tracks(lives);
+        for stock in self.stocks.iter_mut().flatten() {
+            stock.keep_tracks(lives);
+        }
+    }
+
+    /// Moves every package and every lane it holds into `gone`, as its consumer leaves: what it
+    /// held at the largest step it ever took would otherwise be freed by the thread that drops the
+    /// consumer. It gives nothing after. Off the image.
+    pub(crate) fn let_go(&mut self, gone: &mut GoneLanes) {
+        gone.add_whole((
+            core::mem::take(&mut self.empty),
+            core::mem::take(&mut self.held),
+            core::mem::take(&mut self.placements),
+            core::mem::take(&mut self.stocks),
+        ));
+    }
+
+    /// Moves the buffers its growths gave up into `gone`: freed where they fall.
+    pub(crate) fn take_gone(&mut self, gone: &mut GoneLanes) {
+        gone.add(&mut self.placements.gone);
+        for stock in self.stocks.iter_mut().flatten() {
+            stock.take_gone(gone);
+        }
     }
 
     /// The room of each lane of the largest family of lanes of the transforms the reserve holds:
@@ -630,13 +695,21 @@ impl ConsumerReserve {
             .map(|(rank, _)| rank.raw())
     }
 
-    /// The bytes its packages hold, held or empty.
+    /// The bytes its packages hold, held or empty, and its stocks of lanes.
     pub(crate) fn bytes(&self) -> usize {
         self.empty
             .iter()
             .chain(&self.held)
             .map(Package::bytes)
-            .sum()
+            .sum::<usize>()
+            .saturating_add(self.placements.bytes())
+            .saturating_add(
+                self.stocks
+                    .iter()
+                    .flatten()
+                    .map(|stock| stock.bytes())
+                    .sum(),
+            )
     }
 }
 
@@ -722,6 +795,7 @@ mod tests {
             lanes: steps,
             kept: 1,
             room: 64,
+            spare: 0,
         });
         let taken = reserve.take_empty(TrackId::MAIN, steps, shape);
         assert!(taken.is_some(), "taken all the same");
@@ -775,6 +849,7 @@ mod tests {
             lanes: steps,
             kept: 1,
             room: 64,
+            spare: 0,
         });
         let taken = reserve.take_empty(TrackId::MAIN, steps, shape);
         reserve.hold(taken.into_iter());
@@ -808,6 +883,7 @@ mod tests {
             lanes: steps,
             kept: 1,
             room: 4_096,
+            spare: 0,
         };
         let taken = reserve.take_empty(TrackId::MAIN, steps, Some(peak));
         reserve.hold(taken.into_iter());
@@ -828,11 +904,20 @@ mod tests {
             lanes: steps,
             kept: 2,
             room: 64,
+            spare: 0,
         };
         let taken = reserve.take_empty(TrackId::MAIN, steps, Some(small));
         assert!(taken.is_some());
-        assert_eq!(reserve.shape, Some(small), "never covered by the peak");
-        assert_eq!(reserve.floor, Some(small), "the floor follows the trim");
+        assert_eq!(
+            reserve.placements.shape,
+            Some(small),
+            "never covered by the peak"
+        );
+        assert_eq!(
+            reserve.placements.floor,
+            Some(small),
+            "the floor follows the trim"
+        );
     }
 
     /// A trim of the track brings its shape under the peak still asked: a package that holds
@@ -857,21 +942,70 @@ mod tests {
             lanes: steps,
             kept: 1,
             room: 64,
+            spare: 0,
         };
         let peak = FamilyShape {
             room: 4_096,
             ..small
         };
         // Every package at the small shape, then the peak asked of one that lacks it.
-        reserve.floor = Some(small);
+        reserve.placements.floor = Some(small);
         reserve.grow(0, steps, 1);
         let taken = reserve.take_empty(TrackId::MAIN, steps, Some(peak));
         reserve.hold(taken.into_iter());
-        assert_eq!(reserve.shape, Some(peak));
+        assert_eq!(reserve.placements.shape, Some(peak));
         // The trim: the empty package holds the smaller shape the slot now asks.
         let _taken = reserve.take_empty(TrackId::MAIN, steps, Some(small));
-        assert_eq!(reserve.shape, Some(small), "the shape asked comes down");
-        assert_eq!(reserve.floor, Some(small), "the floor comes down");
+        assert_eq!(
+            reserve.placements.shape,
+            Some(small),
+            "the shape asked comes down"
+        );
+        assert_eq!(
+            reserve.placements.floor,
+            Some(small),
+            "the floor comes down"
+        );
+    }
+
+    /// The lanes the packages share follow a trim of the track, though every package holds the
+    /// smaller shape: at the next point of service, those past the spares asked are freed, the
+    /// others brought down to the room; so too when the project lowers the steps kept ready alone.
+    #[test]
+    fn the_shared_lanes_come_down_with_a_trim() {
+        let Some(one) = NonZeroU32::new(1) else {
+            panic!("counts");
+        };
+        let steps = 16;
+        let mut reserve = ConsumerReserve::new(&scene_wants(), one, one)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let peak = FamilyShape {
+            lanes: steps,
+            kept: 1,
+            room: 4_096,
+            spare: 15,
+        };
+        let trimmed = FamilyShape { room: 64, ..peak };
+        let lowered = FamilyShape {
+            spare: 2,
+            ..trimmed
+        };
+        reserve.placements.floor = Some(peak);
+        reserve.grow(0, steps, 1);
+        for shape in [peak, trimmed, lowered] {
+            let taken = reserve.take_empty(TrackId::MAIN, steps, Some(shape));
+            reserve.hold(taken.into_iter());
+            let _ = reserve.release_through(FrameIndex(0));
+            if reserve.reshape_now() {
+                reserve.grow(0, steps, 1);
+            }
+            assert_eq!(
+                reserve.placements.bytes(),
+                shape.spare * shape.room * size_of::<TransformRecord>(),
+                "{shape:?}"
+            );
+            assert!(!reserve.reshape_now(), "converged");
+        }
     }
 
     /// A consumer of every track: a smaller shape asked by another track than the one that
@@ -897,22 +1031,250 @@ mod tests {
             lanes: steps,
             kept: 1,
             room: 1_024,
+            spare: 0,
         };
         let small = FamilyShape { room: 64, ..large };
         let other = TrackId::from_raw(1);
         let _first = reserve.take_empty(TrackId::MAIN, steps, Some(large));
         let _second = reserve.take_empty(other, steps, Some(small));
-        assert_eq!(reserve.shape, Some(large), "covered, not replaced");
+        assert_eq!(
+            reserve.placements.shape,
+            Some(large),
+            "covered, not replaced"
+        );
         // Converged on the large shape; the smaller shape of the other track, which the packages
         // hold, never brings the floor down under what the main track asks.
         reserve.grow(0, steps, 4);
-        assert_eq!(reserve.floor, Some(large));
+        assert_eq!(reserve.placements.floor, Some(large));
         let _third = reserve.take_empty(other, steps, Some(small));
         assert_eq!(
-            reserve.floor,
+            reserve.placements.floor,
             Some(large),
             "the floor of the main track kept"
         );
+    }
+
+    /// A consumer of every track: when the track that held the peak is trimmed, the packages and
+    /// the lanes they share come down to what the tracks ask still, the largest of them.
+    #[test]
+    fn a_trim_of_the_largest_track_brings_the_packages_of_every_track_down() {
+        let Some(one) = NonZeroU32::new(1) else {
+            panic!("counts");
+        };
+        let steps = 16;
+        let mut reserve = ConsumerReserve::new(&scene_wants(), one, one)
+            .unwrap_or_else(|error| panic!("{error}"));
+        reserve.grow(0, steps, 1);
+        let peak = FamilyShape {
+            lanes: steps,
+            kept: 1,
+            room: 4_096,
+            spare: 15,
+        };
+        let other = FamilyShape { room: 512, ..peak };
+        let trimmed = FamilyShape { room: 64, ..peak };
+        let mut take = |track: TrackId, shape: FamilyShape| {
+            let taken = reserve.take_empty(track, steps, Some(shape));
+            reserve.hold(taken.into_iter());
+            let _ = reserve.release_through(FrameIndex(0));
+            while reserve.reshape_now() {
+                reserve.grow(0, steps, 1);
+            }
+            reserve.placements.bytes()
+        };
+        let bytes_at = |shape: FamilyShape| shape.spare * shape.room * size_of::<TransformRecord>();
+        let second = TrackId::from_raw(1);
+        // A track's first shape is noted when a place is kept for it: twice, at the most.
+        for _ in 0..2 {
+            assert_eq!(take(TrackId::MAIN, peak), bytes_at(peak));
+            assert_eq!(take(second, other), bytes_at(peak), "covered");
+        }
+        assert_eq!(
+            take(TrackId::MAIN, trimmed),
+            bytes_at(other),
+            "down to what the other track asks"
+        );
+        assert_eq!(take(second, trimmed), bytes_at(trimmed), "down with it");
+    }
+
+    /// The shape of a peak of `lanes` lanes.
+    fn peak_of(lanes: usize) -> FamilyShape {
+        FamilyShape {
+            lanes,
+            kept: 1,
+            room: 4_096,
+            spare: lanes - 1,
+        }
+    }
+
+    /// Takes a slot of `track` that asks `shape`, gives it back, and grows `reserve` while it asks.
+    fn take_and_grow(reserve: &mut ConsumerReserve, track: TrackId, shape: FamilyShape) {
+        let taken = reserve.take_empty(track, shape.lanes, Some(shape));
+        reserve.hold(taken.into_iter());
+        let _ = reserve.release_through(FrameIndex(0));
+        while reserve.reshape_now() {
+            reserve.grow(0, shape.lanes, 1);
+        }
+    }
+
+    /// A track removed asks nothing more: the packages and the lanes they share come down to what
+    /// the others ask, to nothing without another.
+    #[test]
+    fn a_track_removed_keeps_no_lane() {
+        let Some(one) = NonZeroU32::new(1) else {
+            panic!("counts");
+        };
+        let mut reserve = ConsumerReserve::new(&scene_wants(), one, one)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let peak = peak_of(16);
+        let other = FamilyShape { room: 64, ..peak };
+        let second = TrackId::from_raw(1);
+        for _ in 0..2 {
+            take_and_grow(&mut reserve, TrackId::MAIN, other);
+            take_and_grow(&mut reserve, second, peak);
+        }
+        let bytes_at = |shape: FamilyShape| shape.spare * shape.room * size_of::<TransformRecord>();
+        assert_eq!(reserve.placements.bytes(), bytes_at(peak));
+        for (lives, bytes) in [(Some(TrackId::MAIN), bytes_at(other)), (None, 0)] {
+            reserve.keep_tracks(&|track| Some(track) == lives);
+            assert!(reserve.reshape_now(), "brought down");
+            reserve.grow(0, 16, 1);
+            assert_eq!(reserve.placements.bytes(), bytes);
+            reserve.keep_tracks(&|track| Some(track) == lives);
+            assert!(!reserve.reshape_now(), "once");
+        }
+    }
+
+    /// A consumer that leaves leaves the whole memory of its reserve, not freed, to the worker
+    /// that takes it.
+    #[test]
+    fn a_reserve_let_go_holds_nothing_and_frees_nothing() {
+        let (mut reserve, account) = counted_reserve("test.frame.reserve_let_go");
+        take_and_grow(&mut reserve, TrackId::MAIN, peak_of(16));
+        let held = account.stats().reserved_bytes;
+        assert!(held > 0);
+        let mut gone = GoneLanes::default();
+        reserve.let_go(&mut gone);
+        assert_eq!(reserve.bytes(), 0);
+        assert_eq!(account.stats().reserved_bytes, held, "freed there");
+        drop(gone);
+        assert_eq!(account.stats().reserved_bytes, 0, "freed with what took it");
+    }
+
+    /// A reserve of one package of a slot, its lanes of the placements counted under an account of
+    /// the test alone.
+    fn counted_reserve(name: &'static str) -> (ConsumerReserve, MemoryAccount) {
+        let (Some(one), Ok(account)) = (NonZeroU32::new(1), t3dd_alloc::declare_account(name))
+        else {
+            panic!("a count and an account");
+        };
+        let mut reserve = ConsumerReserve::new(&scene_wants(), one, one)
+            .unwrap_or_else(|error| panic!("{error}"));
+        reserve.account = account;
+        reserve.grow(0, 16, 1);
+        (reserve, account)
+    }
+
+    /// The lanes a larger step makes again are not freed on the thread of the conductor either: they
+    /// wait with those given up.
+    #[test]
+    fn the_lanes_made_larger_wait_for_a_worker() {
+        let (mut reserve, account) = counted_reserve("test.frame.reserve_larger");
+        let peak = peak_of(16);
+        take_and_grow(
+            &mut reserve,
+            TrackId::MAIN,
+            FamilyShape { room: 64, ..peak },
+        );
+        let before = account.stats().reserved_bytes;
+        take_and_grow(&mut reserve, TrackId::MAIN, peak);
+        let mut gone = GoneLanes::default();
+        reserve.take_gone(&mut gone);
+        let both = account.stats().reserved_bytes;
+        drop(gone);
+        assert_eq!(both - account.stats().reserved_bytes, before, "freed there");
+    }
+
+    /// The buffers a reserve gives up as it comes down are not freed there, on the thread of the
+    /// conductor: they wait, whole, for the worker that takes them.
+    #[test]
+    fn the_lanes_given_up_wait_for_a_worker() {
+        let Some(one) = NonZeroU32::new(1) else {
+            panic!("counts");
+        };
+        let mut reserve = ConsumerReserve::new(&scene_wants(), one, one)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let peak = peak_of(16);
+        reserve.grow(0, peak.lanes, 1);
+        take_and_grow(&mut reserve, TrackId::MAIN, peak);
+        let trimmed = FamilyShape {
+            room: 64,
+            spare: 2,
+            ..peak
+        };
+        take_and_grow(&mut reserve, TrackId::MAIN, trimmed);
+        let waiting: usize = reserve
+            .placements
+            .gone
+            .iter()
+            .map(FrameBuffer::capacity)
+            .sum();
+        let packages = reserve.empty.len();
+        assert_eq!(waiting, (peak.spare + packages * peak.kept) * peak.room);
+        let mut gone = GoneLanes::default();
+        reserve.take_gone(&mut gone);
+        assert!(!gone.is_empty() && reserve.placements.gone.is_empty());
+    }
+
+    /// A track removed leaves nothing either in the lanes of a channel its consumer reads.
+    #[test]
+    fn a_track_removed_keeps_no_lane_of_a_channel() {
+        let Some(one) = NonZeroU32::new(1) else {
+            panic!("counts");
+        };
+        let channel = crate::test_support::test_channel("test.frame.reserve_channel");
+        let mut wants = scene_wants();
+        assert!(wants.channels.push(channel).is_ok());
+        let mut reserve =
+            ConsumerReserve::new(&wants, one, one).unwrap_or_else(|error| panic!("{error}"));
+        reserve
+            .add_channel(channel)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let peak = peak_of(16);
+        let other = FamilyShape { room: 64, ..peak };
+        let gone = TrackId::from_raw(1);
+        let account = channel.account();
+        // A slot of each track that asks its shape of the channel, again once the growth made the
+        // place of its track.
+        for (track, shape) in [(TrackId::MAIN, other), (gone, peak)].repeat(2) {
+            if reserve.reshape_now() {
+                reserve.grow(0, 16, 1);
+            }
+            let mut slot = KeptLane::empty::<u32>(account, 16);
+            let Some(families) = slot.families_mut::<u32>() else {
+                panic!("the families of the channel");
+            };
+            families.head.set_shape(shape);
+            let package = KeptLane::empty::<u32>(account, 16);
+            let Some(Some(stock)) = reserve.stocks.first_mut() else {
+                panic!("the stock of the channel");
+            };
+            let _short = stock.covers(track, &package, &slot, true);
+        }
+        let channel_bytes = |reserve: &mut ConsumerReserve| {
+            reserve.grow(0, 16, 1);
+            reserve
+                .stocks
+                .iter()
+                .flatten()
+                .map(|stock| stock.bytes())
+                .sum::<usize>()
+        };
+        let bytes_at = |shape: FamilyShape| shape.spare * shape.room * size_of::<u32>();
+        assert_eq!(channel_bytes(&mut reserve), bytes_at(peak));
+        reserve.keep_tracks(&|track| track != gone);
+        assert!(reserve.reshape_now(), "brought down");
+        assert_eq!(channel_bytes(&mut reserve), bytes_at(other));
     }
 
     /// A reserve below its bound asks to grow at each image found short; at its bound, a slot

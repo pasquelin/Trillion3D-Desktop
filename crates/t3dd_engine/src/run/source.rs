@@ -846,22 +846,22 @@ impl FacadeServices {
 
     /// Posts the task of the pump of the scheduler, unless one is in flight or the stop began:
     /// a refusal is tried again at the next return of a lot. A rereading that ended is taken by
-    /// the pump posted, and no longer asks a lot; while a pump in flight may have looked before
-    /// it ended, it still asks one.
+    /// the pump posted, or by the pump in flight; it asks a lot again only when the post was
+    /// refused (`post_pump_by`).
     fn post_pump(&mut self) {
         let Some(out) = self.upkeep.as_ref().filter(|_| !self.stopping) else {
             return;
         };
         let reread = out.take_reread_wait();
         #[cfg(test)]
-        let posted = if self.trial.refuse_pump() {
+        let passes = if self.trial.refuse_pump() {
             crate::tasks::upkeep::post_pump_by(|| false)
         } else {
             crate::tasks::upkeep::post_pump(&self.scheduler)
         };
         #[cfg(not(test))]
-        let posted = crate::tasks::upkeep::post_pump(&self.scheduler);
-        if reread && !posted {
+        let passes = crate::tasks::upkeep::post_pump(&self.scheduler);
+        if reread && !passes {
             out.reread_still_waits();
         }
     }
@@ -3374,6 +3374,41 @@ mod tests {
         );
     }
 
+    /// A rereading that waits for the pump asks a lot again only when the post of the pump is
+    /// refused: a pump in flight passes once more and takes it (`post_pump_by`). Fault posed: a
+    /// pump found in flight taken for a post refused → the rereading still asks a lot, and the
+    /// conductor at rest launches a lot at each cycle until the pump runs.
+    #[test]
+    fn a_pump_in_flight_asks_no_lot_for_a_rereading() {
+        let mut harness = harness();
+        let Some(upkeep) = harness.services.upkeep.clone() else {
+            panic!("the passage of the pump");
+        };
+        wait_until(
+            || !crate::tasks::upkeep::pump_posted(),
+            "the pump is free",
+            MARGIN,
+        );
+        // A pump taken as posted, which no worker plays: in flight for the whole test.
+        let _first = crate::tasks::upkeep::post_pump_by(|| true);
+        upkeep.reread_still_waits();
+        let bundle = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
+        harness.services.give_back(bundle);
+        let in_flight_asks = upkeep.take_reread_wait();
+        crate::tasks::upkeep::trial_posted_ended();
+        // The same rereading, the post of the pump refused.
+        harness.services.trial.pumps_refused = 1;
+        upkeep.reread_still_waits();
+        let bundle = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
+        harness.services.give_back(bundle);
+        let refused_asks = upkeep.take_reread_wait();
+        assert!(
+            !in_flight_asks,
+            "a pump in flight made the rereading ask a lot"
+        );
+        assert!(refused_asks, "a post refused leaves the rereading asking");
+    }
+
     /// A topology read again that the scheduler refused goes with the values of a changed set
     /// only once node S3 found its facts settled and gave it again (`TopologyWait::Given`): the
     /// values of `task.*` applied while it stands refused leave it waiting.
@@ -3898,21 +3933,6 @@ mod tests {
     /// so that only a read never served waits it whole.
     const EVENT_WAIT_MS: u64 = 10_000;
 
-    /// Whether the main track of the engine of `commands` sleeps, as `frame.status` says it.
-    fn main_asleep(commands: &t3dd_command::Registry) -> bool {
-        answer(
-            commands,
-            t3dd_frame::commands::FrameStatusCommand::NAME,
-            "{}",
-        )
-        .is_some_and(|status| {
-            status["result"]["tracks"]
-                .as_array()
-                .and_then(|tracks| tracks.first())
-                .is_some_and(|main| main["state"] == "asleep")
-        })
-    }
-
     /// Without a worker of service, the conductor plays the tasks of the service itself, between
     /// its cycle and its wait; what one of them emits on its thread — `task.workers.changed`, as
     /// the pump of the scheduler tells it — wakes nobody: the conductor looks at the events once
@@ -3940,8 +3960,12 @@ mod tests {
         let driver = {
             let commands = Arc::clone(&commands);
             std::thread::spawn(move || {
-                let _asleep =
-                    until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || main_asleep(&commands));
+                let _asleep = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                    crate::test_support::main_asleep(
+                        &commands,
+                        &mut t3dd_command::test_support::interface_person(),
+                    )
+                });
                 let mut reader = t3dd_command::test_support::interface_person();
                 let after = commands.read_newest(&[topic], 1).last;
                 let read = format!(
@@ -4030,8 +4054,12 @@ mod tests {
         let driver = {
             let commands = Arc::clone(&commands);
             std::thread::spawn(move || {
-                let asleep =
-                    until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || main_asleep(&commands));
+                let asleep = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                    crate::test_support::main_asleep(
+                        &commands,
+                        &mut t3dd_command::test_support::interface_person(),
+                    )
+                });
                 // What the start left to tell is told, and the pump gone by, before the change.
                 let _left = until_within(HALF_SECOND, TEST_PAUSE, &mut || false);
                 let _start = heard.since(&commands, EVENTS_AT_MOST);
@@ -4066,21 +4094,14 @@ mod tests {
     /// far over what a stop that waits makes.
     const STOP_SKIPS_MOST: u64 = 1_000;
 
-    /// The count `field` of the conductor of `commands`, as `frame.status` says it: the one
-    /// reader of the counts of the conductor of these tests.
-    fn conductor_count(commands: &t3dd_command::Registry, field: &str) -> Option<u64> {
-        answer(
+    /// What the conductor of the engine of `commands` says of itself, read by the shared aid
+    /// (`crate::test_support::ran_loop_look`); a loop that never ran a cycle, or a status that
+    /// answers wrong, is an error that says it.
+    fn look_of(commands: &t3dd_command::Registry) -> Result<crate::test_support::LoopLook, String> {
+        crate::test_support::ran_loop_look(
             commands,
-            t3dd_frame::commands::FrameStatusCommand::NAME,
-            "{}",
+            &mut t3dd_command::test_support::interface_person(),
         )
-        .and_then(|status| {
-            let count = &status["result"]["conductor"][field];
-            count
-                .as_str()
-                .and_then(|text| text.parse().ok())
-                .or_else(|| count.as_u64())
-        })
     }
 
     /// The drain of the stop, while a lot is out and an emitter on another thread keeps the mark
@@ -4121,7 +4142,7 @@ mod tests {
                 let began = Instant::now();
                 let _held = until_within(HELD_FRAME, TEST_PAUSE, &mut || {
                     held.load(Ordering::Acquire)
-                        && conductor_count(&commands, "in_flight").is_some_and(|out| out > 0)
+                        && look_of(&commands).is_ok_and(|look| look.in_flight() > 0)
                 });
                 let mut asked = false;
                 while ran.load(Ordering::Acquire) {
@@ -4160,16 +4181,39 @@ mod tests {
     /// the last, a wake of the journal or of the pressure meanwhile.
     const REST_CYCLES_MARGIN: u64 = 4;
 
-    /// The cycles of the conductor of `commands`, as `frame.status` says them.
-    fn cycles_of(commands: &t3dd_command::Registry) -> u64 {
-        conductor_count(commands, "cycles")
-            .unwrap_or_else(|| panic!("frame.status says the cycles"))
+    /// Fixed (test): how long a host stays fully at rest (`crate::test_support::at_rest`), its
+    /// cycles the same, before a test at rest counts: three intervals, long beside a look of the
+    /// driver, so that the work the start left in flight is seen.
+    const FULL_REST_QUIET: Duration = REST_INTERVAL.saturating_mul(3);
+
+    /// Waits until the engine of `commands` rests fully, its cycles the same, for
+    /// `FULL_REST_QUIET`, at most `TEST_WAIT_LIMIT`: its cycles then.
+    fn cycles_at_full_rest(commands: &t3dd_command::Registry) -> Result<u64, String> {
+        let began = Instant::now();
+        crate::test_support::at_rest(
+            commands,
+            &mut t3dd_command::test_support::interface_person(),
+            crate::test_support::RestWait {
+                count: crate::test_support::RestCount::Cycles,
+                full: true,
+                quiet: FULL_REST_QUIET,
+                look: TEST_PAUSE,
+                spent: &mut || {
+                    (began.elapsed() > TEST_WAIT_LIMIT)
+                        .then(|| format!("{TEST_WAIT_LIMIT:?} spent"))
+                },
+            },
+        )
     }
 
     /// At rest, an emitter on another thread that never stops costs the conductor one cycle an
-    /// interval (`core.md` amendment 66 point 10): its wait without end is bounded by the end of
-    /// the interval of the last pass, and no emitter wakes it before. Fault posed: the wait left
-    /// without end and the word as it was → a wake and two cycles an interval.
+    /// interval: its wait without end is bounded by the end of the interval of the last pass,
+    /// and no emitter wakes it before. Fault posed: the wait left without end and the word as it
+    /// was → a wake and two cycles an interval.
+    ///
+    /// Counted from a full rest (`cycles_at_full_rest`): what the start left in flight is not the
+    /// emitter's (seen under load: the measure of the costs of the propagation ended in the
+    /// count, its lot and its return with it).
     #[test]
     fn an_emitter_without_end_at_rest_costs_one_cycle_an_interval() {
         let _alone = ONE_AT_A_TIME.locked();
@@ -4181,22 +4225,27 @@ mod tests {
         let driver = {
             let commands = Arc::clone(&commands);
             std::thread::spawn(move || {
-                let _asleep =
-                    until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || main_asleep(&commands));
-                let before = cycles_of(&commands);
+                let before = match cycles_at_full_rest(&commands) {
+                    Ok(cycles) => cycles,
+                    Err(said) => {
+                        ask_stop(&commands);
+                        return Err(said);
+                    }
+                };
                 let began = Instant::now();
                 while began.elapsed() < RELENTLESS {
                     let _emitted = emit_one(&commands, topic);
                 }
-                let cycles = cycles_of(&commands) - before;
+                let after = look_of(&commands);
                 let ran = began.elapsed();
                 ask_stop(&commands);
-                (cycles, ran)
+                Ok((after?.cycles() - before, ran))
             })
         };
         run_to_its_end(&mut engine);
-        let (cycles, ran) = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
+        let counted = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
         let _report = engine.stop();
+        let (cycles, ran) = counted.unwrap_or_else(|said| panic!("a full rest: {said}"));
         let intervals = u64::try_from(ran.as_micros() / REST_INTERVAL.as_micros()).unwrap_or(0);
         assert!(
             cycles <= intervals + REST_CYCLES_MARGIN,

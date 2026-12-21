@@ -240,7 +240,7 @@ pub fn set_aside_unreadable(
         });
     }
     storage
-        .rename(path, &aside)
+        .rename(path, &aside, false)
         .map_err(SettingsFileError::Storage)?;
     Ok(aside)
 }

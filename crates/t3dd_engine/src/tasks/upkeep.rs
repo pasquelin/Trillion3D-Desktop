@@ -461,8 +461,8 @@ impl UpkeepOut {
         self.reread_waits.swap(false, Ordering::AcqRel)
     }
 
-    /// The pump was not posted (one in flight may have looked before the rereading ended, or it
-    /// was refused): the rereading still asks a lot.
+    /// The post of the pump was refused: the rereading still asks a lot. A pump in flight takes
+    /// it by its pass once more (`post_pump_by`).
     pub(crate) fn reread_still_waits(&self) {
         self.reread_waits.store(true, Ordering::Release);
     }
@@ -621,7 +621,8 @@ pub(crate) fn start_pump(parts: PumpParts<'_>) -> Arc<UpkeepOut> {
 }
 
 /// Posts the task of the pump, unless one is in flight: a task of fixed payload, no allocation,
-/// no lock. Whether it was posted; refused, it is tried at the next return of a lot.
+/// no lock. Whether a pass of the pump comes after this call (`post_pump_by`); refused, it is
+/// tried at the next return of a lot.
 pub(crate) fn post_pump(scheduler: &Scheduler) -> bool {
     post_pump_by(|| {
         scheduler
@@ -630,13 +631,16 @@ pub(crate) fn post_pump(scheduler: &Scheduler) -> bool {
     })
 }
 
-/// `post_pump`, the post made by `post`: whether it took the task.
+/// `post_pump`, the post made by `post`: whether a pass of the pump comes after this call — the
+/// task posted now, or the one in flight, which passes once more (`PUMP_AGAIN`); `false` only
+/// when `post` refused the task. A task in flight that waits for a worker never makes the caller
+/// ask a lot for it: a lot would only find it in flight again, at each return.
 pub(crate) fn post_pump_by(post: impl FnOnce() -> bool) -> bool {
     // Asked again before the exchange: a task in flight that lowers its flag after this
     // exchange reads the request (both in the one order of `SeqCst`).
     PUMP_AGAIN.store(true, Ordering::SeqCst);
     if PUMP_POSTED.swap(true, Ordering::SeqCst) {
-        return false;
+        return true;
     }
     let posted = post();
     if !posted {

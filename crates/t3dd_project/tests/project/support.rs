@@ -154,7 +154,7 @@ const FIXTURE_CRATES: &[FixtureCrate] = &[
     FixtureCrate {
         name: "t3dd_alloc",
         manifest: "[package.metadata.t3dd]\nkind = \"socle\"\n\n[features]\nmimalloc-v2 = []\n",
-        library: "//! The line of the global allocator.\n\n/// Installs nothing: the tests keep the system's allocator.\n#[macro_export]\nmacro_rules! install_engine_allocator {\n    ($choice:ident) => {};\n}\n",
+        library: "//! The line of the global allocator.\n\n/// Installs nothing: the tests keep the system's allocator.\n#[macro_export]\nmacro_rules! install_engine_allocator {\n    ($choice:ident) => {\n        /// The choice of the line.\n        pub const ENGINE_ALLOCATOR: &str = stringify!($choice);\n    };\n}\n",
     },
     FixtureCrate {
         name: "t3dd_module",
@@ -169,7 +169,7 @@ const FIXTURE_CRATES: &[FixtureCrate] = &[
     FixtureCrate {
         name: "t3dd_engine",
         manifest: "[package.metadata.t3dd]\nkind = \"socle\"\n\n[features]\ndescriptions = [\"t3dd_reflect/descriptions\"]\n\n[dependencies]\nt3dd_base = { path = \"../t3dd_base\" }\nt3dd_module = { path = \"../t3dd_module\" }\nt3dd_reflect = { path = \"../t3dd_reflect\" }\n",
-        library: "//! The facade, as a new game calls it.\n\n/// Builds the engine.\npub struct EngineBuilder {\n    mark: &'static str,\n}\n\nimpl EngineBuilder {\n    /// A builder.\n    pub fn new(_host: t3dd_base::HostKind, _profile: t3dd_base::HostProfile) -> Self {\n        Self { mark: \"\" }\n    }\n\n    /// The modules of the game.\n    pub fn modules(\n        self,\n        present: &'static [&'static t3dd_module::PresentModule],\n        directory: &'static [t3dd_base::KnownModule],\n        mark: t3dd_module::BuildMark,\n    ) -> Self {\n        std::hint::black_box((present.len(), directory.len()));\n        Self { mark: mark.0 }\n    }\n\n    /// Starts the engine.\n    pub fn start(self) -> Result<Engine, t3dd_base::EngineError> {\n        Ok(Engine { mark: self.mark })\n    }\n}\n\n/// The engine.\npub struct Engine {\n    mark: &'static str,\n}\n\nimpl Engine {\n    /// Runs it: reads the mark, as `engine.info` does.\n    pub fn run(&mut self) -> Result<(), t3dd_base::EngineError> {\n        std::hint::black_box(self.mark);\n        Ok(())\n    }\n}\n",
+        library: "//! The facade, as a new game calls it.\n\n/// Builds the engine.\npub struct EngineBuilder {\n    mark: &'static str,\n}\n\nimpl EngineBuilder {\n    /// A builder.\n    pub fn new(_host: t3dd_base::HostKind, _profile: t3dd_base::HostProfile) -> Self {\n        Self { mark: \"\" }\n    }\n\n    /// The modules of the game.\n    pub fn modules(\n        self,\n        present: &'static [&'static t3dd_module::PresentModule],\n        directory: &'static [t3dd_base::KnownModule],\n        mark: t3dd_module::BuildMark,\n    ) -> Self {\n        std::hint::black_box((present.len(), directory.len()));\n        Self { mark: mark.0 }\n    }\n\n    /// The global allocator of the game.\n    pub fn allocator(self, choice: &'static str) -> Self {\n        std::hint::black_box(choice);\n        self\n    }\n\n    /// Starts the engine.\n    pub fn start(self) -> Result<Engine, t3dd_base::EngineError> {\n        Ok(Engine { mark: self.mark })\n    }\n}\n\n/// The engine.\npub struct Engine {\n    mark: &'static str,\n}\n\nimpl Engine {\n    /// Runs it: reads the mark, as `engine.info` does.\n    pub fn run(&mut self) -> Result<(), t3dd_base::EngineError> {\n        std::hint::black_box(self.mark);\n        Ok(())\n    }\n}\n",
     },
     FixtureCrate {
         name: "t3dd_frame",

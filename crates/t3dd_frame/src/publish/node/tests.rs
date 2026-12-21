@@ -22,7 +22,9 @@ use t3dd_tasks::{GraphSlot, PlanInput, RunInput, RunOutcome, VersionBase};
 
 use super::{Publication, PublishCursor, PublishFeed, PublishNode, PublishReserves};
 use crate::conductor::TrackLot;
-use crate::publish::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, TransformRecord, flags};
+use crate::publish::{
+    CpuInterpolated, DISPLAY_SET_TYPES, GoneLanes, LatePresented, TransformRecord, flags,
+};
 use crate::ring::FrameSlot;
 use crate::settings::FramePublishSettings;
 use crate::step::tests::settings::TrialSettings;
@@ -684,7 +686,7 @@ fn the_trim_raises_only_the_cases_a_plan_writes() -> Outcome {
     feed.last_parts.store(1, Ordering::Relaxed);
     let mut reserves = crate::publish::PublishReserves::default();
     reserves.transforms.note_step(1, 100, account);
-    let bytes = feed.bring_cases(&reserves);
+    let bytes = feed.bring_cases(&mut reserves);
     feed.output.begin(4).map_err(|_| "a round")?;
     let mut rooms = Vec::new();
     for part in 0..4 {
@@ -1584,12 +1586,43 @@ fn a_trim_of_slots_never_written_keeps_the_share_asked() {
     reserves.transforms.note_step(1, 1_000, account);
     let _made = reserves.transforms.fill(STEPS - 1);
     for (keep_permille, room) in [(1_000, 1_024), (500, 512), (500, 512), (0, 0)] {
-        let (_, transforms, sets) = slots[0].trim_measured(keep_permille, reserves.reserved());
+        let (_, transforms, sets) = slots[0].trim_measured(
+            keep_permille,
+            reserves.reserved(),
+            &mut GoneLanes::default(),
+        );
         assert!(transforms.is_none(), "nothing measured");
-        let _bytes = reserves.trim((transforms, sets), keep_permille, &mut slots, None);
+        let _bytes = reserves.trim((transforms, sets), (keep_permille, false), &mut slots, None);
         assert_eq!(reserves.transforms.room(), room, "at {keep_permille}");
     }
+    reserves.take_gone(&mut GoneLanes::default());
     assert_eq!(account.stats().reserved_bytes, 0, "everything given back");
+}
+
+/// The trim after a peak frees none of the buffers of the peak, however many they are: they leave
+/// whole in what `take_gone` gives, for a worker the steps do not wait for, and nothing is freed
+/// before it falls.
+#[test]
+fn a_trim_after_a_peak_frees_nothing_itself() {
+    /// Fixed (test): the steps a slot of the test holds.
+    const STEPS: usize = 4;
+    let Ok(account) = t3dd_alloc::declare_account("test.frame.trim_frees_nothing") else {
+        panic!("an account");
+    };
+    let mut reserves = PublishReserves::default();
+    let mut slots = [FrameSlot::new(TrackId::MAIN, STEPS)];
+    reserves.transforms.follow_ring(1, None);
+    reserves.transforms.note_step(1, 1_000, account);
+    let _made = reserves.transforms.fill(STEPS - 1);
+    let peak = account.stats().reserved_bytes;
+    reserves.open_window();
+    reserves.transforms.note_step(1, 8, account);
+    let bytes = reserves.trim((None, None), (1_000, true), &mut slots, None);
+    assert_eq!(reserves.transforms.room(), 8);
+    assert!(bytes.freed > bytes.made);
+    assert!(account.stats().reserved_bytes >= peak, "freed in the trim");
+    reserves.take_gone(&mut GoneLanes::default());
+    assert!(account.stats().reserved_bytes * 10 < peak, "freed apart");
 }
 
 /// Plays in `slot`, started again, a lot of one step that publishes `case`, as node 10 does.
@@ -1633,7 +1666,7 @@ fn a_slot_out_keeps_its_part_when_a_stage_is_added_before_a_trim() {
             panic!("a ring");
         };
         let mut reserves = PublishReserves::default();
-        reserves.follow_ring(&ring);
+        reserves.follow_ring(&mut ring);
         let Some(mut out) = ring.take_for_steps(TickIndex(0)) else {
             panic!("a slot");
         };
@@ -1651,10 +1684,11 @@ fn a_slot_out_keeps_its_part_when_a_stage_is_added_before_a_trim() {
         assert_eq!(lent.len(), 3, "every slot but the one out");
         let mut kept = None;
         for slot in &mut lent {
-            let (_, transforms, _) = slot.trim_measured(1_000, reserves.reserved());
+            let (_, transforms, _) =
+                slot.trim_measured(1_000, reserves.reserved(), &mut GoneLanes::default());
             kept = crate::publish::KeptLanes::join(kept, transforms);
         }
-        let _bytes = reserves.trim((kept, None), 1_000, &mut lent, None);
+        let _bytes = reserves.trim((kept, None), (1_000, false), &mut lent, None);
         assert_eq!(reserves.transforms.room(), 1_024);
         let mut case = case_of(1_000);
         let counted = t3dd_base::test_support::allocations_of!(|| {
@@ -1665,4 +1699,187 @@ fn a_slot_out_keeps_its_part_when_a_stage_is_added_before_a_trim() {
             "the slot out allocated ({risen_lots} lots at the rise)"
         );
     }
+}
+
+/// Three backlogs as deep as a slot holds in a ring whose stages show every step, the first read
+/// and its slot free: the launch of the next lot takes its lanes back, and the third, in a slot
+/// already taken, allocates nothing.
+#[test]
+fn the_lanes_of_a_backlog_read_serve_another_slot() {
+    /// Fixed (test): the steps a slot of the test holds.
+    const STEPS: usize = 8;
+    let Ok(account) = t3dd_alloc::declare_account("test.frame.backlogs_in_turn") else {
+        panic!("an account");
+    };
+    let order = crate::ring::RingOrder::new(1, 1);
+    let Ok(mut ring) = crate::ring::FrameRing::new(TrackId::MAIN, 3, STEPS, order) else {
+        panic!("a ring");
+    };
+    let mut reserves = PublishReserves::default();
+    reserves.follow_ring(&mut ring);
+    let mut case = t3dd_alloc::FrameBuffer::new(account, 64);
+    case.push(TransformRecord::default());
+    let mut backlog = |slot: &mut FrameSlot, reserves: &mut PublishReserves| {
+        slot.restart(TickIndex(0));
+        for _ in 0..STEPS {
+            let reserve = &mut reserves.transforms;
+            let lanes = slot.publication_mut().transforms_mut();
+            lanes.settle(reserve, STEPS);
+            if case.is_empty() {
+                case.push(TransformRecord::default());
+            }
+            lanes.exchange_reserved(&mut case, reserve);
+            case.recycle();
+            reserve.note_step(1, 1, account);
+            let _made = reserve.fill(STEPS - 1);
+            assert!(slot.close_tick(crate::clock::SimClock::default()).is_ok());
+        }
+    };
+    let mut slots: Vec<FrameSlot> = (0..3)
+        .filter_map(|_| ring.take_for_steps(TickIndex(0)))
+        .collect();
+    let [first, second, third] = &mut slots[..] else {
+        panic!("three slots");
+    };
+    // Warm: every slot took its part.
+    for slot in [&mut *first, &mut *second, &mut *third] {
+        lot_of_one_step(
+            slot,
+            &mut t3dd_alloc::FrameBuffer::new(account, 64),
+            &mut reserves,
+        );
+    }
+    backlog(first, &mut reserves);
+    backlog(second, &mut reserves);
+    let read = slots.remove(0);
+    ring.publish(read, &[]);
+    let mut image = Vec::new();
+    // In lockstep, so that the stage takes the only slot published.
+    ring.take_for_image_kept(0, true, None, |slot| {
+        image.push(slot);
+        Ok(())
+    });
+    assert_eq!(image.len(), 1, "the first backlog read");
+    for slot in image {
+        ring.read_by(slot, 0, &[]);
+    }
+    let third = slots.last_mut();
+    let counted = t3dd_base::test_support::allocations_of!(|| {
+        reserves.follow_ring(&mut ring);
+        if let Some(third) = third {
+            backlog(third, &mut reserves);
+        }
+    });
+    assert_eq!(counted, 0, "a third backlog allocated");
+}
+
+/// A step of fewer parts raises the room: the cases past its parts, which a later step of more
+/// parts hands over, hold it too; a case never used is not made.
+#[test]
+fn the_cases_past_the_parts_of_a_rise_hold_the_room() -> Outcome {
+    let account = t3dd_alloc::declare_account("test.frame.idle_cases")?;
+    let cases = core::num::NonZeroU32::new(4).ok_or("cases")?;
+    let feed = PublishFeed::new(PublishPolicy::EveryStep, cases, account);
+    feed.output.begin(3)?;
+    for part in 0..3 {
+        feed.output.write(part, |case| {
+            case.transforms = t3dd_alloc::FrameBuffer::new(account, 4);
+        })?;
+    }
+    let mut reserves = PublishReserves::default();
+    reserves.transforms.note_step(1, 64, account);
+    feed.output.begin(1)?;
+    feed.raise_cases(&reserves, 1)?;
+    feed.output.begin(4)?;
+    let mut rooms = Vec::new();
+    for part in 0..4 {
+        feed.output
+            .write(part, |case| rooms.push(case.transforms.capacity()))?;
+    }
+    assert_eq!(rooms, [64, 64, 64, 0]);
+    Ok(())
+}
+
+/// A stage taken out then added again after a trim: the spares of its backlogs are made with it
+/// once more, so that the next step makes none. Spares the reserve has no room for are given back
+/// at the next step, never kept by the ring.
+#[test]
+fn a_stage_added_again_after_a_trim_has_its_spares_made_with_it() {
+    /// Fixed (test): the steps a slot of the test holds.
+    const STEPS: usize = 8;
+    let Ok(account) = t3dd_alloc::declare_account("test.frame.stage_added_again") else {
+        panic!("an account");
+    };
+    let (none, skipping) = (
+        crate::ring::RingOrder::new(0, 0),
+        crate::ring::RingOrder::new(1, 0),
+    );
+    let Ok(mut ring) = crate::ring::FrameRing::new(TrackId::MAIN, 3, STEPS, none) else {
+        panic!("a ring");
+    };
+    let mut reserves = PublishReserves::default();
+    let mut case = t3dd_alloc::FrameBuffer::new(account, 64);
+    let mut lot = |ring: &mut crate::ring::FrameRing, reserves: &mut PublishReserves| {
+        reserves.follow_ring(ring);
+        let Some(mut slot) = ring.take_for_steps(TickIndex(0)) else {
+            panic!("a slot");
+        };
+        case.recycle();
+        case.push(TransformRecord::default());
+        lot_of_one_step(&mut slot, &mut case, reserves);
+        ring.publish(slot, &[]);
+    };
+    for _ in 0..4 {
+        lot(&mut ring, &mut reserves);
+    }
+    for round in 0..2 {
+        ring.reorder(skipping, &[]);
+        ring.grow_to(3);
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            lot(&mut ring, &mut reserves);
+        });
+        assert_eq!(counted, 0, "the stage added, round {round}");
+        assert!(ring.ahead_mut().0.is_empty(), "the spares made ahead taken");
+        // The stage taken out, its slot free again, then a trim.
+        ring.reorder(none, &[0]);
+        let mut lent = Vec::new();
+        ring.lend_free(&mut lent, &mut reserves);
+        let mut kept = None;
+        for slot in &mut lent {
+            let (_, transforms, _) =
+                slot.trim_measured(1_000, reserves.reserved(), &mut GoneLanes::default());
+            kept = crate::publish::KeptLanes::join(kept, transforms);
+        }
+        let _bytes = reserves.trim((kept, None), (1_000, false), &mut lent, None);
+        ring.take_back_lent(&mut lent);
+    }
+}
+
+/// The marks rose in the lot out while a stage was added: the spares made with it do not fit the
+/// reserve. The next step gives them back, and the ring keeps none.
+#[test]
+fn spares_made_ahead_that_do_not_fit_are_given_back() {
+    /// Fixed (test): the steps a slot of the test holds, and the lanes the step that rises writes.
+    const STEPS: usize = 8;
+    const WIDE: usize = 16;
+    let Ok(account) = t3dd_alloc::declare_account("test.frame.spares_that_do_not_fit") else {
+        panic!("an account");
+    };
+    let mut reserve = super::LaneReserve::<TransformRecord>::default();
+    reserve.follow_ring(3, None);
+    reserve.follow_backlogs(1, &mut Vec::new());
+    reserve.note_step(WIDE, 1, account);
+    let _made = reserve.fill(STEPS - 1);
+    let mut ahead: Vec<_> = (0..STEPS)
+        .map(|_| t3dd_alloc::FrameBuffer::new(account, 64))
+        .collect();
+    reserve.follow_backlogs(3, &mut ahead);
+    assert!(ahead.is_empty(), "none left to the ring");
+    let _made = reserve.fill(STEPS - 1);
+    let spares = u64::try_from(reserve.spares() * size_of::<TransformRecord>()).unwrap_or(0);
+    assert_eq!(
+        account.stats().reserved_bytes,
+        spares,
+        "only the spares held"
+    );
 }

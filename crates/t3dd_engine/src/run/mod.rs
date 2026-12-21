@@ -190,6 +190,16 @@ impl EngineBuilder {
         self
     }
 
+    /// The global allocator of the program: the constant `ENGINE_ALLOCATOR` its line
+    /// `t3dd_alloc::install_engine_allocator!` writes. `memory.allocator` and `memory.info` show
+    /// it. Without this call, they show the system's allocator, which a program without the line
+    /// runs on. Said for the whole process, at once: the first one stays.
+    #[must_use]
+    pub fn allocator(self, choice: t3dd_alloc::AllocatorChoice) -> Self {
+        t3dd_alloc::say_installed_choice(choice);
+        self
+    }
+
     /// The seed of the session: it wins over `id.session_seed` and the entropy (a test, a
     /// replay).
     #[must_use]

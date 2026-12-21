@@ -68,7 +68,7 @@
 //! | `scope = global`, `track`, `output` or `user` | one value for what; `global` when not said |
 //! | `simulation` | the value changes the result of the simulation: `scope = track` (DEC-136) |
 //! | `admin` | the setting grants scopes, lifts a confirmation, decides where such values come from, chooses a program the engine runs or a file it writes out of the sight of the gate: a command writes it only with the scope `admin`, or once a person confirms it; `scope = global` and `group = none` |
-//! | `takes_effect = next_boundary`, `reload(<target>, reason = "…")` or `build(reason = "…")` | when a new value applies; a target is `resource("name")` (one segment, no dot), `scene`, `module` or `host`; `next_boundary` when not said |
+//! | `takes_effect = next_boundary`, `reload(<target>, reason = "…")` or `build(value = …, reason = "…")` | when a new value applies; a target is `resource("name")` (one segment, no dot), `scene`, `module` or `host`; `next_boundary` when not said |
 //! | `group = "name"` or `group = none` | its own group of render levels; one segment, no dot |
 //! | `selects = group("name")` or `selects = free("name")` | the setting is the selector of a group of profiles, or of a free profile; one segment, no dot |
 //! | `keys = "set_of_keys"` | the set of keys of a setting per key (a field `KeyedSetting<T>`, one scalar per key: never a text nor a container, so that a write of a key after the freeze allocates nothing), named `domain.field.*` unless `name` places its key elsewhere; one segment, no dot |

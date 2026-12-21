@@ -30,7 +30,8 @@ public-deps = ["t3dd_base", "t3dd_settings", "t3dd_command", "t3dd_reflect", "t3
 [features]
 descriptions = ["t3dd_reflect/descriptions"]
 # The aids the tests of the crate and of the programs built on the facade share
-# (`test_support`: the launch of a host of a test, its folders of the user given as facts). Asked
+# (`test_support`: the launch of a host of a test, its folders of the user given as facts, and the
+# wait for the rest of an engine with the reads of its loop it stands on). Asked
 # only by a `[dev-dependencies]`; what it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
 # (docs/regles/07-conventions-rust.md).

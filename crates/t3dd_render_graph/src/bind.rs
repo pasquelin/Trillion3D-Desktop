@@ -154,6 +154,33 @@ impl BoundForm {
         })
     }
 
+    /// Checks that each pass of `form` declares at most `place` buffers and textures, the whole
+    /// place of a list of the device: past it, the card would skip the pass at every image.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.pass_over_declared`, naming the first such pass.
+    pub(crate) fn check_declared(
+        &self,
+        form: &CompiledRenderGraph,
+        place: u32,
+    ) -> Result<(), RenderGraphError> {
+        for (pass, &(first, count)) in form.passes.iter().zip(&self.passes) {
+            let cases = self.cases.iter().skip(first);
+            for case in cases.take(usize::try_from(count).unwrap_or(usize::MAX)) {
+                let accesses = t3dd_base::saturated_u32(case.accesses.len());
+                if accesses > place {
+                    return Err(RenderGraphError::PassOverDeclared {
+                        pass: pass.name,
+                        accesses,
+                        place,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the case of rank `rank` has cuts of its own on heaps a form before used.
     pub(crate) fn takes_over(&self, rank: usize) -> bool {
         self.cases
