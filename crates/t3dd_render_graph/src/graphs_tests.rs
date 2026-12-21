@@ -3415,6 +3415,22 @@ fn a_compilation_without_a_form_is_said_to_the_owner() {
     assert_eq!(opened.graphs.failure(opened.id), None);
 }
 
+/// Another extent asks the point of service of the module, the same one does not. Fault that turns
+/// it red: the word alone written (a window made larger draws its scene at the size before until
+/// something else asks the module).
+#[test]
+fn another_extent_asks_the_service_of_the_module() {
+    let mut opened = Opened::new(PLACES);
+    let module = Owner::on(&opened.scheduler);
+    opened.graphs.set_service(module.service.clone());
+    let _ = module.asked();
+    let extent = opened.extent();
+    extent.write(extent.read());
+    assert!(!module.asked(), "the same");
+    extent.write(extent.read().map(|side| side * 2));
+    assert!(module.asked(), "another");
+}
+
 /// A graph refused for good by the conductor lets its form go: the one in force stays, its words
 /// are not compiled again of themselves, a contribution is. Fault seen failing: the form refused
 /// taken as in force, the one that draws let go under its graph.

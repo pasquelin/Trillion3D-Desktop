@@ -50,8 +50,9 @@ const NO_FORM: u64 = 0;
 pub struct ImageSubmitted {
     /// The image.
     pub image: FrameIndex,
-    /// Whether an image was copied into the output: without one, nothing is presented.
-    pub shown: bool,
+    /// The output it was drawn into, when a pass drew into it: without one, nothing is presented;
+    /// nor when the output was made again since, the one there now having received nothing.
+    pub shown: Option<TextureId>,
 }
 
 /// What an output is now, as `present.output.list` says it.

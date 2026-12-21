@@ -124,7 +124,7 @@ pub fn image_by_hand(
         access,
         slot,
         claims: Arc::default(),
-        extent: OutputExtent::new(extent),
+        extent: OutputExtent::new(extent, Arc::default()),
         images_in_flight: 1,
         neutral: NEUTRAL,
         switches: PlanSwitches {

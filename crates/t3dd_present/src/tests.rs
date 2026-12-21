@@ -620,7 +620,7 @@ fn failed_present_thread_hands_its_surface_to_the_main_thread() {
     let shared = &presenting.shared;
     // A panic in the thread: its notice of an image with no output to present it into.
     shared.panic_at_next_notice();
-    shared.push_notice_for_tests(image_submitted(1));
+    shared.push_notice_for_tests(image_submitted(shared, 1));
     shared.wake();
     assert!(
         until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || presenting
@@ -762,12 +762,52 @@ fn resized_by_the_system(entry: &WindowEntry, window: WindowId, size_px: [u32; c
         });
 }
 
-/// The notice of an image submitted, shown.
-fn image_submitted(image: u64) -> ImageSubmitted {
+/// The notice of an image submitted, drawn into the output `shared` holds now.
+#[track_caller]
+fn image_submitted(shared: &OutputShared, image: u64) -> ImageSubmitted {
+    let (output, _) = shared.output().unwrap_or_else(|| panic!("an output"));
     ImageSubmitted {
         image: FrameIndex(image),
-        shown: true,
+        shown: Some(output),
     }
+}
+
+/// An output made again between the notice of an image and its presentation has received nothing:
+/// the image is counted lost, never an empty output presented for it; the next one, drawn into the
+/// new output, is presented. Fault seen failing: the output there now presented whatever the image
+/// drew into (#98).
+#[test]
+fn an_output_made_again_after_the_notice_is_never_presented() {
+    let rig = Rig::new();
+    let (_, shared, parts) = rig.output_parts();
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let mut surface = rig.offscreen_surface(&device);
+    let mut output = None;
+    crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
+    let drawn = image_submitted(&shared, 1);
+    crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
+    drop(device);
+    let presented = crate::thread::present_one(&parts, &mut surface, drawn);
+    assert_eq!(presented, None);
+    assert_eq!(presented_and_lost(&shared.counters), (0, 1));
+    let recreating = crate::counters::LostReason::Recreating;
+    assert_eq!(shared.counters.lost(recreating), 1);
+    let drawn = image_submitted(&shared, 2);
+    assert!(crate::thread::present_one(&parts, &mut surface, drawn).is_some());
+    assert_eq!(presented_and_lost(&shared.counters), (1, 1));
+}
+
+/// Makes the output of `shared` at `size` before its surface follows, so that an image drawn into
+/// it still fits once the surface is back.
+#[track_caller]
+fn output_made_at(
+    rig: &Rig,
+    entry: &Arc<WindowEntry>,
+    shared: &Arc<OutputShared>,
+    size: [u32; crate::PAIR],
+) {
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    crate::thread::make_output_for_tests(&rig.parts(entry, shared), &device, size, &mut None);
 }
 
 /// A resize lends the surface to the main thread, which sets its layer, and takes it back: the
@@ -779,8 +819,9 @@ fn apple_surface_loan_round_trip() {
     let rig = Rig::new();
     let (window, entry, presenting) = rig.presenting();
     let shared = &presenting.shared;
+    output_made_at(&rig, &entry, shared, RESIZED);
     resized_by_the_system(&entry, window, RESIZED);
-    shared.push_notice_for_tests(image_submitted(1));
+    shared.push_notice_for_tests(image_submitted(shared, 1));
     shared.wake();
     assert!(
         rig.until(|| shared.output().is_some_and(|(_, size)| size == RESIZED)
@@ -806,8 +847,10 @@ fn surface_loan_keeps_the_rendered_image() {
     let shared = &presenting.shared;
     // The size first, then the image: whatever wakes the thread between them, the image finds
     // the surface lent.
-    resized_by_the_system(&entry, window, [SIZE[0] + 1, SIZE[1] + 1]);
-    shared.push_notice_for_tests(image_submitted(1));
+    let asked = [SIZE[0] + 1, SIZE[1] + 1];
+    output_made_at(&rig, &entry, shared, asked);
+    resized_by_the_system(&entry, window, asked);
+    shared.push_notice_for_tests(image_submitted(shared, 1));
     shared.wake();
     assert!(
         rig.until(|| shared.in_flight.waiting() == 0),
@@ -822,6 +865,33 @@ fn surface_loan_keeps_the_rendered_image() {
         crate::counters::OutputCounters::read(&shared.counters.loan_delayed),
         1,
         "presented at the return of the surface, late"
+    );
+    let _ = presenting.stopped();
+}
+
+/// A resize lends the surface to the main thread, which sets its layer, and takes it back at its
+/// new size, its output made again: the image drawn at the size before has no place in it and is
+/// counted lost, once; the next one is presented. Fault seen failing: the output made again
+/// presented for the image before it, empty (#98).
+#[test]
+fn a_resize_loses_the_image_of_the_size_before() {
+    let rig = Rig::new();
+    let (window, entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    resized_by_the_system(&entry, window, RESIZED);
+    shared.push_notice_for_tests(image_submitted(shared, 1));
+    shared.wake();
+    assert!(
+        rig.until(|| shared.output().is_some_and(|(_, size)| size == RESIZED)
+            && shared.in_flight.waiting() == 0),
+        "the surface came back at its new size and the image went"
+    );
+    assert_eq!(presented_and_lost(&shared.counters), (0, 1));
+    shared.push_notice_for_tests(image_submitted(shared, 2));
+    shared.wake();
+    assert!(
+        rig.until(|| presented_and_lost(&shared.counters) == (1, 1)),
+        "the next image presented"
     );
     let _ = presenting.stopped();
 }
@@ -1147,11 +1217,12 @@ fn present_loop_allocates_nothing() {
     drop(device);
     // Warmed: the first images take what the reference keeps.
     for image in 0..WARMED {
-        let _ = crate::thread::present_one(&parts, &mut surface, image_submitted(image));
+        let _ = crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, image));
     }
     let ours = allocations_of!(|| {
         for image in WARMED..MEASURED_FROM {
-            let _ = crate::thread::present_one(&parts, &mut surface, image_submitted(image));
+            let _ =
+                crate::thread::present_one(&parts, &mut surface, image_submitted(&shared, image));
         }
     });
     // The same calls of the card alone: what the backend of reference allocates for itself (its
@@ -1593,7 +1664,10 @@ fn the_images_in_flight_are_taken_while_the_output_runs() {
     let rig = Rig::new();
     let (entry, shared) = rig.output();
     let (_, mut stage) = rig.stage(&entry, &shared);
-    shared.push_notice_for_tests(image_submitted(1));
+    shared.push_notice_for_tests(ImageSubmitted {
+        image: FrameIndex(1),
+        shown: None,
+    });
     let first = t3dd_base::Nanos(period().0);
     assert!(stage.image_due(first).is_none(), "one in flight, under one");
     shared.apply(&PresentBaseSettings {

@@ -42,10 +42,10 @@ presents only where the module `window` runs and the host has a conductor; other
   image, since a read of the capabilities may change it: an image of another format is not copied
   and counted `format_mismatch` by `present.status`.
 - **A window is resized**: under Apple the surface is lent to the main thread for its new size,
-  then given back, an image finished meanwhile presented late (counted `loan_delayed`), never
-  lost; elsewhere the thread of presentation makes the chain again itself. The card is never
+  then given back; elsewhere the thread of presentation makes the chain again itself. The card is never
   waited for, and no graph is compiled for the new size: each image reads the output it copies
-  into, and its size, as it starts.
+  into, and its size, as it starts. An image drawn at the size before no longer fits: it is counted
+  `recreating` and never shown, and the next one is presented.
 - **The layer changes size before the output hears of it** (the system resizes a window on its
   own): an image of the layer that no longer fits is let go and replaced once in the same turn,
   never more; if the replacement does not fit either, the image is counted `recreating` and the
@@ -65,8 +65,10 @@ presents only where the module `window` runs and the host has a conductor; other
   `render_graph.trial.lost_images` in a row, the form before draws again, the last image presented
   stays on screen meanwhile, and `render_graph.form_rejected` says it. A texture replaced while an
   image was drawn, or an image without a reserve, never counts against a form.
-- **No form is left to draw** (the first form is refused or loses its images, or a form that drew
-  loses them later): the output fails (`present.output_failed`), and its graph is opened again at
+- **A part of `present` panics during an image**: that image alone is lost, the journal says it, and
+  the window goes on. At each image, the output fails with the code `present.node_panicked`.
+- **No form is left to draw** (the first form is refused, its compilation is interrupted, or it loses
+  its images, or a form that drew loses them later): the output fails (`present.output_failed`), and its graph is opened again at
   most `present.output.max_restarts` times. A module that adds passes deposits them again on the
   new output of the graph.
 - **A consumer of the simulation panics** (the code of a module that a window feeds at each image):

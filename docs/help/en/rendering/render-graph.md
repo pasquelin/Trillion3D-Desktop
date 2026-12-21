@@ -178,6 +178,13 @@ leaves. The graph before it keeps its memory until then.
   of the output.
 - A frame lost for a passing reason (the card had no room for it, an image replaced during the
   frame) does not count.
+- A command the card skips because it was recorded wrong counts as a fault of its pass. One on a
+  resource not resident yet does not count, and proves nothing.
+- A new graph that names a destroyed object, frame after frame, is given up too, one frame later. An
+  image its owner replaces while a window is dragged does not count.
+- A compilation that ends without a graph (`module.background.cancel`, an interruption) leaves the
+  graph in place and is said by `render_graph.compile_failed`, code
+  `render_graph.compile_interrupted`; an output without a graph fails.
 - A frame the card did not run whole (an image or a buffer destroyed after the frame was recorded)
   neither proves the new graph nor counts against it. The window shows it without the skipped
   commands, and the next frame records everything again.
@@ -193,7 +200,8 @@ The owner of the output drives the exchange: `take_ready_graph` gives it the new
 and `graph_before` asks for the graph before: it gives that graph, or says that there is none
 (`NoFormBefore`: the output fails), that the new graph was rejected already (`AlreadyRejected`), or
 that the number is not the one of the graph on trial (`NotOnTrial`). `outcome_handle` gives how the last frame ended and
-`gives_up` whether to go back.
+`gives_up` and
+`names_gone_objects` whether to go back; `loss_code` says why, by the most precise code known.
 
 ## During a loading
 
