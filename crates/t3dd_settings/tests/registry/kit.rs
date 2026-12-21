@@ -16,7 +16,7 @@ use t3dd_settings::{
 
 use crate::sets::base;
 use crate::{builder, file, freeze, key, main_delta, run, set, value, write};
-use t3dd_base::test_support::{frees_counted, name_key};
+use t3dd_base::test_support::{allocations_and_frees_of, name_key};
 
 /// The set of keys of the kit's levels.
 pub const KIT_CHANNELS: &str = "kit_channels";
@@ -507,8 +507,7 @@ fn an_optional_color_space_a_project_names_is_written_and_applied() {
     let mut delta = main_delta(version);
     // The first buffer (the studio) was never applied: this one carries the stage. Step 1c
     // frees nothing.
-    let counted = allocation_counter::measure(|| world.apply_delta(&mut delta));
-    let freed = frees_counted(counted.count_total, counted.count_current);
+    let (_, freed) = allocations_and_frees_of!(|| world.apply_delta(&mut delta));
     assert_eq!(freed, 0);
     let Some(copy) = world.get(&KIT_SET) else {
         panic!("a copy of the kit");

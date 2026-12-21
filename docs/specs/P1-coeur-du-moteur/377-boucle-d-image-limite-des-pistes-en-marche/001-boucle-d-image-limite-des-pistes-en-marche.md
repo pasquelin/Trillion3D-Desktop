@@ -20,7 +20,7 @@ Rapport de l'implémenteur, avant la relecture complète et la conformité.
 - Une limite baissée ne retire aucune piste. Aucune piste ne naît tant qu'il en vit autant que la limite. Le port garde une place par piste vivante.
 - La façade prend la limite (`ServiceSource::tracks_limit`). Les naissances qui attendent suivent la limite en vigueur ; leurs files doublent, faites par l'appel qui en a besoin. Les places qu'une fermeture peut nommer ne baissent jamais.
 - L'ordre des naissances vaut pour des appels qui se suivent. Deux appels qui se chevauchent n'ont pas d'ordre entre eux : un ordre strict prendrait un verrou sur le chemin de l'image.
-- Les libérations d'une mesure des allocations sont écrites une fois, dans `t3dd_base::test_support` (`frees_counted`, prise par `allocations_and_frees_of!`). Les essais de `t3dd_settings` et de `t3dd_scene` l'emploient.
+- Les libérations d'une mesure des allocations sont écrites une fois, dans `t3dd_base::test_support` (`frees_counted`, prise par `allocations_and_frees_of!`). Les essais de `t3dd_settings` et de `t3dd_scene` emploient cette macro.
 - Page d'aide : `docs/help/en/frame/frame.md`, « Changing the most tracks while running ».
 
 ### Essais

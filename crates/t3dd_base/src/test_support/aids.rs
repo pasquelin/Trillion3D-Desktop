@@ -187,8 +187,8 @@ pub use crate::allocations_of;
 
 /// The blocks a measure of the allocations saw freed, whoever allocated them: the `count_total`
 /// allocations it counted, less the `count_current` it still holds (a free is an allocation less
-/// in the count held). The one writing of the frees of the tests: [`allocations_and_frees_of!`]
-/// takes it, and a test that reads a measure it made itself (several counts of one run) calls it.
+/// in the count held). The one writing of the frees of the tests, taken by
+/// [`allocations_and_frees_of!`]: a test counts its frees through that macro.
 #[must_use]
 pub const fn frees_counted(count_total: u64, count_current: i64) -> u64 {
     count_total.saturating_add_signed(count_current.saturating_neg())

@@ -466,12 +466,9 @@ mod tests {
     /// Step 1c moves `value` into `field`, and neither allocates nor frees, counted.
     fn swaps_without_allocation<T: SettingType>(mut field: T, mut value: SettingValue) {
         let mut moved = Ok(());
-        let counted = allocation_counter::measure(|| {
+        let count = t3dd_base::test_support::allocations_and_frees_of!(|| {
             moved = field.swap_value(&mut value);
         });
-        let frees =
-            t3dd_base::test_support::frees_counted(counted.count_total, counted.count_current);
-        let count = (counted.count_total, frees);
         assert_eq!(moved, Ok(()));
         assert_eq!(count, (0, 0), "allocations, frees");
     }
@@ -635,11 +632,10 @@ mod tests {
     /// `into` takes a copy of `from` (`set_from`), and neither allocates nor frees, counted.
     fn copies_without_allocation(into: &mut dyn Reflect, from: &dyn Reflect) {
         let mut copied = Ok(());
-        let counted = allocation_counter::measure(|| copied = into.set_from(from));
-        let frees =
-            t3dd_base::test_support::frees_counted(counted.count_total, counted.count_current);
+        let count =
+            t3dd_base::test_support::allocations_and_frees_of!(|| copied = into.set_from(from));
         assert_eq!(copied, Ok(()));
-        assert_eq!((counted.count_total, frees), (0, 0), "allocations, frees");
+        assert_eq!(count, (0, 0), "allocations, frees");
     }
 
     #[test]

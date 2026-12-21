@@ -9,7 +9,7 @@
 //! enough to meet a cap of lists, a path of the project, the settings service of a registry of
 //! the tests (`001-socle-du-moteur-et-reglages/221-reglages-decision-043-le-service-des-reglages-des-essais-ecrit-une.md`), a chain of derived defaults under a check, the entry that
 //! swaps in a project file. The frees a measure of the allocations counted are written once, in
-//! `t3dd_base::test_support::frees_counted`
+//! `t3dd_base::test_support::allocations_and_frees_of!`
 //! (`001-socle-du-moteur-et-reglages/247-reglages-decision-067-les-liberations-comptees-par-une-mesure-des-e.md`).
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
