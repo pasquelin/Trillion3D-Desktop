@@ -1610,7 +1610,7 @@ impl ScriptRun {
     }
 
     /// Whether the next `submit_due` reads the start of the main track afresh: the first turn at
-    /// its recorded steps, or the turn a pause ended at. The host that holds the main track for
+    /// its recorded steps, or the turn a pause ended at, once no line waits again. The host that holds the main track for
     /// the replay holds it at once (`Registry::hold_for_replay`), before `submit_due` reads that
     /// start: nothing held during the pause, a lot out may have planned past the step the track
     /// plays next.
