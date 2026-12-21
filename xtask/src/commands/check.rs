@@ -32,6 +32,15 @@ const PASSED_MARK: &str = ": passed";
 /// What ends the line of a step that failed.
 const FAILED_MARK: &str = ": FAILED";
 
+/// What ends the line of a step a check by change left out: the change reaches nothing it checks.
+const SKIPPED_MARK: &str = ": skipped";
+
+/// The option of the script that makes its run a check by change.
+const CHANGED_OPTION: &str = "--changed";
+
+/// The option of the script that names the commit a check by change reads the change from.
+const BASE_OPTION: &str = "--base";
+
 /// Fixed (format): the exit status of the script for a command line it does not understand (an
 /// unknown step), its own, written by its line `usage_status=`.
 const SCRIPT_USAGE_STATUS: u8 = 2;
@@ -98,9 +107,25 @@ pub struct CheckRunArgs {
     /// looked for the same way; or the path of a program. The value of the project, or the
     /// default of the setting, when absent.
     pub shell: Option<String>,
+    /// Whether the run is a check by change (`tools/check.sh --changed`): the steps that build or
+    /// test the workspace take only the crates the change reaches, and a step that checks none of
+    /// them is skipped.
+    pub changed: bool,
+    /// The commit a check by change reads the change from (`--base`); when absent, the default
+    /// of `dev.changed_crates.list`. Makes the run a check by change.
+    pub base: Option<String>,
 }
 
 impl CheckRunArgs {
+    /// The options of the script these arguments give, before the steps.
+    fn script_options(&self) -> Vec<String> {
+        match &self.base {
+            Some(base) => vec![BASE_OPTION.to_owned(), base.clone()],
+            None if self.changed => vec![CHANGED_OPTION.to_owned()],
+            None => Vec::new(),
+        }
+    }
+
     /// The settings of the run these arguments and the project of the repository at `root`
     /// give: the bash, and the lines kept of each step.
     fn settings(
@@ -122,8 +147,10 @@ pub struct StepEntry {
     /// The step.
     #[reflect(trusted)]
     pub name: String,
-    /// Whether it passed.
+    /// Whether it passed; a step skipped passed.
     pub passed: bool,
+    /// Whether a check by change left it out: the change reaches nothing it checks.
+    pub skipped: bool,
     /// How long it took, in milliseconds.
     #[reflect(unit = "ms")]
     pub milliseconds: u32,
@@ -188,14 +215,25 @@ pub fn read_steps(
         let _echoed = writeln!(echo, "{line}").is_ok();
         let mark = line.strip_prefix(STEP_MARK);
         let ended = mark.and_then(|rest| {
-            let passed = rest.strip_suffix(PASSED_MARK).map(|name| (name, true));
-            passed.or_else(|| rest.strip_suffix(FAILED_MARK).map(|name| (name, false)))
+            let passed = rest
+                .strip_suffix(PASSED_MARK)
+                .map(|name| (name, true, false));
+            let skipped = || {
+                rest.strip_suffix(SKIPPED_MARK)
+                    .map(|name| (name, true, true))
+            };
+            let failed = || {
+                rest.strip_suffix(FAILED_MARK)
+                    .map(|name| (name, false, false))
+            };
+            passed.or_else(skipped).or_else(failed)
         });
         match (mark, ended, current.as_mut()) {
-            (_, Some((name, passed)), Some(step)) if step.name == name => {
+            (_, Some((name, passed, skipped)), Some(step)) if step.name == name => {
                 let entry = StepEntry {
                     name: name.to_owned(),
                     passed,
+                    skipped,
                     milliseconds: milliseconds(step.started.elapsed()),
                     log_tail: Vec::from(std::mem::take(&mut step.tail)).join("\n"),
                 };
@@ -410,13 +448,18 @@ fn is_subsystem_launcher(program: &Path) -> bool {
 pub fn run_steps(
     root: &Path,
     shell: &Path,
+    options: &[String],
     steps: &[String],
     tail_lines: usize,
     echo: &mut dyn Write,
     done: &mut dyn FnMut(&StepEntry),
 ) -> Result<ScriptRun> {
     let mut command = Command::new(shell);
-    command.arg(CHECK_SCRIPT).args(steps).current_dir(root);
+    command
+        .arg(CHECK_SCRIPT)
+        .args(options)
+        .args(steps)
+        .current_dir(root);
     let (entries, status) = run_merged(&mut command, |lines| {
         read_steps(lines, tail_lines, echo, done)
     })
@@ -589,6 +632,7 @@ pub mod commands {
         let run = run_steps(
             &root,
             &shell,
+            &args.script_options(),
             &steps,
             tail,
             &mut io::stderr(),
@@ -632,8 +676,16 @@ pub mod commands {
         let steps = planned_steps(&root, &args.steps)?;
         shell_setting(&args.settings(&root)?.shell)
             .map_err(|error| command_error(&error, STEP_FAILED))?;
+        let by_change = if args.script_options().is_empty() {
+            ""
+        } else {
+            ", a check by change: the steps that build or test take the crates the change reaches"
+        };
         Ok(Plan {
-            summary: format!("runs the steps {} of tools/check.sh", steps.join(", ")),
+            summary: format!(
+                "runs the steps {} of tools/check.sh{by_change}",
+                steps.join(", ")
+            ),
             ..Plan::default()
         })
     }
@@ -756,6 +808,15 @@ mod tests {
         sources: &[(&str, &str)],
         functions: &str,
     ) -> Result<(std::process::Output, Vec<String>)> {
+        script_with(&[step], sources, functions)
+    }
+
+    /// [`step_with`], for the words `arguments` of the command line.
+    fn script_with(
+        arguments: &[&str],
+        sources: &[(&str, &str)],
+        functions: &str,
+    ) -> Result<(std::process::Output, Vec<String>)> {
         let script = bench_runner::test_support::repository_root().join(CHECK_SCRIPT);
         let text = std::fs::read_to_string(&script).map_err(Error::io(action::READ, &script))?;
         let folder = crate::test_support::TemporaryDirectory::create("check-step");
@@ -769,7 +830,7 @@ mod tests {
         let mut command = std::process::Command::new(shell()?);
         command
             .arg(folder.path().join(CHECK_SCRIPT))
-            .arg(step)
+            .args(arguments)
             .env("BASH_ENV", folder.path().join("functions.sh"))
             .env("TMPDIR", &temporary)
             .stdin(std::process::Stdio::null());
@@ -798,6 +859,131 @@ mod tests {
         let (missing, _) = step_with("deny", &[], "cargo() { return 101; }\n")?;
         assert!(!missing.status.success());
         assert!(String::from_utf8_lossy(&missing.stderr).contains("cargo install cargo-deny"));
+        Ok(())
+    }
+
+    /// A check by change is asked of the script by its options, before the steps; a base makes
+    /// the run one.
+    #[test]
+    fn a_check_by_change_is_asked_by_the_options_of_the_script() {
+        let args = |changed, base: Option<&str>| CheckRunArgs {
+            changed,
+            base: base.map(str::to_owned),
+            ..CheckRunArgs::default()
+        };
+        assert!(args(false, None).script_options().is_empty());
+        assert_eq!(args(true, None).script_options(), [CHANGED_OPTION]);
+        assert_eq!(
+            args(false, Some("abc")).script_options(),
+            [BASE_OPTION, "abc"]
+        );
+    }
+
+    /// The functions that stand for Cargo when it seals the test shaders: a package and no key.
+    const SEALED: &str = r#"if [ "${3:-}" = dev.test_shaders.generate ]; then
+        echo 'export T3DD_TEST_SHADERS=/sealed'
+        return 0
+    fi
+"#;
+
+    /// The steps of the tests ask Cargo for `cargo-nextest`: missing, the step fails with the
+    /// command that installs it; found, the tests run through it, then the documentation tests.
+    #[test]
+    fn the_step_test_asks_cargo_for_cargo_nextest() -> Result<()> {
+        let found = format!("cargo() {{\n    {SEALED}    echo \"ran $*\"\n}}\n");
+        let (ran, _) = step_with("test", &[], &found)?;
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{ran:?}");
+        assert!(
+            said.contains("ran nextest run --no-tests=warn --workspace"),
+            "{said}"
+        );
+        assert!(said.contains("ran test --doc --workspace"), "{said}");
+        let missing = format!(
+            "cargo() {{\n    {SEALED}    [ \"$1\" = nextest ] && return 101\n    echo \"ran $*\"\n}}\n"
+        );
+        let (refused, _) = step_with("test", &[], &missing)?;
+        assert!(!refused.status.success());
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("cargo install cargo-nextest"),
+            "{refused:?}"
+        );
+        Ok(())
+    }
+
+    /// The full check runs the tests of every feature on the workspace but the tool, through
+    /// cargo-nextest, then the documentation tests with the same selection.
+    #[test]
+    fn the_step_test_all_features_takes_the_workspace_but_the_tool() -> Result<()> {
+        let listed = r#"if [ "${3:-}" = dev.features.list ]; then
+        echo --features=a/b
+        return 0
+    fi
+"#;
+        let cargo = format!("cargo() {{\n    {listed}    {SEALED}    echo \"ran $*\"\n}}\n");
+        let (ran, _) = step_with("test-all-features", &[], &cargo)?;
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{ran:?}");
+        assert!(
+            said.contains(
+                "ran nextest run --no-tests=warn --workspace --exclude xtask --features=a/b"
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains("ran test --doc --workspace --exclude xtask --features=a/b"),
+            "{said}"
+        );
+        Ok(())
+    }
+
+    /// A check by change gives the steps that build or test the crates the change reaches, their
+    /// features among them, skips a step tied to crates it does not reach, saying why, and runs
+    /// the steps that read the whole repository.
+    #[test]
+    fn a_check_by_change_takes_the_crates_reached() -> Result<()> {
+        let listed = r#"if [ "${3:-}" = dev.changed_crates.list ]; then
+        printf '%s\n' changed_scope=crates changed_base=abc "changed_reason=''" \
+            "changed_crates='t3dd_alpha xtask'" changed_libraries=t3dd_alpha \
+            "changed_programs=''" "changed_benches=''" \
+            changed_features=--features=t3dd_alpha/fast
+        return 0
+    fi
+"#;
+        let cargo = format!("cargo() {{\n    {listed}    {SEALED}    echo \"ran $*\"\n}}\n");
+        let (ran, _) = script_with(
+            &[
+                "--changed",
+                "clippy",
+                "test-all-features",
+                "shipped-build",
+                "fmt",
+            ],
+            &[],
+            &cargo,
+        )?;
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{ran:?}");
+        assert!(
+            said.contains("check by change since abc: t3dd_alpha xtask"),
+            "{said}"
+        );
+        assert!(
+            said.contains("ran clippy --package t3dd_alpha --package xtask --all-targets"),
+            "{said}"
+        );
+        assert!(
+            said.contains(
+                "ran nextest run --no-tests=warn --package t3dd_alpha --features=t3dd_alpha/fast"
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains("shipped-build: not run, no crate reached builds a program"),
+            "{said}"
+        );
+        assert!(said.contains("== shipped-build: skipped"), "{said}");
+        assert!(said.contains("ran fmt --all --check"), "{said}");
         Ok(())
     }
 
@@ -886,21 +1072,29 @@ mod tests {
     #[test]
     fn reads_the_steps_of_the_script() -> Result<()> {
         let lines = "\n== fmt\nformatted\n== fmt: passed\n\n== clippy\none\ntwo\nthree\n\
-                     == clippy: FAILED\n\nFailed: clippy\n";
+                     == clippy: FAILED\n\n== doc\ndoc: not run, no crate\n== doc: skipped\n\n\
+                     Failed: clippy\n";
         let mut echoed = Vec::new();
         let mut heard = Vec::new();
         let steps = read_steps(lines.as_bytes(), 2, &mut echoed, &mut |step| {
             heard.push(step.name.clone());
         })?;
-        let summary: Vec<(&str, bool, &str)> = steps
+        let summary: Vec<(&str, bool, bool, &str)> = steps
             .iter()
-            .map(|step| (step.name.as_str(), step.passed, step.log_tail.as_str()))
+            .map(|step| {
+                let tail = step.log_tail.as_str();
+                (step.name.as_str(), step.passed, step.skipped, tail)
+            })
             .collect();
         assert_eq!(
             summary,
-            [("fmt", true, "formatted"), ("clippy", false, "two\nthree")]
+            [
+                ("fmt", true, false, "formatted"),
+                ("clippy", false, false, "two\nthree"),
+                ("doc", true, true, "doc: not run, no crate"),
+            ]
         );
-        assert_eq!(heard, ["fmt", "clippy"]);
+        assert_eq!(heard, ["fmt", "clippy", "doc"]);
         assert_eq!(String::from_utf8_lossy(&echoed), lines);
         Ok(())
     }
@@ -953,6 +1147,7 @@ mod tests {
         let run = run_steps(
             root.path(),
             &shell()?,
+            &[],
             &["fmt".to_owned()],
             1,
             &mut io::sink(),
@@ -1024,6 +1219,7 @@ mod tests {
         let run = run_steps(
             root.path(),
             &shell()?,
+            &[],
             &["a".to_owned(), "b".to_owned()],
             usize::MAX,
             &mut io::sink(),
@@ -1196,6 +1392,7 @@ mod tests {
             let ran = run_steps(
                 tree.path(),
                 &shell,
+                &[],
                 &["fmt".to_owned()],
                 1,
                 &mut io::sink(),

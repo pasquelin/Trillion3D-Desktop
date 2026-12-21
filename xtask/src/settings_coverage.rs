@@ -1155,13 +1155,26 @@ mod tests {
         let plain = test_selection("");
         let (workspace, target) = plain.split_at(plain.len() - 2);
         assert_eq!(target, [super::TEST_TARGET_OPTION, super::TEST_TARGET]);
-        let step = format!(
-            "set -- with_permitted_features cargo test {} ;;",
+        // The step leaves the tool out of the workspace (`left_out`), and says the command its
+        // selection gives: the tests through cargo-nextest, which builds what `cargo test` builds.
+        let left_out = format!("left_out={}", super::TOOL_PACKAGE);
+        let shown = format!(
+            "cargo nextest run --no-tests=warn {} $(cargo xtask call dev.features.list",
             workspace.join(" ")
         );
         assert!(
-            text.lines().any(|line| line.trim() == step),
-            "`{CHECK_SCRIPT}` has no line `{step}`"
+            text.lines().any(|line| line.trim() == left_out),
+            "`{CHECK_SCRIPT}` has no line `{left_out}`"
+        );
+        assert!(
+            text.lines()
+                .any(|line| line.replace('\\', "").contains(&shown)),
+            "`{CHECK_SCRIPT}` does not show `{shown}`"
+        );
+        assert!(
+            text.lines()
+                .any(|line| line.trim() == "set -- with_permitted_features tests_on_crates ;;"),
+            "`{CHECK_SCRIPT}` does not run the tests on the selection of its crates"
         );
         let features = "--features=a/b";
         let with = test_selection(features);
