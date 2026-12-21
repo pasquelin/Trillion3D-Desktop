@@ -21,14 +21,21 @@
 //! search written without comparing small letters, a second component of another sort (a button,
 //! a line) escape it.
 //!
-//! A third guard reads the sources of every crate of the engine (but their tests and their
-//! comments) for the sets of settings they declare (a structure marked `#[settings(…)]`, by the
-//! stable name its `#[reflect(name = …)]` gives it), and fails, naming the set, when one is
-//! neither in the list the editor inscribes (`engine_settings::inscribed`) nor left out with its
-//! reason (`engine_settings::LEFT_OUT`): a set added to the engine shows in the editor, or is said
-//! not to. A set whose stable name it cannot read fails it too, with its file.
+//! A third guard holds the sets of settings of the engine in two halves. The half here pins, in
+//! `tests/fixtures/engine-sets.txt`, every set the host of the editor carries
+//! (`engine_settings::linked_sets`) and every set it leaves out with its reason
+//! (`engine_settings::LEFT_OUT`), and fails when the file says otherwise, or when a set is left
+//! out for nothing. The other half, a test of the tooling (`engine_sets` of `xtask`), reads the
+//! sources of every crate of the engine (but their tests and their comments) for the sets they
+//! declare, and fails, naming the set, when one is neither carried nor left out in that file, and
+//! when a set left out is declared nowhere: a set added to the engine shows in the editor, or is
+//! said not to. It runs on every change of a crate without building the editor (the step
+//! `tooling-tests` of `tools/check.sh`); this half runs whenever the editor or a crate it builds
+//! on changes, which is whenever what it carries can change.
 
 use std::path::Path;
+
+use t3dd_base::test_support::bare_code as read;
 
 use crate::test_kit::text_of;
 
@@ -69,97 +76,6 @@ const PRIMITIVES: [&str; 16] = [
     "rail_tool(",
     "fnround(",
 ];
-
-/// The source `source` as the guard reads it: without its comments and its modules of tests
-/// (wherever they lie, the code after them read too), without spaces.
-fn read(source: &str) -> String {
-    let mut body = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(at) = rest.find("#[cfg(test)]\nmod ") {
-        body.push_str(&rest[..at]);
-        rest = &rest[at..];
-        rest = &rest[module_end(rest)..];
-    }
-    body.push_str(rest);
-    body.lines()
-        .filter(|line| !t3dd_base::test_support::is_comment_line(line))
-        .flat_map(|line| line.chars().filter(|one| !one.is_whitespace()))
-        .collect()
-}
-
-/// The byte just past the module that starts `module`: past its semicolon (a module in a file of
-/// its own), or past the brace that closes its first (the braces of its comments, its texts, its
-/// raw texts and its characters in quotes not counted); its end when it is never closed.
-fn module_end(module: &str) -> usize {
-    // Every sign looked for is ASCII, which no byte of another character is: read by bytes.
-    let bytes = module.as_bytes();
-    let mut depth = 0_usize;
-    let mut at = 0;
-    while let Some(&one) = bytes.get(at) {
-        at += 1;
-        match one {
-            // A comment is not code: passed to the end of its line.
-            b'/' if bytes.get(at) == Some(&b'/') => {
-                at = bytes[at..]
-                    .iter()
-                    .position(|sign| *sign == b'\n')
-                    .map_or(bytes.len(), |end| at + end);
-            }
-            // A raw text (`r"…"`, `r#"…"#`) is not code: passed to its quote and as many `#`.
-            b'r' => at += raw_text_end(&bytes[at..]).unwrap_or(0),
-            // A text is not code: passed to its closing quote, each sign escaped passed over.
-            b'"' => {
-                while let Some(&inner) = bytes.get(at) {
-                    at += if inner == b'\\' { 2 } else { 1 };
-                    if inner == b'"' {
-                        break;
-                    }
-                }
-            }
-            // A character in quotes (`'{'`, `'"'`, `'\''`) is not code: passed whole. A quote
-            // that opens none (a lifetime) is passed alone.
-            b'\'' => {
-                let after = &module[at..];
-                at += match after.as_bytes() {
-                    // Past the sign escaped, to the quote that closes it.
-                    [b'\\', _, rest @ ..] => rest
-                        .iter()
-                        .position(|sign| *sign == b'\'')
-                        .map_or(0, |end| end + 3),
-                    _ => after
-                        .chars()
-                        .next()
-                        .filter(|first| after[first.len_utf8()..].starts_with('\''))
-                        .map_or(0, |first| first.len_utf8() + 1),
-                };
-            }
-            b';' if depth == 0 => return at,
-            b'{' => depth += 1,
-            b'}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return at;
-                }
-            }
-            _ => {}
-        }
-    }
-    module.len()
-}
-
-/// The bytes of the raw text that `after` (what follows an `r`) opens, its `#` and its quotes
-/// counted; none when it opens none (or is never closed).
-fn raw_text_end(after: &[u8]) -> Option<usize> {
-    let hashes = after.iter().take_while(|sign| **sign == b'#').count();
-    if after.get(hashes) != Some(&b'"') {
-        return None;
-    }
-    let body = hashes + 1;
-    let closing = after[body..]
-        .windows(hashes + 1)
-        .position(|end| end[0] == b'"' && end[1..].iter().all(|sign| *sign == b'#'))?;
-    Some(body + closing + hashes + 1)
-}
 
 /// The primitives `source` calls, outside its comments and its tests.
 fn found(source: &str) -> Vec<&'static str> {
@@ -420,200 +336,6 @@ fn the_guard_reads_the_code_after_a_module_of_tests_in_the_middle_of_a_file() {
     assert_eq!(found(source), [".fill(", "text.icon("]);
 }
 
-/// The stable names of the sets of settings `source` declares, read as [`read`] reads it (without
-/// its comments, its tests nor its spaces): each item one of whose attributes is `#[settings(…)]`
-/// with an argument `domain`, wherever it lies among the others, with the name the argument
-/// `name = "…"` of the `#[reflect(…)]` of the same item gives; `None` for a set whose name is not
-/// read there.
-fn sets_declared(source: &str) -> Vec<Option<String>> {
-    let mut names = Vec::new();
-    let mut rest = source;
-    while let Some(at) = rest.find("#[") {
-        // The attributes of one item: written one after another, nothing between them.
-        let mut item = Vec::new();
-        rest = &rest[at..];
-        while let Some(inside) = rest.strip_prefix("#[") {
-            let Some(end) = bracket_end(inside) else {
-                rest = "";
-                break;
-            };
-            item.push(&inside[..end]);
-            rest = &inside[end + 1..];
-        }
-        let set = item
-            .iter()
-            .any(|attribute| argument(attribute, "settings", "domain").is_some());
-        if set {
-            let name = item
-                .iter()
-                .find_map(|attribute| argument(attribute, "reflect", "name"))
-                .and_then(|value| value.strip_prefix('"')?.strip_suffix('"'))
-                .map(str::to_owned);
-            names.push(name);
-        }
-    }
-    names
-}
-
-/// The sets of settings the source file at `path` declares ([`sets_declared`]); the reason, with
-/// the file, when it cannot be read: a file not read is never taken for one that declares nothing.
-fn sets_in(path: &Path) -> Result<Vec<Option<String>>, String> {
-    std::fs::read_to_string(path)
-        .map(|source| sets_declared(&read(&source)))
-        .map_err(|error| format!("{}: {error}", path.display()))
-}
-
-/// The byte of `inside` (what follows a `#[`) at the bracket that closes the attribute: the
-/// brackets inside it and those of its texts passed over; none when it is never closed.
-fn bracket_end(inside: &str) -> Option<usize> {
-    let bytes = inside.as_bytes();
-    let mut depth = 0_usize;
-    let mut at = 0;
-    while let Some(&one) = bytes.get(at) {
-        match one {
-            b'"' => at += text_end(&bytes[at + 1..]),
-            b'[' => depth += 1,
-            b']' if depth == 0 => return Some(at),
-            b']' => depth -= 1,
-            _ => {}
-        }
-        at += 1;
-    }
-    None
-}
-
-/// The bytes of the text a quote opened, `after` being what follows it, up to its closing quote
-/// (each sign escaped passed over); all of `after` when it is never closed.
-fn text_end(after: &[u8]) -> usize {
-    let mut at = 0;
-    while let Some(&one) = after.get(at) {
-        match one {
-            b'\\' => at += 2,
-            b'"' => return at + 1,
-            _ => at += 1,
-        }
-    }
-    after.len()
-}
-
-/// The value of the argument `key` of the attribute `attribute` (the words inside its `#[…]`),
-/// when that attribute is `head(…)`: among its arguments of the first level, wherever it lies; the
-/// whole argument's after its `=`, empty for an argument with no value.
-fn argument<'a>(attribute: &'a str, head: &str, key: &str) -> Option<&'a str> {
-    let inner = attribute
-        .strip_prefix(head)?
-        .strip_prefix('(')?
-        .strip_suffix(')')?;
-    let bytes = inner.as_bytes();
-    let (mut depth, mut from, mut at) = (0_usize, 0, 0);
-    loop {
-        let one = bytes.get(at).copied();
-        match one {
-            // The end of an argument of the first level: is it the one looked for?
-            None | Some(b',') if depth == 0 => {
-                let value = match inner[from..at].strip_prefix(key) {
-                    Some("") => Some(""),
-                    Some(after) => after.strip_prefix('='),
-                    None => None,
-                };
-                if value.is_some() || one.is_none() {
-                    return value;
-                }
-                from = at + 1;
-            }
-            None => return None,
-            Some(b'"') => at += text_end(&bytes[at + 1..]),
-            Some(b'(' | b'[') => depth += 1,
-            Some(b')' | b']') => depth = depth.saturating_sub(1),
-            Some(_) => {}
-        }
-        at += 1;
-    }
-}
-
-#[test]
-fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
-    let carried = match crate::engine_settings::linked_sets() {
-        Ok(carried) => carried,
-        Err(message) => panic!("{message}"),
-    };
-    // The registry's own settings: its builder declares them itself, before any set inscribed.
-    let own = t3dd_settings::RegistrySettings::DECL.type_name;
-    let named = |name: &str| {
-        name == own
-            || carried.iter().any(|set| set.type_name == name)
-            || crate::engine_settings::LEFT_OUT
-                .iter()
-                .any(|(left, _)| *left == name)
-    };
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let entries = match std::fs::read_dir(&crates) {
-        Ok(entries) => entries,
-        Err(error) => panic!("{}: {error}", crates.display()),
-    };
-    let tests = |named: &str| named.ends_with("tests.rs") || named.ends_with("tests");
-    let mut declared = Vec::new();
-    for entry in entries.flatten() {
-        let folder = entry.path().join("src");
-        // The derivations' own crates write the attributes they read, as texts.
-        let derives = entry.file_name().to_string_lossy().ends_with("_macros");
-        if derives || !folder.is_dir() {
-            continue;
-        }
-        let mut files = Vec::new();
-        sources(&folder, "", tests, &mut files);
-        for (name, path) in files {
-            let sets = match sets_in(&path) {
-                Ok(sets) => sets,
-                Err(message) => panic!("{message}"),
-            };
-            for set in sets {
-                declared.push((
-                    format!("{}/{name}", entry.file_name().to_string_lossy()),
-                    set,
-                ));
-            }
-        }
-    }
-    assert!(
-        declared
-            .iter()
-            .any(|(_, set)| set.as_deref() == Some("gpu.settings")),
-        "the sets of the crates are read: {declared:?}"
-    );
-    let missing: Vec<_> = declared
-        .iter()
-        .filter(|(_, set)| !set.as_deref().is_some_and(named))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "sets of the engine the host of the editor neither carries nor leaves out with a reason \
-         (engine_settings::linked_sets, engine_settings::LEFT_OUT): {missing:?}"
-    );
-    // Each set left out is still declared: one inscribed since leaves the list. A set left out
-    // because the editor does not take the option `federation` of the facade is left out for
-    // nothing only once the manifest of the editor asks for that option itself: the option lit
-    // by the unification of a build of several crates (every option at once) is not the
-    // editor's (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-    let manifest = text_of(&manifest);
-    let takes_federation = asks_federation_of_the_facade(&manifest);
-    // The same for the option `rollback` of the world (`004-monde-entites-et-composants` 82.1).
-    let takes_rollback = asks_rollback_of_the_world(&manifest);
-    for (left, why) in crate::engine_settings::LEFT_OUT {
-        let still = declared.iter().any(|(_, set)| set.as_deref() == Some(left));
-        let carried = carried.iter().any(|set| set.type_name == left);
-        let for_nothing = if why == crate::engine_settings::FEDERATION_LEFT_OUT {
-            takes_federation
-        } else if why == crate::engine_settings::ROLLBACK_LEFT_OUT {
-            takes_rollback
-        } else {
-            carried
-        };
-        assert!(still && !for_nothing, "{left} is left out for nothing");
-    }
-}
-
 /// Whether the manifest `manifest` of the editor asks the facade for its option `federation`:
 /// on the line of its dependency on `t3dd_engine`, or by a feature that names
 /// `t3dd_engine/federation`. Comments aside.
@@ -640,6 +362,80 @@ fn asks_rollback_of_the_world(manifest: &str) -> bool {
         })
 }
 
+/// The sets of settings of the engine the editor carries and leaves out, pinned for the half of
+/// the guard the tooling runs (`engine_sets` of `xtask`): one line `carried <name>` or
+/// `left-out <name>` per set, sorted; the lines starting with `#` say what the file is.
+const PINNED_SETS: &str = include_str!("../tests/fixtures/engine-sets.txt");
+
+/// Fixed (format): the word of a line of [`PINNED_SETS`] for a set the host carries.
+const CARRIED_WORD: &str = "carried";
+
+/// Fixed (format): the word of a line of [`PINNED_SETS`] for a set the editor leaves out.
+const LEFT_OUT_WORD: &str = "left-out";
+
+#[test]
+fn the_sets_pinned_are_those_the_host_carries_and_leaves_out() {
+    let carried = match crate::engine_settings::linked_sets() {
+        Ok(carried) => carried,
+        Err(message) => panic!("{message}"),
+    };
+    // A set left out because the editor does not take the option `federation` of the facade is
+    // left out for nothing only once the manifest of the editor asks for that option itself: the
+    // option lit by the unification of a build of several crates (every option at once) is not the
+    // editor's (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let manifest = text_of(&manifest);
+    let takes_federation = asks_federation_of_the_facade(&manifest);
+    // The same for the option `rollback` of the world (`004-monde-entites-et-composants` 82.1).
+    let takes_rollback = asks_rollback_of_the_world(&manifest);
+    let by_option = |why: &str| {
+        why == crate::engine_settings::FEDERATION_LEFT_OUT
+            || why == crate::engine_settings::ROLLBACK_LEFT_OUT
+    };
+    for (left, why) in crate::engine_settings::LEFT_OUT {
+        let for_nothing = if why == crate::engine_settings::FEDERATION_LEFT_OUT {
+            takes_federation
+        } else if why == crate::engine_settings::ROLLBACK_LEFT_OUT {
+            takes_rollback
+        } else {
+            carried.iter().any(|set| set.type_name == left)
+        };
+        assert!(!for_nothing, "{left} is left out for nothing");
+    }
+    // A set the unification carries by its option is pinned as left out, never as carried.
+    let mut expected: Vec<String> = carried
+        .iter()
+        .filter(|set| {
+            !crate::engine_settings::LEFT_OUT
+                .iter()
+                .any(|(left, why)| by_option(why) && *left == set.type_name)
+        })
+        .map(|set| format!("{CARRIED_WORD} {}", set.type_name))
+        .chain(
+            crate::engine_settings::LEFT_OUT
+                .iter()
+                .map(|(left, _)| format!("{LEFT_OUT_WORD} {left}")),
+        )
+        .collect();
+    expected.sort_unstable();
+    expected.dedup();
+    let pinned: Vec<&str> = PINNED_SETS
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    assert!(
+        pinned.windows(2).all(|pair| pair[0] < pair[1]),
+        "the pinned sets are kept sorted, one per line, each once"
+    );
+    assert_eq!(
+        pinned,
+        expected,
+        "the sets the host carries or leaves out changed: write tests/fixtures/engine-sets.txt of \
+         t3dd_editor again with these lines:\n{}",
+        expected.join("\n")
+    );
+}
+
 #[test]
 fn the_guard_reads_whether_the_editor_asks_for_the_rollback() {
     assert!(!asks_rollback_of_the_world(
@@ -664,49 +460,6 @@ fn the_guard_reads_whether_the_editor_asks_for_the_federation() {
     assert!(asks_federation_of_the_facade(
         "[features]\nfederation = [\"t3dd_engine/federation\"]\n"
     ));
-}
-
-#[test]
-fn the_third_guard_reads_the_name_of_a_set_and_not_one_in_a_comment_nor_a_test() {
-    let source = "#[derive(Settings, Reflect)]\n#[reflect(\n    name = \"a.settings\",\n    version = 1,\n)]\n\
-                  #[settings(domain = \"a\", group = none)]\npub struct A {}\n\
-                  /// #[reflect(name = \"doc.settings\")]\n/// #[settings(domain = \"doc\")]\n\
-                  #[derive(Settings)]\n#[settings(domain = \"b\", group = none)]\npub struct B {}\n\
-                  #[cfg(test)]\nmod tests {\n    #[reflect(name = \"t.settings\")]\n    \
-                  #[settings(domain = \"t\")]\n    struct T {}\n}\n";
-    assert_eq!(
-        sets_declared(&read(source)),
-        [Some("a.settings".to_owned()), None]
-    );
-}
-
-#[test]
-fn the_third_guard_reads_the_domain_anywhere_and_the_name_of_the_same_item() {
-    // The domain after another argument, the reflection after the settings: still a set, named.
-    let late = "#[derive(Settings, Reflect)]\n#[settings(group = none, domain = \"a\")]\n\
-                #[reflect(version = 1, name = \"a.settings\", editor(title = \"A, b\"))]\n\
-                pub struct A {}\n";
-    assert_eq!(sets_declared(&read(late)), [Some("a.settings".to_owned())]);
-    // An item with no name never takes the one of the item before it, nor of a field.
-    let apart = "#[reflect(name = \"a.values\")]\npub struct A {\n    \
-                 #[reflect(name = \"field\")]\n    pub one: f32,\n}\n\
-                 #[derive(Settings)]\n#[settings(domain = \"b\")]\npub struct B {}\n";
-    assert_eq!(sets_declared(&read(apart)), [None]);
-    // An argument that only starts with the word, or the word as a value, is not the domain.
-    let other = "#[settings(domains = \"c\", group = domain)]\npub struct C {}\n";
-    assert_eq!(sets_declared(&read(other)), Vec::<Option<String>>::new());
-}
-
-#[test]
-fn the_third_guard_fails_on_a_file_it_cannot_read() {
-    let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/no_such_file.rs");
-    let refused = sets_in(&missing);
-    assert!(
-        refused
-            .as_ref()
-            .is_err_and(|message| message.contains("no_such_file.rs")),
-        "{refused:?}"
-    );
 }
 
 /// The files whose texts are not the words of the window, each with its reason: the guard of the
@@ -924,7 +677,7 @@ fn texts_shown(source: &str) -> Vec<String> {
     while let Some(at) = TEST_MODULES.iter().filter_map(|head| rest.find(head)).min() {
         code.push_str(&rest[..at]);
         rest = &rest[at..];
-        rest = &rest[module_end(rest)..];
+        rest = &rest[t3dd_base::test_support::module_end(rest)..];
     }
     code.push_str(rest);
     literals(&code)

@@ -59,7 +59,8 @@ use crate::settings_target::{
 
 /// The sets of settings the crates of the engine declare that the host of the editor does not
 /// carry, each by its stable name, with its reason: every other set is carried (`linked_sets`),
-/// which the guard `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to.
+/// which the guard of the sets holds to (`guard.rs`, its third guard, with its half of the
+/// tooling).
 #[cfg(test)]
 pub(crate) const LEFT_OUT: [(&str, &str); 13] = [
     ("cx.settings", TEST_SET_LEFT_OUT),
