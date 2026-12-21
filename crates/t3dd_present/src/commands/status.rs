@@ -114,9 +114,6 @@ pub(crate) struct OutputStatus {
     pub stale_images: u64,
     /// The images whose image shown was in another format than the output's: nothing copied.
     pub format_mismatch: u64,
-    /// The images lost on the panic of a consumer of the simulation (`frame.consumer.list` says
-    /// which): counted among the images lost too.
-    pub consumer_faults: u64,
     /// The images in flight, as the stage last read the card: the notices waiting and the
     /// presentations the card had not reached.
     pub in_flight: u32,
@@ -205,7 +202,6 @@ impl OutputStatus {
             tapes_lost: OutputCounters::read(&counters.tapes_lost),
             stale_images: OutputCounters::read(&counters.stale_images),
             format_mismatch: OutputCounters::read(&counters.format_mismatch),
-            consumer_faults: OutputCounters::read(&counters.consumer_faults),
             in_flight: shared.in_flight.last_count(),
             notices_lost: ring.map_or(0, |ring| ring.lost()),
             notices_merged: ring.map_or(0, |ring| ring.merged()),
@@ -324,6 +320,9 @@ pub(crate) struct OutputEntry {
     pub failure: Option<String>,
     /// Every restart since it was made.
     pub restarts: u32,
+    /// The images lost on the panic of a consumer of the simulation (`frame.consumer.list` says
+    /// which): counted among the images lost too.
+    pub consumer_faults: u64,
     /// Its output of the graph of rendering, as the commands `render_graph.*` name it; absent
     /// while it is not open.
     #[reflect(trusted)]
@@ -427,6 +426,7 @@ impl PresentState {
                     state: record.shared.state().name().to_owned(),
                     failure: record.failure.map(|code| code.as_str().to_owned()),
                     restarts: record.restarts.total,
+                    consumer_faults: OutputCounters::read(&record.shared.counters.consumer_faults),
                     graph_output: record.graph.map(RenderOutputId::to_text),
                     graph_state: record
                         .graph_facts

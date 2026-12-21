@@ -473,6 +473,14 @@ rendu de la scène ([§13.6](../../P3-rendu-3d-editeur-et-personnages/014-rendu-
 
 - (PC.19) **Ce qui reste ouvert.** Un seul instant par image, celui de la piste principale : les objets d'une autre piste demandent un instant à eux, à dire dans la spec du rendu. `frame-calage-images` garde la cadence de l'écran, le verrouillage de phase et `frame.cadence_changed`. La règle de PC.7 est à coder par `rendu-L1`
 
+- (PC.20) **Précisions de réalisation du temps 2** (2026-12-21). Aucune promesse ne change.
+  - *Le nœud de tête* a l'origine `Template`. Avec `System`, une panique le suspend : les réglages et les consommateurs des images suivantes sont oubliés, et l'image n'échoue pas. Mais une panique d'un nœud `Template` arrête tout le moteur (`run_failed` de l'hôte). La tête arrête donc elle-même la panique d'un consommateur et rend une faute, `present.consumer_panicked`. L'image est perdue seule, comme PC.9 le demande. Le journal écrit le texte de la première panique d'une suite
+  - *Le code* `present.consumer_panicked` est aussi la cause de l'échec de la sortie. Il vient à la fin de la liste : la cause d'un événement est un rang
+  - *La suite des images perdues* par un consommateur se compte à part de celles de la forme. Une image qui revient sans panique la remet à zéro. Le mot qui dit l'échec appartient à un seul étage : une image tardive de l'ancien étage ne fait pas échouer le nouveau
+  - *Les suiveurs* vivent dans `crates/t3dd_present/src/follow.rs` (neuf). Leur service est aussi demandé quand l'étage est ajouté ou change : c'est là qu'ils s'inscrivent
+  - *Les essais* du temps 2 vivent dans `crates/t3dd_present/src/stage_tests/consumers.rs` (neuf), `every_follower_hears_of_a_new_output` compris. Un essai s'ajoute : `a_consumer_panic_fails_its_image_alone`, rouge avec l'origine `System`, rouge aussi si la panique sort de la tête. `the_instant_goes_on_through_a_new_graph` porte à la fenêtre le critère de PC.18, à 90 images et 120 pas par seconde
+  - *`a_consumer_that_panics_never_rejects_a_form`* relève `render_graph.trial.lost_images` au-dessus de trois : au défaut (deux), trois paniques de suite font échouer la sortie, ce que montre `a_consumer_that_always_panics_fails_its_output`
+
 #### La passe finale en SDR (PF)
 
 Précision du 2026-12-21, lot `present-passe-finale` (spec 335). Elle écrit la demande P-R3 du

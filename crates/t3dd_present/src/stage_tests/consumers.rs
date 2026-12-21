@@ -26,7 +26,7 @@ use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, RunningModule,
-    ServiceRequester, StopContext,
+    ServiceRequester, StartOutput, StopContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::test_support::{project_swap, registry_of_sets};
@@ -873,17 +873,22 @@ impl ModuleDefinition for &'static Follower {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        let service = context.opener().service_requester();
-        service.request();
         Ok(Box::new(Following {
             follower: *self,
-            service,
+            service: context.opener().service_requester(),
         }))
     }
 }
 
 impl PreparedModule for Following {
-    t3dd_module::installs_as_is!();
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        self.service.request();
+        Ok(self)
+    }
 }
 
 impl RunningModule for Following {

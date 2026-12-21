@@ -35,12 +35,16 @@ impl Followers {
     /// Adds `service`, asked once now, so that it reads the outputs there are: followed until the
     /// lease is dropped.
     pub(crate) fn add(self: &Arc<Self>, service: ServiceRequester) -> OutputFollow {
-        service.request();
         let mut list = self.list.locked();
         let lease = list.next;
         list.next += 1;
-        list.followers.push(Follower { lease, service });
+        // In the list before it is asked: a change said meanwhile is never missed.
+        list.followers.push(Follower {
+            lease,
+            service: service.clone(),
+        });
         drop(list);
+        service.request();
         OutputFollow {
             followers: Arc::clone(self),
             lease,
