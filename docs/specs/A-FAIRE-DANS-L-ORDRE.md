@@ -11,19 +11,28 @@
 | 233 | [Boucle d'image : réveil à l'instant juste](P1-coeur-du-moteur/381-boucle-d-image-reveil-precis) |
 | 234 | [Shaders : banc chaîne vers Metal](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) |
 | 235 | [Shaders : Slang compilés pour Metal](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) |
+| 402 | [Boucle d'image : remplacement du graphe de sortie](P3-rendu-3d-editeur-et-personnages/400-boucle-d-image-remplacement-du-graphe-de-sortie) |
 | 236 | [Graphe de rendu : sortie](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) |
 | 237 | [Affichage : passe finale en SDR](P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr) |
+| 403 | [Affichage : consommateurs à la tête de l'image](P3-rendu-3d-editeur-et-personnages/401-affichage-consommateurs-a-la-tete-de-l-image) |
 | 238 | [Rendu : première image 3D](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) |
 | 239 | [Carte graphique : noyaux somme préfixe et tri](P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri) |
 | 240 | [Rendu de base, deuxième partie](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) |
+| 405 | [Fenêtre : en-tête et boutons du système](P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete) |
 | 243 | [Éditeur : boutons du système](P3-rendu-3d-editeur-et-personnages/357-editeur-boutons-du-systeme) |
 | 286 | [Boucle d'image : accroche des entrées](P2-fenetre-carte-graphique-et-affichage/290-boucle-d-image-accroche-des-entrees) |
 | 242 | [Éditeur : fenêtre principale](P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale) |
+| 406 | [Fenêtre : menu natif](P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif) |
+| 407 | [Fenêtre : alertes et notifications](P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications) |
+| 408 | [Fenêtre : boîtes de fichiers](P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers) |
+| 409 | [Fenêtre : surfaces](P2-fenetre-carte-graphique-et-affichage/407-fenetre-surfaces) |
+| 410 | [Fenêtre : bulles du système](P2-fenetre-carte-graphique-et-affichage/408-fenetre-bulles-du-systeme) |
 | 244 | [Éditeur : services du système](P3-rendu-3d-editeur-et-personnages/358-editeur-services-du-systeme) |
 | 285 | [Boucle d'image : calage des images](P2-fenetre-carte-graphique-et-affichage/289-boucle-d-image-calage-des-images) |
 | 288 | [Affichage : rythme et redessin à la demande](P2-fenetre-carte-graphique-et-affichage/292-affichage-rythme-et-redessin-a-la-demande) |
 | 289 | [Affichage : marqueurs et latence](P2-fenetre-carte-graphique-et-affichage/293-affichage-marqueurs-et-latence) |
 | 245 | [Éditeur : affichage](P3-rendu-3d-editeur-et-personnages/359-editeur-affichage) |
+| 404 | [Rendu : aides de dessin et grille](P3-rendu-3d-editeur-et-personnages/402-rendu-aides-de-dessin) |
 | 246 | [Éditeur : vue du rendu](P3-rendu-3d-editeur-et-personnages/360-editeur-vue-du-rendu) |
 | 247 | [Éditeur : sélection et inspecteur](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) |
 | 248 | [Commandes pour le monde](P1-coeur-du-moteur/069-commandes-pour-le-monde) |
@@ -103,6 +112,7 @@
 | 325 | [Carte graphique : Metal compilation concurrente](P3-rendu-3d-editeur-et-personnages/339-carte-graphique-metal-compilation-concurrente) |
 | 326 | [Éditeur : cadence d'affichage](P3-rendu-3d-editeur-et-personnages/351-editeur-cadence-d-affichage) |
 | 327 | [Éditeur : sans fenêtre](P3-rendu-3d-editeur-et-personnages/352-editeur-sans-fenetre) |
+| 411 | [Commandes : synonymes des commandes ajoutées](P1-coeur-du-moteur/409-commandes-synonymes-des-commandes-ajoutees) |
 | 328 | [Éditeur : disposition des panneaux](P3-rendu-3d-editeur-et-personnages/354-editeur-disposition-des-panneaux) |
 | 329 | [Éditeur : transactions](P3-rendu-3d-editeur-et-personnages/355-editeur-transactions) |
 | 330 | [Shaders : hasard identique partout](P3-rendu-3d-editeur-et-personnages/392-shaders-hasard-identique) |
