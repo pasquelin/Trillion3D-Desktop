@@ -625,7 +625,7 @@ Chaque règle porte un identifiant stable `R2.n`, cité par les autres parties.
 
 #### Règles de réalisation du trajet d'un pas jusqu'à la carte
 
-Précision du 2026-12-21. **État : BROUILLON.** Elle répond à `002-boucle-d-image` A55.12 (a), qui demandait de le dire
+Précision du 2026-12-21. **État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).** Elle répond à `002-boucle-d-image` A55.12 (a), qui demandait de le dire
 ici : les voies de placement que donne le consommateur sont dans la mémoire du processeur. Aucun lot ne les fait encore
 allouer visibles par la carte.
 
@@ -657,7 +657,9 @@ point de service, avec la marge `render.scene.headroom_permille`. (c) **Une fois
 bail de son consommateur et l'inscrit de nouveau : la boucle rend une publication complète (`002-boucle-d-image` A55.7).
 (d) D'ici là, un objet dont la fiche manque garde son dernier état ; un objet neuf ne se dessine pas. (e) **Si le budget
 refuse la croissance**, aucune publication n'est redemandée : `render.scene_over_budget` le dit une fois. Sans cette
-règle, le module redemanderait la même publication sans fin.
+règle, le module redemanderait la même publication sans fin. (f) **Une disparition perdue se répare aussi** : une
+publication complète remplace tout l'état de la piste. Un indice qu'elle ne nomme pas est vide. Aucun objet détruit ne
+reste donc à l'écran.
 
 **R2.15** **Pourquoi pas garder le reste pour l'image suivante.** Les paquets appartiennent au consommateur d'une sortie. Une
 sortie cachée garderait le reste, et bloquerait la scène des autres sorties du même appareil. La publication complète
@@ -677,7 +679,7 @@ workspace). Sans cela, le rendu ne peut pas écrire une voie en octets sans `uns
 | `a_step_is_copied_once_whatever_the_views` | quatre vues, deux sorties : 64 octets par fiche, une fois | la copie faite par vue |
 | `both_memories_apply_the_same_step` (carte) | les deux chemins donnent le même état, au bit près | le décalage d'unité oublié sur un chemin |
 | `a_vanished_index_and_its_new_owner_in_one_step_keep_their_order` (carte) | le nouvel occupant se dessine | la coupure après les disparitions retirée |
-| `a_step_too_large_is_repaired_by_a_complete_publication` | anneau au plus petit, 20 000 objets : tous à leur place après la croissance | la nouvelle inscription retirée |
+| `a_step_too_large_is_repaired_by_a_complete_publication` | anneau au plus petit, 20 000 objets : tous à leur place après la croissance ; un objet détruit pendant le pas perdu ne se dessine plus | la nouvelle inscription retirée |
 | `a_growth_refused_asks_no_publication_again` | budget plein : une seule publication, dite une fois | la condition « place agrandie » retirée |
 | `packages_go_back_at_the_next_image` | la réserve tient deux images, aucun prêt | `release_through` retiré |
 

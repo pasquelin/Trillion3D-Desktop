@@ -18,7 +18,7 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 ## Ce que le lot attend, vérifié le 2026-12-21
 
 Le contenu, les fichiers et le critère de fin sont dans la spec du rendu : [partie 011](../014-rendu-de-la-scene/011-decoupage-en-lots.md),
-ligne `rendu-L1`, et [R2.11 à R2.20](../014-rendu-de-la-scene/003-architecture.md) (BROUILLON).
+ligne `rendu-L1`, et [R2.11 à R2.20](../014-rendu-de-la-scene/003-architecture.md) (validées le 2026-12-21).
 
 - Fusionnés : `geometrie-L1`, `graphe-L1`, `gpu-L5`, `gpu-L6`, `gpu-L7`, `metal-pont-dessin`, `metal-dessin`, `shader-L1`,
   `frame-consommateurs`, `frame-canaux-modules`, `porte-chargement-modules`.
