@@ -42,9 +42,10 @@ pub struct Chain {
 /// stage of tile and no type of imageblock, and the read of the tile is refused outside a
 /// fragment.
 const SLANG_NO_TILE_FUNCTION: &str = "read by hand on 2026-12-21, not by this run: slangc \
-     2026.24 knows no stage of tile (slangc -h stage) and no type of imageblock, and refuses the read of the tile outside a fragment (error \
-     E36107): a Slang source cannot write a function of tile, and the probe compiles as a \
-     compute kernel whose pixels stay in the memory of its group";
+     2026.24 knows no stage of tile (slangc -h stage) and no type of imageblock, and refuses \
+     the read of the tile outside a fragment (error E36107): a Slang source cannot write a \
+     function of tile, and the probe compiles as a compute kernel whose pixels stay in the \
+     memory of its group";
 
 /// Fixed (structure): the chains whose tools are admitted, numbered and ordered as the spec
 /// numbers them (§3.3 of the spec of the shaders).
