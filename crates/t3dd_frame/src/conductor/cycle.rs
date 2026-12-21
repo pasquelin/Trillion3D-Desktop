@@ -1239,7 +1239,8 @@ pub struct FrameConductor {
     /// out first, and never given to a track the host adds (`add_track`).
     vacated: Vec<TrackId>,
     /// The site of the zone of a cycle, built with the conductor: a site allocates when it is
-    /// built, and no cycle allocates, the first one included. Nothing without instrumentation.
+    /// built, and no cycle of the steady state allocates on the conductor, the first one included.
+    /// Nothing without instrumentation.
     cycle_zone: ZoneSite,
 }
 
@@ -1794,7 +1795,7 @@ impl FrameConductor {
             removing: 0,
             removed: Vec::with_capacity(settings.tracks_initial),
             vacated: Vec::with_capacity(settings.tracks_initial),
-            cycle_zone: t3dd_profiling::zone_site!("frame conductor cycle"),
+            cycle_zone: Self::cycle_zone_site(),
         };
         // The hook of end of the lots of steps: a step a failed run leaves is closed
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
@@ -4846,6 +4847,12 @@ impl FrameConductor {
         now: Nanos,
     ) -> Result<CycleReport, FrameError> {
         self.cycle_with(scheduler, services, now, None)
+    }
+
+    /// The site of the zone of `cycle_with`. Written beside it: a profiler shows the place where
+    /// a site is written, not the place that enters it.
+    fn cycle_zone_site() -> ZoneSite {
+        t3dd_profiling::zone_site!("frame conductor cycle")
     }
 
     fn cycle_with(
