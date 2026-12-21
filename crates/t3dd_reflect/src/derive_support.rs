@@ -44,9 +44,9 @@ pub trait WithoutDefault<T> {
 
 impl<T> WithoutDefault<T> for DefaultProbe<T> {}
 
-/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the error by which
-/// a starting value of `T` refuses `value`; without a starting value, `NoDefault` for a composite
-/// or a container, `TypeMismatch` for a value read whole.
+/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the code
+/// `Reflected::refusal_of` gives; when it gives none, `NoDefault` for a composite or a container
+/// without a starting value, `TypeMismatch` for a value read whole.
 ///
 /// # Errors
 ///
