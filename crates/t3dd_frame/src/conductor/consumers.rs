@@ -539,8 +539,8 @@ impl ConsumerEntry {
 }
 
 /// The entries `slots` slots taken of `steps` steps each give a consumer at most: a run per step at
-/// most, the steps its key had already apart from the others (`FeedScratch::push_runs`), and one
-/// for a slot of no step.
+/// most, the steps its key had already apart from the others (`FeedScratch::push_runs`); one per
+/// slot before the steps are known (`FeedScratch::new`).
 #[inline]
 fn entries_of(slots: usize, steps: usize) -> usize {
     slots.saturating_mul(steps.max(1))
@@ -995,8 +995,8 @@ impl ConsumerHall {
 
     /// The key of `wants`, when a consumer of that key already takes other families or other
     /// channels: a key is one scene, which takes the same things on every stage, so that what it
-    /// took of a slot on one stage is all it wants of it on the next (`FrameSlot::had_at`). The channels
-    /// are compared as sets; a consumer whose lease dropped holds nothing.
+    /// took of a slot on one stage is all it wants of it on the next (`FrameSlot::had_at`). The
+    /// channels are compared as sets; a consumer whose lease dropped holds nothing.
     fn key_wants_otherwise(&self, desk: &ConsumerDesk, wants: &ConsumerWants) -> Option<NameKey> {
         let number = self.number_of(wants.key)?;
         self.standing(desk)
