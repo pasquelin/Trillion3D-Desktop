@@ -165,8 +165,8 @@ Gabarit : `docs/regles/gabarits/design.md`. Un design contient au minimum :
   nous ;
 - une section **« Défauts évités »** : la liste D1–D16 cochée, plus chaque défaut local
   de la spec, avec la réponse apportée ;
-- une section **« Techniques appliquées »** : les identifiants de
-  `docs/regles/03-techniques-de-pointe/00-sommaire.md`, leur niveau, leur statut sur la machine de
+- une section **« Techniques appliquées »** : les identifiants du dossier
+  `docs/regles/03-techniques-de-pointe/` (table des parties : `00-sommaire.md`), leur niveau, leur statut sur la machine de
   référence ;
 - les **alternatives rejetées** et pourquoi ;
 - tout écart à la stack imposée, avec justification **chiffrée** ;

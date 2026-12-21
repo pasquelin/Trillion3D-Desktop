@@ -97,31 +97,29 @@ le design du chantier indiqué, documentation Apple à jour à l'appui.
 Constats issus des specs (détails dans `docs/specs/`). Ils fixent le point de
 comparaison : sur Mac, l'app de référence n'utilise pas tout ce que le brief vise.
 
-Les noms en `….md` de cette section datent d'avant le classement des specs en dossiers `docs/specs/P#-<chantier>/NNN-<sujet>/`. Ces fichiers n'existent plus sous ce nom : cherche la spec par son sujet (`ls docs/specs/P#-*/`).
-
 - Dans le backend Metal de l'app de référence, une seule file GPU : pas de calcul asynchrone
-  (`specs/rhi.md`).
+  (la spec `P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/`).
 - Aucun allocateur de ressources transitoires avec recouvrement mémoire sur Metal
   (la spec `P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/`).
 - L'itération à chaud la plus aboutie de l'app de référence n'existe pas sous macOS
   (la spec `P1-coeur-du-moteur/008-modules-et-compilation/`).
 - La mesure de latence de l'app de référence repose sur une technologie absente du Mac
-  (`specs/presentation-et-latence.md`).
+  (la spec `P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/`).
 - Sur macOS, un jeu est plafonné à quatre workers par défaut, sans distinction entre
-  cœurs performance et efficacité (`specs/core-taches-threads.md`).
+  cœurs performance et efficacité (la spec `P1-coeur-du-moteur/005-ordonnanceur-de-taches/`).
 - La géométrie virtualisée de l'app de référence, et avec elle ses ombres virtuelles, exigent sur Mac
-  la génération de GPU du M2 et macOS 15 au minimum (`specs/geometrie-virtualisee.md`,
-  `specs/ombres-virtuelles.md`).
+  la génération de GPU du M2 et macOS 15 au minimum (la spec `P10-rendu-avance/021-geometrie-a-detail-infini/`,
+  la spec `P10-rendu-avance/025-ombres-detaillees/`).
 - Sur Mac, l'app de référence n'active le ray tracing qu'au niveau de shader le plus récent de
   Metal, donc avec la génération de GPU du M2 et macOS 15 au minimum, comme pour la
   géométrie virtualisée et les ombres virtuelles ; un M1 n'en a pas. Le source ne dit
-  rien d'une accélération matérielle dédiée (`specs/illumination-globale.md`).
+  rien d'une accélération matérielle dédiée (la spec `P10-rendu-avance/022-eclairage-global/`).
 - Le backend Mac de l'app de référence ne se déclare pas « GPU à tuiles » et ne tire pas parti de
-  cette architecture des GPU Apple (`specs/rhi.md`, la spec `P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/`) : c'est un
+  cette architecture des GPU Apple (la spec `P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/`, la spec `P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/`) : c'est un
   terrain où le moteur peut faire nettement mieux (T-GPU-8).
 - D'après la lecture, sans essai `[à vérifier]`, le backend Metal de l'app de référence ne prend pas
   en charge les ressources réservées : ses tampons de pages y sont des allocations
-  ordinaires (`specs/geometrie-virtualisee.md`). Ce que Metal offre se vérifie dans la
+  ordinaires (la spec `P10-rendu-avance/021-geometrie-a-detail-infini/`). Ce que Metal offre se vérifie dans la
   documentation Apple.
 
 Conséquence pour la comparaison : un écart mesuré ici entre le moteur et l'app de référence ne se

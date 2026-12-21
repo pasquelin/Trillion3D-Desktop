@@ -137,7 +137,7 @@ Défauts locaux relevés par les specs :
 Le chemin de chaque plateforme et son état viennent de la table des chemins de la
 section 3 (DEC-142, DEC-148).
 
-Identifiants de `docs/regles/03-techniques-de-pointe/00-sommaire.md`.
+Identifiants du dossier `docs/regles/03-techniques-de-pointe/` (table des parties : `00-sommaire.md`).
 
 | Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
@@ -148,7 +148,7 @@ elle figure en section 13.
 
 ### État de l'art
 
-Règle : `docs/regles/03-techniques-de-pointe/00-sommaire.md`, « État de l'art à chaque design »
+Règle : `docs/regles/03-techniques-de-pointe/07-etat-de-l-art-a-chaque-design-dec-070.md`, « État de l'art à chaque design »
 (DEC-070). Ce qui existe de plus récent que la liste des techniques, à la date du design,
 et ce que le design en fait. Les sources sont citées. Si le système n'est pas concerné,
 écrire « sans objet » et la raison.
