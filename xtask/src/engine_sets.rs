@@ -8,8 +8,7 @@
 //! out there is declared by no crate; a set whose stable name it cannot read fails it too, with its
 //! file. The editor's half compares that file with what its host carries.
 //!
-//! A test of the tooling, so that it runs on every change of a crate (the step `tooling-tests` of
-//! `tools/check.sh`) without building the editor: a set added to the engine shows in the editor,
+//! A test of the tooling, which the full check runs, without building the editor: a set added to the engine shows in the editor,
 //! or is said not to, whatever crate declares it.
 //!
 //! Its limits: it reads words, not meaning, as the guard of the editor did before it was split. A

@@ -896,7 +896,7 @@ pub struct CheckSettings {
     pub tail_lines: u32,
 }
 
-/// The settings of `dev.changed_crates.list`, which `tools/check.sh --changed` reads.
+/// The settings of `dev.changed_crates.list`, which `tools/check.sh --lot` reads.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "dev.changed_crates_settings", version = 1, default)]
 #[settings(domain = "dev.changed_crates", group = none)]
@@ -910,8 +910,9 @@ pub struct ChangedCratesSettings {
     pub base_branch: String,
 
     /// The paths common to every crate, relative to the root of the repository, each a file or a
-    /// folder named whole: a change to one of them reaches every crate, and the check is the full
-    /// one. A path absent today stays, so that the file a lot adds is common at once.
+    /// folder named whole: a change to one of them needs the full check before develop, which the
+    /// check of a lot says. A path absent today stays, so that the file a lot adds is common at
+    /// once.
     #[reflect(length(1..=256), path)]
     #[setting(default = SettingList::of(&[
                   String::from("Cargo.toml"),
@@ -931,40 +932,36 @@ pub struct ChangedCratesSettings {
                   String::from("clippy.toml"),
                   String::from(".clippy.toml"),
               ]), machine = none,
-              origin = "reasoning: the decision of the maintainer of 2026-12-21 (AGENTS.md, « Contrôle par changement »): the root manifest, the lock, deny.toml, .cargo/, tools/, xtask/, the toolchain; with them what every crate reads the same way, the configuration of the test runner (.config/) and of the formatter and of the lints, the workflow of the CI (.github/), which names the steps and the versions of their tools and which the tests of the tooling read, and the rules of git on the files (.gitignore, .gitattributes), which the tests of the conformity read",
+              origin = "reasoning: the decision of the maintainer of 2026-12-21 (AGENTS.md, « Contrôle à trois niveaux »): the root manifest, the lock, deny.toml, .cargo/, tools/, xtask/, the toolchain; with them what every crate reads the same way, the configuration of the test runner (.config/) and of the formatter and of the lints, the workflow of the CI (.github/), which names the steps and the versions of their tools and which the tests of the tooling read, and the rules of git on the files (.gitignore, .gitattributes), which the tests of the conformity read",
               sources = "project, session", writer = author)]
     pub common_paths: SettingList<String>,
 
     /// The files outside a crate that the tests of a crate read at run time, each entry
     /// `<path> <member>`: a change under the path, or matching it when it holds a `*` (`*` within
-    /// a part, `**` for any number of parts), touches that member too. What a crate compiles or
-    /// embeds from elsewhere by a literal path is read in its code, never listed here. A member
-    /// that no longer exists is refused, so that the list keeps nothing dead.
+    /// a part, `**` for any number of parts), touches that member too, and no crate that depends on
+    /// it. What a crate compiles or embeds from elsewhere by a literal path is read in its code,
+    /// never listed here. A member that no longer exists is refused, so that the list keeps nothing
+    /// dead.
     #[reflect(length(0..=256))]
     #[setting(default = SettingList::of(&[
                   String::from("docs/help t3dd_mcp"),
                   String::from("docs/help t3dd_settings"),
                   String::from("**/settings/**/*.toml t3dd_settings"),
                   String::from("**/settings/**/*.json t3dd_settings"),
+                  String::from("tools xtask"),
               ]), machine = none,
-              origin = "reasoning: read in the code on 2026-12-21: the tests of t3dd_mcp and of t3dd_settings read their pages of docs/help, and those of t3dd_settings every file of settings of the repository (git ls-files of **/settings/**/*.toml and *.json); the tests of xtask, which read the whole repository, are the step tooling-tests (dev.changed_crates.tooling_test_paths), and the guard of t3dd_editor that read every crate is now one of them, against the sets the editor pins",
+              origin = "reasoning: read in the code on 2026-12-21: the tests of t3dd_mcp and of t3dd_settings read their pages of docs/help, and those of t3dd_settings every file of settings of the repository (git ls-files of **/settings/**/*.toml and *.json); those of xtask read the script of the checks and the tables of tools/. What else the tests of xtask read, the whole repository, is not listed: a change of any crate would run them, and the rule of the maintainer (AGENTS.md, « Contrôle à trois niveaux ») leaves them to the full check",
               sources = "project, session", writer = author)]
     pub read_by: SettingList<String>,
 
-    /// The paths, relative to the root of the repository, each a file or a folder named whole,
-    /// under which a change runs the tests of the tooling (the step `tooling-tests` of
-    /// `tools/check.sh`): those tests read the whole repository, never built with the crates the
-    /// change reaches. A path absent today stays, so that the file a lot adds is read at once.
+    /// The paths of the documents, relative to the root of the repository, each a file or a folder
+    /// named whole: a change whose every file lies under them compiles nothing, and the check of a
+    /// lot runs the conformity alone.
     #[reflect(length(0..=256), path)]
-    #[setting(default = SettingList::of(&[
-                  String::from("crates"),
-                  String::from("examples"),
-                  String::from("bench"),
-                  String::from("docs"),
-              ]), machine = none,
-              origin = "reasoning: read in the code on 2026-12-21: the tests of xtask read the manifests and the code of every member (the guards of the features, of the crate graph, of the maths, of the sets of settings the editor pins), the code of every bench of bench/ (the guard of the benches left out of the values in code), the specs and rules the manifests name, and the manual of the tooling in docs/help; what else they read (tools/, xtask/, .github/, .cargo/) is common to every crate",
+    #[setting(default = SettingList::of(&[String::from("docs")]), machine = none,
+              origin = "reasoning: the rule of the maintainer of 2026-12-21 (AGENTS.md, « Contrôle à trois niveaux »): docs/ alone compiles nothing; the tests that read its pages belong to the full check",
               sources = "project, session", writer = author)]
-    pub tooling_test_paths: SettingList<String>,
+    pub document_paths: SettingList<String>,
 }
 
 /// Every set of the settings of the tooling.

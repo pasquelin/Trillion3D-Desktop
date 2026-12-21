@@ -399,7 +399,7 @@ que `graphe-sortie` (`crates/t3dd_render_graph/src/nodes.rs`) : le second part d
 | `a_half_float_image_is_exported_and_says_what_it_clamped` | le PNG et le compte | la fonction sRGB oubliée |
 
 **G-R3.17** **Critère de fin** : ces essais ; les étapes `sealed-draw`, `gpu-metal` et `bridge-alloc` ;
-`tools/check.sh --changed` ; le manuel ; relecture complète et conformité. Vulkan et Direct3D 12 réalisent
+`tools/check.sh --lot` ; le manuel ; relecture complète et conformité. Vulkan et Direct3D 12 réalisent
 `UploadView`, les deux limites et le format à leur lot de dessin ; d'ici là, chaque essai s'y dit « non joué ».
 
 #### G6 : l'empreinte mémoire d'une ressource
@@ -483,4 +483,4 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
 | `a_refused_description_names_its_resource` | `render_graph.footprint_refused`, la ressource nommée | l'erreur avalée |
 
 **G6.12** **Critère de fin** : ces essais ; `a_form_with_a_transient_compiles_off_the_image` joué aussi sur Metal ;
-`tools/check.sh --changed` ; le manuel ; relecture complète et conformité.
+`tools/check.sh --lot` ; le manuel ; relecture complète et conformité.

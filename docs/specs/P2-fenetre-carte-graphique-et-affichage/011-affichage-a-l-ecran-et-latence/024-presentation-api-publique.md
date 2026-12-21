@@ -461,7 +461,7 @@ rendu de la scène ([§13.6](../../P3-rendu-3d-editeur-et-personnages/014-rendu-
   | `a_consumer_leaves_and_comes_back_without_the_window` | `stage_tests.rs` | bail lâché puis refait : publication complète, étage gardé | l'étage refait à l'inscription |
   | `every_follower_hears_of_a_new_output` | `tests.rs` | deux suiveurs, une fenêtre ouverte : deux demandes de service | le dernier suiveur garde seul la place |
 
-- (PC.18) **Critère de fin.** Ces essais verts, chacun vu rouge ; ceux de P1.18 et de A55 verts sans changer leurs affirmations. Un essai de bout en bout : un consommateur d'essai relève la place d'un objet à vitesse constante ; elle avance de façon égale à 90 images et 120 pas par seconde. Le contrôle par changement, la relecture complète et la conformité passés
+- (PC.18) **Critère de fin.** Ces essais verts, chacun vu rouge ; ceux de P1.18 et de A55 verts sans changer leurs affirmations. Un essai de bout en bout : un consommateur d'essai relève la place d'un objet à vitesse constante ; elle avance de façon égale à 90 images et 120 pas par seconde. Le contrôle d'un lot, la relecture complète et la conformité passés
 
 - (PC.19) **Ce qui reste ouvert.** Un seul instant par image, celui de la piste principale : les objets d'une autre piste demandent un instant à eux, à dire dans la spec du rendu. `frame-calage-images` garde la cadence de l'écran, le verrouillage de phase et `frame.cadence_changed`. La règle de PC.7 est à coder par `rendu-L1`
 

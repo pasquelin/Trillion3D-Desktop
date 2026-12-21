@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Every check of the workspace, in one place. What a lot passes before its merge is what
-# the CI runs at each gate, with these differences:
+# Every check of the workspace, in one place. What the lots put together pass before the push of
+# develop is what the CI runs at each gate, with these differences:
 #   - `advisories` runs only when named: it reads live data;
 #   - `build-time-tool` runs only when named: it builds the workspace three times and
 #     holds the machine;
@@ -38,11 +38,11 @@
 #                               failed
 #   tools/check.sh <step>...    run only the named steps, in the order given, on-demand
 #                               steps included
-#   tools/check.sh --changed [--base <commit>] [<step>...]
-#                               the check by change of a lot: the steps that build or test
-#                               take only the crates the change reaches; the others run whole.
-#                               The change is read since <commit>, by default since the last
-#                               commit HEAD shares with develop (`dev.changed_crates.list`)
+#   tools/check.sh --lot [--base <commit>] [<step>...]
+#                               the check of a lot: the steps of `lot_steps`, or those named among
+#                               them, on the crates the change concerns alone. The change is read
+#                               since <commit>, by default since the last commit HEAD shares with
+#                               develop (`dev.changed_crates.list`)
 #   tools/check.sh --help       list the steps
 #   tools/check.sh --cargo-deny-install
 #                               print the command that installs the pinned cargo-deny
@@ -50,21 +50,21 @@
 #                               print the command that installs the pinned cargo-nextest
 #
 # A failed step does not stop the others. The exit status is 0 when every step run
-# passed, 1 when one failed, 2 when the command line is not understood.
+# passed, 1 when one failed, 2 when the command line is not understood. Every run ends with a
+# table: each step, its result, the seconds it took; the reading of the change and the seal of the
+# test shaders have a line of their own.
 #
-# The check by change (the rule of the maintainer of 2026-12-21, AGENTS.md, « Contrôle par
-# changement »): a file common to every crate (`dev.changed_crates.common_paths`: the root
-# manifest, the lock, deny.toml, .cargo/, .config/, .github/, tools/, xtask/, the toolchain)
-# makes it the full check. Otherwise the steps that build or test the workspace take the crates the
-# change touched (a crate also touches the files it reads or compiles from outside its folder) and
-# every crate that depends on one of them, tests included; a step tied to some crates
-# runs when one of them is reached; the steps that read the whole repository (fmt, conformity,
-# deny, crate-graph, bench-locks, math-api, hardcoded) always run. The tests of the tooling, which
-# read the whole repository too, are the step `tooling-tests`: it runs when a file of the change
-# lies under `dev.changed_crates.tooling_test_paths` (crates/, examples/, bench/, docs/), without
-# building the crates that do not reach the tooling. A step that does not run says why, then
-# `== <step>: skipped`. The full check, without `--changed`, checks develop each night and before
-# main.
+# The check of a lot (the rule of the maintainer of 2026-12-21, AGENTS.md, « Contrôle à trois
+# niveaux »): the crates touched are those that hold a file of the change, compile one, or whose
+# tests read one. Their tests run, with and without their features. The crates that depend on them
+# are compiled and analysed, their tests included (`clippy`, `clippy-all-features`), never tested.
+# A step tied to some crates runs when one of them is touched; `fmt`, `conformity` and `hardcoded`
+# read the whole repository and run. A change of documents alone
+# (`dev.changed_crates.document_paths`) runs `conformity` alone. A step that does not run says why,
+# then `== <step>: skipped`. A file common to every crate (`dev.changed_crates.common_paths`: the
+# root manifest, the lock, tools/, xtask/...) does not make it the full check: the run says that the
+# full check is needed before develop. That one, without `--lot`, runs once for the lots put
+# together, before the push of develop, and before main.
 #
 # What the script reads from its environment, each with its default:
 #   CARGO_BUILD_JOBS        the jobs of Cargo; unset, the logical cores of the machine divided
@@ -141,11 +141,16 @@ if [ -z "${RUSTC_WRAPPER:-}" ] && [ "${T3DD_CHECK_SCCACHE:-0}" = 1 ] \
     wrapped_by_script=true
 fi
 
-# The steps a run without argument takes, in this order. They are what a lot passes
-# before its merge: none of them depends on data that changes without a commit, but
+# The steps a run without argument takes, in this order. They are what the lots put together
+# pass before the push of develop: none of them depends on data that changes without a commit, but
 # `bench-locks`, which reads the index of the registry through the network when the cache
 # lacks an entry a bench needs (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 56, point 7).
-default_steps="fmt clippy clippy-all-features test tooling-tests test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph bench-locks math-api bridge-alloc sealed-draw hardcoded release shipped-build test-optimized"
+default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph bench-locks math-api bridge-alloc sealed-draw hardcoded release shipped-build test-optimized"
+
+# The steps the check of a lot takes, in this order (`--lot`): the lints on the crates reached, the
+# tests of the crates touched, the short steps tied to some crates, and those that read the whole
+# repository without building the engine. The other steps belong to the full check.
+lot_steps="fmt conformity hardcoded clippy clippy-all-features test test-all-features settings-no-default profiling-full command-parity math-api bridge-alloc sealed-draw"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target`,
 # `mobile-targets` and `build-settings` each in a job of its own in the CI, `bench` never
@@ -190,7 +195,7 @@ sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader t3dd_gpu_kernels"
 no_card_skip="skipped: $(sed -n 's/^pub const NO_ADAPTER_AT_THE_FLOOR: &str = "\(.*\)";$/\1/p' \
     "$root/crates/t3dd_gpu/src/conformance/no_adapter.rs")"
 
-# What the seal gave: empty until it ran, then `passed` or `failed`; the code of its failure; why
+# What the seal gave: empty until it ran, then `passed` or `FAILED`; the code of its failure; why
 # it compiled nothing (`not_apple`, `no_slangc`), empty when it compiled, read from its result.
 seal_state=""
 seal_failure=""
@@ -292,10 +297,10 @@ build_time_tool() {
 permitted_features=""
 permitted_features_read=false
 with_permitted_features() {
-    # In a check by change, those of the crates reached, which `dev.changed_crates.list` gave.
-    if [ "$changed_scope" = crates ]; then
+    # In the check of a lot, those of the crates the step takes.
+    if [ -n "$lot_scope" ]; then
         # shellcheck disable=SC2086 # one word, or none
-        "$@" $changed_features
+        "$@" $taken_features
         return
     fi
     if [ "$permitted_features_read" = false ]; then
@@ -338,29 +343,32 @@ settings_no_default() {
 run_tests() {
     require_cargo_nextest || return 1
     cargo nextest run --no-tests=warn "$@" || return 1
-    if [ "$changed_scope" = crates ] && [ -z "$changed_libraries" ]; then
-        printf 'no crate reached has a library: no documentation test to run\n'
+    if [ -n "$lot_scope" ] && [ -z "$touched_libraries" ]; then
+        printf 'no crate touched has a library: no documentation test to run\n'
         return 0
     fi
     cargo test --doc "$@"
 }
 
-# The crates a step that builds or tests the workspace takes: `--workspace`, or, in a check by
-# change, `--package` for each crate reached; the crates of `left_out`, which the step sets, stay
-# out (`--exclude` for the workspace). Written into the array `selection`.
+# The crates a step that builds or tests the workspace takes: `--workspace`, or, in the check of a
+# lot, `--package` for each crate of `taken_crates`, which the step sets with `taken_features`, the
+# argument of their features; the crates of `left_out`, which the step sets too, stay out
+# (`--exclude` for the workspace). Written into the array `selection`.
 selection=()
+taken_crates=""
+taken_features=""
 left_out=""
 select_crates() {
     local crate
     selection=()
-    if [ "$changed_scope" != crates ]; then
+    if [ -z "$lot_scope" ]; then
         selection=(--workspace)
         for crate in $left_out; do
             selection+=(--exclude "$crate")
         done
         return 0
     fi
-    for crate in $changed_crates; do
+    for crate in $taken_crates; do
         case " $left_out " in
             *" $crate "*) ;;
             *) selection+=(--package "$crate") ;;
@@ -389,21 +397,7 @@ tests_on_crates() {
 # of the seal are left out of it alone.
 release() (
     unset T3DD_GPU_SHADER_TRUST_KEY T3DD_TEST_SHADERS
-    on_crates cargo build --release || return 1
-    # In a check by change, the bench targets of the crates reached, which `dev.changed_crates.list`
-    # read.
-    if [ "$changed_scope" = crates ]; then
-        [ -n "$changed_benches" ] || {
-            printf 'release: no crate reached has a bench target to link\n'
-            return 0
-        }
-        local -a benches=()
-        for crate in $changed_benches; do
-            benches+=(--package "$crate")
-        done
-        cargo build --release --bench '*' "${benches[@]}"
-        return
-    fi
+    cargo build --workspace --release || return 1
     metadata="$(cargo metadata --no-deps --format-version 1)" || return 1
     case "$metadata" in
         *'"kind":["bench"]'*) cargo build --workspace --release --bench '*' ;;
@@ -512,12 +506,6 @@ frame_realtime() {
         printf 'the real-time tests of the conductor failed:%s\n' "$failed" >&2
         return 1
     fi
-}
-
-# The tests of the tooling alone, by cargo-nextest, as the step `test` runs them on the workspace.
-tooling_tests() {
-    require_cargo_nextest || return 1
-    cargo nextest run --no-tests=fail --package xtask
 }
 
 # The parity of the commands of the tooling: the catalogue follows its schema
@@ -657,9 +645,11 @@ $(tail -c 300 "$seal_said")"
 # Runs the seal before the first step that needs it, once; fails for every step that needs it when
 # it failed.
 sealed_for_steps() {
+    local started="$SECONDS"
     if [ -z "$seal_state" ]; then
-        seal_state=failed
+        seal_state=FAILED
         seal_test_shaders && seal_state=passed
+        add_duration "(seal of the shaders)" "$seal_state" "$started"
     fi
     [ "$seal_state" = passed ]
 }
@@ -716,27 +706,25 @@ step() {
         clippy)
             description="lints, default features"
             shown="cargo clippy --workspace --all-targets"
+            taken_crates="$reached_crates"
             set -- on_crates cargo clippy --all-targets ;;
         clippy-all-features)
             description="lints, every feature permitted on this system on (the profiler client, in C++, among them)"
             shown="cargo clippy --workspace --all-targets \$(cargo xtask call dev.features.list --result-text argument)"
+            taken_crates="$reached_crates"
+            taken_features="$reached_features"
             set -- with_permitted_features on_crates cargo clippy --all-targets ;;
         test)
             description="tests, default features: cargo-nextest, then the documentation tests"
             shown="cargo nextest run --no-tests=warn --workspace; then cargo test --doc --workspace"
+            taken_crates="$touched_crates"
             set -- tests_on_crates ;;
-        tooling-tests)
-            # The tests of the tooling read the whole repository (the manifests and the code of
-            # every member, the benches, the specs, the manual): in a check by change they run on
-            # their own, building the tooling alone, when the change reaches files they read
-            # (`step_reached`). `xtask` has no library: no documentation test.
-            description="tests of the tooling (xtask), which read the whole repository: cargo-nextest; skipped when the step test of the run tests xtask"
-            shown="cargo nextest run --no-tests=fail --package xtask"
-            set -- tooling_tests ;;
         test-all-features)
             # `xtask` has no feature: its suite would only run a second time.
             description="tests, every feature permitted on this system on, without xtask: cargo-nextest, then the documentation tests"
             shown="cargo nextest run --no-tests=warn --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument); then cargo test --doc with the same selection"
+            taken_crates="$touched_crates"
+            taken_features="$touched_features"
             left_out=xtask
             set -- with_permitted_features tests_on_crates ;;
         settings-no-default)
@@ -746,7 +734,7 @@ step() {
         doc)
             description="documentation of the workspace's crates, every feature permitted on this system on, warnings refused"
             shown="cargo doc --workspace --no-deps \$(cargo xtask call dev.features.list --result-text argument)"
-            set -- with_permitted_features on_crates cargo doc --no-deps ;;
+            set -- with_permitted_features cargo doc --workspace --no-deps ;;
         profiling-full)
             description="lints and tests of the profiler recording from the start (instrumentation alone)"
             shown="cargo clippy --all-targets, then cargo test, --package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation"
@@ -818,8 +806,7 @@ step() {
             # behind which the test aids sit (`[profile.test-optimized]` of Cargo.toml): the
             # build `cargo test --profile test-optimized` runs (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 9 (a)).
             description="the tests of the workspace compile in the optimised profile with the debug assertions (test-optimized)"
-            shown="cargo check --workspace --tests --profile test-optimized"
-            set -- on_crates cargo check --tests --profile test-optimized ;;
+            set -- cargo check --workspace --tests --profile test-optimized ;;
         build-time-tool)
             description="the build-time tool works end to end, one trial per measure (not a measure)"
             shown="cargo xtask call dev.build_time.measure, mode <$(printf '%s' "$build_time_measures" | tr ' ' '|')>, one trial, in \$T3DD_BUILD_TIME_TOOL_DIR"
@@ -862,137 +849,129 @@ step() {
 
 usage() {
     printf 'Usage: tools/check.sh [--help | --cargo-deny-install | --cargo-nextest-install |\n'
-    printf '                       [--changed [--base <commit>]] <step>...]\n\n'
+    printf '                       [--lot [--base <commit>]] <step>...]\n\n'
     printf 'Without a step, runs the default steps:\n\n'
     for step_name in $default_steps; do
         step "$step_name" describe
     done
+    printf '\nWith --lot, the check of a lot, the steps are: %s.\n' "$lot_steps"
+    printf 'The tests of the crates the change touches run; the crates that depend on them are\n'
+    printf 'compiled and analysed only. The change is read since <commit>, by default since the\n'
+    printf 'last commit shared with develop. The full check still runs before the push of develop.\n'
     printf '\nRun only when named:\n\n'
     for step_name in $on_demand_steps; do
         step "$step_name" describe
     done
 }
 
-# Whether the step `$1` runs in a check by change: 0 when it does; 1 when the change reaches none
-# of what it checks, `skip_reason` saying why. The steps named only on demand, and those that read
-# the whole repository, always run; so does every step in a full check.
+# Whether the step `$1` runs: always in a full check; in the check of a lot, 1 when the change
+# concerns nothing it checks, `skip_reason` saying why.
 skip_reason=""
-step_reached() {
-    local wanted="" crate
+step_concerned() {
+    local wanted crate
     skip_reason=""
-    if [ "$1" = tooling-tests ]; then
-        tooling_tests_reached
-        return
+    [ -n "$lot_scope" ] || return 0
+    [ "$1" = conformity ] && return 0
+    if [ "$lot_scope" = documents ]; then
+        skip_reason="the change holds documents alone"
+        return 1
     fi
-    case "$changed_scope" in
-        crates|none) ;;
-        *) return 0 ;;
-    esac
-    case " $on_demand_steps " in
-        *" $1 "*) return 0 ;;
-    esac
     case "$1" in
-        fmt|conformity|deny|crate-graph|bench-locks|math-api|hardcoded) return 0 ;;
+        fmt|hardcoded) return 0 ;;
         settings-no-default) wanted="t3dd_settings" ;;
         profiling-full) wanted="t3dd_profiling p0-profilage" ;;
         command-parity) wanted="xtask t3dd_mcp t3dd_cli" ;;
+        math-api) wanted="t3dd_math" ;;
         bridge-alloc) wanted="t3dd_metal_bridge t3dd_gpu_metal" ;;
         sealed-draw) wanted="$sealed_crates" ;;
-        shipped-build)
-            [ -n "$changed_programs" ] && return 0
-            skip_reason="no crate reached builds a program"
-            return 1 ;;
-        test-all-features)
-            [ -n "$changed_crates" ] || {
-                skip_reason="the change reaches no crate"
-                return 1
-            }
-            for crate in $changed_crates; do
-                [ "$crate" = xtask ] || return 0
-            done
-            skip_reason="no crate reached but xtask, which has no feature"
-            return 1 ;;
         *)
-            [ -n "$changed_crates" ] && return 0
-            skip_reason="the change reaches no crate"
-            return 1 ;;
+            if [ "$lot_scope" = none ]; then
+                skip_reason="the change touches no crate"
+                return 1
+            fi
+            # Without a feature to turn on, the step would do again what the plain one does.
+            if [ "$1" = clippy-all-features ] && [ -z "$reached_features" ]; then
+                skip_reason="no crate reached has a feature: clippy does the same"
+                return 1
+            fi
+            if [ "$1" = test-all-features ] && [ -z "$touched_features" ]; then
+                skip_reason="no crate touched has a feature: test does the same"
+                return 1
+            fi
+            return 0 ;;
     esac
     for crate in $wanted; do
-        case " $changed_crates " in
+        case " $touched_crates " in
             *" $crate "*) return 0 ;;
         esac
     done
-    skip_reason="the change reaches none of $wanted"
+    skip_reason="the change touches none of: $wanted"
     return 1
 }
 
-# Whether the step `tooling-tests` runs: never when the step `test` of this run tests xtask (a full
-# check, or a change that reaches xtask), which would run its tests a second time; else in a full
-# check, and in a check by change when a file of the change lies under a path of
-# `dev.changed_crates.tooling_test_paths` (`changed_tooling_tests`). 1, `skip_reason` saying why,
-# when it does not run.
-tooling_tests_reached() {
-    local tested=false
-    case " $requested " in
-        *" test "*)
-            case "$changed_scope" in
-                crates|none)
-                    case " $changed_crates " in
-                        *" xtask "*) tested=true ;;
-                    esac ;;
-                *) tested=true ;;
-            esac ;;
-    esac
-    if [ "$tested" = true ]; then
-        skip_reason="the step test of this run runs every test of xtask"
-        return 1
-    fi
-    case "$changed_scope" in
-        crates|none) ;;
-        *) return 0 ;;
-    esac
-    [ "$changed_tooling_tests" = true ] && return 0
-    skip_reason="no file of the change lies under dev.changed_crates.tooling_test_paths"
-    return 1
-}
+# What the check of a lot reads, from `dev.changed_crates.list`: the scope (`crates`, `documents` or
+# `none`; empty in a full check), the base, why the full check is needed before develop (empty when
+# no common file changed), the crates touched, those with a library among them, the crates reached
+# (touched, or depending on one touched), and, for each of the two lists, the argument of its
+# features permitted on this system.
+lot_scope=""
+lot_base=""
+full_check_reason=""
+touched_crates=""
+touched_libraries=""
+touched_features=""
+reached_crates=""
+reached_features=""
 
-# What the check by change reads, from `dev.changed_crates.list`: the scope (`everything`, `crates`
-# or `none`; empty in a full check), the base, why every crate is reached, the crates reached and,
-# among them, those with a library, a program or a bench target, the argument of their
-# features permitted on this system, and whether the tests of the tooling run.
-changed_scope=""
-changed_base=""
-changed_reason=""
-changed_crates=""
-changed_libraries=""
-changed_programs=""
-changed_benches=""
-changed_features=""
-changed_tooling_tests=false
+# The reading of the change, as a line of the table of the durations.
+read_change_name="(read the change)"
 
-# Reads the change since the commit `$1`, empty for the default of the tooling. When it cannot be
-# read (a lot whose tooling does not compile), the check is the full one, and says why.
+# Reads the change since the commit `$1`, empty for the default of the tooling. 1 when it cannot be
+# read: the crates of the lot are not known, so none of its steps runs.
 read_change() {
-    local exports
+    local exports crate dependents=""
     local -a base_arguments=()
     [ -n "$1" ] && base_arguments=(--arg base "$1")
-    if ! exports="$(cargo xtask call dev.changed_crates.list \
-        ${base_arguments[@]+"${base_arguments[@]}"} --result-text shell_exports)"; then
-        changed_scope=everything
-        changed_reason="the change could not be read (dev.changed_crates.list failed above)"
-    else
-        eval "$exports"
-    fi
-    case "$changed_scope" in
-        everything) printf 'check by change: every crate, %s\n' "$changed_reason" ;;
-        crates) printf 'check by change since %s: %s\n' "$changed_base" "$changed_crates" ;;
-        *) printf 'check by change since %s: no crate reached\n' "$changed_base" ;;
-    esac
+    exports="$(cargo xtask call dev.changed_crates.list \
+        ${base_arguments[@]+"${base_arguments[@]}"} --result-text shell_exports)" || return 1
+    eval "$exports"
+    for crate in $reached_crates; do
+        case " $touched_crates " in
+            *" $crate "*) ;;
+            *) dependents="$dependents $crate" ;;
+        esac
+    done
+    printf 'check of a lot since %s\n' "$lot_base"
+    printf 'crates touched, tested: %s\n' "${touched_crates:-none}"
+    printf 'crates that depend on them, compiled and analysed only:%s\n' "${dependents:- none}"
+    say_full_check_reason
+}
+
+# Says that the change needs the full check before develop, and why, when it does.
+say_full_check_reason() {
+    [ -z "$full_check_reason" ] \
+        || printf 'full check needed before develop: %s\n' "$full_check_reason"
+}
+
+# The table of the durations, a line for each step of the run: its name, its result, its seconds.
+durations=""
+
+# Adds to the table the line of `$1`, whose result is `$2` and which started at `$3` of `SECONDS`,
+# the count of bash.
+add_duration() {
+    durations="$durations$(printf '%-22s %-8s %8s' "$1" "$2" "$((SECONDS - $3))")
+"
+}
+
+# Prints the table of the durations, and how long the run took.
+print_durations() {
+    printf '\n%-22s %-8s %8s\n%s%-22s %-8s %8s\n\n' step result seconds "$durations" \
+        total "" "$SECONDS"
 }
 
 # Reads the command line before running anything: a misspelt step fails at once.
 requested=""
-by_change=false
+of_a_lot=false
 base=""
 while [ "$#" -gt 0 ]; do
     argument="$1"
@@ -1007,11 +986,11 @@ while [ "$#" -gt 0 ]; do
         --cargo-nextest-install)
             cargo_nextest_install_command
             exit 0 ;;
-        --changed)
-            by_change=true
+        --lot)
+            of_a_lot=true
             continue ;;
         --base=*)
-            by_change=true
+            of_a_lot=true
             base="${argument#--base=}"
             continue ;;
         --base)
@@ -1019,7 +998,7 @@ while [ "$#" -gt 0 ]; do
                 printf '%s\n' '--base takes a commit' >&2
                 exit "$usage_status"
             fi
-            by_change=true
+            of_a_lot=true
             base="$1"
             shift
             continue ;;
@@ -1031,35 +1010,56 @@ while [ "$#" -gt 0 ]; do
     fi
     requested="$requested $argument"
 done
-[ -n "$requested" ] || requested="$default_steps"
-if [ "$by_change" = true ]; then
-    read_change "$base"
+if [ "$of_a_lot" = true ]; then
+    for step_name in $requested; do
+        case " $lot_steps " in
+            *" $step_name "*) ;;
+            *)
+                printf 'the step `%s` is not of the check of a lot. Its steps: %s\n' "$step_name" \
+                    "$lot_steps" >&2
+                exit "$usage_status" ;;
+        esac
+    done
+    started="$SECONDS"
+    if ! read_change "$base"; then
+        printf 'the change could not be read (dev.changed_crates.list failed above): no step ran\n' >&2
+        exit 1
+    fi
+    add_duration "$read_change_name" passed "$started"
+    [ -n "$requested" ] || requested="$lot_steps"
 fi
+[ -n "$requested" ] || requested="$default_steps"
 
 failed=""
 for step_name in $requested; do
     printf '\n== %s\n' "$step_name"
     left_out=""
-    if ! step_reached "$step_name"; then
+    if ! step_concerned "$step_name"; then
         printf '%s: not run, %s\n' "$step_name" "$skip_reason"
         printf '== %s: skipped\n' "$step_name"
+        add_duration "$step_name" skipped "$SECONDS"
         continue
     fi
     if needs_seal "$step_name" && ! sealed_for_steps; then
         printf 'seal of the test shaders failed: %s\n' "$seal_failure" >&2
         printf '== %s: FAILED\n' "$step_name"
         failed="$failed $step_name"
+        add_duration "$step_name" FAILED "$SECONDS"
         continue
     fi
+    started="$SECONDS"
     if step "$step_name" run; then
-        printf '== %s: passed\n' "$step_name"
+        result=passed
     else
-        printf '== %s: FAILED\n' "$step_name"
+        result=FAILED
         failed="$failed $step_name"
     fi
+    printf '== %s: %s\n' "$step_name" "$result"
+    add_duration "$step_name" "$result" "$started"
 done
 
-printf '\n'
+print_durations
+say_full_check_reason
 if [ -n "$failed" ]; then
     printf 'Failed:%s\n' "$failed"
     exit 1

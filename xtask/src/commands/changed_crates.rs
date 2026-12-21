@@ -16,7 +16,7 @@ pub struct ChangedCratesArgs {
     pub base_branch: Option<String>,
 }
 
-/// The crates a change reaches.
+/// The crates a change concerns.
 #[command_result]
 #[reflect(name = "dev.changed_crates", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -27,88 +27,89 @@ pub struct ChangedCratesReport {
     /// The files of the change, relative to the root of the repository.
     #[reflect(untrusted)]
     pub files: Vec<String>,
-    /// Whether a file common to every crate changed: the check is the full one.
-    pub everything: bool,
-    /// Why every crate is reached, the file and its common path; empty when not.
+    /// Why the full check is needed before develop, a file common to every crate and its common
+    /// path; empty when no such file changed.
     #[reflect(untrusted)]
-    pub reason: String,
-    /// The crates a file of the change lies under, or that read one.
+    pub full_check_reason: String,
+    /// Whether the change holds documents alone: it compiles nothing, and no crate is listed.
+    pub documents_alone: bool,
+    /// The crates a file of the change lies under, or that compile or read one: they are tested.
     #[reflect(untrusted)]
     pub touched: Vec<String>,
-    /// The crates touched and those that depend on one of them, tests included.
+    /// The crates touched that have a library, whose documentation tests run.
     #[reflect(untrusted)]
-    pub crates: Vec<String>,
-    /// The crates reached that have a library, whose documentation tests run.
-    #[reflect(untrusted)]
-    pub libraries: Vec<String>,
-    /// The crates reached that build a program.
-    #[reflect(untrusted)]
-    pub programs: Vec<String>,
-    /// The crates reached that have a bench target.
-    #[reflect(untrusted)]
-    pub benches: Vec<String>,
+    pub touched_libraries: Vec<String>,
     /// The one argument of Cargo that turns on the features permitted on this system of the
-    /// crates reached, `--features=…`; empty when there is none.
+    /// crates touched, `--features=…`; empty when there is none.
     #[reflect(untrusted)]
-    pub features_argument: String,
-    /// Whether a file of the change lies under a path of `dev.changed_crates.tooling_test_paths`:
-    /// the tests of the tooling, which read the whole repository, run (the step `tooling-tests`).
-    pub tooling_tests: bool,
+    pub touched_features_argument: String,
+    /// The crates touched and those that depend on one whose build the change enters, tests
+    /// included: they are compiled.
+    #[reflect(untrusted)]
+    pub reached: Vec<String>,
+    /// The same argument for the crates reached.
+    #[reflect(untrusted)]
+    pub reached_features_argument: String,
     /// The lines of a shell `tools/check.sh` evaluates: one variable for each field, each value
     /// quoted for a shell.
     #[reflect(untrusted)]
     pub shell_exports: String,
 }
 
-/// Fixed (format): the scope `tools/check.sh` reads, when a common file changed.
-const SCOPE_EVERYTHING: &str = "everything";
-
-/// Fixed (format): the scope `tools/check.sh` reads, when the change reaches some crates.
+/// Fixed (format): the scope `tools/check.sh` reads, when the change touches some crates.
 const SCOPE_CRATES: &str = "crates";
 
-/// Fixed (format): the scope `tools/check.sh` reads, when the change reaches no crate.
+/// Fixed (format): the scope `tools/check.sh` reads, when the change holds documents alone.
+const SCOPE_DOCUMENTS: &str = "documents";
+
+/// Fixed (format): the scope `tools/check.sh` reads, when the change touches no crate.
 const SCOPE_NONE: &str = "none";
 
 impl ChangedCratesReport {
-    /// The lines of a shell of this report, which `tools/check.sh` evaluates: `changed_scope`,
-    /// `changed_base`, `changed_reason`, then the lists, each name separated by a space, then
-    /// `changed_tooling_tests`, `true` or `false`.
+    /// The lines of a shell of this report, which `tools/check.sh` evaluates: `lot_scope`,
+    /// `lot_base`, `full_check_reason`, then the lists, each name separated by a space, and the
+    /// arguments of their features.
     fn shell_lines(&self) -> String {
-        let scope = if self.everything {
-            SCOPE_EVERYTHING
-        } else if self.crates.is_empty() {
+        let scope = if self.documents_alone {
+            SCOPE_DOCUMENTS
+        } else if self.touched.is_empty() {
             SCOPE_NONE
         } else {
             SCOPE_CRATES
         };
         let words = |names: &[String]| bench_runner::quote(&names.join(" "));
         [
-            format!("changed_scope={scope}"),
-            format!("changed_base={}", bench_runner::quote(&self.base)),
-            format!("changed_reason={}", bench_runner::quote(&self.reason)),
-            format!("changed_crates={}", words(&self.crates)),
-            format!("changed_libraries={}", words(&self.libraries)),
-            format!("changed_programs={}", words(&self.programs)),
-            format!("changed_benches={}", words(&self.benches)),
+            format!("lot_scope={scope}"),
+            format!("lot_base={}", bench_runner::quote(&self.base)),
             format!(
-                "changed_features={}",
-                bench_runner::quote(&self.features_argument)
+                "full_check_reason={}",
+                bench_runner::quote(&self.full_check_reason)
             ),
-            format!("changed_tooling_tests={}", self.tooling_tests),
+            format!("touched_crates={}", words(&self.touched)),
+            format!("touched_libraries={}", words(&self.touched_libraries)),
+            format!(
+                "touched_features={}",
+                bench_runner::quote(&self.touched_features_argument)
+            ),
+            format!("reached_crates={}", words(&self.reached)),
+            format!(
+                "reached_features={}",
+                bench_runner::quote(&self.reached_features_argument)
+            ),
         ]
         .join("\n")
     }
 }
 
-/// The command of the check by change.
+/// The command of the check of a lot.
 #[command_set]
 pub mod commands {
     use t3dd_command::{CommandError, ControlCtx, ObserveCtx, Plan};
 
     use super::{ChangedCratesArgs, ChangedCratesReport};
     use crate::changed_crates::{
-        Reach, base_commit, benches, changed_files, features_of, libraries, programs, reach,
-        read_by_entries, runs_tooling_tests,
+        Reach, base_commit, changed_files, common_file, features_of, holds_documents_alone,
+        libraries, reach, read_by_entries,
     };
     use crate::commands::{command_error, start_root};
     use crate::error::Result as ToolResult;
@@ -121,18 +122,19 @@ pub mod commands {
         pub READ_FAILED = "dev.changed_crates.read_failed"
     );
 
-    /// List the crates a change reaches, for the check by change.
+    /// List the crates a change concerns, for the check of a lot.
     ///
     /// The change is every file that differs between the base and the working tree, files not
     /// yet added included; the base is `base`, or the last commit `HEAD` shares with
-    /// `dev.changed_crates.base_branch`. A file under a path of `dev.changed_crates.common_paths`
-    /// reaches every crate (`everything`). Otherwise a file touches the crate whose folder holds
-    /// it, the crate an entry of `dev.changed_crates.read_by` names for its path, and the crate
-    /// whose code names it by a literal path of `#[path]` or of `include!`, `include_str!` or
-    /// `include_bytes!`; the crates reached are those touched and every crate that depends on
-    /// one, tests included. A file under a path of `dev.changed_crates.tooling_test_paths` sets
-    /// `tooling_tests`: the tests of the tooling run. Runs git and `cargo metadata`, and reads the
-    /// Rust files of the members; changes nothing. Fails with `dev.changed_crates.read_failed`.
+    /// `dev.changed_crates.base_branch`. A file touches the crate whose folder holds it, the crate
+    /// an entry of `dev.changed_crates.read_by` names for its path, and the crate whose code names
+    /// it by a literal path of `#[path]` or of `include!`, `include_str!` or `include_bytes!`. The
+    /// crates reached are those touched and every crate that depends on one whose build the change
+    /// enters, tests included: a file read at run time enters none. A change whose every file
+    /// lies under `dev.changed_crates.document_paths` lists no crate (`documents_alone`). A file
+    /// under a path of `dev.changed_crates.common_paths` needs the full check before develop
+    /// (`full_check_reason`). Runs git and `cargo metadata`, and reads the Rust files of the
+    /// members; changes nothing. Fails with `dev.changed_crates.read_failed`.
     #[command(name = "dev.changed_crates.list", effect = control, phase = immediate,
               scope = global, idempotent, errors(READ_FAILED, PROJECT_FILE_INVALID),
               example(args = r#"{"base": "develop"}"#))]
@@ -164,32 +166,33 @@ pub mod commands {
         let base = base_commit(root, args.base.as_deref(), &held.base_branch)?;
         let files = changed_files(root, &base)?;
         let workspace = Workspace::load(root)?;
-        let read_by = read_by_entries(held, &workspace)?;
-        let common = settings::texts(&held.common_paths);
-        let mut report = ChangedCratesReport {
-            base,
-            ..ChangedCratesReport::default()
+        let documents_alone = holds_documents_alone(&files, &settings::texts(&held.document_paths));
+        let Reach { touched, reached } = if documents_alone {
+            Reach::default()
+        } else {
+            let read_by = read_by_entries(held, &workspace)?;
+            reach(&workspace, &files, &read_by)?
         };
-        match reach(&workspace, &files, &common, &read_by)? {
-            Reach::Everything { file, common } => {
-                report.everything = true;
-                report.reason = format!(
+        let permitted = permitted_features(root, current_platform()?)?;
+        let full_check_reason = common_file(&files, &settings::texts(&held.common_paths))
+            .map(|(file, common)| {
+                format!(
                     "`{file}` lies under `{common}`, common to every crate \
                      (dev.changed_crates.common_paths)"
-                );
-            }
-            Reach::Crates { touched, reached } => {
-                let permitted = permitted_features(root, current_platform()?)?;
-                report.features_argument = features_argument(&features_of(&permitted, &reached));
-                report.libraries = libraries(&workspace, &reached);
-                report.programs = programs(&workspace, &reached);
-                report.benches = benches(&workspace, &reached);
-                report.touched = touched;
-                report.crates = reached;
-            }
-        }
-        report.tooling_tests =
-            runs_tooling_tests(&files, &settings::texts(&held.tooling_test_paths));
+                )
+            })
+            .unwrap_or_default();
+        let mut report = ChangedCratesReport {
+            base,
+            full_check_reason,
+            documents_alone,
+            touched_libraries: libraries(&workspace, &touched),
+            touched_features_argument: features_argument(&features_of(&permitted, &touched)),
+            touched,
+            reached_features_argument: features_argument(&features_of(&permitted, &reached)),
+            reached,
+            ..ChangedCratesReport::default()
+        };
         report.files = files;
         report.shell_exports = report.shell_lines();
         Ok(report)
@@ -210,7 +213,7 @@ pub mod commands {
         Ok(Plan {
             summary: format!(
                 "reads with git the files that differ from {base}, and with `cargo metadata` the \
-                 crates they reach; changes nothing"
+                 crates they concern; changes nothing"
             ),
             ..Plan::default()
         })
