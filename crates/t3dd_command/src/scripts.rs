@@ -227,10 +227,12 @@ impl Registry {
     }
 
     /// Wakes each replay of `script.run` asleep until a step of `track`, whose table just
-    /// closed: no boundary of it comes any more, and the replay would otherwise sleep for ever
+    /// closed or was born again: no step of the table it counts comes any more, and the replay
+    /// would otherwise sleep for ever, or past its line
     /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
     /// 005-commandes-la-porte-unique-et-l-enveloppe.md, « Le pas d'une ligne rejouée »). Woken,
-    /// it gives its line at once, undated, and the gate answers it. Any other job asleep on the
+    /// it gives its line at once, undated, on a table closed, and the gate answers it; on a
+    /// table born, it counts the line from its first step. Any other job asleep on the
     /// track keeps its sleep: a table opened again at its place finds it (`open_track`).
     /// Called once the table is closed for good (`close_track`, `close_track_for_good`) or born
     /// again (`open_track`), after the exchange that changed it: a replay that sleeps after

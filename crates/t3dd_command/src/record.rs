@@ -1775,13 +1775,11 @@ impl ScriptRun {
         if track == TrackId::MAIN {
             return true;
         }
-        let generation = registry.track_generation(track);
-        generation.is_some()
-            && self
-                .paces
+        registry.track_generation(track).is_some_and(|generation| {
+            self.paces
                 .iter()
-                .find(|pace| pace.track == track)
-                .is_some_and(|pace| pace.generation == generation)
+                .any(|pace| pace.track == track && pace.generation == Some(generation))
+        })
     }
 
     /// A pause of the replay begins: each other track keeps the step it plays next, which the
