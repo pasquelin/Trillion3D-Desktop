@@ -682,7 +682,7 @@ mod tests {
         assert!(form("W6").is_err());
     }
 
-    /// W5 waits on its semaphore until its deadline, never before it, by at least one call.
+    /// W5 sleeps on its semaphore until its deadline, never before it, in a call or two.
     #[cfg(target_vendor = "apple")]
     #[test]
     fn the_semaphore_waits_until_its_deadline() {
@@ -692,7 +692,8 @@ mod tests {
         let deadline = start + Duration::from_millis(2);
         let back = wait(Form::Semaphore, deadline, &woken, &mut tally);
         assert!(back >= deadline);
-        assert!(tally.calls >= 1);
+        // It sleeps: a call or two (one more when it comes back a tick early), never a spin.
+        assert!((1..=3).contains(&tally.calls), "{} calls", tally.calls);
         // A second wait on the same thread reuses its semaphore, and waits again.
         let again = back + Duration::from_millis(1);
         assert!(wait(Form::Semaphore, again, &woken, &mut tally) >= again);
