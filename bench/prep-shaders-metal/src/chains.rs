@@ -173,7 +173,10 @@ const METAL_NO_STRICT_ALIASING: &str = "-fno-strict-aliasing";
 
 /// Fixed (standard): the option of SPIRV-Cross that keeps the binding of each resource as its
 /// index under Metal: the binding convention of the engine (resources 0, samplers 1, push data
-/// 2), which `slangc` keeps by itself (`register(bN)` becomes `[[buffer(N)]]`).
+/// 2), which `slangc` keeps by itself (`register(bN)` becomes `[[buffer(N)]]`). Given for a
+/// probe that binds by the convention only: a block of push constants has no binding, and
+/// SPIRV-Cross then puts it at `[[buffer(0)]]` with the first resource, which the compiler of
+/// Metal refuses (read on the machine of measure on 2026-12-21).
 const MSL_DECORATION_BINDING: &str = "--msl-decoration-binding";
 
 /// What a step runs, as the result names it.
@@ -296,28 +299,33 @@ pub fn steps(
             for entry in probe.entries {
                 let msl = work.join(format!("{}.metal", entry.name));
                 let air = work.join(format!("{}.air", entry.name));
+                let mut args: Vec<OsString> = vec![
+                    spirv.clone().into(),
+                    "--msl".into(),
+                    "--msl-version".into(),
+                    version.msl_version.into(),
+                    // The read of the tile, as `slangc` gives it to Metal: an input of the
+                    // subpass becomes `[[color(n)]]`, not a texture.
+                    "--msl-framebuffer-fetch".into(),
+                ];
+                if probe.binding_convention {
+                    // The binding convention of the engine, as `slangc` gives it to Metal: the
+                    // binding of each resource is its index, not an index counted in the order
+                    // of the resources.
+                    args.push(MSL_DECORATION_BINDING.into());
+                }
+                args.extend([
+                    "--entry".into(),
+                    entry.name.into(),
+                    "--stage".into(),
+                    entry.stage.spirv_cross_name().into(),
+                    "--output".into(),
+                    msl.clone().into(),
+                ]);
                 steps.push(Step {
                     tool: Tool::SpirvCross,
                     program: tools.spirv_cross.clone(),
-                    args: vec![
-                        spirv.clone().into(),
-                        "--msl".into(),
-                        "--msl-version".into(),
-                        version.msl_version.into(),
-                        // The read of the tile, as `slangc` gives it to Metal: an input of the
-                        // subpass becomes `[[color(n)]]`, not a texture.
-                        "--msl-framebuffer-fetch".into(),
-                        // The binding convention of the engine, as `slangc` gives it to Metal:
-                        // the binding of each resource is its index (resources 0, samplers 1,
-                        // push data 2), not an index counted in the order of the resources.
-                        MSL_DECORATION_BINDING.into(),
-                        "--entry".into(),
-                        entry.name.into(),
-                        "--stage".into(),
-                        entry.stage.spirv_cross_name().into(),
-                        "--output".into(),
-                        msl.clone().into(),
-                    ],
+                    args,
                 });
                 steps.push(metal_compile(msl, air.clone()));
                 airs.push(air);
@@ -351,6 +359,13 @@ pub fn step_line(step: &Step, work: &Path) -> String {
 mod tests {
     use super::*;
 
+    /// The probe `bindless` binds by the convention of the engine.
+    #[test]
+    fn the_bindless_probe_binds_by_the_convention() {
+        let bindless = crate::probes::probe("bindless");
+        assert!(bindless.is_some_and(|p| p.binding_convention));
+    }
+
     /// The chains are numbered as the spec numbers them, each once.
     #[test]
     fn the_chains_are_those_of_the_spec() {
@@ -358,8 +373,8 @@ mod tests {
         assert_eq!(numbers, [1, 2, 3]);
     }
 
-    /// The chain (3) keeps the binding convention of the engine: each step of SPIRV-Cross keeps
-    /// the binding of a resource as its index.
+    /// The chain (3) keeps the binding convention of the engine where the probe binds by it:
+    /// each step of SPIRV-Cross then keeps the binding of a resource as its index, and only then.
     #[test]
     fn spirv_cross_keeps_the_binding_convention() {
         let tools = Tools::default();
@@ -379,7 +394,8 @@ mod tests {
                 .collect();
             assert_eq!(crosses.len(), probe.entries.len());
             for step in crosses {
-                assert!(step.args.iter().any(|a| a == MSL_DECORATION_BINDING));
+                let kept = step.args.iter().any(|a| a == MSL_DECORATION_BINDING);
+                assert_eq!(kept, probe.binding_convention, "{}", probe.name);
             }
         }
     }

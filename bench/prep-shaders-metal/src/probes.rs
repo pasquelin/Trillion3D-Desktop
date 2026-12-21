@@ -57,6 +57,11 @@ pub struct Probe {
     pub entries: &'static [Entry],
     /// What is read past the instructions.
     pub readings: &'static [Reading],
+    /// Whether its source binds its resources by the binding convention of the engine
+    /// (resources 0, samplers 1, push data 2, each written `[[vk::binding(n, 0)]]`): SPIRV-Cross
+    /// then keeps each binding as its index under Metal. The other probes let Slang number their
+    /// resources and keep their push data in a block of push constants, which has no binding.
+    pub binding_convention: bool,
 }
 
 impl Probe {
@@ -80,6 +85,7 @@ pub const PROBES: [Probe; 6] = [
             stage: Stage::Compute,
         }],
         readings: &[Reading::FunctionConstants],
+        binding_convention: false,
     },
     Probe {
         name: "layout",
@@ -88,6 +94,7 @@ pub const PROBES: [Probe; 6] = [
             stage: Stage::Compute,
         }],
         readings: &[Reading::Layout],
+        binding_convention: false,
     },
     Probe {
         name: "fetch",
@@ -96,6 +103,7 @@ pub const PROBES: [Probe; 6] = [
             stage: Stage::Fragment,
         }],
         readings: &[Reading::TileRead],
+        binding_convention: false,
     },
     Probe {
         name: "tile",
@@ -104,6 +112,7 @@ pub const PROBES: [Probe; 6] = [
             stage: Stage::Compute,
         }],
         readings: &[Reading::TileFunction],
+        binding_convention: false,
     },
     Probe {
         name: "bindless",
@@ -112,6 +121,7 @@ pub const PROBES: [Probe; 6] = [
             stage: Stage::Compute,
         }],
         readings: &[],
+        binding_convention: true,
     },
     Probe {
         name: "material",
@@ -126,6 +136,7 @@ pub const PROBES: [Probe; 6] = [
             },
         ],
         readings: &[],
+        binding_convention: false,
     },
 ];
 
