@@ -970,14 +970,14 @@ pub(crate) struct LookSettings {
     /// The theme: `dark`, `light`, or `system`, the appearance of the system.
     #[reflect(editor(title = "Theme", category = "appearance"))]
     #[setting(default = Theme::Dark, machine = none,
-              origin = "trillion3d: the dark theme of the web editor, its default (docs/references/trillion3d-interface.md §2)",
+              origin = "trillion3d: the dark theme of the web editor, its default (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) theme: Theme,
 
     /// The density: `comfortable` or `compact`.
     #[reflect(editor(title = "Density", category = "appearance"))]
     #[setting(default = Density::Comfortable, machine = none,
-              origin = "trillion3d: the comfortable density of the web editor, its default (docs/references/trillion3d-interface.md §2.7)",
+              origin = "trillion3d: the comfortable density of the web editor, its default (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) density: Density,
 
@@ -1114,7 +1114,7 @@ pub(crate) struct SystemButtonsSettings {
 pub(crate) struct ChartValues {
     /// Ground of the view.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Ground of the view", category = "view"))]
-    #[setting(default = 0x33_36_3b, machine = none, origin = "trillion3d: --color-viewport of the style (docs/references/trillion3d-interface.md §2.1)",
+    #[setting(default = 0x33_36_3b, machine = none, origin = "trillion3d: --color-viewport of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) viewport: u32,
     /// Lines of the floor.
@@ -1129,12 +1129,12 @@ pub(crate) struct ChartValues {
     pub(crate) viewport_line_major: u32,
     /// Accent written as text.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Accent written as text", category = "appearance"))]
-    #[setting(default = 0x61_93_f3, machine = none, origin = "trillion3d: --color-accent-ink of the style (docs/references/trillion3d-interface.md §2.2)",
+    #[setting(default = 0x61_93_f3, machine = none, origin = "trillion3d: --color-accent-ink of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.2)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) accent_ink: u32,
     /// Success.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Success", category = "appearance"))]
-    #[setting(default = 0x57_a7_73, machine = none, origin = "trillion3d: --color-success of the style (docs/references/trillion3d-interface.md §2.3)",
+    #[setting(default = 0x57_a7_73, machine = none, origin = "trillion3d: --color-success of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.3)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) success: u32,
     /// Handle of the axis x.
@@ -1159,12 +1159,12 @@ pub(crate) struct ChartValues {
     pub(crate) handle_lit: u32,
     /// Sky at its top.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Sky at its top", category = "view"))]
-    #[setting(default = 0x3d_55_75, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0x3d_55_75, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) sky_top: u32,
     /// Sky at its horizon.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Sky at its horizon", category = "view"))]
-    #[setting(default = 0x8c_9c_b0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0x8c_9c_b0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) sky_horizon: u32,
     /// Band of the menu bar in full screen.
@@ -1174,113 +1174,113 @@ pub(crate) struct ChartValues {
     pub(crate) menu_band: u32,
     /// Tint of a scene.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of a scene", category = "appearance"))]
-    #[setting(default = 0xca_9f_47, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0xca_9f_47, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_scene: u32,
     /// Tint of data.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of data", category = "appearance"))]
-    #[setting(default = 0xa2_bc_d5, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0xa2_bc_d5, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_data: u32,
     /// Tint of audio.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of audio", category = "appearance"))]
-    #[setting(default = 0x37_be_37, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0x37_be_37, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_audio: u32,
     /// Tint of effects.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of effects", category = "appearance"))]
-    #[setting(default = 0xff_be_d5, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0xff_be_d5, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_effects: u32,
     /// Tint of controls.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of controls", category = "appearance"))]
-    #[setting(default = 0x65_a7_fd, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0x65_a7_fd, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_controls: u32,
     /// Tint of an animation.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of an animation", category = "appearance"))]
-    #[setting(default = 0x91_f6_a1, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0x91_f6_a1, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_animation: u32,
     /// Tint of a camera.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of a camera", category = "appearance"))]
-    #[setting(default = 0xde_92_8a, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0xde_92_8a, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_camera: u32,
     /// Tint of a trigger.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of a trigger", category = "appearance"))]
-    #[setting(default = 0x36_b9_98, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0x36_b9_98, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_trigger: u32,
     /// Tint of an interface.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of an interface", category = "appearance"))]
-    #[setting(default = 0x6f_ec_fa, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0x6f_ec_fa, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_interface: u32,
     /// Tint of a sequence.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of a sequence", category = "appearance"))]
-    #[setting(default = 0xd4_b4_fd, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0xd4_b4_fd, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_sequence: u32,
     /// Tint of foliage.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of foliage", category = "appearance"))]
-    #[setting(default = 0x42_db_b1, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0x42_db_b1, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_foliage: u32,
     /// Tint of a sky.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of a sky", category = "appearance"))]
-    #[setting(default = 0x36_b9_98, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0x36_b9_98, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_sky: u32,
     /// Tint of an image.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of an image", category = "appearance"))]
-    #[setting(default = 0xde_8c_bb, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0xde_8c_bb, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_image: u32,
     /// Tint of a material.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of a material", category = "appearance"))]
-    #[setting(default = 0xcb_8f_de, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0xcb_8f_de, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_material: u32,
     /// Tint of distant scenery.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of distant scenery", category = "appearance"))]
-    #[setting(default = 0xff_b7_76, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0xff_b7_76, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_distant: u32,
     /// Tint of code.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint of code", category = "appearance"))]
-    #[setting(default = 0x88_b3_34, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/references/trillion3d-interface.md §2.4)",
+    #[setting(default = 0x88_b3_34, machine = none, origin = "trillion3d: the tint of its domain in the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_code: u32,
     /// Lines of a size of the floor per line of the next.
     #[reflect(range(2..=100), unit = "count(lines)", editor(title = "Lines of a size of the floor per line of the next", category = "view"))]
-    #[setting(default = 10, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 10, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_major: u32,
     /// Sizes of cells of the floor, each ten times the one before (`floor_major`): eight span a
     /// hundred million times the finest step, past any view.
     #[reflect(range(1..=8), unit = "count(sizes)", editor(title = "Sizes of cells of the floor", category = "view"))]
-    #[setting(default = 5, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 5, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_sizes: u32,
     /// Thickness of a line of the floor.
     #[reflect(range(0.25..=16.0), unit = "count(points)", editor(title = "Thickness of a line of the floor", category = "view"))]
-    #[setting(default = 1.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 1.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_line_points: f64,
     /// Thickness of an axis of the floor.
     #[reflect(range(0.25..=16.0), unit = "count(points)", editor(title = "Thickness of an axis of the floor", category = "view"))]
-    #[setting(default = 1.5, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 1.5, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_axis_points: f64,
     /// Space of the lines of the floor shown whole.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space of the lines of the floor shown whole", category = "view"))]
-    #[setting(default = 16.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 16.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_fade_whole: f64,
     /// Space of the lines of the floor gone.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space of the lines of the floor gone", category = "view"))]
-    #[setting(default = 8.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 8.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_fade_gone: f64,
     /// Faintest line of the floor laid: this opacity is taken off every line of the floor, which
@@ -1289,13 +1289,13 @@ pub(crate) struct ChartValues {
     /// that share (its own, or the share of ink of the floor, or a line thinned under a pixel)
     /// makes the line come or go at once, whole.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Faintest line of the floor laid", category = "view"))]
-    #[setting(default = 0.03, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10); taken off without a step (docs/references/editeur-grille-sans-bruit.md §5, step 3)",
+    #[setting(default = 0.03, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10); taken off without a step (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 2)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_faintest: f64,
     /// Softness of the lines of the floor: the width of the box a line is spread by on the screen,
     /// over the pixel it is drawn on (0, a box of a pixel alone; 1, a triangle two pixels wide).
     #[reflect(range(0.0..=3.0), unit = "px", editor(title = "Softness of the lines of the floor", category = "view"))]
-    #[setting(default = 1.0, machine = none, origin = "reasoning: a triangle filter steadies a line that moves (docs/references/editeur-grille-sans-bruit.md §5, step 1); the default the noise of the floor measured by its test (docs/design/editeur.md, amendment 26)",
+    #[setting(default = 1.0, machine = none, origin = "reasoning: a triangle filter steadies a line that moves (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 1); the default the noise of the floor measured by its test (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 5)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_line_softness: f64,
     /// Average tint of the faded lines of the floor: the ink a size of lines lays on average,
@@ -1305,27 +1305,27 @@ pub(crate) struct ChartValues {
         title = "Average tint of the faded lines of the floor",
         category = "view"
     ))]
-    #[setting(default = false, machine = none, origin = "reasoning: a fade that keeps the energy of the lines (docs/references/editeur-grille-sans-bruit.md §5, step 2), off by default: measured, it darkens the far floor up to eight times the ink of its lines and ends in an edge at the horizon (docs/design/editeur.md, amendment 26)",
+    #[setting(default = false, machine = none, origin = "reasoning: a fade that keeps the energy of the lines (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 3), off by default: measured, it darkens the far floor up to eight times the ink of its lines and ends in an edge at the horizon (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/016-editeur-boucle-d-image-et-presentation.md, « La grille du sol sans bruit », row 3)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_average_tint: bool,
     /// Distance of the floor shown whole, in heights.
     #[reflect(range(0.0..=1000.0), unit = "ratio", editor(title = "Distance of the floor shown whole, in heights", category = "view"))]
-    #[setting(default = 20.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 20.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_far_whole: f64,
     /// Distance of the floor gone, in heights.
     #[reflect(range(0.0..=1000.0), unit = "ratio", editor(title = "Distance of the floor gone, in heights", category = "view"))]
-    #[setting(default = 50.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 50.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_far_gone: f64,
     /// Least distance of the floor shown whole.
     #[reflect(range(0.01..=1.0e6), unit = "m", editor(title = "Least distance of the floor shown whole", category = "view"))]
-    #[setting(default = 5.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 5.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_far_least: f64,
     /// Share of the ink of the floor.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of the ink of the floor", category = "view"))]
-    #[setting(default = 0.7, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.7, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_ink_share: f64,
     /// Longest wait for a band of the view.
@@ -1390,7 +1390,7 @@ pub(crate) struct ChartValues {
     pub(crate) readout_late_periods: f64,
     /// Space inside a panel.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space inside a panel", category = "appearance"))]
-    #[setting(default = 8.0, machine = none, origin = "trillion3d: PANEL_INSET, p-2 (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 8.0, machine = none, origin = "trillion3d: PANEL_INSET, p-2 (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) inset: f64,
     /// Space above the first line of the properties.
@@ -1400,17 +1400,17 @@ pub(crate) struct ChartValues {
     pub(crate) lines_top: f64,
     /// Light of everywhere on a box.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Light of everywhere on a box", category = "view"))]
-    #[setting(default = 0.38, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.38, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) ambient: f32,
     /// Light of the sun on a box.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Light of the sun on a box", category = "view"))]
-    #[setting(default = 0.62, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.62, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) diffuse: f32,
     /// Width of a rail.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Width of a rail", category = "appearance"))]
-    #[setting(default = 48.0, machine = none, origin = "trillion3d: --sc-rail of the comfortable density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 48.0, machine = none, origin = "trillion3d: --sc-rail of the comfortable density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rail: f64,
     /// Inset of the buttons of the full screen.
@@ -1497,7 +1497,7 @@ pub(crate) struct ChartValues {
     pub(crate) low_half_split: f64,
     /// Band of the tabs of documents.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Band of the tabs of documents", category = "appearance"))]
-    #[setting(default = 40.0, machine = none, origin = "trillion3d: --sc-tab of the comfortable density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 40.0, machine = none, origin = "trillion3d: --sc-tab of the comfortable density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tab: f64,
     /// Column of the folders of the files.
@@ -1522,7 +1522,7 @@ pub(crate) struct ChartValues {
     pub(crate) file_column_type: f64,
     /// Sides of the bar of a collection.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Sides of the bar of a collection", category = "appearance"))]
-    #[setting(default = 8.0, machine = none, origin = "trillion3d: the side margins of a bar, 8 px (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 8.0, machine = none, origin = "trillion3d: the side margins of a bar, 8 px (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) bar_inline_sides: f64,
     /// Room above and under the bar of a collection.
@@ -1532,107 +1532,107 @@ pub(crate) struct ChartValues {
     pub(crate) bar_inline_round: f64,
     /// Step of a position dragged, per point.
     #[reflect(range(0.0001..=100.0), unit = "m", editor(title = "Step of a position dragged, per point", category = "view"))]
-    #[setting(default = 0.01, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.01, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) position_step: f64,
     /// Step of an angle at the opening.
     #[reflect(range(0.1..=180.0), unit = "deg", editor(title = "Step of an angle at the opening", category = "view"))]
-    #[setting(default = 15.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 15.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) angle_step: f64,
     /// Step of a scale at the opening.
     #[reflect(range(0.001..=10.0), unit = "ratio", editor(title = "Step of a scale at the opening", category = "view"))]
-    #[setting(default = 0.1, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.1, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) scale_step: f64,
     /// Step of the grid at the opening.
     #[reflect(range(0.001..=1000.0), unit = "m", editor(title = "Step of the grid at the opening", category = "view"))]
-    #[setting(default = 0.5, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.5, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) grid_step: f64,
     /// Field of view at the opening.
     #[reflect(range(5.0..=170.0), unit = "deg", editor(title = "Field of view at the opening", category = "view"))]
-    #[setting(default = 50.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 50.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) field_of_view_degrees: f64,
     /// Near plane of the view.
     #[reflect(range(0.001..=100.0), unit = "m", editor(title = "Near plane of the view", category = "view"))]
-    #[setting(default = 0.1, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.1, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) view_near: f64,
     /// Target of the camera at the opening, x.
     #[reflect(range(-1.0e6..=1.0e6), unit = "m", editor(title = "Target of the camera at the opening, x", category = "view"))]
-    #[setting(default = 0.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) camera_target_x: f64,
     /// Target of the camera at the opening, y.
     #[reflect(range(-1.0e6..=1.0e6), unit = "m", editor(title = "Target of the camera at the opening, y", category = "view"))]
-    #[setting(default = 0.5, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.5, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) camera_target_y: f64,
     /// Target of the camera at the opening, z.
     #[reflect(range(-1.0e6..=1.0e6), unit = "m", editor(title = "Target of the camera at the opening, z", category = "view"))]
-    #[setting(default = 0.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) camera_target_z: f64,
     /// Turn of the camera at the opening.
     #[reflect(range(-6.3..=6.3), unit = "rad", editor(title = "Turn of the camera at the opening", category = "view"))]
-    #[setting(default = 0.65, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.65, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) camera_start_yaw: f64,
     /// Height of the camera at the opening.
     #[reflect(range(-1.57..=1.57), unit = "rad", editor(title = "Height of the camera at the opening", category = "view"))]
-    #[setting(default = 0.38, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.38, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) camera_start_pitch: f64,
     /// Distance of the camera at the opening.
     #[reflect(range(0.01..=1.0e6), unit = "m", editor(title = "Distance of the camera at the opening", category = "view"))]
-    #[setting(default = 12.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 12.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) camera_start_distance: f64,
     /// Highest the camera goes.
     #[reflect(range(0.1..=1.57), unit = "rad", editor(title = "Highest the camera goes", category = "view"))]
-    #[setting(default = 1.45, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 1.45, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) camera_pitch_most: f64,
     /// Nearest the camera goes.
     #[reflect(range(0.001..=1.0e6), unit = "m", editor(title = "Nearest the camera goes", category = "view"))]
-    #[setting(default = 0.5, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.5, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) camera_distance_least: f64,
     /// Farthest the camera goes.
     #[reflect(range(0.001..=1.0e6), unit = "m", editor(title = "Farthest the camera goes", category = "view"))]
-    #[setting(default = 150.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 150.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) camera_distance_most: f64,
     /// Factor of a step closer.
     #[reflect(range(1.001..=10.0), unit = "ratio", editor(title = "Factor of a step closer", category = "view"))]
-    #[setting(default = 1.12, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 1.12, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) camera_zoom_factor: f64,
     /// Half side an entity with no shape is framed in.
     #[reflect(range(0.001..=1000.0), unit = "m", editor(title = "Half side an entity with no shape is framed in", category = "view"))]
-    #[setting(default = 0.25, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.25, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) frame_shapeless_half: f64,
     /// Height of the lines of the floor.
     #[reflect(range(0.0..=10.0), unit = "m", editor(title = "Height of the lines of the floor", category = "view"))]
-    #[setting(default = 0.01, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.01, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_lift: f64,
     /// Where the fixed light comes from, x.
     #[reflect(range(-1.0..=1.0), unit = "ratio", editor(title = "Where the fixed light comes from, x", category = "view"))]
-    #[setting(default = 0.35, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.35, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) light_towards_x: f64,
     /// Where the fixed light comes from, y.
     #[reflect(range(-1.0..=1.0), unit = "ratio", editor(title = "Where the fixed light comes from, y", category = "view"))]
-    #[setting(default = 1.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 1.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) light_towards_y: f64,
     /// Where the fixed light comes from, z.
     #[reflect(range(-1.0..=1.0), unit = "ratio", editor(title = "Where the fixed light comes from, z", category = "view"))]
-    #[setting(default = 0.55, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.55, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) light_towards_z: f64,
     /// Entities drawn as boxes at most.
@@ -1642,12 +1642,12 @@ pub(crate) struct ChartValues {
     pub(crate) view_boxes_at_most: u64,
     /// Side of the dot of an entity.
     #[reflect(range(0.25..=64.0), unit = "count(points)", editor(title = "Side of the dot of an entity", category = "view"))]
-    #[setting(default = 1.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 1.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) view_dot_points: f64,
     /// Outline of the entity chosen.
     #[reflect(range(0.25..=64.0), unit = "count(points)", editor(title = "Outline of the entity chosen", category = "view"))]
-    #[setting(default = 2.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 2.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) view_chosen_points: f64,
     /// Reach of the mouse on a handle.
@@ -1916,12 +1916,12 @@ pub(crate) struct ChartValues {
 pub(crate) struct ChartCompactValues {
     /// Width of a rail, at the compact density.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Width of a rail", category = "appearance"))]
-    #[setting(default = 42.0, machine = none, origin = "trillion3d: --sc-rail of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 42.0, machine = none, origin = "trillion3d: --sc-rail of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rail: f64,
     /// Band of the tabs of documents, at the compact density.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Band of the tabs of documents", category = "appearance"))]
-    #[setting(default = 32.0, machine = none, origin = "trillion3d: --sc-tab of the compact density (docs/references/trillion3d-interface.md §2.7)",
+    #[setting(default = 32.0, machine = none, origin = "trillion3d: --sc-tab of the compact density (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tab: f64,
 }
@@ -1940,104 +1940,104 @@ pub(crate) struct ChartCompactValues {
 pub(crate) struct ChartLightValues {
     /// Viewport, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Viewport (light)", category = "appearance"))]
-    #[setting(default = 0xba_bd_c4, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0xba_bd_c4, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) viewport: u32,
     /// Viewport line, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Viewport line (light)", category = "appearance"))]
-    #[setting(default = 0x9a_a0_a8, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x9a_a0_a8, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) viewport_line: u32,
     /// Accent ink, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Accent ink (light)", category = "appearance"))]
-    #[setting(default = 0x2a_5d_c0, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x2a_5d_c0, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) accent_ink: u32,
     /// Success, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Success (light)", category = "appearance"))]
-    #[setting(default = 0x29_6e_46, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x29_6e_46, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) success: u32,
     /// Tint scene, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint scene (light)", category = "appearance"))]
-    #[setting(default = 0x89_64_19, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x89_64_19, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_scene: u32,
     /// Tint audio, in the light theme.
     // Its default is written without the separators of the other colours: a last group `_16`
     // would read as the type of the number.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint audio (light)", category = "appearance"))]
-    #[setting(default = 0x167b16, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x167b16, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_audio: u32,
     /// Tint camera, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint camera (light)", category = "appearance"))]
-    #[setting(default = 0xc8_31_24, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0xc8_31_24, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_camera: u32,
     /// Tint trigger, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint trigger (light)", category = "appearance"))]
-    #[setting(default = 0x15_78_60, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x15_78_60, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_trigger: u32,
     /// Tint interface, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint interface (light)", category = "appearance"))]
-    #[setting(default = 0x27_72_96, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x27_72_96, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_interface: u32,
     /// Tint sky, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint sky (light)", category = "appearance"))]
-    #[setting(default = 0x15_78_60, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x15_78_60, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_sky: u32,
     /// Tint image, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint image (light)", category = "appearance"))]
-    #[setting(default = 0xc4_23_81, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0xc4_23_81, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_image: u32,
     /// Tint material, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint material (light)", category = "appearance"))]
-    #[setting(default = 0xa9_25_d5, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0xa9_25_d5, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_material: u32,
     /// Tint distant, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint distant (light)", category = "appearance"))]
-    #[setting(default = 0x72_38_05, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x72_38_05, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_distant: u32,
     /// Tint code, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint code (light)", category = "appearance"))]
-    #[setting(default = 0x55_74_14, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x55_74_14, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_code: u32,
     /// Tint controls, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint controls (light)", category = "appearance"))]
-    #[setting(default = 0x0d_46_b4, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x0d_46_b4, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_controls: u32,
     /// Tint animation, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint animation (light)", category = "appearance"))]
-    #[setting(default = 0x12_52_2c, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x12_52_2c, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_animation: u32,
     /// Tint foliage, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint foliage (light)", category = "appearance"))]
-    #[setting(default = 0x06_37_2a, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x06_37_2a, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_foliage: u32,
     /// Tint effects, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint effects (light)", category = "appearance"))]
-    #[setting(default = 0x92_1b_4d, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x92_1b_4d, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_effects: u32,
     /// Tint data, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint data (light)", category = "appearance"))]
-    #[setting(default = 0x41_4e_67, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x41_4e_67, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_data: u32,
     /// Tint sequence, in the light theme.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Tint sequence (light)", category = "appearance"))]
-    #[setting(default = 0x2c_00_66, machine = none, origin = "trillion3d: the light theme of the style (docs/references/trillion3d-interface.md §2.1 to §2.4)",
+    #[setting(default = 0x2c_00_66, machine = none, origin = "trillion3d: the light theme of the style (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/030-etudes-trillion3d-interface-charte-visuelle.md §2.1 to §2.4)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) tint_sequence: u32,
 }

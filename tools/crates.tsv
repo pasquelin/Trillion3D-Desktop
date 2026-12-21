@@ -49,35 +49,35 @@ t3dd_render_graph	P2	2	docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-
 t3dd_present	P2	2	docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md	lib	Presentation, frame pacing, FPS limiter and latency markers.
 t3dd_geometry	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md	lib	Meshlet building, quantization, level-of-detail chains and offline cluster hierarchy, ours.
 t3dd_renderer	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md	lib	GPU-driven renderer: GPU scene, two-pass culling, visibility buffer.
-t3dd_material	P3	3	docs/design/eclairage.md	lib	Materials and deferred material shading.
-t3dd_lighting	P3	3	docs/design/eclairage.md	lib	Clustered lighting.
-t3dd_upscale	P3	3	docs/design/upscaling.md	lib	Temporal upscaler and vendor upscaler integrations.
+t3dd_material	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md	lib	Materials and deferred material shading.
+t3dd_lighting	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md	lib	Clustered lighting.
+t3dd_upscale	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md	lib	Temporal upscaler and vendor upscaler integrations.
 t3dd_render_levels	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md	lib	Render levels: named sets of setting values, device detection and runtime adaptation.
-t3dd_shadows	P3	3	docs/design/ombres.md	lib	Shadow maps for directional, spot and point lights, with caching of unchanged regions.
-t3dd_sky	P3	3	docs/design/ciel-et-atmosphere.md	lib	Sky, atmosphere, fog and clouds.
-t3dd_final_image	P3	3	docs/design/image-finale.md	lib	Transparency, exposure, tone mapping, bloom and final image composition.
-t3dd_io	P4	2	docs/design/io-et-streaming.md	lib	Native asynchronous I/O backends.
-t3dd_asset	P4	3	docs/design/assets.md	lib	Zero-deserialization runtime asset formats and content-addressed handles.
-t3dd_streaming	P4	3	docs/design/io-et-streaming.md	lib	Priority streaming by distance and visibility.
-t3dd_import	P4	5	docs/design/assets.md	lib	Source asset import.
-t3dd_cook	P4	5	docs/design/assets.md	lib	Incremental content-addressed cook and hot asset reload.
-t3dd_physics	P5	4	docs/design/physique.md	lib	Jolt physics driven by the engine task scheduler.
+t3dd_shadows	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md	lib	Shadow maps for directional, spot and point lights, with caching of unchanged regions.
+t3dd_sky	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md	lib	Sky, atmosphere, fog and clouds.
+t3dd_final_image	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md	lib	Transparency, exposure, tone mapping, bloom and final image composition.
+t3dd_io	P4	2	docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md	lib	Native asynchronous I/O backends.
+t3dd_asset	P4	3	docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md	lib	Zero-deserialization runtime asset formats and content-addressed handles.
+t3dd_streaming	P4	3	docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md	lib	Priority streaming by distance and visibility.
+t3dd_import	P4	5	docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md	lib	Source asset import.
+t3dd_cook	P4	5	docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md	lib	Incremental content-addressed cook and hot asset reload.
+t3dd_physics	P5	4	docs/specs/P5-physique/027-physique/009-physique-sommaire-et-validation.md	lib	Jolt physics driven by the engine task scheduler.
 t3dd_world	P6	4	docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md	lib	Spatial cells, cell streaming and 64-bit world positions.
-t3dd_animation	P6	4	docs/design/animation.md	lib	Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll.
-t3dd_audio	P6	4	docs/design/audio.md	lib	Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread.
+t3dd_animation	P6	4	docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-animation-sommaire-et-validation.md	lib	Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll.
+t3dd_audio	P6	4	docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md	lib	Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread.
 t3dd_ui	P3	4	docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md	lib	Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes.
 t3dd_controls	P3	4	docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md	lib	The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons.
-t3dd_game	P7	4	docs/design/code-de-jeu.md	lib	Game-facing API: what a game written in Rust links against.
-t3dd_hot_reload	P7	4	docs/design/code-de-jeu.md	lib	Hot reload of Rust game code during development.
-t3dd_wasm_host	P7	4	docs/design/code-de-jeu.md	lib	Sandboxed host for Rust game code compiled to WebAssembly.
-t3dd_bundle	P7	5	docs/design/application-native.md	lib	Builds, bundles and signs a native game application.
-t3dd_editor_protocol	P8	5	docs/design/mode-play.md	lib	Protocol between the editor and the game process.
-t3dd_player	P8	5	docs/design/mode-play.md	lib	Game process launched by the editor in Play mode.
+t3dd_game	P7	4	docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md	lib	Game-facing API: what a game written in Rust links against.
+t3dd_hot_reload	P7	4	docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md	lib	Hot reload of Rust game code during development.
+t3dd_wasm_host	P7	4	docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md	lib	Sandboxed host for Rust game code compiled to WebAssembly.
+t3dd_bundle	P7	5	docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md	lib	Builds, bundles and signs a native game application.
+t3dd_editor_protocol	P8	5	docs/specs/P8-editeur-complet-export-web-et-ia/000-presentation-du-chantier/001-chantier-editeur.md	lib	Protocol between the editor and the game process.
+t3dd_player	P8	5	docs/specs/P8-editeur-complet-export-web-et-ia/000-presentation-du-chantier/001-chantier-editeur.md	lib	Game process launched by the editor in Play mode.
 t3dd_editor	P3	5	docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md	lib	First editor: panels, windows, settings window, commands; built on t3dd_controls.
-t3dd_editor_tools	P8	5	docs/design/editeur-complet.md	lib	Specialised editing tools built on the first editor: material graph, asset editors, multi-view layouts.
+t3dd_editor_tools	P8	5	docs/specs/P8-editeur-complet-export-web-et-ia/000-presentation-du-chantier/001-chantier-editeur.md	lib	Specialised editing tools built on the first editor: material graph, asset editors, multi-view layouts.
 t3dd_export_web	P8	5	docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md	lib	Exports a project to the Trillion3D web runtime.
-t3dd_net	P9	4	docs/design/reseau.md	lib	Network transport.
-t3dd_replication	P9	4	docs/design/reseau.md	lib	ECS state replication, interest management, prediction and reconciliation.
+t3dd_net	P9	4	docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md	lib	Network transport.
+t3dd_replication	P9	4	docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md	lib	ECS state replication, interest management, prediction and reconciliation.
 t3dd_virtual_geometry	P10	3	docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md	lib	Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization.
 t3dd_virtual_shadows	P10	3	docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md	lib	Virtual shadow maps with cached pages.
 t3dd_gi	P10	3	docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md	lib	Real-time global illumination and reflections.

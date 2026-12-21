@@ -1560,7 +1560,7 @@ pub enum SettingField {
 impl SettingField {
     /// Fixed (structure): every field, in the order of its rank, one bit each in
     /// `CommandSettingsChanged`: the bits of `CommandSettingsChanged::ALL`.
-    pub const ALL: [SettingField; 46] = [
+    pub const ALL: [SettingField; 47] = [
         Self::InboundCapacity,
         Self::OutboundCapacity,
         Self::Suggestions,

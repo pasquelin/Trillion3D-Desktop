@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P6"
 couche = 4
-design = "docs/design/animation.md"
+design = "docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-animation-sommaire-et-validation.md"
 
 [lints]
 workspace = true

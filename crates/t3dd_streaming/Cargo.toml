@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P4"
 couche = 3
-design = "docs/design/io-et-streaming.md"
+design = "docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md"
 
 [lints]
 workspace = true

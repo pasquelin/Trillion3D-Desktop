@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P9"
 couche = 4
-design = "docs/design/reseau.md"
+design = "docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md"
 
 [lints]
 workspace = true
