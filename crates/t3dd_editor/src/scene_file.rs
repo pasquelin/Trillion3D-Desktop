@@ -743,18 +743,47 @@ pub(crate) enum Job {
     Forget,
     /// Write the rescue copy of the scene, as the editor closes on a failure.
     Rescue(Box<RescueJob>),
+    /// Find, remove or let go of a rescue copy: no keeper is needed.
+    RescueCopy(CopyJob),
+}
+
+/// A job on the rescue copies that needs no keeper: done the same way whether the thread made
+/// its keeper or not.
+pub(crate) enum CopyJob {
     /// Look for a rescue copy of the project `project` in `folder`, of `most_bytes` of scene, the
     /// lock of each taken within `lock_tries` takings (`editor.lock_tries_most`).
-    FindRescue {
+    Find {
         folder: PathBuf,
         project: PathBuf,
         most_bytes: u64,
         lock_tries: u32,
     },
     /// Remove a rescue copy restored and saved, or refused.
-    RemoveRescue(Box<crate::rescue::Offer>),
+    Remove(Box<crate::rescue::Offer>),
     /// Let a rescue copy go, kept for another editor: its lock is a file too. Nothing is answered.
-    ReleaseRescue(Box<crate::rescue::Offer>),
+    Release(Box<crate::rescue::Offer>),
+}
+
+impl CopyJob {
+    /// Plays the job; none for a job that is not answered.
+    fn answer(self) -> Option<Answer> {
+        match self {
+            Self::Find {
+                folder,
+                project,
+                most_bytes,
+                lock_tries,
+            } => {
+                let found = crate::rescue::find(&folder, &project, (most_bytes, lock_tries));
+                Some(Answer::RescueFound(Box::new(found)))
+            }
+            Self::Remove(offer) => Some(Answer::RescueRemoved(offer.remove())),
+            Self::Release(offer) => {
+                drop(offer);
+                None
+            }
+        }
+    }
 }
 
 /// A rescue copy to write: where, the entities of the scene and the names given, the identity of a
@@ -1099,20 +1128,7 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
             }
         }
         Job::Rescue(ask) => Answer::Rescued(keeper.rescue(*ask)),
-        Job::FindRescue {
-            folder,
-            project,
-            most_bytes,
-            lock_tries,
-        } => {
-            let found = crate::rescue::find(&folder, &project, (most_bytes, lock_tries));
-            Answer::RescueFound(Box::new(found))
-        }
-        Job::RemoveRescue(offer) => Answer::RescueRemoved(offer.remove()),
-        Job::ReleaseRescue(offer) => {
-            drop(offer);
-            return None;
-        }
+        Job::RescueCopy(copy) => return copy.answer(),
     })
 }
 
@@ -1145,21 +1161,7 @@ fn refused(job: Job, why: String) -> Option<Answer> {
             partial: None,
             written: Err(why),
         }),
-        // Neither needs a keeper.
-        Job::FindRescue {
-            folder,
-            project,
-            most_bytes,
-            lock_tries,
-        } => {
-            let found = crate::rescue::find(&folder, &project, (most_bytes, lock_tries));
-            Answer::RescueFound(Box::new(found))
-        }
-        Job::RemoveRescue(offer) => Answer::RescueRemoved(offer.remove()),
-        Job::ReleaseRescue(offer) => {
-            drop(offer);
-            return None;
-        }
+        Job::RescueCopy(copy) => return copy.answer(),
     })
 }
 
