@@ -1,7 +1,7 @@
 # 378 — `commandes-rejeu-date-par-piste`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-21)
 - **Ce que c'est** : Commandes : rejeu daté sur toutes les pistes
 
 ## Contenu
@@ -64,3 +64,7 @@ L'essai `a_line_of_another_track_takes_the_next_step_of_its_track` est remplacé
 **Algorithme.** Aucun algorithme neuf : un compteur de pas par piste, comme une horloge par monde. Aucune recherche sur internet n'a été faite : l'agent n'avait pas d'outil web.
 
 **Contrôles** : `tools/check.sh fmt clippy conformity` ; `cargo test -p t3dd_command` et `cargo test -p t3dd_command --all-features`. Pas de contrôle complet ni de banc (consigne).
+
+### À la fusion (2026-12-21)
+
+Relecture complète et conformité faites. Contrôle complet des lots réunis du 2026-12-21 (nuit) : toutes les étapes passent ; quatre essais ou listes corrigés à la réunion, puis relancés.
