@@ -2,10 +2,14 @@
 
 use core::ffi::c_int;
 
-/// The flavour of `proc_pid_rusage` that asks for the version 6 of the resource usage (the
-/// header of the system's development kit, `sys/resource.h`, `RUSAGE_INFO_V6`); `libc` names the
-/// flavours up to the version 4 only.
+/// Fixed (format): the flavour of `proc_pid_rusage` that asks for the version 6 of the resource
+/// usage (the header of the system's development kit, `sys/resource.h`, `RUSAGE_INFO_V6`); `libc`
+/// names the flavours up to the version 4 only.
 const RUSAGE_INFO_V6: c_int = 6;
+/// Fixed (format): the bytes of `ri_uuid`, the identifier of the process's executable.
+const UUID_BYTES: usize = 16;
+/// Fixed (format): the counters `ri_reserved` holds at the end of the version 6.
+const RESERVED_COUNTERS: usize = 6;
 
 /// The resource usage of a process in its version 6, field by field as the header of the system's
 /// development kit writes `struct rusage_info_v6` (`MacOSX27.2.sdk`, `usr/include/sys/resource.h`):
@@ -13,7 +17,7 @@ const RUSAGE_INFO_V6: c_int = 6;
 #[repr(C)]
 #[derive(Default)]
 struct ResourceUsageV6 {
-    ri_uuid: [u8; 16],
+    ri_uuid: [u8; UUID_BYTES],
     ri_user_time: u64,
     ri_system_time: u64,
     ri_pkg_idle_wkups: u64,
@@ -64,7 +68,7 @@ struct ResourceUsageV6 {
     ri_conclave_footprint: u64,
     ri_page_wait_time_mach: u64,
     ri_page_cache_hits: u64,
-    ri_reserved: [u64; 6],
+    ri_reserved: [u64; RESERVED_COUNTERS],
 }
 
 /// The energy the calling process has used since it began, in nanojoules, as the system counts
