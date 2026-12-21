@@ -717,18 +717,6 @@ impl OutputShared {
     }
 }
 
-/// What asks the service of the producer of the images the outputs show (amendment 25 line 1):
-/// the last one given, under a lock taken only where a producer subscribes and at the point of
-/// service of the module, never on the thread of presentation nor on an image.
-pub(crate) type ProducerSlot = std::sync::Mutex<Option<t3dd_module::ServiceRequester>>;
-
-/// Asks the service of the producer of `slot`, when one is given.
-pub(crate) fn ask_producer(slot: &ProducerSlot) {
-    if let Some(producer) = slot.locked().as_ref() {
-        producer.request();
-    }
-}
-
 /// A texture, its size and its format as its cell takes them.
 fn current_texture(
     (texture, extent, format): (TextureId, [u32; crate::PAIR], t3dd_gpu::TextureFormat),
@@ -758,8 +746,14 @@ pub struct PresentStage {
     outcome: OutputOutcome,
     /// The form its images proved last; `NO_FORM` before one.
     proved: u64,
-    /// Its images in a row whose run failed.
+    /// Its images in a row whose run failed, those a consumer lost aside.
     failed_runs: u32,
+    /// Its images in a row a consumer of the simulation lost by its panic: never charged to the
+    /// form.
+    consumer_row: u32,
+    /// Whether that row reached the bound, for the point of service of the module: a word of this
+    /// stage alone, so that an image of it that returns late never fails the stage after it.
+    consumers_failed: Arc<AtomicBool>,
     timer: TimerSource,
     /// A request of the system held for the next image due.
     asked: bool,
@@ -793,9 +787,38 @@ impl PresentStage {
             outcome,
             proved: NO_FORM,
             failed_runs: 0,
+            consumer_row: 0,
+            consumers_failed: Arc::new(AtomicBool::new(false)),
             timer: TimerSource::default(),
             asked: false,
             retired: false,
+        }
+    }
+
+    /// The word that says its consumers failed the output, read by the point of service of the
+    /// module.
+    pub(crate) fn consumers_failed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.consumers_failed)
+    }
+
+    /// An image a consumer lost by its panic: counted, and another asked, unless it is the last the
+    /// bound of the images lost allows in a row, after which the output fails and no image more is
+    /// asked. The form drew nothing: neither proved nor given up for it.
+    fn lost_by_a_consumer(&mut self) {
+        let shared = &self.shared;
+        OutputCounters::count(&shared.counters.consumer_faults);
+        shared.counters.lose(LostReason::ImageAborted);
+        self.consumer_row = self.consumer_row.saturating_add(1);
+        // The bound reached by this row, never by the images of the form, which it has its own
+        // way out for.
+        if self.consumer_row >= self.outcome.lost_images()
+            && self.outcome.gives_up_after(self.consumer_row)
+        {
+            self.retired = true;
+            self.consumers_failed.store(true, Ordering::Release);
+            shared.ask_service();
+        } else {
+            self.asked = true;
         }
     }
 
@@ -855,8 +878,14 @@ impl OutputStage for PresentStage {
     }
 
     fn image_done(&mut self, report: &ImageReport, _copies: &PublishedCopies) {
+        OutputCounters::count(&self.shared.counters.rendered);
+        // Before the end the graph says: its nodes did not run, that end is of an image before.
+        if report.consumer_fault {
+            self.lost_by_a_consumer();
+            return;
+        }
+        self.consumer_row = 0;
         let shared = &self.shared;
-        OutputCounters::count(&shared.counters.rendered);
         self.failed_runs = if report.failed {
             self.failed_runs.saturating_add(1)
         } else {

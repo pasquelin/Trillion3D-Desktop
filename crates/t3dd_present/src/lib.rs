@@ -16,6 +16,7 @@ use t3dd_gpu_module as _;
 
 pub(crate) mod commands;
 pub mod counters;
+pub(crate) mod follow;
 pub(crate) mod graph;
 pub(crate) mod handoff;
 pub(crate) mod in_flight;
@@ -38,6 +39,7 @@ mod stage_tests;
 mod tests;
 
 pub use counters::{LostReason, OutputCounters};
+pub use follow::OutputFollow;
 pub use module::{
     MODULE, MODULE_NAME, OutputRecord, PresentModule, PresentShared, present_outputs,
 };
@@ -60,5 +62,9 @@ pub mod codes {
         /// The surface of the window, its capabilities read again, carries no format of the
         /// standard range an output takes: the output failed.
         pub FORMAT_NOT_CARRIED = "present.format_not_carried";
+        /// A consumer of the simulation of the window panicked as the head of an image fed it: the
+        /// image is lost, and the output fails after the images `render_graph.trial.lost_images`
+        /// bounds, lost so in a row.
+        pub CONSUMER_PANICKED = "present.consumer_panicked";
     }
 }

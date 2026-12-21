@@ -362,9 +362,10 @@ struct TestPatternRunning {
     /// The clock of the engine, which a look at the module `present` is due on.
     clock: MonotonicClock,
     /// The outputs of `present` the module follows, in the life of `present` it asked to be told
-    /// in; another life (`present` switched off and on, or reloaded) is followed anew.
+    /// in, and the lease of that follow; another life (`present` switched off and on, or reloaded)
+    /// is followed anew.
     #[cfg(feature = "module-present")]
-    following: Option<Arc<t3dd_present::PresentShared>>,
+    following: Option<(Arc<t3dd_present::PresentShared>, t3dd_present::OutputFollow)>,
     /// Until `present` is found — no device, no window, or `present` absent or off —, when the
     /// module looks again: after `test_pattern.wait_ms`, never at each lot.
     next_look: Option<Nanos>,
@@ -445,12 +446,12 @@ impl TestPatternRunning {
                 if !self
                     .following
                     .as_ref()
-                    .is_some_and(|held| Arc::ptr_eq(held, &present))
+                    .is_some_and(|(held, _)| Arc::ptr_eq(held, &present))
                 {
                     // Asked by `present` each time an output is added, made anew or let go, each
                     // time one is published anew, and as it stops: no look at each lot.
-                    present.follow_outputs(self.opener.service_requester());
-                    self.following = Some(Arc::clone(&present));
+                    let follow = present.follow_outputs(self.opener.service_requester());
+                    self.following = Some((Arc::clone(&present), follow));
                 }
                 self.follow_outputs(&present);
             }

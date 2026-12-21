@@ -25,7 +25,7 @@ use t3dd_ecs::World;
 use t3dd_ecs::test_support::test_world;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, NoServices, OutputBoard,
-    ParkWaiter,
+    OutputId, ParkWaiter,
 };
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_gpu::{
@@ -192,7 +192,7 @@ const OTHER_PASS: &str = "test_other";
 const EVENTS_READ: usize = 64;
 
 /// What the module says of an output: its stage (number, generation), and its shared state.
-type OutputSeen = (Option<(u16, u32)>, Arc<OutputShared>);
+type OutputSeen = (Option<(OutputId, u32)>, Arc<OutputShared>);
 
 /// The settings service of the game, its registry holding the sets of the module `present`.
 fn present_settings() -> SettingsService {
@@ -553,7 +553,7 @@ impl Bench {
         let requests = self.board.image_requests();
         for record in state.shared.outputs().iter() {
             if let Some((stage, _)) = record.stage {
-                requests.request(t3dd_frame::conductor::OutputId::from_raw(stage));
+                requests.request(stage);
             }
         }
     }
@@ -595,7 +595,7 @@ impl Bench {
 
     /// The stage of the output of `window`, once added; `None` when it is not within
     /// `TEST_WAIT_LIMIT`.
-    fn stage_added(&mut self, window: WindowId) -> Option<(u16, u32)> {
+    fn stage_added(&mut self, window: WindowId) -> Option<(OutputId, u32)> {
         self.until(|bench| bench.has_stage(window));
         self.output_of(window).and_then(|(stage, _)| stage)
     }
@@ -652,7 +652,7 @@ impl Bench {
         &mut self,
         window: WindowId,
         shared: &OutputShared,
-        stage: Option<(u16, u32)>,
+        stage: Option<(OutputId, u32)>,
     ) {
         assert_eq!(
             self.output_of(window).map(|(now, _)| now),

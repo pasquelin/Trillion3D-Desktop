@@ -24,7 +24,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, Rate};
 use t3dd_collections::NameId;
 use t3dd_ecs::World;
-use t3dd_frame::conductor::{OutputBoard, StageLease, StageRequest, StageState};
+use t3dd_frame::conductor::{OutputBoard, OutputId, StageLease, StageRequest, StageState};
 use t3dd_gpu::{GpuDevice, GpuError, ImageAccess};
 use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
@@ -40,11 +40,12 @@ use t3dd_settings::{
 use t3dd_tasks::{CoreOccupancy, DedicatedClass, DedicatedRole, DedicatedSpec, DedicatedThread};
 
 use crate::commands::{self, PresentState, STATE_RESOURCE};
+use crate::follow::{Followers, OutputFollow};
 use crate::graph::{GraphDesk, GraphFacts, Opening, OutputGraph, output_name};
 use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::restart::{AfterFailure, RestartBook};
 use crate::settings::{LayerImagesChoice, PresentBaseSettings, PresentOutputSettings};
-use crate::stage::{OutputShared, OutputState, PresentStage, ProducerSlot, ask_producer};
+use crate::stage::{OutputShared, OutputState, PresentStage};
 use crate::thread::{PresentThreadParts, ThreadEnd, run};
 
 /// Fixed (format): the name a project takes the module under, as its manifest writes it.
@@ -178,9 +179,9 @@ pub struct PresentShared {
     service: t3dd_module::ServiceRequester,
     /// What the module and its line share: their counts, read by `present.status`.
     pub(crate) handoff: Arc<Handoff>,
-    /// The producer of the images the outputs show, asked when an output is added, made anew or
-    /// let go, and when one is published anew (amendment 25 line 1).
-    producer: Arc<ProducerSlot>,
+    /// The followers of the outputs: the producer of the images they show, the modules that draw
+    /// for a window or take its simulation.
+    followers: Arc<Followers>,
     /// The reads of the list of the displays `Life::pose_periods` made, for the tests.
     #[cfg(test)]
     pub(crate) display_reads: AtomicU64,
@@ -201,20 +202,25 @@ impl PresentShared {
             restarts_unposed: AtomicU64::new(0),
             service,
             handoff,
-            producer: Arc::new(ProducerSlot::new(None)),
+            followers: Arc::new(Followers::default()),
             #[cfg(test)]
             display_reads: AtomicU64::new(0),
         }
     }
 
-    /// Follows the outputs for the producer of the images they show: `producer` is asked, off
-    /// the image, each time an output is added, made anew (a restart, a device changed) or let
-    /// go, and each time one is published anew (its surface made, resized, or of another
-    /// format); and once now, so that it reads the outputs there are. The last producer given
-    /// wins.
-    pub fn follow_outputs(&self, producer: t3dd_module::ServiceRequester) {
-        *self.producer.locked() = Some(producer);
-        ask_producer(&self.producer);
+    /// Follows the outputs: the service of `follower` is asked, off the image, each time an output
+    /// is added, made anew (a restart, a device changed) or let go, each time its graph or its
+    /// stage is another (`OutputRecord`), and each time one is published anew (its surface made,
+    /// resized, or of another format); and once now, so that it reads the outputs there are.
+    /// Several follow at once, each until it drops its lease.
+    pub fn follow_outputs(&self, follower: t3dd_module::ServiceRequester) -> OutputFollow {
+        self.followers.add(follower)
+    }
+
+    /// The followers of the outputs now, for the tests.
+    #[cfg(test)]
+    pub(crate) fn followers_count(&self) -> usize {
+        self.followers.count()
     }
 
     /// Asks the service of the module, for the tests.
@@ -243,8 +249,10 @@ pub struct OutputRecord {
     pub window: WindowId,
     /// Its shared state.
     pub shared: Arc<OutputShared>,
-    /// Its stage, once added: its number and generation.
-    pub stage: Option<(u16, u32)>,
+    /// Its stage, once added, and the generation of its place: where a module inscribes a consumer
+    /// of the simulation for this window (`OutputBoard::add_consumer`). Another once the output is
+    /// made again; kept through a graph replaced.
+    pub stage: Option<(OutputId, u32)>,
     /// Its output of the graph of rendering, once open: where a module deposits its passes for
     /// this window (`RenderGraphs::sink`). Another once the output is made again.
     pub graph: Option<RenderOutputId>,
@@ -265,7 +273,9 @@ struct Output {
     shared: Arc<OutputShared>,
     entry: Arc<WindowEntry>,
     lease: Option<StageLease>,
-    stage: Option<(u16, u32)>,
+    stage: Option<(OutputId, u32)>,
+    /// The word by which that stage says its consumers failed the output.
+    consumers_failed: Option<Arc<AtomicBool>>,
     /// Its output of the graph of rendering, open from before its stage to after its lease.
     graph: Option<OutputGraph>,
     thread: Option<DedicatedThread>,
@@ -575,9 +585,9 @@ impl RunningModule for Running {
         }
         drop(state);
         life.shared.outputs().clear();
-        // The producer of the images is told its outputs are gone, so that it gives back what it
-        // drew for them (amendment 25 line 1 (b)).
-        ask_producer(&life.shared.producer);
+        // The followers are told the outputs are gone, so that each gives back what it made for
+        // them.
+        life.shared.followers.ask();
         context.remove_resource(STATE_RESOURCE);
     }
 }
@@ -1073,6 +1083,7 @@ impl Life {
                     entry,
                     lease: None,
                     stage: None,
+                    consumers_failed: None,
                     graph: None,
                     thread: None,
                     end: Arc::new(Mutex::new(None)),
@@ -1139,6 +1150,12 @@ impl Life {
             output
                 .shared
                 .set_device_capacity(device.images_in_flight_capacity());
+            if output.consumers_failed() {
+                // Its images lost in a row by a consumer: no form is at fault, another graph would
+                // be fed the same way.
+                self.graph_failed(output, crate::codes::CONSUMER_PANICKED, graphs);
+                continue;
+            }
             if let Err(code) = self.follow_graph(output, &desk, &access, device, graphs) {
                 self.graph_failed(output, code, graphs);
                 continue;
@@ -1239,15 +1256,17 @@ impl Life {
                 let outcome = graphs
                     .outcome_handle(graph.id())
                     .map_err(|error| error.code())?;
+                let stage = PresentStage::new(
+                    Arc::clone(&output.shared),
+                    Arc::clone(&output.entry),
+                    access.clone(),
+                    outcome,
+                );
+                output.consumers_failed = Some(stage.consumers_failed());
                 StageRequest {
                     // The scope of the settings of the stage: one per window.
                     name: output_name(output.window)?,
-                    stage: Box::new(PresentStage::new(
-                        Arc::clone(&output.shared),
-                        Arc::clone(&output.entry),
-                        access.clone(),
-                        outcome,
-                    )),
+                    stage: Box::new(stage),
                     graph: first,
                 }
             }
@@ -1268,8 +1287,8 @@ impl Life {
         Ok(())
     }
 
-    /// The graph of `output` has no form left to draw (`code`): a failure of the output, said by
-    /// `present.output_failed`; within the bound of its restarts, said restarted, its graph opened
+    /// The graph of `output` draws no more (`code`: no form left, or its images lost in a row by a
+    /// consumer): a failure of the output, said by `present.output_failed`; within the bound of its restarts, said restarted, its graph opened
     /// again at the next point of service, its thread kept; past it, failed, its thread stopped.
     fn graph_failed(
         &self,
@@ -1365,8 +1384,9 @@ impl Life {
     /// Publishes the outputs for the commands.
     fn publish(&self, graphs: &RenderGraphs) {
         let mut records = self.shared.outputs();
-        // The producer is asked when the outputs are not those it read last time: one added,
-        // made anew or let go, or its graph opened again, where it deposits its passes.
+        // The followers are asked when the outputs are not those they read last time: one added,
+        // made anew or let go, its graph opened again, where they deposit their passes, or its
+        // stage answered or let go, where they inscribe their consumers.
         let mut changed = records.len() != self.outputs.len()
             || records
                 .iter()
@@ -1374,6 +1394,7 @@ impl Life {
                 .any(|(record, output)| {
                     !Arc::ptr_eq(&record.shared, &output.shared)
                         || record.graph != output.graph.as_ref().map(OutputGraph::id)
+                        || record.stage != output.stage
                 });
         // Or published anew: each word taken, so that the next look starts afresh.
         for output in &self.outputs {
@@ -1392,7 +1413,7 @@ impl Life {
         }));
         drop(records);
         if changed {
-            ask_producer(&self.shared.producer);
+            self.shared.followers.ask();
         }
     }
 }
@@ -1414,9 +1435,17 @@ impl Output {
     fn unpose(&mut self, graphs: &mut RenderGraphs) {
         self.lease = None;
         self.stage = None;
+        self.consumers_failed = None;
         if let Some(graph) = self.graph.take() {
             graph.close(graphs);
         }
+    }
+
+    /// Whether its stage says its consumers failed it.
+    fn consumers_failed(&self) -> bool {
+        self.consumers_failed
+            .as_ref()
+            .is_some_and(|failed| failed.load(Ordering::Acquire))
     }
 
     /// Whether its stage is asked of the board and not answered yet: the one cause that passes
@@ -1541,7 +1570,7 @@ impl Output {
                 output: id,
                 generation,
             } => {
-                self.stage = Some((id.to_raw(), generation));
+                self.stage = Some((id, generation));
                 self.entry.present_with(self.entry.access(), Some(id));
                 false
             }
@@ -1732,6 +1761,7 @@ mod tests {
             entry: handoff.entry(window, &|| false),
             lease: None,
             stage: None,
+            consumers_failed: None,
             graph: None,
             thread: Some(thread),
             end: Arc::new(Mutex::new(None)),
