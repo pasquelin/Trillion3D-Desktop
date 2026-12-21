@@ -508,14 +508,24 @@ t3dd_base::define_choice_table!(pub(crate) ImageTapesOutcome {
 /// a time: its nodes are the only writers.
 #[derive(Clone)]
 pub struct ImageTapesReport {
+    words: Arc<ReportWords>,
+}
+
+/// The words of a report, shared by its clones.
+struct ReportWords {
     /// The outcome, by its value.
-    outcome: Arc<AtomicU8>,
+    outcome: AtomicU8,
+    /// Whether the image taken back last ran whole (`ImageTapesReport::ran_whole`).
+    whole: AtomicBool,
 }
 
 impl Default for ImageTapesReport {
     fn default() -> Self {
         Self {
-            outcome: Arc::new(AtomicU8::new(ImageTapesOutcome::NoImageYet.byte())),
+            words: Arc::new(ReportWords {
+                outcome: AtomicU8::new(ImageTapesOutcome::NoImageYet.byte()),
+                whole: AtomicBool::new(true),
+            }),
         }
     }
 }
@@ -537,22 +547,38 @@ impl ImageTapesReport {
 
     /// What the last image said of its tapes. One atomic load.
     pub fn last(&self) -> ImageTapesOutcome {
-        ImageTapesOutcome::from_byte(self.outcome.load(Ordering::Relaxed))
+        ImageTapesOutcome::from_byte(self.words.outcome.load(Ordering::Relaxed))
             .unwrap_or(ImageTapesOutcome::NoImageYet)
+    }
+
+    /// Whether the last image, once taken back (`TakenBack`), was given whole to the card: `false`
+    /// when the card refused it, or skipped a command of it whose object was destroyed between
+    /// its recording and its encoding. Such an image went to its end, but what it draws is not
+    /// what its passes recorded. One atomic load.
+    pub fn ran_whole(&self) -> bool {
+        self.words.whole.load(Ordering::Relaxed)
     }
 
     /// Writes the outcome of the image.
     fn say(&self, outcome: ImageTapesOutcome) {
         // Relaxed: read after the image returned, which the end of the run orders.
-        self.outcome.store(outcome.byte(), Ordering::Relaxed);
+        self.words.outcome.store(outcome.byte(), Ordering::Relaxed);
     }
 
-    /// Says the list taken back, as the last node of an image does: for the tests of another
+    /// Says the list taken back, its image given `whole` to the card or not.
+    fn say_taken_back(&self, whole: bool) {
+        // Relaxed: as `say`.
+        self.words.whole.store(whole, Ordering::Relaxed);
+        self.say(ImageTapesOutcome::TakenBack);
+    }
+
+    /// Says the list taken back, its image given `whole` to the card or not, as the last node of
+    /// an image does: for the tests of another
     /// crate that play the nodes of an image without those of the card (under the option of the
     /// tests only, absent otherwise).
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    pub fn taken_back_for_tests(&self) {
-        self.say(ImageTapesOutcome::TakenBack);
+    pub fn taken_back_for_tests(&self, whole: bool) {
+        self.say_taken_back(whole);
     }
 }
 
@@ -920,7 +946,7 @@ impl ExclusiveTask for TakeBackTapesTask {
             return Ok(ExclusiveOutcome::EndRun);
         };
         case.give_back(tapes);
-        case.say(ImageTapesOutcome::TakenBack);
+        case.report.say_taken_back(device.image.ran_whole());
         Ok(ExclusiveOutcome::Continue)
     }
 }

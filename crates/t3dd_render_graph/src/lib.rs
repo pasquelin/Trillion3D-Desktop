@@ -57,7 +57,8 @@ pub use declare::{
 };
 pub use error::RenderGraphError;
 pub use graphs::{
-    ContributionSink, GraphSettings, PolicyLine, RenderGraphs, RenderOutputId, ServeReport,
+    ContributionSink, GraphBefore, GraphSettings, PolicyLine, RenderGraphs, RenderOutputId,
+    ServeReport,
 };
 pub use image::{ImageCounts, ImagePlan, PassDecision, PlanSwitches, SkipReason};
 pub use module::{MODULE, MODULE_NAME, RenderGraphModule, RenderGraphState};

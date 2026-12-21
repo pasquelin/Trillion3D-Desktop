@@ -1459,10 +1459,14 @@ fn losses_of(code: t3dd_base::ErrorCode, touched: bool) -> (Vec<Option<ImageLoss
 /// not compared at the loss, a window being resized rejecting a form that is right.
 #[test]
 fn a_texture_replaced_during_the_image_blames_no_form() {
-    assert_eq!(
-        losses_of(t3dd_gpu::codes::STALE_HANDLE, true),
-        (vec![Some(ImageLoss::Retaken); 3], 0)
-    );
+    // Gone, or destroyed and waiting for the images that use it: the same to its owner.
+    for code in [
+        t3dd_gpu::codes::STALE_HANDLE,
+        t3dd_gpu::codes::USE_AFTER_DESTROY,
+    ] {
+        let passing = (vec![Some(ImageLoss::Retaken); 3], 0);
+        assert_eq!(losses_of(code, true), passing, "{code}");
+    }
 }
 
 /// `a_publication_at_each_image_never_hides_a_fault`: a pass at fault blames its form though its
@@ -1474,6 +1478,7 @@ fn a_publication_at_each_image_never_hides_a_fault() {
     let blamed = (vec![Some(ImageLoss::PassFault); 3], 3);
     assert_eq!(losses_of(crate::codes::UNKNOWN_RESOURCE, true), blamed);
     assert_eq!(losses_of(t3dd_gpu::codes::STALE_HANDLE, false), blamed);
+    assert_eq!(losses_of(t3dd_gpu::codes::USE_AFTER_DESTROY, false), blamed);
 }
 
 /// What an image lost after its plan skipped, kept or recorded proves nothing: the next image

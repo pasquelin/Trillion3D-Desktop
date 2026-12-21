@@ -4,8 +4,9 @@
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{allocations_of, name_key};
 use t3dd_base::{ModuleName, MonotonicClock};
 use t3dd_gpu::{GpuDevice, LoadAction, StoreAction, TextureFormat, TextureId};
@@ -15,16 +16,19 @@ use t3dd_tasks::{AttachedThread, BoundGraph, GraphCompiler, GraphSlot, Scheduler
 use crate::compile::{Footprint, FootprintSource, OrderMode, ResourceShape};
 use crate::compile_work::fake::{FakePoster, serve_through};
 use crate::compile_work::{CompileEnd, CompileWork};
+use crate::current::{CurrentTexture, FirstEntry, TextureCell};
 use crate::declare::{
     ContributionId, DeclaredTexture, ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
     UseToken,
 };
 use crate::graphs::{
-    GraphSettings, OutputFacts, RenderGraphs, RenderOutputId, Said, ServeReport, TrialState,
+    GraphBefore, GraphSettings, OutputFacts, RenderGraphs, RenderOutputId, Said, ServeReport,
+    TrialState,
 };
 use crate::nodes::OutputImage;
 use crate::nodes_tests::{Clear, Hooks, Log, reference, run_once, target};
 use crate::output::{ImageLoss, OutputDesc, OutputExtent, OutputHooks, OutputOutcome};
+use crate::record::{ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
 use crate::test_kit::{
     Owner, SWITCHES, ShownWindow, attach, clear_pass, copy_pass, declared, install, install_at,
     owner_service, position, reserve, scaled, test_account, test_name, texel_bytes, whole,
@@ -504,6 +508,16 @@ impl Opened {
         let _ = self.scheduler.clear_graph(slot);
         install_at(&self.scheduler, slot, graph);
         assert_eq!(self.graphs.graph_in_force(self.id), Ok(()));
+    }
+
+    /// The graph of the form proved before `form`, which is rejected.
+    #[track_caller]
+    fn graph_before(&mut self, form: u64) -> BoundGraph {
+        match self.graphs.graph_before(self.id, form, &self.compiler) {
+            Ok(GraphBefore::Graph(graph)) => graph,
+            Ok(_) => panic!("a form proved before"),
+            Err(error) => panic!("the graph before: {error}"),
+        }
     }
 
     /// How the last image of the output opened first ended.
@@ -3108,11 +3122,7 @@ fn a_rejected_form_is_not_compiled_again_by_itself() {
     run_once(&mut me, slot);
     assert!(outcome.gives_up(), "two in a row");
     let _: Vec<_> = opened.graphs.take_said().collect();
-    let before = opened
-        .graphs
-        .graph_before(id, form, &opened.compiler)
-        .unwrap_or_else(|error| panic!("the graph before: {error}"))
-        .unwrap_or_else(|| panic!("a form proved before"));
+    let before = opened.graph_before(form);
     let said: Vec<_> = opened.graphs.take_said().collect();
     assert_eq!(
         said,
@@ -3128,7 +3138,7 @@ fn a_rejected_form_is_not_compiled_again_by_itself() {
     );
     // Asked again before the exchange is answered: no second rejection, no second graph.
     let again = opened.graphs.graph_before(id, form, &opened.compiler);
-    assert!(matches!(again, Ok(None)));
+    assert!(matches!(again, Ok(GraphBefore::AlreadyRejected)));
     assert_eq!(opened.graphs.take_said().count(), 0, "rejected once");
     assert_eq!(opened.facts().forms_rejected, 1);
     forget(&opened.log);
@@ -3160,11 +3170,7 @@ fn a_rejected_form_is_not_compiled_again_by_itself() {
     for _ in 0..2 {
         run_once(&mut me, slot);
     }
-    let before = opened
-        .graphs
-        .graph_before(id, form, &opened.compiler)
-        .unwrap_or_else(|error| panic!("the graph before: {error}"))
-        .unwrap_or_else(|| panic!("a form proved before"));
+    let before = opened.graph_before(form);
     opened.exchange(slot, before);
     opened.graphs.apply_settings(settings());
     assert_eq!(opened.serve(12).posted, 0, "rejected already");
@@ -3411,7 +3417,7 @@ fn a_form_without_one_before_it_gives_no_graph() {
     assert!(opened.outcome().gives_up());
     let _: Vec<_> = opened.graphs.take_said().collect();
     let before = opened.graphs.graph_before(id, form, &opened.compiler);
-    assert!(matches!(before, Ok(None)));
+    assert!(matches!(before, Ok(GraphBefore::NoFormBefore)));
     let said: Vec<_> = opened.graphs.take_said().collect();
     assert_eq!(
         said,
@@ -3421,4 +3427,112 @@ fn a_form_without_one_before_it_gives_no_graph() {
             form_before: false,
         }]
     );
+    let again = opened.graphs.graph_before(id, form, &opened.compiler);
+    assert!(matches!(again, Ok(GraphBefore::AlreadyRejected)));
+}
+
+/// A number that is not the one of the form on trial rejects nothing and says so, apart from a
+/// form rejected already: one proved, one never made. Fault seen failing: the form on trial
+/// rejected for the number of another.
+#[test]
+fn a_form_not_on_trial_is_never_rejected() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    opened.deposit_and_compile();
+    let _ = opened.ready(id);
+    let proved = opened.image().number();
+    opened.deposit(500);
+    opened.compile_once();
+    assert!(opened.graphs.take_ready_graph(id).is_some());
+    assert_eq!(opened.graphs.graph_in_force(id), Ok(()));
+    for form in [proved, u64::MAX] {
+        let answer = opened.graphs.graph_before(id, form, &opened.compiler);
+        assert!(matches!(answer, Ok(GraphBefore::NotOnTrial)), "{form}");
+    }
+    let facts = opened.facts();
+    assert_eq!(
+        (facts.trial, facts.forms_rejected),
+        (TrialState::OnTrial, 0)
+    );
+}
+
+/// A clear of a current texture whose owner, once `replaced` holds another, destroys it and
+/// publishes that one while the pass records.
+struct Replaces {
+    device: std::sync::Weak<GpuDevice>,
+    cell: TextureCell,
+    replaced: Mutex<Option<CurrentTexture>>,
+}
+
+impl PassRecord for Replaces {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp(1)
+    }
+
+    fn record(
+        &self,
+        _ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        if let (Some(new), Some(old), Some(device)) = (
+            self.replaced.locked().take(),
+            self.cell.read(),
+            self.device.upgrade(),
+        ) {
+            self.cell.publish(Some(new));
+            assert!(
+                device
+                    .destroy(t3dd_gpu::DeviceObject::Texture(old.texture))
+                    .is_ok()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// `an_image_the_card_skipped_proves_no_form`: the texture of a form on trial destroyed between
+/// the recording and the encoding — the card skips the commands that name it, and the image goes
+/// to its end —: the image neither proves the form nor blames it, its output holds no content,
+/// and the next image, on the new texture, records and proves. Fault seen failing: the image
+/// taken for one that left, the form proved by commands no card ran.
+#[test]
+fn an_image_the_card_skipped_proves_no_form() {
+    let mut opened = Opened::new(PLACES);
+    let id = opened.id;
+    let texture = |opened: &Opened| CurrentTexture {
+        texture: target(&opened.device).0,
+        extent: WINDOW,
+        format: TextureFormat::Rgba8Unorm,
+    };
+    let cell = TextureCell::new(FirstEntry::WithoutContent);
+    cell.publish(Some(texture(&opened)));
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let output = builder.import_texture(
+        name_key("output"),
+        ImportedTexture::Current(cell.clone()),
+        Use::CopySource,
+        Use::CopySource,
+    );
+    let replaces = Replaces {
+        device: Arc::downgrade(&opened.device),
+        cell,
+        replaced: Mutex::new(Some(texture(&opened))),
+    };
+    clear_pass(&mut builder, "clear", output, Box::new(replaces));
+    opened.deposit_set(id, declared(builder));
+    opened.compile_once();
+    let (mut me, slot) = attached_with_slot(&opened.scheduler);
+    let form = opened.tried_at(slot);
+    let (outcome, image) = (opened.outcome(), opened.image());
+    let content = image
+        .content_slot(name_key("output"))
+        .unwrap_or_else(|| panic!("the import"));
+    run_once(&mut me, slot);
+    let end = outcome.last();
+    assert_eq!((end.form, end.lost), (form, Some(ImageLoss::Incomplete)));
+    assert_eq!((outcome.lost_images(), outcome.gives_up()), (0, false));
+    assert!(!image.holds_content(content), "nothing drawn to show");
+    run_once(&mut me, slot);
+    assert_eq!(outcome.last().lost, None, "the new texture");
+    assert!(image.holds_content(content));
 }

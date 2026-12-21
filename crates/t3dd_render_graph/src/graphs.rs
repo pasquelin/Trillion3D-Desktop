@@ -232,6 +232,20 @@ pub struct OutputFacts {
     pub forms_rejected: u64,
 }
 
+/// What `RenderGraphs::graph_before` answers.
+pub enum GraphBefore {
+    /// The form is rejected; a new graph of the one proved before it, to deposit in its place.
+    Graph(BoundGraph),
+    /// The form is rejected, and none was proved before it, or the memory took it back
+    /// (`RenderGraphs::trim`): the output fails, for its owner to open again.
+    NoFormBefore,
+    /// The form was rejected by a call before this one, which answered already: nothing is
+    /// rejected twice.
+    AlreadyRejected,
+    /// The form is not the one on trial: proved, let go or never in force. Nothing is rejected.
+    NotOnTrial,
+}
+
 /// Where the forms of an output stand (R5.6), as `render_graph.status` says it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TrialState {
@@ -558,8 +572,7 @@ pub(crate) struct Made {
 /// made again of the same form — its code taken, its ring resized, the form drawn again after a
 /// rejection — shares the objects and the heaps of the one before: they go with the last of them.
 struct HeldForm {
-    /// Its number, that `ImageEnd` says.
-    number: u64,
+    /// Its image, which has its number (`ImageEnd::form`).
     image: Arc<OutputImage>,
     made: Arc<Made>,
     /// Its own heaps, one set per region of the upload ring, when its arena is one per image in
@@ -1096,7 +1109,7 @@ impl RenderGraphs {
             last_compile_ns: output.flights.last_ns,
             last_fault: output.last_fault,
             trial: output.forms.state(),
-            lost_images: output.outcome.lost_images(),
+            lost_images: output.outcome.lost_images_ended(),
             forms_held: t3dd_base::saturated_u32(output.forms.iter().count()),
             forms_rejected: output.forms_rejected,
         })
@@ -1467,7 +1480,11 @@ impl RenderGraphs {
     /// `render_graph.unknown_output`.
     pub fn form_proved(&mut self, id: RenderOutputId, form: u64) -> Result<(), RenderGraphError> {
         let output = self.output_mut(id)?;
-        let Some(proved) = output.forms.trial.take_if(|held| held.number == form) else {
+        let Some(proved) = output
+            .forms
+            .trial
+            .take_if(|held| held.image.number() == form)
+        else {
             return Ok(());
         };
         if let Some(before) = output.forms.proved.replace(proved) {
@@ -1481,27 +1498,29 @@ impl RenderGraphs {
     /// of the form `form` on trial, whose images are lost (`OutputOutcome::gives_up`): `form` is
     /// rejected, said, held until the owner says the graph in force, and not compiled again of
     /// itself. The form proved keeps its objects and its binding; its graph alone is made again,
-    /// its tapes recorded once. `None` without a form proved before it, the memory having taken it
-    /// back included: the output fails, for its owner to open again. `None` too, nothing rejected,
-    /// when `form` is not the form on trial, or was rejected already: its owner reads its trial
-    /// (`TrialState::Waiting` until the graph given is answered) before it asks.
+    /// its tapes recorded once. The other answers give no graph, each for its own reason
+    /// (`GraphBefore`).
     ///
     /// # Errors
     ///
-    /// `render_graph.unknown_output`; what the card or the scheduler refused, by its code.
+    /// `render_graph.unknown_output`; what the card or the scheduler refused, by its code: `form`
+    /// stays rejected, and the output fails as without a form before.
     pub fn graph_before(
         &mut self,
         id: RenderOutputId,
         form: u64,
         compiler: &GraphCompiler,
-    ) -> Result<Option<BoundGraph>, RenderGraphError> {
+    ) -> Result<GraphBefore, RenderGraphError> {
         let slot = usize::try_from(id.slot).map_err(|_| RenderGraphError::UnknownOutput)?;
         let output = self.output_mut(id)?;
-        let answered = |held: &mut HeldForm| held.number == form && !held.rejected;
-        let Some(mut trial) = output.forms.trial.take_if(answered) else {
-            return Ok(None);
+        let tried = |held: &mut HeldForm| held.image.number() == form;
+        let Some(mut trial) = output.forms.trial.take_if(tried) else {
+            return Ok(GraphBefore::NotOnTrial);
         };
-        trial.rejected = true;
+        if core::mem::replace(&mut trial.rejected, true) {
+            output.forms.trial = Some(trial);
+            return Ok(GraphBefore::AlreadyRejected);
+        }
         let lost = output.outcome.lost_images();
         output.give_up(&trial, RenderGraphError::FormRejected { lost });
         output.forms_rejected += 1;
@@ -1519,7 +1538,7 @@ impl RenderGraphs {
         });
         ask_service(&self.service);
         let Some((form, takes_over)) = before else {
-            return Ok(None);
+            return Ok(GraphBefore::NoFormBefore);
         };
         let (mut held, graph) = self.image_again(
             slot,
@@ -1535,7 +1554,7 @@ impl RenderGraphs {
             output.let_go(unanswered);
         }
         self.drawn_again(id);
-        Ok(Some(graph))
+        Ok(GraphBefore::Graph(graph))
     }
 
     /// Says to the depot of the window of loading that the newest form of the output `id` is one
@@ -2664,7 +2683,6 @@ impl RenderGraphs {
         let graph = image_graph(compiler, &image, output.hooks.as_ref(), self.module)
             .map_err(|code| RenderGraphError::Refused { code })?;
         let held = HeldForm {
-            number,
             unused: vec![UnusedWatch::NotRecorded; image.form().passes.len()],
             image,
             made: Arc::clone(&old.made),
@@ -2835,7 +2853,6 @@ impl RenderGraphs {
         }
         output.rebound = generation;
         let held = HeldForm {
-            number,
             image,
             made: Arc::new(made),
             // The heaps of the device are its arena's, never the form's.

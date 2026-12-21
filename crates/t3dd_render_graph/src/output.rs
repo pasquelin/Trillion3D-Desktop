@@ -96,6 +96,10 @@ pub enum ImageLoss {
     /// A pass failed while the texture of a current import was replaced: the next image takes
     /// the new one.
     Retaken,
+    /// It went to its end, but the card refused it or skipped a command of it whose object was
+    /// destroyed after its recording: what it drew is not what its passes recorded. It proves no
+    /// form and blames none.
+    Incomplete,
     /// A pass at fault, on which what leaves the graph depends.
     PassFault,
     /// It began and nothing ended it: a node that failed.
@@ -104,7 +108,7 @@ pub enum ImageLoss {
 
 impl ImageLoss {
     /// Whether the loss counts against the form that drew the image: a fault of its passes or of
-    /// its nodes, never a reserve taken, a device that ends, nor a texture replaced meanwhile.
+    /// its nodes, never a reserve taken, a device that ends, nor an object gone meanwhile.
     pub const fn blames_the_form(self) -> bool {
         match self {
             Self::PassFault | Self::Interrupted => true,
@@ -112,7 +116,8 @@ impl ImageLoss {
             | Self::DeviceEnded
             | Self::TapesLost
             | Self::LendRefused
-            | Self::Retaken => false,
+            | Self::Retaken
+            | Self::Incomplete => false,
         }
     }
 }
@@ -200,36 +205,50 @@ impl OutputOutcome {
     /// How the last image ended, read once it returned; an image begun that nothing ended is
     /// `Interrupted`.
     pub fn last(&self) -> ImageEnd {
+        ImageEnd {
+            form: self.words.form.load(Ordering::Acquire),
+            lost: self.ended().unwrap_or(Some(ImageLoss::Interrupted)),
+        }
+    }
+
+    /// How the last image ended: why it was lost, `Some(None)` for one that left; `None` while
+    /// nothing ended it.
+    fn ended(&self) -> Option<Option<ImageLoss>> {
         let stage = ImageStage::from_byte(self.words.stage.load(Ordering::Acquire))
             .unwrap_or(ImageStage::NoImageYet);
-        let lost = match stage {
+        Some(match stage {
             ImageStage::NoImageYet => None,
-            ImageStage::Begun | ImageStage::Interrupted => Some(ImageLoss::Interrupted),
+            ImageStage::Begun => return None,
+            ImageStage::Interrupted => Some(ImageLoss::Interrupted),
             ImageStage::NoReserve => Some(ImageLoss::NoReserve),
             ImageStage::DeviceEnded => Some(ImageLoss::DeviceEnded),
             ImageStage::TapesLost => Some(ImageLoss::TapesLost),
             ImageStage::Retaken => Some(ImageLoss::Retaken),
             ImageStage::PassFault => Some(ImageLoss::PassFault),
             ImageStage::Gathered => match self.tapes.last() {
-                ImageTapesOutcome::TakenBack => None,
+                ImageTapesOutcome::TakenBack => {
+                    (!self.tapes.ran_whole()).then_some(ImageLoss::Incomplete)
+                }
                 ImageTapesOutcome::LendRefused => Some(ImageLoss::LendRefused),
                 ImageTapesOutcome::DeviceEnded => Some(ImageLoss::DeviceEnded),
                 ImageTapesOutcome::NoList => Some(ImageLoss::TapesLost),
-                ImageTapesOutcome::NoImageYet | ImageTapesOutcome::Lent => {
-                    Some(ImageLoss::Interrupted)
-                }
+                ImageTapesOutcome::NoImageYet | ImageTapesOutcome::Lent => return None,
             },
-        };
-        ImageEnd {
-            form: self.words.form.load(Ordering::Acquire),
-            lost,
-        }
+        })
     }
 
     /// The images its last form lost in a row for a cause that counts against it, the last one
     /// included: a passing loss neither counts nor ends the row, an image that left ends it.
     pub fn lost_images(&self) -> u32 {
-        Self::row(self.words.blamed.load(Ordering::Acquire), self.last())
+        self.row(self.last().lost)
+    }
+
+    /// `lost_images` read at any time, an image still being made left out: what the commands say.
+    pub(crate) fn lost_images_ended(&self) -> u32 {
+        self.ended().map_or_else(
+            || self.words.blamed.load(Ordering::Acquire),
+            |end| self.row(end),
+        )
     }
 
     /// Whether its last form lost as many images in a row as `render_graph.trial.lost_images`:
@@ -238,9 +257,10 @@ impl OutputOutcome {
         self.lost_images() >= self.words.bound.load(Ordering::Relaxed)
     }
 
-    /// The row of images lost once an image ended `end` after `before` others.
-    fn row(before: u32, end: ImageEnd) -> u32 {
-        match end.lost {
+    /// The row of images lost, the last one ended as `lost` says.
+    fn row(&self, lost: Option<ImageLoss>) -> u32 {
+        let before = self.words.blamed.load(Ordering::Acquire);
+        match lost {
             None => 0,
             Some(loss) if loss.blames_the_form() => before.saturating_add(1),
             Some(_) => before,
@@ -283,6 +303,11 @@ impl OutputOutcome {
         (before, image)
     }
 
+    /// Whether the last image, taken back by the card, was given to it whole; `true` before.
+    pub(crate) fn ran_whole(&self) -> bool {
+        self.tapes.last() != ImageTapesOutcome::TakenBack || self.tapes.ran_whole()
+    }
+
     /// Says the tapes of the image gathered.
     pub(crate) fn gathered(&self) {
         self.say(ImageStage::Gathered);
@@ -296,8 +321,10 @@ impl OutputOutcome {
             ImageLoss::TapesLost => ImageStage::TapesLost,
             ImageLoss::Retaken => ImageStage::Retaken,
             ImageLoss::PassFault => ImageStage::PassFault,
-            // A lend refused is said by its own node, never here.
-            ImageLoss::LendRefused | ImageLoss::Interrupted => ImageStage::Interrupted,
+            // Said by the nodes of the card, never here.
+            ImageLoss::LendRefused | ImageLoss::Incomplete | ImageLoss::Interrupted => {
+                ImageStage::Interrupted
+            }
         });
     }
 
@@ -333,7 +360,7 @@ mod tests {
             Some(loss) => outcome.lose(loss),
             None => {
                 outcome.gathered();
-                outcome.tapes().taken_back_for_tests();
+                outcome.tapes().taken_back_for_tests(true);
             }
         }
     }
@@ -368,5 +395,35 @@ mod tests {
         assert_eq!(outcome.lost_images(), 1);
         image(&outcome, 2, None);
         assert_eq!(outcome.lost_images(), 0);
+    }
+
+    /// An image the card did not run whole proves no form: it neither ends the row nor counts in
+    /// it. Fault seen failing: the image taken for one that left, a form at fault proved by it.
+    #[test]
+    fn an_incomplete_image_proves_and_blames_nothing() {
+        let outcome = OutputOutcome::new(2);
+        image(&outcome, 1, Some(ImageLoss::PassFault));
+        let _ = outcome.begin(1);
+        outcome.gathered();
+        outcome.tapes().taken_back_for_tests(false);
+        assert_eq!(outcome.last().lost, Some(ImageLoss::Incomplete));
+        assert_eq!(outcome.lost_images(), 1);
+        image(&outcome, 1, None);
+        assert_eq!((outcome.last().lost, outcome.lost_images()), (None, 0));
+    }
+
+    /// The commands read the row while an image is being made: that image is not lost yet. Fault
+    /// seen failing: an output that draws well said to have lost an image, read at a wrong time.
+    #[test]
+    fn an_image_being_made_is_not_said_lost() {
+        let outcome = OutputOutcome::new(2);
+        image(&outcome, 1, Some(ImageLoss::PassFault));
+        assert_eq!(outcome.lost_images_ended(), 1);
+        let _ = outcome.begin(1);
+        assert_eq!(outcome.lost_images_ended(), 1, "begun");
+        outcome.gathered();
+        assert_eq!(outcome.lost_images_ended(), 1, "gathered");
+        outcome.tapes().taken_back_for_tests(true);
+        assert_eq!(outcome.lost_images_ended(), 0);
     }
 }

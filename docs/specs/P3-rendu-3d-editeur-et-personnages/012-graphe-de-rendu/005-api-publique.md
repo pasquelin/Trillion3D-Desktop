@@ -226,16 +226,17 @@ impl OutputImage { pub fn content_slot(&self, import: NameKey) -> Option<Content
 pub struct OutputDesc { /* unchanged, and */ pub owner: ServiceRequester }
 #[derive(Clone)] pub struct OutputOutcome { /* shared by every form of one output */ }
 pub struct ImageEnd { pub form: u64, pub lost: Option<ImageLoss> }
-pub enum ImageLoss { NoReserve, DeviceEnded, TapesLost, LendRefused, Retaken, PassFault, Interrupted }
+pub enum ImageLoss { NoReserve, DeviceEnded, TapesLost, LendRefused, Retaken, Incomplete, PassFault, Interrupted }
 impl OutputOutcome { pub fn last(&self) -> ImageEnd; pub fn lost_images(&self) -> u32; }
 impl RenderGraphs {
     pub fn outcome_handle(&self, output: RenderOutputId) -> Result<OutputOutcome, RenderGraphError>;
     pub fn graph_in_force(&mut self, output: RenderOutputId) -> Result<(), RenderGraphError>;
     pub fn graph_refused(&mut self, output: RenderOutputId, code: ErrorCode) -> Result<(), RenderGraphError>;
     pub fn form_proved(&mut self, output: RenderOutputId, form: u64) -> Result<(), RenderGraphError>;
-    pub fn graph_before(&mut self, output: RenderOutputId, form: u64, compiler: &GraphCompiler) -> Result<Option<BoundGraph>, RenderGraphError>;
+    pub fn graph_before(&mut self, output: RenderOutputId, form: u64, compiler: &GraphCompiler) -> Result<GraphBefore, RenderGraphError>;
     pub fn set_period(&mut self, output: RenderOutputId, period: NanoDuration) -> Result<(), RenderGraphError>;
 }
+pub enum GraphBefore { Graph(BoundGraph), NoFormBefore, AlreadyRejected, NotOnTrial }
 // t3dd_gpu
 #[derive(Clone)] pub struct ImageTapesReport { /* the last ImageTapesOutcome, shared by the cases made with it */ }
 impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, report: &ImageTapesReport) -> Result<Self, GpuError>; }
@@ -274,9 +275,15 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    la fois, et l'échange attend son retour (F1.5) : aucun mot n'a deux écrivains. `take_for_new_image` qui ne
    rend rien se dit `DeviceEnded` si la porte est fermée, `TapesLost` sinon. Une perte est `Retaken` seulement si les
    deux conditions tiennent : (1) la passe qui échoue touche elle-même une cellule publiée de nouveau depuis la
-   lecture du plan ; (2) la couche graphique refuse un objet qui n'existe plus (`gpu.stale_handle`). Tout autre refus
+   lecture du plan ; (2) la couche graphique refuse un objet qui n'existe plus (`gpu.stale_handle`), ou détruit et
+   pas encore retiré (`gpu.use_after_destroy`) : pour la personne, c'est le même cas. Tout autre refus
    est `PassFault`, et une seule faute de cette sorte suffit dans l'image. Un producteur qui publie à chaque image
-   ne cache donc pas une forme fautive (essai `a_publication_at_each_image_never_hides_a_fault`)
+   ne cache donc pas une forme fautive (essai `a_publication_at_each_image_never_hides_a_fault`).
+   **Une image incomplète** (`Incomplete`) va à son terme, mais la carte n'a pas tout reçu : un objet a été détruit entre
+   l'enregistrement et l'encodage, et ses commandes sont sautées ; ou la carte a refusé l'image. Elle ne prouve pas la
+   forme et ne compte pas contre elle. L'image suivante enregistre tout, et `holds_content` répond faux : la fenêtre
+   garde son image. La reprise des bandes le lit dans `ImageTapesReport::ran_whole`, deux mots atomiques (essai
+   `an_image_the_card_skipped_proves_no_form`)
 
 **R5.5** **Le propriétaire est réveillé** (`OutputDesc::owner`) quand un graphe est prêt, quand une compilation est
    refusée, et quand une forme en place prend le code d'un dépôt. Avant, rien ne lui disait de revenir
@@ -289,7 +296,9 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    sont notés comme refusés. (d) `form_proved` : la forme d'avant est rendue ; un numéro qui n'est plus en
    vigueur ne fait rien. (e) `graph_before` : rend un graphe neuf de la dernière forme éprouvée (ses objets et
    sa liaison gardés, une case de bandes neuve, l'étape 12 seule, ses plages reprises par une coupure
-   d'alias), ou `None`. La forme rejetée est tenue jusqu'à la réponse, puis rendue ; ses mots ne se reposent
+   d'alias). Sans graphe, la réponse dit pourquoi : `NoFormBefore` (rejetée, aucune forme éprouvée avant elle : la
+   sortie échoue), `AlreadyRejected` (un appel d'avant l'a rejetée et a déjà répondu), `NotOnTrial` (ce numéro n'est
+   pas à l'essai : rien n'est rejeté). La forme rejetée est tenue jusqu'à la réponse, puis rendue ; ses mots ne se reposent
    que sur une contribution. Quatre formes au plus : l'éprouvée,
    celle à l'essai, celle en dépôt, celle qui est prête. Une forme tenue garde les tas de son réservoir, comme un
    passage (`in_passage`). Le retrait de mémoire (`memory.trim`, la pression) lâche la forme éprouvée : il n'y
@@ -336,10 +345,11 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    `lost_images` compte de suite `PassFault` et `Interrupted` ; une perte passagère ne compte pas et ne rompt
    pas la suite ; une image partie, ou une autre forme, la remet à zéro. `OutputOutcome::gives_up` compare ce
    compte à `render_graph.trial.lost_images` : le réglage a un seul lecteur. Un second `graph_before` pour la même
-   forme ne compte pas de second rejet et rend `None` : son appelant lit d'abord l'essai (`Waiting`). (g) *Numéro de forme* : chaque
+   forme ne compte pas de second rejet et rend `AlreadyRejected`. Une erreur de `graph_before` laisse la forme rejetée :
+   la sortie échoue. `render_graph.status` ne compte pas une image encore en cours. (g) *Numéro de forme* : chaque
    graphe fait en porte un, celui de `graph_before` et celui d'un code repris aussi. (h) *Un seul dépôt* :
    `take_ready_graph` rend `None` tant que ni `graph_in_force` ni `graph_refused` n'a répondu. (i) *Mots
    rejetés* : ils sont gardés jusqu'à la contribution suivante, tous, pour qu'une capacité qui change deux
    fois ne ramène pas une forme rejetée. (j) *Capacité sans borne* (R5.7) : `render_graph.status` montre le plus
-   grand nombre. (k) *Couche graphique* : `ImageTapesReport` gagne `begin_image` et `last` ; `ImageAccess`
+   grand nombre. (k) *Couche graphique* : `ImageTapesReport` gagne `begin_image`, `last` et `ran_whole` ; `ImageAccess`
    gagne `same_gate`, que R5.9 demande ; deux aides n'existent que sous l'option des essais

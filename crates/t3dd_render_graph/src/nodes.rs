@@ -548,7 +548,7 @@ impl OutputImage {
     /// Says the image played by a test left, as the nodes of the card do.
     #[cfg(test)]
     pub(crate) fn played_out(&self) {
-        self.outcome.tapes().taken_back_for_tests();
+        self.outcome.tapes().taken_back_for_tests(true);
     }
 
     /// The neutral objects its refusals and its lost imports give.
@@ -648,8 +648,13 @@ impl OutputImage {
     /// Whether the import `slot` holds its content once the image being made ran: its last
     /// writer recorded, took its tape back, or was skipped because nothing changed. A writer
     /// switched off or not due leaves the word to the one before it; an import no pass writes at
-    /// this image holds none. Read by the nodes after the plan: one atomic load per writer.
+    /// this image holds none, nor does any once the card did not run the image whole
+    /// (`ImageLoss::Incomplete`), which the nodes after the taking back read. Read by the nodes
+    /// after the plan: one atomic load per writer, two for the card.
     pub fn holds_content(&self, slot: ContentSlot) -> bool {
+        if !self.outcome.ran_whole() {
+            return false;
+        }
         let positions = self
             .writers
             .imports
@@ -1161,11 +1166,15 @@ impl OutputImage {
     }
 
     /// Whether the pass at `position` failed by `code` for a texture replaced during the image
-    /// alone: the card says the object gone, and the pass itself touches a current import
-    /// published again since the plan read it. Any other fault is its own, whatever its owner
+    /// alone: the card says the object gone, or destroyed and not retired yet, and the pass
+    /// itself touches a current import published again since the plan read it. Any other fault is its own, whatever its owner
     /// publishes meanwhile.
     fn failed_for_a_replacement(&self, position: usize, code: ErrorCode) -> bool {
-        code == t3dd_gpu::codes::STALE_HANDLE
+        let gone = [
+            t3dd_gpu::codes::STALE_HANDLE,
+            t3dd_gpu::codes::USE_AFTER_DESTROY,
+        ];
+        gone.contains(&code)
             && self
                 .form
                 .uses_at(position)
