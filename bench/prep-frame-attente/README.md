@@ -125,6 +125,7 @@ annulée n'entre dans leur latence. B2 garde `recv_timeout`, que la demande impo
 | `thread-priority` | 3.1.1 | `timed/`, sous Unix seulement (les classes `fifo` et `round-robin` : `set_thread_priority_and_policy`, `thread_schedule_policy_param`) | MIT ; `bitflags` 2.13.2, `cfg-if` 1.0.5, `log` 0.4.35 (MIT OR Apache-2.0), `rustversion` 1.0.23 (MIT OR Apache-2.0), `libc` ; la version du moteur |
 | `dispatch2` | 0.3.1 | `timed/`, sous les systèmes d'Apple seulement (W5 : `DispatchSemaphore::new`, `wait`), sans ses options par défaut, avec `std` | Zlib OR Apache-2.0 OR MIT ; la version du `Cargo.lock` du moteur (DEC-249) |
 | `bench-runner` | `bench/shared/` | la commande ; `timed/`, pour la règle du bruit et le pas de l'horloge (`noise_gap`, `clock_step_ns`) | celle du dépôt |
+| `t3dd_apple_process_energy` | `crates/t3dd_apple_process_energy/` | `timed/`, sous les systèmes d'Apple seulement (B8 : l'énergie du processus, `process_energy_nj`) ; crate-frontière du moteur, `libc` 0.2.191 | celle du dépôt ; `libc` : MIT OR Apache-2.0 |
 
 Les paquets du registre sont épinglés (`=`), aux versions de `bench/prep-ecs/loops/`, et toute la chaîne figée par les deux
 `Cargo.lock` ; `cargo deny check bans licenses sources` passe sur les deux projets
@@ -956,18 +957,32 @@ Avec 10⁵ attentes partout et en une seule passe, chaque commande prendrait env
 | `T3DD_PREP_FRAME_A_DEADLINES_NS` | les cinq de la règle, de 1 à 33,3 ms | aussi 0,5 et 100 ms | 0,5 et 100 ms sont hors de la fenêtre de la règle |
 | `T3DD_PREP_FRAME_A_GRID_SECONDS` | `34` | `60` | une grille de 34 s fait 1 020 attentes à 30 Hz, la cadence la plus lente, au-dessus des 1 000 du p99,9 (30 s n'en ferait que 900, et le p99,9 à 30 Hz serait `null`) ; 60 s porterait les 60 min de grilles par charge à 1 h 45 |
 
+**L'énergie par image (B8).** La spec 380 la demande sans droits d'administrateur (choix du
+mainteneur du 2026-12-21). Le programme mesuré lit l'énergie de son propre processus avant et
+après chaque passage d'une série, et en fait la somme. Il la divise par les attentes de la série :
+une attente est une image. Aux échéances relatives, une série tourne par tranches qui alternent
+avec les autres séries ; chaque tranche est encadrée de ses deux lectures. Une grille est encadrée
+en une fois.
+
+- Sous les systèmes d'Apple, la lecture passe par la crate-frontière `t3dd_apple_process_energy` :
+  `proc_pid_rusage` dans sa version 6, champ `ri_energy_nj`, l'énergie du processus comptée par le
+  système, en nanojoules. Aucune crate sûre ne la donne (recherche du 2026-12-21) :
+  `libproc` 0.15.0 (MIT) s'arrête à la version 4, dont `ri_billed_energy` n'est pas l'énergie
+  du processus lui-même ; `darwin-libproc` 0.2.0 n'est plus maintenue depuis 2020 et s'arrête
+  aussi avant la version 6 ; `macpow` 0.3.0 (MIT) lit `ri_energy_nj` dans une fonction privée, et
+  sa fonction publique parcourt tous les processus. Le dossier de l'`unsafe` est dans la
+  documentation de la crate (DEC-083, DEC-086).
+- Hors des systèmes d'Apple, la série dit « not measured here » avec sa raison (DEC-148).
+- Le système refuse la version 6 : la série dit « not measured » avec sa raison. Une seule
+  lecture manquée suffit : la série ne publie jamais l'énergie d'une partie de ses attentes.
+- L'énergie est celle du processus entier : le thread qui attend, le thread principal, et sous
+  charge les threads de charge. A-repos donne donc l'énergie de l'attente presque seule.
+
 **Ce que la mesure ne mesure pas, et pourquoi.**
 
-- **L'énergie par image** (B8), **pas encore** : la spec 380 la demande sans droits
-  d'administrateur, par l'énergie du processus du banc (sous macOS, `proc_pid_rusage`, champ
-  `ri_energy_nj` de `rusage_info_v6`). Aucune crate sûre ne la donne (recherche du 2026-12-21) :
-  `libproc` 0.15.0 (MIT) s'arrête à `rusage_info_v4`, dont `ri_billed_energy` n'est pas l'énergie
-  du processus lui-même ; `darwin-libproc` 0.2.0 n'est plus maintenue depuis 2020 et s'arrête
-  aussi avant la v6 ; `macpow` 0.3.0 (MIT) lit `ri_energy_nj`, mais c'est un moniteur en terminal
-  qui parcourt tous les processus, sans fonction pour un seul. La lecture passe donc par la
-  crate-frontière de la plateforme, avec le dossier de l'`unsafe`, écrite et inscrite par
-  l'agent qui conduit (DEC-086). Hors de macOS, la lecture n'est pas écrite ici (DEC-148). En
-  attendant, la part d'un cœur du thread qui attend est publiée (`cpu_share_of_a_core`).
+- **L'énergie d'un seul thread** : le système compte l'énergie du processus, pas celle d'un
+  thread. Sous charge, l'énergie par image de B8 comprend celle des threads de charge ; seule la
+  charge A-repos donne l'énergie de l'attente presque seule (« L'énergie par image (B8) »).
 - **A3** (minuterie stricte de la bibliothèque de répartition) et **A4** (politique de thread à
   contrainte de temps d'Apple) : elles demandent un `unsafe`. Elles passent au banc seulement par
   la crate-frontière du lot `frame-attente-frontiere`, et seulement si A1, A2, A2' et A4' manquent
@@ -1006,6 +1021,9 @@ depuis eux, l'inverse est faux.
 | `under_sampled_for_p99_9` (A) | oui/non | moins de 1 000 attentes : le p99,9 de la série est `null` |
 | `calls` (A) | nombre | appels qui dorment |
 | `cpu_share_of_a_core` (A) | part | temps CPU du thread qui attend ÷ temps écoulé de la série |
+| `process_energy_nj` (A, B8) | nJ | somme, sur chaque passage de la série, de l'énergie du processus lue après moins celle lue avant (`ri_energy_nj`, systèmes d'Apple) ; `null` quand une lecture manque |
+| `energy_nj_per_frame` (A, B8) | nJ | `process_energy_nj` ÷ attentes de la série (une attente, une image) ; `null` quand l'énergie n'est pas lue |
+| `energy_not_measured` (A, B8) | texte | `null` quand l'énergie est lue ; sinon la raison : hors des systèmes d'Apple, ou version 6 refusée par le système |
 | `spin_share` (A, W3) | part | temps passé à tourner ÷ temps écoulé de la série |
 | `missed_deadlines`, `drift` (A, grille) | nombre, ns | échéances dont le retard atteint ou dépasse un pas ; premier et dernier dixièmes (médiane, écart interquartile, verdict), pente en ns par seconde |
 | `position_at_this_rate`, `thermal_pressure_level_before`, `_after` (A, grille) | rang, niveau | place de la forme dans l'ordre de sa cadence ; pression thermique avant et après sa grille (0 : nominale) |

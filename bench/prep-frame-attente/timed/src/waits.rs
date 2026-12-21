@@ -11,6 +11,7 @@
 //! hotter machine shows it.
 
 use crate::drift::{DELAYS_GROW, DELAYS_SHRINK};
+use crate::energy;
 use crate::fields;
 use crate::stats;
 use crate::{class, load, thread_cpu};
@@ -189,6 +190,9 @@ struct Series {
     tally: Tally,
     cpu: Duration,
     wall: Duration,
+    /// The energy of the process over the runs of the series' waits, in nanojoules (B8); none as
+    /// soon as one reading is missing (`energy.rs`).
+    energy_nj: Option<u64>,
 }
 
 impl Series {
@@ -201,6 +205,7 @@ impl Series {
             },
             cpu: Duration::ZERO,
             wall: Duration::ZERO,
+            energy_nj: Some(0),
         }
     }
 
@@ -226,6 +231,9 @@ impl Series {
             "thread_cpu_ns": whole_nanos(self.cpu),
             "wall_ns": whole_nanos(self.wall),
             fields::CPU_SHARE_OF_A_CORE: if wall > 0.0 { self.cpu.as_secs_f64() / wall } else { 0.0 },
+            "process_energy_nj": self.energy_nj,
+            "energy_nj_per_frame": energy::per_frame(self.energy_nj, self.lateness.len()),
+            "energy_not_measured": if self.energy_nj.is_some() { Value::Null } else { json!(energy::NOT_MEASURED) },
             "spin_share": if spins && wall > 0.0 { json!(self.tally.spin.as_secs_f64() / wall) } else { Value::Null },
         });
         if let (Some(out), Value::Object(more)) = (out.as_object_mut(), more) {
@@ -470,6 +478,7 @@ fn relative_chunk(
     waits: usize,
     woken: &AtomicBool,
 ) -> Result<Series, String> {
+    let energy_before = energy::process_nj();
     let cpu = thread_cpu()?;
     let start = Instant::now();
     for _ in 0..waits {
@@ -480,6 +489,7 @@ fn relative_chunk(
     }
     s.wall += start.elapsed();
     s.cpu += thread_cpu()?.saturating_sub(cpu);
+    s.energy_nj = energy::added(s.energy_nj, energy_before, energy::process_nj());
     Ok(s)
 }
 
@@ -504,6 +514,7 @@ fn grid_series(
     let step = Duration::from_nanos(grid_offset_ns(1, hz));
     warm_up(form, step, warmup_waits, woken)?;
     let mut s = Series::new(capacity);
+    let energy_before = energy::process_nj();
     let cpu = thread_cpu()?;
     let t0 = Instant::now();
     for n in 1..=steps {
@@ -514,6 +525,7 @@ fn grid_series(
     }
     s.wall = t0.elapsed();
     s.cpu = thread_cpu()?.saturating_sub(cpu);
+    s.energy_nj = energy::added(s.energy_nj, energy_before, energy::process_nj());
     Ok(s)
 }
 
@@ -817,6 +829,39 @@ mod tests {
             let deadline = Instant::now() + Duration::from_micros(300);
             let back = wait(f, deadline, &woken, &mut tally);
             assert!(back >= deadline, "{id}");
+        }
+    }
+
+    /// A series publishes the energy of the process over its waits and its energy per frame (B8):
+    /// read on the Apple systems, said not measured elsewhere.
+    #[test]
+    fn a_series_publishes_its_energy_per_frame() {
+        let woken = AtomicBool::new(false);
+        let waits = 4;
+        let s = relative_chunk(
+            Series::new(waits),
+            Form::Park,
+            Duration::from_micros(200),
+            waits,
+            &woken,
+        );
+        let Ok(s) = s else {
+            panic!("the waits run: {s:?}", s = s.err());
+        };
+        let (out, _) = s.finish("W1", Form::Park, 1, json!({}));
+        let apple = cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "visionos"
+        ));
+        if apple {
+            assert!(out["process_energy_nj"].is_u64(), "{out}");
+            assert!(out["energy_nj_per_frame"].is_f64(), "{out}");
+            assert_eq!(out["energy_not_measured"], Value::Null, "{out}");
+        } else {
+            assert_eq!(out["energy_nj_per_frame"], Value::Null, "{out}");
+            assert_eq!(out["energy_not_measured"], json!(energy::NOT_MEASURED));
         }
     }
 

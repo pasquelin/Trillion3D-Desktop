@@ -15,6 +15,7 @@
 
 mod class;
 mod drift;
+mod energy;
 mod fields;
 mod load;
 mod memory;
