@@ -36,6 +36,9 @@ enum Form {
     ParkThenSpin { margin: Duration },
     /// W4: `spin_sleep`, with the default sleeper or another spin strategy.
     SpinSleep(SpinSleeper),
+    /// W5: a wait on a semaphore of the dispatch library of Apple, with what is left as its
+    /// deadline; another thread wakes it by a signal (`002-boucle-d-image` A22.7, way A2').
+    Semaphore,
 }
 
 /// A form by its name: `W1`, `W2`, `W3-<margin in µs>`, `W4-default`, `W4-spin-hint`.
@@ -46,6 +49,11 @@ fn form(id: &str) -> Result<Form, String> {
         fields::W4_DEFAULT => Ok(Form::SpinSleep(SpinSleeper::default())),
         fields::W4_SPIN_HINT => Ok(Form::SpinSleep(
             SpinSleeper::default().with_spin_strategy(SpinStrategy::SpinLoopHint),
+        )),
+        fields::W5 if semaphore::EXISTS => Ok(Form::Semaphore),
+        fields::W5 => Err(format!(
+            "the form {} waits on the dispatch library of Apple: not on this system",
+            fields::W5
         )),
         _ => {
             let margin_us: u64 = id
@@ -96,6 +104,7 @@ fn wait(form: Form, deadline: Instant, woken: &AtomicBool, tally: &mut Tally) ->
         Form::SpinSleep(sleeper) => until(deadline, tally, |target, _| {
             sleeper.sleep_until(target);
         }),
+        Form::Semaphore => until(deadline, tally, |_, left| semaphore::wait(left)),
         Form::ParkThenSpin { margin } => {
             let parked_until = deadline.checked_sub(margin).unwrap_or(deadline);
             let start = until(parked_until, tally, |_, left| thread::park_timeout(left));
@@ -108,6 +117,43 @@ fn wait(form: Form, deadline: Instant, woken: &AtomicBool, tally: &mut Tally) ->
             now
         }
     }
+}
+
+/// W5: the semaphore of the calling thread, made at its first wait (the warm-up, before any wait
+/// is timed), never signalled here: each wait ends at its deadline, as W1 does when nobody wakes
+/// it. A time left that the library cannot write (past `i64::MAX` ns) waits for no time, and the
+/// rule of the early returns waits again.
+#[cfg(target_vendor = "apple")]
+mod semaphore {
+    use dispatch2::{DispatchRetained, DispatchSemaphore, DispatchTime};
+    use std::time::Duration;
+
+    /// The form exists on this system.
+    pub const EXISTS: bool = true;
+
+    thread_local! {
+        static SEMAPHORE: DispatchRetained<DispatchSemaphore> = DispatchSemaphore::new(0);
+    }
+
+    /// Waits on the semaphore of the calling thread for at most `left`.
+    pub fn wait(left: Duration) {
+        let deadline = DispatchTime::try_from(left).unwrap_or(DispatchTime::NOW);
+        // The plain wait of the library: a signal, which nobody sends here, would be taken and
+        // kept, as a wake is; its answer (zero for a signal) is not read, the clock is.
+        SEMAPHORE.with(|semaphore| semaphore.wait(deadline));
+    }
+}
+
+/// W5 outside Apple's systems: the form is refused when the settings are read.
+#[cfg(not(target_vendor = "apple"))]
+mod semaphore {
+    use std::time::Duration;
+
+    /// The form does not exist on this system.
+    pub const EXISTS: bool = false;
+
+    /// Never called: the form is refused first.
+    pub fn wait(_left: Duration) {}
 }
 
 /// One form's series at one deadline.
@@ -166,6 +212,10 @@ impl Series {
 struct Params {
     load: String,
     load_threads: u64,
+    /// The classes of the load threads, taken in turn: load thread k takes the class k modulo
+    /// their count (`unset` alone by default; `critical`, the class of the conductor of the
+    /// engine; several, a mixed load).
+    load_classes: Vec<String>,
     /// The classes of the waiting threads, one thread each: `unset` (none posed), `critical`.
     conductor_classes: Vec<String>,
     forms: Vec<(String, Form)>,
@@ -193,6 +243,7 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
     let p = Params {
         load: r.text(fields::LOAD)?.to_owned(),
         load_threads: r.whole(fields::LOAD_THREADS)?,
+        load_classes: r.texts(fields::LOAD_CLASSES)?,
         conductor_classes: r.texts(fields::CONDUCTOR_CLASSES)?,
         forms,
         deadlines_ns: r.wholes(fields::DEADLINES_NS)?,
@@ -207,8 +258,13 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
         tick_changes: r.whole(fields::TICK_CHANGES)?,
         seed: r.whole(fields::SEED)?,
     };
-    if p.forms.is_empty() || p.round_waits == 0 || p.waits == 0 || p.conductor_classes.is_empty() {
-        return Err("part A needs forms, classes, waits and round waits".into());
+    if p.forms.is_empty()
+        || p.round_waits == 0
+        || p.waits == 0
+        || p.conductor_classes.is_empty()
+        || p.load_classes.is_empty()
+    {
+        return Err("part A needs forms, classes, load classes, waits and round waits".into());
     }
     if p.deadlines_ns.contains(&0) || p.grid_hz.contains(&0) {
         return Err("a deadline or a grid rate of zero".into());
@@ -270,8 +326,15 @@ impl<'a> Waiter<'a> {
     }
 }
 
-/// Part A under one load: the waiting threads of the classes, born before the load threads;
-/// the relative deadlines, then the grids.
+/// The class of load thread `k` among `classes`, taken in turn; `None` when there is none.
+fn load_class(k: u64, classes: &[String]) -> Option<&str> {
+    let count = u64::try_from(classes.len()).ok().filter(|&n| n > 0)?;
+    // Under the count of `classes`, a usize: the remainder fits.
+    classes.get((k % count) as usize).map(String::as_str)
+}
+
+/// Part A under one load: the waiting threads of the classes, born before the load threads, each
+/// load thread in its class (`load_class`); the relative deadlines, then the grids.
 pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let p = params(r)?;
     let tick = bench_runner::clock_step_ns(p.tick_changes);
@@ -279,6 +342,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let stop = AtomicBool::new(false);
     let mut rng = SplitMix64::new(p.seed);
     let (mut series, mut raw, mut born) = (Vec::new(), Vec::new(), Vec::new());
+    let mut load_classes_born = Vec::new();
     let outcome = thread::scope(|scope| {
         let waiters = p
             .conductor_classes
@@ -289,10 +353,34 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
             .iter()
             .map(|w| json!({ fields::CLASS: w.class, fields::BORN: w.born }))
             .collect();
+        let (say_born, load_born) = mpsc::channel();
         for k in 0..p.load_threads {
-            let stop = &stop;
-            scope.spawn(move || load::until(stop, p.seed.wrapping_add(k)));
+            let (stop, say_born) = (&stop, say_born.clone());
+            let class = load_class(k, &p.load_classes).ok_or("a load thread with no class")?;
+            scope.spawn(move || {
+                let posed = class::pose_at_birth(class);
+                let refused = posed.is_err();
+                // The launch stops on a refusal: this thread computes nothing then.
+                if say_born
+                    .send(posed.map(|b| json!({ fields::CLASS: class, fields::BORN: b })))
+                    .is_err()
+                    || refused
+                {
+                    return 0;
+                }
+                load::until(stop, p.seed.wrapping_add(k))
+            });
         }
+        drop(say_born);
+        let loads_born = load_born.iter().collect::<Result<Vec<_>, _>>();
+        let loads_born = match loads_born {
+            Ok(born) => born,
+            Err(e) => {
+                stop.store(true, Ordering::Relaxed);
+                return Err(e);
+            }
+        };
+        load_classes_born = loads_born;
         thread::sleep(Duration::from_millis(p.settle_ms));
         let measured = measure(&p, &waiters, &woken, tick, &mut rng, &mut series, &mut raw);
         stop.store(true, Ordering::Relaxed);
@@ -305,6 +393,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
         json!({
             fields::LOAD: p.load,
             fields::LOAD_THREADS: p.load_threads,
+            fields::LOAD_CLASSES: load_classes_born,
             fields::CONDUCTOR_CLASSES: born,
             "class_alternation": "relative deadlines: each form runs a round in each class in turn, the class that goes first turning at every round (A-B, B-A, A-B...), from a first class drawn from the seed for the series (first_class); grids: each form runs its whole grid in each class in turn, the class that goes first drawn from the seed once for the launch, then moved on by the index of the form (in the setting, not in the shuffled order it runs in) and by the rate, so that every form alternates from one rate to the next (first_class); a pair of grids not run under the same thermal pressure is given no verdict",
             fields::CLOCK_TICK_NS: tick,
@@ -586,7 +675,47 @@ mod tests {
             matches!(form("W4-spin-hint"), Ok(Form::SpinSleep(s)) if s.spin_strategy() == SpinStrategy::SpinLoopHint)
         );
         assert!(form("W3-").is_err());
-        assert!(form("W5").is_err());
+        assert_eq!(
+            matches!(form("W5"), Ok(Form::Semaphore)),
+            cfg!(target_vendor = "apple")
+        );
+        assert!(form("W6").is_err());
+    }
+
+    /// W5 waits on its semaphore until its deadline, never before it, by at least one call.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn the_semaphore_waits_until_its_deadline() {
+        let woken = AtomicBool::new(false);
+        let mut tally = Tally::default();
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(2);
+        let back = wait(Form::Semaphore, deadline, &woken, &mut tally);
+        assert!(back >= deadline);
+        assert!(tally.calls >= 1);
+        // A second wait on the same thread reuses its semaphore, and waits again.
+        let again = back + Duration::from_millis(1);
+        assert!(wait(Form::Semaphore, again, &woken, &mut tally) >= again);
+    }
+
+    /// The load threads take the classes in turn: one class for all, or a mixed load.
+    #[test]
+    fn the_load_threads_take_their_classes_in_turn() {
+        let classes = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
+        let one = classes(&["critical"]);
+        assert!((0..4).all(|k| load_class(k, &one) == Some("critical")));
+        let mixed = classes(&["unset", "critical"]);
+        let taken: Vec<_> = (0..4).map(|k| load_class(k, &mixed)).collect();
+        assert_eq!(
+            taken,
+            [
+                Some("unset"),
+                Some("critical"),
+                Some("unset"),
+                Some("critical")
+            ]
+        );
+        assert_eq!(load_class(0, &[]), None);
     }
 
     /// The class that goes first turns at every round: A-B, B-A, A-B.

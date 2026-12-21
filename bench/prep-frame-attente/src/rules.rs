@@ -158,6 +158,64 @@ fn no_accumulation(s: &Value) -> Option<bool> {
         .map(|v| v != DELAYS_GROW)
 }
 
+/// The budget of Q-W1 read on every form (`002-boucle-d-image` A22.6 and A22.7), as published.
+const BUDGET_RULE: &str = "the budget of Q-W1 read on every form of the class (002-boucle-d-image A22.6, A22.7): on A-repos and A-charge, p99 <= 250 us and p99.9 <= 1 ms for every deadline of 1 to 33 ms (relative and grid), no accumulation on the grids, and at most 2 % of a core at the step rate (the grid at that rate, the higher of the two loads); every deadline and grid of the rule needed, else not measured unless a known figure misses; the form that holds it at the least cost becomes the default (lot frame-attente-precise); none: the question goes to the maintainer";
+
+/// The budget of Q-W1 on the series `series` of form `id` (in the window, on the loads of the
+/// rule), `all` the series of every load: its worst 95th, 99th and 99.9th percentiles, what it
+/// lacks, each gate, and whether it holds.
+fn budget(all: &[(&str, &Value)], series: &[(&str, &Value)], id: &str, step_rate: u64) -> Value {
+    let at_most =
+        |s: &Value, key: &str, limit: f64| f(&s[fields::LATENESS_NS][key]).map(|v| v <= limit);
+    let lacks = missing(all, id);
+    let gate = |key: &str, limit: f64| {
+        all_known(
+            series
+                .iter()
+                .map(|(_, s)| at_most(s, key, limit))
+                .chain([lacks.is_empty().then_some(true)]),
+        )
+    };
+    let (p99, p99_9) = (
+        gate(fields::P99, W1_P99_NS),
+        gate(fields::P99_9, W1_P99_9_NS),
+    );
+    let drift = all_known(
+        series
+            .iter()
+            .map(|(_, s)| no_accumulation(s))
+            .chain([lacks.is_empty().then_some(true)]),
+    );
+    // The grid at the step rate, on both loads; unknown when it was not run on one.
+    let cost = Q_W1_LOADS
+        .iter()
+        .map(|load| {
+            all.iter()
+                .find(|(l, x)| {
+                    l == load
+                        && x[fields::FORM] == id
+                        && x[fields::GRID_HZ].as_u64() == Some(step_rate)
+                })
+                .and_then(|(_, x)| f(&x[fields::CPU_SHARE_OF_A_CORE]))
+        })
+        .collect::<Option<Vec<f64>>>()
+        .and_then(|c| c.into_iter().reduce(f64::max));
+    let cost_holds = cost.map(|c| c <= W3_CPU_SHARE);
+    json!({
+        fields::FORM: id,
+        "worst_p95": worst(series, fields::P95),
+        "worst_p99": worst(series, fields::P99),
+        "worst_p99_9": worst(series, fields::P99_9),
+        "missing": lacks,
+        "p99_at_most_250_us": p99,
+        "p99_9_at_most_1_ms": p99_9,
+        "no_accumulation": drift,
+        "cpu_share_of_a_core_at_step_rate": cost,
+        "cpu_at_most_2_percent": cost_holds,
+        "holds": all_known([p99, p99_9, drift, cost_holds]),
+    })
+}
+
 fn q_w1(s: &Settings, a: &[Value]) -> Value {
     let all = a_series(a);
     let read: Vec<(&str, &Value)> = all
@@ -247,6 +305,16 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             (holds, row)
         })
         .collect();
+    let mut ids: Vec<&str> = read
+        .iter()
+        .filter_map(|(_, s)| s[fields::FORM].as_str())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let budget_by_form: Vec<Value> = ids
+        .into_iter()
+        .map(|id| budget(&all, &of(id), id, s.steps_per_second))
+        .collect();
     // The smallest margin that meets the rule, once every smaller one is known to miss it;
     // `None` (not measured) when a smaller one is unknown, when a smaller margin of the rule was
     // not run (every margin of the rule, when none run meets it), or when no margin was run.
@@ -289,11 +357,11 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             "W1 misses the rule; whether a W3 margin meets it is not measured (a deadline, the grid at the step rate or a figure is missing for a margin)".to_owned()
         }
         (Some(false), Some(None)) => {
-            "W1 misses the rule and no W3 margin meets it: W1 all the same, its precision written as a limit".to_owned()
+            "W1 misses the rule and no W3 margin meets it: an open defect, not a limit (002-boucle-d-image A22.6); budget_by_form says which form of this class holds the budget; none: the question goes to the maintainer, with the figures".to_owned()
         }
     };
     json!({
-        "rule": "W1 if, on A-repos and A-charge, p99 <= 250 us and p99.9 <= 1 ms for every deadline of 1 to 33 ms (relative and grid), and no accumulation on the grids; otherwise W3 with the smallest margin giving p99 <= 50 us, if its CPU cost at the step rate stays <= 2 % of a core; otherwise W1 all the same",
+        "rule": "W1 if, on A-repos and A-charge, p99 <= 250 us and p99.9 <= 1 ms for every deadline of 1 to 33 ms (relative and grid), and no accumulation on the grids; otherwise W3 with the smallest margin giving p99 <= 50 us, if its CPU cost at the step rate stays <= 2 % of a core; otherwise an open defect, not a limit: every form is read against the budget (budget_by_form), the one that holds it at the least cost becomes the default, and with none the question goes to the maintainer",
         "deadlines_of_the_rule": { "relative_ns": RULE_RELATIVE_NS, fields::GRID_HZ: RULE_GRID_HZ },
         "loads_read": Q_W1_LOADS
             .iter()
@@ -310,6 +378,8 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             "holds": w1_holds,
         },
         "w3": w3.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+        "budget_rule": BUDGET_RULE,
+        "budget_by_form": budget_by_form,
         "w3_margins_of_the_rule_us": RULE_MARGINS_US,
         "w3_margins_of_the_rule_not_run": not_run,
         "smallest_w3_meeting_the_rule": smallest.flatten(),
@@ -1014,6 +1084,7 @@ mod tests {
         Settings {
             parts: vec![],
             conductor_classes: vec!["unset"],
+            load_classes: vec!["unset"],
             seed: 0,
             steps_per_second: 120,
             images_per_second: 120,
@@ -1623,6 +1694,78 @@ mod tests {
                 .as_str()
                 .is_some_and(|r| r.contains("no W3 margin was run"))
         );
+    }
+
+    /// The budget of Q-W1 is read on every form of the class: W1 misses it, W5 holds it, a W3
+    /// margin that costs too much misses it, a form that lacks a grid is not measured; when no
+    /// margin meets the rule, the reading says an open defect, never a limit.
+    #[test]
+    fn the_budget_is_read_on_every_form() {
+        let a = both_loads(|| {
+            let mut s = every("W1", 300_000.0, 1.0, 0.001, "no accumulation");
+            s.extend(every("W5", 100_000.0, 900_000.0, 0.001, "no accumulation"));
+            s.extend(every(
+                "W3-25",
+                100_000.0,
+                900_000.0,
+                0.05,
+                "no accumulation",
+            ));
+            for p in RULE_MARGINS_US.into_iter().skip(1) {
+                s.extend(every(
+                    &format!("W3-{p}"),
+                    60_000.0,
+                    900_000.0,
+                    0.001,
+                    "no accumulation",
+                ));
+            }
+            s.extend(
+                every("W2", 100_000.0, 900_000.0, 0.001, "no accumulation")
+                    .into_iter()
+                    .skip(1),
+            );
+            s
+        });
+        let read = q_w1(&settings(), &a);
+        let of = |form: &str| {
+            read["budget_by_form"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|r| r["form"] == form))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        assert_eq!(of("W1")["holds"], json!(false), "{read}");
+        assert_eq!(of("W1")["p99_at_most_250_us"], json!(false));
+        assert_eq!(of("W5")["holds"], json!(true), "{}", of("W5"));
+        assert_eq!(of("W5")["worst_p99"]["ns"], json!(100_000.0));
+        assert_eq!(of("W3-25")["cpu_at_most_2_percent"], json!(false));
+        assert_eq!(of("W3-25")["holds"], json!(false));
+        assert_eq!(of("W2")["holds"], json!(null), "{}", of("W2"));
+        assert!(
+            read["budget_rule"]
+                .as_str()
+                .is_some_and(|r| r.contains("maintainer"))
+        );
+        let none = q_w1(
+            &settings(),
+            &both_loads(|| {
+                let mut s = every("W1", 300_000.0, 1.0, 0.001, "no accumulation");
+                for p in RULE_MARGINS_US {
+                    s.extend(every(
+                        &format!("W3-{p}"),
+                        60_000.0,
+                        1.0,
+                        0.001,
+                        "no accumulation",
+                    ));
+                }
+                s
+            }),
+        );
+        let reading = none["reading"].as_str().unwrap_or("");
+        assert!(reading.contains("an open defect, not a limit"), "{reading}");
+        assert!(!reading.contains("written as a limit"), "{reading}");
     }
 
     #[test]

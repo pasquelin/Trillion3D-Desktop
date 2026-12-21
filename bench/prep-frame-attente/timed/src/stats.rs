@@ -4,10 +4,10 @@
 //! `clock_step_ns`).
 
 use crate::fields;
-use bench_runner::{P90, P99, P999, mean, quantile, quartiles};
+use bench_runner::{P90, P95, P99, P999, mean, quantile, quartiles};
 use serde_json::{Value, json};
 
-/// The summary of durations in nanoseconds: count, mean, p50, p90, p99, p99.9, maximum, and
+/// The summary of durations in nanoseconds: count, mean, p50, p90, p95, p99, p99.9, maximum, and
 /// the quartiles. The samples are sorted in place.
 pub fn durations(samples: &mut [u64]) -> Value {
     samples.sort_unstable();
@@ -25,6 +25,7 @@ pub fn summary(sorted: &[f64]) -> Value {
         "mean": mean(sorted),
         fields::P50: p50,
         "p90": q(P90),
+        fields::P95: q(P95),
         fields::P99: q(P99),
         fields::P99_9: q(P999),
         "max": sorted.last().copied().unwrap_or(f64::NAN),
@@ -70,9 +71,16 @@ mod tests {
         assert_eq!(s["max"], json!(30.0));
         assert_eq!(s["mean"], json!(20.0));
         assert_eq!(s["count"], json!(3));
+        // The 95th percentile, between the ranks around it: 20 + 0.9 · (30 − 20).
+        assert!(
+            s["p95"]
+                .as_f64()
+                .is_some_and(|p95| (p95 - 29.0).abs() < 1e-9),
+            "{s}"
+        );
         let empty = summary(&[]);
         assert_eq!(empty["count"], json!(0));
-        for figure in ["mean", "p50", "p99_9", "max", "iqr"] {
+        for figure in ["mean", "p50", "p95", "p99_9", "max", "iqr"] {
             assert_eq!(empty[figure], json!(null), "{figure}");
         }
     }

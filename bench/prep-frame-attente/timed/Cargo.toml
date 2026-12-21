@@ -28,6 +28,18 @@ bench-runner = { path = "../../shared" }
 # of DEC-108 and of the benches prep-ordonnanceur and prep-ecs).
 gdt-cpus = { version = "=0.2606.1", default-features = false }
 
+# The POSIX policies of fixed priority of the threads of part A, `fifo` and `round-robin` (way A4'
+# of `002-boucle-d-image` A22.7), posed and read back through its safe interface; the version of
+# the engine (root Cargo.toml).
+[target.'cfg(unix)'.dependencies]
+thread-priority = "=3.1.1"
+
+# W5, the wait on a semaphore of the dispatch library of Apple with a deadline (way A2' of
+# `002-boucle-d-image` A22.7), through its safe interface; the version of the engine's Cargo.lock
+# (DEC-249). Apple only: the library is Apple's.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
+
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
 # the root do not apply to a project outside the workspace. Built without instrumentation
 # (DEC-094): no profiler client is a dependency.

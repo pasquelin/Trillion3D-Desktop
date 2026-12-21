@@ -9,8 +9,19 @@ use serde_json::{Value, json};
 pub const PARTS: [&str; 4] = ["A", "B", "C", "D"];
 /// The loads of part A, by the demand's names.
 pub const LOADS: [&str; 3] = ["A-repos", "A-charge", "A-charge-12"];
-/// The forms of part A; `W3` stands for one form per margin.
-pub const FORMS: [&str; 5] = [
+/// The forms of part A; `W3` stands for one form per margin; `W5`, the semaphore of the dispatch
+/// library of Apple (`002-boucle-d-image` A22.7, way A2'), on Apple's systems only.
+pub const FORMS: [&str; 6] = [
+    fields::W1,
+    fields::W2,
+    "W3",
+    fields::W4_DEFAULT,
+    fields::W4_SPIN_HINT,
+    fields::W5,
+];
+/// The forms by default: the five of the demand, as the published measure ran them; `W5` is
+/// asked by name (« Mesure du retard du réveil » of the fiche).
+const DEFAULT_FORMS: [&str; 5] = [
     fields::W1,
     fields::W2,
     "W3",
@@ -33,12 +44,21 @@ pub const WAKER_STATES: [&str; 2] = [fields::IDLE, fields::COMPUTING];
 pub const CONDUCTOR_STATES: [&str; 2] = [fields::ASLEEP, fields::AWAKE];
 pub const PASSES: [&str; 2] = [fields::D1, fields::D2];
 /// The classes of the waiting threads of part A, one thread each: none posed (the class of a new
-/// thread), or the highest of the platform (`frame.md` §3.5, Q-W2). Two classes are measured in
-/// the same launch, in turn, and read against each other (`rules.rs`, `conductor_class`).
-pub const CONDUCTOR_CLASSES: [&str; 2] = [fields::UNSET, fields::CRITICAL];
+/// thread), the highest of the platform (`frame.md` §3.5, Q-W2), or a POSIX policy of fixed
+/// priority at its highest priority (`002-boucle-d-image` A22.7, way A4'). Several classes are
+/// measured in the same launch, in turn; `critical` is read against `unset` (`rules.rs`,
+/// `conductor_class`). The load threads take their classes among the same.
+pub const CONDUCTOR_CLASSES: [&str; 4] = [
+    fields::UNSET,
+    fields::CRITICAL,
+    fields::FIFO,
+    fields::ROUND_ROBIN,
+];
 /// The classes by default: none posed, on a new thread; the published measure waited on the
 /// main thread.
 const DEFAULT_CONDUCTOR_CLASSES: [&str; 1] = [fields::UNSET];
+/// The classes of the load threads by default: none posed, as the published measure ran them.
+const DEFAULT_LOAD_CLASSES: [&str; 1] = [fields::UNSET];
 /// "No deadline" in the list of periods of part C.
 pub const NO_DEADLINE: &str = "none";
 
@@ -119,6 +139,8 @@ pub struct Settings {
     pub parts: Vec<&'static str>,
     /// The classes of the waiting threads of part A, one thread each.
     pub conductor_classes: Vec<&'static str>,
+    /// The classes of the load threads of part A, taken in turn.
+    pub load_classes: Vec<&'static str>,
     pub seed: u64,
     pub steps_per_second: u64,
     pub images_per_second: u64,
@@ -152,6 +174,10 @@ fn count(name: &str, auto: u64) -> Result<(u64, String), Stop> {
 // The variables of the settings named more than once: each written here once.
 /// The variable of the setting `a_conductor_classes`.
 const A_CONDUCTOR_CLASSES_VAR: &str = "T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES";
+/// The variable of the setting `a_load_classes`.
+const A_LOAD_CLASSES_VAR: &str = "T3DD_PREP_FRAME_A_LOAD_CLASSES";
+/// What the name of a result says before the classes of the load threads.
+const LOAD_CLASSES_IN_THE_NAME: &str = "charge";
 /// The variable of the setting `b_kept_percent`.
 const B_KEPT_PERCENT_VAR: &str = "T3DD_PREP_FRAME_B_KEPT_PERCENT";
 /// The variable of the setting `b_round_wakes`.
@@ -199,9 +225,11 @@ fn whole_rounds(wakes: u64, round_wakes: u64) -> Result<(u64, u64), Stop> {
 }
 
 /// What the result file of a measure adds to the published name: the parts run, when not all
-/// (`a`, `d`, `ad`…); then the classes of part A, when they are not the default (`unset-critical`).
-/// The classes are part of the name only when part A runs: [`read`] refuses them otherwise.
-fn variant_parts(parts: &[&str], conductor_classes: &[&str]) -> Vec<String> {
+/// (`a`, `d`, `ad`…); then the classes of the waiting threads of part A, when they are not the
+/// default (`unset-critical`); then those of its load threads, when they are not the default
+/// (`charge-critical`). The classes are part of the name only when part A runs: [`read`] refuses
+/// them otherwise.
+fn variant_parts(parts: &[&str], conductor_classes: &[&str], load_classes: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     if parts != PARTS {
         out.push(parts.iter().map(|p| p.to_lowercase()).collect());
@@ -209,17 +237,38 @@ fn variant_parts(parts: &[&str], conductor_classes: &[&str]) -> Vec<String> {
     if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && parts.contains(&"A") {
         out.push(conductor_classes.join("-"));
     }
+    if load_classes != DEFAULT_LOAD_CLASSES && parts.contains(&"A") {
+        out.push(format!(
+            "{LOAD_CLASSES_IN_THE_NAME}-{}",
+            load_classes.join("-")
+        ));
+    }
     out
 }
 
 /// Classes other than the default asked without part A: refused, they would measure nothing.
-fn classes_need_part_a(parts: &[&str], conductor_classes: &[&str]) -> Result<(), Stop> {
-    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && !parts.contains(&"A") {
-        return Err(Stop::Usage(format!(
-            "{A_CONDUCTOR_CLASSES_VAR}={} asks for part A, which \
-             {PARTS_VAR} leaves out",
-            conductor_classes.join(bench_runner::LIST_SEPARATOR)
-        )));
+fn classes_need_part_a(
+    parts: &[&str],
+    conductor_classes: &[&str],
+    load_classes: &[&str],
+) -> Result<(), Stop> {
+    if parts.contains(&"A") {
+        return Ok(());
+    }
+    for (var, classes, default) in [
+        (
+            A_CONDUCTOR_CLASSES_VAR,
+            conductor_classes,
+            &DEFAULT_CONDUCTOR_CLASSES,
+        ),
+        (A_LOAD_CLASSES_VAR, load_classes, &DEFAULT_LOAD_CLASSES),
+    ] {
+        if classes != default {
+            return Err(Stop::Usage(format!(
+                "{var}={} asks for part A, which {PARTS_VAR} leaves out",
+                classes.join(bench_runner::LIST_SEPARATOR)
+            )));
+        }
     }
     Ok(())
 }
@@ -266,7 +315,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         DEFAULT_MARGINS_US,
         1,
     )?;
-    let forms: Vec<String> = names("T3DD_PREP_FRAME_A_FORMS", &FORMS, &FORMS)?
+    let forms: Vec<String> = names("T3DD_PREP_FRAME_A_FORMS", &DEFAULT_FORMS, &FORMS)?
         .into_iter()
         .flat_map(|f| {
             if f == "W3" {
@@ -282,10 +331,16 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         &DEFAULT_CONDUCTOR_CLASSES,
         &CONDUCTOR_CLASSES,
     )?;
-    classes_need_part_a(&parts, &conductor_classes)?;
+    let load_classes = names(
+        A_LOAD_CLASSES_VAR,
+        &DEFAULT_LOAD_CLASSES,
+        &CONDUCTOR_CLASSES,
+    )?;
+    classes_need_part_a(&parts, &conductor_classes, &load_classes)?;
     let tick_change_count = bench_runner::own_clock_step_changes(TICK_CHANGES, &setting_text)?;
     let a = json!({
         fields::CONDUCTOR_CLASSES: conductor_classes,
+        fields::LOAD_CLASSES: load_classes,
         fields::TICK_CHANGES: tick_change_count,
         fields::FORMS: forms,
         "margins_us": margins,
@@ -422,6 +477,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     Ok(Settings {
         parts,
         conductor_classes,
+        load_classes,
         seed,
         steps_per_second,
         images_per_second,
@@ -442,7 +498,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 impl Settings {
     /// What the result file adds to the published name ([`variant_parts`]).
     pub fn variant_parts(&self) -> Vec<String> {
-        variant_parts(&self.parts, &self.conductor_classes)
+        variant_parts(&self.parts, &self.conductor_classes, &self.load_classes)
     }
 
     /// The settings as the result writes them.
@@ -476,12 +532,13 @@ mod tests {
 
     #[test]
     fn a_variant_never_takes_the_published_name() {
-        let named = |parts: &[&str], classes: &[&str]| {
+        let named_with = |parts: &[&str], classes: &[&str], loads: &[&str]| {
             bench_runner::variant_name(
                 "bench/resultats/P1/prep-frame-attente.json",
-                &variant_parts(parts, classes),
+                &variant_parts(parts, classes, loads),
             )
         };
+        let named = |parts: &[&str], classes: &[&str]| named_with(parts, classes, &["unset"]);
         assert_eq!(
             named(&PARTS, &["unset"]),
             "bench/resultats/P1/prep-frame-attente.json"
@@ -498,18 +555,32 @@ mod tests {
             named(&["D"], &["unset"]),
             "bench/resultats/P1/prep-frame-attente-d.json"
         );
+        // The classes of the load threads, when not the default, after those of the waiting
+        // threads: the two measures of the wake never take one name.
+        assert_eq!(
+            named_with(&["A"], &["unset", "critical", "fifo"], &["critical"]),
+            "bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo-charge-critical.json"
+        );
+        assert_eq!(
+            named_with(&["A"], &["unset", "critical", "fifo"], &["unset"]),
+            "bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo.json"
+        );
     }
 
     /// Classes asked without part A: refused, and never in the name.
     #[test]
     fn classes_without_part_a_are_refused() {
         assert!(matches!(
-            classes_need_part_a(&["D"], &["unset", "critical"]),
+            classes_need_part_a(&["D"], &["unset", "critical"], &["unset"]),
             Err(Stop::Usage(_))
         ));
-        assert!(classes_need_part_a(&["D"], &["unset"]).is_ok());
-        assert!(classes_need_part_a(&["A", "D"], &["critical"]).is_ok());
-        assert_eq!(variant_parts(&["D"], &["critical"]), ["d"]);
+        assert!(matches!(
+            classes_need_part_a(&["D"], &["unset"], &["critical"]),
+            Err(Stop::Usage(m)) if m.contains(A_LOAD_CLASSES_VAR)
+        ));
+        assert!(classes_need_part_a(&["D"], &["unset"], &["unset"]).is_ok());
+        assert!(classes_need_part_a(&["A", "D"], &["critical"], &["critical"]).is_ok());
+        assert_eq!(variant_parts(&["D"], &["critical"], &["critical"]), ["d"]);
     }
 
     /// A count of wakes that leaves a shorter last round is refused, by the names of both
