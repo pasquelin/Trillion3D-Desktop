@@ -11,7 +11,7 @@ chantier = "P2"
 design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md"
 
 # A game started by the facade (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §12, §14, amendment 25): the modules
-# `gpu`, `input`, `window` and `present` of the engine, `link` in a build for development, and the
+# `gpu`, `input`, `window`, `render_graph` and `present` of the engine, `link` in a build for development, and the
 # module of the example, which gives each output the test pattern; the test pattern itself comes
 # from the library of `p2-image-d-essai`, written once.
 [dependencies]
@@ -31,6 +31,7 @@ t3dd_module = { path = "../../crates/t3dd_module" }
 t3dd_platform = { path = "../../crates/t3dd_platform", optional = true }
 t3dd_present = { path = "../../crates/t3dd_present", optional = true }
 t3dd_reflect = { path = "../../crates/t3dd_reflect" }
+t3dd_render_graph = { path = "../../crates/t3dd_render_graph", optional = true }
 t3dd_settings = { path = "../../crates/t3dd_settings" }
 t3dd_tasks = { path = "../../crates/t3dd_tasks" }
 
@@ -57,7 +58,7 @@ t3dd_platform = { path = "../../crates/t3dd_platform", features = ["conformance"
 [features]
 default = ["module-input", "module-present", "module-window"]
 module-input = ["dep:t3dd_input"]
-module-present = ["dep:t3dd_present"]
+module-present = ["dep:t3dd_present", "dep:t3dd_render_graph"]
 module-window = ["module-input", "dep:t3dd_platform"]
 t3dd-development = ["t3dd-test"]
 t3dd-test = ["dep:t3dd_link", "t3dd_engine/descriptions", "t3dd_reflect/descriptions"]

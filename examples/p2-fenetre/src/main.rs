@@ -1,8 +1,8 @@
 //! The first visible result of the engine: a window that shows the test pattern
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/031-presentation-plan-de-tests-et-de-mesures.md` §12, §14, amendment 25).
 //!
-//! The facade starts a game with the modules of the engine `gpu`, `input`, `window` and
-//! `present`, `link` in a build for development, and the module of the example, `test_pattern`.
+//! The facade starts a game with the modules of the engine `gpu`, `input`, `window`,
+//! `render_graph` and `present`, `link` in a build for development, and the module of the example, `test_pattern`.
 //! The loop of the windows takes the main thread and the conductor runs on a thread of its own.
 //! At its point of service, off the image, the module of the example opens a window by the
 //! command `window.create`, and follows each output `present` poses on a window. A thread of the
@@ -1251,11 +1251,23 @@ static WINDOW: PresentModule = PresentModule::new(
     &t3dd_platform::MODULE,
 );
 
+/// The module `render_graph`, which makes the graph of the image of each window for `present`.
+#[cfg(feature = "module-present")]
+static RENDER_GRAPH: PresentModule = PresentModule::new(
+    t3dd_render_graph::MODULE_NAME,
+    &[t3dd_gpu::MODULE_NAME.0],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &t3dd_render_graph::MODULE,
+);
+
 /// The module `present`.
 #[cfg(feature = "module-present")]
 static PRESENT: PresentModule = PresentModule::new(
     t3dd_present::MODULE_NAME,
-    &[t3dd_gpu::MODULE_NAME.0],
+    &[
+        t3dd_gpu::MODULE_NAME.0,
+        t3dd_render_graph::MODULE_NAME.0,
+    ],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_present::MODULE,
 );
@@ -1292,6 +1304,8 @@ static MODULES: &[&PresentModule] = &[
     &INPUT,
     #[cfg(feature = "module-window")]
     &WINDOW,
+    #[cfg(feature = "module-present")]
+    &RENDER_GRAPH,
     #[cfg(feature = "module-present")]
     &PRESENT,
     #[cfg(feature = "t3dd-test")]
