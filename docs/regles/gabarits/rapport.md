@@ -1,4 +1,4 @@
-# RAPPORT-P# — <Nom du chantier>
+# Rapport — <Nom du chantier>
 
 <!--
 Gabarit de rapport de chantier. À déposer dans `rapport.md` dans le dossier du chantier (`docs/specs/P#-…/000-presentation-du-chantier/`).
@@ -57,7 +57,7 @@ qui est le rendu hors temps réel de l'app de référence (C-11, DEC-075). Les d
 plus d'images par seconde pour une image moins belle s'écrit « manqué ». C-11 se mesure
 en P3c, P6 et P10 (DEC-074), et en P3d et P6c, dont les briefs le demandent : ailleurs, le rapport écrit « non mesuré », publie les
 captures côte à côte et lit C-10 face au dernier C-11 mesuré. La fiche du banc dit comment
-L'app de référence était réglé. Ce chiffre vaut pour la machine de mesure et ne se transpose pas à
+l'app de référence était réglée. Ce chiffre vaut pour la machine de mesure et ne se transpose pas à
 une autre plateforme.
 
 | Scène | Mesure | Moteur | L'app de référence | Écart |
@@ -89,8 +89,8 @@ Si le chantier n'y ajoute rien, écrire « sans objet » et la raison.
 
 ## 6. Écarts
 
-Ce qui s'écarte du design validé ou du brief, pourquoi, et ce que cela coûte. Tout écart
-au design a dû passer par un amendement validé : le citer.
+Ce qui s'écarte du design validé ou du brief, pourquoi, et ce que cela coûte. Cite ici chaque précision écrite
+dans le texte et chaque écart signalé. Aucun écart ne s'écrit sans le mainteneur.
 
 ## 7. Conçu sans être mesuré
 

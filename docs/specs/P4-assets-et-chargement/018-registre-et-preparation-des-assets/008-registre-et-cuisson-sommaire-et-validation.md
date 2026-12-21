@@ -390,7 +390,7 @@ Aucune dépendance de ce design n'est sous GPL, LGPL, MPL ou CDLA. `symphonia` (
 
 
 **Comment le C et le C++ se construisent** : par `cc` dans le script de build de la crate-frontière,
-depuis une source épinglée par commit et gardée dans la crate (comme `mimalloc` le fait déjà pour le
+depuis une source épinglée par commit, hors du dépôt (choix du mainteneur, 2026-12-21 : aucun fichier C ou C++ n'entre dans le dépôt, le contrôle de conformité les refuse sans exception ; `mimalloc` le fait déjà ainsi pour le
 socle, `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/006-workspace-lot-outillage-precisions.md`, §15.27). Le design de 017
 écrit au contraire « aucun script de build ne compile de C » pour sa bibliothèque zstd : les deux
 lectures se contredisaient ; **DEC-344 tranche** : C et C++ compilés par `cc` dans leur crate-frontière, comme `mimalloc`.

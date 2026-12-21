@@ -65,7 +65,7 @@ soit une constante qu'on a oublié de nommer. Dans les deux cas, c'est un défau
 ## Portées
 
 Un réglage déclare à quel niveau il peut être fixé. La liste ci-dessous est un point de
-départ : `reglages.md` l'arrête, avec l'ordre de priorité (REG-5).
+départ : la spec `P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/` l'arrête, avec l'ordre de priorité (REG-5).
 
 | Portée | Qui la fixe | Persistance |
 |--------|-------------|-------------|
@@ -116,7 +116,7 @@ La règle ne doit rien coûter à l'exécution. Trois garde-fous :
 | P3 | Les niveaux de rendu : design de la spec `niveaux-de-rendu` (dossier sous `docs/specs/P3-…/`), crate `t3dd_render_levels`. Un niveau est un jeu nommé de valeurs de réglages. |
 | chaque chantier | Chaque design déclare ses réglages ; chaque rapport mesure C-9. |
 
-## Points à trancher dans le design `reglages.md`
+## Points à trancher dans le design de la spec `P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/`
 
 - Le format du fichier de réglages d'un projet, et sa lecture sans blocage.
 - La forme d'une déclaration de réglage dans le code, et ce que la compilation vérifie.

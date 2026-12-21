@@ -31,7 +31,7 @@ validation. Deux voies, et deux seulement :
 | Voie | Quand | Qui, où |
 |------|-------|---------|
 | **Banc préparatoire** | la mesure ne porte que sur des bibliothèques tierces ou des appels de la plateforme : deux bibliothèques candidates, une capacité du GPU | un agent de mesures l'écrit dans `bench/`, à la demande de l'architecte ; il ne contient aucune logique du moteur et n'entre dans aucune crate ; un seul banc à la fois |
-| **Banc annoncé** | la mesure demande du code du moteur | le design écrit le banc qui la montrera ; le choix est confirmé après l'implémentation, et changé par amendement s'il le faut |
+| **Banc annoncé** | la mesure demande du code du moteur | le design écrit le banc qui la montrera ; le choix est confirmé après l'implémentation, et changé par une précision du texte s'il le faut |
 
 L'architecte n'écrit pas de code. Un banc préparatoire reste soumis au contrôle de
 conformité : ni nom de l'app de référence, ni `unsafe`. *Règle proposée par un agent le 2026-11-16,

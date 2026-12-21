@@ -72,7 +72,7 @@ Pour les bancs `cmp-*` seulement ; sinon écrire « sans objet ». Règle :
 | Réglage de l'app de référence | version, niveau de qualité, fonctions de rendu actives, upscaler et son réglage : son meilleur réglage raisonnable pour la scène, jamais bridé |
 | Parité | même résolution de sortie, même synchronisation, mêmes fonctions de rendu des deux côtés ; aucune image interpolée comptée |
 | Image de référence | le rendu hors temps réel de l'app de référence sur la même scène (DEC-075) : avec quels réglages, combien d'échantillons, où elle est rangée. Sans objet là où C-11 n'est pas mesuré (DEC-074 : il l'est en P3c, P6 et P10, et en P3d et P6c, dont les briefs le demandent) |
-| Mesure de l'image | la mesure d'écart à la référence et la mesure de stabilité d'une image à l'autre arrêtées par `image-finale.md` (question O-18) |
+| Mesure de l'image | la mesure d'écart à la référence et la mesure de stabilité d'une image à l'autre arrêtées par la spec `P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` (question O-18) |
 
 | Métrique de comparaison | Unité | Définition exacte |
 |-------------------------|-------|-------------------|
