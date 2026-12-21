@@ -53,17 +53,26 @@ pub fn still_names(_held: &File, _path: &Path) -> std::io::Result<bool> {
 mod tests {
     use super::*;
 
-    /// A file opened is named by its path until removed; made again, the path names the new one.
-    /// The fault: a lock taken on a file removed meanwhile was believed the lock of its place.
+    /// Fixed (test): the date of writing every lock file of the test bears, seconds after the
+    /// start of the clock of Unix: one date for both, never the clock of the machine.
+    const SAME_DATE_SECONDS: u64 = 1_000_000_000;
+
+    /// A file opened is named by its path until removed; made again, the path names the new one,
+    /// though it bears the same dates. The fault: a lock taken on a file removed meanwhile, or made
+    /// again by another holder within one tick of the clock, was believed the lock of its place.
     #[test]
     fn a_path_names_the_file_held_until_it_is_removed_or_made_again() {
         let folder = crate::test_support::TestFolder::new("lock-file");
         let path = folder.path().join("lock");
+        let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(SAME_DATE_SECONDS);
+        // The date of the making follows, on macOS, a date of writing set before it.
         let open = || {
             let mut options = File::options();
             options.create(true).write(true).truncate(false);
             share_lock_file(&mut options);
-            options.open(&path)
+            options
+                .open(&path)
+                .and_then(|file| file.set_modified(date).map(|()| file))
         };
         let Ok(held) = open() else {
             panic!("the lock file is made");

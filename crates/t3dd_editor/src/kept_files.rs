@@ -21,17 +21,22 @@ pub(crate) fn with_end(path: &Path, end: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Writes `words` in the file at `path`, its folder made if need be, whole or not at all, by the
-/// editor's one safe writing of a file (`crate::scene_file::write_whole`: a file beside it, synced
-/// ([`SYNCED`]), renamed over it, its folder synced), so that neither a close cut short nor a cut
-/// of the power ever leaves half a file, or an empty one. **The one writing** of a file of the
-/// person's preferences.
+/// How a file is written whole: `crate::scene_file::write_whole`, or a disk of a test.
+type WriteWhole = fn(&Path, &[u8], bool) -> Result<(), String>;
+
+/// Writes `words` in the file at `path`, whole or not at all, by the editor's one safe writing of
+/// a file (`crate::scene_file::write_whole`: its folder made and synced if need be, a file beside
+/// it, synced ([`SYNCED`]), renamed over it, its folder synced), so that neither a close cut short
+/// nor a cut of the power ever leaves half a file, or an empty one. **The one writing** of a file
+/// of the person's preferences.
 pub(crate) fn write_whole(path: &Path, words: &str) -> Result<(), String> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)
-            .map_err(|error| format!("{}: {error}", folder.display()))?;
-    }
-    crate::scene_file::write_whole(path, words.as_bytes(), SYNCED)
+    write_whole_by(path, words, crate::scene_file::write_whole)
+}
+
+/// [`write_whole`] by `write`. The folder is never made here: made before, the safe writing would
+/// find it and never sync it, and a cut of the power could take it away with the file.
+fn write_whole_by(path: &Path, words: &str, write: WriteWhole) -> Result<(), String> {
+    write(path, words.as_bytes(), SYNCED)
 }
 
 /// What came of a file given to the thread: what it is, where, and whether it is written; none when
@@ -325,6 +330,34 @@ mod tests {
         };
         assert_ne!(aside, "layout", "written beside the file, never in it");
         assert_eq!(onto, "layout");
+    }
+
+    std::thread_local! {
+        /// What [`noting`] was asked on this thread: whether the folder of the file was there,
+        /// and whether the writing was synced.
+        static NOTED: std::cell::RefCell<Vec<(bool, bool)>> = const {
+            std::cell::RefCell::new(Vec::new())
+        };
+    }
+
+    /// The editor's safe writing, what it is asked written down first ([`NOTED`]).
+    fn noting(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
+        let there = path.parent().is_some_and(Path::is_dir);
+        NOTED.with(|noted| noted.borrow_mut().push((there, durable)));
+        crate::scene_file::write_whole(path, bytes, durable)
+    }
+
+    /// A file of the preferences in a folder not made yet is given whole, synced, to the safe
+    /// writing, which makes the folder and syncs it. The fault: the folder made before it, the safe
+    /// writing found it and never synced it; a cut of the power could take it away with the file.
+    #[test]
+    fn a_new_folder_of_the_preferences_is_made_by_the_safe_writing() {
+        let folder = t3dd_base::test_support::TestFolder::new("kept-files-new-folder");
+        let path = folder.path().join("new").join("layout");
+        assert_eq!(write_whole_by(&path, "words", noting), Ok(()));
+        assert!(std::fs::read_to_string(&path).is_ok_and(|words| words == "words"));
+        let noted = NOTED.with(|noted| noted.take());
+        assert_eq!(noted, [(false, true)], "(folder there, synced)");
     }
 
     /// Each file given is written before the close ends, the projects opened only when they
