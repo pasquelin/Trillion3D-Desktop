@@ -394,7 +394,11 @@ fn a_step_cites_inside_the_value_a_step_before_gave() -> Outcome {
     answer.write_json(&registry, &mut text)?;
     let written: serde_json::Value = serde_json::from_slice(&text)?;
     assert_eq!(written["status"], "done", "{written}");
-    assert_eq!(written["result"]["steps"][1]["status"], "done", "{written}");
+    let cited = &written["result"]["steps"][1];
+    assert_eq!(cited["status"], "done", "{written}");
+    let given: serde_json::Value =
+        serde_json::from_str(cited["result"].as_str().unwrap_or_default())?;
+    assert_eq!(given["value"], serde_json::json!({"b": 3}), "{written}");
     Ok(())
 }
 
