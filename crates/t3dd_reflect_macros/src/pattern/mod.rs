@@ -46,8 +46,8 @@ fn compiled(pattern: &str, capacity: usize) -> Result<Tables, PatternError> {
     tables(&compile(pattern, capacity)?)
 }
 
-/// Why `subject` (a pattern, named as the message names it) is refused, and what to write.
-fn refusal(error: PatternError, subject: &str) -> String {
+/// Why `pattern`, named `subject` as the message names it, is refused, and what to write.
+fn refusal(error: PatternError, pattern: &str, subject: &str) -> String {
     match error {
         PatternError::Unsupported => format!(
             "{subject} is outside the subset the reflection checks: write it with characters, \
@@ -56,7 +56,11 @@ fn refusal(error: PatternError, subject: &str) -> String {
              groups `(…)` and `(?:…)`, `|`, `^`, `$`, and the repetitions `*` `+` `?` `{{n}}` \
              `{{n,}}` `{{n,m}}`, greedy or lazy, nothing else"
         ),
-        PatternError::Program => program_refusal(subject, PROGRAM_CAPACITY_SETTING.value()),
+        PatternError::Program => match program_needs(pattern) {
+            Ok(needs) => program_refusal(subject, needs, PROGRAM_CAPACITY_SETTING.value()),
+            // Read in full, at the most room, the pattern is refused for another reason.
+            Err(other) => refusal(other, pattern, subject),
+        },
         PatternError::Intervals => format!(
             "{subject} holds more than {PATTERN_INTERVALS_MOST} intervals in its classes, \
              whatever the build settings: write its classes with fewer characters and ranges"
@@ -69,27 +73,41 @@ fn refusal(error: PatternError, subject: &str) -> String {
     }
 }
 
-/// Why `subject` is refused when it needs more instructions than `capacity`, the value of the
-/// build setting `reflect.pattern.program_capacity`: the setting to raise while it is under
-/// its most, the pattern to simplify once it is there.
-fn program_refusal(subject: &str, capacity: u64) -> String {
-    let needs = format!(
-        "{subject} needs more than {capacity} instructions once its repetitions are unrolled"
-    );
+/// The instructions `pattern` needs once its repetitions are unrolled, the most its program
+/// holds at once while it compiles, read at the most room the build setting
+/// `reflect.pattern.program_capacity` admits: `None` when it needs more than that most; its
+/// refusal for another reason when it is refused for one. Read to word a refusal, never on the
+/// expansion of a pattern admitted.
+fn program_needs(pattern: &str) -> Result<Option<usize>, PatternError> {
+    let most = usize::try_from(PATTERN_PROGRAM_CAPACITY_MAX).unwrap_or(usize::MAX);
+    match compile(pattern, most) {
+        Ok(program) => Ok(Some(program.peak)),
+        Err(PatternError::Program) => Ok(None),
+        Err(other) => Err(other),
+    }
+}
+
+/// Why `subject` is refused when it needs `needs` instructions (`None`: more than any value
+/// admits), more than `capacity`, the value of the build setting
+/// `reflect.pattern.program_capacity` this build compiled: the value to raise the setting to
+/// while one admits the pattern, the pattern to simplify when none does.
+fn program_refusal(subject: &str, needs: Option<usize>, capacity: u64) -> String {
     let (key, variable) = (
         PROGRAM_CAPACITY_SETTING.key(),
         PROGRAM_CAPACITY_SETTING.variable(),
     );
-    if capacity < PATTERN_PROGRAM_CAPACITY_MAX {
-        format!(
-            "{needs}: write fewer repetitions, or raise the build setting `{key}` (`{variable}`, \
-             compiled at {capacity}, at most {PATTERN_PROGRAM_CAPACITY_MAX})"
-        )
-    } else {
-        format!(
-            "{needs}, the most the build setting `{key}` admits: simplify it, with fewer \
-             repetitions"
-        )
+    match needs {
+        Some(needs) => format!(
+            "{subject} needs {needs} instructions once its repetitions are unrolled, more than \
+             the {capacity} of this build: write fewer repetitions, or raise the build setting \
+             `{key}` (`{variable}`, compiled at {capacity}, at most \
+             {PATTERN_PROGRAM_CAPACITY_MAX}) to {needs} or more"
+        ),
+        None => format!(
+            "{subject} needs more than {PATTERN_PROGRAM_CAPACITY_MAX} instructions once its \
+             repetitions are unrolled, the most the build setting `{key}` (`{variable}`, \
+             compiled at {capacity}) admits: simplify it, with fewer repetitions"
+        ),
     }
 }
 
@@ -102,13 +120,14 @@ pub(crate) fn pattern_expression(
     pattern: &LitStr,
     subject: &str,
 ) -> syn::Result<TokenStream> {
+    let text = pattern.value();
     let Tables {
         classes,
         next,
         start,
         stride,
-    } = compiled(&pattern.value(), PATTERN_PROGRAM_CAPACITY)
-        .map_err(|error| syn::Error::new(pattern.span(), refusal(error, subject)))?;
+    } = compiled(&text, PATTERN_PROGRAM_CAPACITY)
+        .map_err(|error| syn::Error::new(pattern.span(), refusal(error, &text, subject)))?;
     let classes = LitByteStr::new(&classes, pattern.span());
     let name = t3dd_macro_support::local("PATTERN");
     let refused = format!("the tables written for {subject} are refused by the reflection");

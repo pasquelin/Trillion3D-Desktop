@@ -24,15 +24,19 @@ use t3dd_base::{BuildSetting, build_setting};
 
 /// Setting default (reflect.pattern.program_capacity): the instructions a pattern holds, its
 /// repetitions unrolled, when the variable of the build `T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`
-/// is not set: room for the patterns of the engine several times over (the longest a field of
-/// the engine holds, `^[^/:]+$`, unrolls to 7 instructions; the longest a command writes in its
-/// schema, the decimal text of an integer of 64 bits, to 42), while the work of compiling one
-/// stays small.
+/// is not set: room for the longest pattern of the engine (`PATTERN_PROGRAM_CAPACITY_MIN`) and
+/// for longer patterns of a game, while the work of compiling one stays small.
 pub const DEFAULT_PATTERN_PROGRAM_CAPACITY: u64 = 256;
 
-/// Setting bound (reflect.pattern.program_capacity): the least program of a pattern, which still
-/// holds a pattern of dotted names (14 instructions).
-pub const PATTERN_PROGRAM_CAPACITY_MIN: u64 = 16;
+/// Setting bound (reflect.pattern.program_capacity): the least program of a pattern, the
+/// instructions the longest pattern of the engine needs, so that every value admitted compiles
+/// the engine. Measured, and kept, by the test
+/// `the_least_capacity_is_the_longest_pattern_of_the_engine` of `t3dd_reflect_macros`, which
+/// reads each pattern of the crates of the engine and fails when one needs more than this bound,
+/// or when the longest needs less: the shape of the cursor of a window (`t3dd_platform`,
+/// `cursor_icon`) needs 141; next come the choice of an adapter (`t3dd_gpu`, 73) and the kind of
+/// an event of input simulated (`t3dd_input`, 66). The bound then follows its measure.
+pub const PATTERN_PROGRAM_CAPACITY_MIN: u64 = 141;
 
 /// Setting bound (reflect.pattern.program_capacity): the most instructions the program of a
 /// pattern may hold, whatever the build. A choice, not the limit of a structure: the derivation

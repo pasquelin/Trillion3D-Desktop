@@ -305,7 +305,7 @@ pub struct StartOutput { /* systems (&'static SystemDecl), graph nodes, resource
 pub struct StopContext<'a> { /* remove own systems, resources, runtime components; close lanes; disarm timers */ }
 pub struct ServiceContext<'a> { /* what an exclusive node of the service batch receives: &mut of the batch's owned input (worlds of the tracks at home, lent modules) */ }
 pub trait RunningModule: Send {
-    fn trim(&mut self, scope: TrimScope, report: &mut TrimReport);    // S5's exclusive node, module after module: own possessions only, never the world
+    fn trim(&mut self, scope: TrimScope, report: &mut TrimReport, gone: &mut RoomToFree); // S5's exclusive node, module after module: own possessions only, never the world; frees nothing itself: each block it gives up goes whole into `gone` (t3dd_ecs), freed by a worker of the background after the batch (issue 51)
     fn settings_changed(&mut self, set: &'static SettingSetDecl, changed: &FieldBits,
                         values: &dyn SettingSetValue, ctx: &mut ServiceContext<'_>) {}           // reglages.md; optional
     fn stop(self: Box<Self>, context: &mut StopContext<'_>);

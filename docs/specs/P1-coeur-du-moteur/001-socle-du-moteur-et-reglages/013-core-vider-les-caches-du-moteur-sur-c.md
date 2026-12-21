@@ -27,7 +27,13 @@ threads, ni message aux abonnés).
     service, au point de service de la frontière de frame ; la façade possède chaque
     `RunningModule` et le prête au lot, qui l'appelle par `&mut`. Le module rend ce qu'il garde : blocs libres de ses pools
     (`release_free_blocks`), capacité de ses `RetainedVec` au-delà de leur longueur ou de
-    leur plus haut niveau récent (`release_capacity`), ses caches propres ;
+    leur plus haut niveau récent (`release_capacity`), ses caches propres. **Il ne libère
+    rien lui-même** (issue 51) : il pose chaque bloc qu'il rend, entier, dans la place à
+    libérer que le lot lui prête (`gone: &mut RoomToFree`, le type de `t3dd_ecs` que le monde
+    emploie déjà, sans second type). Le nœud des modules la confie au lot
+    (`ServiceLoad::free_apart`), qui la joint à la tâche que S5 a faite ; un ouvrier du fond
+    libère le tout après le lot. Une valeur dont la destruction fait tourner du code est
+    détruite dans `trim`, jamais posée là ;
   - les **arènes** appartiennent à la boucle de leur worker : la façade incrémente un
     numéro de demande (`trim_requested_epoch`, une valeur atomique) ; chaque worker le lit
     une fois par étape, à sa remise à zéro, et ramène alors son arène à son plus haut niveau

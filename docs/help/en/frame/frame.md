@@ -612,7 +612,8 @@ leaves. When its queue is full, the loop frees it and the journal says so.
 
 The steps of the track wait for its lot of service. That lot only sets the buffers of the publication
 aside: a background worker frees them, so that no step waits for the system to take them back. The
-memory of the stores and of the world, when the trim asks them, goes to that worker too.
+memory of the stores and of the world, when the trim asks them, goes to that worker too, and so
+does the memory the modules give up at their trim (see the modules).
 
 - **The stores of its world.** A graph of service compiled for the world of the track
   (`ServiceTemplate::for_world`, as the graphs of the modules are) holds one node per store of

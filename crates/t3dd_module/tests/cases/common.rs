@@ -22,7 +22,7 @@ use t3dd_command::{
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::test_support::system_by_hand;
-use t3dd_ecs::{SystemDecl, World};
+use t3dd_ecs::{RoomToFree, SystemDecl, World};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_journal::test_support::{count_after, settle_within};
@@ -252,7 +252,7 @@ impl PreparedModule for Witness {
 }
 
 impl RunningModule for Witness {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport, _gone: &mut RoomToFree) {
         self.log.write(Step::Trim, self.name);
     }
 
@@ -313,7 +313,7 @@ impl PreparedModule for Holding {
 }
 
 impl RunningModule for Holding {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport, _gone: &mut RoomToFree) {
         trim_panics_if(self.trim_panics);
     }
 
@@ -498,7 +498,7 @@ impl PreparedModule for Held {
 }
 
 impl RunningModule for Held {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport, _gone: &mut RoomToFree) {
         trim_panics_if(self.trim_panics);
     }
 
@@ -1010,6 +1010,12 @@ impl Gate {
 
 /// The head of the hash of `text`, as an event carries a name or a code.
 pub use t3dd_collections::name_head as head_of;
+
+/// The trim of every module of `host` under every scope, until `end`, what the modules give up
+/// dropped once it returns: whether every module was trimmed.
+pub fn trim_all(host: &mut ModuleHost, report: &mut TrimReport, end: Option<Nanos>) -> bool {
+    host.trim(TrimScope::All, report, &mut RoomToFree::default(), end)
+}
 
 /// A service point of the tests, as the facade and node S3 make it without a scheduled graph:
 /// the graphs of the generation wanted said in force, then the host served with no settings
