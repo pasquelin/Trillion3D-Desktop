@@ -98,7 +98,7 @@ impl ToolRuns {
 ```
 
 `KeyPair` et `Signature` sont ceux de `ed25519-compact` (dans l'outil seulement) ; `ContentHash` de
-`t3dd_collections` ; `ModuleOpener`, `BackgroundTicket` et `BackgroundWork` de `core.md` amendement [`084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande.md) ;
+`t3dd_collections` ; `ModuleOpener`, `BackgroundTicket` et `BackgroundWork` de `core.md` amendement [`084-un-module-pose-un-travail-de-fond-en-boite-sa-fin-redemande`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md) ;
 `NameKey`, `NameId`, `define_handle!`, `BoundedQueue` viennent de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` ; `ServiceWaker` de
 `t3dd_command` (`007-commandes-les-trois-surfaces.md` §3.14.1, celui que prend déjà `t3dd_process_transport`) ;
 `PipelineId`, `DeviceId`, `SealedArtifact`, `VerifiedPackage` et les types de la forme d'un pipeline de
