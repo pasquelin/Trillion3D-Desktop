@@ -30,3 +30,5 @@ entier** par `gpu-L3` (tous les codes d'opération, y compris ceux que les réal
 n'exécutent qu'ensuite : un code non encore encodé rend `gpu.path_blocked` avec la raison).
 Les réglages d'un lot vivent dans un fichier de réglages à lui (`src/settings/<lot>.rs`).
 
+**Deux lots du 2026-12-21, en brouillon** : `gpu-besoins-du-rendu` (G-R3.15 à G-R3.17) et `gpu-empreinte` (G6.10 à
+G6.12). Leur texte entier est en [partie 016](016-gpu-api-publique.md), « Ce que la première image 3D attend de cette couche ».

@@ -622,3 +622,75 @@ Chaque règle porte un identifiant stable `R2.n`, cité par les autres parties.
 **R2.9** **État de l'art (DEC-313) : sans objet pour les méthodes propres de cette note**, vérifié le 2026-12-14 : une seule valeur qui remplace l'état d'une instance, une valeur gardée par place pour éviter une recherche, et un parcours arrêté au premier trouvé sont des choix locaux, sans algorithme neuf, que rien de publié ne fait mieux à ce grain ; l'état de l'art de ce qui est neuf ici (la sortie rangée par bloc, le curseur du lecteur, l'échange des tampons) est celui de `002-boucle-d-image` A57.16
 
 **R2.10** **Ce qui change au lot `rendu-L1`** : l'extraction écrit par `ChannelOut<DrawDeltas>` et `ChannelOut<AddedPlacements>`, après sa requête, par suite de lignes (`fill(view.block(), …)`), sa tête par `head`, et lit `PublishSince` ; elle n'a plus de seconde requête sur `GlobalPlacement` ; `SceneIntake` garde la source du maillage par place (compte `render.scene.mesh_sources`), établit le fait « une ligne de rendu a bougé » sur sa table entité → place, et suit la règle de `scene_version` du R2.5 ; ses essais : la publication complète (le drapeau de tête, même pour un monde vide), `a_rendered_row_gives_one_value`, `a_moving_entity_without_a_place_keeps_the_view_held`, et `a_changed_row_keeps_its_mesh_source` (un `Changed` à source inchangée ne cherche pas la clé ; faute posée : une recherche à chaque `Changed`). Ce lot attend `frame-canaux-modules`, comme il l'attendait déjà (§14.1)
+
+#### Règles de réalisation du trajet d'un pas jusqu'à la carte
+
+Précision du 2026-12-21. **État : BROUILLON.** Elle répond à `002-boucle-d-image` A55.12 (a), qui demandait de le dire
+ici : les voies de placement que donne le consommateur sont dans la mémoire du processeur. Aucun lot ne les fait encore
+allouer visibles par la carte.
+
+**R2.11** **La règle.** Le rendu copie chaque fiche **une fois par pas**, dans l'anneau d'envoi. Jamais une fois par
+image, par vue ou par sortie. Cela vaut sur mémoire partagée comme sur mémoire séparée. La promesse « la carte lit les
+voies là où l'extraction les a écrites » (§3.3, §3.5) reste due sur mémoire partagée, à un lot à venir. Ce lot demande
+une mesure : le gain est une copie de 64 octets par objet qui bouge.
+
+**R2.12** **Deux chemins, choisis par le fait `gpu.memory_unified`, un seul shader.**
+
+| Mémoire | Qui écrit | Ce que lit `scene_apply` |
+|---------|-----------|--------------------------|
+| partagée | `scene_apply`, unité par unité : une tranche de l'anneau, puis son lancement | la tranche, par `upload_span` (G-R3 de la carte graphique) |
+| séparée | `scene_upload`, unité par unité : une tranche, puis sa copie à une place connue d'avance | le tampon `step_records` de la carte |
+
+Une unité tient `render.scene.upload_unit_slots` fiches. Elle copie les voies à la suite, les voies de tête d'abord. Les
+données poussées disent la vue, le décalage et le nombre de fiches. Une coupure sépare deux pas ; aucune ne sépare deux
+unités de blocs d'un même pas : une entité n'y a qu'une fiche. Les fiches de tête (disparitions, sorties d'un ensemble)
+forment une unité à part, suivie d'une coupure : le nouvel occupant d'un indice passe toujours après.
+
+**R2.13** **Les paquets repartent tôt.** La copie finie, la carte ne lit plus les voies. À chaque appel, `SceneIntake` rend
+les paquets de l'image d'avant (`release_through`). Sa réserve se fait pour deux images. Un paquet prêté
+(`held()` faux) est recopié de même : rien n'est perdu.
+
+**R2.14** **Un pas trop grand pour l'image.** Une première publication d'un grand monde peut dépasser la région de
+l'anneau, ou `step_records`. (a) Les unités qui tiennent partent ; les autres fiches sont comptées perdues. Rien
+n'attend, rien n'alloue. (b) La couche graphique fait grandir l'anneau, et le module fait grandir `step_records`, au
+point de service, avec la marge `render.scene.headroom_permille`. (c) **Une fois la place agrandie**, le module lâche le
+bail de son consommateur et l'inscrit de nouveau : la boucle rend une publication complète (`002-boucle-d-image` A55.7).
+(d) D'ici là, un objet dont la fiche manque garde son dernier état ; un objet neuf ne se dessine pas. (e) **Si le budget
+refuse la croissance**, aucune publication n'est redemandée : `render.scene_over_budget` le dit une fois. Sans cette
+règle, le module redemanderait la même publication sans fin.
+
+**R2.15** **Pourquoi pas garder le reste pour l'image suivante.** Les paquets appartiennent au consommateur d'une sortie. Une
+sortie cachée garderait le reste, et bloquerait la scène des autres sorties du même appareil. La publication complète
+répare quelle que soit la sortie. C'est la règle que suivent déjà les canaux (`002-boucle-d-image` A57.6).
+
+**R2.16** **Commandes, événement, réglages.** `render.scene.get` gagne `placements_lost`, `republished` et
+`step_records_bytes`. Événement `render.scene_republished {device, lost, wanted_bytes}`. Aucun réglage neuf.
+
+**R2.17** **Les fichiers, en plus de ceux de `rendu-L1`** : par exception nommée, `crates/t3dd_frame/src/publish/record.rs`
+(`TransformRecord` dérive `bytemuck::Pod` et `Zeroable`) et `crates/t3dd_frame/Cargo.toml` (`bytemuck`, déjà dans le
+workspace). Sans cela, le rendu ne peut pas écrire une voie en octets sans `unsafe`.
+
+**R2.18** **Les essais de `rendu-L1` en plus**, chacun vu rouge avec sa faute.
+
+| Essai | Ce qu'il montre | Faute |
+|-------|-----------------|-------|
+| `a_step_is_copied_once_whatever_the_views` | quatre vues, deux sorties : 64 octets par fiche, une fois | la copie faite par vue |
+| `both_memories_apply_the_same_step` (carte) | les deux chemins donnent le même état, au bit près | le décalage d'unité oublié sur un chemin |
+| `a_vanished_index_and_its_new_owner_in_one_step_keep_their_order` (carte) | le nouvel occupant se dessine | la coupure après les disparitions retirée |
+| `a_step_too_large_is_repaired_by_a_complete_publication` | anneau au plus petit, 20 000 objets : tous à leur place après la croissance | la nouvelle inscription retirée |
+| `a_growth_refused_asks_no_publication_again` | budget plein : une seule publication, dite une fois | la condition « place agrandie » retirée |
+| `packages_go_back_at_the_next_image` | la réserve tient deux images, aucun prêt | `release_through` retiré |
+
+**R2.19** **Défauts.** D3 et D15 : rien n'attend la carte. D4 : zéro allocation, par `image_allocates_nothing_once_warm`.
+D7 : la carte applique les fiches. D13 : aucune lecture de fichier. D16 : une copie par pas, rien sans pas neuf. Les
+autres : sans objet. C-10 : le coût suit les objets qui bougent, jamais la scène. C-11 : aucun objet perdu, même au
+premier affichage d'un grand monde.
+
+**R2.20** **État de l'art, vérifié sur internet le 2026-12-21.** Bevy 0.19 n'envoie plus que les instances changées
+(« Sparse mesh uniform buffer uploads », https://bevy.org/news/bevy-0-19/). Nous faisons de même, sans parcourir la
+scène pour trouver les changements : la boucle d'image donne les fiches. NVIDIA conseille de copier avant l'emploi sur
+une carte séparée
+(https://developer.nvidia.com/blog/optimizing-dx12-resource-uploads-to-the-gpu-using-cpu-visible-vram) : c'est le second
+chemin. Une mémoire de la carte écrite directement par le processeur existe quand le système la donne
+(https://microsoft.github.io/DirectX-Specs/d3d/D3D12GPUUploadHeaps.html) ; elle retirerait cette copie. À mesurer avec
+`bench/rendu-1m-instances`, au lot Direct3D 12.
