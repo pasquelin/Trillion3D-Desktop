@@ -69,8 +69,8 @@ pub fn made_from<T: Reflected>(value: &dyn Reflect) -> Result<T, ReflectError> {
 /// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the error
 /// `Reflected::refusal_of` gives, the code a field of `T` answers (a key of a cell whose
 /// coordinates are past its bits is `OutOfRange`, a text that is not a key of name is
-/// `TextInvalid`), and `otherwise` when the type cannot say it. What a list and an optional value make their item with, so that an item refused answers
-/// the code a field of its type would.
+/// `TextInvalid`), and `otherwise` when the type cannot say it. What a list and an optional value
+/// make their item with, so that an item refused answers the code a field of its type would.
 ///
 /// # Errors
 ///

@@ -330,8 +330,9 @@ fn a_value_not_made_says_why() {
 
 /// A text that is not a key of name is refused as an invalid text wherever the key is written:
 /// alone, as an item of a list, as the inside of an empty option or of a full one, made on its
-/// own, or read into a list; what was there stays, the list read aside. A value of another kind stays a mismatch of
-/// types. Fault seen failing: a list and an empty option that answered a mismatch of types.
+/// own, or read into a list; what was there stays, the list read aside. A value of another kind
+/// stays a mismatch of types. Fault seen failing: a list and an empty option that answered a
+/// mismatch of types.
 #[test]
 fn a_text_not_a_key_keeps_its_code_in_a_container() -> Outcome {
     let bad = "Studio Log".to_owned();

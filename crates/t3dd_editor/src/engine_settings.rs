@@ -2205,7 +2205,8 @@ impl EngineSettings {
     /// counted, fewer events than the limit does not say none wait.
     fn read_events(&mut self, link: &EngineHostLink) {
         let (mut lost, mut pending) = (false, false);
-        // Only `setting.changed` carries a value: the other topics' words read as none.
+        // Only `setting.changed` carries a value: `setting.origin.changed` has its words without
+        // one, the other topics' words read as none.
         let changed = link.changed_topic();
         let origin = link.origin_topic();
         let waits = link.pending_topic();
@@ -2272,9 +2273,7 @@ impl EngineSettings {
             if !own && line.live.set_asked(None, &line.declared) {
                 self.version += 1;
             }
-            if !self.reread.contains(&key) {
-                self.reread.push(key);
-            }
+            reread_once(&mut self.reread, key);
             return;
         }
         // An event older than the value the line holds (an answer read before it), or the change
@@ -2315,11 +2314,7 @@ impl EngineSettings {
                 // The target chosen in the window gives way to a newer one of the host, once read.
                 self.target_from_host(key, false);
             }
-            None => {
-                if !self.reread.contains(&key) {
-                    self.reread.push(key);
-                }
-            }
+            None => reread_once(&mut self.reread, key),
         }
     }
 
@@ -2329,8 +2324,8 @@ impl EngineSettings {
     /// what the window keeps at the end of a gesture is not another's. The window's own calls are
     /// left to their answers, which hold the state.
     fn origin_moved(&mut self, key: SettingKey) {
-        if self.lines.get(key.index()).is_some() && !self.reread.contains(&key) {
-            self.reread.push(key);
+        if self.lines.get(key.index()).is_some() {
+            reread_once(&mut self.reread, key);
         }
     }
 
@@ -2885,6 +2880,13 @@ impl EngineSettings {
             self.serve(link);
             done(self)
         })
+    }
+}
+
+/// Adds `key` to the lines read again at the end of a reading of events, once.
+fn reread_once(reread: &mut Vec<SettingKey>, key: SettingKey) {
+    if !reread.contains(&key) {
+        reread.push(key);
     }
 }
 
