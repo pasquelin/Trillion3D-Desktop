@@ -1822,15 +1822,14 @@ mod tests {
             let mut ring = two_views();
             let (mut before, first) = noting_input(channel, false);
             let (mut behind, second) = noting_input(channel, false);
-            if lent {
-                if let Some(entry) = before.consumers.first_mut() {
-                    while entry
-                        .consumer
-                        .reserve()
-                        .take_empty(TrackId::MAIN, 4, None)
-                        .is_some()
-                    {}
-                }
+            if lent && let Some(entry) = before.consumers.first_mut() {
+                // No empty package left: the reserve is short.
+                while entry
+                    .consumer
+                    .reserve()
+                    .take_empty(TrackId::MAIN, 4, None)
+                    .is_some()
+                {}
             }
             publish_step(&mut ring, 0, None);
             show(&mut ring, 0, &mut before);
