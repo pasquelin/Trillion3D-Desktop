@@ -281,13 +281,34 @@ impl FrameSlot {
         &mut self.publication
     }
 
-    /// Marks each of its steps had by `key` in the family of the placements: a consumer of that
-    /// key took the family (`Package::take`) or had it lent (`mark_lent`). One word per step.
+    /// Marks each of its steps had by the key of `taking`, which takes the slot (`Package::take`)
+    /// or has it lent (`mark_lent`), before anything is exchanged: in the index of its steps for a
+    /// key that takes the placements; apart for one that takes channels alone and finds no lane of
+    /// them in the slot (`SlotChannels::mark_alone`). The lanes of the channels it holds carry
+    /// their own marks. One word per step, or one run; no allocation (`ready_marks`).
     #[inline]
-    pub(crate) fn mark_placements_had(&mut self, key: u32) {
-        for step in &mut self.steps {
-            step.placements_had_by = key;
+    pub(crate) fn mark_had(&mut self, taking: &crate::publish::Taking) {
+        if taking.placements {
+            for step in &mut self.steps {
+                step.placements_had_by = taking.key;
+            }
+            return;
         }
+        let channels = self.publication.channels_mut();
+        let wanted = taking.channels.as_slice();
+        if wanted
+            .iter()
+            .all(|rank| channels.kept(rank.raw()).is_none())
+        {
+            channels.mark_alone(taking.key);
+        }
+    }
+
+    /// Room to mark its steps had by each of `keys` keys that take channels alone
+    /// (`SlotChannels::ready_marks`). Off the image, before it leaves with the slot.
+    #[inline]
+    pub(crate) fn ready_marks(&mut self, keys: usize) {
+        self.publication.channels_mut().ready_marks(keys, self.room);
     }
 
     /// Marks what `taking` takes of the slot as lent to its key, nothing exchanged
@@ -295,9 +316,7 @@ impl FrameSlot {
     #[inline]
     pub(crate) fn mark_lent(&mut self, taking: &crate::publish::Taking) {
         self.publication.mark_lent(taking);
-        if taking.placements {
-            self.mark_placements_had(taking.key);
-        }
+        self.mark_had(taking);
     }
 
     /// Whether the key of `taking` had the step of rank `step`, in a stage before: one of the
@@ -305,7 +324,9 @@ impl FrameSlot {
     /// at once, and the marks of each step go with it through the joins and the folds: a family
     /// that holds a value at the step marks it with the others. A family the slot held no lane of
     /// when the key took it, or a part put in place since, holds no value there and no mark: the
-    /// other families say it. On the path of an image: a few words per step, no allocation.
+    /// other families say it, or, for a key of channels alone that found no lane of any, the mark
+    /// left apart (`SlotChannels::mark_alone`, issue #83). On the path of an image: a few words per
+    /// step, no allocation.
     #[inline]
     pub(crate) fn had_at(&self, step: usize, taking: &crate::publish::Taking) -> bool {
         let placements = taking.placements
@@ -319,6 +340,7 @@ impl FrameSlot {
                     .channels()
                     .had_at(rank.raw(), step, taking.key)
             })
+            || (!taking.placements && self.publication.channels().had_alone(step, taking.key))
     }
 
     /// Notes the resume node 1 gave the publication at the first step of a lot
@@ -1510,6 +1532,7 @@ impl FrameRing {
             if slot.steps.capacity() < total {
                 hold_in(&mut self.room.steps, total.next_power_of_two(), 1, round);
             }
+            slot.publication.channels_mut().ready_marks(0, total);
             reserves.hold_join_room(slot, more, &mut self.room.publication);
         }
     }
@@ -3088,6 +3111,26 @@ mod tests {
             "the slot keeps its own index: {}",
             slot.steps.capacity()
         );
+    }
+
+    /// The launch of a lot makes the room of the marks of the keys that take channels alone, of
+    /// every step that may be joined to the slot (issue #83).
+    #[test]
+    fn the_launch_of_a_lot_makes_the_room_of_the_marks_of_a_join() {
+        let mut ring = ring_of(4, SKIPPING);
+        publish_written(&mut ring, 0, 10);
+        assert_eq!(image(&mut ring, 0), [0]);
+        let Some(waiting) = ring.waiting.front_mut() else {
+            panic!("the oldest waits for the view");
+        };
+        waiting.slot.ready_marks(1);
+        ring.ready_joins(TickIndex(40), &mut PublishReserves::default());
+        let Some(waiting) = ring.waiting.front_mut() else {
+            panic!("it waits still");
+        };
+        let channels = waiting.slot.publication_mut().channels_mut();
+        let allocated = t3dd_base::test_support::allocations_of!(|| channels.ready_marks(1, 40));
+        assert_eq!(allocated, 0, "made at the launch");
     }
 
     /// Two views late at once, each with the slot it joins its steps to: the launch of a lot makes
