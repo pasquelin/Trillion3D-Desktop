@@ -1,16 +1,17 @@
 //! What the tests of the crates that own outputs or declare passes share, behind the option
 //! `test-support` and the assertions of debugging: the image of an output made and played on the
-//! thread of a test, outside a host of the modules.
+//! thread of a test, outside a host of the modules, and the faults a test asks of the outputs.
 
 use core::num::NonZeroU32;
 use std::sync::Arc;
 
-use t3dd_base::RawHandle;
+use t3dd_base::{ErrorCode, RawHandle};
 use t3dd_gpu::{BindIndex, BufferId, GpuDevice, ImageTapesSlot, TextureId};
 use t3dd_tasks::ExclusiveOutcome;
 
 use crate::bind::{CardObject, bind};
 use crate::compile::{CompileInput, CutsMode, OrderMode, compile};
+use crate::compile_work::CompileEnd;
 use crate::declare::PassSet;
 use crate::graphs::{NoFootprints, open_upload_regions};
 use crate::image::PlanSwitches;
@@ -47,6 +48,26 @@ const BLOCK_ALIGN: u64 = 256;
 /// Fixed (test): the share of its budget the memory of a form warns past, in thousandths.
 const WARN_PERMILLE: u32 = 250;
 
+/// What goes wrong in the outputs of a test (`RenderGraphs::faults`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GraphFaults {
+    /// The compilations whose end is taken for an interruption, from now on.
+    pub interrupted: u32,
+    /// The code the graph of the form before is refused by, each time it is asked.
+    pub no_graph_before: Option<ErrorCode>,
+}
+
+impl GraphFaults {
+    /// The end `end` of a compilation, or an interruption while one is asked.
+    pub(crate) fn end(&mut self, end: CompileEnd) -> CompileEnd {
+        if self.interrupted == 0 {
+            return end;
+        }
+        self.interrupted -= 1;
+        CompileEnd::Interrupted
+    }
+}
+
 /// What the forms of these images are compiled with on `device`, at `extent`: one image in flight.
 pub fn input_by_hand(device: &GpuDevice, extent: [u32; t3dd_gpu::EXTENT_AXES]) -> CompileInput {
     CompileInput {
@@ -68,8 +89,9 @@ pub fn input_by_hand(device: &GpuDevice, extent: [u32; t3dd_gpu::EXTENT_AXES]) -
 }
 
 /// The image of the contribution `set` on `device`, at `extent`, one in flight, and how each of its
-/// images ends: compiled and bound on the calling thread. `objects` gives the object of the card of each resource, in the order `set`
-/// declares them ([`CURRENT`] for an import read at each image); none is a transient of the graph.
+/// images ends: compiled and bound on the calling thread. `objects` gives the object of the
+/// card of each resource, in the order `set` declares them ([`CURRENT`] for an import read at each
+/// image); none is a transient of the graph.
 ///
 /// # Panics
 ///
@@ -98,7 +120,7 @@ pub fn image_by_hand(
         access,
         slot,
         claims: Arc::default(),
-        extent: OutputExtent::new(extent),
+        extent: OutputExtent::new(extent, Arc::default()),
         images_in_flight: 1,
         neutral: NEUTRAL,
         switches: PlanSwitches {

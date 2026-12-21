@@ -451,7 +451,7 @@ fn a_source_smaller_than_the_window_fills_it() {
     assert_eq!(pushed(SIZE).flags & FLAG_EXACT_READ, FLAG_EXACT_READ);
 
     let rig = Rig::new();
-    let drawn = OutputExtent::new(SIZE);
+    let drawn = OutputExtent::new(SIZE, Arc::default());
     let shown = rig.image_over(SourceExtent::Published(drawn.clone()));
     assert_eq!([shown.play(), shown.play()], [RECORDED, UNCHANGED]);
     drawn.write([4, 4]);
@@ -543,6 +543,26 @@ fn no_final_pipeline_is_created_after_the_loading() {
         let _ = rig.serve(&mut given);
     }
     assert_eq!(given.asked.len(), SDR_FORMATS.len());
+}
+
+/// The device goes: nothing is planned with what it held; on the device that replaces it, each
+/// pipeline is asked again and the plan draws with those of that device alone. Fault to be seen: the
+/// lines kept as the device goes, a pipeline of the old device planned.
+#[test]
+fn a_device_lost_has_its_pipelines_asked_again() {
+    let rig = Rig::new();
+    assert!(rig.screen.forget_device(), "a plan could have been made");
+    let refused = rig.screen.plan(&rig.output).map(|_| ());
+    assert_eq!(refused, Err(ScreenPassError::NotReady));
+    assert!(!rig.screen.forget_device(), "nothing left to forget");
+
+    let other = Rig::unserved();
+    let mut given = Given::all(&other.device);
+    let _ = rig.serve(&mut given);
+    assert_eq!(given.asked.len(), SDR_FORMATS.len());
+    let after = rig.plan().pipeline;
+    // The identifiers are those of each device: only the state says whose pipeline it is.
+    assert_eq!(other.device.pipeline_state(after), PipelineState::Ready);
 }
 
 /// A source that is not in linear light is refused, and nothing is declared: the contribution holds no

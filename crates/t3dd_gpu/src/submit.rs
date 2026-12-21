@@ -543,7 +543,7 @@ impl GpuDevice {
             work.refuse(error.code());
         }
         say_skipped(&report, "an image");
-        work.count_skipped(&report.skipped);
+        work.count_skipped(&report);
         let tapes = work.lent_mut();
         let Some(tapes) = tapes.filter(|_| !work.is_refused()) else {
             // The kept forms are in the lists: discarded with them, their tokens given back.

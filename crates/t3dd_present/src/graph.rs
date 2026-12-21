@@ -16,7 +16,8 @@
 //! the newest form waiting in the graph of rendering. A form whose images are lost gives way to
 //! the last one that drew.
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use t3dd_base::{ErrorCode, FrameIndex, HasErrorCode, NameKey};
@@ -105,6 +106,8 @@ impl OutputHooks for PresentHooks {
             Box::new(RootTask {
                 shared: Arc::clone(&self.shared),
                 drawn: image.content_slot(DRAWN_OUTPUT).is_some(),
+                form: image.number(),
+                panic_said: AtomicBool::new(false),
             }),
         )]
     }
@@ -125,6 +128,7 @@ impl OutputHooks for PresentHooks {
                     .content_slot(DRAWN_OUTPUT)
                     .or_else(|| image.content_slot(OUTPUT_IMPORT)),
                 image: Arc::clone(image),
+                panic_said: AtomicBool::new(false),
             }),
         )]
     }
@@ -135,11 +139,67 @@ fn exclusive(name: &'static str, task: Box<dyn ExclusiveTask>) -> NodeSpec {
     NodeSpec::new(name, crate::MODULE_NAME, NodeKind::Exclusive(task))
 }
 
-/// The head of the graph: applies the settings of the stage, notes the image.
+/// Runs `body`, what a node of the graph of a window does, and turns its panic into the fault
+/// `code`: let out of the node, it would suspend it for good, and the window would show nothing
+/// more without a word, or stop the host; it costs its image alone. `what` names who panicked in
+/// the journal, said once a series, `said` holding whether it was since the last image without one.
+///
+/// # Errors
+///
+/// `code`, when `body` panicked.
+fn caught(
+    shared: &OutputShared,
+    said: &AtomicBool,
+    (what, code): (&str, ErrorCode),
+    body: impl FnOnce(),
+) -> Result<(), TaskFault> {
+    // Unwind safe: the image is lost, and nothing `body` wrote of it is read after.
+    let Err(panic) = catch_unwind(AssertUnwindSafe(body)) else {
+        // Read first: no write of the word at each image.
+        if said.load(Ordering::Relaxed) {
+            said.store(false, Ordering::Relaxed);
+        }
+        return Ok(());
+    };
+    if !said.swap(true, Ordering::Relaxed) {
+        t3dd_journal::journal!(
+            error,
+            PRESENT_CHANNEL,
+            "{} of the window {} panicked, the image {} is lost: {}",
+            what,
+            shared.window().raw(),
+            shared.image.load(Ordering::Relaxed),
+            t3dd_base::panic_text(panic.as_ref())
+        );
+    }
+    Err(TaskFault { code })
+}
+
+/// `caught` for the node `what` of the module, whose panic counts against the form `form` its graph
+/// draws.
+fn node_caught(
+    shared: &OutputShared,
+    said: &AtomicBool,
+    form: u64,
+    what: &str,
+    body: impl FnOnce(),
+) -> Result<(), TaskFault> {
+    let ended = caught(shared, said, (what, crate::codes::NODE_PANICKED), body);
+    if ended.is_err() {
+        shared.panicked.store(form, Ordering::Relaxed);
+    }
+    ended
+}
+
+/// The head of the graph: says its form, applies the settings of the stage, notes the image.
 struct RootTask {
     shared: Arc<OutputShared>,
     /// Whether a pass of another module fills the output in this form.
     drawn: bool,
+    /// The number of its form.
+    form: u64,
+    /// Whether its panic was said (`caught`).
+    panic_said: AtomicBool,
 }
 
 impl RootTask {
@@ -166,7 +226,13 @@ impl ExclusiveTask for RootTask {
         _ctx: &TaskContext<'_>,
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        self.root(input.as_any_mut().downcast_mut::<ImageInput>());
+        // First: an image that ends before its plan is judged by it.
+        self.shared.drawing.store(self.form, Ordering::Release);
+        #[cfg(test)]
+        self.shared.head_fault_for_tests(self.form)?;
+        node_caught(&self.shared, &self.panic_said, self.form, ROOT_NODE, || {
+            self.root(input.as_any_mut().downcast_mut::<ImageInput>());
+        })?;
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -178,6 +244,8 @@ struct NoticeTask {
     image: Arc<OutputImage>,
     /// The output of the window in that form; `None` when no pass of it names the output.
     slot: Option<ContentSlot>,
+    /// Whether its panic was said (`caught`).
+    panic_said: AtomicBool,
 }
 
 impl NoticeTask {
@@ -195,8 +263,13 @@ impl NoticeTask {
                     out.checked_sub(1)
                 });
         }
-        let shown = self.slot.is_some_and(|slot| self.image.holds_content(slot));
-        shared.note_content(shown);
+        #[cfg(test)]
+        shared.notice_panic_for_tests();
+        let shown = self
+            .slot
+            .filter(|slot| self.image.holds_content(*slot))
+            .and_then(|slot| self.image.texture_read(slot));
+        shared.note_content(shown.is_some());
         let notice = ImageSubmitted {
             image: FrameIndex(shared.image.load(Ordering::Relaxed)),
             shown,
@@ -215,7 +288,13 @@ impl ExclusiveTask for NoticeTask {
         _ctx: &TaskContext<'_>,
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        self.notice();
+        node_caught(
+            &self.shared,
+            &self.panic_said,
+            self.image.number(),
+            NOTICE_NODE,
+            || self.notice(),
+        )?;
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -596,6 +675,14 @@ impl OutputGraph {
             return Ok(());
         }
         let window = shared.window();
+        // Read before the form is rejected: what the output fails by when none is left to draw.
+        let cause = graphs
+            .loss_code(self.id, form)
+            .or_else(|| {
+                (shared.panicked.load(Ordering::Relaxed) == form)
+                    .then_some(crate::codes::NODE_PANICKED)
+            })
+            .unwrap_or(t3dd_render_graph::codes::FORM_REJECTED);
         match graphs
             .graph_before(self.id, form, desk.compiler)
             .map_err(|error| error.code())?
@@ -604,8 +691,9 @@ impl OutputGraph {
                 t3dd_journal::journal!(
                     warn,
                     PRESENT_CHANNEL,
-                    "the new graph of the window {} lost its images: the one before draws again",
-                    window.raw()
+                    "the new graph of the window {} lost its images ({}): the one before draws again",
+                    window.raw(),
+                    cause.as_str()
                 );
                 self.restores = true;
                 self.give(graph, desk, lease);
@@ -617,16 +705,14 @@ impl OutputGraph {
                 t3dd_journal::journal!(
                     warn,
                     PRESENT_CHANNEL,
-                    "the graph of the window {} lost its images, and none drew before it",
-                    window.raw()
+                    "the graph of the window {} lost its images ({}), and none drew before it",
+                    window.raw(),
+                    cause.as_str()
                 );
-                Err(t3dd_render_graph::codes::FORM_REJECTED)
+                Err(cause)
             }
-            // A form that drew, at fault since: the code of its pass.
-            GraphBefore::NotOnTrial => Err(graphs
-                .output_facts(self.id)
-                .and_then(|facts| facts.last_fault)
-                .map_or(t3dd_render_graph::codes::FORM_REJECTED, |fault| fault.code)),
+            // A form that drew, at fault since.
+            GraphBefore::NotOnTrial => Err(cause),
         }
     }
 

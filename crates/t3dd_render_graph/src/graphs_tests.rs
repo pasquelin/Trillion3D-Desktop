@@ -3377,6 +3377,60 @@ fn the_owner_is_asked_when_there_is_something_for_it() {
     assert!(owner.asked(), "a compilation refused");
 }
 
+/// A first compilation that ends without a form, interrupted or refused for good by the scheduler,
+/// is said: the output shows why, its owner is asked and an event leaves; a contribution deposited
+/// again compiles and clears it. Fault that turns it red: the end only counted (the owner waits
+/// for ever for a graph no one makes).
+#[test]
+fn a_compilation_without_a_form_is_said_to_the_owner() {
+    let (scheduler, device) = reference();
+    let owner = Owner::on(&scheduler);
+    let mut opened =
+        Opened::around_device((scheduler, device), graphs(PLACES), |graphs, on, log| {
+            let desc = OutputDesc {
+                owner: owner.service.clone(),
+                ..output_desc(on.0, on.1, "window", WINDOW)
+            };
+            open_desc(graphs, desc, hooks(log))
+        });
+    let error = crate::RenderGraphError::Refused {
+        code: crate::codes::COMPILE_INTERRUPTED,
+    };
+    let mut poster = FakePoster::default();
+    let ticket = opened.deposit_and_post(&mut poster);
+    let _ = (owner.asked(), opened.graphs.take_said().count());
+    opened.interrupt(&mut poster, ticket, 0);
+    assert!(owner.asked(), "its owner asked");
+    assert_eq!(opened.graphs.failure(opened.id), Some(error));
+    let said: Vec<_> = opened.graphs.take_said().collect();
+    assert_eq!(
+        said,
+        [crate::graphs::Said::Refused {
+            output: opened.id,
+            error
+        }]
+    );
+    opened.deposit(500);
+    assert_eq!(opened.serve(1).compiled, 1);
+    assert_eq!(opened.graphs.failure(opened.id), None);
+}
+
+/// Another extent asks the point of service of the module, the same one does not. Fault that turns
+/// it red: the word alone written (a window made larger draws its scene at the size before until
+/// something else asks the module).
+#[test]
+fn another_extent_asks_the_service_of_the_module() {
+    let mut opened = Opened::new(PLACES);
+    let module = Owner::on(&opened.scheduler);
+    opened.graphs.set_service(module.service.clone());
+    let _ = module.asked();
+    let extent = opened.extent();
+    extent.write(extent.read());
+    assert!(!module.asked(), "the same");
+    extent.write(extent.read().map(|side| side * 2));
+    assert!(module.asked(), "another");
+}
+
 /// A graph refused for good by the conductor lets its form go: the one in force stays, its words
 /// are not compiled again of themselves, a contribution is. Fault seen failing: the form refused
 /// taken as in force, the one that draws let go under its graph.

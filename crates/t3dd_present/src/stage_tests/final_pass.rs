@@ -130,3 +130,41 @@ fn the_copy_comes_back_when_the_drawer_leaves() {
     let listed = bench.listed(window);
     assert_eq!((listed.profile, listed.tone_curve), (None, None));
 }
+
+/// A window hidden, its output drawn by a pass: no image of it is made, whatever its producer draws;
+/// shown again, it is drawn on, without an image lost. Fault to be seen: an image asked for a hidden
+/// window.
+#[test]
+fn a_hidden_drawn_window_makes_no_image() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    bench.deposit_drawer(window);
+    bench.holds(window, "drawn");
+    let entry = bench
+        .present_shared()
+        .outputs()
+        .iter()
+        .find(|record| record.window == window)
+        .map(|record| Arc::clone(&record.entry))
+        .unwrap_or_else(|| panic!("the entry of the window"));
+    entry.hide_for_tests(true);
+    // The image under way as the window was hidden ends.
+    bench.cycle();
+    let rendered = OutputCounters::read(&shared.counters.rendered);
+    for _ in 0..HELD_CYCLES {
+        bench.serve();
+        shared.ask_image();
+        bench.ask_images();
+        bench.cycle();
+    }
+    assert_eq!(
+        OutputCounters::read(&shared.counters.rendered),
+        rendered,
+        "no image while hidden"
+    );
+    entry.hide_for_tests(false);
+    bench.assert_presents_without_loss(window, &shared);
+    bench.holds(window, "drawn");
+}

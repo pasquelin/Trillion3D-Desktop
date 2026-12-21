@@ -56,7 +56,8 @@ use crate::image::PlanSwitches;
 use crate::loading::ShapeLedger;
 use crate::nodes::{OutputImage, OutputImageParts, PassFault, image_graph};
 use crate::output::{
-    OutputDesc, OutputExtent, OutputHooks, OutputOutcome, capacity_for, fits, rendered_extent,
+    ImageLoss, OutputDesc, OutputExtent, OutputHooks, OutputOutcome, capacity_for, fits,
+    rendered_extent,
 };
 use crate::policy::{ArenaScope, MeasuredPolicy};
 use crate::record::NeutralObjects;
@@ -1005,6 +1006,9 @@ pub struct RenderGraphs {
     /// changed.
     #[cfg(test)]
     pub(crate) shape_hashes: u32,
+    /// What goes wrong, for the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub faults: crate::test_support::GraphFaults,
 }
 
 impl core::fmt::Debug for RenderGraphs {
@@ -1066,6 +1070,8 @@ impl RenderGraphs {
             shapes: ShapeLedger::default(),
             #[cfg(test)]
             shape_hashes: 0,
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            faults: crate::test_support::GraphFaults::default(),
         }
     }
 
@@ -1318,7 +1324,7 @@ impl RenderGraphs {
             return Err(RenderGraphError::NameTaken { name: desc.name });
         }
         let output = Output {
-            extent: OutputExtent::new(desc.extent),
+            extent: OutputExtent::new(desc.extent, Arc::clone(&self.service)),
             desc,
             hooks,
             sets: Arc::default(),
@@ -1508,6 +1514,36 @@ impl RenderGraphs {
             .map(|held| held.image.number())
     }
 
+    /// Why the form `form` of the output `id`, held, lost the last image its plan ran, by the most
+    /// precise code known now: that of the pass at fault, or of the first command the card skipped.
+    /// `None` when that image left, when nothing says more than its loss (a node that failed, said by
+    /// `frame.stage_failed`; an image the card refused, said by its journal), and for an image that
+    /// ended before its plan. Asked by the owner before it gives the form up, once: a code of the
+    /// card is taken.
+    pub fn loss_code(&mut self, id: RenderOutputId, form: u64) -> Option<ErrorCode> {
+        let output = self.output_mut(id).ok()?;
+        let end = output.outcome.last();
+        if end.form != form {
+            return None;
+        }
+        match end.lost? {
+            ImageLoss::PassFault => {
+                let held = output
+                    .forms
+                    .iter_mut()
+                    .find(|held| held.image.number() == form)?;
+                // Noted since the last point of service: read now, kept for the commands.
+                if let Some(fault) = held.image.take_fault() {
+                    held.watched.fault = Some(fault);
+                    output.last_fault = Some(fault);
+                }
+                held.watched.fault.map(|fault| fault.code)
+            }
+            ImageLoss::CommandFault | ImageLoss::Incomplete => output.outcome.tapes().take_code(),
+            _ => None,
+        }
+    }
+
     /// A new graph of the last form proved of the output `id`, for its owner to deposit in place
     /// of the form `form` on trial, whose images are lost (`OutputOutcome::gives_up`): `form` is
     /// rejected, said, held until the owner says the graph in force, and not compiled again of
@@ -1535,7 +1571,7 @@ impl RenderGraphs {
             output.forms.trial = Some(trial);
             return Ok(GraphBefore::AlreadyRejected);
         }
-        let lost = output.outcome.lost_images();
+        let lost = output.outcome.given_up_after();
         output.give_up(&trial, RenderGraphError::FormRejected { lost });
         output.forms_rejected += 1;
         // It draws until the exchange.
@@ -1554,6 +1590,10 @@ impl RenderGraphs {
         let Some((form, takes_over)) = before else {
             return Ok(GraphBefore::NoFormBefore);
         };
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if let Some(code) = self.faults.no_graph_before {
+            return Err(RenderGraphError::Refused { code });
+        }
         let (mut held, graph) = self.image_again(
             slot,
             compiler,
@@ -2381,6 +2421,7 @@ impl RenderGraphs {
             // other words, ask again.
             output.waiting = None;
             self.note_tried(slot, demand.words, true);
+            self.say_no_form(slot);
         }
         Some(refusal)
     }
@@ -2405,6 +2446,8 @@ impl RenderGraphs {
         let Some((slot, flight)) = self.take_flight(ticket) else {
             return report;
         };
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        let end = self.faults.end(end);
         let work = match end {
             CompileEnd::Finished(work) => work,
             other => {
@@ -2516,6 +2559,25 @@ impl RenderGraphs {
         }
         if !(cancelled && flight.cancel_asked) {
             self.note_tried(slot, flight.words, true);
+            self.say_no_form(slot);
+        }
+    }
+
+    /// Says to the owner of the output at `slot`, and by the events, that its compilation gave no
+    /// form and is not posted again of itself: without a form in place, nothing would draw and
+    /// nothing would say it. Not said while a window of loading starts it again.
+    fn say_no_form(&mut self, slot: usize) {
+        if self.shapes.would_restart(slot) {
+            return;
+        }
+        let id = id_at(&self.generations, slot);
+        let error = RenderGraphError::Refused {
+            code: crate::codes::COMPILE_INTERRUPTED,
+        };
+        if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+            output.failed = Some(error);
+            output.desc.owner.request();
+            self.said.push(Said::Refused { output: id, error });
         }
     }
 
@@ -3259,6 +3321,8 @@ struct Watched {
     faults: u64,
     /// Whether a lost import was said.
     lost: bool,
+    /// The last of its passes at fault, and why.
+    fault: Option<PassFault>,
 }
 
 /// Notes what the images of `image`, a form of the output `id`, did since `watched`: the passes
@@ -3285,6 +3349,7 @@ fn watch_image(
         });
     }
     if let Some(fault) = image.take_fault() {
+        watched.fault = Some(fault);
         *last_fault = Some(fault);
     }
     let lost = image.counts.imports_lost.load(Ordering::Relaxed);
@@ -3298,6 +3363,7 @@ fn watch_image(
         skipped,
         faults,
         lost: lost > 0,
+        fault: watched.fault,
     };
 }
 

@@ -367,6 +367,8 @@ fn interrupted_compilation_is_restarted_during_a_window() {
         &bench.opened.compiler,
         0,
     );
+    let failure = |bench: &Bench| bench.opened.graphs.failure(bench.opened.id);
+    assert_eq!(failure(&bench), None, "it starts again: nothing to say");
     bench.post(&mut poster);
     assert_eq!(
         poster.posted.len(),
@@ -401,6 +403,10 @@ fn interrupted_compilation_is_restarted_during_a_window() {
     }
     bench.post(&mut poster);
     assert!(poster.posted.is_empty(), "started again once per window");
+    let interrupted = crate::RenderGraphError::Refused {
+        code: crate::codes::COMPILE_INTERRUPTED,
+    };
+    assert_eq!(failure(&bench), Some(interrupted), "said: nothing more");
     assert_eq!(bench.done(), 2);
 }
 
