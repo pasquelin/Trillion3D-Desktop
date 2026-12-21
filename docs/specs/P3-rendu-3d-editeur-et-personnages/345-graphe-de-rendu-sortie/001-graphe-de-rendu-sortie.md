@@ -20,7 +20,7 @@ Source :
 
 ## La précision P1
 
-**État : BROUILLON**, à valider par l'agent qui conduit. Le texte complet est en deux endroits :
+**État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).** Le texte complet est en deux endroits :
 
 - la fenêtre : spec de la présentation, [partie 024, « Le graphe de l'image construit par le graphe de rendu »](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/024-presentation-api-publique.md) (P1.1 à P1.20) ;
 - le graphe : spec du graphe de rendu, [partie 005, « La sortie branchée sur `present` »](../012-graphe-de-rendu/005-api-publique.md) (R5.1 à R5.11).

@@ -553,7 +553,7 @@ Les règles venues des anciens amendements sont écrites dans le texte des parti
 | 3 | compilation en travail de fond, état de l'art, alternatives rejetées (R3.2 à R3.14) | [010](010-compilation-en-fond.md) |
 | 4 | déclarations partagées avec la compilation en vol, forme périmée lâchée (R4.1 à R4.10) | [010](010-compilation-en-fond.md) |
 
-Les règles R5.1 à R5.11 (la sortie branchée sur `present`, [005](005-api-publique.md)) sont une précision du 2026-12-21, en BROUILLON : elles ne viennent d'aucun ancien amendement.
+Les règles R5.1 à R5.11 (la sortie branchée sur `present`, [005](005-api-publique.md)) sont une précision du 2026-12-21, validée le même jour par l'agent qui conduit : elles ne viennent d'aucun ancien amendement.
 
 L'agent qui conduit a validé les règles de cette table (DEC-233). L'annulation d'un travail qui n'a pas commencé, avec la non-famine d'un travail commencé, a été choisie en son absence (DEC-090) ; elle est écrite dans R3.4.
 

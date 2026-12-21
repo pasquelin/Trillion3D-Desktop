@@ -179,7 +179,7 @@ donne déjà : aucun identifiant de plus, et aucun type défini deux fois.
 #### Le graphe de l'image construit par le graphe de rendu (P1)
 
 Précision du 2026-12-21, lot `graphe-sortie` (spec 345). Elle répond à la demande P1 du graphe de rendu
-([§13.6](../../P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/008-ecarts-risques-et-questions.md)). **État : BROUILLON**, à valider par l'agent qui conduit.
+([§13.6](../../P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/008-ecarts-risques-et-questions.md)). **État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).**
 La part du graphe de rendu est en [R5.1 à R5.10](../../P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/005-api-publique.md). Le remplacement en marche est F1
 ([boucle d'image, partie 008](../../P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md)).
 
@@ -248,7 +248,7 @@ La part du graphe de rendu est en [R5.1 à R5.10](../../P3-rendu-3d-editeur-et-p
   | un module contributeur rechargé | il redépose ses passes ; la forme est remplacée en place, la fenêtre gardée |
   | casque, rendu hors écran | une sortie comme une autre ; rien de propre à ce lot |
 
-- (P1.8) **L'échec d'une image du graphe neuf** (F1.8 (c)). Une forme neuve est **à l'essai** jusqu'à sa première image rendue. Au retour de chaque image, l'étage lit son résultat (`OutputOutcome::last`) : la forme qui l'a dessinée et la cause d'une perte. (a) *Première image réussie* : l'étage note la forme éprouvée et demande le service ; `present` le dit à `render_graph` (`form_proved`), qui rend la forme d'avant. (b) *Image perdue par une faute de passe, ou image en échec* (`ImageReport::failed`) : l'étage redemande une image. À la perte de rang `render_graph.trial.lost_images` de suite, il demande le service ; `present` appelle `graph_before` et redépose la forme d'avant par `replace_graph`. L'écran garde la dernière image présentée pendant tout ce temps. (c) *Une perte passagère* (réserve prise, appareil qui finit, prêt refusé) ne compte pas contre la forme. (d) *Aucune forme d'avant* (la première forme) : échec de la sortie, dans la borne des reprises. (e) La forme rejetée ne revient pas d'elle-même : une contribution redéposée, ou d'autres mots de forme, la relancent (R3.4). Pas de boucle : la forme d'avant était éprouvée, et une forme n'est jamais rejetée deux fois
+- (P1.8) **L'échec d'une image du graphe neuf** (F1.8 (c)). Une forme neuve est **à l'essai** jusqu'à sa première image rendue. Au retour de chaque image, l'étage lit son résultat (`OutputOutcome::last`) : la forme qui l'a dessinée et la cause d'une perte. (a) *Première image réussie* : l'étage note la forme éprouvée et demande le service ; `present` le dit à `render_graph` (`form_proved`), qui rend la forme d'avant. (b) *Image perdue par une faute de passe, ou image en échec* (`ImageReport::failed`) : l'étage redemande une image. À la perte de rang `render_graph.trial.lost_images` de suite, il demande le service ; `present` appelle `graph_before` et redépose la forme d'avant par `replace_graph`. L'écran garde la dernière image présentée pendant tout ce temps. (c) *Une perte passagère* (réserve prise, appareil qui finit, prêt refusé) ne compte pas contre la forme. **Une texture courante remplacée pendant l'image non plus** : si une cellule lue par le plan a une publication plus récente quand la passe échoue, la perte est `Retaken`, et l'étage redemande une image. Sans cette règle, un glissé de fenêtre rejetterait une forme juste. (d) *Aucune forme d'avant* (la première forme) : échec de la sortie, dans la borne des reprises. (e) La forme rejetée ne revient pas d'elle-même : une contribution redéposée, ou d'autres mots de forme, la relancent (R3.4). Pas de boucle : la forme d'avant était éprouvée, et une forme n'est jamais rejetée deux fois. (f) *Une forme éprouvée qui perd ses images ensuite* : l'étage redemande une image, `render_graph.trial.lost_images` fois de suite au plus ; au-delà, c'est l'échec de la sortie, dans la borne des reprises. La fenêtre ne reste donc jamais figée sans le dire
 
   | Cause (`ImageLoss`) | Compte de `present` | Suite |
   |---|---|---|
@@ -257,6 +257,7 @@ La part du graphe de rendu est en [R5.1 à R5.10](../../P3-rendu-3d-editeur-et-p
   | `TapesLost` | `ImageAborted`, `tapes_lost` | sortie refaite |
   | `LendRefused` | `ImageOverlap` | l'image suivante |
   | `PassFault`, `Interrupted` | `ImageAborted` | l'essai ci-dessus |
+  | `Retaken` | `ImageOverlap` | l'image suivante, avec la texture neuve |
 
   **Pourquoi `OutputOutcome`** : une image perdue finit par `EndRun` avant le prêt des bandes. Le nœud de l'avis ne tourne pas, et `ImageTapesSlot::last_outcome` garde la réponse d'une image plus ancienne. Sans ce résultat, une liste perdue ne ferait jamais refaire la sortie
 
@@ -328,6 +329,8 @@ La part du graphe de rendu est en [R5.1 à R5.10](../../P3-rendu-3d-editeur-et-p
   | `a_form_that_loses_its_images_gives_way_to_the_one_before` | `stage_tests.rs` | passe en faute dans la forme neuve : deux images perdues, la forme d'avant redessine, `render_graph.form_rejected` dit, l'écran n'a montré aucune autre image | la forme d'avant rendue à l'échange |
   | `a_rejected_form_is_not_compiled_again_by_itself` | `graphs_tests.rs` | dix services sans contribution : aucune compilation ; une contribution : une | les mots rejetés non notés |
   | `a_passing_loss_never_rejects_a_form` | `graphs_tests.rs` | réserve refusée deux fois à l'essai : la forme reste | toutes les pertes comptées |
+  | `a_texture_replaced_during_the_image_never_rejects_a_form` | `stage_tests.rs` | forme à l'essai, image de sortie refaite entre le plan et la passe, trois fois de suite : la forme reste, l'image d'après est juste | la publication non comparée à la perte |
+  | `a_proved_form_that_loses_its_images_fails_its_output` | `stage_tests.rs` | forme éprouvée puis en faute : images redemandées dans la borne, puis `present.output_failed` | la perte ignorée après l'essai |
   | `a_first_form_that_fails_fails_its_output` | `stage_tests.rs` | sans forme d'avant : `present.output_failed`, reprises bornées | le retour demandé sans forme d'avant (la fenêtre reste vide sans rien dire) |
   | `a_hidden_window_takes_its_form_and_proves_it_on_return` | `stage_tests.rs` | cachée : échange fait, zéro image ; au retour, première image du neuf, forme d'avant rendue | la forme éprouvée à l'échange |
   | `four_forms_at_most_for_one_window` | `graphs_tests.rs` | dix contributions, fenêtre cachée : jamais plus de quatre formes tenues ; une seule après la première image du retour | une forme jamais éprouvée gardée |

@@ -196,8 +196,7 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
 
 #### La sortie branchée sur `present` (R5.n)
 
-Précision du 2026-12-21, lot `graphe-sortie` (spec 345). **État : BROUILLON**, à valider par l'agent qui
-conduit. Elle donne au graphe ce que la fenêtre lui demande ; le côté de la fenêtre est P1
+Précision du 2026-12-21, lot `graphe-sortie` (spec 345). **État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).** Elle donne au graphe ce que la fenêtre lui demande ; le côté de la fenêtre est P1
 ([présentation, partie 024](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/024-presentation-api-publique.md)).
 Là où ces règles disent autre chose que le §3.17 ou l'esquisse du §4, elles font foi.
 
@@ -227,7 +226,7 @@ impl OutputImage { pub fn content_slot(&self, import: NameKey) -> Option<Content
 pub struct OutputDesc { /* unchanged, and */ pub owner: ServiceRequester }
 #[derive(Clone)] pub struct OutputOutcome { /* shared by every form of one output */ }
 pub struct ImageEnd { pub form: u64, pub lost: Option<ImageLoss> }
-pub enum ImageLoss { NoReserve, DeviceEnded, TapesLost, LendRefused, PassFault, Interrupted }
+pub enum ImageLoss { NoReserve, DeviceEnded, TapesLost, LendRefused, Retaken, PassFault, Interrupted }
 impl OutputOutcome { pub fn last(&self) -> ImageEnd; pub fn lost_images(&self) -> u32; }
 impl RenderGraphs {
     pub fn outcome_handle(&self, output: RenderOutputId) -> Result<OutputOutcome, RenderGraphError>;
@@ -245,7 +244,8 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
 **R5.1** **Une importation courante** (`ImportedTexture::Current`) est une texture que son possesseur
    change quand il veut : l'image de sortie refaite à un changement de taille, l'image donnée à montrer.
    (a) La **déclaration** ne tient que la cellule : le mot de contenu prend le numéro de la cellule, jamais
-   la texture. (b) `PlanImageTask` lit chaque cellule **une fois par image** ; `due`, les coupures,
+   la texture. (b) `PlanImageTask` lit chaque cellule **une fois par image**, en un nombre borné
+   d'essais, comme `PublishedTexture` aujourd'hui (`CONSISTENT_READS`), que cette cellule remplace ; `due`, les coupures,
    l'en-tête, les cibles et `PassContext` voient cette seule lecture. (c) Les tables liées gardent une place
    vide pour elle. Une unité qui la touche recopie ses coupures, ses accès et ses cibles dans une place à
    elle (`BlockOutput`, à la taille connue à la compilation), puis y écrit la texture : ni allocation, ni
@@ -272,7 +272,8 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    reprise écrivent dans l'`ImageTapesReport` commun aux cases de toutes les formes de la sortie. `last` lit
    les deux ; une image commencée que rien ne finit est `Interrupted`. Une seule image d'une sortie tourne à
    la fois, et l'échange attend son retour (F1.5) : aucun mot n'a deux écrivains. `take_for_new_image` qui ne
-   rend rien se dit `DeviceEnded` si la porte est fermée, `TapesLost` sinon
+   rend rien se dit `DeviceEnded` si la porte est fermée, `TapesLost` sinon. Une passe qui échoue alors qu'une cellule
+   lue par le plan a une publication plus récente écrit `Retaken`, jamais `PassFault`
 
 **R5.5** **Le propriétaire est réveillé** (`OutputDesc::owner`) quand un graphe est prêt, quand une compilation est
    refusée, et quand une forme en place prend le code d'un dépôt. Avant, rien ne lui disait de revenir
