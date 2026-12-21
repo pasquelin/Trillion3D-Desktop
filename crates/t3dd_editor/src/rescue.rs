@@ -291,7 +291,8 @@ fn find_by(
         let held = match Held::take(&copy, lock_tries, take_lock) {
             Ok(Some(held)) => Ok(held),
             Ok(None) => continue,
-            // No editor holds a copy on a disk that keeps no lock: read, never offered.
+            // A disk that keeps no lock: read without it, never offered. A passing want of locks
+            // on a disk that keeps them may say so too: a copy then removed as saved loses nothing.
             Err(error) if t3dd_base::keeps_no_lock(&error) => Err(error.to_string()),
             Err(error) => {
                 found.damaged.push((copy, error.to_string()));
@@ -337,15 +338,14 @@ fn find_by(
                 continue;
             }
         };
-        let offer = Offer {
+        found.offer = Some(Offer {
             changed: head.file.as_deref().and_then(Stamp::of) != head.stamp,
             copy,
             project: project.to_path_buf(),
             file: head.file,
             asked: false,
             _held: held,
-        };
-        found.offer = Some(offer);
+        });
         break;
     }
     found

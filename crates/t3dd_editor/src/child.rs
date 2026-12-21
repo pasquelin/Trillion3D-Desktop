@@ -124,13 +124,23 @@ pub(crate) fn take_lock_where_kept(
     take_lock_by(path, tries_most, t3dd_base::still_names)
 }
 
-/// What a taking of a lock that the system refused says: none when another program holds it; the
-/// error of the system when the disk keeps no lock, as some network shares. Its file is never
-/// removed: "no locks available" may also be a passing want of a disk that keeps them, the lock
-/// then another's.
-pub(crate) fn refused(refusal: std::fs::TryLockError) -> std::io::Result<Option<std::fs::File>> {
+/// What a taking of the lock at `path` that the system refused says: none when another program
+/// holds it; the error of the system when the disk keeps no lock, as some network shares. Its file
+/// is removed then only when this taking `made` it, never left behind: one already there may be
+/// another's, "no locks available" being also a passing want of a disk that keeps locks.
+pub(crate) fn refused(
+    path: &Path,
+    made: bool,
+    refusal: std::fs::TryLockError,
+) -> std::io::Result<Option<std::fs::File>> {
     match refusal {
-        std::fs::TryLockError::Error(error) if t3dd_base::keeps_no_lock(&error) => Err(error),
+        std::fs::TryLockError::Error(error) if t3dd_base::keeps_no_lock(&error) => {
+            if made {
+                // A removal that fails leaves an empty file; the error of the lock says why.
+                let _ = std::fs::remove_file(path);
+            }
+            Err(error)
+        }
         _ => Ok(None),
     }
 }
@@ -144,17 +154,23 @@ fn take_lock_by(
     still_names: impl Fn(&std::fs::File, &Path) -> std::io::Result<bool>,
 ) -> std::io::Result<Option<std::fs::File>> {
     for _ in 0..tries_most {
-        let Ok(held) = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
+        let mut opening = std::fs::OpenOptions::new();
+        opening.read(true).write(true);
+        let opened = opening
+            .clone()
+            .create_new(true)
             .open(path)
-        else {
+            .map(|held| (held, true))
+            .or_else(|_| {
+                let held = opening.create(true).truncate(false).open(path)?;
+                Ok::<_, std::io::Error>((held, false))
+            });
+        let Ok((held, made)) = opened else {
             return Ok(None);
         };
         if let Err(refusal) = held.try_lock() {
-            return refused(refusal);
+            drop(held);
+            return refused(path, made, refusal);
         }
         if still_names(&held, path)? {
             return Ok(Some(held));

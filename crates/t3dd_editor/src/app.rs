@@ -4165,7 +4165,7 @@ impl Running {
         for (copy, why) in found.not_offered {
             let lies = copy.display().to_string();
             self.events.fact(format_args!(
-                "rescue copy kept, not offered, the disk keeps no lock: {lies}: {why}"
+                "rescue copy kept, not offered: the disk keeps no lock: {lies}: {why}"
             ));
             self.log.noted(
                 [Label::RescueNotOfferedLog.text(self.language), &why, &lies],

@@ -88,6 +88,7 @@ fn a_copy_is_written_on_a_disk_without_locks() {
     };
     assert_eq!(kept, &copy);
     assert!(copy.is_file(), "the copy is kept");
+    assert!(!with_end(&copy, LOCK_AFTER).exists(), "no lock file left");
 }
 
 /// On a disk that keeps no lock, a copy that holds what the file of its scene holds is removed, as
@@ -106,12 +107,16 @@ fn a_copy_as_saved_goes_on_a_disk_without_locks() {
         "{found:?}"
     );
     assert!(!copy.exists(), "nothing lost, the copy removed");
+    assert!(!with_end(&copy, LOCK_AFTER).exists(), "no lock file left");
 }
 
-/// The taking of a lock on a disk that keeps none (`crate::child::refused`).
-fn no_lock_kept(_lock: &Path, _tries_most: u32) -> std::io::Result<Option<std::fs::File>> {
+/// The taking of a lock on a disk that keeps none (`crate::child::refused`): its file made, then
+/// refused.
+fn no_lock_kept(lock: &Path, _tries_most: u32) -> std::io::Result<Option<std::fs::File>> {
+    let made = std::fs::File::create_new(lock);
+    assert!(made.is_ok(), "{made:?}");
     let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
-    crate::child::refused(std::fs::TryLockError::Error(unsupported))
+    crate::child::refused(lock, true, std::fs::TryLockError::Error(unsupported))
 }
 
 /// A copy is found again with its scene's file and its text; a scene never saved too. The fault:
