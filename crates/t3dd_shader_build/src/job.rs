@@ -862,6 +862,7 @@ impl BuildJob {
                         spirv_cross_stage: spirv_cross_stage(program.entry.stage),
                         level: options.optimization_for(self.request.profile),
                         debug_info: options.debug_info_for(self.request.profile),
+                        math: program.entry.math,
                     },
                 )
             }
@@ -874,6 +875,12 @@ impl BuildJob {
             Argument::from(&*program.entry.source),
             &program.entry.name,
             program.entry.stage,
+        );
+        args.extend(
+            metal_chain::slangc_math(program.entry.math)
+                .iter()
+                .copied()
+                .map(Argument::from),
         );
         args.extend(
             program
@@ -1261,7 +1268,7 @@ fn programs_of(
                     let identity = (
                         manifest_rank,
                         entry.source.clone(),
-                        format!("{:?} {}", entry.stage, entry.name),
+                        format!("{:?} {} {:?}", entry.stage, entry.name, entry.math),
                         defines.clone(),
                     );
                     let rank = *known.entry(identity).or_insert_with(|| {

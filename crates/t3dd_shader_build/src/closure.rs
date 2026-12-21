@@ -18,6 +18,10 @@ use crate::codes::SOURCE_MISSING;
 /// Fixed (structure): the name of the file of the engine that declares what a shader is bound to.
 pub(crate) const BINDING_FILE: &str = "t3dd_binding.slang";
 
+/// Fixed (structure): its folder, under the root of the repository of the engine: what the seal of the
+/// test shaders puts on the path of their compilations.
+pub const BINDING_FOLDER: &str = "crates/t3dd_shader_build/shaders";
+
 /// Its text, held by the program: the chain writes it on the path of every compilation.
 pub(crate) const BINDING_TEXT: &str = include_str!("../shaders/t3dd_binding.slang");
 
@@ -26,7 +30,7 @@ const SLANG_EXTENSION: &str = ".slang";
 
 /// A source with every file it takes in, by their names relative to the folder of the shaders.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Closure {
+pub struct Closure {
     /// The files, in the order of their names.
     files: BTreeMap<String, String>,
 }
@@ -38,7 +42,7 @@ impl Closure {
     /// # Errors
     ///
     /// `shader_build.source_missing`, with the line that takes a file that is not there.
-    pub(crate) fn read<'s>(
+    pub fn read<'s>(
         folder: &Path,
         shown: &str,
         sources: impl IntoIterator<Item = &'s str>,
@@ -74,7 +78,7 @@ impl Closure {
 
     /// The hash of its files: each name and each text behind its length, in the order of the
     /// names.
-    pub(crate) fn hash(&self) -> ContentHash {
+    pub fn hash(&self) -> ContentHash {
         let mut hasher = ContentHasher::new();
         for (name, text) in &self.files {
             hash_text(&mut hasher, name);
@@ -83,13 +87,8 @@ impl Closure {
         hasher.finish()
     }
 
-    /// The text of its file `name`.
-    pub(crate) fn text(&self, name: &str) -> Option<&str> {
-        self.files.get(name).map(String::as_str)
-    }
-
     /// The text of each of its files.
-    pub(crate) fn texts(&self) -> impl Iterator<Item = &str> {
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
         self.files.values().map(String::as_str)
     }
 }

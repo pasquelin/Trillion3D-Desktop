@@ -19,7 +19,7 @@
 //! entries = [
 //!     { stage = "vertex", source = "cover.slang", name = "cover" },
 //!     { stage = "fragment", source = "cover.slang", name = "paint" },
-//! ]
+//! ]                               # `math = "precise"` in one: its operations, as they are written
 //! axes = [{ name = "profile", values = 4, changes_interface = true }]
 //! targets = { colors = ["bgra8_unorm"] }
 //! fixed = { cull = "none" }
@@ -71,6 +71,18 @@ pub struct StructureDecl {
     pub line: u32,
 }
 
+/// How the compiler reckons the real numbers of an entry point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum MathMode {
+    /// It may order the operations otherwise and take every number for a finite one.
+    #[default]
+    Fast,
+    /// Each operation as it is written, in its order: what a difference of two large numbers
+    /// asks. The word `precise` of a source does not say it: the compiler of Metal reads the mode
+    /// of the whole library alone.
+    Precise,
+}
+
 /// An entry point of a recipe.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EntryDecl {
@@ -80,6 +92,8 @@ pub struct EntryDecl {
     pub source: String,
     /// Its name.
     pub name: String,
+    /// How its real numbers are reckoned.
+    pub math: MathMode,
 }
 
 /// An axis of variation of a recipe.
@@ -505,6 +519,8 @@ const SORTS: &[(&str, PipelineSortRecord)] = &[
     ("tile", PipelineSortRecord::Tile),
 ];
 
+const MATH_MODES: &[(&str, MathMode)] = &[("fast", MathMode::Fast), ("precise", MathMode::Precise)];
+
 const AXIS_KINDS: &[(&str, AxisKindRecord)] = &[
     ("program", AxisKindRecord::Program),
     ("constant", AxisKindRecord::Constant),
@@ -656,7 +672,7 @@ fn read_recipe(row: &Row<'_>) -> Result<RecipeSource, BuildError> {
 }
 
 fn read_entry(row: &Row<'_>) -> Result<EntryDecl, BuildError> {
-    row.only(&["stage", "source", "name"])?;
+    row.only(&["stage", "source", "name", "math"])?;
     let word = row.required_text("stage")?;
     let stage = STAGES
         .iter()
@@ -676,6 +692,7 @@ fn read_entry(row: &Row<'_>) -> Result<EntryDecl, BuildError> {
         stage,
         source: read_source(row, "source")?,
         name,
+        math: row.word("math", MATH_MODES, MathMode::default())?,
     })
 }
 

@@ -20,13 +20,13 @@ mod assemble;
 pub mod bindings;
 #[cfg(feature = "compile")]
 mod capabilities;
-#[cfg(feature = "compile")]
-mod closure;
-#[cfg(feature = "compile")]
+#[cfg(any(feature = "compile", feature = "signing"))]
+pub mod closure;
+#[cfg(any(feature = "compile", feature = "signing"))]
 pub mod codes;
 #[cfg(feature = "compile")]
 pub mod commands;
-#[cfg(feature = "compile")]
+#[cfg(any(feature = "compile", feature = "signing"))]
 mod error;
 #[cfg(feature = "compile")]
 mod job;
@@ -56,7 +56,7 @@ mod sealed_tests;
 #[cfg(all(test, feature = "compile"))]
 mod tests;
 
-#[cfg(feature = "compile")]
+#[cfg(any(feature = "compile", feature = "signing"))]
 pub use error::BuildError;
 #[cfg(feature = "compile")]
 pub use job::BuildJob;

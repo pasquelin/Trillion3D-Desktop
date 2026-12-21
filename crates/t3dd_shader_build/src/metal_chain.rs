@@ -9,6 +9,7 @@
 
 use std::ffi::OsString;
 
+use crate::manifest::MathMode;
 use crate::request::Optimization;
 use crate::tools::Tool;
 
@@ -116,6 +117,23 @@ const fn metal_level(level: Optimization) -> &'static str {
     }
 }
 
+/// The options of `slangc` for a mode: it hands the mode on to the compiler of Metal it launches,
+/// and marks each operation of a module of SPIR-V. The fast mode is what it does unasked.
+pub(crate) const fn slangc_math(math: MathMode) -> &'static [&'static str] {
+    match math {
+        MathMode::Fast => &[],
+        MathMode::Precise => &["-fp-mode", "precise"],
+    }
+}
+
+/// The options of the compiler of Metal for a mode, whose text says none.
+const fn metal_math(math: MathMode) -> &'static [&'static str] {
+    match math {
+        MathMode::Fast => &[],
+        MathMode::Precise => &["-fno-fast-math"],
+    }
+}
+
 /// The program a way compiles.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Program<'a> {
@@ -130,6 +148,8 @@ pub(crate) struct Program<'a> {
     pub(crate) level: Optimization,
     /// Whether it carries what a debugger reads.
     pub(crate) debug_info: bool,
+    /// How its real numbers are reckoned.
+    pub(crate) math: MathMode,
 }
 
 /// The launches of the way `route` for `program`, one after the other; the last writes
@@ -211,6 +231,7 @@ fn compiled_text(program: Program<'_>) -> [Command; 2] {
                 .debug_info
                 .then(|| Argument::from("-gline-tables-only")),
         )
+        .chain(metal_math(program.math).iter().copied().map(Argument::from))
         .chain(texts(["-c"]))
         .chain([Argument::Work(TEXT_FILE)])
         .chain(texts(["-o"]))

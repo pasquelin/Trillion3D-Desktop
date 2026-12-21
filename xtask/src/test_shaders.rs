@@ -38,6 +38,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_collections::ContentHash;
 use t3dd_gpu_words::{SealWritten, write_seal_table};
+use t3dd_shader_build::closure::{BINDING_FOLDER, Closure};
 use t3dd_shader_build::signing::{
     self, KeyPair, PublicKey, Signature, SigningError, public_key_text, sign,
 };
@@ -69,6 +70,9 @@ const SLANGC_TARGET: [&str; 2] = ["-target", "metallib"];
 
 /// Fixed (format): the option of `slangc` that names the file it writes.
 const SLANGC_OUTPUT_OPTION: &str = "-o";
+
+/// Fixed (format): the option of `slangc` that names a folder its inclusions are looked for in.
+const SLANGC_INCLUDE_OPTION: &str = "-I";
 
 /// Fixed (format): the extension of a source of a shader.
 const SOURCE_EXTENSION: &str = conformity_check::layout::SLANG_EXTENSION;
@@ -420,7 +424,7 @@ pub fn listed_sources(root: &Path, entries: &[String]) -> Result<Vec<(String, Pa
     Ok(listed)
 }
 
-/// The sources [`listed_sources`] gives, each read once: the hash of its bytes, the capabilities
+/// The sources [`listed_sources`] gives: the hash of its text and of what it takes in, the capabilities
 /// its head needs.
 fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
     listed_sources(root, entries)?
@@ -429,10 +433,10 @@ fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
             let bytes = fs::read(&path).map_err(Error::io("read", &path))?;
             let needs = needs_of(&shown, &String::from_utf8_lossy(&bytes))?;
             Ok(Source {
+                hash: source_hash(root, &shown)?,
                 shown,
                 path,
                 stem,
-                hash: ContentHash::of(&bytes),
                 needs,
             })
         })
@@ -540,14 +544,22 @@ impl Drop for MadeFolder {
     }
 }
 
-/// Compiles `source` into `artifact` by `slangc`.
-fn compile(slangc: &Path, source: &Source, artifact: &Path) -> std::result::Result<(), SealError> {
+/// Compiles `source` into `artifact` by `slangc`, the file of the bindings of the engine, that of the
+/// repository `root`, on the path of its inclusions.
+fn compile(
+    root: &Path,
+    slangc: &Path,
+    source: &Source,
+    artifact: &Path,
+) -> std::result::Result<(), SealError> {
     let mut command = Command::new(slangc);
     command
         .arg(&source.path)
         .args(SLANGC_TARGET)
         .arg(SLANGC_OUTPUT_OPTION)
-        .arg(artifact);
+        .arg(artifact)
+        .arg(SLANGC_INCLUDE_OPTION)
+        .arg(root.join(BINDING_FOLDER));
     process::capture(&mut command).map_err(|error| {
         SealError::Compile(failed(format!(
             "slangc refused the source {}: {error}",
@@ -597,15 +609,20 @@ fn refuse_shared_artifacts(made: &Path, sources: &[Source]) -> std::result::Resu
     Ok(())
 }
 
-/// Refuses a source whose text changed since `sources` was read: what `slangc` compiled may be
+/// The hash of the source `shown` of the repository `root` and of every file it takes in: a file
+/// included that changes makes another package.
+fn source_hash(root: &Path, shown: &str) -> Result<ContentHash> {
+    Closure::read(root, ".", [shown])
+        .map(|closure| closure.hash())
+        .map_err(|error| failed(error.to_string()))
+}
+
+/// Refuses a source whose text, or that of a file it takes in, changed since `sources` was read: what `slangc` compiled may be
 /// another text than the one whose hash and needs the package would say, and the next seal would
 /// take that package for the old text.
-fn refuse_changed_sources(sources: &[Source]) -> std::result::Result<(), SealError> {
+fn refuse_changed_sources(root: &Path, sources: &[Source]) -> std::result::Result<(), SealError> {
     for source in sources {
-        let bytes = fs::read(&source.path)
-            .map_err(Error::io("read", &source.path))
-            .map_err(SealError::Sources)?;
-        if ContentHash::of(&bytes) != source.hash {
+        if source_hash(root, &source.shown).map_err(SealError::Sources)? != source.hash {
             return Err(SealError::Sources(failed(format!(
                 "{} changed while it was compiled: seal again",
                 source.shown
@@ -619,6 +636,7 @@ fn refuse_changed_sources(sources: &[Source]) -> std::result::Result<(), SealErr
 /// `slangc`, one process per source, all at once, the signed table, its signature, the record
 /// last.
 fn make_package(
+    root: &Path,
     folder: &Path,
     slangc: &Path,
     key: &KeyPair,
@@ -642,7 +660,7 @@ fn make_package(
             .iter()
             .map(|source| {
                 let artifact = artifact_path(&made, &source.stem);
-                scope.spawn(move || compile(slangc, source, &artifact))
+                scope.spawn(move || compile(root, slangc, source, &artifact))
             })
             .collect();
         compiling
@@ -654,7 +672,7 @@ fn make_package(
             })
             .collect::<std::result::Result<Vec<()>, SealError>>()
     })?;
-    refuse_changed_sources(sources)?;
+    refuse_changed_sources(root, sources)?;
     let (entries, artifacts) = artifacts_in(&made, sources).map_err(SealError::Write)?;
     let table = table_bytes(&entries).map_err(SealError::Write)?;
     let signature = sign(key, &table);
@@ -808,7 +826,7 @@ pub fn seal(request: &SealRequest<'_>) -> std::result::Result<Sealed, SealError>
     let (artifacts, resealed) = match kept {
         Some(artifacts) => (artifacts, false),
         None => (
-            make_package(&package_dir, &slangc, &key, &sources, &record)?,
+            make_package(request.root, &package_dir, &slangc, &key, &sources, &record)?,
             true,
         ),
     };
@@ -1310,6 +1328,56 @@ mod tests {
                 "round {round}: one file, the seed"
             );
         }
+        Ok(())
+    }
+
+    /// The tool that seals the packages and the tooling that seals the test shaders sign by one key:
+    /// the same folder of data gives both the same public key. Fault: a second seed.
+    #[test]
+    fn machine_key_is_the_one_of_the_tooling() -> Outcome {
+        let folder = TestFolder::new("seal-one-key");
+        let data = folder.path().join("data");
+        let tooling = machine_key(Some(&data))?.pk;
+        let tool = t3dd_shader_build::signing::machine_key(Some(&data))?.pk;
+        assert_eq!(tool, tooling);
+        assert_eq!(names(&data.join(KEY_FOLDER))?, [SEED_FILE]);
+        Ok(())
+    }
+
+    /// A file a source includes, and not only the source, makes the package again; the file of the
+    /// bindings of the engine is found by the compiler. Faults: the hash of the source alone, the
+    /// second seal compiles nothing; no `-I`, the compiler is not given the folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_included_makes_the_package_again() -> Outcome {
+        let folder = TestFolder::new("seal-included");
+        let root = folder.path().join("repository");
+        let included = root.join("one/shaders/pass.slang");
+        write_file(&included, "before");
+        write_file(
+            &root.join("one/tests/shaders/pass_sdr.slang"),
+            "#include \"../../shaders/pass.slang\"\n#include \"t3dd_binding.slang\"\n",
+        );
+        let tools = TemporaryDirectory::create("seal-included-tools");
+        tools.write("version", "2026.24");
+        let program = crate::test_support::executable_script(
+            &tools,
+            "slangc",
+            &format!(
+                "if [ \"$1\" = -v ]; then cat '{dir}/version' >&2; exit 0; fi\n\
+                 echo \"$6 $7\" >> '{dir}/runs'\ncp \"$1\" \"$5\"\n",
+                dir = tools.path().display()
+            ),
+        )?;
+        let settings = settings_of(&["one/tests/shaders"], &program.to_string_lossy());
+        let data = folder.path().join("data");
+        assert!(passed(sealed(&root, &settings, &data, false), "the first").resealed);
+        assert!(!passed(sealed(&root, &settings, &data, false), "the second").resealed);
+        write_file(&included, "after");
+        assert!(passed(sealed(&root, &settings, &data, false), "the third").resealed);
+        let said = std::fs::read_to_string(tools.path().join("runs"))?;
+        let folder_given = format!("-I {}", root.join(super::BINDING_FOLDER).display());
+        assert_eq!(said.lines().collect::<Vec<_>>(), [&*folder_given; 2]);
         Ok(())
     }
 
