@@ -214,19 +214,17 @@ pub fn read_steps(
         let line = line.map_err(Error::io(action::READ, "the lines of the checks"))?;
         let _echoed = writeln!(echo, "{line}").is_ok();
         let mark = line.strip_prefix(STEP_MARK);
+        // Each end of a step: its mark, whether the step passed, whether it was skipped.
         let ended = mark.and_then(|rest| {
-            let passed = rest
-                .strip_suffix(PASSED_MARK)
-                .map(|name| (name, true, false));
-            let skipped = || {
-                rest.strip_suffix(SKIPPED_MARK)
-                    .map(|name| (name, true, true))
-            };
-            let failed = || {
-                rest.strip_suffix(FAILED_MARK)
-                    .map(|name| (name, false, false))
-            };
-            passed.or_else(skipped).or_else(failed)
+            [
+                (PASSED_MARK, true, false),
+                (SKIPPED_MARK, true, true),
+                (FAILED_MARK, false, false),
+            ]
+            .into_iter()
+            .find_map(|(end, passed, skipped)| {
+                rest.strip_suffix(end).map(|name| (name, passed, skipped))
+            })
         });
         match (mark, ended, current.as_mut()) {
             (_, Some((name, passed, skipped)), Some(step)) if step.name == name => {

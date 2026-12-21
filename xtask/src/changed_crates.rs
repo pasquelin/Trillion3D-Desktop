@@ -26,6 +26,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::process;
+use crate::settings::{self, ChangedCratesSettings};
 use crate::words::action;
 use crate::workspace::{BINARY_KIND, Member, Workspace};
 
@@ -42,6 +43,9 @@ const READ_BY_SEPARATOR: char = ' ';
 
 /// Fixed (format): what separates the parts of a path git gives, on every system.
 const PATH_SEPARATOR: char = '/';
+
+/// Fixed (format, Cargo): what separates the crate from its feature in `<crate>/<feature>`.
+const CRATE_FEATURE_SEPARATOR: char = '/';
 
 /// Fixed (format): the mark of a pattern in a path of `dev.changed_crates.read_by`: `*` stands for
 /// any text within a part of the path, `**` for any number of parts.
@@ -156,11 +160,7 @@ fn lies_under(file: &str, path: &str) -> bool {
 /// The folder of `member`, relative to `root`, written with `/`; `None` for a member outside it.
 fn relative_folder(root: &Path, member: &Member) -> Option<String> {
     let relative = member.directory().strip_prefix(root).ok()?;
-    let parts: Vec<String> = relative
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    Some(parts.join(&PATH_SEPARATOR.to_string()))
+    Some(crate::math_api::joined(relative))
 }
 
 /// What the files `files` of a change reach in `workspace`, by the common paths `common` and the
@@ -172,14 +172,16 @@ pub fn reach(
     common: &[String],
     read_by: &[ReadBy],
 ) -> Result<Reach> {
-    for entry in read_by {
-        if workspace.member(&entry.member).is_none() {
-            return Err(Error::Usage(format!(
+    let read_by: Vec<(&str, usize)> = read_by
+        .iter()
+        .map(|entry| match workspace.member(&entry.member) {
+            Some((index, _)) => Ok((entry.path.as_str(), index)),
+            None => Err(Error::Usage(format!(
                 "dev.changed_crates.read_by names `{}`, which is no member of the workspace",
                 entry.member
-            )));
-        }
-    }
+            ))),
+        })
+        .collect::<Result<_>>()?;
     if let Some((file, path)) = files.iter().find_map(|file| {
         common
             .iter()
@@ -209,14 +211,12 @@ pub fn reach(
         if let Some((index, _)) = owner {
             touched.insert(*index);
         }
-        for entry in read_by
-            .iter()
-            .filter(|entry| read_through(file, &entry.path))
-        {
-            if let Some((index, _)) = workspace.member(&entry.member) {
-                touched.insert(index);
-            }
-        }
+        touched.extend(
+            read_by
+                .iter()
+                .filter(|(path, _)| read_through(file, path))
+                .map(|&(_, index)| index),
+        );
     }
     let mut reached: BTreeSet<usize> = touched.clone();
     for &index in &touched {
@@ -299,11 +299,7 @@ pub fn borrowed_by(workspace: &Workspace) -> Result<Vec<ReadBy>> {
                 let Ok(relative) = target.strip_prefix(&workspace.root) else {
                     continue;
                 };
-                let relative: Vec<String> = relative
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                    .collect();
-                let relative = relative.join(&PATH_SEPARATOR.to_string());
+                let relative = crate::math_api::joined(relative);
                 if !lies_under(&relative, &own_relative) {
                     borrowed.insert((relative, member.name.clone()));
                 }
@@ -316,8 +312,19 @@ pub fn borrowed_by(workspace: &Workspace) -> Result<Vec<ReadBy>> {
         .collect())
 }
 
+/// Every entry a call reads: those of `dev.changed_crates.read_by` in `held`, then those the code
+/// of `workspace` borrows ([`borrowed_by`]).
+pub fn read_by_entries(held: &ChangedCratesSettings, workspace: &Workspace) -> Result<Vec<ReadBy>> {
+    let mut read_by = settings::texts(&held.read_by)
+        .iter()
+        .map(|entry| ReadBy::parse(entry))
+        .collect::<Result<Vec<ReadBy>>>()?;
+    read_by.extend(borrowed_by(workspace)?);
+    Ok(read_by)
+}
+
 /// The members among `names` that have a target of one of the kinds `kinds`, in their order.
-pub fn with_target_of(workspace: &Workspace, names: &[String], kinds: &[&str]) -> Vec<String> {
+fn with_target_of(workspace: &Workspace, names: &[String], kinds: &[&str]) -> Vec<String> {
     names
         .iter()
         .filter(|name| {
@@ -355,7 +362,7 @@ pub fn features_of(permitted: &[String], names: &[String]) -> Vec<String> {
         .iter()
         .filter(|feature| {
             feature
-                .split_once(PATH_SEPARATOR)
+                .split_once(CRATE_FEATURE_SEPARATOR)
                 .is_some_and(|(owner, _)| names.iter().any(|name| name == owner))
         })
         .cloned()
@@ -405,13 +412,11 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use super::{
-        Reach, ReadBy, borrowed_by, borrowed_literals, changed_files, features_of, lies_under,
-        reach, read_through, resolved,
+        Reach, ReadBy, borrowed_literals, changed_files, features_of, lies_under, reach,
+        read_by_entries, read_through, resolved,
     };
     use crate::settings::{self, ChangedCratesSettings};
     use crate::test_support::TemporaryDirectory;
@@ -613,11 +618,7 @@ mod tests {
     fn reached_here(changed: &[&str]) -> crate::error::Result<Option<Vec<String>>> {
         let workspace = Workspace::load(Path::new(env!("CARGO_MANIFEST_DIR")))?;
         let held = ChangedCratesSettings::default();
-        let mut read_by = settings::texts(&held.read_by)
-            .iter()
-            .map(|entry| ReadBy::parse(entry))
-            .collect::<crate::error::Result<Vec<ReadBy>>>()?;
-        read_by.extend(borrowed_by(&workspace)?);
+        let read_by = read_by_entries(&held, &workspace)?;
         let common = settings::texts(&held.common_paths);
         Ok(
             match reach(&workspace, &files(changed), &common, &read_by)? {

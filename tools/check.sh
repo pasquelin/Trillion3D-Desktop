@@ -393,8 +393,11 @@ release() (
             printf 'release: no crate reached has a bench target to link\n'
             return 0
         }
-        # shellcheck disable=SC2046 # one word per crate
-        cargo build --release --bench '*' $(printf -- '--package %s ' $changed_benches)
+        local -a benches=()
+        for crate in $changed_benches; do
+            benches+=(--package "$crate")
+        done
+        cargo build --release --bench '*' "${benches[@]}"
         return
     fi
     metadata="$(cargo metadata --no-deps --format-version 1)" || return 1

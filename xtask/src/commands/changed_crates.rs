@@ -102,8 +102,8 @@ pub mod commands {
 
     use super::{ChangedCratesArgs, ChangedCratesReport};
     use crate::changed_crates::{
-        Reach, ReadBy, base_commit, benches, borrowed_by, changed_files, features_of, libraries,
-        programs, reach,
+        Reach, base_commit, benches, changed_files, features_of, libraries, programs, reach,
+        read_by_entries,
     };
     use crate::commands::{command_error, start_root};
     use crate::error::Result as ToolResult;
@@ -155,14 +155,10 @@ pub mod commands {
         args: &ChangedCratesArgs,
         held: &ChangedCratesSettings,
     ) -> ToolResult<ChangedCratesReport> {
-        let mut read_by = settings::texts(&held.read_by)
-            .iter()
-            .map(|entry| ReadBy::parse(entry))
-            .collect::<ToolResult<Vec<ReadBy>>>()?;
         let base = base_commit(root, args.base.as_deref(), &held.base_branch)?;
         let files = changed_files(root, &base)?;
         let workspace = Workspace::load(root)?;
-        read_by.extend(borrowed_by(&workspace)?);
+        let read_by = read_by_entries(held, &workspace)?;
         let common = settings::texts(&held.common_paths);
         let mut report = ChangedCratesReport {
             base,
