@@ -15,8 +15,8 @@
 | 236 | [Graphe de rendu : sortie](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) |
 | 412 | [Carte graphique : besoins du rendu 3D](P2-fenetre-carte-graphique-et-affichage/410-carte-graphique-besoins-du-rendu-3d) |
 | 413 | [Carte graphique : empreinte mémoire](P2-fenetre-carte-graphique-et-affichage/411-carte-graphique-empreinte-memoire) |
-| 237 | [Affichage : passe finale en SDR](P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr) |
 | 403 | [Affichage : consommateurs à la tête de l'image](P3-rendu-3d-editeur-et-personnages/401-affichage-consommateurs-a-la-tete-de-l-image) |
+| 237 | [Affichage : passe finale en SDR](P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr) |
 | 238 | [Rendu : première image 3D](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) |
 | 239 | [Carte graphique : noyaux somme préfixe et tri](P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri) |
 | 240 | [Rendu de base, deuxième partie](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) |

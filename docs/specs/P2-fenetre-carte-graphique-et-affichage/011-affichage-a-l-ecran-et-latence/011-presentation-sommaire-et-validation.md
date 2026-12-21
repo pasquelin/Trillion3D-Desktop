@@ -34,7 +34,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [03-03-p3-3-10-l-echantillonnage-au-plus-tard.md](021-presentation-l-echantillonnage-au-plus-tard.md) | 207 | 3.10 L'échantillonnage au plus tard, et la carte d'entrées … 3.11 La caméra lue au dernier instant (T-LAT-3, T-LAT-14) |
 | [03-04-p1-3-12-le-rythme-des-images.md](022-presentation-le-rythme-des-images.md) | 421 | 3.12 Le rythme des images … 3.13 La présentation |
 | [03-04-p2-3-14-la-latence-mesuree-marqueurs-er.md](023-presentation-la-latence-mesuree-marqueurs-er.md) | 311 | 3.14 La latence mesurée : marqueurs, erreur d'animation, sources de saccade … 3.20 L'interface qu'une console remplit (DEC-148 point 4) |
-| [04-01-4-api-publique.md](024-presentation-api-publique.md) | 174 | 4. API publique |
+| [04-01-4-api-publique.md](024-presentation-api-publique.md) | 342 | 4. API publique … le graphe de l'image construit par le graphe de rendu (P1.1 à P1.20) |
 | [06-01-6-memoire.md](025-presentation-memoire.md) | 89 | 6. Mémoire |
 | [09-01-p1-9-surface-de-commande.md](026-presentation-surface-de-commande.md) | 130 | 9. Surface de commande |
 | [09-01-p2-reglages.md](027-presentation-reglages.md) | 148 | Réglages … Dans l'éditeur |
