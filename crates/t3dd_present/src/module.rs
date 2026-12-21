@@ -1368,13 +1368,10 @@ impl Life {
         // The producer is asked when the outputs are not those it read last time: one added,
         // made anew or let go, or its graph opened again, where it deposits its passes.
         let mut changed = records.len() != self.outputs.len()
-            || records
-                .iter()
-                .zip(&self.outputs)
-                .any(|(record, output)| {
-                    !Arc::ptr_eq(&record.shared, &output.shared)
-                        || record.graph != output.graph.as_ref().map(OutputGraph::id)
-                });
+            || records.iter().zip(&self.outputs).any(|(record, output)| {
+                !Arc::ptr_eq(&record.shared, &output.shared)
+                    || record.graph != output.graph.as_ref().map(OutputGraph::id)
+            });
         // Or published anew: each word taken, so that the next look starts afresh.
         for output in &self.outputs {
             changed |= output.shared.take_republished();

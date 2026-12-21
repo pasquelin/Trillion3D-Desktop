@@ -548,7 +548,7 @@ impl OutputImage {
     /// Says the image played by a test left, as the nodes of the card do.
     #[cfg(test)]
     pub(crate) fn played_out(&self) {
-        self.outcome.tapes().taken_back_for_tests(true);
+        self.outcome.tapes().taken_back_for_tests(None);
     }
 
     /// The neutral objects its refusals and its lost imports give.
@@ -788,11 +788,18 @@ impl OutputImage {
     /// The plan, its state held.
     fn plan_with(&self, state: &mut ImageState, image: Option<u64>) -> ExclusiveOutcome {
         // The first words of the image: how the one before ended is read, then forgotten.
-        let (before, last) = self.outcome.begin(self.number);
-        self.current.settle(before.lost.is_none().then_some(last));
+        let (before, last) = self
+            .outcome
+            .begin(self.number, || self.current.any_retaken());
+        // One the card cut for a command it does not encode ran for the rest, and lacks that one at
+        // each recording: what it noted stands.
+        let ran = before
+            .lost
+            .is_none_or(|lost| lost == ImageLoss::PathBlocked);
+        self.current.settle(ran.then_some(last));
         // An image planned that never left recorded nothing on the card: what the tables say
         // unchanged was never drawn.
-        if core::mem::take(&mut state.planned) && before.lost.is_some() {
+        if core::mem::take(&mut state.planned) && !ran {
             state.plan.forget_all();
         }
         state.images += 1;
