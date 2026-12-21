@@ -1,6 +1,6 @@
 //! `#[derive(Resource)]` and `#[derive(Event)]`: the static declaration of a resource and of
-//! an event, written with the constructors of `ResourceDecl` and `EventDecl` (docs/design/
-//! ecs.md §3.10).
+//! an event, written with the constructors of `ResourceDecl` and `EventDecl` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md
+//! §3.10).
 
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
@@ -80,8 +80,8 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// `#[derive(Event)]`: `#[event(presentation)]` declares an event of presentation (docs/design/
-/// ecs.md §3.22.5).
+/// `#[derive(Event)]`: `#[event(presentation)]` declares an event of presentation (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/010-grands-mondes-interface-effets-et-son.md
+/// §3.22.5).
 pub(crate) fn derive_event(input: &DeriveInput) -> syn::Result<TokenStream> {
     refuse_generics(input, "an event")?;
     let mut presentation = false;

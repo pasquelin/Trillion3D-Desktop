@@ -182,8 +182,8 @@ impl ResourceDecl {
         }
     }
 
-    /// Predicted by a client, copied into the reserve of the photo by `copy` (docs/design/
-    /// ecs.md amendment 75 point 13): `copy_of_copy::<T>` for a type `Copy`,
+    /// Predicted by a client, copied into the reserve of the photo by `copy` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md
+    /// amendment 75 point 13): `copy_of_copy::<T>` for a type `Copy`,
     /// `copy_of_rollback_copy::<T>` for a type `RollbackCopy`; the derivation passes a function
     /// that asks the probe of the type. Kept only with the option `rollback`.
     pub const fn predicted_with(self, copy: ResourceCopy) -> Self {

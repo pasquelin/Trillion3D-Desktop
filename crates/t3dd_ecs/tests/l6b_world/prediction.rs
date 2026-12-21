@@ -1,5 +1,5 @@
-//! What a system `predicted` sees and writes where the entities are predicted (docs/design/
-//! ecs.md §3.17.1, amendment 24 points 34 and 35 (d)): in a resimulation in the scope `marked`
+//! What a system `predicted` sees and writes where the entities are predicted (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md
+//! §3.17.1, amendment 24 points 34 and 35 (d)): in a resimulation in the scope `marked`
 //! and in a world whose authority is elsewhere, its queries that write keep the entities
 //! predicted there, those that only read see the whole world; and the filter of the engine
 //! takes no place of the author's.
