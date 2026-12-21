@@ -9,7 +9,7 @@ use core::num::NonZeroUsize;
 use std::sync::Arc;
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{ErrorCode, FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
+use t3dd_base::{ErrorCode, FrameIndex, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::{InlineVec, SequencedRing};
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
 use t3dd_ecs::change::{NodeSet, UnnamedWrites};
@@ -29,6 +29,7 @@ use super::output::{ImageRequest, OutputId};
 use super::port::{FrameCompletionPort, LotKind, RetiredPort};
 use super::service::ServiceBundle;
 use super::waiter::WakeHandle;
+use crate::cadence::{ImagePlacing, UNPLACED};
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
 use crate::commands::{MainServiceCounts, TrackControl};
 use crate::history::{HistoryWaits, ImageRecord, ImageShown};
@@ -834,6 +835,12 @@ pub struct ImageInput {
     /// What the head node of the image said of the instant it shows (`note_shown`), for the
     /// history of the images of the stage; none when it said nothing.
     shown: Option<ImageShown>,
+    /// The main track and its rate, written by the conductor as an image that has consumers
+    /// leaves: what `place_image` follows.
+    pub(crate) main: Option<(TrackId, Rate)>,
+    /// Where the images of the stage fall between the steps, made by the conductor at the first
+    /// inscription of a consumer (`ready_placing`); none on a stage that never had one.
+    pub(crate) placing: Option<Box<ImagePlacing>>,
     /// The consumers of the slots of the stage, in the order of their inscription, the list
     /// reserved when the stage is added (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 2 (b)).
     pub(crate) consumers: Vec<ConsumerEntry>,
@@ -869,6 +876,8 @@ impl ImageInput {
             copies,
             gpu_ns: None,
             shown: None,
+            main: None,
+            placing: None,
             consumers: Vec::with_capacity(consumers),
             consumers_most: consumers,
             feed: FeedScratch::new(slots),
@@ -886,10 +895,50 @@ impl ImageInput {
         self.late.filler()
     }
 
+    /// Makes what places the images of the stage, for steps at `steps`, at its first consumer;
+    /// already made, reads its rules again: they moved unread while the stage had no consumer.
+    /// Off the image: it allocates.
+    ///
+    /// # Errors
+    ///
+    /// `setting.out_of_range`: a rule of the delay of display out of the range of its setting.
+    pub(crate) fn ready_placing(&mut self, steps: Rate) -> Result<(), FrameError> {
+        match self.placing.as_deref_mut() {
+            Some(placing) => placing.read_again(&self.copies, self.request.at),
+            None => {
+                let made = ImagePlacing::new(self.output, &self.copies, steps)?;
+                self.placing = Some(Box::new(made));
+            }
+        }
+        Ok(())
+    }
+
+    /// Places the image: the instant it shows, its start less the delay measured on the steps of
+    /// the main track it took, said in the history of the images (`note_shown`). What the head
+    /// node of the image calls once, after `apply_settings` and before `feed_consumers`, which is
+    /// given the instant. No allocation, no lock, no wait; without a consumer, one read of a
+    /// length, and nothing is placed: the instant 0, at the end of its step, as before the first
+    /// step.
+    pub fn place_image(&mut self) -> DisplayInstant {
+        if self.consumers.is_empty() {
+            return UNPLACED;
+        }
+        let (Some(placing), Some(main)) = (self.placing.as_deref_mut(), self.main) else {
+            return UNPLACED;
+        };
+        let Some((instant, shown)) =
+            placing.place(main, self.request.at, &self.taken, &self.copies)
+        else {
+            return UNPLACED;
+        };
+        self.note_shown(shown);
+        instant
+    }
+
     /// Feeds each consumer of the slots of the stage, in the order of their inscription, once
     /// per image, slots or not (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 3): what the head node of the image
-    /// calls after `apply_settings`, once `instant`, the instant the image shows, is computed, and
-    /// before any node that plans the image. For each slot taken, of a track a consumer follows
+    /// calls after `apply_settings`, once `instant`, the instant the image shows, is computed
+    /// (`place_image`), and before any node that plans the image. For each slot taken, of a track a consumer follows
     /// and that its key did not take yet, the families it wants are exchanged against empty ones
     /// of its reserve, without a copy; a reserve short lends the slot for the call. Never waits,
     /// never allocates; without a consumer, one read of a length.

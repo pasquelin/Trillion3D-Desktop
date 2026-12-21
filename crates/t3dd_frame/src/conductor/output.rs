@@ -67,6 +67,9 @@ pub struct ImageReport {
     pub settings_applied: u32,
     /// Whether it failed: a fault of a node, said by `frame.stage_failed`.
     pub failed: bool,
+    /// Whether a consumer of the slots panicked in its call (`ImageInput::feed_consumers`): the
+    /// image is lost by the consumer, never by the graph of the stage, and it submitted nothing.
+    pub consumer_fault: bool,
 }
 
 /// An output stage: the test stage of P1, the preparation of the render in P3, a window of

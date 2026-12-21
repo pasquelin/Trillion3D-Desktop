@@ -8,15 +8,19 @@
 //! instant shown is the start of the image less D, in the simulated time of the track; in the
 //! cases where the phase is locked, the step just published. Constant work per image, and per
 //! step taken; nothing allocated. And the clock of the effects, whose fixed step is apart from
-//! the step of the game and from the image (`EffectClock`).
+//! the step of the game and from the image (`EffectClock`). `ImagePlacing` puts it together for a
+//! stage that feeds consumers.
 
 mod case;
 mod delay;
 mod effect_clock;
+mod placing;
 
 pub use case::{CadenceCase, CadenceChoice, CadenceInputs, CadenceLock, choose_cadence};
 pub use delay::{DelayMeter, DelayRules};
 pub use effect_clock::{EffectClock, EffectClockRules};
+pub use placing::ImagePlacing;
+pub(crate) use placing::UNPLACED;
 
 use t3dd_base::Nanos;
 use t3dd_settings::{PublishedCopies, SettingRef, SettingSetValue, SettingType};
@@ -56,6 +60,7 @@ pub struct OutputCadence {
     last: Option<(Nanos, SimInstant)>,
     drawn: InterpolationMode,
     changes: u64,
+    delay_ns: u64,
 }
 
 impl OutputCadence {
@@ -73,6 +78,7 @@ impl OutputCadence {
             last: None,
             drawn: first.mode,
             changes: 0,
+            delay_ns: 0,
         })
     }
 
@@ -101,6 +107,12 @@ impl OutputCadence {
     /// The changes of case since the stage was made: what `frame.cadence_changed` says.
     pub fn changes(&self) -> u64 {
         self.changes
+    }
+
+    /// The D the image placed last was placed by, in nanoseconds: none in the modes that show the
+    /// step just published, nor before any delay is measured.
+    pub fn delay_ns(&self) -> u64 {
+        self.delay_ns
     }
 
     /// Chooses the case again from `inputs`, at the real instant `now`: a case that changes
@@ -168,10 +180,11 @@ impl OutputCadence {
     ) -> DisplayInstant {
         let mode = self.choice.mode;
         let rule = if shows_latest(mode) {
+            self.delay_ns = 0;
             newest.end
         } else {
-            let delay = self.meter.image(starved).unwrap_or(0);
-            real.sim_at(Nanos(start.0.saturating_sub(delay)))
+            self.delay_ns = self.meter.image(starved).unwrap_or(0);
+            real.sim_at(Nanos(start.0.saturating_sub(self.delay_ns)))
         };
         // The offset of a blend just begun: where the former rule, carried on from the image
         // placed last, would have placed this image, against the new one.

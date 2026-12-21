@@ -71,7 +71,7 @@ use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::{
     FrameHistorySettings, FrameOutputSettings, FrameRunSettings, FrameServiceSettings,
-    FrameTimeSettings, OutputBoardSettings, read_copy,
+    FrameSimSettings, FrameTimeSettings, OutputBoardSettings, read_copy,
 };
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, GroupId, SimTrack, TrackGroup, TrackSpec, TrackState, TrackTable};
@@ -4049,6 +4049,7 @@ impl FrameConductor {
                     }
                     return;
                 }
+                self.ready_placing(place);
                 self.touched.stage(place);
                 board.emit(
                     crate::commands::CONSUMER_ADDED.name,
@@ -4074,6 +4075,36 @@ impl FrameConductor {
                 );
             }
         }
+    }
+
+    /// The stage at `place`, its image home, has a consumer: what places its images is made at the
+    /// first one (`ImageInput::ready_placing`), at the rate of the main track, the declared one
+    /// while there is none. Off the image: it allocates.
+    fn ready_placing(&mut self, place: usize) {
+        let steps = self
+            .main_steps()
+            .map_or(FrameSimSettings::RATE_HZ_DEFAULT, |(_, steps)| steps);
+        let Some(input) = held_at_mut(&mut self.stages, place)
+            .and_then(|stage| image_input(&mut stage.carrier))
+        else {
+            return;
+        };
+        if let Err(refused) = input.ready_placing(steps) {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the images of the stage {} are not placed between the steps: {}",
+                place,
+                refused.to_string().as_str()
+            );
+        }
+    }
+
+    /// The main track and the rate of its steps: what an image that feeds consumers is placed by.
+    #[inline]
+    fn main_steps(&self) -> Option<(TrackId, Rate)> {
+        let main = self.main_track?;
+        Some((main, self.tracks.get(main)?.clock.rate()))
     }
 
     /// A consumer inscribed has received nothing of the tracks it follows: each that published
@@ -6924,7 +6955,9 @@ impl FrameConductor {
         // first panic of a series of the consumer, the others are counted.
         input.feed.throw_left();
         let thrown = input.feed.take_thrown();
-        if let Some(panicked) = input.feed.take_panicked() {
+        let panicked = input.feed.take_panicked();
+        let consumer_fault = panicked.is_some();
+        if let Some(panicked) = panicked {
             let desk = self.board.consumers();
             desk.count_thrown(thrown);
             desk.count_panic();
@@ -7018,6 +7051,7 @@ impl FrameConductor {
             gpu_ns: input.gpu_ns,
             settings_applied: input.applied(),
             failed,
+            consumer_fault,
         };
         let rate = stage.stage.rate();
         stage.stage.image_done(&report, &input.copies);
@@ -8680,6 +8714,7 @@ impl FrameConductor {
                 took.last = Some(took.last.map_or(last, |held| held.max(last)));
             }
             if !input.consumers.is_empty() {
+                input.main = self.main_steps();
                 // Slots of more steps than before (`frame.pipeline.max_pending_ticks` raised):
                 // the steps an image lends get their room now, before the image leaves; one
                 // comparison per slot otherwise.
