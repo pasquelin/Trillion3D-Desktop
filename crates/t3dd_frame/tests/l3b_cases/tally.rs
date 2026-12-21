@@ -252,7 +252,7 @@ pub fn send_too(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
 /// Sends one value for each block of rows it walks, the place of the block (its first row over
 /// its length), its own: its tasks run on several participants, and an order of blocks other
 /// than theirs changes the fold of the tally. The value is sent at the first row of the run,
-/// said by its view, as a system cut into blocks must (docs/design/ecs.md amendment 35 point 1).
+/// said by its view, as a system cut into blocks must (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md amendment 35 point 1).
 #[system(module = "tally", always)]
 pub fn send_by_blocks(
     mut rows: Query<'_, &Row>,

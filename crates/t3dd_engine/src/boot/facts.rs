@@ -1,4 +1,4 @@
-//! The facts of the machine (docs/design/core.md §3.7 step 1, §6.3; reglages.md §3.6), read
+//! The facts of the machine (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7 step 1, §6.3; reglages.md §3.6), read
 //! once at the start: the memory, the topology of the cores, the energy, the four folders of
 //! the user, the resolution of the clock, the host. Facts given (`--fact`,
 //! `setting.facts_override`) replace what is read, and the topology the scheduler starts on is
@@ -129,7 +129,7 @@ pub fn quota_topology_facts(facts: &mut FactSet, topology: &CpuTopology, quota: 
 pub fn topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
     let units = count(available_total(topology));
     // The topology says no plan of workers: the facade fills them from the plan applied, once
-    // the scheduler runs on it (`frame_worker_facts`, docs/design/core.md amendment 49 point 3).
+    // the scheduler runs on it (`frame_worker_facts`, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 3).
     facts.set(CPU_LEVELS, levels_of(topology, &[]));
     facts.set(CPU_ALLOWED_UNITS, units.clone());
     facts.set(CPU_AVAILABLE_TOTAL, units);
@@ -184,7 +184,7 @@ pub fn frame_worker_facts(
 }
 
 /// What the person gives of `cpu.levels` (`--fact`, a file of facts), as the frame workers the
-/// engine writes read it (docs/design/core.md amendment 118 point 2 (d)).
+/// engine writes read it (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 118 point 2 (d)).
 #[derive(Clone, Copy, Debug)]
 pub enum LevelsGiven<'a> {
     /// No level given: the levels of the topology read.

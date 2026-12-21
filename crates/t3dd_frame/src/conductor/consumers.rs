@@ -1,4 +1,4 @@
-//! The consumers of the slots on the conductor's side (`docs/design/frame.md` amendment 55
+//! The consumers of the slots on the conductor's side (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55
 //! points 2, 5, 7 and 9): the queue of the requests of inscription on the board of the outputs,
 //! the lease a module keeps, the places of the consumers and what the commands read of them, the
 //! application of the requests and of the leases dropped between two cycles, the conflicts, and

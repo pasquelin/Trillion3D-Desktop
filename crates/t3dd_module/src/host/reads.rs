@@ -1,4 +1,4 @@
-//! The facts the modules read (`docs/design/core.md` §3.7): for each fact or family a module
+//! The facts the modules read (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7): for each fact or family a module
 //! declared it reads, what the host last saw of it — a copy of the value of a fact held without
 //! an allocation, a fingerprint of a text or of levels, a fingerprint of the names and values of
 //! the members of a family, taken on their sorted range — and one buffer for the names changed,

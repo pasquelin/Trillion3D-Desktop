@@ -1,4 +1,4 @@
-//! The rest of the loop, end to end (`docs/design/frame.md` §3.10): while
+//! The rest of the loop, end to end (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10): while
 //! a track plays, the loop never rests, and a record written into an empty ring
 //! wakes nothing; once its track sleeps, the loop rests: it arms the wake of the log before it
 //! sleeps, the rings that held records are drained by the drain it posts, which arms the wake

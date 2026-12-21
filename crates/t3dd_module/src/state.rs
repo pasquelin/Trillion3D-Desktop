@@ -1,4 +1,4 @@
-//! The state of a module in a host (`docs/design/core.md` §3.6, §3.2): absent, off, on, in a
+//! The state of a module in a host (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-core-t3dd-journal-le-journal-du-moteu.md` §3.6, §3.2): absent, off, on, in a
 //! transition, or blocked by a capability the machine does not offer.
 
 /// The state of a module.

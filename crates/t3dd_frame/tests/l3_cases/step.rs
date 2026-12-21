@@ -1,4 +1,4 @@
-//! The graph of a step (`docs/design/frame.md` §3.7, §3.15): its fixed order, the phase
+//! The graph of a step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7, §3.15): its fixed order, the phase
 //! `send` without a node, the variants that add nothing when empty, the pause decided before
 //! the step opens, the step a failed run leaves, and the systems of a module absent.
 
@@ -331,7 +331,7 @@ fn failed_step_gives_systems_back_their_state() {
             assert!(made.is_ok());
         }
         let start = rig.conductor.time();
-        // Step 0: the first run of the reader sees every row (docs/design/ecs.md §3.7).
+        // Step 0: the first run of the reader sees every row (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.7).
         rig.settle(start);
         // Step 1: the marks written are seen, then the step fails after the last point of
         // application.

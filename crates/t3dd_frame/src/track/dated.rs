@@ -1,5 +1,5 @@
 //! The dated queue of a track: what is applied at the boundary of a given step, in the
-//! order it was dated (`docs/design/frame.md` §3.4, §3.7 node 1 (c); `reglages.md` §3.10).
+//! order it was dated (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.4, §3.7 node 1 (c); `reglages.md` §3.10).
 //! And the values of steps a replay gives a track: the
 //! quota of a family and the duration of a variable step, as the history recorded them, which
 //! node 1 applies in place of computing them, in the order of their steps among the entries of
@@ -64,7 +64,7 @@ impl DatedQueue {
 
     /// An empty queue reserved for `capacity` entries: the queue of a track, reserved at its
     /// birth, which node 1 fills no further than this room, so that a step never makes it grow
-    /// (`docs/design/frame.md` amendment 13 point 79).
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` amendment 13 point 79).
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             entries: VecDeque::with_capacity(capacity),

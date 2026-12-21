@@ -1,5 +1,5 @@
 //! The measure of the costs of the propagation of the placement on this machine
-//! (`docs/design/core.md` amendment 25 point 15, `frame.md` amendment 12 point 71): a task on the
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 15, `frame.md` amendment 12 point 71): a task on the
 //! workers of the frame, off every step, once per process and again at each change of the
 //! topology the scheduler runs on (`task.topology.changed`); kept by the process, so that a
 //! second host on the same machine takes it without measuring, and handed to the conductor at

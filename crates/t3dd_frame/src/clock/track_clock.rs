@@ -1,5 +1,5 @@
 //! The clock of a track: its rate anchor and its real anchor, its clock mode and step mode,
-//! catching up and dropping time, and the plan of each lot (`docs/design/frame.md` §3.3,
+//! catching up and dropping time, and the plan of each lot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.3,
 //! §3.6, §3.16). Kept by the conductor; a lot carries only its plan.
 
 use core::num::NonZeroU32;

@@ -1,4 +1,4 @@
-//! The images the system asks for (`docs/design/frame.md` §3.10, §3.16 point 5, §3.17 point 8):
+//! The images the system asks for (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10, §3.16 point 5, §3.17 point 8):
 //! one route, the loop's. A window exposed again, resized, moved to another scale or display, a
 //! surface made again, a resource of the graphics card made ready: each asks the stage it
 //! concerns, or every stage, for one image. The image is drawn from the last state published,

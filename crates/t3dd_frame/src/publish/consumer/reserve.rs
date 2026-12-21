@@ -1,4 +1,4 @@
-//! The reserve of a consumer (`docs/design/frame.md` amendment 55 point 3 (c), (d), point 14):
+//! The reserve of a consumer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 3 (c), (d), point 14):
 //! the empty families of lanes it exchanges against those of the slots, and the packages it
 //! holds, each with the image that took it, until it gives them back.
 //!

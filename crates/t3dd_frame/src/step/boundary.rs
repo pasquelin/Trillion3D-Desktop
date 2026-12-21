@@ -1,4 +1,4 @@
-//! Node 1 of the step, the boundary and the clock (`docs/design/frame.md` §3.7, §3.8):
+//! Node 1 of the step, the boundary and the clock (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7, §3.8):
 //! exclusive, the root of the graph. At the version of the boundary, out of a step: the buffers
 //! of settings the mailbox received go to the dated queue, as many as it holds without growing,
 //! dated at the step of this boundary at the earliest; for a track whose table of commands is

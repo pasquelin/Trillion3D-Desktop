@@ -1,4 +1,4 @@
-//! Publication by step (`docs/design/frame.md` §3.9): the lanes of a frame slot, the 64-byte
+//! Publication by step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9): the lanes of a frame slot, the 64-byte
 //! record of a transform, the typed channels of the modules, and the copy, at extraction, of
 //! the sets of settings the preparation of the render reads.
 //!

@@ -1,4 +1,4 @@
-//! The history of the quotas of the families of a track (`docs/design/frame.md` amendment 17
+//! The history of the quotas of the families of a track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17
 //! point 158): node 1 keeps, for each family, the last quota written, and writes a record of two
 //! words only when it changes, so that a replay sets at each step the last value known, the same
 //! quota on every machine. The ring is reserved with the ring of the steps, absent without a

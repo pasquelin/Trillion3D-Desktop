@@ -1,4 +1,4 @@
-//! The state of the frame loop, read by command (`docs/design/frame.md` §5, §9): the conductor
+//! The state of the frame loop, read by command (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §5, §9): the conductor
 //! writes it on its board at each cycle, the host publishes the reading end with the registry,
 //! and `frame.status`, `frame.track.list` and `frame.track.describe` read it on the caller's
 //! thread. The cycles of the conductor are led by hand, at instants given: no test waits for a

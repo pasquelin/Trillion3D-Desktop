@@ -1,4 +1,4 @@
-//! What the facade says of the window of loading (`docs/design/core.md` amendment 90 point 2
+//! What the facade says of the window of loading (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 90 point 2
 //! (a) and (g)): the host of the modules opens and closes the window at its service point and
 //! tells this relay, which says each opening by `engine.loading_opened`, each closing by
 //! `engine.loading_done`, and, once per window, a window that lasts past

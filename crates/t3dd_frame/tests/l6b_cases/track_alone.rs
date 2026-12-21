@@ -1,4 +1,4 @@
-//! The control of a track alone (`docs/design/frame.md` amendment 14 points 121 to 127,
+//! The control of a track alone (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 points 121 to 127,
 //! amendment 17 points 149 to 156): `frame.pause` cuts the lot at the step of its boundary and
 //! answers at once; `frame.step` holds its answer, plays its steps at the time of the track and
 //! answers from node 1 of a lot without a step once the track is paused again; a pause or a

@@ -1,4 +1,4 @@
-//! The record a step publishes for each entity it changed (`docs/design/frame.md` §3.9): 64
+//! The record a step publishes for each entity it changed (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9): 64
 //! bytes, aligned on 16, the layout the graphics card reads. The position travels in two
 //! `f32`, its high part and what is left of it, so that a consumer without `f64` (Metal)
 //! rebuilds a position relative to its camera exact to the millimetre far from the origin, by

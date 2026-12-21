@@ -1,4 +1,4 @@
-//! The run of a host that runs a conductor (`docs/design/core.md` §4, amendment 28 points 3 and
+//! The run of a host that runs a conductor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/011-core-api-publique.md` §4, amendment 28 points 3 and
 //! 4): a game, an editor, `p1-simulation`. [`EngineBuilder`] fills the launch and starts the
 //! host — the start common to every host, then the conductor, its attachment, its service hooks,
 //! the modules and the first image —; [`Engine::run`] runs the conductor on the calling thread
@@ -208,7 +208,7 @@ impl EngineBuilder {
         self
     }
 
-    /// The commands and the codes of the program (`docs/design/core.md` amendment 68): its sets
+    /// The commands and the codes of the program (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68): its sets
     /// inscribed after those of the foundation and before those of the modules, its codes in the
     /// table of the host. The start refuses `MainTrackHolder::Program` (`engine.main_track_held`),
     /// before any thread: a conductor holds its tracks. `ProgramCommands::NONE` by default.

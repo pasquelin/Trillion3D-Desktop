@@ -1,4 +1,4 @@
-//! The conductor and its cycle (`docs/design/frame.md` §3.5): read the clock once, take back
+//! The conductor and its cycle (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5): read the clock once, take back
 //! the lots that came back, launch the lots due, sleep until the next deadline.
 
 use core::num::{NonZeroU64, NonZeroUsize};
@@ -817,7 +817,7 @@ struct ServiceReasons {
     costs_stale: bool,
     /// The memory of a peak of publication to give back.
     after_peak: bool,
-    /// Rings of the history not of the reserve in force (`docs/design/frame.md` amendment 67
+    /// Rings of the history not of the reserve in force (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67
     /// point 8).
     history_stale: bool,
     /// Entries the full queue of the settings service refused at the lot before.
@@ -936,7 +936,7 @@ impl ConductorStop {
 }
 
 /// The request that the loop publish its state, from a wait whose condition was not true when
-/// it counted itself among the readers of its topics (`docs/design/frame.md` amendment 19 point
+/// it counted itself among the readers of its topics (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point
 /// 176): the next cycle says `frame.state_published` after the records of the board, which the
 /// wait judges again. Off any frame: a `fetch_or` and a wake.
 #[derive(Clone, Debug)]
@@ -1029,7 +1029,7 @@ pub struct FrameConductor {
     /// images of a stage added is reserved for.
     history_spans: (u32, u32),
     /// The waits of those two values for the reload of the rings (`FRAME_HISTORY`), as the lots
-    /// of service of the main track told them (`docs/design/frame.md` amendment 67 point 8).
+    /// of service of the main track told them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67 point 8).
     history_waits: HistoryWaits,
     /// The reserve of the rings of the history in force: each track and each stage whose rings
     /// are of another reserve has them reserved anew. Zero until the first reload: the copies of
@@ -5694,7 +5694,7 @@ impl FrameConductor {
         let graph = lot.service.next_service_graph.take();
         let mut main = lot.service.main.take();
         // `frame.history.step_times`, as the copies of the main track say it: whether a cycle
-        // reads the clock a second time, at its end (`docs/design/frame.md` amendment 17
+        // reads the clock a second time, at its end (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17
         // point 163).
         if main.is_some()
             && let Some(history) = &lot.history
@@ -6076,7 +6076,7 @@ impl FrameConductor {
     }
 
     /// The waits of the settings of the rings of the history a lot of service of the main
-    /// track told (`docs/design/frame.md` amendment 67 point 8): a value that changes what the
+    /// track told (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67 point 8): a value that changes what the
     /// rings are to be reserved for starts a new reserve, which every track and every stage
     /// takes at its next lot of service, then said reloaded. A reload already said and not
     /// pushed is taken back: the registry would put in force a value no ring holds. Nothing

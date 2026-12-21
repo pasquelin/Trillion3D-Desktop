@@ -1,5 +1,5 @@
-//! The reading of the pressure of memory in a host with a conductor (`docs/design/frame.md`
-//! amendment 7 point 11, `docs/design/core.md` amendment 28 point 5): not the conductor's, a timer
+//! The reading of the pressure of memory in a host with a conductor (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md`
+//! amendment 7 point 11, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 28 point 5): not the conductor's, a timer
 //! of the scheduler the facade arms, whose task backs off by itself while the loop rests. It knows
 //! the loop rests by `t3dd_frame::idle::rest_turns()`, the count of the passages of the process to
 //! and from its rest (every conductor of it at rest): odd at rest. A reading backs off only when

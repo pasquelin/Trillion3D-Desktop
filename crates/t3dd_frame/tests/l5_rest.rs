@@ -1,4 +1,4 @@
-//! The wake of the log armed at rest (`docs/design/frame.md` §3.10): a
+//! The wake of the log armed at rest (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10): a
 //! record written while the loop arms is either seen by the arming or wakes the loop, and
 //! arming allocates nothing. One program of its own, and one test: the waker of the log, and
 //! its mark "wake armed", are the process's.

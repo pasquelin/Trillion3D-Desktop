@@ -1,5 +1,5 @@
 //! Catching up and dropping time: how many steps a lot holds, how much lag a track
-//! tolerates before it drops time, and the plan of a lot (`docs/design/frame.md` §3.6).
+//! tolerates before it drops time, and the plan of a lot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.6).
 
 use t3dd_base::{MS_PER_SECOND, Rate, TickIndex};
 

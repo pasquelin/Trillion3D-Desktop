@@ -1,4 +1,4 @@
-//! The template of the step and its assembly (`docs/design/frame.md` §3.7): the phases in their
+//! The template of the step and its assembly (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7): the phases in their
 //! order, the template's own nodes, the systems of each phase built
 //! at their rank, the points of application, and the systems the graph holds
 //! (`GraphSystems`), kept with the compiled graph and given to `World::prepare_systems` before
@@ -68,7 +68,7 @@ const PASSES_WITHOUT_SETTINGS: &str = "the graph of the step is compiled without
 
 /// Fixed (structure): the passes of a system every world brings itself, declared in passes,
 /// in a graph compiled without its setting among the settings of the build (a test, a tool):
-/// one node, which does its whole work, instead of a refusal (docs/design/ecs.md amendment 46
+/// one node, which does its whole work, instead of a refusal (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46
 /// point 2).
 const FOUNDATION_PASSES_WITHOUT_SETTINGS: u32 = 1;
 
@@ -175,7 +175,7 @@ impl OwnedStepSettings {
 
     /// Reads again the counts of passes: for each setting of passes that a system every world
     /// brings itself or one of `systems` names, found in the index by its name or a former one,
-    /// its count as `count` reads it, once per setting (docs/design/ecs.md amendment 46 point
+    /// its count as `count` reads it, once per setting (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46 point
     /// 2). The setting is judged by the compilation of the graph, which says why it refuses one;
     /// a setting the index does not hold, or whose count is not read, gives none. Without
     /// allocating within the room of `passes_room`, and without making a value of a set.
@@ -211,7 +211,7 @@ pub struct StepSystem {
 }
 
 impl StepSystem {
-    /// A system of the core of the engine: no flag of presence (docs/design/frame.md amendment
+    /// A system of the core of the engine: no flag of presence (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment
     /// 64).
     pub const fn core(decl: &'static SystemDecl) -> Self {
         Self {
@@ -558,7 +558,7 @@ fn has_members(layout: &[FamilyNodes]) -> bool {
 /// quota; one otherwise. A system every world brings itself (`foundation`) whose setting the
 /// settings of `target` do not hold — none given, or an index without it — is placed in one
 /// pass, said in the journal once each time the graph is compiled; any other system so is
-/// refused (docs/design/ecs.md amendment 46 point 2).
+/// refused (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46 point 2).
 fn passes_of(
     system: &StepSystem,
     foundation: bool,
@@ -1597,7 +1597,7 @@ mod tests {
     /// The propagation, which every world brings, is compiled in the passes of
     /// `ecs.spatial.depth_passes` read in the settings of the build: one node per pass, each
     /// after the one before. Compiled without its setting — no settings, or settings without the
-    /// set of the placement —, it is compiled in one pass instead of refused (docs/design/ecs.md
+    /// set of the placement —, it is compiled in one pass instead of refused (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md
     /// amendment 46 point 2).
     #[test]
     fn the_propagation_is_compiled_in_the_passes_of_its_setting() -> Outcome {

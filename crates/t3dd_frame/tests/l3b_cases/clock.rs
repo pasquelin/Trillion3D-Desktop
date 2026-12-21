@@ -1,4 +1,4 @@
-//! The settings of the clock read track by track (`docs/design/frame.md` §3.5): node 1 reads the
+//! The settings of the clock read track by track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5): node 1 reads the
 //! nine settings of scope `track` in the copies of the world of its track, only at a boundary
 //! whose version moved one of their sets; on the return of the lot, the conductor sets at once
 //! the three that take effect at the next boundary. The six others wait for the reload of the

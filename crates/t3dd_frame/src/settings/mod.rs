@@ -1,5 +1,5 @@
 //! The settings of the frame loop, each declared once with its default, its bounds, its
-//! sources and when it takes effect (`docs/design/frame.md` §9; `reglages.md` §3.3).
+//! sources and when it takes effect (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9; `reglages.md` §3.3).
 //!
 //! A name of setting is the domain of its set followed by the name of its field, so the
 //! settings are declared in one set per domain (`frame`, `frame.sim`, `frame.wait`…);

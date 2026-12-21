@@ -1,4 +1,4 @@
-//! The safe fallback of Windows (`docs/design/frame.md` §3.16 point 7, §10, amendment 9
+//! The safe fallback of Windows (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.16 point 7, §10, amendment 9
 //! points 8, 15 and 25): helpers sleep to the deadline by the most precise timer of the system
 //! and wake the conductor, which parks without a deadline and may be woken by anyone; when no
 //! helper is free, the conductor waits to the deadline itself, by the same rule. Under Windows

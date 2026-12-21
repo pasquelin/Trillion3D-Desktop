@@ -1,5 +1,5 @@
 //! The service lot of the main track on the test's thread, where the allocations are counted
-//! (`docs/design/frame.md` §6: a service with no module to install allocates nothing).
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §6: a service with no module to install allocates nothing).
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;

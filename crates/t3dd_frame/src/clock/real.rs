@@ -1,5 +1,5 @@
 //! When a step is due in real time: the real anchor of a track and the pace of its
-//! simulated time (`docs/design/frame.md` §3.3). Only the start time of a step depends on
+//! simulated time (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.3). Only the start time of a step depends on
 //! them, never what it computes.
 
 use t3dd_base::{Nanos, TickIndex};

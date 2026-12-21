@@ -1,4 +1,4 @@
-//! The service of the main track without lots for nothing (`docs/design/frame.md` amendment 30
+//! The service of the main track without lots for nothing (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 30
 //! point 6): a host that waits for a background job sleeps until its end, wakes for the one lot
 //! of service that serves it, and answers; the work of node S2 wakes the service, never the steps
 //! of the main track; a lot of service that did nothing is counted and said once per series,

@@ -1,5 +1,5 @@
 //! The rate, the mode of the step and the wait the creation of the conductor reads
-//! (`docs/design/core.md` amendment 29 point 1, `docs/design/frame.md` §9): each method of the
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 29 point 1, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9): each method of the
 //! wait the target carries gives its wait, the margin of `park_then_spin` taken; a method it
 //! does not carry is refused (`frame.wait_method_unavailable`); the rate is held within its
 //! bounds, and the rule of the wait follows the system.

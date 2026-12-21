@@ -1,4 +1,4 @@
-//! What a module emits its own topics through (docs/design/core.md §3.7, §4, §9): an emitter
+//! What a module emits its own topics through (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7, §4, §9): an emitter
 //! made at its preparation for one topic its sets of commands declare, which emits on the main
 //! track while the life it was made for lives, nothing once that life ended, and allocates
 //! nothing: when nobody listens, two atomic loads in all, the life then the listeners of the

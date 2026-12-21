@@ -1,4 +1,4 @@
-//! The output stages (`docs/design/frame.md` §3.6, §3.16 points 5 and 8): what a stage says
+//! The output stages (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.6, §3.16 points 5 and 8): what a stage says
 //! of its images, what an image reports, and the load of each stage, published at each image.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -173,7 +173,7 @@ pub trait OutputStage: Send {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ImageGroup(pub u32);
 
-/// How an output stage draws (`frame.output.redraw`, `docs/design/frame.md` amendment 22
+/// How an output stage draws (`frame.output.redraw`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` amendment 22
 /// points 1 and 2).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum OutputRedraw {

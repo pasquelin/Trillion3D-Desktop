@@ -1,4 +1,4 @@
-//! The stop of a host, cut in two parts that both kinds of host call (`docs/design/core.md`
+//! The stop of a host, cut in two parts that both kinds of host call (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md`
 //! §3.7, amendment 28 point 4): the files of the player that wait written while what runs the
 //! lots — the loop without a track, or the conductor — serves them until their end or until
 //! `engine.stop.user_files_budget_ms`; then the common end: the settings service let go,
@@ -128,7 +128,7 @@ pub(crate) fn write_pending_user_files(
 /// (`write_last_stacks`, `stacks_limit` what is left then of the limit of the stop); the last look at the panics of
 /// the workers (`panics`, the watch of the host) and the stop on a panic taken; what that look told sorted,
 /// when the host holds its sorter (`sorter`: the last emitter of the host, after its last lot,
-/// `docs/design/core.md` amendment 65); the registry of commands, or
+/// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 65); the registry of commands, or
 /// this hold of it, let go here, on the thread of the facade; then, when the host opened the file
 /// of the journal (`journal_file`), its last records written and the file closed. Gives whether
 /// a stop on a panic was asked during the stop: the exit fails for it.

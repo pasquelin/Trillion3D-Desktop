@@ -1,4 +1,4 @@
-//! The branch of a host with a conductor (`docs/design/core.md` §3.7 steps 7 and 8, amendment
+//! The branch of a host with a conductor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7 steps 7 and 8, amendment
 //! 28 point 2 (d), amendment 29 point 1): on the parts of the common start, the conductor made
 //! on this thread, attached to the scheduler as its conductor, with the wait and the values the
 //! registry resolved; the board of the modules told how to wake it, before any preparation; the
@@ -83,7 +83,7 @@ fn conductor_sets(registry: &SettingsRegistry) -> FrameConductorSettings {
 /// events on another thread wakes it only when it waits past an interval from now
 /// (`ConductorRest`): a conductor that does not wait sorts at the end of its cycle, or at its
 /// look before its next wait; one that wakes within the interval sorts then. The wake raises no
-/// mark: the cycle it brings launches no lot for the events (`docs/design/core.md` amendment
+/// mark: the cycle it brings launches no lot for the events (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment
 /// 66).
 struct ConductorWaker {
     /// The wake of the conductor.
@@ -186,7 +186,7 @@ fn prepare_modules(
 
 /// The settings the counts of passes of generation 1 are read in: the index of the build, and the
 /// count the registry resolved for each setting of passes a system every world brings itself or a
-/// system of a module names (docs/design/ecs.md amendment 46 point 2). Node S3 reads them again
+/// system of a module names (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 46 point 2). Node S3 reads them again
 /// for every later recipe.
 pub(super) fn pass_counts(host: &ModuleHost, registry: &SettingsRegistry) -> OwnedStepSettings {
     let mut settings = OwnedStepSettings {
@@ -304,7 +304,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         )
     })?;
     // The frame workers of each level, from the plan the scheduler applied, in `cpu.levels` before
-    // any module reads the facts or the main world is made (docs/design/core.md amendment 49
+    // any module reads the facts or the main world is made (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49
     // point 3). Frame workers the person gives in `cpu.levels` (one level at least with
     // `frame_workers` above 0) win: none is written; levels given without them are filled, on
     // those levels (`LevelsGiven`, core.md amendment 118 point 2 (d)).
@@ -380,7 +380,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     );
     // The first window of loading, of the kind `LoadingScreen`: it opens once every module of the
     // start is installed, and closes once every module that holds it said it done
-    // (`docs/design/core.md` amendment 90 point 2 (a)).
+    // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 90 point 2 (a)).
     let modules: Vec<ModuleName> = host.declarations().map(|(module, _)| module).collect();
     host.open_first_loading(Box::new(LoadingTopics::new(
         Arc::clone(&commands),
@@ -444,7 +444,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     let rate = main_rate(registry);
     // The freeze the facade published with the declarations of the types of the world, made once
     // at the start: the main world and `world.types.reload` start from the same list
-    // (docs/design/core.md amendment 49 point 5).
+    // (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 5).
     let types = t3dd_command::published::<FrozenTypes>(&commands)
         .cloned()
         .ok_or_else(|| {
@@ -617,7 +617,7 @@ mod tests {
 
     /// The host inscribes `ecs.spatial.*`, and the counts of the launch hold the one of the
     /// propagation, which every world brings, as the registry resolves it: the graph of the
-    /// main track compiles it in that many passes, never refused (docs/design/ecs.md amendment
+    /// main track compiles it in that many passes, never refused (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment
     /// 46 point 2).
     #[test]
     fn the_counts_of_the_launch_hold_the_passes_of_the_propagation() {

@@ -1,5 +1,5 @@
 //! The state of the families in a world, and the parameter of their systems
-//! (`docs/design/frame.md` §3.16): node 1 opens the step of each family — its passes, its
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.16): node 1 opens the step of each family — its passes, its
 //! cadence, the rule of the entities due, its quota and the share of each of its nodes — and
 //! the plans and tasks of its systems read it through `StepQuota`. What does not change from
 //! one step to the next is computed once: the budget in nanoseconds, the duration of a

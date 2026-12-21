@@ -1,4 +1,4 @@
-//! The registry of the channels (`docs/design/frame.md` amendment 55 points 6 and 13): the one way
+//! The registry of the channels (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 points 6 and 13): the one way
 //! to declare a channel of publication. Shared by every module through the board of the outputs
 //! (`OutputBoard::channels`), its table of `frame.channels.max` cases reserved when it is made.
 //!

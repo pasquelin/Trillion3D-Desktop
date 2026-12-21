@@ -1,4 +1,4 @@
-//! The port of end of the conductor's lots (`docs/design/frame.md` §3.5, §3.7, §6): a
+//! The port of end of the conductor's lots (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5, §3.7, §6): a
 //! lock-free queue of fixed capacity, the flag « wake me » of each lot, and one slot of hook
 //! per kind of lot, called on the worker before the lot is deposited.
 

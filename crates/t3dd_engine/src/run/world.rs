@@ -1,5 +1,5 @@
 //! The main world of a host with a conductor, and what its main track reads at its creation
-//! (`docs/design/core.md` §3.7 step 8, amendment 29 point 1): the rate and the step mode of its
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7 step 8, amendment 29 point 1): the rate and the step mode of its
 //! steps, as the registry resolved `frame.sim.*` once frozen; its types, those of the step and
 //! of the publication of the frame and the components and the resources of each module present,
 //! declared before they are frozen (amendment 25 point 194); its rules, from `ecs.*` and the
@@ -43,7 +43,7 @@ pub(crate) fn step_period(rate: Rate) -> NanoDuration {
 /// `host`, switched on or not, in the order of the start. What the keys of the setting of the
 /// links are made of before the freeze of the settings, what a host with a conductor publishes
 /// with the registry of the commands for `world.types.reload`, and what `main_types` freezes
-/// for its main world (docs/design/core.md amendment 49 point 5).
+/// for its main world (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 5).
 pub(crate) fn world_declarations(host: Option<&ModuleHost>) -> TypeRegistry {
     let mut types = TypeRegistry::new();
     types.declare(&DISPLAY_SET_TYPES);

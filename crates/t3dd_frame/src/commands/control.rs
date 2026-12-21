@@ -1,4 +1,4 @@
-//! The cell of control of a track (`docs/design/frame.md` amendment 14 point 121, amendment 17
+//! The cell of control of a track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 121, amendment 17
 //! points 149 to 156): what the conductor tells the handlers of `frame.pause`, `frame.step` and
 //! `frame.resume` of the track, and what they leave it. It lives in the lot of the track
 //! (`TrackLot::control`), moved with it; node 1 lends it to the handlers of its boundary

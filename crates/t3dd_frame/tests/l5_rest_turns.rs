@@ -1,4 +1,4 @@
-//! The turns of the rest of the loop (`docs/design/core.md` amendment 28 point 5; `frame.md`
+//! The turns of the rest of the loop (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 28 point 5; `frame.md`
 //! §3.10): `t3dd_frame::idle::rest_turns()` is even while a track of the loop plays, odd once
 //! the loop rests, and even again as soon as a track is awake again. One program of its own,
 //! with one test: the count is the process's, and other conductors would turn it.

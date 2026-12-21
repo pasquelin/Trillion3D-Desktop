@@ -1,4 +1,4 @@
-//! The typed channels of publication (`docs/design/frame.md` §3.9): what a module
+//! The typed channels of publication (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9): what a module
 //! publishes beside the transforms (the lights of the render, the bones of the module of the
 //! skeletons), one lane per channel in each slot, filled by the steps of the slot, read by the
 //! output step by step, with the same index by step as the records. A channel is declared

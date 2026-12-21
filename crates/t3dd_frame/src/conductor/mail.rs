@@ -1,4 +1,4 @@
-//! The settings on their way to the worlds and the output stages (`docs/design/frame.md`
+//! The settings on their way to the worlds and the output stages (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md`
 //! amendment 7): the route a service lot of the main track fills, the mailbox of each track
 //! and stage, the list of what each applied, and the deadline of the service.
 //!

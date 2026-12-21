@@ -2,7 +2,7 @@
 //! node, the state of the boundary of a track, the variants of the template, and the hook of end
 //! of the lots of steps.
 //!
-//! `docs/design/frame.md` §3.7, §3.15, §3.16.
+//! `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7, §3.15, §3.16.
 //!
 //! - **One graph per step, re-armed.** The template orders the phases `boundary`,
 //!   `simulate`, `react`, `publish` and `send`: node 1 (boundary and clock, exclusive), node 2

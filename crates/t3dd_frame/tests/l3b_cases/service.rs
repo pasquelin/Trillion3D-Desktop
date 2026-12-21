@@ -1,4 +1,4 @@
-//! The lots of service (`docs/design/frame.md` §3.8): the saves due started at S1, the lot of a
+//! The lots of service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8): the saves due started at S1, the lot of a
 //! deadline of the settings service launched at that deadline, the fan-out told at S2 of each
 //! buffer of a track with the step it applies at; a lot without graphs that allocates nothing;
 //! the budget of a lot read again on a change only, and an overrun counted; a track that plays

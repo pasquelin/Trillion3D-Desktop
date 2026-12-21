@@ -1,4 +1,4 @@
-//! The settings `link.*` (docs/design/commandes.md §9.4): declared here, by the derivation of
+//! The settings `link.*` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4): declared here, by the derivation of
 //! `t3dd_settings`, each default and each bound written once, in the attributes of its field.
 //! The module inscribes the set; the endpoint reads its values when it opens. While it serves,
 //! the values that take effect without a restart reach its loop through atomic words, written

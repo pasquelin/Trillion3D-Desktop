@@ -1,4 +1,4 @@
-//! The helpers of the wait of the conductor (`docs/design/frame.md` §9, §3.16): a count
+//! The helpers of the wait of the conductor (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9, §3.16): a count
 //! outside the bounds of `frame.wait.helper_threads`, under them or above them, is refused,
 //! its key and its bounds cited, and both bounds are taken. Under the bounds, while they start
 //! at one, is no helper: `helper_sleep_waiter_refuses_no_helper` (`tests/l2_cases/wait.rs`)

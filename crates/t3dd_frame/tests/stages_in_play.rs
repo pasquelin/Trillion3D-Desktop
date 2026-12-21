@@ -1,4 +1,4 @@
-//! The output stages a module adds and removes while the conductor runs (`docs/design/frame.md`
+//! The output stages a module adds and removes while the conductor runs (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 //! amendment 39): a request deposited on the board of the outputs, applied by the conductor when
 //! the load of the main track is home; the lease, whose case comes back once its answer is read,
 //! and whose drop removes the stage once its image is home; the places taken again with a higher

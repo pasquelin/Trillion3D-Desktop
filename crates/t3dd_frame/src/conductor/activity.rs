@@ -1,4 +1,4 @@
-//! The board of the outputs and the activity of an output stage (`docs/design/frame.md`
+//! The board of the outputs and the activity of an output stage (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md`
 //! amendment 22 points 2 and 3, amendment 24 points 3 and 4): what changes the image of a stage
 //! continuously says so, so that a stage that draws only on news draws while it moves and sleeps
 //! once it stops.

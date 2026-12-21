@@ -1,5 +1,5 @@
 //! The run of publications a view holds, repaired by the conductor when it breaks
-//! (`docs/design/frame.md` §3.9, amendment 21 points 1, 4 and 15, amendment 38): a stage added
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9, amendment 21 points 1, 4 and 15, amendment 38): a stage added
 //! late receives what never moved, a stage that skips slots and a stage whose slot is taken back
 //! receive again what those slots published, a graph of steps installed for the same world goes
 //! on without a complete publication, an asleep track wakes for a stage added, a resume lost to

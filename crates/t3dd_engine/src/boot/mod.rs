@@ -1,4 +1,4 @@
-//! The start of a host (docs/design/core.md §3.7), in this order: the hold of the waker of the
+//! The start of a host (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7), in this order: the hold of the waker of the
 //! journal, before anything of the process is touched (one host runs at a time in a process);
 //! the clocks before any thread, the seed of the tables, the facts of the machine read
 //! once and replaced by the facts given; the registry of settings built with every set; the
@@ -98,12 +98,12 @@ pub struct HostLaunch {
     /// The sets of the crates the facade does not link (`mcp.*` for the settings host).
     pub sets: &'static [&'static SettingSetDecl],
     /// The commands, the codes and the main track of the program; `ProgramCommands::NONE` brings
-    /// none (`docs/design/core.md` amendment 68).
+    /// none (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68).
     pub program: ProgramCommands,
 }
 
 /// What the program of a host brings to the one registry of commands of its process
-/// (`docs/design/core.md` amendment 68 point 3): its sets of commands, inscribed after those of the
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68 point 3): its sets of commands, inscribed after those of the
 /// foundation and before those of the modules; its lists of error codes, in the table of the codes
 /// of the host under its kind; and who holds the main track. Data of the launch, the structure of
 /// the program, not a behaviour: given as `sets` are.
@@ -711,7 +711,7 @@ struct Frozen {
 /// The declarations of the types of the world a host with a conductor publishes with the
 /// registry of the commands, and their freeze, made once at the start: what `world.types.reload`
 /// reads (`published::<TypeRegistry>`, `published::<FrozenTypes>`), and what the main world is
-/// made with (docs/design/core.md amendment 49 point 5).
+/// made with (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 5).
 struct DeclaredTypes {
     /// The declarations, not frozen.
     declarations: TypeRegistry,
@@ -839,7 +839,7 @@ fn freeze(
         reader.session_files(&launched.read.files, &mut files);
         // The file for all the projects, on a host that has that source: its place comes from
         // the session, so it is known once the files of the session are read; it is read under
-        // the same limits, and the freeze ranks it under the project (docs/design/reglages.md,
+        // the same limits, and the freeze ranks it under the project (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md,
         // amendment 26, point 5).
         all_projects = all_projects_place(
             &Written {
@@ -935,7 +935,7 @@ fn freeze(
     }
     // A fault of the file for all the projects never stops a start, strict or not: the CI never
     // reads it, and a file of the person must not keep any of its projects from opening
-    // (docs/design/reglages.md, amendment 26, point 4). Known by its layer, never by its text.
+    // (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md, amendment 26, point 4). Known by its layer, never by its text.
     if file_settings.strict_files
         && let Some(refused) = refused_files
             .iter()
@@ -1032,7 +1032,7 @@ fn freeze(
             steps.push(BootStep::ModuleHostBorn);
             // Frozen once, off every frame, before any thread of the engine: the main world takes
             // this freeze, and the dry run of `world.types.reload` compares to it
-            // (docs/design/core.md amendment 49 point 5).
+            // (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 5).
             let frozen = run::main_types(&world_types, &host)?;
             (
                 Some(host),
@@ -1073,7 +1073,7 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
 }
 
 /// The start of a host without a track given the declarations of the modules its program links
-/// (`docs/design/core.md` amendment 63): the steps of [`start`], the modules `present` declared
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 63): the steps of [`start`], the modules `present` declared
 /// before the freeze with the directory `directory` of every module of the engine — their sets,
 /// their sets of keys, `module.*.initial_state` with the default of each manifest, the channels of
 /// their journal —, never run. No module is prepared nor served, no thread is asked for them, and
@@ -1285,7 +1285,7 @@ fn common_start(
             [
                 &t3dd_frame::commands::FRAME_SET,
                 // The commands of the world: only a host with a conductor lends worlds, by its
-                // tracks (docs/design/core.md amendment 49 point 1).
+                // tracks (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 1).
                 &t3dd_ecs::commands::SET,
                 &t3dd_module::commands::SET,
                 &crate::engine_commands::tracks::TRACK_SET,
@@ -1396,7 +1396,7 @@ fn common_start(
             )));
             published.push(Box::new(conductor.mark));
             // The declarations of the types of the world and their freeze, for
-            // `world.types.reload` (docs/design/core.md amendment 49 point 5).
+            // `world.types.reload` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 49 point 5).
             if let Some(DeclaredTypes {
                 declarations,
                 frozen,

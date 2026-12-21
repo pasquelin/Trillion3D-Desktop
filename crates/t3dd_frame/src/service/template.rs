@@ -1,4 +1,4 @@
-//! The template of the graph of service (`docs/design/frame.md` §3.8): its nodes in their
+//! The template of the graph of service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8): its nodes in their
 //! order, each after the one before, compiled off the frame and bound to the world of its track
 //! (node S6, or S2 for a track being born). Compiled for that world (`for_world`), it holds the
 //! parallel nodes of the trim of its stores (`trim_nodes`), which take a share of upkeep of the
@@ -63,7 +63,7 @@ pub enum ServicePlace {
 }
 
 /// Which graph of service the template compiles, chosen at its compilation as the variant of
-/// the graph of steps is (`docs/design/frame.md` amendment 17 point 153).
+/// the graph of steps is (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 153).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum ServiceVariant {
     /// The graph of any track: no node S0.

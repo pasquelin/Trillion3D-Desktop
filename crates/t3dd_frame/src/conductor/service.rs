@@ -1,4 +1,4 @@
-//! What the facade hands over for the service point of a track (`docs/design/frame.md` §3.8):
+//! What the facade hands over for the service point of a track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8):
 //! the conductor only reads whether something waits — a few atomic loads — and, if so,
 //! launches the track's service lot with what the facade lends it.
 
@@ -210,7 +210,7 @@ pub trait ServiceSource {
 
     /// The end of each cycle, on the conductor's thread, `now` the instant the cycle read: the
     /// facade does there what asks no lot — the events another thread emitted, sorted by the one
-    /// sorter of the host at most once an interval (`docs/design/core.md` amendment 66) — and
+    /// sorter of the host at most once an interval (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 66) — and
     /// gives the instant by which it wants the next cycle, which the deadline of the cycle takes
     /// when it is nearer; `None` when it wants none. Nothing by default: one call.
     ///

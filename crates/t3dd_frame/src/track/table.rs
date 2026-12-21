@@ -1,4 +1,4 @@
-//! A track and the table of tracks, which grows without a restart (`docs/design/frame.md`
+//! A track and the table of tracks, which grows without a restart (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md`
 //! §3.4).
 
 use std::sync::Arc;
@@ -200,7 +200,7 @@ impl SimTrack {
 /// table. A removed track leaves room for another at once: its place is given to the next one born,
 /// or, while its values are still in the registry of the settings, another place is made for a
 /// track added (`add_apart`). What it leaves acts later only in the generation of its own table of
-/// commands, never on the track born at its place (`docs/design/frame.md` amendment 46).
+/// commands, never on the track born at its place (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[derive(Debug)]
 pub struct TrackTable {
     tracks: Vec<Option<SimTrack>>,

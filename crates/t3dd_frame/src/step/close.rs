@@ -1,4 +1,4 @@
-//! Node 10 of the step, the closing node (`docs/design/frame.md` §3.7), and the hook of end
+//! Node 10 of the step, the closing node (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7), and the hook of end
 //! of the lots of steps. Node 10, exclusive and final: closes the step in the slot of the lot,
 //! then in the world (its write summary over the systems of the graph, `World::written_in`),
 //! gives what the summary says to the sleep of the track (`crate::idle`), counts the step down

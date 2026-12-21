@@ -1,4 +1,4 @@
-//! The wake of the log armed while the loop rests (`docs/design/frame.md` §3.10; `core.md`
+//! The wake of the log armed while the loop rests (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10; `core.md`
 //! §3.5): when it goes to wait with no lot in flight and
 //! no track awake — an output stage may still be due —, the conductor arms the wake of the log
 //! itself, so that the first record written into an empty ring wakes it, and posts the drain of
@@ -34,7 +34,7 @@
 //! source for every wake of the rest —, which goes through its arming again at once: no record
 //! stays unwritten for want of a wake.
 //!
-//! **The rest is a state of each conductor** (`docs/design/frame.md` amendment 13 point 102
+//! **The rest is a state of each conductor** (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` amendment 13 point 102
 //! (e)): whether it armed the wake and whether it rests are its own. The process keeps only
 //! what every conductor shares, in one word changed by an exchange as a conductor is made,
 //! enters the rest, leaves it, or goes: how many conductors play, how many rest, and the turns

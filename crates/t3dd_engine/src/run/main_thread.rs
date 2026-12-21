@@ -1,4 +1,4 @@
-//! The main thread given to a loop of the system (`docs/design/core.md` amendment 25 point 24,
+//! The main thread given to a loop of the system (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 24,
 //! amendment 46; `frame.md` amendment 13 point 114). When the module `window` is present and on
 //! at the start, in a profile with a window, the facade publishes the door of the main thread
 //! with the registry of commands and makes the conductor on a thread of its own: there it is

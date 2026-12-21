@@ -1,4 +1,4 @@
-//! What a lot carries (`docs/design/frame.md` §3.6, §3.8): the owned input of
+//! What a lot carries (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.6, §3.8): the owned input of
 //! the lots of a track — steps and service — and of the images of an output stage. Each input
 //! is boxed once, when its owner is born, and the box moves between the conductor and the
 //! workers at each lot, without allocation; the nodes reach it in `&mut` through
@@ -115,7 +115,7 @@ pub struct TrackLot {
     publish_from: Option<PublishFrom>,
     /// Set by the conductor on the first lot of steps after the track was resumed from a pause
     /// (`SimTrack::resume`) or woken by the loop (`Rest::wake`): the steps the sleep would have
-    /// skipped end there, since either wakes an asleep track (`docs/design/frame.md` amendment
+    /// skipped end there, since either wakes an asleep track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` amendment
     /// 13 point 99 (b), amendment 63).
     pub(crate) resumed: bool,
     /// The steps of a turn of its clock in lockstep, set by the conductor at each lot of steps;
@@ -143,10 +143,10 @@ pub struct TrackLot {
     /// leave, and the ends node 1 gives back. Node 1 lends it to the handlers of its boundary.
     pub control: TrackControl,
     /// The writer of the history of the steps of the track, set when the track is born
-    /// (`docs/design/frame.md` amendment 17 point 157 (b)).
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 157 (b)).
     pub(crate) history: Option<crate::history::StepHistory>,
     /// The systems present that kept the track awake at the last decision of node 10, filled
-    /// again only when they change (`docs/design/frame.md` amendment 14 point 137 (a)).
+    /// again only when they change (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a)).
     pub(crate) awake_by: crate::idle::AwakeBy,
     /// The lanes the publication of its steps keeps ready (`frame.md` amendment 71): marked by
     /// node 10 of each step, brought down by the trim of its lot of service, off the steps.
@@ -411,7 +411,7 @@ pub struct ServiceLoad {
     /// What node S0 found; none where no node S0 ran.
     pub(crate) group_verdict: Option<Result<(), FrameError>>,
     /// The reserve anew of the rings of the history of the track the conductor asks: node S6
-    /// reserves them (`docs/design/frame.md` amendment 67 point 8).
+    /// reserves them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 67 point 8).
     pub(crate) history_reserve: Option<HistoryReserve>,
 }
 

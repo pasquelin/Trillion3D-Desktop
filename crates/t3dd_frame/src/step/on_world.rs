@@ -1,4 +1,4 @@
-//! The exclusive nodes of the world inside the graph of a step (`docs/design/frame.md` §3.7,
+//! The exclusive nodes of the world inside the graph of a step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7,
 //! `ecs.md` amendment 22 point 9): the world's own nodes (a point of application, an
 //! exclusive system) take the world as the input of their run, while a lot of steps carries
 //! the whole `TrackLot`; `OnWorld` hands them the world of the lot. One downcast and one call.

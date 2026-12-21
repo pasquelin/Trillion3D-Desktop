@@ -1,4 +1,4 @@
-//! The publication in the graph of a step, on the test's thread (`docs/design/frame.md` §3.7,
+//! The publication in the graph of a step, on the test's thread (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7,
 //! §3.9, §12): what a step publishes, by how many parts, with which flags, under which
 //! settings, and at what cost; the graph runs where the allocations are counted.
 
@@ -750,7 +750,7 @@ fn handed_over(feed: &PublishFeed, start: WorldVersion) -> Outcome<Vec<Transform
 
 /// Node 9 bound directly on a world whose types took new keys since it was built, without the
 /// preparation of the systems that would refuse before it: refused, no share taken
-/// (docs/design/frame.md amendment 33); built on the types of the world, it binds. The half of
+/// (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 33); built on the types of the world, it binds. The half of
 /// node 2 is in the tests of `step/reads.rs`.
 #[test]
 fn frame_nodes_built_for_other_types_are_refused() -> Outcome {

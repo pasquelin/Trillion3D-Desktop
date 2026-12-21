@@ -1,4 +1,4 @@
-//! Node 9 of the step, the publication (`docs/design/frame.md` §3.7, §3.9), and what it shares
+//! Node 9 of the step, the publication (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7, §3.9), and what it shares
 //! with node 1, which hands it its settings, and with node 10, which exchanges what it wrote
 //! against the lanes of the slot.
 //!

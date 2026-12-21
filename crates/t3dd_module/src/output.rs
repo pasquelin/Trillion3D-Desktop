@@ -1,4 +1,4 @@
-//! What `install` registers and what `stop` gives back (`docs/design/core.md` §3.7, §3.16):
+//! What `install` registers and what `stop` gives back (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7, §3.16):
 //! the host keeps, for each module, the record of what its installation wrote in its
 //! `StartOutput`; after `stop`, what the record still holds the host removes itself, and says
 //! so (`module.stop_left_over`, with the kind and the count). The systems of a module are not
@@ -20,7 +20,7 @@ pub struct HeldResource {
 impl HeldResource {
     /// The resource of type `T` a module placed in the world under `name`, taken out by
     /// `World::remove_resource`: the one writing of the removal of a module's state
-    /// (`001-socle-du-moteur-et-reglages/amendements/105-le-retrait-de-l-etat-d-un-module-le-pas-d-un-rang.md`). Generic as the resources of the world are, by their
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Generic as the resources of the world are, by their
     /// type; made once per module, at its installation, never in a frame.
     pub fn of<T: Resource>(name: &'static str) -> Self {
         Self {

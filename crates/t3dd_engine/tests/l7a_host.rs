@@ -155,7 +155,7 @@ fn inscribed_sets(host_sets: &'static [&'static SettingSetDecl]) -> Vec<&'static
 /// The setting of the links is inscribed with its keys, one per type of link the modules of the
 /// host declare (the hierarchy apart), each a setting of the registry found by its name, at
 /// the rule its type declares: here the two of the module of the tests, one under the key it
-/// gives (docs/design/ecs.md amendment 52 point 4, amendment 79 point 1).
+/// gives (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md amendment 52 point 4, amendment 79 point 1).
 #[test]
 fn a_host_starts_with_the_relation_settings() {
     let _alone = alone();
@@ -307,7 +307,7 @@ fn p1_settings_host_is_unchanged() {
             registry.name(key)
         );
     }
-    // Launched with `ProgramCommands::NONE` (`docs/design/core.md` amendment 68): no command of a
+    // Launched with `ProgramCommands::NONE` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68): no command of a
     // program inscribed, and the main track served by the facade, without a wake of its own.
     let mut host = host;
     let envelope = call(&mut host, COMMAND_LIST, r#"{"domain":"test"}"#);
@@ -1098,7 +1098,7 @@ fn service_only_lot_allocates_nothing_when_nothing_changes() {
     let (interval, ceiling) = slowest_pressure();
     let pressure = ["--set", &interval, "--set", &ceiling];
     // In both kinds of host: the facade holds the main track, or the program does
-    // (`docs/design/core.md` amendment 68), whose lot plays no boundary and makes nothing again
+    // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68), whose lot plays no boundary and makes nothing again
     // for it.
     let settled_lot_allocates_nothing = |host: &mut RunningHost, holder: &str| {
         // The first lots take what they keep: the first reading, the drains of the journal.
@@ -1208,7 +1208,7 @@ fn status_count(registry: &t3dd_command::Registry, field: &str) -> Result<u64, S
 
 /// In a host whose program holds the main track, calls of the program deposited and played by its
 /// window add no lot to the loop of the service, and none calls its wake: what touches the track
-/// wakes the program alone (`docs/design/core.md` amendment 68 point 5). Fault posed: the own wake
+/// wakes the program alone (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 68 point 5). Fault posed: the own wake
 /// of the track not set → each deposit wakes the loop and runs a lot for nothing.
 #[test]
 fn a_program_deposit_wakes_no_lot_of_the_service() {
@@ -1572,7 +1572,7 @@ fn a_lowered_stop_wait_wakes_the_track_at_the_new_due() {
 const SORTED_LOTS: usize = 4;
 
 /// After the first event of a topic, which makes its ring, lots of the loop that sort its events
-/// allocate nothing (`docs/design/core.md` amendment 64 point 5): the loop sorts them itself, and
+/// allocate nothing (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 64 point 5): the loop sorts them itself, and
 /// a reader finds them numbered. Fault posed: a table made again at each sorting → counted.
 #[test]
 fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
@@ -2509,7 +2509,7 @@ fn events_with(values: &str) -> EventSettings {
 /// `event.max_source_subscriptions` derives from `event.max_subscriptions` divided by
 /// `event.source_subscriptions_divisor` (4, a quarter), at least one: a project that lowers the places of a topic alone is admitted, its bound per connection
 /// following; a bound per connection written above the places of a topic is refused, the set
-/// left at values that hold the rule (docs/design/commandes.md, §3.7.3). Fault
+/// left at values that hold the rule (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3). Fault
 /// posed: a fixed default of 16 → `event.max_subscriptions = 8` alone refused, back to 64.
 #[test]
 fn the_bound_of_a_connection_follows_the_places_of_a_topic() {
@@ -2554,7 +2554,7 @@ fn the_bound_of_a_connection_follows_the_places_of_a_topic() {
 /// The places of a topic lowered alone, written by the command of the file of the project and by
 /// a dry run, are admitted: the check of `event.*` sees the bound per connection its rule gives on
 /// the value tried (2), not the one in force (16, of 64). A bound per connection written above
-/// them is refused, the line and its message naming both settings (docs/design/commandes.md,
+/// them is refused, the line and its message naming both settings (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
 /// §3.7.3). Fault posed: a dry run that checks the running derived default →
 /// `event.max_subscriptions = 8` refused, `setting.invalid_combination`.
 #[test]

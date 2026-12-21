@@ -1,4 +1,4 @@
-//! The holds of the groups of tracks under a control (`docs/design/frame.md` amendment 17
+//! The holds of the groups of tracks under a control (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17
 //! points 151 to 155, amendment 19 points 174 and 177). A call of control on a track of a group
 //! leaves its order in the cell of the track; the conductor judges it when the lot of the track
 //! comes back, against the hold of the group at that instant (the table of decisions, point

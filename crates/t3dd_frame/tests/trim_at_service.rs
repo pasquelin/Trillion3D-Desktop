@@ -1,4 +1,4 @@
-//! The trim of a track at its lot of service (`docs/design/frame.md` amendment 13 point 98 (d),
+//! The trim of a track at its lot of service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` amendment 13 point 98 (d),
 //! amendment 21 point 5 and amendment 37; `ecs.md` amendment 31 points 19 and 31 (c)): the nodes
 //! of the trim of the stores in the graph of service, bound to the world of the track, present
 //! only in a lot that trims, so that any other lot plans none of them, even after a request left

@@ -1,4 +1,4 @@
-//! The tests of the boundary in the step (`docs/design/frame.md` §3.7, §3.15): one program,
+//! The tests of the boundary in the step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7, §3.15): one program,
 //! whose cases share the scheduler and the conductor of the tests of the conductor, the worlds,
 //! systems and tracks of the tests of the graph of a step, and the commands of the boundary of
 //! `l3b_cases::tally`.

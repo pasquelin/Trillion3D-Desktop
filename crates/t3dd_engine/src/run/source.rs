@@ -1,4 +1,4 @@
-//! The facade's side of the service point of a host with a conductor (`docs/design/core.md`
+//! The facade's side of the service point of a host with a conductor (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md`
 //! §3.7, amendment 25 points 116, 117, 121, 123, 147, 149 and 156): the host of the modules lent
 //! to each lot of the main track alone, and taken back on its return; the recipes node S3 builds
 //! compiled in the background, one set in flight, an older result dropped; the graphs carried to
@@ -13,7 +13,7 @@
 //! the stop; a post the scheduler refuses for a full shelf is posted again after
 //! `engine.post_retry_us` by a timer of the scheduler, without a lot (point 3).
 //!
-//! One circuit for every world the host holds (`docs/design/core.md` amendment 54): a recipe of a
+//! One circuit for every world the host holds (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 54): a recipe of a
 //! world other than the main one is compiled as the recipe of the main world, its end taken by
 //! the lot of the main track, and its graphs carried to the lots of its own track, under the same
 //! rules of refusal and of carrying again; their fate reaches the host as soon as it is home.
@@ -93,7 +93,7 @@ fn say_carried(board: &ModuleBoard, main: Option<TrackId>, track: TrackId, lots:
 /// graphs in force (`renews`): they carry a mode of authority the main world waits for, or what
 /// the graphs hold changed (a count of passes, values that wait for a new graph of steps, the
 /// types of the main world), which node S3 builds at the generation in force (the set of modules
-/// does not change) and which must come in force all the same (`docs/design/ecs.md` amendment
+/// does not change) and which must come in force all the same (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md` amendment
 /// 55). The graphs of another world hold no module: no generation judges them.
 fn out_of_date(recipe: RecipeId, generation: u64, renews: bool, in_force: u64) -> bool {
     recipe.track().is_none() && (generation < in_force || (generation == in_force && !renews))
@@ -197,7 +197,7 @@ impl RecipeCompiler {
         )
     }
 
-    /// Compiles the two graphs of a world being born for `target` (`docs/design/core.md`
+    /// Compiles the two graphs of a world being born for `target` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
     /// amendment 59): its graph of steps of the template of every graph of steps, without a
     /// system of a module, and the graph of service of a track that is not the main one, both
     /// for the identity reserved.
@@ -571,7 +571,7 @@ const NOT_WAITING: u64 = 0;
 const WAITS_FOR_A_WAKE: u64 = u64::MAX;
 
 /// What an emitter of events on another thread than the conductor's reads to decide whether it
-/// wakes it (`docs/design/core.md` amendment 66): the conductor is woken only when it waits past
+/// wakes it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 66): the conductor is woken only when it waits past
 /// the instant the events would wait an interval, no lot in flight wakes it at its return, and
 /// it does not wait without end for the next pass at rest; never while it does not wait. An
 /// emitter costs no cycle the conductor makes anyway; at rest, an event waits an interval at
@@ -713,14 +713,14 @@ pub(crate) struct FacadeServices {
     /// The measure of the costs of the propagation, once the host has it.
     pub(crate) measure: Option<PropagationMeasure>,
     /// The worlds born and let go on tracks of their own, once the host has its main track
-    /// (`docs/design/core.md` amendment 59).
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     pub(crate) births: Option<WorldBirths>,
     /// The panics of the workers the conductor read: at each cycle, at its look at what the
     /// main track waits for, and once more at the end of the stop.
     panics: crate::tasks::upkeep::WorkerPanicWatch,
     /// The one sorter of the events of the host, taken at its birth: each lot of service sorts
     /// at its return, the conductor at rest at the end of its cycles, a run at its end, and the
-    /// stop after its last look (`docs/design/core.md` amendments 64, 65 and 66). `None` in the
+    /// stop after its last look (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendments 64, 65 and 66). `None` in the
     /// tests of the facade alone, which sort by their own.
     pub(crate) events: Option<FacadeSorter>,
     /// For the tests: the next posts and timers refused.
@@ -959,7 +959,7 @@ impl FacadeServices {
     /// The host is back, and the worlds it holds changed since the facade last looked
     /// (`ModuleHost::worlds_version`): the graphs of a world it no longer holds
     /// (`ModuleHost::release_world_graph`) are dropped — its track ended —, and the room of the
-    /// graphs of each world it holds is made (`docs/design/core.md` amendment 54 point 3). The
+    /// graphs of each world it holds is made (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 54 point 3). The
     /// one allocation of the graphs of a world is here, at the first return of the main lot after
     /// the world is held — the facade holds no world itself —, on the thread of the conductor,
     /// never in a step; no lot makes the lists grow after it. At rest, one comparison.
@@ -1032,7 +1032,7 @@ impl FacadeServices {
     }
 
     /// Posts the preparation of the next birth of a world asked, the host home, when none is in
-    /// flight, never once the stop began (`docs/design/core.md` amendment 59): a person waits for
+    /// flight, never once the stop began (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59): a person waits for
     /// it, the waited workers. A post refused for a full shelf is posted again later; refused for
     /// good, the birth is said refused.
     fn post_birth(&mut self) {
@@ -2629,7 +2629,7 @@ mod tests {
     /// A recipe of a world refused for good by the scheduler (no worker can take it) goes back to
     /// the host and its graphs are said refused, as for the main world: it is posted once, never
     /// again at each lot, and the host builds the next recipe of that world from it at the next
-    /// change (`docs/design/core.md` amendment 54 point 3). Before, it stayed in the facade and
+    /// change (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 54 point 3). Before, it stayed in the facade and
     /// was posted again at each lot, refused each time, the value waiting for ever.
     #[test]
     fn a_recipe_refused_for_good_goes_back_to_the_host() {
@@ -2652,7 +2652,7 @@ mod tests {
     }
 
     /// The graphs of a world the host lets go — its track ended — are dropped by the facade at the
-    /// return of the main lot, never carried (`docs/design/core.md` amendment 54 point 1).
+    /// return of the main lot, never carried (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 54 point 1).
     #[test]
     fn a_world_let_go_loses_its_graphs() {
         let mut harness = harness();
@@ -2679,7 +2679,7 @@ mod tests {
     /// A graph of steps said installed on a track whose lot carried none — the conductor
     /// installing a graph it kept — is never taken for new graphs that wait for that track and
     /// were never bound: only graphs kept for a mode may be installed again
-    /// (`docs/design/core.md` amendment 54 point 3).
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 54 point 3).
     #[test]
     fn an_installation_without_a_carry_never_takes_new_graphs() {
         let mut harness = harness();
@@ -2754,7 +2754,7 @@ mod tests {
     };
     static WITH_GRAPHED: [&t3dd_module::PresentModule; 1] = [&P_GRAPHED];
 
-    /// The changed promise of the main world (`docs/design/core.md` amendment 54 point 3, decision
+    /// The changed promise of the main world (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 54 point 3, decision
     /// of the maintainer of 2026-12-10): a module switched on waits for the graphs of a recipe
     /// the scheduler then refuses for good; the recipe is posted once, never again at each lot,
     /// the switch-on fails, the refusal is said with its code, and another set is wanted. Before,
@@ -3324,7 +3324,7 @@ mod tests {
 
     /// A recipe node S3 builds for what the graphs hold while the set of modules stays — here
     /// the types of the main world changed; a count of passes moved and values that wait for a
-    /// new graph of steps make it the same way (`docs/design/ecs.md` amendment 55) —, at the
+    /// new graph of steps make it the same way (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md` amendment 55) —, at the
     /// generation in force, is compiled and carried, never given back as out of date.
     #[test]
     fn a_renewed_recipe_of_the_generation_in_force_is_compiled() {
@@ -4722,7 +4722,7 @@ mod tests {
 
     /// A world asked by `world.track.open` is prepared in the background, carried to node S2 by
     /// the lot of the main track, and held by the host at the return of that lot
-    /// (`docs/design/core.md` amendment 59); `world.track.opened` says the track born.
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59); `world.track.opened` says the track born.
     #[test]
     fn a_birth_is_carried_by_the_main_lot_and_held() {
         let mut harness = harness();
@@ -4735,7 +4735,7 @@ mod tests {
 
     /// A world born follows the waits `step_graph` of its track: a mode written to its track
     /// builds the recipe of its graph of steps, as for any world the host holds
-    /// (`docs/design/ecs.md` amendment 57).
+    /// (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md` amendment 57).
     #[test]
     fn a_world_born_follows_its_step_graph_waits() {
         let mut harness = harness();
@@ -4776,8 +4776,8 @@ mod tests {
 
     /// The world of a track the conductor removed is let go by the host, at once when the host
     /// is home, at the return of the lot of the main track when it is lent
-    /// (`docs/design/core.md` amendment 59): it builds no recipe more, so that no common value
-    /// waits for its graphs and no `Reloaded` is held back for it (`docs/design/ecs.md` amendment
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59): it builds no recipe more, so that no common value
+    /// waits for its graphs and no `Reloaded` is held back for it (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md` amendment
     /// 57 point 5); `world.track.closed` says it.
     #[test]
     fn a_world_removed_holds_back_no_reloaded() {
@@ -4797,7 +4797,7 @@ mod tests {
     }
 
     /// A track asked at another rate than the main track's is born at it: its description
-    /// carries the rate asked, which its clock steps at (`docs/design/core.md` amendment 59).
+    /// carries the rate asked, which its clock steps at (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     #[test]
     fn a_track_born_at_another_rate_steps_at_it() {
         let mut harness = harness();
@@ -4821,7 +4821,7 @@ mod tests {
     }
 
     /// A name a living track holds is refused to a new track: `world.track.opened` says the
-    /// refusal and its code, and nothing is prepared for it (`docs/design/core.md` amendment 59).
+    /// refusal and its code, and nothing is prepared for it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
     #[test]
     fn a_name_taken_is_refused() {
         let mut harness = harness();

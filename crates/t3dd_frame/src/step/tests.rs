@@ -1,5 +1,5 @@
 //! The step on the test's thread: a scheduler with no worker of frame, so that every node of
-//! the step runs where the allocations are counted (`docs/design/frame.md` §6, C-2).
+//! the step runs where the allocations are counted (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §6, C-2).
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -1409,7 +1409,7 @@ fn a_change_at_the_same_version_is_seen() -> Outcome {
 
 /// A boundary its world refuses to open — the deadline of its reads not declared — leaves no
 /// table open at the registry: a call to its track is refused at the gate, never left in a queue
-/// no boundary reads (`docs/design/frame.md` amendment 46).
+/// no boundary reads (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn a_boundary_its_world_refuses_leaves_no_table_open() -> Outcome {
     static WITHOUT_DEADLINE: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {

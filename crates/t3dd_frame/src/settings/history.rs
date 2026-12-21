@@ -1,4 +1,4 @@
-//! The settings of the blend an output stage plays (`docs/design/frame.md` §9, §3.14): how
+//! The settings of the blend an output stage plays (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9, §3.14): how
 //! long the blend of the interpolation lasts when its case or the display changes. It is a
 //! duration, the same time on screen at any rate, turned into steps of the track whose image
 //! is drawn by its rule `auto`, or a number of steps the author writes. The helpers of the
@@ -86,7 +86,7 @@ pub fn declare_sets_to_show(builder: &mut SettingsBuilder) -> Result<(), Setting
 /// The sets of `SETTING_SETS` a host that runs a conductor inscribes: those whose every setting
 /// has a reader at its scope — a setting of the scope `track` read by each track in the copies of
 /// its world, one of the scope `output` by each stage, one of the scope `global` by the conductor
-/// or by the host (`docs/design/frame.md` amendment 14 point 119 (b), amendment 20 points 204 and
+/// or by the host (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 119 (b), amendment 20 points 204 and
 /// 208). The list `declare_sets_to_run` inscribes, read by the facade's test after it. Today it
 /// is every set, never a second list written: each has its reader, but for two kept in it, as
 /// decided, option (a) (`frame.md` amendment 69 point 6), because the window of settings of the
@@ -186,7 +186,7 @@ pub struct FrameWaitHelperSettings {
 pub const STEP_MAX_HIGHEST: u64 = 1 << 32;
 
 /// The settings `frame.command.*`: the guards of the commands of control of a track
-/// (`docs/design/frame.md` §9, amendment 17 point 160).
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9, amendment 17 point 160).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.command_settings", version = 1, default)]
 #[settings(domain = "frame.command", group = none)]
@@ -222,7 +222,7 @@ pub struct FrameCommandSettings {
 }
 
 /// The settings `frame.history.*`: how long the history of the steps of a track reaches back,
-/// whether it notes their hours, and how much one read takes (`docs/design/frame.md` §9,
+/// whether it notes their hours, and how much one read takes (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9,
 /// amendment 14 point 128, amendment 17 points 157, 160 and 163).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.history_settings", version = 1, default)]
@@ -277,7 +277,7 @@ pub struct FrameHistorySettings {
 pub const RUN_STOP_MOST: u64 = 1 << 63;
 
 /// The settings `frame.run.*`: a loop that stops by itself after a count of steps of its main
-/// track or a time, for a bench, a test or a capture (`docs/design/frame.md` §9, amendment 17
+/// track or a time, for a bench, a test or a capture (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9, amendment 17
 /// point 164). Read by the conductor in the copies of the main track, only when a version is
 /// applied there; at 0, nothing is read at the return of a lot nor added to its sleep.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -314,7 +314,7 @@ pub const FINGERPRINT_EVERY_MOST: u32 = 1_000_000;
 
 /// The settings `frame.fingerprint.*`: a fingerprint of the world of a track every n steps, kept
 /// in the history of the track beside its steps and compared by a replay
-/// (`docs/design/frame.md` §3.16 point 10, §9). Read by node 1 when a version is applied, used by
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.16 point 10, §9). Read by node 1 when a version is applied, used by
 /// node 10 at the end of each step it falls on.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.fingerprint_settings", version = 1, default)]

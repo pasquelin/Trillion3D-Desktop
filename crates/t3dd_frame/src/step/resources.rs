@@ -1,4 +1,4 @@
-//! The resources the graph of a step writes in the world of its track (`docs/design/frame.md`
+//! The resources the graph of a step writes in the world of its track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md`
 //! §3.7, §3.16): the clock of the step, written by node 1 at the opening of each step,
 //! the state of the families of systems, written by node 1 before the systems run, the values
 //! of steps a replay gives, which node 1 applies at their steps, and the

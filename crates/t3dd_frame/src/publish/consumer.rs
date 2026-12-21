@@ -1,4 +1,4 @@
-//! The consumers of the slots (`docs/design/frame.md` amendment 55 points 2 to 5): what a module
+//! The consumers of the slots (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 points 2 to 5): what a module
 //! receives at each image of its output stage, without waiting, without allocating, without
 //! copying a record.
 //!

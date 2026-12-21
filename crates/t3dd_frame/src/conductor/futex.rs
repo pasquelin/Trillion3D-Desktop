@@ -1,5 +1,5 @@
 //! The wait of the conductor under Linux and Android, taken if the measure of the wait asks
-//! for it (`docs/design/frame.md` §3.16 point 7, amendment 8 point 11): a futex wait with an
+//! for it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.16 point 7, amendment 8 point 11): a futex wait with an
 //! **absolute** deadline on the monotonic clock of the system (`FUTEX_WAIT_BITSET`, whose
 //! timeout is absolute and read on `CLOCK_MONOTONIC`), woken by a futex wake. Safe functions
 //! of `rustix` only; no thread more, no spin.

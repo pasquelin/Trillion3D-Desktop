@@ -1,4 +1,4 @@
-//! The lanes of a frame slot (`docs/design/frame.md` §3.6, §3.9): what the steps of a
+//! The lanes of a frame slot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.6, §3.9): what the steps of a
 //! lot publish, the lanes of the records in the order of the world's blocks. Where each step's
 //! segment ends in them is the slot's own index of its steps (`FrameSlot::steps`), the one
 //! index of the slot.

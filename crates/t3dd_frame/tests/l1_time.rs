@@ -1,6 +1,6 @@
 //! The instants of a track's steps: exact, at a whole or a rational rate, over a day of
 //! simulated time, with the exact inverse that finds the step an instant falls in, an
-//! anchor moved by a change of rate included (`docs/design/frame.md` §3.3, §12).
+//! anchor moved by a change of rate included (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.3, §12).
 
 use t3dd_base::{NS_PER_SECOND, Rate, TickIndex};
 use t3dd_frame::clock::{RateAnchor, SimClock, SimInstant, SimStep, tick_at, tick_start};

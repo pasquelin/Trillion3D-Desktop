@@ -1,4 +1,4 @@
-//! The settings of `t3dd_command` (docs/design/commandes.md §9.4; core.md §9):
+//! The settings of `t3dd_command` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4; core.md §9):
 //! `t3dd_settings` depends on `t3dd_command`, so the facade declares them, in its own sets,
 //! each default and each bound named by the constants `t3dd_command` publishes for them.
 //! `CommandCoreSettings` gathers them; its values become `CommandSettingsValues` at the
@@ -432,7 +432,7 @@ pub struct CommandLocalSettings {
 }
 
 /// The settings `command.provider.*`: the providers outside the host whose commands the registry
-/// inscribes (docs/design/commandes.md, §3.14.1). Declared under the option
+/// inscribes (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1). Declared under the option
 /// `federation` of the facade only: a shipped game holds neither them nor the commands of the
 /// federation.
 #[cfg(feature = "federation")]

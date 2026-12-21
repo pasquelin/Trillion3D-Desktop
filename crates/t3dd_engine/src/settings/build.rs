@@ -1,4 +1,4 @@
-//! The settings fixed by the build (docs/design/core.md §9): read by `setting.get`, refused on a
+//! The settings fixed by the build (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md §9): read by `setting.get`, refused on a
 //! write with `setting.build_time`. Each holds the value this build was compiled with, read from
 //! the constant of the crate that compiles it: the option of a crate, or the variable of the build
 //! its crate reads.

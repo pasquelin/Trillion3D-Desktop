@@ -1,4 +1,4 @@
-//! The channels a module writes from its systems (`docs/design/frame.md` amendment 57): a
+//! The channels a module writes from its systems (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57): a
 //! channel named by a type (`ChannelValue`), the parameter that writes it (`ChannelOut`), the
 //! cases it writes into, and the cursor of the channels the graph of a step keeps
 //! (`ChannelRounds`).

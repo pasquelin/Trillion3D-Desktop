@@ -1,4 +1,4 @@
-//! The consumers of the slots (`docs/design/frame.md` amendment 55): what a module inscribed on
+//! The consumers of the slots (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55): what a module inscribed on
 //! a stage receives at each image, without waiting, without allocating, without a record copied;
 //! the packages it holds until it gives them back; a reserve short that lends; one taking per
 //! key; a consumer added late that receives a complete publication; the channel presented late;

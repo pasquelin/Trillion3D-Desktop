@@ -1,4 +1,4 @@
-//! The threads of the modules stopped that still run (`docs/design/core.md` §3.7): after a
+//! The threads of the modules stopped that still run (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7): after a
 //! stop and the close of its life, a watch of each thread still alive, asked to stop by its
 //! module or by the close, waits in a list of the host, room reserved for every dedicated
 //! thread the scheduler may hold. At each lot of the main track where the list is not empty,

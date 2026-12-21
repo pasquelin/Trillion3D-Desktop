@@ -1,4 +1,4 @@
-//! How the conductor sleeps and how it is woken (`docs/design/frame.md` §3.5, §3.16 point 7):
+//! How the conductor sleeps and how it is woken (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5, §3.16 point 7):
 //! the handle that wakes it, the waiters, and the precision of their wakes.
 
 use core::num::NonZeroUsize;

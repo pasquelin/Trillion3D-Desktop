@@ -1,7 +1,7 @@
 //! The ring of frame slots, each owned by one stage at a time and handed from the step
 //! lots to the output.
 //!
-//! Written by the lot frame-L2 (`docs/design/frame.md` §3.6).
+//! Written by the lot frame-L2 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.6).
 //!
 //! A slot carries what passes from the simulation to the output for some steps of a track:
 //! the index of their segments, one per step, reserved for `frame.pipeline.max_pending_ticks`

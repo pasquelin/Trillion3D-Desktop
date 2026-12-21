@@ -1,4 +1,4 @@
-//! What a module's `prepare` is given (`docs/design/core.md` §3.7, §4): reads of the frozen
+//! What a module's `prepare` is given (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md` §3.7, §4): reads of the frozen
 //! registry of the commands, of the facts and of its own settings; the handle that opens its
 //! threads and timers, and the outbox of its facts; and, of the task it runs in, only its
 //! cancel, its yield, its progress and its scratch arena. Never the world.
@@ -512,7 +512,7 @@ impl<'a> PrepareContext<'a> {
     /// The values of the module's set `set`, read as `T`, the type that declares it; the defaults
     /// of `T` for a set it was not given, and for a set given under another type than `T`.
     /// Generic for the type of the set, which only the module knows: an exception to the
-    /// containers of §4 (`001-socle-du-moteur-et-reglages/amendements/038-les-aides-d-essai-de-l-hote-des-modules-et-la-copie-d-un-jeu.md` point 2, draft).
+    /// containers of §4 (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 2, draft).
     pub fn settings_or_default<T: SettingSetValue + Clone + Default>(
         &self,
         set: &'static SettingSetDecl,

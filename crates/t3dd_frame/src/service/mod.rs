@@ -2,7 +2,7 @@
 //! closed and published once per lot, the global commands, the swap of game code between two
 //! steps, the trim and the end of the lot.
 //!
-//! `docs/design/frame.md` §3.8; `reglages.md` §3.8.
+//! `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.8; `reglages.md` §3.8.
 //!
 //! - **The graph of service, in its order**, one node after the other so that the order is
 //!   the same at each run: S1 (the settings service takes the lot: `begin_lot`, the buffers the

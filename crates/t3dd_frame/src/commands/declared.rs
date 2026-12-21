@@ -1,4 +1,4 @@
-//! The commands `frame.*` that read the state of the loop (`docs/design/frame.md` §9): global,
+//! The commands `frame.*` that read the state of the loop (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9): global,
 //! immediate, read on the caller's thread from the board the conductor writes at each cycle,
 //! which the host publishes with the registry (`StatusReader`).
 
@@ -2327,7 +2327,7 @@ mod set {
     const WAIT_UNTIL_PAUSED: u64 = 2;
 
     /// The condition of `frame.wait`, judged on the board the host published
-    /// (`docs/design/frame.md` amendment 17 point 159): words `{track, condition, step}`;
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 159): words `{track, condition, step}`;
     /// what it finds, `{next step, state, reached}`.
     struct WaitCondition;
 
@@ -2493,7 +2493,7 @@ mod set {
         let registry = ctx.registry();
         let topic = |name: &str| registry.topic(name);
         // Its own topic, and the publication of the state it asks when its condition is not
-        // true at once (`docs/design/frame.md` amendment 19 point 176): two topics at most.
+        // true at once (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point 176): two topics at most.
         let own = match condition {
             WAIT_UNTIL_TICK => TRACK_TICKED.name,
             WAIT_UNTIL_ASLEEP => TRACK_SLEPT.name,

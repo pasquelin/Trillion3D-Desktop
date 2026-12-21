@@ -1,4 +1,4 @@
-//! The facts a module gives (`docs/design/core.md` §3.6, §3.7, §4): each module has, on the
+//! The facts a module gives (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-core-t3dd-journal-le-journal-du-moteu.md` §3.6, §3.7, §4): each module has, on the
 //! board of the host, a box of the facts it published and that wait — a set of facts under a
 //! short lock, and a flag; one flag of the board says that a box waits. The module publishes
 //! through `FactOutbox`, anywhere out of a step; the facade takes the boxes when it gathers

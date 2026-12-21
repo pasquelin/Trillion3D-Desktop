@@ -1,4 +1,4 @@
-//! What the closing node of a step decides of the sleep of its track (`docs/design/frame.md`
+//! What the closing node of a step decides of the sleep of its track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md`
 //! §3.7 node 10, §3.10).
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};

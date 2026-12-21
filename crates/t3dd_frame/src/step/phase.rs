@@ -1,4 +1,4 @@
-//! The phases of a step (`docs/design/frame.md` §3.7, §3.15): their names, which the
+//! The phases of a step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` §3.7, §3.15): their names, which the
 //! declarations of the systems give (`t3dd_ecs::PhaseName`), and their order.
 
 /// A phase of the step, in the order the template plays them.

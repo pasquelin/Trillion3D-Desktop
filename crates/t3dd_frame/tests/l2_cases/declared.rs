@@ -1,4 +1,4 @@
-//! The settings of the conductor, read from their declarations (`docs/design/frame.md`
+//! The settings of the conductor, read from their declarations (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 //! amendment 11 points 38 to 41): a conductor made without a registry refuses a value out of
 //! the bounds its setting declares, and cites them.
 

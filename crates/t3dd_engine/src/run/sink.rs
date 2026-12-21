@@ -1,5 +1,5 @@
 //! Where node S3 puts in force the settings of the foundation in a host with a conductor
-//! (`docs/design/core.md` amendment 25 points 119, 123, 147 and 149): the application of the
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 points 119, 123, 147 and 149): the application of the
 //! foundation the host without a track makes, one path — the memory, the journal, the names,
 //! the values of the commands, writes of values only —; the values of `task.*`, which may make a
 //! thread or take the locks of the scheduler, deposited for the facade, which applies them out

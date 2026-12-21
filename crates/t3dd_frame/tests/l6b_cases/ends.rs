@@ -1,4 +1,4 @@
-//! How a control ends when its tracks cannot finish it (`docs/design/frame.md` amendment 17
+//! How a control ends when its tracks cannot finish it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17
 //! point 155, amendment 19 point 175): a lot that fails ends it `frame.control_lot_failed`, the
 //! tracks paused; a control whose tracks all wait for what will not come ends
 //! `frame.control_stalled` past `frame.command.hold_stall_ms`; a slow one never stalls.

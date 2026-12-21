@@ -1,4 +1,4 @@
-//! C-2 for the conductor (`docs/design/frame.md` §6): its passages — a cycle with nothing to
+//! C-2 for the conductor (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §6): its passages — a cycle with nothing to
 //! do, a lot launched and taken back, a slot published and read, an image, a pause and a
 //! resume, catching up and dropping time, many tracks and stages, an image a host asks for, a
 //! lot refused — allocate nothing on its thread in a steady state; a witness shows the counter

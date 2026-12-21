@@ -1,5 +1,5 @@
 //! The settings the publication of the steps, the interpolation and the cadence of the images
-//! read (`docs/design/frame.md` §9): those of an output stage have a value per stage (scope
+//! read (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9): those of an output stage have a value per stage (scope
 //! `output`: a write without an address holds for every stage, `name@output:<stage>` for one),
 //! read from the copies of the stage at the start of each of its images, the boundary of a
 //! stage; the distance of a cut is the track's; `frame.publish.threads` and
@@ -108,7 +108,7 @@ pub const OUTPUT_RATE_LOWEST: Rate = Rate::whole(1);
 
 /// The settings `frame.output.rate_*` of a stage: its cadence, a value per stage (scope `output`),
 /// read by the stage in the copies of its scope at the start of each of its images
-/// (`docs/design/frame.md` §9).
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.output_rate_settings", version = 1, default)]
 #[settings(domain = "frame.output", group = none, check = output_rate_valid)]

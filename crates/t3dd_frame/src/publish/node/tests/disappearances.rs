@@ -1,4 +1,4 @@
-//! What is gone is said (`docs/design/frame.md` amendment 21 points 2, 13, 14 and 23): the
+//! What is gone is said (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md` amendment 21 points 2, 13, 14 and 23): the
 //! disappearances and the exits by removal read in the removals of the structure log, at the
 //! head of the first case, which node 10 hands over before every other; a gap of the log that
 //! makes the publication complete; a refused borrow of the log, a fault; the consumer that

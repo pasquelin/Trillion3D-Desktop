@@ -1,4 +1,4 @@
-//! The settings the conductor reads (`docs/design/frame.md` §9): each default and each bound is
+//! The settings the conductor reads (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/009-surface-de-commande.md` §9): each default and each bound is
 //! written once, here, and `FrameSettings::read` turns them into the plain values of the
 //! conductor. The nine settings of the clock of a track take effect as the §9 says: three at the
 //! next boundary of the track, the others when the loop reloads the ring or the clock of the
@@ -256,7 +256,7 @@ fn sim_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 
 /// Whether `rate` lies within `SIM_RATE_LOWEST` and `SIM_RATE_HIGHEST`, the bounds the
 /// declaration of `frame.sim.rate_hz` gives, by exact products: what a track asked at another rate
-/// than the main track's is held to (`docs/design/core.md` amendment 59).
+/// than the main track's is held to (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59).
 pub fn rate_within_bounds(rate: Rate) -> bool {
     rate_between(rate, SIM_RATE_LOWEST, SIM_RATE_HIGHEST)
 }

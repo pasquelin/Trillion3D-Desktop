@@ -1,5 +1,5 @@
 //! The settings of the consumers of the slots and of the channels of the modules
-//! (`docs/design/frame.md` amendment 55 point 9): how many consumers a stage holds, how many
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 9): how many consumers a stage holds, how many
 //! channels one takes, how many requests of inscription wait on the board, the margin of the
 //! reserve of a consumer, the records of the channel presented late, and the ranks of the
 //! channels. Each is reserved off the image, at the moment it takes effect.
