@@ -14,6 +14,7 @@ use crate::codes;
 use crate::error::CommandError;
 use crate::ids::{Author, DocumentId, InvocationId, Revision, StepGroup, StepNumber, StepScope};
 use crate::registry::Registry;
+use crate::settings::names;
 
 /// What a step touched: an object, a component, a field.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -295,7 +296,8 @@ pub trait StepSink: Send {
     ) -> Result<RecordedStep, CommandError> {
         self.record(scope, document, entry)
     }
-    /// Undoes every step recorded under `scope`'s group: the failure of an atomic batch.
+    /// Undoes every step recorded under `scope`'s group: the failure of an atomic batch. None of
+    /// them left under the bounds of the history (`HistoryStore::open_batch`).
     fn rollback_scope(
         &mut self,
         scope: &StepScope,
@@ -454,6 +456,8 @@ struct DocumentHistory {
     /// makes it whole.
     halved: bool,
     bytes: u64,
+    /// Those of its steps the batch all or nothing under way recorded (`HistoryStore::batch`).
+    batch_bytes: u64,
     /// The newest step any of its steps ever absorbed past: an undo below it cannot meet a
     /// cover, and looks no further. Never lowered, so always a bound.
     absorbed_most: Option<StepNumber>,
@@ -831,6 +835,10 @@ pub struct HistoryStore {
     documents: Vec<DocumentHistory>,
     bounds: HistoryBounds,
     slicing: Vec<Slicing>,
+    /// The batch all or nothing under way: no step leaves a document it edits before it ends, so
+    /// that its rollback finds every one of them. A batch whose handler panicked leaves its own
+    /// here, which no later call shares: the next batch replaces it.
+    batch: Option<StepGroup>,
 }
 
 impl HistoryStore {
@@ -851,7 +859,65 @@ impl HistoryStore {
             documents: Vec::new(),
             bounds,
             slicing: Vec::new(),
+            batch: None,
         }
+    }
+
+    /// Opens the batch all or nothing `group`: its steps stay past the bounds until it ends, by
+    /// `close_batch` or by its rollback (`StepSink::rollback_scope`), and so do the steps before
+    /// them, which a batch put back leaves as they were.
+    pub(crate) fn open_batch(&mut self, group: StepGroup) {
+        self.batch = Some(group);
+        for history in &mut self.documents {
+            history.batch_bytes = 0;
+        }
+    }
+
+    /// Checks that the batch all or nothing under way holds no more than `history.max_bytes` in
+    /// each document, the steps before it not counted: a document holds at most, over what it held
+    /// before, that bound and what the step past it recorded. One step heavier than the bound by
+    /// itself is admitted alone, as `trim` keeps it. Read between two steps of the batch, the one
+    /// past the bound recorded: the rollback undoes it with the others.
+    pub(crate) fn batch_fits(&self) -> Result<(), CommandError> {
+        let Some(group) = self.batch else {
+            return Ok(());
+        };
+        let fits = self.documents.iter().all(|history| {
+            history.batch_bytes <= self.bounds.max_bytes || !history.ends_with_two_of(group)
+        });
+        if fits {
+            return Ok(());
+        }
+        Err(CommandError::new(
+            codes::LIMIT_EXCEEDED,
+            t3dd_base::message!(
+                "the steps of this batch hold more than {setting} in one document: the batch is all or nothing, so it undoes every step it applied",
+                setting = names::HISTORY_MAX_BYTES;
+                hint = "raise history.max_bytes, or cut the batch into smaller ones"
+            ),
+        ))
+    }
+
+    /// Ends the batch all or nothing under way, every step applied: the documents it edited come
+    /// back under the bounds. What each lost, for `history.trimmed`.
+    pub(crate) fn close_batch(&mut self) -> Vec<RecordedStep> {
+        let mut out = Vec::new();
+        let Some(group) = self.batch.take() else {
+            return out;
+        };
+        for history in &mut self.documents {
+            if let Some(document) = history.document
+                && history
+                    .last_applied_step()
+                    .is_some_and(|step| step.group == group)
+            {
+                let (steps, bytes) = history.trim(self.bounds);
+                if steps > 0 {
+                    trimmed_into(&mut out, document, history, steps, bytes);
+                }
+            }
+        }
+        out
     }
 
     /// Applies new bounds, at the next boundary.
@@ -1490,6 +1556,29 @@ impl DocumentHistory {
             .any(|step| step.group == group)
     }
 
+    /// Whether its last two applied steps, at least, are of `group`.
+    fn ends_with_two_of(&self, group: StepGroup) -> bool {
+        let mut newest = self.steps.range(..self.applied).rev();
+        let mut is_of = || newest.next().is_some_and(|step| step.group == group);
+        is_of() && is_of()
+    }
+
+    /// Trims under `bounds` once a step is recorded; not for a step of the batch all or nothing
+    /// under way (`in_batch`), whose end trims: its bytes, `gone` replaced by `added`, are counted
+    /// for that batch instead.
+    fn trim_after_record(
+        &mut self,
+        bounds: HistoryBounds,
+        in_batch: bool,
+        (gone, added): (u64, u64),
+    ) -> (u32, u64) {
+        if in_batch {
+            self.batch_bytes = self.batch_bytes.saturating_sub(gone).saturating_add(added);
+            return (0, 0);
+        }
+        self.trim(bounds)
+    }
+
     fn last_applied_step(&self) -> Option<&Step> {
         self.applied
             .checked_sub(1)
@@ -1510,6 +1599,7 @@ impl HistoryStore {
         entry: Box<dyn UndoEntry>,
     ) -> Result<RecordedStep, CommandError> {
         let bounds = self.bounds;
+        let in_batch = self.batch == Some(scope.group);
         if self.is_sliced(document) {
             return Err(CommandError::new(
                 codes::INVALID_STATE,
@@ -1546,7 +1636,8 @@ impl HistoryStore {
                 }
                 let after = DocumentHistory::step_bytes(last);
                 history.bytes = history.bytes.saturating_sub(before).saturating_add(after);
-                let (removed_steps, removed_bytes) = history.trim(bounds);
+                let (removed_steps, removed_bytes) =
+                    history.trim_after_record(bounds, in_batch, (before, after));
                 return Ok(RecordedStep {
                     document,
                     step: number,
@@ -1568,12 +1659,12 @@ impl HistoryStore {
             entry,
             absorbed_past: None,
         };
-        history.bytes = history
-            .bytes
-            .saturating_add(DocumentHistory::step_bytes(&step));
+        let added = DocumentHistory::step_bytes(&step);
+        history.bytes = history.bytes.saturating_add(added);
         history.steps.push_back(step);
         history.applied = history.steps.len();
-        let (removed_steps, removed_bytes) = history.trim(bounds);
+        let (removed_steps, removed_bytes) =
+            history.trim_after_record(bounds, in_batch, (0, added));
         Ok(RecordedStep {
             document,
             step: number,
@@ -1609,6 +1700,7 @@ impl StepSink for HistoryStore {
         documents: &mut OpenDocuments,
     ) -> Result<(), CommandError> {
         let group = scope.group;
+        self.batch = None;
         let targets: Vec<DocumentId> = self
             .documents
             .iter()

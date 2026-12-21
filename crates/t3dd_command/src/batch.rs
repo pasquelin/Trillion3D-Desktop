@@ -500,10 +500,22 @@ pub(crate) fn run_batch(
     } else {
         StepPlace::Batch
     };
+    if args.atomic
+        && let Some(store) = ctx.steps.store()
+    {
+        store.open_batch(scope.group);
+    }
     for (rank, step) in args.steps.iter().enumerate() {
         let number = t3dd_base::saturated_u32(rank);
         let wanted = args.returned.is_empty() || args.returned.contains(&number);
-        match run_step(ctx, &scope, step, &results, place) {
+        let ran = run_step(ctx, &scope, step, &results, place).and_then(|done| {
+            // Past the bound of bytes, the batch fails at this step, which its rollback undoes too.
+            ctx.steps
+                .store()
+                .map_or(Ok(()), |store| store.batch_fits())?;
+            Ok(done)
+        });
+        match ran {
             Ok((applied, value)) => {
                 report.applied += 1;
                 if wanted {
@@ -550,6 +562,11 @@ pub(crate) fn run_batch(
                     break;
                 }
             }
+        }
+    }
+    if let Some(store) = ctx.steps.store() {
+        for trimmed in store.close_batch() {
+            registry.history_trimmed(ctx.site.track, ctx.site.tick, scope.invocation, &trimmed);
         }
     }
     *out = report;
