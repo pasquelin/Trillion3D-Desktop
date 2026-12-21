@@ -2,7 +2,8 @@
 //! `Statut : VALIDÉ`. Only the crates of the fixed list of the maintainer are exempt (work
 //! package P0, DEC-013). The work package and the design of a crate are those of
 //! `tools/crates.tsv`: a missing table, a manifest that says otherwise, a crate listed twice,
-//! or a crate moved to `P0` outside the fixed list are errors.
+//! a crate moved to `P0` outside the fixed list, or a row that names a design that does not
+//! exist are errors.
 //!
 //! The table is read before the pass. The pass gives the section the code of the crates, their
 //! manifests and the designs the table names; it keeps only which crates hold code, what each
@@ -33,10 +34,11 @@ struct Row {
     design: String,
 }
 
-/// What the gate knows before the pass: the rows of the table, and the designs they name.
+/// What the gate knows before the pass: the rows of the table, and the designs they name, each
+/// with the line of the first row that names it.
 pub struct Setup {
     rows: BTreeMap<String, Row>,
-    designs: BTreeSet<String>,
+    designs: BTreeMap<String, u32>,
 }
 
 /// What a manifest of a crate says, read in the pass.
@@ -95,8 +97,12 @@ pub fn set_up(table: Option<&str>, found: &mut Found) -> Option<Setup> {
         return None;
     };
     let mut rows = BTreeMap::new();
+    let mut designs = BTreeMap::new();
     let mut counted: BTreeMap<&str, u32> = BTreeMap::new();
     for row in table_rows(table) {
+        if !row.design.is_empty() && row.design != NO_DESIGN {
+            designs.entry(row.design.to_owned()).or_insert(row.line);
+        }
         rows.entry(row.name.to_owned()).or_insert_with(|| Row {
             work_package: row.work_package.to_owned(),
             design: row.design.to_owned(),
@@ -130,11 +136,6 @@ pub fn set_up(table: Option<&str>, found: &mut Found) -> Option<Setup> {
             );
         }
     }
-    let designs = rows
-        .values()
-        .filter(|row| row.design != NO_DESIGN)
-        .map(|row| row.design.clone())
-        .collect();
     Some(Setup { rows, designs })
 }
 
@@ -144,7 +145,7 @@ impl Setup {
     pub fn reads(&self, file: &File) -> bool {
         code_crate(file).is_some()
             || manifest_crate(&file.path).is_some()
-            || self.designs.contains(&file.path)
+            || self.designs.contains_key(&file.path)
     }
 
     /// Takes what the gate needs of `text`, the text of `file` (`None`: unread).
@@ -161,7 +162,7 @@ impl Setup {
             let manifest = self.manifest(name, text);
             gathered.manifests.push((file.path.clone(), manifest));
         }
-        if self.designs.contains(&file.path)
+        if self.designs.contains_key(&file.path)
             && let Some(text) = text
         {
             gathered
@@ -218,12 +219,12 @@ impl Setup {
 /// Refuses, manifest by manifest in the order of the files, what the pass gathered.
 pub fn conclude(setup: &Setup, gathered: &Gathered, found: &mut Found) {
     // A row names its design before its crate holds code: a wrong path would stay unseen.
-    for design in &setup.designs {
+    for (design, line) in &setup.designs {
         if !gathered.designs.contains_key(design) {
             found.error(
                 "table-design-missing",
                 CRATE_TABLE,
-                0,
+                *line,
                 format!("a row names a design that does not exist or cannot be read ({design})"),
             );
         }
