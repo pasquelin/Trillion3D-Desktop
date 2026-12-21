@@ -41,7 +41,7 @@ use super::output::{
     OutputRedraw, OutputStage,
 };
 use super::peak::PeakWatch;
-use super::port::{FrameCompletionPort, LotKind, LotKinds, Returned, RunEndHook};
+use super::port::{FrameCompletionPort, LotKind, LotKinds, RetiredPort, Returned, RunEndHook};
 use super::request::ImageRequestHandle;
 use super::service::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
@@ -75,6 +75,7 @@ use crate::track::{FrameError, GroupId, SimTrack, TrackGroup, TrackSpec, TrackSt
 use hold::{GroupHold, MemberHold, take_group_lent};
 
 mod hold;
+mod limit;
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
 /// and any other (the graph of resimulation of a predicting track): the conductor installs
@@ -901,13 +902,6 @@ struct ImageLead {
     master: Option<OutputId>,
 }
 
-/// A port of end replaced by a larger one, kept until its lots in flight came back.
-struct RetiredPort {
-    port: Arc<FrameCompletionPort>,
-    id: PortId,
-    flight: usize,
-}
-
 /// Fixed (format): the bit of the word of the requests that asks the loop to stop.
 const ASK_STOP: u32 = 1;
 /// Fixed (format): the bit of the word of the requests that asks the loop to publish its state
@@ -968,8 +962,11 @@ pub struct FrameConductor {
     port_id: PortId,
     /// The lots in flight that come back through `port`.
     port_flight: usize,
-    /// Ports replaced by a larger one, until their lots came back.
+    /// Ports replaced by another, until their lots came back.
     retired: Vec<RetiredPort>,
+    /// The reload of `frame.tracks.limit` under way: the value that waits and the port of end
+    /// ordered for it.
+    limit_reload: limit::LimitReload,
     /// The tracks and stages every container of the main service lot holds, and the slots an
     /// image holds: reserved again when a lot that carries them comes back.
     owners_target: usize,
@@ -1700,6 +1697,7 @@ impl FrameConductor {
             history_generation: 0,
             history_target: None,
             history_owed: (0, 0),
+            limit_reload: limit::LimitReload::default(),
             cycle_times: false,
             cycle_ns: None,
             touched,
@@ -2339,7 +2337,8 @@ impl FrameConductor {
             .is_some_and(|entry| entry.awaiting_last.is_some())
     }
 
-    /// The lots the port of end holds: `frame.tracks.limit` plus one per stage.
+    /// The lots the port of end holds: `frame.tracks.limit`, or the tracks that live past a limit
+    /// lowered, plus one per stage.
     pub fn port_capacity(&self) -> usize {
         self.port.capacity()
     }
@@ -3109,11 +3108,12 @@ impl FrameConductor {
         }
     }
 
-    /// A port of end of `frame.tracks.limit` lots plus one per stage, for `stages` stages:
-    /// when it is smaller, a larger one takes its place; the smaller
-    /// one stays until its lots came back, then is unregistered. Off the steady state.
+    /// A port of end of `frame.tracks.limit` lots, or one per track that lives past a limit
+    /// lowered, plus one per stage, for `stages` stages (`port_room`): when it is smaller, a
+    /// larger one takes its place; the smaller one stays until its lots came back, then is
+    /// unregistered. Off the steady state.
     fn ensure_port(&mut self, scheduler: &Scheduler, stages: usize) -> Result<(), GraphError> {
-        let wanted = self.tracks.limit().saturating_add(stages.max(1));
+        let wanted = self.port_room(self.tracks.limit(), stages);
         if self.port.capacity() >= wanted {
             return Ok(());
         }
@@ -5667,6 +5667,8 @@ impl FrameConductor {
             self.follow_told_waits(&mut load.clock_waits);
             self.follow_history_waits(&mut load.history_waits);
             self.take_image_rings(&mut load.image_rings);
+            self.follow_limit_wait(&mut load.limit_wait, services);
+            self.take_port(&mut load.port_order, scheduler, services);
         }
         let reload = lot.service.clock_reload.take();
         let history_reserve = lot.service.history_reserve.take();
@@ -6985,6 +6987,9 @@ impl FrameConductor {
                 && history_seen != self.history_generation)
                 || resteps
                 || (is_main && self.history_owed.1 != 0);
+            // A port of end ordered for a new `frame.tracks.limit`, which node S6 of the main
+            // track reserves: a flag.
+            let port_stale = is_main && self.limit_reload.owed();
             // A lot of service asked again for a mode of authority, or for a graph of steps kept
             // after a refused installation, goes once its retry is due, as a lot refused does:
             // never in a loop. Asked for any other reason, or by the facade, it goes all the same.
@@ -6993,7 +6998,7 @@ impl FrameConductor {
                 .lot
                 .map_or((false, false), |lot| (lot.wants_service, lot.wait_retry));
             let retry = retries && !retry_at.is_some_and(|retry| retry.holds(now));
-            let wants = costs_stale || history_stale || asks || retry || after_peak;
+            let wants = costs_stale || history_stale || port_stale || asks || retry || after_peak;
             // After a lot of service that failed, none leaves before its wait, whatever asks
             // for it, but the values of tracks removed, which the registry must let go: nothing
             // is held back nor counted for a lot that does not leave.
@@ -7334,6 +7339,12 @@ impl FrameConductor {
                 usize::try_from(self.history_owed.1).unwrap_or(usize::MAX),
             ));
             load.image_rings.generation = self.history_generation;
+        }
+        // The port of end ordered for a new `frame.tracks.limit`: node S6 of the main track
+        // reserves it.
+        if let Some(load) = lot.service.main.as_deref_mut() {
+            self.limit_reload
+                .ask_port(&mut load.port_order, &*self.waiter, self.retired.len());
         }
         // The lots of the other tracks of its group and the check, lent to node S0 (`hold`).
         if let Some(lent) = group_lent {

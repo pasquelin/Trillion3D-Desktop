@@ -156,7 +156,7 @@ impl SimTrack {
 /// cycles of the conductor, never in a step, so each growth is one allocation off the
 /// steady state, counted (`growths`). `frame.tracks.limit` guards against a loop that would
 /// create worlds without end, within the identifiers a track may have (`u16::MAX` tracks); read
-/// as the table is made, as everything sized by it is. A track's identifier is its place in the
+/// as the table is made, then given again by its reload (`set_limit`). A track's identifier is its place in the
 /// table. A removed track leaves room for another at once: its place is given to the next one born,
 /// or, while its values are still in the registry of the settings, another place is made for a
 /// track added (`add_apart`). What it leaves acts later only in the generation of its own table of
@@ -379,6 +379,14 @@ impl TrackTable {
         self.limit
     }
 
+    /// The most tracks the table holds from now on: a new `frame.tracks.limit`, reloaded while
+    /// the loop runs. A limit below the tracks that live removes none: each lives on, and no
+    /// track is added until fewer live than the limit. No allocation.
+    pub(crate) fn set_limit(&mut self, limit: usize) {
+        debug_check_limit(limit);
+        self.limit = limit;
+    }
+
     /// Groups `group.tracks`: each must be in the table (`frame.unknown_track`), named once
     /// and in no other group (`frame.group_invalid`), and there must be one at least.
     pub fn form_group(&mut self, group: TrackGroup) -> Result<GroupId, FrameError> {
@@ -514,5 +522,36 @@ mod tests {
         assert!(hint(&mut table, &held).contains("again after the next lot of service"));
         assert_eq!(table.tracks.len(), TRACK_IDS);
         assert_eq!(table.add(track()).map_err(|error| error.code), Ok(held[0]));
+    }
+
+    /// A limit lowered below the tracks that live removes none: each lives on, at its place, and
+    /// no track is added until fewer live than the limit. A limit raised takes tracks at once.
+    /// Faults caught: a track removed, or one added past the limit lowered.
+    #[test]
+    fn a_limit_lowered_keeps_the_tracks_past_it() {
+        let mut table = TrackTable::new(1, 3);
+        for place in 0..3 {
+            assert_eq!(table.add(track()).map(TrackId::to_raw), Ok(place));
+        }
+        table.set_limit(1);
+        assert_eq!(table.limit(), 1);
+        assert_eq!(table.len(), 3, "no track is removed");
+        assert!(
+            table.get(TrackId::from_raw(2)).is_some(),
+            "the track past the limit lives"
+        );
+        assert_eq!(
+            table.add(track()).map_err(|error| error.code),
+            Err(codes::TRACK_LIMIT)
+        );
+        assert!(table.remove(TrackId::from_raw(2)).is_some());
+        assert!(table.remove(TrackId::from_raw(1)).is_some());
+        assert_eq!(
+            table.add(track()).map_err(|error| error.code),
+            Err(codes::TRACK_LIMIT),
+            "one track lives: the limit of one is reached"
+        );
+        table.set_limit(2);
+        assert_eq!(table.add(track()).map(TrackId::to_raw), Ok(1));
     }
 }

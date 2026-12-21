@@ -1,0 +1,215 @@
+//! `frame.tracks.limit` reloaded while the loop runs (`docs/specs/P1-coeur-du-moteur/
+//! 002-boucle-d-image`, §9): a new limit waits for the reload of the port of end; node S2 of the
+//! main track tells the conductor the value that waits, node S6 of the next lot of service of the
+//! main track reserves a port of the lots the limit needs, and on its return the conductor puts
+//! it in the place of the port before, gives the table of the tracks and the facade the limit,
+//! and says the port reloaded: the value runs. A limit lowered below the tracks that live removes
+//! none: each plays on, and no track is added until fewer live than the limit. No port is
+//! reserved nor dropped on the thread of the conductor: a reload in a steady state allocates
+//! nothing there, and neither does a step after it.
+
+use t3dd_base::test_support::allocations_of;
+use t3dd_base::{NanoDuration, Rate, TrackId};
+use t3dd_frame::clock::StepMode;
+use t3dd_frame::conductor::{ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs};
+use t3dd_frame::settings::FrameTracksSettings;
+use t3dd_frame::step::{StepSystem, StepTemplate};
+use t3dd_frame::track::codes;
+use t3dd_settings::commands::SettingsService;
+use t3dd_settings::{Address, SettingValue};
+
+use super::clock::running_at;
+use super::commands::project_write;
+use super::home_settings::home_settings;
+use super::service::{served, two_tracks_of};
+use super::trial::{SECOND, add_track, bound_step, idle, trial_world};
+use crate::l2_common::{Rig, STEP_120, spec, within};
+
+/// Fixed (test): the steps played before a write, for the conductor to reach its steady state.
+const WARM: u64 = 120;
+/// Fixed (test): the steps played after a write: the lot that reads it, the lot that reserves
+/// the port, the lot that pushes the reload, with room to spare.
+const STEPS: u64 = 60;
+/// Fixed (test): a limit raised past the default of the setting.
+const RAISED: usize = 300;
+/// Fixed (test): a limit lowered to the room of the table at the start, the lowest the check of
+/// `frame.tracks` takes.
+const LOWERED: usize = 4;
+/// Fixed (test): a limit raised again, past the tracks that live.
+const RAISED_AGAIN: usize = 8;
+
+/// The limit at the start: the default of the setting.
+fn at_start() -> usize {
+    usize::from(FrameTracksSettings::default().limit)
+}
+
+/// `count` as the setting holds it.
+fn unsigned(count: usize) -> SettingValue {
+    SettingValue::Unsigned(u64::try_from(count).unwrap_or(u64::MAX))
+}
+
+/// Writes `limit` for `frame.tracks.limit` in a file of the project, the `made`-th written.
+fn write_limit(service: &mut SettingsService, limit: usize, made: u64) {
+    let entry = project_write(
+        service.registry().decl_index(),
+        FrameTracksSettings::LIMIT_NAME,
+        unsigned(limit),
+        made,
+    );
+    assert!(service.push(entry).is_ok());
+}
+
+/// A main track and a second track, born in the settings service of the set `frame.tracks`.
+fn limit_rig() -> (Rig, TrackId) {
+    let (rig, main, _) = two_tracks_of(&[("frame", FrameTracksSettings::DECL)], |_| {}, None);
+    (rig, main)
+}
+
+/// The running value of `frame.tracks.limit`, as the settings service of the main track says.
+fn running(rig: &mut Rig) -> Option<SettingValue> {
+    running_at(rig, Address::Common, FrameTracksSettings::LIMIT_NAME)
+}
+
+/// A track added to `rig`, or the code of its refusal.
+fn try_add(rig: &mut Rig, name: &str) -> Result<TrackId, t3dd_base::ErrorCode> {
+    let mut world = trial_world();
+    let step = bound_step(
+        rig,
+        &mut world,
+        StepTemplate::ordinary(),
+        &[StepSystem::core(&SECOND)],
+    );
+    let graphs = TrackGraphs {
+        step,
+        service: idle(rig),
+        more: Vec::new(),
+    };
+    let spec = spec(name, Rate::whole(120), StepMode::Fixed, false);
+    rig.conductor
+        .add_track(&rig.scheduler, spec, world, graphs)
+        .map_err(|refused| refused.code)
+}
+
+/// A limit raised then lowered while the loop runs: each runs once the port of end holds the
+/// lots it needs, the table takes it, and a track past the limit lowered plays on; no track is
+/// added until fewer live than it, and a limit raised again takes one at once. No lot finds the
+/// port full. Faults caught: a value in force before its port; the port left at the limit before;
+/// a track removed, or one added, past the limit lowered.
+#[test]
+fn a_limit_raised_then_lowered_runs_once_its_port_is_reserved() {
+    within(|| {
+        let (mut rig, main) = limit_rig();
+        let start = rig.conductor.time();
+        served(&mut rig, &[main], start, 0..WARM);
+        assert_eq!(rig.conductor.port_capacity(), at_start() + 1);
+        write_limit(home_settings(&mut rig), RAISED, 1);
+        assert_eq!(
+            running(&mut rig),
+            Some(unsigned(at_start())),
+            "the value waits for its port"
+        );
+        served(&mut rig, &[main], start, WARM..WARM + STEPS);
+        assert_eq!(running(&mut rig), Some(unsigned(RAISED)));
+        assert_eq!(rig.conductor.tracks().limit(), RAISED);
+        assert_eq!(rig.conductor.port_capacity(), RAISED + 1);
+
+        // Five tracks live, then the limit falls to four: the fifth plays on.
+        let mut added = Vec::new();
+        for name in ["l3b.third", "l3b.fourth", "l3b.fifth"] {
+            added.push(add_track(&mut rig, name, &[StepSystem::core(&SECOND)], false).0);
+        }
+        let past = added.last().copied().unwrap_or(main);
+        assert_eq!(rig.conductor.tracks().len(), 5);
+        write_limit(home_settings(&mut rig), LOWERED, 2);
+        served(&mut rig, &[main], start, WARM + STEPS..WARM + 2 * STEPS);
+        assert_eq!(running(&mut rig), Some(unsigned(LOWERED)));
+        assert_eq!(rig.conductor.tracks().limit(), LOWERED);
+        assert_eq!(rig.conductor.tracks().len(), 5, "no track is removed");
+        assert_eq!(
+            rig.conductor.port_capacity(),
+            5 + 1,
+            "room for the lots of every track that lives"
+        );
+        let before = rig.conductor.track_steps(past);
+        served(&mut rig, &[main], start, WARM + 2 * STEPS..WARM + 3 * STEPS);
+        assert!(
+            rig.conductor.track_steps(past) > before,
+            "the track past the limit plays on"
+        );
+        assert_eq!(try_add(&mut rig, "l3b.sixth"), Err(codes::TRACK_LIMIT));
+
+        // Raised again: a track is added at once.
+        write_limit(home_settings(&mut rig), RAISED_AGAIN, 3);
+        served(&mut rig, &[main], start, WARM + 3 * STEPS..WARM + 4 * STEPS);
+        assert_eq!(running(&mut rig), Some(unsigned(RAISED_AGAIN)));
+        assert!(try_add(&mut rig, "l3b.sixth").is_ok());
+        assert_eq!(rig.conductor.port_capacity(), RAISED_AGAIN + 1);
+        assert_eq!(rig.conductor.port_lost(), 0, "no lot finds the port full");
+    });
+}
+
+/// A reload of the limit, in a steady state, allocates nothing on the thread of the conductor:
+/// the port is reserved by node S6, on a worker, and the port before goes back to a lot to be
+/// dropped there; the steps after it allocate nothing either. Fault caught: a port reserved, or a
+/// list grown, on the conductor's thread.
+#[test]
+fn a_reload_of_the_limit_allocates_nothing_on_the_conductor_thread() {
+    within(|| {
+        let (mut rig, main) = limit_rig();
+        let start = rig.conductor.time();
+        served(&mut rig, &[main], start, 0..WARM);
+        write_limit(home_settings(&mut rig), RAISED, 1);
+        let counted = allocations_of!(|| served(&mut rig, &[main], start, WARM..WARM + STEPS));
+        assert_eq!(running(&mut rig), Some(unsigned(RAISED)));
+        assert_eq!(rig.conductor.port_capacity(), RAISED + 1);
+        assert_eq!(
+            counted, 0,
+            "a reload of the limit allocates nothing on the thread of the conductor"
+        );
+        let after =
+            allocations_of!(|| served(&mut rig, &[main], start, WARM + STEPS..WARM + 2 * STEPS));
+        assert_eq!(after, 0, "the steps after the reload allocate nothing");
+    });
+}
+
+/// A facade that writes down the limits it is told.
+#[derive(Default)]
+struct LimitTold(Vec<usize>);
+
+impl ServiceSource for LimitTold {
+    fn pending(&self, _track: TrackId) -> ServiceDemand {
+        ServiceDemand::NONE
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        ServiceBundle::new(track, demand)
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn tracks_limit(&mut self, limit: usize) {
+        self.0.push(limit);
+    }
+}
+
+/// The facade is told the limit once, as it runs, so that it sizes its tables by it. Fault
+/// caught: a facade that keeps the limit of the start.
+#[test]
+fn the_facade_is_told_the_limit_reloaded() {
+    within(|| {
+        let (mut rig, main) = limit_rig();
+        let start = rig.conductor.time();
+        served(&mut rig, &[main], start, 0..WARM);
+        write_limit(home_settings(&mut rig), RAISED, 1);
+        let mut facade = LimitTold::default();
+        for step in WARM..WARM + STEPS {
+            rig.ask_service(main);
+            rig.settle_with(
+                &mut facade,
+                start.saturating_add(NanoDuration(step * STEP_120)),
+            );
+        }
+        assert_eq!(running(&mut rig), Some(unsigned(RAISED)));
+        assert_eq!(facade.0, [RAISED]);
+    });
+}

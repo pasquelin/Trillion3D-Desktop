@@ -5,6 +5,8 @@
 //! `RunInput::as_any_mut`.
 
 use core::any::Any;
+use core::num::NonZeroUsize;
+use std::sync::Arc;
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::{ErrorCode, FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
@@ -24,8 +26,9 @@ use super::mail::{
     SettingsRoute, exchange_room, reserve_total,
 };
 use super::output::{ImageRequest, OutputId};
-use super::port::LotKind;
+use super::port::{FrameCompletionPort, LotKind, RetiredPort};
 use super::service::ServiceBundle;
+use super::waiter::WakeHandle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
 use crate::commands::{MainServiceCounts, TrackControl};
 use crate::history::{HistoryWaits, ImageRecord, ImageShown};
@@ -34,7 +37,7 @@ use crate::interp::DisplayInstant;
 use crate::publish::{FeedReport, FreeTask, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
-use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
+use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary, Waiting};
 use crate::track::{DatedQueue, FrameError, GROUP_TRACKS, GroupCheck};
 
 /// What the last step of a lot says of the track's sleep (§3.10), read by the conductor when
@@ -374,6 +377,44 @@ impl ImageRings {
     }
 }
 
+/// The port of end the lot of service of the main track reserves for a new `frame.tracks.limit`
+/// (node S6), and what the conductor gives back to be dropped there: no port, nor the list of
+/// the ports replaced, is reserved or dropped on the thread of the conductor.
+#[derive(Default)]
+pub(crate) struct PortOrder {
+    /// The order of the conductor it is made for.
+    pub(crate) generation: u64,
+    /// The lots the port holds and the wake of the conductor, as the conductor asks at the
+    /// launch.
+    pub(crate) wanted: Option<(NonZeroUsize, WakeHandle)>,
+    /// The places the list of the ports replaced needs, as the conductor asks with the port.
+    pub(crate) retired_places: usize,
+    /// The port reserved, which the conductor takes on the return.
+    pub(crate) fresh: Option<Arc<FrameCompletionPort>>,
+    /// An empty list of the ports replaced, of `retired_places` places at least: the conductor
+    /// takes it in exchange for its own, full, and gives its own back here.
+    pub(crate) retired_room: Vec<RetiredPort>,
+    /// A port the conductor let go, or one made for an order it no longer holds: dropped by
+    /// node S6.
+    pub(crate) dropped: Option<Arc<FrameCompletionPort>>,
+}
+
+impl PortOrder {
+    /// Node S6: what the conductor gave back dropped, the port asked reserved, with room for the
+    /// list of the ports replaced. Off the steps; a test of two `Option`s when none is asked.
+    pub(crate) fn reserve(&mut self) -> bool {
+        drop(self.dropped.take());
+        let Some((capacity, wake)) = self.wanted.take() else {
+            return false;
+        };
+        self.fresh = Some(Arc::new(FrameCompletionPort::new(capacity, wake)));
+        if self.retired_room.capacity() < self.retired_places {
+            self.retired_room = Vec::with_capacity(self.retired_places);
+        }
+        true
+    }
+}
+
 /// What the clock of a track changes at its service point: the bounds
 /// of catching up and the steps per image read from its settings, the nominal step its world
 /// counts in, whether the steps the track tolerates late changed (the facts of the world are
@@ -473,8 +514,13 @@ pub struct MainServiceLoad {
     /// reload of the rings of the history that began, changed or ended in the series, as node S2
     /// read them: the conductor follows them.
     pub(crate) history_waits: HistoryWaits,
+    /// The wait of `frame.tracks.limit` for the reload of the port of end that began, changed or
+    /// ended in the series, as node S2 read it: the conductor follows it.
+    pub(crate) limit_wait: Waiting<u16>,
     /// The rings of images node S6 reserves anew for the stages.
     pub(crate) image_rings: ImageRings,
+    /// The port of end node S6 reserves for a new `frame.tracks.limit`.
+    pub(crate) port_order: PortOrder,
     /// The tracks the conductor removed since the last lot of the main track, in exchange for its
     /// own list when the lot leaves: node S2 takes their values out of the registry of the
     /// settings (`track_removed`) before any birth, and leaves it empty (`frame.md` amendment 46).
@@ -522,7 +568,9 @@ impl MainServiceLoad {
             budget_step_ns: 0,
             clock_waits: Vec::with_capacity(tracks),
             history_waits: HistoryWaits::default(),
+            limit_wait: Waiting::Nothing,
             image_rings: ImageRings::default(),
+            port_order: PortOrder::default(),
             removed: Vec::with_capacity(tracks),
         }
     }
@@ -592,12 +640,19 @@ pub(crate) const fn asks_service(wants_service: bool, wait_retry: bool) -> bool 
     wants_service || wait_retry
 }
 
-/// The room of a list of the rings and clocks said reloaded, for `tracks` tracks: each of the
-/// reloads of the clock of each; a stage is never reloaded.
+/// The room of a list of the rings, clocks and ports said reloaded, for `tracks` tracks: each of
+/// the reloads of the clock of each; a stage is never reloaded.
 pub(crate) fn reloads_for(tracks: usize) -> usize {
-    // And the rings of the history, said reloaded once for every track.
-    tracks.saturating_mul(CLOCK_RELOADS.len()).saturating_add(1)
+    // And the rings of the history and the port of end, each said reloaded once for every
+    // track.
+    tracks
+        .saturating_mul(CLOCK_RELOADS.len())
+        .saturating_add(COMMON_RELOADS)
 }
+
+/// Fixed (structure): the reloads said once for every track, not per track: the rings of the
+/// history and the port of end.
+const COMMON_RELOADS: usize = 2;
 
 /// The lists of the main service state, reserved off the frame while it is out in a lot of
 /// service, when a track or a stage is added: the state that comes back

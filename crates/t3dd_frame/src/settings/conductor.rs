@@ -109,12 +109,13 @@ pub struct FrameTracksSettings {
     pub initial: u16,
 
     /// The most tracks; the port of end holds as many lots, plus one per output stage. At most
-    /// as many as there are identifiers of a track.
+    /// as many as there are identifiers of a track. A limit lowered removes no track: no track is
+    /// added until fewer live than it.
     #[reflect(range(1..=u16::MAX), unit = "count(tracks)")]
     #[setting(default = 256, machine = none,
               origin = "reasoning: a guard against a creation without end",
               sources = "project", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = reload(resource("completion_port"), reason = "the completion port is reserved for it off the frame, the port before let go when no lot is in flight through it"))]
     pub limit: u16,
 }
 
@@ -556,6 +557,7 @@ mod tests {
     use t3dd_settings::{ReloadTarget, TakesEffect};
 
     use super::*;
+    use crate::conductor::COMPLETION_PORT;
     use crate::step::{FRAME_SLOTS, TRACK_CLOCK};
 
     /// The settings whose §9 says already that they take effect when the host starts.
@@ -566,9 +568,10 @@ mod tests {
     ];
 
     /// The eleven settings of the clock of a track, the four of the wait, the one of the trim of
-    /// the ring, the phase master and the clock mode, and when each takes effect (§9): eleven at
-    /// the next boundary, five with the ring of the track, two with a new anchor of its clock.
-    const OF_THE_CLOCK: [(&str, TakesEffectAt); 18] = [
+    /// the ring, the phase master, the clock mode and the most tracks, and when each takes effect
+    /// (§9): eleven at the next boundary, five with the ring of the track, two with a new anchor of
+    /// its clock, one with the port of end.
+    const OF_THE_CLOCK: [(&str, TakesEffectAt); 19] = [
         (
             FrameSimSettings::RATE_HZ_NAME,
             TakesEffectAt::Reload(TRACK_CLOCK),
@@ -632,6 +635,11 @@ mod tests {
             FrameLockstepSettings::SUBSTEPS_NAME,
             TakesEffectAt::Reload(TRACK_CLOCK),
         ),
+        // Reloaded while the loop runs: a port of end reserved for it (§9).
+        (
+            FrameTracksSettings::LIMIT_NAME,
+            TakesEffectAt::Reload(COMPLETION_PORT),
+        ),
     ];
 
     /// When a setting of the clock takes effect.
@@ -643,8 +651,8 @@ mod tests {
 
     /// The ten settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
-    /// clock of a track and the clock mode take effect as the §9 says, by the resources the loop
-    /// reloads, and the share a trim keeps at the next trim.
+    /// clock of a track, the clock mode and the most tracks take effect as the §9 says, by the
+    /// resources the loop reloads, and the share a trim keeps at the next trim.
     #[test]
     fn each_setting_takes_effect_when_the_conductor_is_made() {
         let (mut at_start, mut of_the_clock) = (0, 0);
@@ -679,12 +687,12 @@ mod tests {
             }
         }
         assert_eq!(
-            at_start, 11,
+            at_start, 10,
             "the settings the conductor reads when it is made"
         );
         assert_eq!(
-            of_the_clock, 18,
-            "the settings of the clock of a track, of the wait, of the trim of the ring, the phase master and the clock mode"
+            of_the_clock, 19,
+            "the settings of the clock of a track, of the wait, of the trim of the ring, the phase master, the clock mode and the most tracks"
         );
     }
 }
