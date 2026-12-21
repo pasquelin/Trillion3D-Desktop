@@ -117,6 +117,12 @@ or a redo too large for one step of the engine is refused as a step of the batch
 anything; the `message` of the failed step says so. Call `history.undo` or `history.redo` alone
 instead: it then goes on over several steps. A short undo stays a step of the batch. An undo said to be short that never ends also fails after `history.max_slices` slices (`history.step_failed`), and it leaves its document half done.
 
+When a step of an `atomic` batch fails, the steps before it are undone. If one of these undos fails
+too, the batch stops there. The error then says the number of the step that failed and why, why the
+undo stopped, and each document that still holds steps of the batch, with the oldest of them
+(`document 1v1 down to step 4`). Undo those steps with `history.undo`, one at a time, until that step
+is undone; `history.list` shows what is applied. A document that is not named was put back.
+
 An edit that may take several steps of the engine is refused the same way, in every batch, before
 it changes anything; an `atomic` batch that holds one is refused before its first step. Call it
 alone: it then goes on over several steps, and each step keeps its time budget. A short edit stays

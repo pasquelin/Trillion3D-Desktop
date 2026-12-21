@@ -251,15 +251,19 @@ pub(crate) enum Aim {
 }
 
 impl Aim {
-    /// The aim as the registry stands, for `key`: a profile is placed in each source whose
-    /// choice of its selector is that profile or one that extends it; chosen by none, it fills no
-    /// place; masked when only a losing choice reaches it, or when the winning choice reaches it
-    /// through a closer profile that gives `key` itself.
+    /// The aim as the registry stands, for `key` at `address`: a profile is placed in each source
+    /// whose choice of its selector, read at that address, is that profile or one that extends
+    /// it; chosen by none, it fills no place; masked when only a losing choice reaches it, or
+    /// when the winning choice reaches it through a closer profile that gives `key` itself.
     #[cfg(feature = "author-files")]
-    fn resolved(self, registry: &SettingsRegistry, key: SettingKey) -> Self {
+    pub(crate) fn resolved(
+        self,
+        registry: &SettingsRegistry,
+        (key, address): (SettingKey, Address),
+    ) -> Self {
         match self {
             Self::Profile { selector, profile } => {
-                match choosing_sources(registry, (selector, profile), key) {
+                match choosing_sources(registry, (selector, profile), (key, address)) {
                     Reached::Winning(sources) => Self::Profiles { selector, sources },
                     Reached::Losing => Self::ChoiceMasked,
                     Reached::Nowhere => Self::Unplaced,
@@ -278,8 +282,26 @@ impl Aim {
 
     /// The aim as the registry stands: without the files of the author, no profile to choose.
     #[cfg(not(feature = "author-files"))]
-    fn resolved(self, _registry: &SettingsRegistry, _key: SettingKey) -> Self {
+    pub(crate) fn resolved(
+        self,
+        _registry: &SettingsRegistry,
+        _written: (SettingKey, Address),
+    ) -> Self {
         self
+    }
+
+    /// Whether the value at `position` is one of the entry a write of this aim, resolved, poses;
+    /// never for an aim that removes, or that fills no place.
+    pub(crate) fn is_filled_by(self, position: Position) -> bool {
+        match self {
+            Self::Direct(aimed) => same_place(position, aimed),
+            #[cfg(feature = "author-files")]
+            Self::Profiles { selector, sources } => matches!(
+                position,
+                Position::Profile { selector: held, source } if held == selector && sources.contains(source)
+            ),
+            _ => false,
+        }
     }
 }
 
@@ -319,19 +341,19 @@ enum Reached {
 }
 
 /// How the choices of `selector` reach the profile `profile` for `key` — the profile itself, or
-/// one that extends it, the chain of `extends` followed (each candidate of the common value of
-/// the selector, its default included).
+/// one that extends it, the chain of `extends` followed (each candidate of the value of the
+/// selector at `address`, its default included).
 #[cfg(feature = "author-files")]
 fn choosing_sources(
     registry: &SettingsRegistry,
     (selector, profile): (SettingKey, NameKey),
-    key: SettingKey,
+    (key, address): (SettingKey, Address),
 ) -> Reached {
     let Some(selects) = registry.info(selector).and_then(|info| info.decl.selects) else {
         return Reached::Nowhere;
     };
     let Some(row) = registry
-        .provenance(selector, Address::Common)
+        .provenance(selector, address)
         .and_then(|provenance| provenance.rows.into_iter().next())
     else {
         return Reached::Nowhere;
@@ -420,27 +442,22 @@ fn at_or_under(held: Position, cleared: Position) -> bool {
 /// chosen), or, for a clear, a stronger source than the one cleared gives the value.
 fn judged(row: &ProvenanceRow, aim: Aim) -> Option<bool> {
     // The value `fills` places: the one that wins, or one a stronger position masks.
-    let placed = |fills: &dyn Fn(Position) -> bool| {
-        if fills(row.position) {
+    let placed = || {
+        if aim.is_filled_by(row.position) {
             Some(false)
         } else {
             row.candidates
                 .iter()
-                .any(|candidate| fills(candidate.position))
+                .any(|candidate| aim.is_filled_by(candidate.position))
                 .then_some(true)
         }
     };
     match aim {
         Aim::Unplaced => None,
         Aim::Cleared(cleared) => at_or_under(row.position, cleared).then_some(false),
-        Aim::Direct(aimed) => placed(&|position| same_place(position, aimed)),
+        Aim::Direct(_) => placed(),
         #[cfg(feature = "author-files")]
-        Aim::Profiles { selector, sources } => placed(&|position| {
-            matches!(
-                position,
-                Position::Profile { selector: held, source } if held == selector && sources.contains(source)
-            )
-        }),
+        Aim::Profiles { .. } => placed(),
         #[cfg(feature = "author-files")]
         Aim::ChoiceMasked => Some(true),
         // Resolved before it is judged (`Aim::resolved`).
@@ -463,7 +480,7 @@ pub(crate) fn written_states_of(
     out: &mut Vec<SettingState>,
 ) -> Result<Said, CommandError> {
     let provenance = provenance_of(registry, key, address, registry.name(key))?;
-    let aim = aim.resolved(registry, key);
+    let aim = aim.resolved(registry, (key, address));
     let mut said = Said::default();
     // Its first row is that of the address written.
     for (at, row) in provenance.rows.iter().enumerate() {
@@ -486,7 +503,7 @@ pub(crate) fn written_said(
     (key, address): (SettingKey, Address),
     aim: Aim,
 ) -> Said {
-    let aim = aim.resolved(registry, key);
+    let aim = aim.resolved(registry, (key, address));
     registry
         .provenance(key, address)
         .and_then(|provenance| provenance.rows.into_iter().next())
