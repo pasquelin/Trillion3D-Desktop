@@ -549,7 +549,7 @@ fn trim_world(world: &mut World, gone: &mut RoomToFree) -> u64 {
 /// reserve of are not shrunk there: the reserve of the publication, `reserves`, comes down to
 /// that part of what the last lots of those slots needed, brings their lanes, its spares and the
 /// cases of the publication `feed` to its room, and each slot takes the shape the families of its
-/// consumers must have now (`PublishReserves::trim`, `frame.md` amendment 71): every buffer a trim
+/// consumers must have now (`PublishReserves::trim`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71): every buffer a trim
 /// makes is made here, off the steps; those the slots give up are left in `gone`, those of the
 /// reserve wait in it (`PublishReserves::take_gone`). `after_peak`: the reserve comes down to what
 /// the window of the conductor saw, even with no slot free. None lent otherwise — memory never

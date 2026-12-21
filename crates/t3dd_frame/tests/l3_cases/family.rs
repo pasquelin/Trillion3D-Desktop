@@ -702,7 +702,7 @@ fn shut_pass_asker(quota: StepQuota<'_>, mut wake: WakeAt<'_>) {
 /// The steps the test of the gate shut without a reopening plays once the pass is shut.
 const SHUT_PASS_STEPS: u64 = 12;
 
-/// The invariant the promise of `ecs.md` amendment 24 point 37 (b) stands on (amendment 77
+/// The invariant the promise of `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` amendment 24 point 37 (b) stands on (amendment 77
 /// point 1): a gate shut without a step it reopens at (here a pass past the passes of the step)
 /// gives no deadline, and its family keeps its track awake meanwhile. Were a family to let its
 /// track sleep, the deadline its node keeps would never be served without a wake: the test

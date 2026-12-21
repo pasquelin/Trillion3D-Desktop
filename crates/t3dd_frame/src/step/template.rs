@@ -246,7 +246,7 @@ impl StepTemplate {
     }
 
     /// The same template, whose systems write the channels of their modules (`ChannelOut`,
-    /// `PublishSince`, `frame.md` amendment 57 point 3), declared in the registry of `board`, and
+    /// `PublishSince`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 3), declared in the registry of `board`, and
     /// handed over by node 10 to the slots the consumers of `board` take. A template not given it
     /// builds those parameters at rest: their systems never run (`frame.channel_out_idle`).
     #[must_use]
@@ -974,7 +974,7 @@ impl Placing<'_, '_> {
         // The systems of publication read the world as the step left it: none of the phase
         // `publish` changes its structure during it. An exclusive system writes it at once; a
         // change deferred by a system of the phase waits for a point of application, none of
-        // which comes in or after `publish` within the step (`frame.md` amendment 58 point 22).
+        // which comes in or after `publish` within the step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 58 point 22).
         if exclusive && PhaseName::of_system(system.decl.phase) == Some(PhaseName::Publish) {
             return Err(errors::structure_in_publish(system.decl.name));
         }

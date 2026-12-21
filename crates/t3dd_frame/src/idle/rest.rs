@@ -1,4 +1,4 @@
-//! The wake of the log armed while the loop rests (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10; `core.md`
+//! The wake of the log armed while the loop rests (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 //! §3.5): when it goes to wait with no lot in flight and
 //! no track awake — an output stage may still be due —, the conductor arms the wake of the log
 //! itself, so that the first record written into an empty ring wakes it, and posts the drain of

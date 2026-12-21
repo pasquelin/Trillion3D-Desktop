@@ -51,7 +51,7 @@ impl core::fmt::Debug for LotKinds {
 }
 
 /// The hook of end of a run: called by the port on the worker that ends the run, before the
-/// input is deposited, when the run did not end `Done` (`frame.md` §3.7). The step lot's
+/// input is deposited, when the run did not end `Done` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7). The step lot's
 /// closes a step its world is still in (`World::abandon_step`); written by frame-L3.
 pub type RunEndHook = fn(input: &mut dyn RunInput, outcome: &RunOutcome);
 

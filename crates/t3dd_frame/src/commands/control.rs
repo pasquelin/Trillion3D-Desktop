@@ -16,7 +16,7 @@ use t3dd_command::{CommandError, HeldCall, InvocationId};
 
 use crate::track::{GROUP_TRACKS, GroupId, PerMember};
 
-/// Fixed (structure): the answers of `frame.*` a track holds at once (`frame.md` amendment 17
+/// Fixed (structure): the answers of `frame.*` a track holds at once (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17
 /// point 156 (a)): a control under way, and the pause or the resume that stops it. The table of
 /// decisions never admits a third: a third call is refused `frame.control_in_progress`. The
 /// loop opens the table of the commands of each track with this many places held.
@@ -95,7 +95,7 @@ pub struct ControlOrder {
     /// begins may wait for what will not come before it ends `frame.control_stalled`.
     pub stall_after_ms: u64,
     /// The call that asked it, the null invocation for none: what `frame.paused` says of
-    /// whoever paused the track (`frame.md` amendment 17 point 161 (b)).
+    /// whoever paused the track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 161 (b)).
     pub by: InvocationId,
 }
 
@@ -116,7 +116,7 @@ pub enum ControlEnd {
         /// Whether a pause or a resume stopped it first.
         cut_short: bool,
         /// The steps the tracks of a group were paused at before they were realigned; empty
-        /// when they were aligned (`frame.md` amendment 19 point 177).
+        /// when they were aligned (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point 177).
         realigned_from: MemberSteps,
     },
     /// A `frame.pause` of a track of a group ended: the group is paused.
@@ -151,12 +151,12 @@ pub enum ControlEnd {
     /// The control failed: its error.
     Failed(CommandError),
     /// The control failed, with what node 1 says in the details of its error, built there, on
-    /// a worker, in the lot without a step (`frame.md` amendment 69 point 14 (c),
-    /// `commandes.md` §3.5.3): the conductor posts the facts, never a text.
+    /// a worker, in the lot without a step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 14 (c),
+    /// `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.3): the conductor posts the facts, never a text.
     FailedWith(ControlFailure),
 }
 
-/// What a track of a group waited for when its control stalled (`frame.md` amendment 17
+/// What a track of a group waited for when its control stalled (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17
 /// point 155 (c)).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Waited {
@@ -270,7 +270,7 @@ const FAILURE_DETAILS_MOST: usize = 4 + 3 * GROUP_TRACKS;
 impl ControlFailure {
     /// The error of the failure, its text and its details built: called by node 1, on a worker,
     /// in a lot without a step, where the lists of the answers of a group are already written
-    /// (`frame.md` amendment 66 point 10); never in a step nor on the thread of the conductor.
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 66 point 10); never in a step nor on the thread of the conductor.
     pub(crate) fn error(&self) -> CommandError {
         use t3dd_base::BuiltDetail::{Text, Unsigned};
         let mut details = Vec::with_capacity(FAILURE_DETAILS_MOST);
@@ -568,7 +568,7 @@ impl TrackControl {
     }
 }
 
-/// The hold of a track alone that plays the steps of a `frame.step` (`frame.md` amendment 14
+/// The hold of a track alone that plays the steps of a `frame.step` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14
 /// point 124): kept by the conductor beside the track, never in a step.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct StepHold {
@@ -582,7 +582,7 @@ pub(crate) struct StepHold {
     pub(crate) check: bool,
     /// `frame.command.hold_stall_ms` as the boundary of the call read it.
     pub(crate) stall_after_ms: u64,
-    /// Since when the track waits for what will not come (`frame.md` amendment 19 point 175);
+    /// Since when the track waits for what will not come (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point 175);
     /// none while it advances.
     pub(crate) quiet_since: Option<t3dd_base::Nanos>,
 }

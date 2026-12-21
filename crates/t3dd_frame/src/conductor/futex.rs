@@ -135,7 +135,7 @@ impl ConductorWaiter for FutexDeadlineWaiter {
             None => None,
         };
         // Never read again here: a wake that came since the last return must end this wait
-        // at once (`frame.md` amendment 9, point 8).
+        // at once (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 8).
         let seen = self.seen;
         self.word.sleeping.store(true, Ordering::SeqCst);
         // Returns at the deadline (timed out), on a wake, when the count moved before the
@@ -178,7 +178,7 @@ mod tests {
     use super::*;
 
     /// A wake that comes while the conductor is awake ends its next wait at once, with or
-    /// without a deadline (`frame.md` amendment 9, point 8).
+    /// without a deadline (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 8).
     #[test]
     fn futex_wake_before_wait_returns_at_once() {
         let clock = MonotonicClock::start();

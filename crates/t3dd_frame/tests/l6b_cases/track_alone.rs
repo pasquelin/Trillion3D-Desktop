@@ -317,7 +317,7 @@ fn status_says_what_keeps_a_track_awake_and_the_values_asked() {
         let free = bench.track_with("l6b.alone.free", false, &[]);
         bench.steps_of_time(PLAYED);
         // The system of the bench runs at each step: it keeps its track awake, said by name
-        // (`frame.md` amendment 14 point 137 (a)).
+        // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a)).
         let said = bench.describe(kept);
         assert_eq!(said.awake_system_count, 1, "{said:?}");
         assert_eq!(said.awake_systems.len(), 1, "{said:?}");

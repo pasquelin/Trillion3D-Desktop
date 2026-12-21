@@ -82,7 +82,7 @@ impl ChannelRank {
     }
 }
 
-/// The lanes a channel published in a step, or in a slot (`frame.md` amendment 57 point 8 (b)):
+/// The lanes a channel published in a step, or in a slot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 8 (b)):
 /// its head lanes first — the head of the step and the removals of each writer, in the order of
 /// their ranks —, then the lanes of its blocks, in the order of the blocks. Neither holds a value
 /// copied: each lane is the buffer a writer filled.
@@ -134,7 +134,7 @@ impl<T> core::fmt::Debug for StepLanes<'_, T> {
     }
 }
 
-/// The two families of lanes of one channel in a slot (`frame.md` amendment 57 point 7): the
+/// The two families of lanes of one channel in a slot (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 7): the
 /// head lanes, where the head case of each writer goes, and the lanes of the blocks, where its
 /// block cases go; a buffer reserved for the removals of a step never goes to a block.
 pub(crate) struct ChannelFamilies<T> {
@@ -319,14 +319,14 @@ impl<T: Send + 'static> ChannelLane for ChannelFamilies<T> {
 
 /// The lanes of one channel in a slot and the end of each step's lanes in them, closed with the
 /// slot's index of its steps; and, in a slot, the consumer key that took it, 0 for none
-/// (`frame.md` amendment 55 point 5). Exchanged whole against an empty one of the same type by a
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 5). Exchanged whole against an empty one of the same type by a
 /// consumer that takes it (`SlotChannels::take_lane`).
 pub(crate) struct KeptLane {
     values: Box<dyn ChannelLane>,
     ends: Vec<LaneEnds>,
     taken_by: u32,
     /// The consumer key the slot was lent to, its reserve short, 0 for none: a mark of its own,
-    /// which the trim never reads, the lane staying the slot's own (`frame.md` amendment 56).
+    /// which the trim never reads, the lane staying the slot's own (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 56).
     lent_to: u32,
     /// The steps the keys of its two marks had, from the first, when a join left them only some
     /// (`Marks::joined`); none: every step.
@@ -522,7 +522,7 @@ impl SlotChannels {
     }
 
     /// The two families of `channel` in this slot, for node 10 to exchange the cases of its
-    /// writers against their next lanes (`frame.md` amendment 57 point 7), settled with
+    /// writers against their next lanes (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 7), settled with
     /// `reserves`: those kept ready for the slot the first time the channel writes into it, its
     /// list of channels long enough already (`ChannelsReserve::ready_table`); `None` for a channel
     /// of another type. Their index holds the steps the slot holds now (`room`): in a slot that
@@ -1087,7 +1087,7 @@ mod tests {
 
     /// A part the reserve put in place on a slot its key took already holds nothing: joined to an
     /// older slot that key took, it leaves the key every step, as its other marks say
-    /// (`Marks::joined_to_none`), so that the key never takes those steps again (`frame.md`
+    /// (`Marks::joined_to_none`), so that the key never takes those steps again (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 55 point 5 (a)).
     #[test]
     fn a_part_put_in_place_in_the_newer_keeps_what_the_key_had() {

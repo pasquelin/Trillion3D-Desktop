@@ -667,7 +667,7 @@ fn publish_cases_follow_the_participant_places() -> Outcome {
 
 /// The trim brings only the cases the last plan wrote to the room of the reserve; the cases past
 /// them, which a plan of this many parts never writes, only give back their room past twice it,
-/// never made (`frame.md` amendment 71).
+/// never made (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71).
 #[test]
 fn the_trim_raises_only_the_cases_a_plan_writes() -> Outcome {
     let world = world(64)?;

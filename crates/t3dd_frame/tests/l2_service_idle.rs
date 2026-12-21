@@ -1014,7 +1014,7 @@ fn a_lot_that_gives_the_costs_is_not_idle() {
 #[test]
 fn costs_a_world_cannot_take_are_nothing_done() {
     within(|| {
-        // Every world keeps its hierarchy (ecs.md amendment 27 point 6): the world of the tally
+        // Every world keeps its hierarchy (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md amendment 27 point 6): the world of the tally
         // refuses these costs for another reason, a cost of a node that is not strictly
         // positive.
         let mut bench = paused();
@@ -1144,7 +1144,7 @@ impl ServiceSource for DueAtCycleEnd {
 }
 
 /// The end of each cycle is told to the facade, on the conductor's thread, and the deadline of
-/// the cycle takes the instant the facade gives back when it is nearer (`core.md` amendment 66):
+/// the cycle takes the instant the facade gives back when it is nearer (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 66):
 /// what sorts the events of a host with a conductor at rest. Fault posed: the end of the cycle
 /// not told → a paused track gives the cycle no deadline.
 #[test]
@@ -1204,7 +1204,7 @@ impl ServiceSource for DueBeforeWait {
 
 /// The facade is told each wait last, after every other look of the conductor, and work it
 /// says due then skips the wait, counted as a sleep skipped; every look is followed by the end
-/// of its wait (`core.md` amendment 66): what keeps an event a task played by the conductor on
+/// of its wait (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 66): what keeps an event a task played by the conductor on
 /// its thread emitted from waiting for a wake that never comes. Fault posed: the wait not told
 /// to the facade → no look, the script's wait for them fails.
 #[test]

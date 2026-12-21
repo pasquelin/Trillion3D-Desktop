@@ -89,7 +89,7 @@ pub fn declare_sets_to_show(builder: &mut SettingsBuilder) -> Result<(), Setting
 /// or by the host (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 119 (b), amendment 20 points 204 and
 /// 208). The list `declare_sets_to_run` inscribes, read by the facade's test after it. Today it
 /// is every set, never a second list written: each has its reader, but for two kept in it, as
-/// decided, option (a) (`frame.md` amendment 69 point 6), because the window of settings of the
+/// decided, option (a) (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 6), because the window of settings of the
 /// editor shows them through its host and their readers come with their work, `FrameInterpolationBlendSettings` (no stage plays a
 /// blend before the wiring of the cadence) and `FramePublishProbeSettings` (no probe of the copies
 /// runs before its work).
@@ -181,7 +181,7 @@ pub struct FrameWaitHelperSettings {
     pub helper_threads: u32,
 }
 
-/// Fixed (limit): the highest bound of `frame.command.step_max` (2³², `frame.md` §9), and so of
+/// Fixed (limit): the highest bound of `frame.command.step_max` (2³², `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §9), and so of
 /// the argument `steps` of `frame.step`: within 2⁵³, the argument reads as a JSON number.
 pub const STEP_MAX_HIGHEST: u64 = 1 << 32;
 

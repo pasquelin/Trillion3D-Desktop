@@ -100,7 +100,7 @@ pub struct RealAnchor {
     /// The step due at `real`.
     pub tick: TickIndex,
     /// The simulated instant that step starts at, kept so that no wake of the conductor
-    /// computes it again (`frame.md` amendment 5, point 3).
+    /// computes it again (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 5, point 3).
     pub sim: SimInstant,
     /// The real instant that step is due at.
     pub real: Nanos,

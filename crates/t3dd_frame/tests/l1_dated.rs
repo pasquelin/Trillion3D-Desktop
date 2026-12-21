@@ -2,7 +2,7 @@
 //! track has not begun, or at the step the version carries (values imposed by an
 //! authority, a replay), applied at the boundary of that step, in the order of dating,
 //! without allocation in a steady state (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.4, §3.7 node 1 (c);
-//! `reglages.md` §3.10, §14). The versions come from the registry of the settings itself,
+//! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.10, §14). The versions come from the registry of the settings itself,
 //! with one set derived as a module derives its own.
 
 #[expect(

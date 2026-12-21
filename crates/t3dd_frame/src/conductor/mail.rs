@@ -13,12 +13,12 @@ use t3dd_base::{Nanos, TickIndex};
 use t3dd_settings::{PublishTarget, TrackDelta};
 
 /// Fixed (structure): the places of a list of returns for each place of a mailbox, the
-/// double buffer of `frame.md` amendment 7 point 3: one mailbox filling while the buffers of
+/// double buffer of `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 7 point 3: one mailbox filling while the buffers of
 /// the one before are on their way back, so that the list is never full. Its half is the
 /// back-pressure: a list more than half full holds the main track's service lot back.
 pub(crate) const RETURNS_PER_MAILBOX_SLOT: usize = 2;
 
-/// Room for `total` values in all in `values` (`frame.md` amendment 9, point 4): the one rule
+/// Room for `total` values in all in `values` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 4): the one rule
 /// of every reservation of the conductor, made when a track or a stage is added, off the
 /// steady state. `reserve_exact` counts from the length, so the room asked is what lacks.
 pub(crate) fn reserve_total<T>(values: &mut Vec<T>, total: usize) {
@@ -26,7 +26,7 @@ pub(crate) fn reserve_total<T>(values: &mut Vec<T>, total: usize) {
 }
 
 /// Gives `values` the room of `spare`, a list reserved off the frame while `values` was out
-/// (`frame.md` amendment 9, points 29 and 30): when `spare` is empty and larger, what `values`
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, points 29 and 30): when `spare` is empty and larger, what `values`
 /// holds moves into it (within its room, no allocation) and the two lists change places; the
 /// smaller one waits in `spare`, dropped at the next change, off the frame.
 pub(crate) fn exchange_room<T>(values: &mut Vec<T>, spare: &mut Vec<T>) {

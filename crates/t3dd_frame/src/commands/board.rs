@@ -109,7 +109,7 @@ impl StateWord {
     }
 }
 
-/// The control that holds a track, as the board keeps it (`frame.md` amendment 14 point 137
+/// The control that holds a track, as the board keeps it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137
 /// (e)).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HoldWord {
@@ -309,7 +309,7 @@ in_words! {
 
 in_words! {
     /// The values of the settings of the clock of a track that may be `auto`, as asked, beside
-    /// the values in effect (`frame.md` amendment 14 point 137 (b)): none is the rule `auto`.
+    /// the values in effect (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (b)): none is the rule `auto`.
     /// Kept in its record, and flattened into the tracks of `frame.status` and
     /// `frame.track.describe`.
     #[t3dd_command::command_result]
@@ -362,7 +362,7 @@ const NO_NAME: u64 = u32::MAX as u64;
 
 in_words! {
     /// The systems present that kept a track awake at the last decision of its node 10
-    /// (`frame.md` amendment 14 point 137 (a)): how many, and the numbers of the names of the
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a)): how many, and the numbers of the names of the
     /// first `AWAKE_NAMES_SAID`, two to a word.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub(crate) struct TrackAwake {
@@ -406,7 +406,7 @@ impl Default for TrackAwake {
 
 in_words! {
     /// The control that holds a track, and the answers it holds for the calls the track
-    /// received: kept in its record (`frame.md` amendment 14 point 137 (e)).
+    /// received: kept in its record (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (e)).
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct TrackHold {
         /// What holds it.
@@ -586,7 +586,7 @@ in_words! {
 }
 
 in_words! {
-    /// The run of publications of one view on one track, as the last cycle left it (`frame.md`
+    /// The run of publications of one view on one track, as the last cycle left it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 38 point 15 (e)).
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub(crate) struct ViewRecord {

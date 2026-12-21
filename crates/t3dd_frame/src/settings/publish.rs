@@ -247,7 +247,7 @@ pub struct FramePublishSettings {
 
 /// The settings `frame.publish.probe.*`: the short series of copies that measures the threads
 /// past which the copies of the processor stop gaining (`memory.copy_saturation_threads`), run
-/// in the background, never in a frame (`frame.md` §3.9).
+/// in the background, never in a frame (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.publish_probe_settings", version = 1, default)]
 #[settings(domain = "frame.publish.probe", group = none)]

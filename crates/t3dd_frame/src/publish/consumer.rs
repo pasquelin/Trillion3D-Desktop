@@ -396,7 +396,7 @@ impl<'f> TakenSlot<'f> {
     }
 
     /// The lanes `channel` published at `step`, its head lanes apart from the lanes of its blocks
-    /// (`frame.md` amendment 57 point 8 (b)); empty for a channel the consumer does not want, or
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 8 (b)); empty for a channel the consumer does not want, or
     /// a slot its key took already.
     #[inline]
     pub fn channel<T: Copy + Send + 'static>(

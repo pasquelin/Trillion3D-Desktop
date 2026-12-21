@@ -1156,7 +1156,7 @@ mod set {
         }
     }
 
-    /// A call of control on a track of a group (`frame.md` amendment 17 point 151), or a resume
+    /// A call of control on a track of a group (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 151), or a resume
     /// judged on the return of its lot (`ControlView::served`): only the conductor sees the group,
     /// the graph that lot brings and its failure, so the handler never answers itself. It holds
     /// the answer and leaves `ask` with its receipt; the conductor judges it when the lot comes
@@ -1608,7 +1608,7 @@ mod set {
     }
 
     /// The plan of a command of control: judged at node 2, where the cell is not lent
-    /// (`commandes.md` §3.7.1); what the call would do, without a promise: the
+    /// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1); what the call would do, without a promise: the
     /// boundary judges it on the state of the track then.
     fn control_plan(would: &str) -> Plan {
         Plan {

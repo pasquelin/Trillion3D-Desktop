@@ -1,5 +1,5 @@
 //! The copy, at extraction, of the sets of settings the preparation of the render reads
-//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9, `reglages.md` §3.9 and §14): the preparation runs
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` §3.9, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.9 and §14): the preparation runs
 //! while the simulation plays the next step, so it never reads the copies of the world; at
 //! each step's extraction, the sets it declares whose version advanced are copied into the
 //! slot, and only those, each with the version it holds. It keeps its former copy of the
@@ -112,7 +112,7 @@ impl SlotSettings {
     }
 
     /// A box for each set `like` has one for, none advanced: for a slot of a ring that replaces
-    /// the one `like` belongs to, off the frame, so that no image after it makes one (`frame.md`
+    /// the one `like` belongs to, off the frame, so that no image after it makes one (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 38 point 15 (d)).
     pub(crate) fn make_boxes_like(&mut self, like: &SlotSettings) {
         self.make_room(like.copies.len());

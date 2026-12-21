@@ -334,7 +334,7 @@ fn every_line() -> [(SettingRef, Outside, bool); 21] {
 }
 
 /// Each line of `FrameSettings::check` refuses its field just outside each of its bounds,
-/// naming its setting (`frame.md` amendment 11 point 52 (c)): a line forgotten or wrong does
+/// naming its setting (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 11 point 52 (c)): a line forgotten or wrong does
 /// not pass the suite.
 #[test]
 fn each_line_of_the_check_refuses_its_field() {
@@ -390,12 +390,12 @@ const NOT_CHECKED_BY_THE_CONDUCTOR: [&str; 2] = [
     // The wait checks it when it is made (`FrameWaitSettings::make_waiter`).
     FrameWaitSettings::SPIN_MARGIN_US_NAME,
     // Node S5 reads it in the copies of the world of its track, which the settings service
-    // bounds (`frame.md` amendment 21 point 5 (d)).
+    // bounds (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 21 point 5 (d)).
     FramePipelineSettings::TRIM_KEEP_PERMILLE_NAME,
 ];
 
 /// The table of the lines of the check holds every setting of the conductor that declares
-/// bounds, each once, and nothing else (`frame.md` amendment 11 point 53 (b)): a check added
+/// bounds, each once, and nothing else (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 11 point 53 (b)): a check added
 /// for a setting without its line in the table fails here.
 #[test]
 fn the_table_holds_every_bounded_setting() {
@@ -424,7 +424,7 @@ fn the_table_holds_every_bounded_setting() {
 }
 
 /// A room at start above the most tracks is refused, both settings named; at the most
-/// tracks, it is taken (`frame.md` amendment 11 point 52 (c)).
+/// tracks, it is taken (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 11 point 52 (c)).
 #[test]
 fn initial_above_limit_is_refused() {
     let most = usize::from(*FrameTracksSettings::LIMIT_RANGE.start());
@@ -471,7 +471,7 @@ fn output_registry() -> SettingsRegistry {
     .unwrap_or_else(|error| panic!("the registry of the set frame.output: {error}"))
 }
 
-/// `frame.output.phase_master` is a name key (`frame.md` amendment 11 point 51 (c)): a text
+/// `frame.output.phase_master` is a name key (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 11 point 51 (c)): a text
 /// that is no key is refused when it is written, as of a wrong type, instead of falling back
 /// to the main stage in silence; a key is taken.
 #[test]
@@ -607,7 +607,7 @@ fn tracks_refusals(initial: u16, limit: u16) -> Vec<t3dd_settings::FileError> {
 }
 
 /// The registry judges a room at start above the most tracks as the conductor does, by the
-/// same function (`frame.md` amendment 11 point 54 (c)): refused, both settings named; taken
+/// same function (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 11 point 54 (c)): refused, both settings named; taken
 /// when the two are equal.
 #[test]
 fn the_registry_refuses_a_room_above_the_most_tracks() {

@@ -26,7 +26,7 @@ pub(crate) struct AwakeSystems {
     /// Each of them, in the order they were placed: the number of its name, interned at the
     /// assembly (none when the table of names had no room for it), and the rank of its module in
     /// `modules` (none for a system of the core). What `frame.status` says of them
-    /// (`frame.md` amendment 14 point 137 (a)).
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a)).
     said: Vec<(Option<u32>, Option<usize>)>,
 }
 
@@ -35,7 +35,7 @@ pub(crate) struct AwakeSystems {
 pub(crate) const AWAKE_NAMES_SAID: usize = 16;
 
 /// The systems present that kept a track awake at the last decision of its node 10, as the lot
-/// carries them back to the conductor (`frame.md` amendment 14 point 137 (a)): the numbers of
+/// carries them back to the conductor (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a)): the numbers of
 /// their names, at most `AWAKE_NAMES_SAID`, and how many there were. Filled again only when the
 /// graph of steps or the presence of a module changes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

@@ -69,7 +69,7 @@ pub enum DropCause {
 }
 
 /// Time a track dropped at once: the steps due that will never be played, and the time
-/// dropped, the lag of the first step not begun (`frame.md` amendment 5, point 3): in real
+/// dropped, the lag of the first step not begun (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 5, point 3): in real
 /// time, `now − due_at(next)`; driven by an external source, in the source's time, the
 /// instant its last beat reached minus the start of that step. The simulation then
 /// restarts on time, from the same step: nothing it computes changes, only the time its
@@ -155,7 +155,7 @@ impl LotPlan {
     }
 
     /// The clock of the step after `previous`, a step of this lot: it starts where
-    /// `previous` ended, so only its end is computed, one division per step (`frame.md`
+    /// `previous` ended, so only its end is computed, one division per step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 5, point 3). What node 1 writes at each step of a lot after the first.
     #[inline]
     pub fn clock_after(&self, previous: SimClock) -> SimClock {

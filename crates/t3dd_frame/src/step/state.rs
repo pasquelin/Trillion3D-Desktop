@@ -237,7 +237,7 @@ impl TrackBoundary {
         let (budget, play_limits) = (reader.read)(world, rate);
         // Refused, the registry changed nothing (`Registry::open_track_holding` refuses before
         // the place opens): the table before, if any, stays open. Two answers held by the
-        // commands of control of the loop (`frame.md` amendment 17 point 156 (a)).
+        // commands of control of the loop (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 156 (a)).
         let commands = registry
             .open_track_holding(track, &play_limits, LOOP_HELD_PLACES)
             .map_err(|error| error.0)?;
@@ -336,9 +336,9 @@ impl TrackBoundary {
     /// sleep until: a game action dated by an instant, whose step only its time base says, or a
     /// read the deadline of the reads left, whose table is looked at by its key, only when a
     /// deadline was written since it was last seen empty. Actions all dated by a step keep it
-    /// awake no more: it sleeps until the nearest (`next_dated_step`, `frame.md` amendment 63
+    /// awake no more: it sleeps until the nearest (`next_dated_step`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 63
     /// point 5). An answer that waits only for its place in the outbound queue is no work: the
-    /// take of an envelope that frees a place wakes the track (`frame.md` amendment 43).
+    /// take of an envelope that frees a place wakes the track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 43).
     fn work_left(&self, world: &World) -> bool {
         let Some(open) = self.open.as_ref() else {
             return false;

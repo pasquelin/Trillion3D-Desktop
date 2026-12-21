@@ -61,7 +61,7 @@ fn tracks_run_concurrently() {
     });
 }
 
-/// A stage that shows every step, stopped, holds the track (`frame.md` amendment 9 point 30): a
+/// A stage that shows every step, stopped, holds the track (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9 point 30): a
 /// stall of five steps is caught up, one of twenty drops time, counted.
 #[test]
 fn output_stall_bounded() {

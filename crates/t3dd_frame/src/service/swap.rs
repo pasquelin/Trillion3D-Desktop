@@ -31,7 +31,7 @@ pub struct ServiceContext<'a> {
     pub track: TrackId,
     /// Its world, out of a step.
     pub world: &'a mut World,
-    /// The board of the outputs (`frame.md` amendment 24 point 4): a module installed keeps a
+    /// The board of the outputs (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 24 point 4): a module installed keeps a
     /// clone of it, off the frame, and takes from it its handle of image requests and, for each
     /// stage it knows, its activity. `None` in a host without a conductor (a loop without a
     /// track, a test without an image): the module asks no image.

@@ -230,7 +230,7 @@ fn a_refused_lot_allocates_nothing() {
     });
 }
 
-/// C-2 for the passages of two stages (`frame.md` amendment 9, points 28 to 31): a slot read
+/// C-2 for the passages of two stages (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, points 28 to 31): a slot read
 /// by the master passes on to the second stage, a lot that finds nothing takes back a slot of
 /// the second stage, which skips its steps, and an image of the second stage takes only its
 /// newest slot, its older ones free at once (point 31), or leaves it when the track would have
@@ -294,7 +294,7 @@ fn two_stages_that_skip_allocate_nothing() {
     });
 }
 
-/// C-2 when a stage is added while a lot and an image are out (`frame.md` amendment 9, point
+/// C-2 when a stage is added while a lot and an image are out (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point
 /// 29): the rings and the lists of slots are reserved at the adding, off the frame; the lot
 /// and the image that come back, and the cycles after them, allocate nothing.
 #[test]
@@ -422,7 +422,7 @@ fn ring_passages_allocate_nothing() {
     assert!(ticks <= 3, "{ticks} steps kept");
 }
 
-/// C-2 when a stage is added while the main track's lot of service is out (`frame.md`
+/// C-2 when a stage is added while the main track's lot of service is out (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
 /// amendment 9, point 30): the lists of the main service state are reserved at the adding,
 /// and the lot that comes back takes them in exchange for its own: nothing is allocated at its
 /// return.
@@ -482,7 +482,7 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
 }
 
 /// C-2 when stages are added while the lot of service is out with lists of returns
-/// (`frame.md` amendment 9, points 30 and 32): the spare lists of returns are reserved at the
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, points 30 and 32): the spare lists of returns are reserved at the
 /// adding, past their first room, and the lists the lot brings back find their place without
 /// growing anything.
 #[test]
@@ -545,7 +545,7 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
 }
 
 /// The master's list of returns, gathered when its image comes back and poured into the next
-/// lot of service (`frame.md` amendment 9, point 32), allocates nothing: at each round a lot of
+/// lot of service (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 32), allocates nothing: at each round a lot of
 /// service puts a version in the master's mailbox, the master's image applies it and comes
 /// back with its list, gathered at once (the master's own list is then empty), and the next
 /// lot of service gives the buffer back.

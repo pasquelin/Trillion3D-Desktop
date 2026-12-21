@@ -231,7 +231,7 @@ fn a_vanished_index_comes_before_its_new_owner() -> Outcome {
 
 /// Why the processor's interpolation searches the entities it holds for a record of a member
 /// without an entry: such a record comes for an entity it does not hold, whose disappearance
-/// queued behind it must be kept (`frame.md` amendment 45 point 5).
+/// queued behind it must be kept (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 45 point 5).
 #[test]
 fn a_member_without_entry_comes_for_an_entity_not_held() -> Outcome {
     let mut world = world(SMALL_L1D)?;

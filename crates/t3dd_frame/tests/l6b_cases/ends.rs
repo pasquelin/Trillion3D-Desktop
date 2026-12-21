@@ -93,7 +93,7 @@ fn a_failed_control_allocates_nothing_on_the_conductor() {
     within(|| {
         // The conductor posts the facts of a failure, never a text: its thread allocates
         // nothing from the fault to the end posted; node 1 builds the error on a worker, in the
-        // lot without a step (`frame.md` amendment 69 point 14 (c)).
+        // lot without a step (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 69 point 14 (c)).
         let mut bench = Bench::new();
         let first = bench.track("l6b.failed_quiet.first", true);
         let (second, world) = bench.track_breaking("l6b.failed_quiet.second", true);

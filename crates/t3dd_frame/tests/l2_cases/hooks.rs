@@ -329,7 +329,7 @@ fn markers_of_one_image_carry_its_number() {
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         // 120 Hz under 60 Hz: two steps an image, so 1 + 2 + 1 slots, past the 3 asked; with
         // them, the slot in reserve never hides a step done from the image that leaves
-        // (`frame.md` amendment 9, point 27).
+        // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 27).
         assert_eq!(rig.conductor.pipeline_slots(track), Some((3, 4)));
         let marks = Arc::new(Mutex::new(Vec::new()));
         rig.conductor
@@ -441,7 +441,7 @@ fn track_with_more_graphs_plays_the_one_its_hook_chooses() {
 }
 
 /// A lot of steps refused for its graph, not for a full queue, never holds the service of its
-/// track back (`frame.md` amendment 9, point 33): the hook of the main track names a graph no
+/// track back (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 9, point 33): the hook of the main track names a graph no
 /// longer installed, every lot of its steps is refused (`task.unknown_graph`), and its lots of
 /// service still leave, one after the other: every version reaches the other track.
 #[test]

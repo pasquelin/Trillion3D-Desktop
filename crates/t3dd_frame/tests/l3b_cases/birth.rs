@@ -709,7 +709,7 @@ fn authority_switch_never_loses_the_track() {
     });
 }
 
-/// A track removed while the conductor runs (`frame.md` amendment 46): the removal is accepted
+/// A track removed while the conductor runs (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46): the removal is accepted
 /// by the lot of service of the main track, the track leaves the table once home, its slots of
 /// graph go back to the scheduler, the facade is told once, and the board of the state sees it
 /// gone.
@@ -771,7 +771,7 @@ fn holds_values_of(rig: &mut Rig, track: TrackId) -> bool {
 }
 
 /// A track whose lot of steps is out when its removal is accepted plays no lot more, and is
-/// removed once that lot is home (`frame.md` amendment 46).
+/// removed once that lot is home (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn a_track_in_flight_is_removed_once_home() {
     within_alone(|| {
@@ -874,7 +874,7 @@ fn a_track_in_flight_is_removed_once_home() {
 }
 
 /// The main track is never removed, nor a track the table does not hold: both refused by their
-/// code, the table as it was (`frame.md` amendment 46).
+/// code, the table as it was (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn the_main_track_is_never_removed() {
     within(|| {
@@ -906,7 +906,7 @@ fn the_main_track_is_never_removed() {
 }
 
 /// The place of a track removed is free: a birth takes it again, with graphs and values of its
-/// own (`frame.md` amendment 46).
+/// own (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn a_place_removed_is_born_again() {
     within(|| {
@@ -1050,8 +1050,8 @@ fn a_place_stays_held_until_a_lot_took_its_values_out() {
 }
 
 /// A call sent to a track whose removal is accepted, waiting in its queue when the track goes,
-/// is answered that its track closed, `command.unavailable` (`frame.md` amendment 46,
-/// `commandes.md` §3.9.2): never left without an answer.
+/// is answered that its track closed, `command.unavailable` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46,
+/// `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2): never left without an answer.
 #[test]
 fn a_call_to_a_track_being_removed_is_answered() {
     within(|| {
@@ -1091,7 +1091,7 @@ static SERVICE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 
 /// A track born at the place of a track just removed never has its table of commands closed by
 /// the leavings of the track removed, let go late: they close the table only in its own
-/// generation, and the track born opened another (`frame.md` amendment 46).
+/// generation, and the track born opened another (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn a_track_born_after_a_removal_is_never_closed_by_it() {
     within_alone(|| {
@@ -1178,7 +1178,7 @@ fn controlled_commands(clock: Option<MonotonicClock>) -> Registry {
     super::commands::commands_on(clock, CONTROLLED, &[&super::tally::calls::SET, &FRAME_SET])
 }
 
-/// A track removed while the steps of a `frame.step` hold its answer (`frame.md` amendment 17
+/// A track removed while the steps of a `frame.step` hold its answer (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17
 /// point 155 (b)): its table of commands, closed, answers the call, and the conductor posts
 /// nothing more for it. One final answer, never two, never none.
 #[test]

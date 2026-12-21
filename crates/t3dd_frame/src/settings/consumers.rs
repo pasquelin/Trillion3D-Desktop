@@ -58,7 +58,7 @@ pub struct FrameConsumerSettings {
     /// The images a reserve grows by at most past the images in flight its consumer said, the
     /// margin included: the margin of its inscription is cut by it too. Past them, a slot is lent
     /// and only counted, said once, and the reserve grows no more, so that the vectors a consumer
-    /// holds stay bounded (`frame.md` amendment 55 point 14 (b)). Its highest value, 64, is also the
+    /// holds stay bounded (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 55 point 14 (b)). Its highest value, 64, is also the
     /// most images in flight a consumer may make its reserve for: past it, the inscription is
     /// refused (`frame.consumers_full`).
     #[reflect(range(1..=64), unit = "count(images)")]

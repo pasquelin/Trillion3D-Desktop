@@ -209,7 +209,7 @@ fn frame_commands_reachable() {
             assert!(decl.plan.is_none(), "{name} changes nothing: no plan");
             assert!(!decl.examples.is_empty(), "{name}: an example");
         }
-        // The event a wait follows beside its own (`frame.md` amendment 19 point 176), declared
+        // The event a wait follows beside its own (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 19 point 176), declared
         // with the set: a subscriber reaches it.
         assert!(
             none.topic(STATE_PUBLISHED.name).is_some(),

@@ -42,7 +42,7 @@ pub(super) struct MemberHold {
     pub(super) fault: Option<Fault>,
     /// Its next lot of service runs the check of its group (node S0, point 153).
     pub(super) checks: bool,
-    /// The steps its group plays are those of a `frame.idle.check` (`frame.md` amendment 66
+    /// The steps its group plays are those of a `frame.idle.check` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 66
     /// point 16): its lots carry the check of the sleep, as those of a track alone do.
     pub(super) idle_check: bool,
     /// The ends of the calls it received that the hold posted: moved into its cell when its lot
@@ -710,7 +710,7 @@ impl FrameConductor {
                 self.open_stop(group, &members, receipt, (Some(Next::Resume), stall), now)
             }
             // The steps of a step, each track of the group checked as a track alone is
-            // (`frame.md` amendment 66 point 16).
+            // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 66 point 16).
             ControlAsk::IdleCheck { ticks } => {
                 self.open_stop(
                     group,
@@ -1203,7 +1203,7 @@ impl FrameConductor {
         self.rest.moved(before, sim.state);
         self.touched.track(track);
         // Paused by the hold of its group: by the call of its first receipt, the null invocation
-        // for a hold on a fault (`frame.md` amendment 17 point 161 (b)).
+        // for a hold on a fault (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 17 point 161 (b)).
         if pause && !matches!(before, TrackState::Paused { .. }) {
             let by = self
                 .hold_of(track)
@@ -1245,7 +1245,7 @@ impl FrameConductor {
         }
     }
 
-    /// The control that holds `track`, as the board of the state keeps it (`frame.md`
+    /// The control that holds `track`, as the board of the state keeps it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
     /// amendment 14 point 137 (e)): the steps of a track alone, or the hold of its group, the
     /// step it pauses or stops at, and the answers held for the calls the track received. One
     /// test of a field and of the length of a list without a control.

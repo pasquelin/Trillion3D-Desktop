@@ -59,7 +59,7 @@ pub struct ChannelRegistry {
     written: AtomicU32,
     /// Held by a declaration only, off the image: the search and the writing in one step.
     declaring: Mutex<()>,
-    /// What the writers of each channel did, by rank (`frame.md` amendment 57 point 11): reserved
+    /// What the writers of each channel did, by rank (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 11): reserved
     /// with the table, read without a lock.
     counts: Box<[ChannelCounts]>,
     /// Raised by node 10 when a writer lost a value: the conductor reads this one word per cycle,
@@ -67,7 +67,7 @@ pub struct ChannelRegistry {
     losses_raised: AtomicBool,
 }
 
-/// What the writers of one channel did (`frame.channel.list`, `frame.md` amendment 57 point 11):
+/// What the writers of one channel did (`frame.channel.list`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 11):
 /// one atomic word each, written on cold paths only, read without a lock.
 #[derive(Debug, Default)]
 struct ChannelCounts {
@@ -112,7 +112,7 @@ impl ChannelRegistry {
         }
     }
 
-    /// Declares the channel named by the type `C` for `module` (`frame.md` amendment 57 point 2
+    /// Declares the channel named by the type `C` for `module` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 57 point 2
     /// (a)): its account declared by its name (`ChannelValue::ACCOUNT`), then the channel by
     /// `declare`, so that the point of service of a module and the parameter that writes the
     /// channel find the same rank, whichever declares first. Off the image.

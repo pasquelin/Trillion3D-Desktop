@@ -150,7 +150,7 @@ fn a_global_call_is_recorded_at_the_step_that_accepted_it() {
 const OLDER_ORIGIN: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The lot of service dates its budget on the clock of its registry, and the global pass
-/// compares its end on the same (`core.md` amendment 35 point 7): a registry whose clock is 50
+/// compares its end on the same (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 7): a registry whose clock is 50
 /// ms older than the scheduler's — its instants larger by 50 ms —, a budget of the lot shorter
 /// than that, two global commands: the pass plays both in the lot that follows the boundary
 /// that accepted them.

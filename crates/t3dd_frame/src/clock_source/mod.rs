@@ -26,7 +26,7 @@ use crate::conductor::WakeHandle;
 use crate::track::FrameError;
 
 /// Fixed (structure): the beats the ring of a source holds for each period of its delay of
-/// loss (`frame.clock.external_timeout_periods`, `frame.md` amendment 8 point 8): the window
+/// loss (`frame.clock.external_timeout_periods`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 8 point 8): the window
 /// the source writes and the window the conductor reads, so that a source that beats
 /// through a whole delay of loss never finds the ring full.
 const BEATS_PER_TIMEOUT_PERIOD: usize = 2;

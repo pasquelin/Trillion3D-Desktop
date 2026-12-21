@@ -1,5 +1,5 @@
 //! The dated queue of a track: what is applied at the boundary of a given step, in the
-//! order it was dated (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.4, §3.7 node 1 (c); `reglages.md` §3.10).
+//! order it was dated (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.4, §3.7 node 1 (c); `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.10).
 //! And the values of steps a replay gives a track: the
 //! quota of a family and the duration of a variable step, as the history recorded them, which
 //! node 1 applies in place of computing them, in the order of their steps among the entries of
@@ -14,7 +14,7 @@ use t3dd_settings::TrackDelta;
 #[derive(Debug)]
 pub enum DatedItem {
     /// A version of the settings for this track: its changed fields, already resolved,
-    /// applied at step 1c of the boundary (`reglages.md` §3.10, point 5).
+    /// applied at step 1c of the boundary (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.10, point 5).
     Settings(TrackDelta),
 }
 

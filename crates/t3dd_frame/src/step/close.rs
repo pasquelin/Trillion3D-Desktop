@@ -205,7 +205,7 @@ mod tests {
 
     /// A graph of steps without a publication (the types of the placements gone with a module)
     /// lets go the publication the lot held, so that no trim walks the cases of a publication
-    /// gone (`frame.md` amendment 71).
+    /// gone (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71).
     #[test]
     fn a_graph_without_a_publication_lets_the_one_held_go() -> Outcome {
         let mut types = TypeRegistry::new();
