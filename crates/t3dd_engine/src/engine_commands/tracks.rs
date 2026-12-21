@@ -6,8 +6,8 @@
 //! `world.track.closed` say what came of it.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{NameKey, Rate};
 use t3dd_collections::BoundedQueue;
@@ -28,7 +28,7 @@ pub(crate) mod codes {
         /// The births gave as many new names as `engine.track_names` since the start, and the name
         /// asked is one more: carried by `world.track.opened`, as `TRACK_NAME_TAKEN`.
         pub TRACK_NAMES_FULL = "world.track_names_full";
-        /// The births asked and not taken yet fill their queue, as many as `frame.tracks.limit`.
+        /// As many births asked and not taken yet wait as `frame.tracks.limit` allows.
         pub TRACK_ASKS_FULL = "world.track_asks_full";
     }
 }
@@ -45,44 +45,136 @@ pub(crate) struct OpenAsk {
     pub(crate) name: Option<NameKey>,
 }
 
+/// Fixed (structure): the queues of the births waiting, enough for every `frame.tracks.limit`:
+/// the first holds the limit at the start, each next twice the one before, made only once the one
+/// before is full while fewer births wait than the limit allows. A limit is at most `u16::MAX`,
+/// so no queue is made past the one of rank `u16::BITS`.
+const ASK_QUEUES: usize = u16::BITS as usize + 1;
+
 /// The births `world.track.open` asks, published with the registry of a host with a conductor:
-/// a queue of as many places as `frame.tracks.limit` at the start, which the facade empties at
-/// the lot of the main track, without a lock.
+/// as many may wait as `frame.tracks.limit` in force, which the facade empties at the lot of the
+/// main track, without a lock. The limit reloaded while the loop runs is given here
+/// (`set_limit`), by atomic writes: a limit raised past the places made has its next queue made
+/// by the call that needs it, off the loop, never by the facade.
 pub(crate) struct TrackAsks {
-    opens: BoundedQueue<OpenAsk>,
+    /// The queues of the births waiting, in the order they were made: an ask goes in the last
+    /// made, the facade takes from the first that holds one.
+    queues: [OnceLock<BoundedQueue<OpenAsk>>; ASK_QUEUES],
+    /// The places of the first queue: `frame.tracks.limit` at the start.
+    first: NonZeroUsize,
+    /// The births waiting, counted as they are asked, until the facade takes them.
+    waiting: AtomicUsize,
+    /// The births that may wait: `frame.tracks.limit` in force.
+    room: AtomicUsize,
+    /// The places of the table of the tracks a removal may name: the highest `frame.tracks.limit`
+    /// in force since the start, since a limit lowered removes no track.
+    places: AtomicUsize,
     tickets: AtomicU64,
     board: Arc<ModuleBoard>,
 }
 
 impl TrackAsks {
-    /// The asks of a host whose board is `board`, `places` births waiting at most.
+    /// The asks of a host whose board is `board`, `places` births waiting at most:
+    /// `frame.tracks.limit` at the start.
     pub(crate) fn new(board: Arc<ModuleBoard>, places: NonZeroUsize) -> Self {
+        let queues = [const { OnceLock::new() }; ASK_QUEUES];
+        if let Some(first) = queues.first() {
+            let _ = first.set(BoundedQueue::new(places));
+        }
         Self {
-            opens: BoundedQueue::new(places),
+            queues,
+            first: places,
+            waiting: AtomicUsize::new(0),
+            room: AtomicUsize::new(places.get()),
+            places: AtomicUsize::new(places.get()),
             tickets: AtomicU64::new(0),
             board,
         }
     }
 
-    /// Asks a birth of `rate` and `name`: its number; the conductor woken. Refused when the
-    /// queue is full. A number is drawn before the queue is tried, so a refusal leaves a number
-    /// no birth carries: the numbers of the births grow, without being consecutive.
+    /// Asks a birth of `rate` and `name`: its number; the conductor woken. Refused when as many
+    /// births wait as the limit allows. A number is drawn before the place is tried, so a refusal
+    /// leaves a number no birth carries: the numbers of the births grow, without being
+    /// consecutive. The facade takes the births of calls that follow one another in their order;
+    /// calls that overlap, from two threads, have no order between them, and their numbers say
+    /// none either (a strict order would take a lock, and the calls of control play in the lot of
+    /// service of the main track).
     pub(crate) fn ask(&self, rate: Option<Rate>, name: Option<NameKey>) -> Option<u64> {
         let ticket = self.tickets.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-        self.opens.push(OpenAsk { ticket, rate, name }).ok()?;
+        let room = self.room.load(Ordering::SeqCst);
+        self.waiting
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |waiting| {
+                (waiting < room).then_some(waiting + 1)
+            })
+            .ok()?;
+        if self.deposit(OpenAsk { ticket, rate, name }).is_err() {
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
         self.board.raise(ModuleDemand::TRACKS);
         Some(ticket)
     }
 
-    /// The next birth asked, in the order they were deposited.
-    pub(crate) fn next(&self) -> Option<OpenAsk> {
-        self.opens.pop()
+    /// Deposits `ask` in the last queue made; that one full, in the next, made now, twice as
+    /// large: what waits in the queues before was asked by a call that ended before, and the
+    /// facade takes it first. A call that overlaps one making the next queue may still deposit in
+    /// the one before, a place freed meanwhile: the two calls have no order between them. Gives
+    /// `ask` back past the last queue, which a limit within its bounds never reaches.
+    fn deposit(&self, mut ask: OpenAsk) -> Result<(), OpenAsk> {
+        let made = self
+            .queues
+            .iter()
+            .take_while(|queue| queue.get().is_some())
+            .count();
+        let mut rank = made.saturating_sub(1);
+        loop {
+            let Some(cell) = self.queues.get(rank) else {
+                return Err(ask);
+            };
+            let queue = cell.get_or_init(|| BoundedQueue::new(self.places_of(rank)));
+            match queue.push(ask) {
+                Ok(()) => return Ok(()),
+                Err(back) => ask = back,
+            }
+            rank += 1;
+        }
     }
 
-    /// The places of the table of the tracks, `frame.tracks.limit` at the start, which the queue
-    /// has as many of: no track lives past them.
+    /// The places of the queue of rank `rank`: the first's, doubled at each rank, saturated.
+    fn places_of(&self, rank: usize) -> NonZeroUsize {
+        let doubled = u32::try_from(rank)
+            .ok()
+            .and_then(|rank| self.first.get().checked_shl(rank))
+            .filter(|doubled| doubled >> rank == self.first.get());
+        doubled
+            .and_then(NonZeroUsize::new)
+            .unwrap_or(NonZeroUsize::MAX)
+    }
+
+    /// The next birth asked, in the order they were deposited: from the first queue that holds
+    /// one.
+    pub(crate) fn next(&self) -> Option<OpenAsk> {
+        let ask = self
+            .queues
+            .iter()
+            .map_while(OnceLock::get)
+            .find_map(BoundedQueue::pop)?;
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        Some(ask)
+    }
+
+    /// The places of the table of the tracks a removal may name: the highest `frame.tracks.limit`
+    /// in force since the start. A track lives past a limit lowered, never past this.
     pub(crate) fn places(&self) -> usize {
-        self.opens.capacity()
+        self.places.load(Ordering::SeqCst)
+    }
+
+    /// `frame.tracks.limit` reloaded while the loop runs: as many births may wait as `limit`
+    /// from now on, those that wait already kept; the places a removal may name grow with it,
+    /// and never shrink. Two atomic writes, nothing allocated.
+    pub(crate) fn set_limit(&self, limit: NonZeroUsize) {
+        self.room.store(limit.get(), Ordering::SeqCst);
+        self.places.fetch_max(limit.get(), Ordering::SeqCst);
     }
 
     /// The board the asks wake the conductor through.
@@ -287,4 +379,85 @@ mod set {
     /// the code of the refusal, 0 when removed; then 0.
     #[event_topic(name = "world.track.closed")]
     pub type Closed;
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use t3dd_base::MonotonicClock;
+    use t3dd_module::ModuleBoard;
+
+    use super::TrackAsks;
+
+    /// The board of a host of no module, the asks wake the conductor through.
+    fn board() -> Arc<ModuleBoard> {
+        let host = t3dd_module::ModuleHost::declare(
+            &[],
+            &[],
+            t3dd_module::test_support::host_values(0),
+            MonotonicClock::start(),
+        )
+        .unwrap_or_else(|refused| panic!("the host is made: {refused}"));
+        host.board()
+    }
+
+    /// `count` as a limit of the tests.
+    fn limit(count: usize) -> NonZeroUsize {
+        NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN)
+    }
+
+    /// The births asked, each `Some` when it waits.
+    fn ask_each(asks: &TrackAsks, count: usize) -> Vec<Option<u64>> {
+        (0..count).map(|_| asks.ask(None, None)).collect()
+    }
+
+    /// A limit raised while the loop runs lets as many births wait, in queues made by the asks
+    /// that need them, and the facade takes them in the order they were asked; the places a
+    /// removal may name grow with it. Faults caught: a birth refused under the limit raised; one
+    /// taken out of its order; the places left at the limit at the start.
+    #[test]
+    fn a_limit_raised_lets_as_many_births_wait_in_their_order() {
+        let asks = TrackAsks::new(board(), limit(2));
+        assert_eq!(ask_each(&asks, 3), [Some(1), Some(2), None]);
+        asks.set_limit(limit(7));
+        assert_eq!(asks.places(), 7);
+        let more = ask_each(&asks, 6);
+        assert_eq!(more, [Some(4), Some(5), Some(6), Some(7), Some(8), None]);
+        let taken: Vec<u64> = core::iter::from_fn(|| asks.next())
+            .map(|ask| ask.ticket)
+            .collect();
+        assert_eq!(taken, [1, 2, 4, 5, 6, 7, 8], "in the order they were asked");
+        // The queues made stay: the births wait in them again, nothing more made.
+        assert_eq!(ask_each(&asks, 8).iter().flatten().count(), 7);
+    }
+
+    /// A limit lowered while the loop runs keeps the births that wait, refuses one more until
+    /// fewer wait than the limit, and leaves the places a removal may name where they were: a
+    /// track lives past a limit lowered. Faults caught: a birth waiting dropped; one more taken
+    /// past the limit lowered; a removal of a track past it refused.
+    #[test]
+    fn a_limit_lowered_keeps_the_births_waiting_and_the_places() {
+        let asks = TrackAsks::new(board(), limit(4));
+        assert_eq!(ask_each(&asks, 3).iter().flatten().count(), 3);
+        asks.set_limit(limit(2));
+        assert_eq!(asks.places(), 4, "the places never shrink");
+        assert_eq!(
+            asks.ask(None, None),
+            None,
+            "three wait, past the limit of two"
+        );
+        assert_eq!(asks.next().map(|ask| ask.ticket), Some(1));
+        assert_eq!(asks.next().map(|ask| ask.ticket), Some(2));
+        assert_eq!(
+            asks.ask(None, None),
+            Some(5),
+            "one waits: room for a second"
+        );
+        assert_eq!(asks.ask(None, None), None);
+        assert_eq!(asks.next().map(|ask| ask.ticket), Some(3));
+        assert_eq!(asks.next().map(|ask| ask.ticket), Some(5));
+        assert!(asks.next().is_none());
+    }
 }

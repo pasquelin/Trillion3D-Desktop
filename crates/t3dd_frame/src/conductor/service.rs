@@ -200,6 +200,13 @@ pub trait ServiceSource {
     /// journal. Called once per refusal, off the steady state; nothing by default.
     fn wait_refused(&mut self) {}
 
+    /// `frame.tracks.limit` was reloaded while the loop runs: the table of the tracks holds at
+    /// most `limit` tracks from now on, and the facade sizes by it what it sizes by the limit
+    /// (the births that may wait, the places a removal may name). Called on the conductor's
+    /// thread, once per reload, before the reload is said done; it allocates nothing there.
+    /// Nothing by default.
+    fn tracks_limit(&mut self, _limit: usize) {}
+
     /// A new measure of the costs of the propagation of the placement on this machine, taken
     /// off the frame (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 25 point 15): asked when a lot of service of the main
     /// track comes back, then given to the conductor as `FrameConductor::set_propagation_costs`

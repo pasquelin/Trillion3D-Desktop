@@ -1441,6 +1441,14 @@ impl ServiceSource for FacadeServices {
         self.wait.as_deref().and_then(super::sink::WaitOut::take)
     }
 
+    fn tracks_limit(&mut self, limit: usize) {
+        if let (Some(births), Some(limit)) =
+            (self.births.as_ref(), core::num::NonZeroUsize::new(limit))
+        {
+            births.tracks_limit(limit);
+        }
+    }
+
     fn wait_refused(&mut self) {
         if let Some(out) = self.wait.as_deref() {
             out.refuse();
