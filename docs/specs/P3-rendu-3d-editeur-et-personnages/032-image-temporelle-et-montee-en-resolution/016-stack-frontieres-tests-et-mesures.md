@@ -35,7 +35,7 @@ ils se chargent à l'exécution depuis un module éteint par défaut, leur licen
 diffusion. Le dépôt ne contient aucun de leurs fichiers.
 
 **Écart à « tout en Rust ».** Aucun dans le moteur. Les outils tiers de contrôle (ColorVideoVDP)
-suivent la règle déjà écrite par `mires.md` (§10 de `mires.md` : programmes séparés, jamais liés,
+suivent la règle déjà écrite par `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` (§10 de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` : programmes séparés, jamais liés,
 jamais livrés, jamais dans la CI) ; ce design n'en ajoute pas d'autre.
 
 ### Frontières non Rust
@@ -192,7 +192,7 @@ sources du §3.45.
 | `ghost-resolve` | **`image-temporelle-L14-mire-de-traine`** (ce design, la seule qui manque) | traînée d'un objet qui glisse puis s'arrête ; résolution qui varie en plein mouvement ; images pour suivre et d'oubli déclarées (§3.20 ter) |
 
 Chaque lot de ce design qui touche une passe fait passer ces mires, vertes, avec leur mutant rouge
-(règle R7 de `mires.md`), avant sa fusion.
+(règle R7 de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`), avant sa fusion.
 
 ### Essais unitaires et d'intégration
 
