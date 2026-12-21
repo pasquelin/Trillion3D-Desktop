@@ -922,14 +922,17 @@ fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
         // A pose the system degraded in one launch: the class asked was not the one measured; on
         // a load thread, the load was not the one asked, for every class.
         let said = if load_degraded {
-            Some("not measured: the pose of a load thread was degraded".to_owned())
+            Some(json!(
+                "not measured: the pose of a load thread was degraded"
+            ))
         } else if degraded_in_a_launch(a, class) {
-            Some(format!("not measured: the pose of {class} was degraded"))
+            Some(json!(format!(
+                "not measured: the pose of {class} was degraded"
+            )))
         } else {
             None
         };
         if let Some(said) = said {
-            let said = json!(said);
             for question in [&mut w1, &mut w2, &mut w6] {
                 question.insert((*class).to_owned(), said.clone());
             }
@@ -945,23 +948,22 @@ fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
 
 /// Whether the system degraded the pose of a load thread of a launch of part A, whatever its class.
 fn load_degraded_in_a_launch(a: &[Value]) -> bool {
-    a.iter().any(|l| {
-        l["result"][fields::LOAD_CLASSES]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|c| c[fields::BORN][fields::DEGRADED] == true)
-    })
+    pose_degraded_in_a_launch(a, fields::LOAD_CLASSES, |_| true)
 }
 
 /// Whether the system degraded the pose of `class` on the waiting thread of a launch of part A.
 fn degraded_in_a_launch(a: &[Value], class: &str) -> bool {
+    pose_degraded_in_a_launch(a, fields::CONDUCTOR_CLASSES, |c| c[fields::CLASS] == class)
+}
+
+/// Whether the system degraded a pose of the list `poses` that `kept` keeps, in a launch of part A.
+fn pose_degraded_in_a_launch(a: &[Value], poses: &str, kept: impl Fn(&Value) -> bool) -> bool {
     a.iter().any(|l| {
-        l["result"][fields::CONDUCTOR_CLASSES]
+        l["result"][poses]
             .as_array()
             .into_iter()
             .flatten()
-            .any(|c| c[fields::CLASS] == class && c[fields::BORN][fields::DEGRADED] == true)
+            .any(|c| kept(c) && c[fields::BORN][fields::DEGRADED] == true)
     })
 }
 
@@ -1010,6 +1012,10 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
         json!("not read: the classes critical and unset are not both measured")
     } else if degraded {
         json!("not read: the system degraded the pose of the class critical in a launch (see born)")
+    } else if load_degraded_in_a_launch(a) {
+        json!(
+            "not read: the system degraded the pose of a load thread in a launch (see load_classes)"
+        )
     } else {
         let (mut counts, mut w1_counts) = (serde_json::Map::new(), serde_json::Map::new());
         let mut pairs = Vec::new();
@@ -1852,6 +1858,9 @@ mod tests {
         let mut load_degraded = launch_in(series.clone(), false);
         load_degraded["result"]["load_classes"] =
             json!([{ "class": "critical", "born": { "degraded": true } }]);
+        assert!(
+            conductor_class(&s, &[load_degraded.clone()])["critical_against_unset"].is_string()
+        );
         let [w1, w2, w6] = part_a_by_class(&s, &[load_degraded]);
         for question in [&w1, &w2, &w6] {
             for class in ["unset", "critical"] {
