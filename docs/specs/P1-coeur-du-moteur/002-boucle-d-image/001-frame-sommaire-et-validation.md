@@ -669,7 +669,7 @@ Ce design dit la règle actuelle, sans récit : chaque ancien amendement est éc
 | A70 | brouillon : lot L7, étage d'essai, monde vide, dépendances | 012 |
 | A71 | brouillon : publication sans allocation sous naissances, réserve de voies | 012 |
 | A72 | brouillon : joueur 0 de la piste principale dès l'ouverture ; à l'ouverture, réserve de l'anneau des empreintes (A72.7) | 012 |
-| F1 | brouillon : remplacer le graphe d'un étage en marche (lot `frame-graphe-remplace`, spec 400) | 008, renvois en 009, 010, 011, 014 |
+| F1 | validé le 2026-12-21 : remplacer le graphe d'un étage en marche (lot `frame-graphe-remplace`, spec 400) | 008, renvois en 009, 010, 011, 014 |
 
 ## 16. Validation
 

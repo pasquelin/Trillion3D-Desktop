@@ -20,7 +20,7 @@ Source :
 
 ## La précision F1
 
-**État : BROUILLON** (2026-12-21), à valider par l'agent qui conduit. Le texte complet est dans la spec de la
+**État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).** Le texte complet est dans la spec de la
 boucle d'image, [partie 008, « Remplacer le graphe d'un étage en marche »](../../P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md) (F1.1 à F1.20). En bref :
 
 - `OutputBoard::replace_graph(&lease, graph)` dépose le graphe ; `StageLease::graph_state` lit la réponse.

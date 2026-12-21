@@ -433,7 +433,7 @@ impl FrameConductor {
 #### Remplacer le graphe d'un étage en marche (F1)
 
 Précision du 2026-12-21, lot `frame-graphe-remplace` (spec 400). Elle répond à la demande F1 du graphe
-de rendu et réalise ce que A39.16 annonce. **État : BROUILLON**, à valider par l'agent qui conduit.
+de rendu et réalise ce que A39.16 annonce. **État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).** Relu : la surface, D1 à D16, les sources, et l'ordre d'un cycle dans le code (`take_back`, puis `apply_stage_news`, puis `launch_images`) : l'échange passe toujours entre le retour d'une image et le départ de la suivante.
 
 - (F1.1) **Le résultat.** Un module remplace le graphe de l'image d'un étage pendant que la boucle tourne. L'étage garde sa place, sa génération, ses réglages, ses consommateurs, son historique et ses publications. L'ancien graphe dessine jusqu'à l'échange : aucune image noire, aucune image sautée par la boucle, aucune attente. L'échange a lieu entre deux images de l'étage. Avant F1, un module devait retirer l'étage et en ajouter un autre : une publication complète de la scène par piste, un historique neuf
 
