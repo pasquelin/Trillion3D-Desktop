@@ -1040,7 +1040,9 @@ pub(crate) fn script_run(
             .unwrap_or_else(|| registry.live.script_stop_on_error.load(Ordering::Relaxed));
         let kept =
             usize::try_from(LiveSettings::get(&registry.live.list_limit_max)).unwrap_or(usize::MAX);
-        let mut run = ScriptRun::new(script, number, grants, stop_on_error).keep_results(kept);
+        let mut run = ScriptRun::new(script, number, grants, stop_on_error)
+            .keep_results(kept)
+            .holding_main();
         if args.timing == ScriptTiming::Asap {
             run = run.asap();
         }

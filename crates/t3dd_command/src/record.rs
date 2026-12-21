@@ -1532,6 +1532,9 @@ pub struct ScriptRun {
     stopped: Option<CommandError>,
     stop_on_error: bool,
     asap: bool,
+    /// Whether its host holds the main track for it (`main_hold`): its first line then counts
+    /// from the first step no lot planned (`Registry::planned_next`).
+    holds_main: bool,
 }
 
 impl ScriptRun {
@@ -1569,12 +1572,22 @@ impl ScriptRun {
             stopped: None,
             stop_on_error,
             asap: false,
+            holds_main: false,
         }
     }
 
     /// Keeps at most `count` results: those past it are counted (`results_dropped`).
     pub fn keep_results(mut self, count: usize) -> Self {
         self.results_kept = count;
+        self
+    }
+
+    /// Its host holds the main track at the step of its next line (`main_hold`), and holds it at
+    /// once before its first turn: the start of the main track is then the first step no lot
+    /// planned, past the steps a lot out may open before the first line comes. A host that does
+    /// not hold the track keeps the start at the step the track plays next.
+    pub fn holding_main(mut self) -> Self {
+        self.holds_main = true;
         self
     }
 
@@ -1600,7 +1613,7 @@ impl ScriptRun {
     /// track for the replay holds it at once (`Registry::hold_for_replay`), before
     /// `submit_due` reads the start of that track.
     pub fn starts_now(&self) -> bool {
-        self.start.is_none() && !self.asap
+        self.start.is_none() && !self.asap && self.holds_main
     }
 
     /// The step the host that drives the replay holds the main track at: the step of the next
@@ -1910,12 +1923,18 @@ impl ScriptRun {
         self.renew_paces(registry);
         self.move_paces(registry);
         // The main track not open (or not driven through the registry) counts the pause up to
-        // `tick`. Its first line starts at `tick`, or past the steps a lot out planned already
-        // (`Registry::planned_next`): that lot may open them before the line comes, and the
-        // host holds the track from the first step no lot planned.
+        // `tick`. Its first line starts at `tick`; for a host that holds the track, past the
+        // steps a lot out planned already (`Registry::planned_next`): that lot may open them
+        // before the line comes, and the host holds the track from the first step no lot planned.
         let start = self
             .start_after_pause(registry, TrackId::MAIN, Some(tick.0))
-            .unwrap_or_else(|| tick.0.max(registry.planned_next(TrackId::MAIN)));
+            .unwrap_or_else(|| {
+                if self.holds_main {
+                    tick.0.max(registry.planned_next(TrackId::MAIN))
+                } else {
+                    tick.0
+                }
+            });
         self.start = Some(start);
         self.pause_ended = None;
         let elapsed = tick.0.saturating_sub(start);
