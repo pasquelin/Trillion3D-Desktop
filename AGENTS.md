@@ -90,10 +90,12 @@ Moteur, éditeur, outils et jeux : Rust. Aucun script visuel ni C++. Exception :
 ## Commandes
 
 ```
-tools/check.sh                       # tous les contrôles d'un lot
+tools/check.sh                       # le contrôle complet (la nuit, et avant main)
+tools/check.sh --changed             # le contrôle d'un lot : crates touchées et leurs dépendantes
 tools/check.sh --help                # les étapes
 tools/check.sh <étape>...            # fmt, clippy, test, conformity, deny…
 tools/check.sh --cargo-deny-install  # installe cargo-deny
+tools/check.sh --cargo-nextest-install  # installe cargo-nextest
 ```
 
 `tools/check.sh` doit passer avant de rendre la main. La CI appelle les mêmes étapes à chaque porte (DEC-089).
