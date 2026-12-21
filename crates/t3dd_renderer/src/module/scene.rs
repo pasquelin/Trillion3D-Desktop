@@ -213,6 +213,12 @@ impl WorldScene {
         Some((generation, scene, cull))
     }
 
+    /// Keeps room for `room` visible meshlets, however many the scene has.
+    #[cfg(test)]
+    pub(super) fn limit_visible(&mut self, room: u32) {
+        self.visible = room;
+    }
+
     /// The slots and the visible meshlets a view of it keeps room for.
     pub(super) fn view_room(&self) -> (u32, u32) {
         let slots = self.declared.as_ref().map_or(0, |held| held.room.slots);

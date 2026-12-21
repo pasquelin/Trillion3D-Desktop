@@ -10,6 +10,13 @@ mod builds;
 mod output;
 mod scene;
 
+#[cfg(test)]
+mod image_tests;
+#[cfg(test)]
+mod rig;
+#[cfg(all(test, target_os = "macos"))]
+mod sealed_tests;
+
 use core::num::NonZeroUsize;
 use std::sync::{Arc, Weak};
 
