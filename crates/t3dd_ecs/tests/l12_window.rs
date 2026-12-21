@@ -425,7 +425,7 @@ fn order(world: &mut World) -> Result<Order, EcsError> {
     Ok(Order { rows })
 }
 
-/// The ranks of the query in a window of `len` rows from `start`, in its order.
+/// The ranks of the query in a window of `len` rows from `start`, from its first row on.
 fn window_ranks(rows: usize, start: u64, len: u32) -> Vec<usize> {
     let len = usize::try_from(len).unwrap_or(usize::MAX);
     if rows == 0 || len >= rows {
@@ -478,7 +478,8 @@ fn counts(world: &mut World) -> Result<BTreeMap<u32, (u32, u32)>, EcsError> {
     Ok(seen)
 }
 
-/// The seeds the system that changes the structure made at the case `case`.
+/// The seeds the system that changes the structure made at the case `case`, in the order its
+/// records were applied.
 fn made_at(world: &mut World, case: u32) -> Result<Vec<u32>, EcsError> {
     let since = world.version();
     let mut seeds = Vec::new();
@@ -488,7 +489,6 @@ fn made_at(world: &mut World, case: u32) -> Result<Vec<u32>, EcsError> {
             seeds.push(made.seed);
         }
     })?;
-    seeds.sort_unstable();
     Ok(seeds)
 }
 
@@ -556,11 +556,14 @@ fn play_windows(rules: &EcsRules, workers: u32) -> Outcome<Vec<u32>> {
         let label = format!("window {start}, {len} on {workers} workers");
         assert_eq!(served, want.served, "{label}");
         assert_eq!(lit, want.lit, "{label}");
-        assert_eq!(
-            made,
-            want.served.iter().copied().collect::<Vec<_>>(),
-            "{label}"
-        );
+        // The records are applied in the order of the query, the same at any size of block.
+        let mut ranks = window_ranks(order.rows.len(), start, len);
+        ranks.sort_unstable();
+        let in_order: Vec<u32> = ranks
+            .iter()
+            .filter_map(|&rank| order.rows.get(rank).map(|row| row.0))
+            .collect();
+        assert_eq!(made, in_order, "{label}");
         // The blocks the window touches, and no other.
         for slot in 0..3 {
             assert_eq!(planned(slot), want.blocks, "{label}, slot {slot}");

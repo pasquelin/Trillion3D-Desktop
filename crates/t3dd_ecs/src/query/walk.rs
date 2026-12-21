@@ -349,7 +349,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
 
     /// Narrows the query to the window of rows of its node: the query that gives the blocks of
     /// a node narrowed by a parameter (`NeedPlan::narrow_rows`), at its opening. Its range of
-    /// blocks is then a range of the blocks of the window, 0 its first.
+    /// blocks is then a range of the blocks of the window, in the order of the plan.
     pub(crate) fn cut_rows(&mut self, cut: RowCut) {
         self.cut = Some(cut);
     }
@@ -683,13 +683,6 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         } = self;
         let state: &QueryState<D, F> = state;
         let layouts: &LayoutsGuard<'_> = layouts;
-        let cut = *cut;
-        // The ranks of the plan the range walks: itself, or the blocks of the window it names,
-        // in one stretch or two when the window runs on past the last block to the first.
-        let stretches = match cut {
-            Some(cut) => cut.plan_ranks(blocks.clone()),
-            None => [blocks.clone(), 0..0],
-        };
         let walker = Walker {
             state,
             stores: stores.as_slice(),
@@ -699,12 +692,16 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             groups,
             reads_own,
             walk,
-            cut,
+            cut: cut.unwrap_or_default(),
             layout_changes,
         };
-        for blocks in stretches {
+        // One test per walk: out of a window of rows, the walk compiled without it.
+        if cut.is_none() {
+            return walker.walk_stretch::<V, false>(layouts, blocks.clone(), changed, visit);
+        }
+        for blocks in walker.cut.plan_ranks(blocks.clone()) {
             if !blocks.is_empty() {
-                walker.walk_stretch(layouts, blocks, changed, visit)?;
+                walker.walk_stretch::<V, true>(layouts, blocks, changed, visit)?;
             }
         }
         Ok(())
@@ -712,9 +709,10 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
 }
 
 impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
-    /// Walks the chunks of the ranks `blocks` of the plan of the query, in `layouts`, the rows
-    /// the window keeps of its first and its last block (`cut`).
-    fn walk_stretch<V>(
+    /// Walks the chunks of the ranks `blocks` of the plan of the query, in `layouts`; `CUT`, only
+    /// the rows the window of the node keeps of them (`cut`). A walk without a window is compiled
+    /// apart: it holds no test of the window, per chunk nor per word of rows.
+    fn walk_stretch<V, const CUT: bool>(
         &self,
         layouts: &LayoutsGuard<'_>,
         blocks: Range<u32>,
@@ -724,8 +722,7 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
     where
         V: for<'r, 'c> FnMut(&'r mut D::Chunks<'c>, Range<usize>, bool, &'r [EntityHandle], u32),
     {
-        let (state, walk, cut, layout_changes) =
-            (self.state, self.walk, self.cut, self.layout_changes);
+        let (state, walk, layout_changes) = (self.state, self.walk, self.layout_changes);
         // The archetypes wholly before the range are passed over by halves in the ranks of the
         // plan, when the layouts did not change since it.
         let (from, mut first) = state.walk_start(blocks.start, layout_changes);
@@ -759,23 +756,32 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
                 if plan_rank >= blocks.end {
                     return false;
                 }
-                // The rows of the block the window keeps: all of them out of a window.
-                let kept = match cut {
-                    Some(cut) => cut.rows_of(plan_rank, rows),
-                    None => [0..rows, 0..0],
-                };
                 let done = layouts
                     .chunk_entities(archetype, block)
                     .and_then(|entities| {
-                        for keep in kept.into_iter().filter(|keep| !keep.is_empty()) {
-                            self.chunk(
+                        let at = (ChunkAt { archetype, block }, plan_rank);
+                        if !CUT {
+                            return self.chunk::<V, false>(
                                 &mut columns,
-                                (ChunkAt { archetype, block }, plan_rank),
-                                (rows, keep),
+                                at,
+                                (rows, 0..rows),
                                 entities,
                                 changed,
                                 visit,
-                            )?;
+                            );
+                        }
+                        // The rows of the block the window keeps.
+                        for keep in self.cut.rows_of(plan_rank, rows) {
+                            if !keep.is_empty() {
+                                self.chunk::<V, true>(
+                                    &mut columns,
+                                    at,
+                                    (rows, keep),
+                                    entities,
+                                    changed,
+                                    visit,
+                                )?;
+                            }
                         }
                         Ok(())
                     });
@@ -859,9 +865,9 @@ struct Walker<'a, 'w, D: RowAccess, F: RowFilter> {
     /// groups on those stores test changes only, which then borrows none of their chunks.
     reads_own: bool,
     walk: Walk,
-    /// The window of rows of the node, for the query that gives its blocks: the rows of its
-    /// first and its last block cut.
-    cut: Option<RowCut>,
+    /// The window of rows of the node, for the query that gives its blocks: read only by the walk
+    /// of a window (`walk_stretch` with `CUT`).
+    cut: RowCut,
     /// The count of changes of the layouts at the opening of the walk
     /// (`Stores::layout_changes`): the ranks of the last plan hold for it while it is the same.
     layout_changes: u64,
@@ -911,12 +917,12 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
     }
 
     /// Walks the rows `keep` of the chunk `at`, of the rank `plan_rank` in the plan of the query,
-    /// of `rows` rows (`keep` is all of them out of a window of rows): its chunks borrowed in
+    /// of `rows` rows (`CUT` false, out of a window, all of them): its chunks borrowed in
     /// `columns` (those of its archetype, each set found once, at its first need), the tests that
     /// read them first, then the marks of the filter only for a chunk still kept; `visit` called
     /// with each run kept within `keep` and the rank, then the end of the chunk noted. The tests
     /// read the whole chunk, so that a chunk kept whole by its marks is cut by `keep` alone.
-    fn chunk<V>(
+    fn chunk<V, const CUT: bool>(
         &self,
         columns: &mut ArchetypeColumns<'a, D>,
         (at, plan_rank): (ChunkAt, u32),
@@ -931,8 +937,13 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
         let len = usize::try_from(rows)
             .unwrap_or(usize::MAX)
             .min(entities.len());
-        let end = usize::try_from(keep.end).unwrap_or(usize::MAX).min(len);
-        let start = usize::try_from(keep.start).unwrap_or(usize::MAX).min(end);
+        let (start, end) = if CUT {
+            let end = usize::try_from(keep.end).unwrap_or(usize::MAX).min(len);
+            let start = usize::try_from(keep.start).unwrap_or(usize::MAX).min(end);
+            (start, end)
+        } else {
+            (0, len)
+        };
         let mut metas: [Option<MetaShared<'_>>; OWN_STORES_MAX] = Default::default();
         let data = match &mut columns.data {
             Some(data) => data,
@@ -968,7 +979,7 @@ impl<'a, D: RowAccess, F: RowFilter> Walker<'a, '_, D, F> {
                 plan_rank,
             ),
             Kept::Rows => {
-                let mut runs = Runs::within(start..end, len);
+                let mut runs = Runs::<CUT>::of(start..end);
                 loop {
                     let run = {
                         let word = |at: usize| self.word(chunks, &metas, at, len);
@@ -1102,55 +1113,45 @@ fn changed_kept(meta: MetaView<'_>, since: u64) -> Kept {
     }
 }
 
-/// The runs of rows kept among the `len` rows of a chunk, from its row `start`: the words of
-/// bits read 64 rows at a time, each once, from the word of `start`, a run starting at the first
-/// bit set and ending at the first bit clear (two counts of zeros per run).
-struct Runs {
+/// The runs of rows kept among the rows `start..len` of a chunk: the words of bits read 64 rows
+/// at a time, each once, from the word of `start`, a run starting at the first bit set and ending
+/// at the first bit clear (two counts of zeros per run). `CUT`, the rows of a window: the bits out
+/// of `start..len` are cleared in each word read; otherwise the words are read as they are.
+struct Runs<const CUT: bool> {
+    start: usize,
     len: usize,
     words: usize,
     /// The word being read.
     at: usize,
     /// The bits of the word `at` not given yet; `None` while it is not read.
     bits: Option<u64>,
-    /// The bits of the word of `start` from `start` on, for a start past the first row: the
-    /// rows before it are out of a window of rows. Applied once, to that word.
-    from_start: Option<u64>,
-    /// Whether the rows end before those of the chunk (the last block of a window of rows): the
-    /// bits of each word read are cleared past `len`.
-    clip_end: bool,
 }
 
-impl Runs {
-    /// The runs of a chunk of `len` rows, none found yet.
-    #[cfg(test)]
-    fn new(len: usize) -> Self {
-        Self::within(0..len, len)
-    }
-
-    /// The runs of the rows `keep` of a chunk of `len` rows, none found yet: its words from the
-    /// one of the start of `keep`, the rows before it in that word cleared, and the rows past its
-    /// end cleared in every word read. Out of a window (`keep` all the rows), no word is cleared.
-    fn within(keep: Range<usize>, len: usize) -> Self {
+impl<const CUT: bool> Runs<CUT> {
+    /// The runs of the rows `rows` of a chunk (all of them, from 0, unless `CUT`), none found yet.
+    fn of(rows: Range<usize>) -> Self {
         Self {
-            len: keep.end,
-            words: keep.end.div_ceil(WORD_ROWS),
-            at: keep.start / WORD_ROWS,
+            start: rows.start,
+            len: rows.end,
+            words: rows.end.div_ceil(WORD_ROWS),
+            at: rows.start / WORD_ROWS,
             bits: None,
-            from_start: (keep.start > 0).then(|| u64::MAX << (keep.start % WORD_ROWS)),
-            clip_end: keep.end < len,
         }
     }
 
-    /// The bits of the word `at` that `word` gives, cleared before the start and past the end.
-    fn read(&mut self, word: &impl Fn(usize) -> u64, at: usize) -> u64 {
-        let mut bits = word(at);
-        if let Some(mask) = self.from_start.take() {
-            bits &= mask;
+    /// The bits of the word `at` that `word` gives, those of the rows out of a window cleared.
+    #[inline]
+    fn read(&self, word: &impl Fn(usize) -> u64, at: usize) -> u64 {
+        let bits = word(at);
+        if !CUT {
+            return bits;
         }
-        if self.clip_end {
-            bits &= word_rows(at, self.len);
-        }
-        bits
+        let from = if at == self.start / WORD_ROWS {
+            u64::MAX << (self.start % WORD_ROWS)
+        } else {
+            u64::MAX
+        };
+        bits & from & word_rows(at, self.len)
     }
 
     /// The next run, `word` giving the bits of the word of rows of its rank.
@@ -1515,7 +1516,7 @@ mod tests {
     /// Every run of a chunk of `len` rows whose words are `words`: its first row and the row
     /// past its last.
     fn runs(words: &[u64], len: usize) -> Vec<(usize, usize)> {
-        let mut runs = Runs::new(len);
+        let mut runs = Runs::<false>::of(0..len);
         let mut found = Vec::new();
         let word = |at: usize| words.get(at).copied().unwrap_or(0) & word_rows(at, len);
         while let Some(run) = runs.next_run(word) {

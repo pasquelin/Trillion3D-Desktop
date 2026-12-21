@@ -17,9 +17,9 @@ use crate::registry::ArchetypeId;
 use crate::registry::error::EcsError;
 use crate::storage::LayoutsGuard;
 
-/// Fixed (structure): the stretches a window makes of a line it runs on past the end of: up to
-/// the end, then from the start. The blocks of a range of the window, and the rows of the block
-/// it started in and comes back to, are never in more.
+/// Fixed (structure): the stretches a window makes of a line it runs on past the end of: from the
+/// start, then up to the end. The blocks of a range of the window, and the rows of the block it
+/// started in and comes back to, are never in more.
 const STRETCHES: usize = 2;
 
 /// One archetype the query that gives the blocks of a node matched, in the order of the query,
@@ -31,15 +31,21 @@ pub(crate) struct RowSpan {
     pub(crate) rows_end: u32,
 }
 
-/// How the window cuts the blocks of the query: its blocks are the ranks `first`, `first + 1`,
-/// … of the plan of the query, a rank at or past `blocks` being that rank less `blocks` (the
-/// window ran on past the last row to the first). It starts at the row `from` of the block
-/// `first`, and ends before the row `to` of the block `last`. When both are one block, `from <
-/// to` is the one stretch `from..to`; otherwise (the window ran on to the block it started in)
-/// the block keeps `0..to` and `from..`, the rows between them out of the window.
+/// How the window cuts the blocks of the query. Its blocks are ranks of the plan of the query, in
+/// the order of the plan: the ranks `0..head` first, for a window that ran on past the last row to
+/// the first, then those from `head + skip` on. It starts at the row `from` of the block `first`,
+/// and ends before the row `to` of the block `last`. When both are one block, `from < to` is the
+/// one stretch `from..to`; otherwise (the window ran on to the block it started in) the block
+/// keeps `0..to` and `from..`, the rows between them out of the window.
+///
+/// Its rows are thus always taken in the order of the query, whatever the size of the blocks: a
+/// window that starts its walk at `first` would give the rows `0..to` of a block it comes back to
+/// before or after the others according to the rows a block holds, and the deferred records of the
+/// node, ordered by block, with them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct RowCut {
-    pub(crate) blocks: u32,
+    pub(crate) head: u32,
+    pub(crate) skip: u32,
     pub(crate) first: u32,
     pub(crate) from: u32,
     pub(crate) last: u32,
@@ -48,17 +54,12 @@ pub(crate) struct RowCut {
 
 impl RowCut {
     /// The ranks of the plan of the query the blocks `blocks` of the window are, in one or two
-    /// stretches: the second when the range runs past the last block of the plan.
+    /// stretches (either may be empty): those before the blocks out of the window, those after.
     pub(crate) fn plan_ranks(&self, blocks: Range<u32>) -> [Range<u32>; STRETCHES] {
-        let start = self.first.saturating_add(blocks.start);
-        let end = self.first.saturating_add(blocks.end);
-        if start >= self.blocks {
-            let wrapped = start - self.blocks..end.saturating_sub(self.blocks);
-            return [wrapped, 0..0];
-        }
+        let after = |block: u32| block.max(self.head).saturating_add(self.skip);
         [
-            start..end.min(self.blocks),
-            0..end.saturating_sub(self.blocks),
+            blocks.start..blocks.end.min(self.head),
+            after(blocks.start)..after(blocks.end),
         ]
     }
 
@@ -137,14 +138,15 @@ pub(crate) fn narrow_rows(
     let (first, from) = locate(spans, layouts, first_rank)?;
     let (last, last_row) = locate(spans, layouts, last_rank)?;
     // The last row before the first when the window runs on: its block at or before the first.
-    let blocks = match (wraps, last == first) {
-        (false, _) => last - first + 1,
-        (true, true) => total_blocks,
-        (true, false) => total_blocks - first + last + 1,
+    let (blocks, head, skip) = match (wraps, last == first) {
+        (false, _) => (last - first + 1, 0, first),
+        (true, true) => (total_blocks, 0, 0),
+        (true, false) => (total_blocks - first + last + 1, last + 1, first - last - 1),
     };
     Ok(Some(RowWindow {
         cut: RowCut {
-            blocks: total_blocks,
+            head,
+            skip,
             first,
             from,
             last,
@@ -162,7 +164,8 @@ mod tests {
     /// The cut of a plan of ten blocks whose window starts at the row 3 of the block 7 and ends
     /// before the row 2 of the block 1.
     const WRAPPED: RowCut = RowCut {
-        blocks: 10,
+        head: 2,
+        skip: 5,
         first: 7,
         from: 3,
         last: 1,
@@ -170,12 +173,17 @@ mod tests {
     };
 
     #[test]
-    fn the_blocks_of_a_window_that_runs_on_wrap_to_the_first() {
-        // Five blocks: 7, 8, 9, then 0 and 1.
-        assert_eq!(WRAPPED.plan_ranks(0..5), [7..10, 0..2]);
-        assert_eq!(WRAPPED.plan_ranks(1..3), [8..10, 0..0]);
-        assert_eq!(WRAPPED.plan_ranks(3..5), [0..2, 0..0]);
-        assert_eq!(WRAPPED.plan_ranks(2..4), [9..10, 0..1]);
+    fn the_blocks_of_a_window_that_runs_on_are_in_the_order_of_the_plan() {
+        // Five blocks: 0 and 1, then 7, 8, 9; whatever the cutting, each once.
+        assert_eq!(WRAPPED.plan_ranks(0..5), [0..2, 7..10]);
+        for middle in 0..=5 {
+            let ranks: Vec<u32> = [0..middle, middle..5]
+                .into_iter()
+                .flat_map(|blocks| WRAPPED.plan_ranks(blocks))
+                .flatten()
+                .collect();
+            assert_eq!(ranks, [0, 1, 7, 8, 9], "cut at {middle}");
+        }
     }
 
     #[test]
