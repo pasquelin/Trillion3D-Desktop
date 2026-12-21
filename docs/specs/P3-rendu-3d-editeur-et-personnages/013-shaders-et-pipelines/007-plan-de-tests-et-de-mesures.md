@@ -28,9 +28,9 @@ amendement 50 points 7 et 16), sans étape neuve ni amendement :
    the sealed test shaders"]` : ni `test` ni `test-all-features` ne le lancent ;
 2. **l'étape `sealed-draw`** de `tools/check.sh` le lance, après avoir compté elle-même les essais du
    module (`--ignored --list`), et exige « N passed » et aucune ligne `skipped:` ;
-3. **`sealed_crates` et `sealed_required_crates`** : le lot qui écrit le premier essai scellé d'une
-   crate y ajoute la crate, une ligne dans chacune (la seule qu'il écrive dans le script, par exception
-   dite à son départ) ; une crate de `sealed_required_crates` sans essai scellé fait échouer l'étape là
+3. **`sealed_crates`** : le lot qui écrit le premier essai scellé d'une
+   crate y ajoute la crate, une ligne (la seule qu'il écrive dans le script, par exception
+   dite à son départ) ; une crate de `sealed_crates` sans essai scellé fait échouer l'étape là
    où le sceau a compilé.
 
 **Sans `slangc`**, l'essai lancé par son nom est **sauté et le dit** (`skipped: no slangc`, ou
