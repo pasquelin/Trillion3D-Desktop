@@ -44,9 +44,9 @@ pub trait WithoutDefault<T> {
 
 impl<T> WithoutDefault<T> for DefaultProbe<T> {}
 
-/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the error
-/// `Reflected::refusal_of` gives; when the type cannot say it, `NoDefault` for a composite or a
-/// container without a starting value, `TypeMismatch` for a value read whole.
+/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the code
+/// `Reflected::refusal_of` gives; when it gives none, `NoDefault` for a composite or a container
+/// without a starting value, `TypeMismatch` for a value read whole.
 ///
 /// # Errors
 ///
@@ -66,11 +66,11 @@ pub fn made_from<T: Reflected>(value: &dyn Reflect) -> Result<T, ReflectError> {
     )
 }
 
-/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the error
-/// `Reflected::refusal_of` gives, the code a field of `T` answers (a key of a cell whose
-/// coordinates are past its bits is `OutOfRange`, a text that is not a key of name is
-/// `TextInvalid`), and `otherwise` when the type cannot say it. What a list and an optional value
-/// make their item with, so that an item refused answers the code a field of its type would.
+/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: the code a field of
+/// `T` would answer, as `Reflected::refusal_of` says (a key of a cell whose coordinates are past
+/// its bits, or the word of an asset handle without a generation, is `OutOfRange`), and
+/// `otherwise` when the type says none. What a list and an optional value make their item with,
+/// so that an item refused answers the code a field of its type would.
 ///
 /// # Errors
 ///
