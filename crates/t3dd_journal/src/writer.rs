@@ -743,6 +743,12 @@ impl WritingEnd {
         entry.thread.store(thread, Ordering::Relaxed);
         entry.missing.store(missing, Ordering::Relaxed);
         *entry.handoff.locked() = Some(consumer);
+        // The lock of the rest taken once here, at the birth of the ring, off the frame: where
+        // the system lock behind it is made at its first use (a box of the heap under macOS),
+        // it is made now, never at the end of the thread, which may come in the frame of a
+        // scheduler started after (a frame worker of a stopped one). Made once per entry: the
+        // entries live as long as the process.
+        drop(entry.more.locked());
         entry.state.store(ENTRY_LIVE, Ordering::Release);
         Some(Self {
             ring,
