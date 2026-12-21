@@ -1,5 +1,4 @@
-//! The plain light as its image block holds it: written once an image, read at its address, so
-//! that a setting changed records no pass again.
+//! The plain light as the card reads it, written for each image.
 
 use t3dd_math::Vec3;
 use t3dd_settings::SettingList;

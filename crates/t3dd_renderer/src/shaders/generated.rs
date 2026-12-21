@@ -118,7 +118,7 @@ pub struct SceneTable {
     pub mesh_count: u32,
 }
 
-/// The plain light, an image block. 64 bytes; the colours are linear irradiances.
+/// The plain light, written for each image. 64 bytes; the colours are linear irradiances.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct PlainLight {
@@ -140,7 +140,7 @@ pub struct PlainLight {
     pub reserved2: u32,
 }
 
-/// The camera of a view, an image block. 64 bytes; the packed
+/// The camera of a view, written for each image. 64 bytes; the packed
 /// words are described in the source.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -196,4 +196,100 @@ pub struct CullCounts {
     pub mesh_pending: u32,
     /// Zero.
     pub reserved: [u32; t3dd_math::VEC4_AXES],
+}
+
+/// The pushed data of `shaders/view_setup.slang`: the camera, where its pass writes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct ViewSetupPush {
+    /// Where the camera is in the upload ring: the place of the view, the offset in bytes.
+    pub camera: [u32; t3dd_math::PAIR_PARTS],
+    /// The place of the constants of the view.
+    pub view: u32,
+    /// The place of its counts.
+    pub counts: u32,
+}
+
+/// The pushed data of `shaders/cull_instances.slang`: the scene, the view, its lists.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct CullInstancesPush {
+    /// The place of the table of the scene.
+    pub scene: u32,
+    /// The place of the constants of the view.
+    pub view: u32,
+    /// The place of its counts.
+    pub counts: u32,
+    /// The place of the list of the visible instances.
+    pub list: u32,
+    /// The place of the arguments of the dispatch of the meshlets.
+    pub arguments: u32,
+    /// The slots to walk.
+    pub slots: u32,
+    /// The groups on the first axis.
+    pub grid_width: u32,
+    /// Zero.
+    pub reserved: u32,
+}
+
+/// The pushed data of `shaders/cull_meshlets.slang`: the scene, the view, its lists.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct CullMeshletsPush {
+    /// The place of the table of the scene.
+    pub scene: u32,
+    /// The place of the constants of the view.
+    pub view: u32,
+    /// The place of its counts.
+    pub counts: u32,
+    /// The place of the list of the visible instances.
+    pub instances: u32,
+    /// The place of the list of the visible meshlets.
+    pub list: u32,
+    /// The place of the arguments of the draw.
+    pub arguments: u32,
+    /// The meshlets the list holds.
+    pub capacity: u32,
+    /// The triangles of the largest meshlet.
+    pub max_triangles: u32,
+}
+
+/// The pushed data of `shaders/raster_instances.slang`: what a vertex is read from.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct RasterPush {
+    /// The place of the table of the scene.
+    pub scene: u32,
+    /// The place of the constants of the view.
+    pub view: u32,
+    /// The place of the list of the visible instances.
+    pub instances: u32,
+    /// The place of the list of the visible meshlets.
+    pub list: u32,
+}
+
+/// The pushed data of `shaders/shade_plain.slang`: the light, the buffers of the view, its colour.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct ShadePush {
+    /// Where the light is in the upload ring: the place of the view, the offset in bytes.
+    pub light: [u32; t3dd_math::PAIR_PARTS],
+    /// The pixels of the image.
+    pub extent: [u32; t3dd_math::PAIR_PARTS],
+    /// The place of the table of the scene.
+    pub scene: u32,
+    /// The place of the constants of the view.
+    pub view: u32,
+    /// The place of the list of the visible instances.
+    pub instances: u32,
+    /// The place of the list of the visible meshlets.
+    pub list: u32,
+    /// The place of the visibility buffer.
+    pub visibility: u32,
+    /// The place of the depth.
+    pub depth: u32,
+    /// The place of the colour of the view.
+    pub color: u32,
+    /// Zero.
+    pub reserved: u32,
 }

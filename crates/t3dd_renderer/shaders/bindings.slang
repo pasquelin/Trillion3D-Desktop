@@ -18,15 +18,11 @@ uint* buffer_of(uint place)
     return (uint*)(resources[place]);
 }
 
-// An image block, at its address.
-uint* block_at(uint2 address)
+// Bytes of the upload ring, by the place of the view of their region and their offset there, in
+// bytes: what the processor writes for one image, read where it wrote it.
+uint* span_at(uint2 span)
 {
-    return (uint*)(uint64_t(address.x) | (uint64_t(address.y) << 32));
-}
-
-float2 float2_at(uint* words, uint at)
-{
-    return float2(asfloat(words[at]), asfloat(words[at + 1]));
+    return buffer_of(span.x) + span.y / 4;
 }
 
 float3 float3_at(uint* words, uint at)

@@ -1,4 +1,5 @@
-//! The camera of a view as its image block holds it. `view_setup` alone reads it, at its address.
+//! The camera of a view as the card reads it: `view_setup` alone does, where it was written for the
+//! image.
 
 use t3dd_frame::publish::split_position;
 use t3dd_math::{Quat, WorldPosition};

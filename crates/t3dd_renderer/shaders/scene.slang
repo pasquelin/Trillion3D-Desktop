@@ -104,7 +104,7 @@ struct SceneTable
     uint mesh_count;
 };
 
-// The plain light, an image block: 64 bytes, read at its address by shade_plain. The colours are
+// The plain light: 64 bytes, written for each image in the upload ring, read there by shade_plain. The colours are
 // linear irradiances.
 struct PlainLight
 {
@@ -118,7 +118,8 @@ struct PlainLight
     uint reserved2;
 };
 
-// The camera of a view, an image block: 64 bytes, read at its address by view_setup alone.
+// The camera of a view: 64 bytes, written for each image in the upload ring, read there by
+// view_setup alone.
 struct CameraBlock
 {
     float3 position_high;

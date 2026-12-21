@@ -1,4 +1,4 @@
-// The camera of a view, read at the address of its image block after its last writing, turned into
+// The camera of a view, read where its owner wrote it last, turned into
 // what every other pass of the view reads: no other pass reads the camera
 // (docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/004-vues-et-niveaux-de-detail.md
 // §3.8). It also empties the counts of the view.
@@ -29,7 +29,7 @@ static const uint CAMERA_LAYERS = 14;
 [numthreads(1, 1, 1)]
 void view_setup()
 {
-    uint* camera = block_at(push.camera);
+    uint* camera = span_at(push.camera);
     uint* view = buffer_of(push.view);
     float4 rotation = float4_at(camera, CAMERA_ROTATION);
     float half_width = asfloat(camera[CAMERA_HALF_WIDTH]);

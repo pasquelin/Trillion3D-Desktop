@@ -76,7 +76,7 @@ void shade_plain(uint3 thread : SV_DispatchThreadID)
     {
         return;
     }
-    uint* light = block_at(push.light);
+    uint* light = span_at(push.light);
     uint* view = buffer_of(push.view);
     float3 color;
     if (read_depth_texel(push.depth, pixel) == 0)

@@ -8,7 +8,8 @@ use t3dd_frame::publish::TransformRecord;
 
 use crate::scene::model::PlacementMove;
 use crate::shaders::generated::{
-    CameraBlock, CullCounts, DrawDelta, InstanceRecord, MeshRecord, PlainLight, SceneTable,
+    CameraBlock, CullCounts, CullInstancesPush, CullMeshletsPush, DrawDelta, InstanceRecord,
+    MeshRecord, PlainLight, RasterPush, SceneTable, ShadePush, ViewSetupPush,
 };
 
 const SOURCE: &str = include_str!("../shaders/scene.slang");
@@ -38,8 +39,13 @@ fn bytes_of(kind: &str) -> usize {
 
 /// The fields of the structure `name` of the source and their offsets, then its size.
 fn fields_of(name: &str) -> (Vec<(String, usize)>, usize) {
+    fields_in(SOURCE, name)
+}
+
+/// The same, in the text `source`.
+fn fields_in(source: &str, name: &str) -> (Vec<(String, usize)>, usize) {
     let head = format!("struct {name}\n{{");
-    let Some((body, _)) = SOURCE
+    let Some((body, _)) = source
         .split_once(&head)
         .and_then(|(_, rest)| rest.split_once("\n};"))
     else {
@@ -108,6 +114,34 @@ fn shared_structs_match_their_slang_source() {
     follows!(PlainLight {
         sun_direction, exposure, sun_color, reserved0, sky_color, reserved1, ground_color,
         reserved2,
+    });
+}
+
+macro_rules! pushes {
+    ($source:literal, $mirror:ident { $($field:ident),+ $(,)? }) => {{
+        let (fields, size) = fields_in(include_str!($source), "PushBlock");
+        let mirror: Vec<(String, usize)> = vec![
+            $((stringify!($field).to_owned(), offset_of!($mirror, $field))),+
+        ];
+        assert_eq!(fields, mirror, "{}", stringify!($mirror));
+        assert_eq!(size, size_of::<$mirror>(), "{}", stringify!($mirror));
+        assert_eq!(size % 16, 0, "{}", stringify!($mirror));
+    }};
+}
+
+/// Fault to see failing: the two lists of the meshlets pass exchanged.
+#[test]
+fn the_pushed_blocks_match_their_shaders() {
+    pushes!("../shaders/view_setup.slang", ViewSetupPush { camera, view, counts });
+    pushes!("../shaders/cull_instances.slang", CullInstancesPush {
+        scene, view, counts, list, arguments, slots, grid_width, reserved,
+    });
+    pushes!("../shaders/cull_meshlets.slang", CullMeshletsPush {
+        scene, view, counts, instances, list, arguments, capacity, max_triangles,
+    });
+    pushes!("../shaders/raster_instances.slang", RasterPush { scene, view, instances, list });
+    pushes!("../shaders/shade_plain.slang", ShadePush {
+        light, extent, scene, view, instances, list, visibility, depth, color, reserved,
     });
 }
 
