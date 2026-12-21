@@ -11,15 +11,15 @@ use super::common::{
     Bench, CAUSE_COMMAND, CAUSE_FAILURE, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener,
     Latch, Latched, SPENT_LOT, StepHold, UNCHANGED, ask, closed, command_settings, head_of,
     history, host_facts, place, prepare_and_attach, present, rest, result, scheduler, serve,
-    serve_in, serve_until, serve_until_holds, switch_of, switch_when_entered, until, values, world,
+    serve_in, serve_until, serve_until_holds, switch_of, switch_when_entered, trim_all, until,
+    values, world,
 };
 use super::endings::{LONG_WAIT_MS, agent};
-use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_alloc::TrimReport;
 use t3dd_base::{EngineError, ModuleName};
 use t3dd_command::{
     CallRequest, CallTicket, CommandDecl, CommandSet, Registry, RegistryBuilder, Status,
 };
-use t3dd_ecs::RoomToFree;
 use t3dd_module::commands::SwitchOutcomeEntry;
 use t3dd_module::commands::{ModuleEnableCommand, ModuleGetSwitchOutcomeCommand};
 use t3dd_module::{
@@ -373,12 +373,7 @@ fn enable_while_the_host_stops_a_module_starts_it_again() -> Outcome {
         ModuleState::On
     ));
     let mut trimmed = TrimReport::new();
-    bench.host.trim(
-        TrimScope::All,
-        &mut trimmed,
-        &mut RoomToFree::default(),
-        None,
-    );
+    trim_all(&mut bench.host, &mut trimmed, None);
     send_during_a_pass(
         &mut bench.host,
         &mut ctx,
@@ -1528,12 +1523,7 @@ fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
             assert!(serve_until(host, ctx, "torn_top", ModuleState::On));
             assert!(rest(host, ctx));
             let mut trimmed = TrimReport::new();
-            host.trim(
-                TrimScope::All,
-                &mut trimmed,
-                &mut RoomToFree::default(),
-                None,
-            );
+            trim_all(host, &mut trimmed, None);
             let counted = allocations_of!(|| {
                 serve(host, ctx);
             });
@@ -1612,12 +1602,7 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
             .request("asked_off_base", switch_of(false, true, 252))?,
     );
     let mut trimmed = TrimReport::new();
-    bench.host.trim(
-        TrimScope::All,
-        &mut trimmed,
-        &mut RoomToFree::default(),
-        None,
-    );
+    trim_all(&mut bench.host, &mut trimmed, None);
     serve(&mut bench.host, &mut ctx);
     assert_eq!(
         bench.host.board().state_of("asked_off_top"),

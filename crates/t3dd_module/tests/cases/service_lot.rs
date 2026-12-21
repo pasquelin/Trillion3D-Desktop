@@ -10,7 +10,7 @@ use t3dd_base::test_support::Outcome;
 
 use super::common::{
     Bench, KeptOpener, Log, SPENT_LOT, Step, Witness, ask, install_launch, present, result, serve,
-    serve_in, until, witness,
+    serve_in, trim_all, until, witness,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, NanoDuration, Nanos};
@@ -287,15 +287,7 @@ fn module_trim_resumes_at_its_cursor() -> Outcome {
         (vec!["trim_a", "trim_b", "trim_c"], true),
     ];
     for (trimmed, finished) in expected {
-        assert_eq!(
-            bench.host.trim(
-                TrimScope::All,
-                &mut report,
-                &mut RoomToFree::default(),
-                ended
-            ),
-            finished
-        );
+        assert_eq!(trim_all(&mut bench.host, &mut report, ended), finished);
         assert_eq!(TRIM_LOG.of(Step::Trim), trimmed);
         assert_eq!(
             bench
@@ -306,12 +298,7 @@ fn module_trim_resumes_at_its_cursor() -> Outcome {
             !finished
         );
     }
-    assert!(bench.host.trim(
-        TrimScope::All,
-        &mut report,
-        &mut RoomToFree::default(),
-        None
-    ));
+    assert!(trim_all(&mut bench.host, &mut report, None));
     assert_eq!(TRIM_LOG.of(Step::Trim).len(), 6);
     assert_eq!(bench.host.board().state_of("trim_a"), Some(ModuleState::On));
     assert!(bench.close_idle(), "the host kept its board");
@@ -337,10 +324,9 @@ fn a_trim_passes_a_module_off_without_counting_it() -> Outcome {
     ask(&bench.host, "skip_off", false, SKIP_OFF_INVOCATION)?;
     assert_eq!(serve(&mut bench.host, &mut ctx).stopped, 1);
     let mut report = TrimReport::new();
-    assert!(bench.host.trim(
-        TrimScope::All,
+    assert!(trim_all(
+        &mut bench.host,
         &mut report,
-        &mut RoomToFree::default(),
         Some(SPENT_LOT.end())
     ));
     assert_eq!(SKIP_LOG.of(Step::Trim), ["skip_on"]);

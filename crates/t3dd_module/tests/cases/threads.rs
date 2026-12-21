@@ -14,12 +14,11 @@ use t3dd_base::test_support::{Lift, Outcome, allocations_of, held_until};
 use super::common::{
     Bench, Heard, Holding, ask, behind, grace_service, head_of, history, long_grace_ms,
     open_thread, past, place, present, result, serve, serve_until_with, serve_with, short_grace_ms,
-    until, values,
+    trim_all, until, values,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_alloc::TrimReport;
 use t3dd_base::EngineError;
 use t3dd_command::Registry;
-use t3dd_ecs::RoomToFree;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::commands::ModuleStatusCommand;
 use t3dd_module::{
@@ -360,12 +359,7 @@ fn a_panic_gives_its_threads_the_grace_in_force() -> Outcome {
         ModuleState::On
     ));
     let mut trimmed = TrimReport::new();
-    bench.host.trim(
-        TrimScope::All,
-        &mut trimmed,
-        &mut RoomToFree::default(),
-        None,
-    );
+    trim_all(&mut bench.host, &mut trimmed, None);
     assert_eq!(
         serve_with(&mut bench.host, &mut ctx, &mut service).failed,
         1

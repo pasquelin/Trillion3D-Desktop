@@ -1011,6 +1011,12 @@ impl Gate {
 /// The head of the hash of `text`, as an event carries a name or a code.
 pub use t3dd_collections::name_head as head_of;
 
+/// The trim of every module of `host` under every scope, until `end`, what the modules give up
+/// dropped once it returns: whether every module was trimmed.
+pub fn trim_all(host: &mut ModuleHost, report: &mut TrimReport, end: Option<Nanos>) -> bool {
+    host.trim(TrimScope::All, report, &mut RoomToFree::default(), end)
+}
+
 /// A service point of the tests, as the facade and node S3 make it without a scheduled graph:
 /// the graphs of the generation wanted said in force, then the host served with no settings
 /// service and no budget.
