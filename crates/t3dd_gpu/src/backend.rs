@@ -38,12 +38,13 @@ pub use submit::{
     BatchList, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, COPY_ACROSS_FORMATS, COPY_INSIDE_RENDER_PASS,
     COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE,
     DECLARED_ACCESSES_TABLE, DECLARED_WAITS, DRAW_WITHOUT_PIPELINE, DeclaredPass, DeclaredUse,
-    DeclaredView, DeclaredWait, EncodeReport, EntryPlaces, HeadCuts, INDIRECT_ALIGN, KeptBatch,
-    KeptEntry, KeptStale, NativeBatch, OUTSIDE_ITS_RESOURCE, PASS_COMMAND_REFUSED,
+    DeclaredView, DeclaredWait, EncodeReport, EntryPlaces, HeadCuts, INDIRECT_ALIGN,
+    INTEGER_CLEAR_PAST_ZERO, KeptBatch, KeptEntry, KeptStale, NativeBatch, OUTSIDE_ITS_RESOURCE,
+    PASS_COMMAND_REFUSED,
     PIPELINE_ON_ANOTHER_OBJECT, READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS,
     ReadRingId, SKIPPED_CUT_BEFORE_NEXT_TAPE, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason,
-    SkippedCommand, SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination,
-    check_copy_source, check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command,
+    SkippedCommand, SlotRead, SubmitBackend, WaitOutcome, check_apart, check_clear,
+    check_copy_destination, check_copy_source, check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command,
     misused_command,
 };
 pub use surface::{

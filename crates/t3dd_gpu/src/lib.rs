@@ -105,7 +105,7 @@ pub use backend::{
     DECLARED_WAITS, DRAW_WITHOUT_PIPELINE, DeclaredPass, DeclaredUse, DeclaredView, DeclaredWait,
     DeviceBackend, DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
     DisplayLinkSink, EncodeReport, EntryPlaces, FinalPath, FinalStep, Footprint, FrameRateRange,
-    GpuBackend, HdrMetadata, HeadCuts, INDIRECT_ALIGN, KeptBatch, KeptEntry, KeptStale, LinkUpdate,
+    GpuBackend, HdrMetadata, HeadCuts, INDIRECT_ALIGN, INTEGER_CLEAR_PAST_ZERO, KeptBatch, KeptEntry, KeptStale, LinkUpdate,
     MemoryReading, NativeBatch, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
     OUTSIDE_ITS_RESOURCE, ObjectBackend, OutputLastWrite, PASS_COMMAND_REFUSED,
     PIPELINE_ON_ANOTHER_OBJECT, PresentMode, PresentModes, PresentedKind, PresentedTime,
@@ -114,7 +114,7 @@ pub use backend::{
     SKIPPED_CUT_BEFORE_NEXT_TAPE, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
     SlotRead, SubmitBackend, SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc,
     SurfaceFormat, SurfaceMaking, SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome,
-    WindowKind, check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
+    WindowKind, check_apart, check_clear, check_copy_destination, check_copy_source, check_fill, check_inside,
     check_rows_hold, check_rows_steps, faulty_command, misused_command, presented_history,
     presented_window, push_presented_time,
 };
@@ -141,7 +141,7 @@ pub use memory::kinds::{
 };
 pub use memory::range_buffer::{RangeBuffer, RangeId, SendSpan};
 pub use memory::upload_bytes::UploadBytes;
-pub use memory::upload_ring::{BackgroundRegion, UploadChunk, UploadRing};
+pub use memory::upload_ring::{BackgroundRegion, UploadChunk, UploadRing, UploadSpan};
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};
 pub use model::handles::{

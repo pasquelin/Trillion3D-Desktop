@@ -34,7 +34,7 @@ use t3dd_gpu::{
     INDIRECT_ALIGN, LoadAction, Opcode, PIPELINE_ON_ANOTHER_OBJECT, PLACE_FIELDS, PassKind,
     PassKinds, PassRegion, RENDER_PIPELINE_OUTSIDE_ITS_PASS, RenderCounts, RenderCuts,
     SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SyncCut, TextureId, TextureUsage,
-    UploadBytes, check_inside, faulty_command, misused_command,
+    UploadBytes, check_clear, check_inside, faulty_command, misused_command,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -687,6 +687,7 @@ impl MetalDevice {
         if !texture.usage.contains(TextureUsage::RENDER_TARGET) {
             return Err(faulty_command(ATTACHMENT_WITHOUT_TARGET_USE));
         }
+        check_clear(texture.format, load)?;
         if texture.format.is_depth() != depth {
             return Err(misused_command(if depth {
                 "a depth attachment of a colour format"

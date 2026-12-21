@@ -235,6 +235,9 @@ fn profile_of(read: &bridge::AdapterInfo) -> CapabilityProfile {
             texture_to_buffer_align_bytes: TEXTURE_TO_BUFFER_STEP,
             buffer_to_texture_align_bytes: TEXEL_STEP_ALONE,
             copy_row_pitch_align_bytes: TEXEL_STEP_ALONE,
+            // A view of a buffer is its address: it names as much as a buffer holds.
+            buffer_view_bytes: read.max_buffer_bytes,
+            buffer_view_align_bytes: bridge::APPLE_BUFFER_VIEW_ALIGNMENT,
             color_targets: COLOR_TARGETS,
             // The encoder of a pass sets the depth, the faces and the bias, but no command of a
             // tape carries them yet: none is folded out of the key of a pipeline

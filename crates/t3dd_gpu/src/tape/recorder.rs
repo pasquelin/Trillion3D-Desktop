@@ -26,7 +26,7 @@ use crate::memory::kinds::DeviceObject;
 use crate::memory::kinds::TextureFormat;
 use crate::memory::range_buffer::RangeBuffer;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::memory::upload_ring::{IMAGE_OFF_MAIN, Lease, NO_REGION, OPEN};
+use crate::memory::upload_ring::{IMAGE_OFF_MAIN, Lease, NO_REGION, OPEN, UploadSpan};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, PipelineId, TextureId};
 use crate::queue::QueueRole;
@@ -633,6 +633,31 @@ impl<'d> PassRecorder<'d> {
             offset: chunk.offset,
             bytes: chunk.bytes,
         })
+    }
+
+    /// Where a shader reads `range`, a range [`Self::upload`] gave to a pass of the same region: the
+    /// case of the view of that region and the offset in it, to push to the shader. The tape names
+    /// the upload ring from then on: it is not kept (`gpu.kept_tape_names_upload_ring`). No cut is
+    /// due: the processor writes before the submission, the card only reads, and the region opens
+    /// again only once the card passed the submission. One atomic load and a few comparisons.
+    ///
+    /// # Errors
+    ///
+    /// Nothing recorded: `gpu.usage_mismatch` for a range outside the ring or a pass without a
+    /// region; `gpu.not_resident_yet` until a service point wrote the views of the ring;
+    /// `gpu.out_of_bounds` for a range of another region.
+    pub fn upload_span(&mut self, range: &BufferRange) -> Result<UploadSpan, GpuError> {
+        if range.buffer != BufferRef::Upload {
+            return Err(GpuError::UsageMismatch {
+                what: "a span of a range outside the upload ring",
+            });
+        }
+        let span =
+            self.device
+                .upload_ring()
+                .span(self.header.region.index, range.offset, range.bytes)?;
+        self.names_upload_ring = true;
+        Ok(span)
     }
 
     /// Sends what `ranges` marked through the upload ring, in the region of the pass: for each
