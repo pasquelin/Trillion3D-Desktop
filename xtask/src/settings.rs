@@ -212,9 +212,10 @@ pub struct TestShadersSettings {
     /// whose `.slang` files are read, or one `.slang` file. A path where nothing lies yet gives
     /// no source.
     #[reflect(length(1..=16), path)]
-    #[setting(default = SettingList::of(&[String::from("crates/t3dd_metal_bridge/tests/shaders")]),
+    #[setting(default = SettingList::of(&[String::from("crates/t3dd_metal_bridge/tests/shaders"),
+                                          String::from("crates/t3dd_gpu_kernels/shaders")]),
               machine = none,
-              origin = "reasoning: the one writing of the test shaders, those of the boundary of Metal, which its realization reads too (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, amendment 62, line 8 (c); docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 2)",
+              origin = "reasoning: the one writing of the test shaders, those of the boundary of Metal, which its realization reads too (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, amendment 62, line 8 (c); docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 2); and the shared kernels, whose sealed tests run them on the card (spec 333-carte-graphique-noyaux-somme-prefixe-et-tri)",
               sources = "project, session", writer = author)]
     pub sources: SettingList<String>,
 

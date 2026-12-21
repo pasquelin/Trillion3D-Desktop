@@ -102,8 +102,9 @@ unsealed_steps="fmt conformity deny advisories release shipped-build"
 # the step, never passes it with nothing run. `metal-pont-dessin` wrote the first sealed tests and
 # added `t3dd_metal_bridge`; `metal-dessin` adds `t3dd_gpu_metal`
 # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 50, point 16); `shader-L1` adds `t3dd_shader`
-# (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md, amendment 3).
-sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader"
+# (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md, amendment 3); `noyaux-L1` adds
+# `t3dd_gpu_kernels` (docs/specs/P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri).
+sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader t3dd_gpu_kernels"
 
 # What a test of the card says, after `skipped: `, on a machine where no adapter meets the floor:
 # read once from its one writing, `NO_ADAPTER_AT_THE_FLOOR`, so that the step `bridge-alloc` lets
