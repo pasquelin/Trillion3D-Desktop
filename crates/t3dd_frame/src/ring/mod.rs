@@ -466,9 +466,10 @@ impl FrameSlot {
     }
 
     /// Whether `newer` may be joined to it: it comes after this one, the steps a sleep skipped
-    /// between them or not, and the same consumers took, or were lent, what both hold.
+    /// between them or not. Whatever consumers took them, their marks join (`Marks::joined`,
+    /// `frame.md` amendment 38 point 14 (c)).
     fn joins(&self, newer: &Self) -> bool {
-        self.end <= newer.first && self.publication.taken_as(&newer.publication)
+        self.end <= newer.first
     }
 
     /// Whether a join or a consumer left it a vector with room past its own: its index past its
@@ -533,8 +534,11 @@ impl FrameSlot {
             held.saturating_add(newer.steps.len()),
             &mut room.steps,
         );
-        self.publication
-            .join(&mut newer.publication, &mut room.publication);
+        self.publication.join(
+            &mut newer.publication,
+            &mut room.publication,
+            t3dd_base::saturated_u32(held),
+        );
         // It traded with the room: what it holds past its own may go back at its restart.
         self.room_tried = None;
         for step in &newer.steps {
@@ -577,7 +581,7 @@ impl FrameSlot {
             if empty {
                 // A step a view will not read, its state within a later one: skipped too.
                 folded += u32::from(!self.steps.remove(at).folded);
-                self.publication.channels_mut().forget_step(at);
+                self.publication.forget_step(at);
             }
         }
         self.last_changed = self.steps.iter().rposition(|step| step.changed);
@@ -1473,7 +1477,7 @@ impl FrameRing {
 
     /// The place of the slot the steps to come join for the view of rank `stage` (`gather`): the
     /// oldest of the newest run of slots that wait for it, each joinable to the one before it. A
-    /// slot that may not join the one before it, taken by other consumers, starts a run. None when
+    /// slot that may not join the one before it, its steps not after them, starts a run. None when
     /// no slot waits for it. A walk of the slots that wait.
     fn join_target(&self, stage: u16) -> Option<usize> {
         let mut target = None;
@@ -3253,12 +3257,12 @@ mod tests {
         assert_eq!(counted, 0, "the join at the return of the image allocated");
     }
 
-    /// Two runs of slots wait for the view, the newer lent to a consumer the older was not: they
-    /// never join, and the steps to come join the newer. The oldest already holds, from the room,
-    /// an index for every step to the end of the lot; the newer holds only its own. The launch
-    /// makes the room of the newer: the join at the return of the image grows nothing.
+    /// Slots lent to a consumer the oldest was not lent to wait for the view: they join it all the
+    /// same (`frame.md` amendment 38 point 14 (c)), and so do the steps to come. The oldest already
+    /// holds, from the room, an index for every step to the end of the lot: the join at the return
+    /// of the image grows nothing.
     #[test]
-    fn the_join_room_goes_to_the_newest_run_that_waits() {
+    fn slots_lent_to_another_consumer_join_the_oldest() {
         let mut ring = ring_of(6, SKIPPING);
         // The index a delay before left in the room: the oldest takes it at its join.
         ring.room.steps.push(Vec::with_capacity(128));
@@ -3290,16 +3294,16 @@ mod tests {
         assert_eq!(waiting_firsts(&ring), [0], "the first run joined");
         publish(&mut ring, 17, 1, None);
         image_into(&mut ring, 0, &mut out);
-        assert_eq!(waiting_firsts(&ring), [0, 17], "two runs that never join");
+        assert_eq!(
+            waiting_firsts(&ring),
+            [0],
+            "a slot lent to another consumer joins"
+        );
         publish(&mut ring, 18, 16, Some(34));
         let counted = t3dd_base::test_support::allocations_of!(|| {
             image_into(&mut ring, 0, &mut out);
         });
-        assert_eq!(
-            waiting_firsts(&ring),
-            [0, 17],
-            "the lot joined the newer run"
-        );
+        assert_eq!(waiting_firsts(&ring), [0], "the lot joined the oldest");
         assert_eq!(counted, 0, "the join at the return of the image allocated");
     }
 
@@ -3485,15 +3489,30 @@ mod tests {
         });
     }
 
-    /// The limit of the joins (`frame.md` amendment 38 point 14 (c)): the master draws on news,
-    /// the inscription of the consumers of B, behind it, changes at each of its images while C,
-    /// behind B, is late. Three runs of slots wait for C and never join; B and C each hold one out;
-    /// a slot of nothing passed the master and waits for B. The lot finds no slot. It waits for
-    /// the return of B's image, and no longer: the slot back joins the newest run, and one is free.
-    /// Then, the inscription unchanged, no lot lacks a slot, and no step is lost. Counted in steps,
-    /// never in real time.
+    /// The slots of the image `out` of the stage of rank `stage`, read by it.
+    fn read_all(ring: &mut FrameRing, stage: u16, news: &[bool], out: &mut Vec<FrameSlot>) {
+        for slot in out.drain(..) {
+            ring.read_by(slot, stage, news);
+        }
+    }
+
+    /// The steps that wait for a stage, and those `out` holds.
+    fn steps_kept(ring: &FrameRing, out: &[FrameSlot]) -> u32 {
+        let waiting: u32 = ring
+            .waiting
+            .iter()
+            .map(|waiting| waiting.slot.ticks())
+            .sum();
+        waiting + out.iter().map(FrameSlot::ticks).sum::<u32>()
+    }
+
+    /// The consumers of B change while C, behind it, is late (`frame.md` amendment 38 point 14
+    /// (c)): the master draws on news, and the key of B changes at each of its images. The slots
+    /// that wait for C join all the same, the newest key winning; B and C each hold an image out,
+    /// and a slot of nothing waits for B. The lot finds a slot at once, and at every step after,
+    /// and no step is lost.
     #[test]
-    fn a_lack_of_slot_lasts_until_an_image_is_back() {
+    fn no_lot_lacks_a_slot_when_the_consumers_change_behind_a_late_view() {
         let mut ring = ring_of(6, RingOrder::new(3, 0));
         let news = [true, false, false];
         let (mut master, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
@@ -3501,18 +3520,13 @@ mod tests {
             let slot = one_step(ring, first, moved);
             ring.publish(slot, &news);
         };
-        let read = |ring: &mut FrameRing, stage: u16, out: &mut Vec<FrameSlot>| {
-            for slot in out.drain(..) {
-                ring.read_by(slot, stage, &news);
-            }
-        };
         // C takes the first step and holds it; then three keys of B, one per step.
         for (first, key) in [(0, 1), (1, 1), (2, 2), (3, 3)] {
             publish(&mut ring, first, true);
             image_taken_by(&mut ring, 0, 0, &mut master);
-            read(&mut ring, 0, &mut master);
+            read_all(&mut ring, 0, &news, &mut master);
             image_taken_by(&mut ring, 1, key, &mut b);
-            read(&mut ring, 1, &mut b);
+            read_all(&mut ring, 1, &news, &mut b);
             if first == 0 {
                 image_taken_by(&mut ring, 2, 0, &mut c);
             }
@@ -3521,28 +3535,22 @@ mod tests {
         // B takes the next step under the last key and holds it; a step of nothing follows.
         publish(&mut ring, 4, true);
         image_taken_by(&mut ring, 0, 0, &mut master);
-        read(&mut ring, 0, &mut master);
+        read_all(&mut ring, 0, &news, &mut master);
         image_taken_by(&mut ring, 1, 3, &mut b);
         publish(&mut ring, 5, false);
-        assert_eq!(ring.free_slots(), 0);
         assert_eq!(
             waiting_stages(&ring),
-            [(1, 2), (2, 2), (3, 2), (5, 1)],
-            "three runs wait for C"
+            [(1, 2), (5, 1)],
+            "the steps of three keys wait for C in one slot"
         );
-        // The track lacks a slot while B's image is out.
-        let held = 30;
-        let lacked = (0..held)
-            .filter(|_| !ring.can_take_for_steps(TickIndex(6)))
-            .count();
-        assert_eq!(lacked, held, "no slot while B's image is out");
-        // B's image back: the lot finds a slot at once.
-        read(&mut ring, 1, &mut b);
-        assert!(
-            ring.can_take_for_steps(TickIndex(6)),
-            "a slot once B is back"
-        );
-        // The inscription unchanged, C still late: no lot lacks a slot, B drawing at each step.
+        let joined = ring.waiting.front().map(|waiting| {
+            let publication = waiting.slot.publication();
+            (publication.transforms_had(3), publication.transforms_had(1))
+        });
+        assert_eq!(joined, Some((Some(None), None)), "the newest key wins");
+        // B's image out, C still late: the lot finds a slot, and at every step after.
+        assert!(ring.can_take_for_steps(TickIndex(6)), "a slot at once");
+        read_all(&mut ring, 1, &news, &mut b);
         for first in 6..200 {
             assert!(
                 ring.can_take_for_steps(TickIndex(first)),
@@ -3550,18 +3558,43 @@ mod tests {
             );
             publish(&mut ring, first, true);
             image_taken_by(&mut ring, 0, 0, &mut master);
-            read(&mut ring, 0, &mut master);
+            read_all(&mut ring, 0, &news, &mut master);
             image_taken_by(&mut ring, 1, 3, &mut b);
-            read(&mut ring, 1, &mut b);
+            read_all(&mut ring, 1, &news, &mut b);
         }
         // No step lost: every step waits for C, or C holds it, but the step of nothing, folded
         // since it tells C nothing.
-        let waiting: u32 = ring
-            .waiting
-            .iter()
-            .map(|waiting| waiting.slot.ticks())
-            .sum();
-        let out: u32 = c.iter().map(FrameSlot::ticks).sum();
-        assert_eq!(waiting + out, 199);
+        assert_eq!(steps_kept(&ring, &c), 199);
+    }
+
+    /// A view draws on news while the one behind it is late, and one step in two changes nothing:
+    /// a slot of nothing passes the first view, unmarked, between slots its consumer took. Its
+    /// placements hold nothing, and it joins them (`frame.md` amendment 38 point 14 (c)): no lot
+    /// lacks a slot, and no step that changed something is lost.
+    #[test]
+    fn no_lot_lacks_a_slot_when_empty_steps_pass_a_view() {
+        let mut ring = ring_of(6, RingOrder::new(3, 0));
+        let news = [false, true, false];
+        let (mut master, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
+        let steps = 200;
+        for first in 0..steps {
+            assert!(
+                ring.can_take_for_steps(TickIndex(first)),
+                "a slot at step {first}"
+            );
+            let slot = one_step(&mut ring, first, first % 2 == 0);
+            ring.publish(slot, &news);
+            image_taken_by(&mut ring, 0, 0, &mut master);
+            read_all(&mut ring, 0, &news, &mut master);
+            image_taken_by(&mut ring, 1, 1, &mut b);
+            read_all(&mut ring, 1, &news, &mut b);
+            ring.pass_unchanged(&news);
+            if first == 0 {
+                image_taken_by(&mut ring, 2, 0, &mut c);
+            }
+        }
+        // Every step that changed something waits for C, or C holds it.
+        let changed: u32 = (0..steps).map(|first| u32::from(first % 2 == 0)).sum();
+        assert!(steps_kept(&ring, &c) >= changed);
     }
 }

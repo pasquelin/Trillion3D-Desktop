@@ -246,6 +246,8 @@ pub(crate) enum FeedEntry {
     Held {
         /// Its place among the packages taken by the image.
         package: u16,
+        /// Its first steps its key took already, given apart (`FeedEntry::Already`).
+        skip: u32,
     },
     /// Lent for the call: read in the slot of this place among the slots taken, its steps at
     /// `steps` in the steps lent.
@@ -316,11 +318,14 @@ impl<'f> Iterator for TakenSlots<'f> {
                 .unwrap_or(&[])
         };
         let (track, steps, source) = match entry {
-            FeedEntry::Held { package } => {
+            FeedEntry::Held { package, skip } => {
                 let package = self.packages.get(usize::from(package))?;
+                let steps = package.steps();
                 (
                     package.track(),
-                    package.steps(),
+                    steps
+                        .get(usize::try_from(skip).unwrap_or(usize::MAX)..)
+                        .unwrap_or(&[]),
                     TakenSource::Package(package),
                 )
             }
