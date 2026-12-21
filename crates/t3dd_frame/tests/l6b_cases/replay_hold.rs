@@ -179,3 +179,28 @@ fn a_hold_at_the_same_step_later_waits_again() {
         assert_eq!(bench.steps(track), held, "held again");
     });
 }
+
+/// A hold past its bound, then raised to a step a lot reaches with steps before it: a hold at
+/// the first step later, as the end of a pause poses, waits its own bound. Fault posed: the wait
+/// kept through a lot cut at another step → its bound, long passed, lets the lots go whole.
+#[test]
+fn a_hold_after_a_cut_elsewhere_waits_again() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = main_track(&mut bench);
+        hold_for_replay(bench.registry(), track, Some(TickIndex(HELD_AT)));
+        bench.steps_of_time(PLAYED);
+        let bound = u64::from(defaults::SCRIPT_HOLD_MAX_MS) * NS_PER_MS;
+        bench.leap(bound / STEP_120 + MARGIN);
+        bench.step();
+        let ahead = bench.steps(track) + u64::from(SETTLE);
+        hold_for_replay(bench.registry(), track, Some(TickIndex(ahead)));
+        bench.steps_of_time(PLAYED);
+        assert_eq!(bench.steps(track), ahead, "held at the hold raised");
+        hold_for_replay(bench.registry(), track, Some(TickIndex(HELD_AT)));
+        bench.step();
+        let held = bench.steps(track);
+        bench.steps_of_time(PLAYED);
+        assert_eq!(bench.steps(track), held, "held again");
+    });
+}
