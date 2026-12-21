@@ -169,12 +169,24 @@ pub(crate) struct EditorSettings {
 
     /// The most times a lock file of the editor (the folder of the test images, a rescue copy) is
     /// made and taken again when another editor's cleaning removes it under its taking; past
-    /// them, the taking is refused and says so.
+    /// them, the taking is refused and says so. A search of the rescue copies waits, for all
+    /// of them together, one time fewer than this while the system has no lock to give
+    /// (`editor.lock_pause_ms`).
     #[reflect(range(1..=4096), unit = "count(tries)", editor(title = "Takings of a lock", category = "debug"))]
     #[setting(default = 16, machine = none,
               origin = "reasoning: a cleaning removes a free lock once; sixteen editors cleaning at the same instant, far more than a person opens, still leave one taking",
               scope = user, sources = "user, session", writer = author)]
     pub(crate) lock_tries_most: u32,
+
+    /// The time the search of a rescue copy waits before it asks a lock again, when the system
+    /// says it has no lock to give: a want that may pass on a disk that keeps locks. The
+    /// whole search waits one time fewer than `editor.lock_tries_most` at most; past these waits, the
+    /// disk is taken for one that keeps no lock.
+    #[reflect(range(0..=1000), unit = "ms", editor(title = "Wait before a lock is asked again", category = "debug"))]
+    #[setting(default = 25, machine = none,
+              origin = "reasoning: sixteen takings wait less than half a second in all for one search of the copies, off the images",
+              scope = user, sources = "user, session", writer = author)]
+    pub(crate) lock_pause_ms: u32,
 
     /// The language of the window, by its code (`fr`, `en`…); empty, the language of the system.
     /// `--language` writes it for the session.

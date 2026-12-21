@@ -126,8 +126,9 @@ pub(crate) fn take_lock_where_kept(
 
 /// What a taking of the lock at `path` that the system refused says: none when another program
 /// holds it; the error of the system when the disk keeps no lock, as some network shares. Its file
-/// is removed then only when this taking `made` it, never left behind: one already there may be
-/// another's, "no locks available" being also a passing want of a disk that keeps locks.
+/// is removed then only when this taking `made` it and the error says for good that the disk keeps
+/// none. "No locks available" may pass (`t3dd_base::lock_want_may_pass`): another editor may have
+/// taken the file since it was made, so it is left, for the next taking.
 pub(crate) fn refused(
     path: &Path,
     made: bool,
@@ -135,7 +136,7 @@ pub(crate) fn refused(
 ) -> std::io::Result<Option<std::fs::File>> {
     match refusal {
         std::fs::TryLockError::Error(error) if t3dd_base::keeps_no_lock(&error) => {
-            if made {
+            if made && !t3dd_base::lock_want_may_pass(&error) {
                 // A removal that fails leaves an empty file; the error of the lock says why.
                 let _ = std::fs::remove_file(path);
             }

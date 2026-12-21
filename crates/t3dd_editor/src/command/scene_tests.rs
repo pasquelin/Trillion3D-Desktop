@@ -522,7 +522,7 @@ fn a_rescue_copy_is_restored_and_removed_by_the_commands() {
         Ok(crate::kept_files::Locking::Held)
     );
     session.editor.rescue.offered =
-        crate::rescue::find(&copies, &project, (u64::MAX, crate::test_kit::lock_tries())).offer;
+        crate::rescue::find(&copies, &project, crate::test_kit::rescue_bounds()).offer;
     let mut code =
         |session: &mut Session, name: &str, json: &str| code_of((&mut host, session), name, json);
     assert_eq!(code(&mut session, "editor.rescue.get", "{}"), None);
@@ -551,7 +551,7 @@ fn a_saving_goes_before_the_restoring_asked_with_it() {
     let written = crate::rescue::write(&copies.join("a.rescue"), (&project, None), "a scene");
     assert_eq!(written, Ok(crate::kept_files::Locking::Held));
     session.editor.rescue.offered =
-        crate::rescue::find(&copies, &project, (u64::MAX, crate::test_kit::lock_tries())).offer;
+        crate::rescue::find(&copies, &project, crate::test_kit::rescue_bounds()).offer;
     let mut code = |name: &str, json: &str| code_of((&mut host, &mut session), name, json);
     assert_eq!(code("editor.entity.create", "{}"), None);
     let hall = r#"{"path": "Hall.scene.toml"}"#;

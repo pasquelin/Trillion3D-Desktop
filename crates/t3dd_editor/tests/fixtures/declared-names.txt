@@ -574,6 +574,7 @@ setting editor.history.depth
 setting editor.key_steps
 setting editor.key_turn
 setting editor.language
+setting editor.lock_pause_ms
 setting editor.lock_tries_most
 setting editor.log_lines
 setting editor.look.density

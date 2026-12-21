@@ -8605,12 +8605,8 @@ mod tests {
                     crate::rescue::write(&copy, (&project, None), "a scene"),
                     Ok(crate::kept_files::Locking::Held)
                 );
-                session.editor.rescue.offered = crate::rescue::find(
-                    &copies,
-                    &project,
-                    (u64::MAX, crate::test_kit::lock_tries()),
-                )
-                .offer;
+                session.editor.rescue.offered =
+                    crate::rescue::find(&copies, &project, crate::test_kit::rescue_bounds()).offer;
                 let planned = dry_code_of((&mut host, &mut session), decl.name, example.args);
                 // Answered at once (a read), or at the boundary.
                 let answered = match host.call_json(decl.name, example.args) {

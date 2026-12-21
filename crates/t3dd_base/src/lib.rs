@@ -96,7 +96,9 @@ pub use label::{
 };
 #[cfg(windows)]
 pub use lock_file::LOCK_FILE_SHARING;
-pub use lock_file::{NO_LOCK_ERRORS, keeps_no_lock, share_lock_file, still_names};
+pub use lock_file::{
+    NO_LOCK_ERRORS, keeps_no_lock, lock_want_may_pass, share_lock_file, still_names,
+};
 pub use message::{
     BuiltDetail, BuiltMessage, CODE_SEPARATOR, EngineError, ErrorMessage, MessageTemplate,
     write_code_head,

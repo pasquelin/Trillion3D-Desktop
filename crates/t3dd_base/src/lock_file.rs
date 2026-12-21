@@ -119,10 +119,22 @@ pub const NO_LOCK_ERRORS: &[i32] = &[];
 /// network shares, a system without locks): the standard library names it unsupported, or the
 /// system says so by one of [`NO_LOCK_ERRORS`]. The one answer of every crate that locks a file.
 pub fn keeps_no_lock(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::Unsupported
-        || error
-            .raw_os_error()
-            .is_some_and(|code| NO_LOCK_ERRORS.contains(&code))
+    error.kind() == std::io::ErrorKind::Unsupported || is_no_lock_code(error)
+}
+
+/// Whether `error` is one of [`NO_LOCK_ERRORS`].
+fn is_no_lock_code(error: &std::io::Error) -> bool {
+    error
+        .raw_os_error()
+        .is_some_and(|code| NO_LOCK_ERRORS.contains(&code))
+}
+
+/// Whether `error`, one [`keeps_no_lock`] names, may pass on a disk that keeps locks: `ENOLCK`, which
+/// the systems of the Unix family answer both for a share without its service of locks and for a
+/// passing want (the table of the locks full, a server that starts again). The other errors say for
+/// good that the disk keeps none.
+pub fn lock_want_may_pass(error: &std::io::Error) -> bool {
+    cfg!(unix) && is_no_lock_code(error)
 }
 
 #[cfg(all(test, unix))]
@@ -143,6 +155,26 @@ mod tests {
         assert!(!keeps_no_lock(&std::io::Error::from(
             std::io::ErrorKind::PermissionDenied
         )));
+    }
+
+    /// "No locks available" may pass; a lock unsupported, or another failure, does not. The fault
+    /// (issue #80): a passing want was taken for a disk that keeps no lock.
+    #[test]
+    fn a_passing_want_of_locks_is_told_from_a_disk_without_locks() {
+        for &code in NO_LOCK_ERRORS {
+            assert!(lock_want_may_pass(&std::io::Error::from_raw_os_error(code)));
+        }
+        for kind in [
+            std::io::ErrorKind::Unsupported,
+            std::io::ErrorKind::PermissionDenied,
+        ] {
+            assert!(!lock_want_may_pass(&std::io::Error::from(kind)), "{kind}");
+        }
+        for &code in SHARE_REFUSALS {
+            assert!(!lock_want_may_pass(&std::io::Error::from_raw_os_error(
+                code
+            )));
+        }
     }
 
     /// Fixed (standard): `ENOTSUP` and `EOPNOTSUPP`, "operation not supported", the answer of a
