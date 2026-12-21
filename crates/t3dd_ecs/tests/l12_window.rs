@@ -53,9 +53,12 @@ struct Seed(u32);
 #[reflect(name = "window.served")]
 struct Served(u32);
 
-/// How many times the system that walks the rows switched on served a row.
+/// How many times the system that walks the rows switched on served a row. Marked row by row
+/// whatever the build: under marks per chunk (the default of a build without
+/// `row-tracking-default`), one row changed makes its whole chunk pass `RowsChanged`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
 #[reflect(name = "window.lit_served")]
+#[component(tracking = "rows")]
 struct LitServed(u32);
 
 /// A switch every row is born with, on; some are switched off.

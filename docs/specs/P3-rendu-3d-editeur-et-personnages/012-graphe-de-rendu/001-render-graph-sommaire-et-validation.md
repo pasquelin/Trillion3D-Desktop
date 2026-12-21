@@ -20,7 +20,7 @@ Le texte de ce design est rangé en parties ; cet index garde le titre, la table
 | [002-architecture.md](002-architecture.md) | 485 | 3. Architecture … 3.9 Étendue, marge, variantes (EX-2, et la marge de reprojection) |
 | [003-memoire-des-transitoires.md](003-memoire-des-transitoires.md) | 390 | 3.10 La mémoire des transitoires (EX-4, Q-4, Q-10, RDG-F3, RDG-F4, RDG-F5) … 3.12 Le calcul asynchrone (EX-5, EX-13, Q-8, RDG-F12) |
 | [004-empreintes-et-bandes-gardees.md](004-empreintes-et-bandes-gardees.md) | 292 | 3.13 Ce qu'une image fait vraiment : empreintes, versions, bandes gardées, sorties gardées … 3.18 Table des chemins (DEC-142, DEC-148) |
-| [005-api-publique.md](005-api-publique.md) | 196 | 4. API publique |
+| [005-api-publique.md](005-api-publique.md) | 317 | 4. API publique … la sortie branchée sur `present` (R5.1 à R5.11) |
 | [006-surface-de-commande.md](006-surface-de-commande.md) | 204 | 9. Surface de commande … Dans l'éditeur |
 | [007-plan-de-tests-et-de-mesures.md](007-plan-de-tests-et-de-mesures.md) | 156 | 12. Plan de tests et de mesures |
 | [008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md) | 149 | 13. Écarts, risques, questions ouvertes … 13.6 Ce que ce design demande aux autres designs |
@@ -553,7 +553,9 @@ Les règles venues des anciens amendements sont écrites dans le texte des parti
 | 3 | compilation en travail de fond, état de l'art, alternatives rejetées (R3.2 à R3.14) | [010](010-compilation-en-fond.md) |
 | 4 | déclarations partagées avec la compilation en vol, forme périmée lâchée (R4.1 à R4.10) | [010](010-compilation-en-fond.md) |
 
-L'agent qui conduit a validé ces règles (DEC-233). L'annulation d'un travail qui n'a pas commencé, avec la non-famine d'un travail commencé, a été choisie en son absence (DEC-090) ; elle est écrite dans R3.4.
+Les règles R5.1 à R5.11 (la sortie branchée sur `present`, [005](005-api-publique.md)) sont une précision du 2026-12-21, validée le même jour par l'agent qui conduit : elles ne viennent d'aucun ancien amendement.
+
+L'agent qui conduit a validé les règles de cette table (DEC-233). L'annulation d'un travail qui n'a pas commencé, avec la non-famine d'un travail commencé, a été choisie en son absence (DEC-090) ; elle est écrite dans R3.4.
 
 ## 16. Validation
 
