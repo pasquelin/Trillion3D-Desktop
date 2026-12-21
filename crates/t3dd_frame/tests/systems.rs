@@ -17,7 +17,7 @@ use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, until_within};
 use t3dd_base::{Nanos, Rate, TrackId};
 use t3dd_command::test_support::{KeptAnswers, listen, queued, result_of, test_registry};
 use t3dd_command::{
-    BoundaryBudget, CallRequest, CallSource, Envelope, PlayLimits, Registry, SourceId,
+    BoundaryBudget, CallRequest, CallSource, Envelope, Plan, PlayLimits, Registry, SourceId,
 };
 use t3dd_ecs::{
     AuthorityCheck, Component, ComponentSet, DeferredWriter, EcsError, FingerprintForm, Query,
@@ -513,6 +513,11 @@ fn a_switch_survives_a_new_graph() {
         assert_eq!(bench.seen(track).value, before.value);
         assert!(bench.switch(track, "switches.feed", true).changed);
         assert_eq!(bench.seen(track).value, before.value + 1);
+        // On again, it stays on in the next graph.
+        bench.compile_again(track);
+        bench.play(WATCHED);
+        assert!(!bench.held_off(track, "switches.feed"));
+        assert!(bench.seen(track).value > before.value + 1);
     });
 }
 
@@ -679,6 +684,11 @@ fn a_dry_run_switches_nothing() {
             answer.dry_run && answer.error.is_none(),
             "{:?}",
             answer.error
+        );
+        let plan: Plan = result_of("the plan", &answer).unwrap_or_else(|said| panic!("{said}"));
+        assert_eq!(
+            plan.summary,
+            "the system switches.feed would be off from the next step"
         );
         assert!(!bench.held_off(track, "switches.feed"));
         // The slot and the rank the switch would take are those of the scheduler.
