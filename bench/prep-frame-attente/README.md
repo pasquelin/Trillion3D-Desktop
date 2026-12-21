@@ -9,11 +9,11 @@ comparées vivent dans le banc, comme prototypes de mesure.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; questions Q-W1 à Q-W7 de `frame.md` (`[à mesurer : prep-frame-attente, …]`, §3.5, §3.9, §3.10, §6) ; Q-W5 vérifie le seuil de C-5 proposé au §3.10 |
+| **Critères couverts** | aucun critère chiffré ; questions Q-W1 à Q-W7 de `frame.md` (`[à mesurer : prep-frame-attente, …]`, §3.5, §3.9, §3.10, §6) ; Q-W5 vérifie le seuil de C-5 proposé au §3.10 ; EX-6 lu par le budget de Q-W1, voie par voie (spec 380, `docs/specs/P1-coeur-du-moteur/380-boucle-d-image-mesure-du-reveil/` ; `002-boucle-d-image` A22.6 à A22.8 et `014-decoupage-en-lots.md`, lot `frame-attente-mesure`) : « Mesure du retard du réveil » |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; les remesures de la troisième passe : « Remesures » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; les remesures de la troisième passe : « Remesures » ; la mesure du lot `frame-attente-mesure` : « Mesure du retard du réveil » |
 | **Sortie** | `bench/resultats/P1/prep-frame-attente.json` avec les réglages par défaut ; une variante prend un autre nom (« Remesures ») ; sorties brutes (log du build, un JSON par lancement et ses échantillons, le relevé de `top` de chaque période de la partie C) dans `bench/resultats/brut/prep-frame-attente/<date>/`, ignoré par git |
-| **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 dans une classe, 5 h 20 dans les deux, 3 h 40 en grille réduite dans les deux (« Remesures ») ; partie D seule, quelques minutes (voir « Durée ») |
+| **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 dans une classe, 5 h 20 dans les deux, 3 h 40 en grille réduite dans les deux (« Remesures ») ; partie D seule, quelques minutes (voir « Durée ») ; mesure du retard du réveil, environ 3 h 30 par commande, deux commandes (estimée) |
 
 **Résultats publiés** : `bench/resultats/P1/prep-frame-attente.json`, versé par le commit
 `838186d` (mesure du commit `51bdf39`), dépouillé dans
@@ -53,7 +53,13 @@ remesure que Q-W2 demande mesure, dans les mêmes lancements, la partie A sur un
 attend sans classe posée et sur un autre en classe la plus haute, et les lit l'un contre
 l'autre (`T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical`, « Remesures »), la classe posée
 par `gdt-cpus`, la bibliothèque que retient `ordonnanceur.md` et qui la pose sans `unsafe` chez
-nous. Il ne mesure pas : la cadence d'affichage (P2) ;
+nous. Depuis le lot `frame-attente-mesure` (spec 380), le banc mesure aussi les voies sans
+`unsafe` de `002-boucle-d-image` A22.7 : la classe `critical` posée (A1), la marge active de W3
+dans cette classe (A2), l'attente sur un sémaphore de la bibliothèque de répartition d'Apple
+(W5, A2'), et les politiques POSIX à priorité fixe `fifo` et `round-robin` (A4'). Les threads
+de charge prennent la classe qu'un réglage leur donne (`T3DD_PREP_FRAME_A_LOAD_CLASSES`) : la
+charge de threads de même classe que le conducteur se mesure ainsi (« Mesure du retard du
+réveil »). Il ne mesure pas : la cadence d'affichage (P2) ;
 `std::thread::sleep_until` (instable sur 1.99.1 d'après la demande, et toujours en 1.100.0 :
 un essai de compilation du 2026-11-17 rend l'erreur E0658, `thread_sleep_until`, issue
 113752) ; l'attente absolue du noyau d'Apple et la politique de thread « à contrainte de
@@ -70,6 +76,7 @@ publication et de l'interpolation se mesure après l'implémentation (`bench/fra
 | `W3-25`, `W3-50`, `W3-100`, `W3-200`, `W3-500` | W3, marges 25 à 500 µs | W1 jusqu'à `échéance − marge`, puis une boucle `std::hint::spin_loop()` qui relit `Instant::now()` et une valeur atomique « réveil demandé » (lecture relâchée) | oui |
 | `W4-default` | W4, `SpinSleeper::default()` | `spin_sleep` : `sleep_until(échéance)` ; sous macOS, `std::thread::sleep` (comme W2, pas `park_timeout` comme W3) jusqu'à `échéance − 125 µs`, puis boucle qui relit `Instant::now()` et **cède le cœur** (`yield_now`) — le défaut lu et relevé à chaque build (`result.compiled.spin_sleep_default`) | non |
 | `W4-spin-hint` | W4, `SpinStrategy::SpinLoopHint` | le même sommeil, puis boucle `spin_loop()` | non |
+| `W5` | A2' de `002-boucle-d-image` A22.7 | `DispatchSemaphore::wait(DispatchTime::try_from(échéance − maintenant))` de `dispatch2`, sur un sémaphore à 0 propre au thread qui attend, fait à sa première attente (l'échauffement) ; sous les systèmes d'Apple seulement, refusée ailleurs | oui (`signal`) |
 
 Règle commune à toutes les formes, pour l'équité : si l'appel qui dort revient avant
 l'instant qu'on lui a demandé, c'est **un réveil en avance** ; il est compté (avec son
@@ -77,6 +84,10 @@ avance), et l'appel est refait pour ce qui reste. Le retard se mesure toujours d
 façon : `Instant::now()` au retour de la forme, moins l'échéance. Pour W3, l'instant demandé
 au sommeil est `échéance − marge` ; la boucle active qui suit ne revient jamais en avance.
 W2 et W4 ne reviennent jamais en avance d'après leur source ; elles passent par la même règle.
+W5 aussi : son délai, écrit par la bibliothèque en temps absolu de la machine, peut tomber un pas
+d'horloge avant l'échéance lue par `Instant` ; le retour est alors compté en avance et refait.
+Personne ne signale le sémaphore pendant la mesure : chaque attente finit à son délai, comme W1
+quand personne ne la réveille.
 
 ### Réveils (partie B)
 
@@ -111,6 +122,8 @@ annulée n'entre dans leur latence. B2 garde `recv_timeout`, que la demande impo
 | `serde_json` | 1.0.154 | les deux projets | MIT OR Apache-2.0 (et ses dépendances, déjà admises) |
 | `gdt-cpus` | 0.2606.1 | `timed/` (la classe du thread qui attend, partie A, quand un réglage la demande) | MIT OR Apache-2.0 ; `raw-cpuid` 11.6.0 (MIT), `bitflags` 2.13.2 (MIT OR Apache-2.0) ; sous Windows seulement : `windows` 0.62.2 et ses paquets (MIT OR Apache-2.0) |
 | `objc2-foundation`, `objc2` | 0.3.2, 0.6.5 | `timed/`, sous macOS seulement (la classe relue, `NSThread`) | MIT ; `objc2-encode` 4.1.0 (MIT) |
+| `thread-priority` | 3.1.1 | `timed/`, sous Unix seulement (les classes `fifo` et `round-robin` : `set_thread_priority_and_policy`, `thread_schedule_policy_param`) | MIT ; `bitflags` 2.13.2, `cfg-if` 1.0.5, `log` 0.4.35 (MIT OR Apache-2.0), `rustversion` 1.0.23 (MIT OR Apache-2.0), `libc` ; la version du moteur |
+| `dispatch2` | 0.3.1 | `timed/`, sous les systèmes d'Apple seulement (W5 : `DispatchSemaphore::new`, `wait`), sans ses options par défaut, avec `std` | Zlib OR Apache-2.0 OR MIT ; la version du `Cargo.lock` du moteur (DEC-249) |
 | `bench-runner` | `bench/shared/` | la commande ; `timed/`, pour la règle du bruit et le pas de l'horloge (`noise_gap`, `clock_step_ns`) | celle du dépôt |
 
 Les paquets du registre sont épinglés (`=`), aux versions de `bench/prep-ecs/loops/`, et toute la chaîne figée par les deux
@@ -130,6 +143,14 @@ grossier pour 1 ms par seconde sur 60 s.
 | `A-repos` | rien | — |
 | `A-charge` | 8 threads de calcul pur | `T3DD_PREP_FRAME_A_LOAD_THREADS` |
 | `A-charge-12` | autant de threads de calcul que la machine en exécute à la fois (`available_parallelism` : 12 sur la machine de mesure, « tous les cœurs pris », DEC-105) | `T3DD_PREP_FRAME_A_FULL_LOAD_THREADS`, `auto` par défaut |
+
+**Classe des threads de charge** (`T3DD_PREP_FRAME_A_LOAD_CLASSES`, `unset` par défaut) : le
+thread de charge k prend la classe k modulo le nombre de classes données, et la pose à sa
+naissance par le même chemin que les threads qui attendent (`class.rs`). `critical` donne une
+charge de même classe que le conducteur du moteur ; `unset,critical` donne une charge mêlée,
+moitié de chaque classe. Chaque lancement écrit, par thread de charge, la classe demandée, posée
+et relue (`result.a[].result.load_classes`). Une classe refusée par le système arrête le
+lancement. `A-repos` n'a aucun thread de charge : la classe n'y change rien.
 
 Un thread de calcul fait une suite de multiplications et d'additions entières sur ses
 registres (un pas congruentiel suivi d'un mélange par décalage, que le compilateur ne peut ni
@@ -504,7 +525,7 @@ réglages (`T3DD_PREP_FRAME_STEPS_PER_SECOND`, `T3DD_PREP_FRAME_IMAGES_PER_SECON
 
 | Question | Ce que la mesure tranche | Règle de décision |
 |----------|--------------------------|-------------------|
-| Q-W1 | méthode d'attente par défaut du conducteur (`frame.wait.method`, `frame.wait.spin_margin_us`) | **W1** si, sur A-repos et A-charge, le retard p99 est ≤ 250 µs et le p99,9 ≤ 1 ms pour toutes les échéances de 1 à 33 ms, et la dérive sur la grille nulle (aucune accumulation). Sinon **W3** avec la plus petite marge qui donne un retard p99 ≤ 50 µs, **à condition** que son coût CPU à 120 Hz reste ≤ 2 % d'un cœur ; sinon W1 quand même, et la précision mesurée est écrite comme limite (la cadence d'affichage de P2 passe de toute façon par le système d'affichage). W4 n'est retenue que si elle bat W3 à coût CPU égal **et** qu'elle peut être interrompue : elle ne le peut pas, elle reste un témoin de l'état de l'art |
+| Q-W1 | méthode d'attente par défaut du conducteur (`frame.wait.method`, `frame.wait.spin_margin_us`) | **W1** si, sur A-repos et A-charge, le retard p99 est ≤ 250 µs et le p99,9 ≤ 1 ms pour toutes les échéances de 1 à 33 ms, et la dérive sur la grille nulle (aucune accumulation). Sinon **W3** avec la plus petite marge qui donne un retard p99 ≤ 50 µs, **à condition** que son coût CPU à 120 Hz reste ≤ 2 % d'un cœur. Sinon, c'est un **défaut ouvert, pas une limite** (`002-boucle-d-image` A22.6, réécrit le 2026-12-21 pour le lot `frame-attente-mesure`) : chaque forme de chaque classe est lue contre le budget de Q-W1 (`budget_by_form`) ; la voie qui le tient au moindre coût devient le défaut (lot `frame-attente-precise`) ; aucune voie ne le tient : la question va au mainteneur, chiffres à l'appui. W4 n'est retenue que si elle bat W3 à coût CPU égal **et** qu'elle peut être interrompue : elle ne le peut pas, elle reste un témoin de l'état de l'art |
 | Q-W2 | la précision de W1 sous charge pleine (A-charge-12) | publiée ; si le p99 dépasse 1 ms, le design note que le thread du conducteur demande la classe de qualité de service la plus haute (`ordonnanceur.md`) et la mesure est refaite avec elle dès que le moyen existe |
 | Q-W3 | le réveil du conducteur par la fin d'un lot et par une commande | B1 retenu si sa latence p99 ≤ 50 µs et son coût côté réveilleur ≤ 1 µs conducteur endormi, ≤ 50 ns éveillé ; au-delà, le design réduit les réveils (réveil seulement sur demande, déjà prévu) et publie le chiffre |
 | Q-W4 | B2 et B3 face à B1 | témoins : B1 doit être au moins aussi rapide côté réveilleur ; si B2 était plus rapide **et** sans verrou dans le cas mesuré, le design le reconsidère (il ne l'est pas d'après le source) |
@@ -530,6 +551,16 @@ Comment le banc lit chaque règle :
   `src/rules.rs`) plus petite que la marge retenue n'a pas tourné (toutes celles qui n'ont pas
   tourné, quand aucune marge lancée ne tient la règle), la plus petite marge est « non
   mesurée » et la lecture nomme les marges manquantes (`w3_margins_of_the_rule_not_run`).
+- **Q-W1, le budget par forme** (`budget_by_form`, `budget_rule`) : pour chaque forme qui a
+  tourné dans la classe, sur A-repos et A-charge, aux échéances et grilles de la règle : le pire
+  p95, p99 et p99,9 (`worst_p95`, `worst_p99`, `worst_p99_9`, avec la charge et l'échéance qui
+  les donnent), ce qui manque (`missing`), les quatre portes (`p99_at_most_250_us`,
+  `p99_9_at_most_1_ms`, `no_accumulation`, `cpu_at_most_2_percent` sur la grille à la cadence
+  des pas, la plus forte des deux charges) et `holds`. Une échéance ou une grille de la règle qui
+  manque, ou un chiffre inconnu, rend la porte « non mesurée » (`null`), sauf si un chiffre connu
+  la manque déjà. C'est la lecture d'EX-6 voie par voie que demande `002-boucle-d-image` A22.8 :
+  A1 se lit sur W1 en `critical`, A2 sur les W3 en `critical`, A2' sur W5, A4' sur W1 en `fifo`
+  ou `round-robin`. L'essai `the_budget_is_read_on_every_form` la tient.
 - **Q-W3** : la latence p99 lue conducteur endormi, réveilleur inoccupé et occupé ; le coût,
   dans les quatre états, sur la moyenne des 99 % d'appels les moins chers
   (`T3DD_PREP_FRAME_B_KEPT_PERCENT`), moins la moyenne des 99 % de paires d'horloge les
@@ -630,11 +661,12 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_STEPS_PER_SECOND` | `120` | cadence des pas (DEC-116), où Q-W1 lit le coût de W3 (la grille à cette cadence doit être mesurée) | les 120 pas par seconde d'un nouveau jeu (DEC-116) |
 | `T3DD_PREP_FRAME_IMAGES_PER_SECOND` | `120` | images par seconde par lesquelles Q-W7 multiplie le temps de D1 | la demande (Q-W7 : 120 images par seconde) |
 | `T3DD_PREP_FRAME_A_LOADS` | `A-repos,A-charge,A-charge-12` | charges de A | les trois charges de la demande |
-| `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES` | `unset` | classes des threads qui attendent dans la partie A, un thread chacune : `unset`, aucune posée ; `critical`, la plus haute de la plateforme ; `unset,critical`, les deux dans les mêmes lancements, en alternance, lues l'une contre l'autre (« Protocole », Qualité de service ; « Lecture des classes ») ; autre chose que `unset` sans la partie A est refusé | aucune classe posée, sur un thread neuf ; la mesure publiée attendait sur le fil principal ; `unset,critical` est la remesure de Q-W2 |
+| `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES` | `unset` | classes des threads qui attendent dans la partie A, un thread chacune : `unset`, aucune posée ; `critical`, la plus haute de la plateforme ; `fifo` et `round-robin`, la politique POSIX `SCHED_FIFO` ou `SCHED_RR` à sa priorité la plus haute, posée par `thread-priority` et relue (A4', sous Unix seulement) ; plusieurs, dans les mêmes lancements, en alternance ; `critical` est lue contre `unset` (« Protocole », Qualité de service ; « Lecture des classes ») ; autre chose que `unset` sans la partie A est refusé | aucune classe posée, sur un thread neuf ; la mesure publiée attendait sur le fil principal ; `unset,critical` est la remesure de Q-W2 ; `unset,critical,fifo`, la mesure du retard du réveil |
+| `T3DD_PREP_FRAME_A_LOAD_CLASSES` | `unset` | classes des threads de charge de la partie A, prises à tour de rôle (le thread k prend la classe k modulo leur nombre), parmi celles de la ligne précédente ; autre chose que `unset` sans la partie A est refusé | aucune classe posée, comme la mesure publiée ; `critical`, la charge de même classe que le conducteur (« Mesure du retard du réveil ») |
 | `T3DD_PREP_FRAME_TICK_CHANGES` | la valeur de `T3DD_BENCH_CLOCK_STEP_CHANGES` (`1000` par défaut) | changements de l'horloge lus d'affilée, dont la moyenne des changements d'un seul pas donne le pas de l'horloge (`clock_step_ns` de `bench/shared`), lu au début des parties A, B et D pour la règle du bruit ; de 1 à 1 000 000, les bornes du réglage commun : une valeur hors bornes est refusée au départ (statut 2), par son nom | le réglage commun des bancs (`dev.bench.clock_step_changes`), pour que le résultat publie le nombre lu : assez de changements pour voir les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes |
 | `T3DD_PREP_FRAME_A_LOAD_THREADS` | `8` | threads de calcul de `A-charge` | la demande (`A-charge` : 8 threads de calcul) |
 | `T3DD_PREP_FRAME_A_FULL_LOAD_THREADS` | `auto` (`available_parallelism`) | threads de calcul de `A-charge-12` | la demande, « tous les cœurs pris », lue sur la machine au lieu des 12 qu'elle écrit (DEC-105) |
-| `T3DD_PREP_FRAME_A_FORMS` | `W1,W2,W3,W4-default,W4-spin-hint` | formes ; `W3` vaut une forme par marge | les candidates W1 à W4 de la demande |
+| `T3DD_PREP_FRAME_A_FORMS` | `W1,W2,W3,W4-default,W4-spin-hint` | formes ; `W3` vaut une forme par marge ; `W5`, le sémaphore de la bibliothèque de répartition d'Apple, se demande par son nom (refusée hors des systèmes d'Apple) | les candidates W1 à W4 de la demande ; W5 est hors du défaut pour que la commande par défaut reste celle de la mesure publiée |
 | `T3DD_PREP_FRAME_A_MARGINS_US` | `25,50,100,200,500` | marges de W3, en µs | la demande (marges de W3) |
 | `T3DD_PREP_FRAME_A_DEADLINES_NS` | `500000,1000000,4000000,8333333,16666667,33333333,100000000` | échéances relatives, en ns | la demande |
 | `T3DD_PREP_FRAME_A_WAITS` | `1000` | attentes par forme et échéance relative ; au moins 1 000 hors essai ; une série qui en a moins publie son p99,9 à `null` | le plancher du p99,9 (une attente sur mille) ; la demande ne fixe pas de nombre |
@@ -770,11 +802,131 @@ réglage du système n'est à changer.
    mesure (1,2 à 1,6 min estimées, « Durée »), plus le build, la pause de 60 s et l'attente
    d'une machine calme.
 
+## Mesure du retard du réveil (spec 380)
+
+Demandée par la spec 380 (`docs/specs/P1-coeur-du-moteur/380-boucle-d-image-mesure-du-reveil/`)
+pour le lot `frame-attente-mesure` (`002-boucle-d-image` A22.6 à A22.8, `014-decoupage-en-lots.md`).
+Le lot `frame-echeance-au-repos-sure` a vu jusqu'à 100 ms de retard du réveil du conducteur sous
+la charge de threads de même classe que lui.
+
+**Ce que la mesure tranche.** EX-6, lu par le budget de Q-W1, voie par voie, sous macOS : retard
+p99 ≤ 250 µs et p99,9 ≤ 1 ms, sans dérive, pour toute échéance de 1 à 33 ms, pour au plus 2 %
+d'un cœur à 120 Hz (`budget_by_form`). La voie qui tient le budget au moindre coût devient le
+défaut (lot `frame-attente-precise`). Aucune voie ne le tient : la question va au mainteneur,
+avec les chiffres de chaque voie et leur coût. Le banc donne les chiffres ; il ne choisit pas.
+
+**Ce que le banc mesure.** Le retard du réveil : `Instant::now()` au retour de l'attente, moins
+l'instant voulu (« Métriques », `lateness_ns`). Pour chaque série : médiane (`p50`), écart
+interquartile (`iqr`), `p95`, `p99`, `p99_9`, maximum (`max`), moyenne, et les échantillons bruts
+dans le dossier brut. Sur les grilles, l'instant voulu est `t0 + n · pas`, calculé depuis n : un
+réveil en retard ne décale pas l'échéance suivante, et la dérive se lit (« Charge »).
+
+| Voie (A22.7) | Classe du thread qui attend | Forme |
+|--------------|-----------------------------|-------|
+| A1 | `critical` | W1 (`park_timeout`) |
+| A2 | `critical` | W3-25, W3-50, W3-100, W3-200, W3-500 |
+| A2' | `critical` (et `unset`, `fifo`) | W5 (sémaphore de `dispatch2`) |
+| A4' | `fifo` (`SCHED_FIFO`, priorité la plus haute) | W1, W3, W5 |
+| témoin | `unset` (aucune classe : celle d'un thread neuf) | W1, W3, W5 |
+
+| Charge | Commande 1 | Commande 2 |
+|--------|------------|------------|
+| `A-repos` | rien à côté | rien à côté |
+| `A-charge` | 8 threads de calcul sans classe | 8 threads de calcul en `critical` |
+| `A-charge-12` | autant de threads que la machine en exécute à la fois, sans classe | les mêmes, en `critical` |
+
+La commande 2 donne la charge de threads de même classe que le conducteur en `critical`. Pour le
+thread `unset`, c'est une charge de classe plus haute ; pour le thread `fifo`, une charge d'une
+autre politique. Les deux commandes rejouent A-repos : la règle de Q-W1 le lit dans chaque
+résultat.
+
+**Commandes.** Deux, l'une après l'autre, depuis la racine du dépôt, sur un commit, l'arbre
+propre, depuis un terminal au premier plan, la machine au calme, sans commit pendant qu'elles
+tournent (DEC-124). `bench/shared/` attend le calme, et le résultat dit si la machine l'était.
+
+```
+T3DD_PREP_FRAME_PARTS=A \
+T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical,fifo \
+T3DD_PREP_FRAME_A_FORMS=W1,W3,W5 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 \
+T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,4000000,8333333,16666667,33333333 \
+T3DD_PREP_FRAME_A_GRID_SECONDS=30 \
+  cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
+
+T3DD_PREP_FRAME_PARTS=A \
+T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical,fifo \
+T3DD_PREP_FRAME_A_LOAD_CLASSES=critical \
+T3DD_PREP_FRAME_A_FORMS=W1,W3,W5 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 \
+T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,4000000,8333333,16666667,33333333 \
+T3DD_PREP_FRAME_A_GRID_SECONDS=30 \
+  cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
+```
+
+**Résultats.** `bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo.json` (commande 1) et
+`bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo-charge-critical.json` (commande 2),
+noms posés par « Format du résultat ». La mesure publiée (`prep-frame-attente.json`) reste
+intacte.
+
+**Durée, estimée, pas mesurée.** Par commande : 7 formes × 3 classes = 21 séries par échéance.
+Aux échéances relatives, 1 000 attentes de 1 + 4 + 8,3 + 16,7 + 33,3 ms font 63 s, plus un quart
+de retard au plus : environ 80 s par série, 28 min par charge. Sur les grilles, 4 cadences × 30 s
+× 21 séries font 42 min par charge. Trois charges : **environ 3 h 30 par commande**, plus le
+build (une minute environ), la pause de 60 s et l'attente du calme. Les deux commandes :
+**environ 7 h**, une série de nuit (`014-decoupage-en-lots.md`).
+
+**Réglages qui diffèrent du défaut, et pourquoi.**
+
+| Réglage | Valeur de la mesure | Défaut | Pourquoi |
+|---------|---------------------|--------|----------|
+| `T3DD_PREP_FRAME_PARTS` | `A` | `A,B,C,D` | seule la partie A mesure le retard d'une attente |
+| `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES` | `unset,critical,fifo` | `unset` | A1 et A2 en `critical`, A4' en `fifo`, `unset` en témoin, dans les mêmes lancements |
+| `T3DD_PREP_FRAME_A_LOAD_CLASSES` | `unset`, puis `critical` | `unset` | la charge de threads de même classe que le conducteur |
+| `T3DD_PREP_FRAME_A_FORMS` | `W1,W3,W5` | `W1,W2,W3,W4-default,W4-spin-hint` | les voies de A22.7 ; W2 et W4 sont des témoins déjà publiés, qu'aucun autre thread ne peut réveiller |
+| `T3DD_PREP_FRAME_A_DEADLINES_NS` | les cinq de la règle, de 1 à 33,3 ms | aussi 0,5 et 100 ms | 0,5 et 100 ms sont hors de la fenêtre de la règle |
+| `T3DD_PREP_FRAME_A_GRID_SECONDS` | `30` | `60` | une grille de 30 s fait encore 1 800 attentes à 60 Hz, assez pour le p99,9 ; 60 s doublerait les 42 min de grilles par charge |
+
+**Ce que la mesure ne mesure pas, et pourquoi.**
+
+- **10⁵ attentes par série** (A22.7) : la mesure en fait 1 000 par échéance relative, et de 1 800
+  à 7 200 par grille. 10⁵ attentes à chacune des cinq échéances (13 ms en moyenne), pour 21 séries et
+  trois charges, prennent environ 4,6 jours par commande. Le p99,9 demande 1 000 attentes au moins ; à 1 000, il tient
+  presque sur le plus long échantillon. Le maximum est publié à côté.
+- **L'énergie par image** (B8) : elle se lit par `powermetrics`, qui demande les droits
+  d'administrateur. Le banc ne les prend pas. La part d'un cœur du thread qui attend est publiée
+  (`cpu_share_of_a_core`).
+- **A3** (minuterie stricte de la bibliothèque de répartition) et **A4** (politique de thread à
+  contrainte de temps d'Apple) : elles demandent un `unsafe`. Elles passent au banc seulement par
+  la crate-frontière du lot `frame-attente-frontiere`, et seulement si A1, A2, A2' et A4' manquent
+  la règle (A22.8).
+- **A5** (le lien d'affichage comme source du réveil) : il tient à la cadence de l'écran, en P2.
+- **`round-robin`** : c'est un réglage, hors des deux commandes. `SCHED_RR` ne diffère de
+  `SCHED_FIFO` qu'entre threads de même priorité qui tournent sans dormir ; le conducteur dort
+  entre deux échéances.
+- **Les autres systèmes** (Windows, Linux, Android) : conçus sans être mesurés ici (DEC-142,
+  DEC-148). Le programme mesuré compile sous Linux (W5 y est refusée) et sous Windows (W5, `fifo`
+  et `round-robin` y sont refusés). Ce qui sera retenu pour macOS ne vaut pas pour eux.
+- **Le code du moteur** (`ParkWaiter`) : le banc mesure les appels de la plateforme. L'essai du
+  moteur (`conductor_wake_within_budget_1_to_33_ms`) appartient au lot `frame-attente-precise`.
+- **Le réveil par un autre thread** dans ces classes (partie B) : la spec 380 ne le demande pas.
+
+**État de l'art de la mesure d'un réveil (DEC-313), lu le 2026-12-21.**
+
+| Source | Ce qu'elle fait | Ce que le banc en prend |
+|--------|-----------------|-------------------------|
+| `cyclictest` (rt-tests), https://man.archlinux.org/man/cyclictest.8.en | un thread par cœur, à une priorité donnée, se réveille sur une minuterie absolue ; il publie le retard minimum, moyen et maximum, et un histogramme | l'instant voulu absolu sur la grille, le maximum publié, la classe du thread posée et relue |
+| traceur `timerlat` de Linux, https://docs.kernel.org/trace/timerlat-tracer.html | le retard du réveil est la différence entre l'heure courante et l'heure absolue où la minuterie devait expirer ; il sépare le retard de l'interruption et celui du thread | la même définition du retard ; la séparation demande un traceur du noyau, absent de macOS sans les droits d'administrateur : non prise |
+| Apple, « Prioritize Work at the Task Level », https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/PrioritizeWorkAtTheTaskLevel.html | le système règle la latence des minuteries d'un thread selon sa classe de qualité de service | la classe de chaque thread, qui attend ou qui charge, posée et relue ; une mesure par classe |
+| Apple, « Minimize Timer Usage », https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/Timers.html | le système regroupe les minuteries dans une marge de tolérance | une raison possible du retard qui grandit avec l'attente ; le banc lit chaque échéance de 1 à 33 ms |
+
+Le banc garde tous les échantillons bruts au lieu d'un histogramme : un histogramme se refait
+depuis eux, l'inverse est faux.
+
 ## Métriques
 
 | Métrique | Unité | Définition exacte |
 |----------|-------|-------------------|
-| `lateness_ns` (A) | ns | `Instant::now()` au retour de la forme − échéance : p50, p90, p99, p99,9, max, moyenne, quartiles ; d'une série vide, chacun `null` (non mesuré), seul `count` à 0 |
+| `lateness_ns` (A) | ns | `Instant::now()` au retour de la forme − échéance : p50, p90, p95, p99, p99,9, max, moyenne, quartiles et écart interquartile (`iqr`) ; d'une série vide, chacun `null` (non mesuré), seul `count` à 0 ; le p95 depuis le lot `frame-attente-mesure` (absent des résultats versés avant) |
+| `load_classes` (A) | nom | par thread de charge : la classe demandée, ce qu'il a lu à sa naissance, posé et relu (comme `conductor_classes`) |
+| `budget_by_form` (A, Q-W1) | oui/non, ns | par classe et par forme : les pires p95, p99 et p99,9, les quatre portes du budget de Q-W1 et `holds` (« Comment le banc lit chaque règle ») |
 | `early_returns`, `earliness_ns` (A) | nombre, ns | appels qui dorment revenus avant l'instant demandé, et de combien ; aucun : `count` 0, ses quantiles, sa moyenne et son max `null` (`bench_runner::quantile`, `bench_runner::mean` ; 0 dans les résultats versés avant le 2026-12-05, et avant la fusion de `lot/P1-outillage-bancs-communs` pour la moyenne et le max) |
 | `under_sampled_for_p99_9` (A) | oui/non | moins de 1 000 attentes : le p99,9 de la série est `null` |
 | `calls` (A) | nombre | appels qui dorment |
@@ -807,7 +959,8 @@ Un seul JSON, `bench/resultats/P1/prep-frame-attente.json` avec les réglages pa
 variante prend un autre nom, pour qu'une remesure n'écrase jamais la mesure publiée (et
 `bench/shared/` refuse d'écrire sur un résultat qui existe) : au nom publié s'ajoutent les
 parties lancées quand ce ne sont pas les quatre (`-a`, `-d`, `-ad`…), puis les classes de la
-partie A quand ce ne sont pas celles par défaut et que la partie A tourne (`-unset-critical`).
+partie A quand ce ne sont pas celles par défaut et que la partie A tourne (`-unset-critical`),
+puis celles de ses threads de charge quand ce ne sont pas celles par défaut (`-charge-critical`).
 Ainsi `bench/resultats/P1/prep-frame-attente-a-unset-critical.json` pour la partie A seule dans
 les deux classes, `bench/resultats/P1/prep-frame-attente-d.json` pour la partie D seule. Le nom
 ne dit ni les formes ni les charges : deux variantes qui ne diffèrent que par elles se
@@ -969,7 +1122,8 @@ fiche de la demande fixe 60 s.
 
 ## Ce que le banc ne couvre pas de la demande
 
-Rien de la liste de la demande ne manque. Écarts de lecture, dits plus haut :
+Rien de la liste de la demande ne manque. Ce que la mesure du retard du réveil ne couvre pas de
+`002-boucle-d-image` A22.7 : « Mesure du retard du réveil ». Écarts de lecture, dits plus haut :
 
 - **D1 à 144 octets** par entité, comme la demande, et non 152 comme le §3.9 du design.
 - **« Réveilleur chargé »** lu comme « le thread qui réveille calcule entre deux réveils », et
@@ -992,7 +1146,12 @@ Le contrôle refuse le suffixe `_unchecked` et prend `&'static mut` pour un `sta
 forme n'en a eu besoin : le seul `static` du banc (les compteurs du processus qui dort, partie
 C) est un `static` d'atomiques, sans `mut`. Aucun `unsafe` chez nous, aucune forme n'en
 demandait : celles qui en demanderaient (attente absolue du noyau, politique « à contrainte de
-temps ») sont hors du banc, comme la demande le dit (DEC-083). La classe de qualité de service
+temps ») sont hors du banc, comme la demande le dit (DEC-083). Depuis le lot
+`frame-attente-mesure`, les politiques `fifo` et `round-robin` sont posées et relues par
+`thread-priority`, et W5 attend par `dispatch2` : deux interfaces sûres, aucun `unsafe` chez nous
+(l'`unsafe` est dans ces deux bibliothèques). Le sémaphore de W5 vit dans une variable propre au
+thread qui attend (`thread_local!`), faite à sa première attente, hors des attentes chronométrées.
+La classe de qualité de service
 de la remesure est posée par `gdt-cpus` et relue par `objc2-foundation`, deux interfaces sûres :
 aucun `unsafe` chez nous (le chemin de `bench/prep-ecs/loops/src/class.rs`). Les threads qui
 attendent reçoivent leur travail par des canaux de la bibliothèque standard, hors des attentes

@@ -15,7 +15,7 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 | `prep-memoire` | `core.md` | `resultats/P1/prep-memoire.json` |
 | `prep-ecs` | `ecs.md` | `resultats/P1/prep-ecs.json` |
 | `prep-ordonnanceur` | `ordonnanceur.md` | `resultats/P1/prep-ordonnanceur.json`, `prep-ordonnanceur-basse-consommation.json` |
-| `prep-frame-attente` | `frame.md` | `resultats/P1/prep-frame-attente.json` |
+| `prep-frame-attente` | `frame.md` ; spec 380, le retard du réveil | `resultats/P1/prep-frame-attente.json`, `prep-frame-attente-d.json` ; spec 380 : écrit, pas encore mesuré (`prep-frame-attente-a-unset-critical-fifo.json` et `prep-frame-attente-a-unset-critical-fifo-charge-critical.json` à venir) |
 | `prep-commandes-compilation` | `commandes.md` | `resultats/P1/prep-commandes-compilation.json` |
 | `prep-commandes-mcp-liste` | `commandes.md` | `resultats/P1/prep-commandes-mcp-liste.json` |
 | `prep-commandes-reveil` | `commandes.md` | `resultats/P1/prep-commandes-reveil.json` |
