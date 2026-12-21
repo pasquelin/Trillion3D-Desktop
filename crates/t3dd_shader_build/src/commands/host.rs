@@ -5,13 +5,13 @@ use core::num::NonZeroU32;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use t3dd_base::ErrorCode;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::{JobId, Registry, ServiceWaker};
+use t3dd_reflect::Reflect;
 use t3dd_shader_package::format::PackageApi;
 use t3dd_shader_package::{PACKAGE_EXTENSION, PackageBytes, read_package};
 
@@ -88,10 +88,11 @@ impl BuildHost {
             .is_ok()
     }
 
-    /// Gives the commands the settings a lot changed.
-    pub fn follow_settings(settings: BuildSettings) {
+    /// Gives the commands the values a lot changed of one set of
+    /// [`SETTING_SETS`](crate::settings::SETTING_SETS).
+    pub fn follow(values: &dyn Reflect) {
         if let Some(serving) = SERVING.get() {
-            *serving.settings.locked() = settings;
+            serving.settings.locked().take(values);
         }
     }
 }
@@ -389,21 +390,18 @@ fn axes_in(path: &Path) -> Option<BTreeMap<String, Vec<String>>> {
     Some(recipes.collect())
 }
 
-/// What a compiler that ends does for the job of a command: it says so, then takes the job again.
+/// What a compiler that ends does for the job of a command: it wakes it. A wake that comes while
+/// a step runs, or while the job goes to sleep, takes it again: the registry keeps it.
 pub(super) struct JobWaker {
     pub(super) registry: Weak<Registry>,
     pub(super) job: JobId,
-    /// Raised before the job is taken again: a step that runs meanwhile reads it before it asks to
-    /// sleep.
-    pub(super) woken: Arc<AtomicBool>,
 }
 
 impl ServiceWaker for JobWaker {
     fn wake(&self) {
-        self.woken.store(true, Ordering::SeqCst);
         if let Some(registry) = self.registry.upgrade() {
-            // A job that ended meanwhile has nothing to be told.
-            let _taken = registry.resume_job(self.job).is_ok();
+            // A job that runs, or that ended meanwhile, is not asleep.
+            let _asleep = registry.wake_job(self.job);
         }
     }
 }

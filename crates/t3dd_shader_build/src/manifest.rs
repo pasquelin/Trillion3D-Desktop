@@ -40,12 +40,12 @@ use toml_edit::{Document, Item, TableLike, Value};
 
 use crate::BuildError;
 use crate::codes::{MANIFEST_INVALID, SOURCE_MISSING};
+use crate::math::MATH_MODES;
 
 /// Fixed (structure): the folder of the shaders of a crate, under the folder of the crate.
 pub const SHADERS_FOLDER: &str = "shaders";
 
-/// Fixed (structure): the manifest, in [`SHADERS_FOLDER`].
-pub const MANIFEST_FILE: &str = "manifest.toml";
+pub use crate::math::{MANIFEST_FILE, MathMode};
 
 /// Fixed (structure): the Rust text generated from the manifest, under the folder of the crate.
 pub const GENERATED_FILE: &str = "src/shaders/generated.rs";
@@ -69,18 +69,6 @@ pub struct StructureDecl {
     pub samplers: Vec<String>,
     /// Its line in the manifest.
     pub line: u32,
-}
-
-/// How the compiler reckons the real numbers of an entry point.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-pub enum MathMode {
-    /// It may order the operations otherwise and take every number for a finite one.
-    #[default]
-    Fast,
-    /// Each operation as it is written, in its order: what a difference of two large numbers
-    /// asks. The word `precise` of a source does not say it: the compiler of Metal reads the mode
-    /// of the whole library alone.
-    Precise,
 }
 
 /// An entry point of a recipe.
@@ -518,8 +506,6 @@ const SORTS: &[(&str, PipelineSortRecord)] = &[
     ("compute", PipelineSortRecord::Compute),
     ("tile", PipelineSortRecord::Tile),
 ];
-
-const MATH_MODES: &[(&str, MathMode)] = &[("fast", MathMode::Fast), ("precise", MathMode::Precise)];
 
 const AXIS_KINDS: &[(&str, AxisKindRecord)] = &[
     ("program", AxisKindRecord::Program),

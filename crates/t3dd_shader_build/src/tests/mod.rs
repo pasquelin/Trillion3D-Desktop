@@ -165,20 +165,12 @@ fn the_precise_mode_reaches_the_compiler_of_metal() -> Outcome {
         computation("").replace("name = \"fill\" }", "name = \"fill\", math = \"precise\" }");
     let precise = manifest(&said)?;
     assert_eq!(precise.recipes[0].entries[0].math, MathMode::Precise);
-    assert_eq!(
-        metal_chain::slangc_math(MathMode::Precise),
-        ["-fp-mode", "precise"]
-    );
-    assert!(metal_chain::slangc_math(MathMode::Fast).is_empty());
+    assert_eq!(MathMode::Precise.slangc_args(), ["-fp-mode", "precise"]);
+    assert!(MathMode::Fast.slangc_args().is_empty());
     for route in MetalRoute::ALL {
         for math in [MathMode::Fast, MathMode::Precise] {
             let slangc: Vec<Argument> = metal_chain::texts(["fill.slang"])
-                .chain(
-                    metal_chain::slangc_math(math)
-                        .iter()
-                        .copied()
-                        .map(Argument::from),
-                )
+                .chain(math.slangc_args().iter().copied().map(Argument::from))
                 .collect();
             let commands = metal_chain::commands(
                 route,

@@ -39,6 +39,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use t3dd_collections::ContentHash;
 use t3dd_gpu_words::{SealWritten, write_seal_table};
 use t3dd_shader_build::closure::{BINDING_FOLDER, Closure};
+use t3dd_shader_build::math::MathMode;
 use t3dd_shader_build::signing::{
     self, KeyPair, PublicKey, Signature, SigningError, public_key_text, sign,
 };
@@ -240,6 +241,8 @@ struct Source {
     hash: ContentHash,
     /// The capabilities its head says it needs.
     needs: Vec<String>,
+    /// How its real numbers are reckoned, as the manifest beside it asks.
+    math: MathMode,
 }
 
 /// One entry of the signed table: the hash of an artifact and the capabilities it needs.
@@ -434,6 +437,7 @@ fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
             let needs = needs_of(&shown, &String::from_utf8_lossy(&bytes))?;
             Ok(Source {
                 hash: source_hash(root, &shown)?,
+                math: math_of(&path)?,
                 shown,
                 path,
                 stem,
@@ -465,11 +469,12 @@ fn table_bytes(entries: &[TableEntry]) -> Result<Vec<u8>> {
 }
 
 /// The record of what makes the package: the version of `slangc`, the public key, each source
-/// and the BLAKE3 hash of its bytes.
+/// with the BLAKE3 hash of its text and the options its mode asks.
 fn record_of(version: &str, trust_key: &str, sources: &[Source]) -> String {
     let mut record = format!("{RECORD_FORMAT}\nslangc {version}\ntrust_key {trust_key}\n");
     for source in sources {
-        record.push_str(&format!("source {} {}\n", source.shown, source.hash));
+        let math = source.math.slangc_args().join(" ");
+        record.push_str(&format!("source {} {} {math}\n", source.shown, source.hash));
     }
     record
 }
@@ -555,6 +560,7 @@ fn compile(
     let mut command = Command::new(slangc);
     command
         .arg(&source.path)
+        .args(source.math.slangc_args())
         .args(SLANGC_TARGET)
         .arg(SLANGC_OUTPUT_OPTION)
         .arg(artifact)
@@ -617,12 +623,19 @@ fn source_hash(root: &Path, shown: &str) -> Result<ContentHash> {
         .map_err(|error| failed(error.to_string()))
 }
 
-/// Refuses a source whose text, or that of a file it takes in, changed since `sources` was read: what `slangc` compiled may be
-/// another text than the one whose hash and needs the package would say, and the next seal would
-/// take that package for the old text.
+/// How the real numbers of the source `path` are reckoned, as the manifest beside it asks.
+fn math_of(path: &Path) -> Result<MathMode> {
+    MathMode::asked_beside(path).map_err(|error| failed(error.to_string()))
+}
+
+/// Refuses a source whose text, that of a file it takes in or whose mode changed since `sources`
+/// was read: what `slangc` compiled may be another text than the one whose hash and needs the
+/// package would say, and the next seal would take that package for the old text.
 fn refuse_changed_sources(root: &Path, sources: &[Source]) -> std::result::Result<(), SealError> {
     for source in sources {
-        if source_hash(root, &source.shown).map_err(SealError::Sources)? != source.hash {
+        let changed = source_hash(root, &source.shown).map_err(SealError::Sources)? != source.hash
+            || math_of(&source.path).map_err(SealError::Sources)? != source.math;
+        if changed {
             return Err(SealError::Sources(failed(format!(
                 "{} changed while it was compiled: seal again",
                 source.shown
@@ -1378,6 +1391,71 @@ mod tests {
         let said = std::fs::read_to_string(tools.path().join("runs"))?;
         let folder_given = format!("-I {}", root.join(super::BINDING_FOLDER).display());
         assert_eq!(said.lines().collect::<Vec<_>>(), [&*folder_given; 2]);
+        Ok(())
+    }
+
+    /// The manifest beside a source asks how its real numbers are reckoned: the compiler is told,
+    /// and a manifest that changes makes the package again; the sources it does not ask it of stay
+    /// in the fast mode. Faults: the tests of a precise shader run on another program than the one
+    /// the engine ships; a package of the fast mode kept once the manifest asks the precise one.
+    #[cfg(unix)]
+    #[test]
+    fn the_mode_a_manifest_asks_reaches_the_compiler() -> Outcome {
+        let folder = TestFolder::new("seal-math");
+        let root = folder.path().join("repository");
+        let shaders = root.join("one/shaders");
+        for name in ["cull", "show"] {
+            write_file(&shaders.join(format!("{name}.slang")), "// A source.\n");
+        }
+        let manifest = |math: &str| {
+            format!(
+                "[[recipe]]\nname = \"one\"\nentries = [\n    \
+                 {{ stage = \"compute\", source = \"cull.slang\", name = \"cull\"{math} }},\n    \
+                 {{ stage = \"compute\", source = \"show.slang\", name = \"show\" }},\n]\n"
+            )
+        };
+        write_file(&shaders.join("manifest.toml"), &manifest(""));
+        let tools = TemporaryDirectory::create("seal-math-tools");
+        let program = crate::test_support::executable_script(
+            &tools,
+            "slangc",
+            &format!(
+                "if [ \"$1\" = -v ]; then echo 2026.24 >&2; exit 0; fi\n\
+                 echo \"$(basename \"$1\") $2 $3\" >> '{dir}/runs'\n\
+                 source=\"$1\"\nwhile [ \"$1\" != -o ]; do shift; done\ncp \"$source\" \"$2\"\n",
+                dir = tools.path().display()
+            ),
+        )?;
+        let settings = settings_of(&["one/shaders"], &program.to_string_lossy());
+        let data = folder.path().join("data");
+        let told = || -> std::io::Result<Vec<String>> {
+            let runs = tools.path().join("runs");
+            let said = std::fs::read_to_string(&runs)?;
+            std::fs::remove_file(&runs)?;
+            let mut told: Vec<String> = said.lines().map(str::to_owned).collect();
+            told.sort();
+            Ok(told)
+        };
+        assert!(passed(sealed(&root, &settings, &data, false), "the first").resealed);
+        assert_eq!(
+            told()?,
+            ["cull.slang -target metallib", "show.slang -target metallib"]
+        );
+        write_file(
+            &shaders.join("manifest.toml"),
+            &manifest(", math = \"precise\""),
+        );
+        assert!(passed(sealed(&root, &settings, &data, false), "the second").resealed);
+        assert_eq!(
+            told()?,
+            ["cull.slang -fp-mode precise", "show.slang -target metallib"]
+        );
+        assert!(!passed(sealed(&root, &settings, &data, false), "the third").resealed);
+        write_file(
+            &shaders.join("manifest.toml"),
+            &manifest(", math = \"exact\""),
+        );
+        assert!(sealed(&root, &settings, &data, false).is_err());
         Ok(())
     }
 

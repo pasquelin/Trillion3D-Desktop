@@ -3,8 +3,6 @@
 
 use core::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use t3dd_command::{CommandError, JobCtx};
 use t3dd_process_transport::{
@@ -22,7 +20,6 @@ struct Asking {
     waiting: Vec<(ToolRunId, usize)>,
     rows: Vec<ToolRow>,
     folder: PathBuf,
-    woken: Arc<AtomicBool>,
     ends: Vec<(ToolRunId, ToolRunEnd)>,
 }
 
@@ -41,7 +38,6 @@ fn ask(ctx_job: t3dd_command::JobId) -> Result<Asking, CommandError> {
         .cache()
         .and_then(|cache| cache.work_folder())
         .map_err(|error| refusal(&error))?;
-    let woken = Arc::new(AtomicBool::new(false));
     // Each is asked at once: a program that says its version costs nothing.
     let asked = NonZeroU32::new(t3dd_base::saturated_u32(Tool::ALL.len()));
     let runs = ToolRuns::new(
@@ -49,7 +45,6 @@ fn ask(ctx_job: t3dd_command::JobId) -> Result<Asking, CommandError> {
         Box::new(JobWaker {
             registry: serving.host.registry.clone(),
             job: ctx_job,
-            woken: Arc::clone(&woken),
         }),
     );
     let mut asking = Asking {
@@ -57,7 +52,6 @@ fn ask(ctx_job: t3dd_command::JobId) -> Result<Asking, CommandError> {
         waiting: Vec::new(),
         rows: Vec::new(),
         folder,
-        woken,
         ends: Vec::new(),
     };
     for (rank, tool) in Tool::ALL.into_iter().enumerate() {
@@ -99,7 +93,6 @@ fn ask(ctx_job: t3dd_command::JobId) -> Result<Asking, CommandError> {
 pub(super) fn step(ctx: &mut JobCtx<'_>) -> Result<Option<Vec<ToolRow>>, CommandError> {
     let job = ctx.job();
     let asking = ctx.state(|_| ask(job))?;
-    asking.woken.store(false, Ordering::SeqCst);
     let mut ends = core::mem::take(&mut asking.ends);
     asking.runs.take_ended(&mut ends);
     for (run, end) in ends.drain(..) {
@@ -141,8 +134,6 @@ pub(super) fn step(ctx: &mut JobCtx<'_>) -> Result<Option<Vec<ToolRow>>, Command
         return Ok(Some(asking.rows.clone()));
     }
     // An end that came since the reading above takes the job again at once.
-    if !asking.woken.load(Ordering::SeqCst) {
-        ctx.sleep();
-    }
+    ctx.sleep();
     Ok(None)
 }

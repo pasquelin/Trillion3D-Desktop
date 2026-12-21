@@ -55,9 +55,10 @@ pub(crate) fn package(
             .ok_or_else(|| missing("a program"))
     };
     let mut interfaces: Vec<Interface> = Vec::new();
-    // Each artifact by its content and its interface, with what it needs: two programs of the same
-    // bytes are one artifact, which needs what either says.
-    let mut held: BTreeMap<(ContentHash, u32), (&[u8], Vec<&str>)> = BTreeMap::new();
+    /// Each artifact by its content and its interface, with what it needs: two programs of the
+    /// same bytes are one artifact, which needs what either says.
+    type Held<'a> = BTreeMap<(ContentHash, u32), (&'a [u8], Vec<&'a str>)>;
+    let mut held = Held::new();
     let mut interface_ranks = Vec::with_capacity(uses.len());
     for used in uses {
         let source = sources

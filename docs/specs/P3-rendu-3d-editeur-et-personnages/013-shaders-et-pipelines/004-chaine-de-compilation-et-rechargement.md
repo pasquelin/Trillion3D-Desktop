@@ -275,6 +275,6 @@ Chaque règle porte un identifiant stable `Rk.n`, cité par les autres parties.
 
 **R6.7** **La clé d'un travail** porte : le texte de la source et de tout ce qu'elle inclut, les outils et leur version, les arguments sans chemin de la machine. Un `slangc` d'une autre version que `shader_build.slang_version` est refusé. Un programme de développement garde des chemins absolus pour le débogueur : ses octets ne se comparent pas entre deux arbres.
 
-**R6.8** **Le scellé des essais** (`dev.test_shaders`) donne à `slangc` le dossier de `t3dd_binding.slang`. Son empreinte couvre la source et tout ce qu'elle inclut : un fichier inclus qui change refait le paquet. Il compile toujours en mode `fast`.
+**R6.8** **Le scellé des essais** (`dev.test_shaders`) donne à `slangc` le dossier de `t3dd_binding.slang`. Son empreinte couvre la source et tout ce qu'elle inclut : un fichier inclus qui change refait le paquet. Il suit le mode que le `manifest.toml` posé à côté de la source demande : une seule entrée `precise` rend toute la source `precise`. Sans manifeste, le mode est `fast`. Le mode entre dans l'empreinte du paquet.
 
 **R6.9** **Dépendances de `t3dd_shader_build`** (§10) : `toml_edit` lit les manifestes, `t3dd_gpu` juge le nom d'une capacité, `t3dd_user_folders` donne le dossier du cache et celui de la clé. Les trois sont déjà dans l'espace de travail.

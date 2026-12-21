@@ -40,10 +40,11 @@ compile = [
     "dep:toml_edit",
     "t3dd_process_transport/runs",
 ]
-# The machine key, the signature, the reading of `// t3dd-needs:`, the search of `slangc` and the
+# The machine key, the signature, the reading of `// t3dd-needs:` and of the mode of the real
+# numbers a manifest asks, the search of `slangc` and the
 # reading of its version (§3.11): no process launched, no GPU layer. The tool `t3dd`, the service of
 # the reloading and the tooling take it; never the editor, whose process never holds the key.
-signing = ["dep:ed25519-compact", "dep:t3dd_user_folders"]
+signing = ["dep:ed25519-compact", "dep:t3dd_user_folders", "dep:toml_edit"]
 
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }

@@ -3,7 +3,7 @@
 //! §9), each declared once. A rule the text calls `auto`, "rule of the profile" or "empty" is an
 //! empty value.
 
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{SettingSetDecl, Settings};
 
 use crate::request::Optimization;
@@ -262,6 +262,39 @@ pub struct BuildSettings {
     pub key: KeySettings,
     /// `shader_build.max_processes`, `shader_build.slang_version`.
     pub build: ShaderBuildSettings,
+}
+
+impl BuildSettings {
+    /// The settings a host resolved: `resolved` gives the values of each set of [`SETTING_SETS`];
+    /// one it does not carry keeps its defaults.
+    pub fn read<'a>(
+        mut resolved: impl FnMut(&'static SettingSetDecl) -> Option<&'a dyn Reflect>,
+    ) -> Self {
+        let mut read = Self::default();
+        for set in SETTING_SETS {
+            if let Some(values) = resolved(set) {
+                read.take(values);
+            }
+        }
+        read
+    }
+
+    /// Takes the values of one set of [`SETTING_SETS`]; values of another type change nothing.
+    pub(crate) fn take(&mut self, values: &dyn Reflect) {
+        fn into<T: Reflect + Clone>(place: &mut T, values: &dyn Reflect) {
+            if let Some(values) = value_as::<T>(values) {
+                values.clone_into(place);
+            }
+        }
+        into(&mut self.language, values);
+        into(&mut self.budget, values);
+        into(&mut self.compile, values);
+        into(&mut self.job_cache, values);
+        into(&mut self.job, values);
+        into(&mut self.tools, values);
+        into(&mut self.key, values);
+        into(&mut self.build, values);
+    }
 }
 
 impl LanguageSettings {

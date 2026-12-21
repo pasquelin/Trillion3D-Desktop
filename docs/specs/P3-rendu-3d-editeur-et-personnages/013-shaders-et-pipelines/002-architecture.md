@@ -343,3 +343,5 @@ Chaque règle porte un identifiant stable `Rk.n`, cité par les autres parties.
 **R6.4** **La variante à branchements** (§3.5) est comptée comme une valeur de plus des axes : ses programmes lisent la valeur dans les données poussées, au lieu d'une constante écrite à la compilation.
 
 **R6.5** **Les capacités refusées** (§3.4). Une capacité de SPIR-V qui dépend d'une option de Vulkan est refusée par son numéro, tant qu'aucun chemin du moteur ne la nomme. `Int64` a son chemin, `shader_int64`. `Int16` n'en a pas encore.
+
+**R6.14** **Les structures compilées dans le jeu** (§3.7) viennent des recettes déclarées. `ShaderSystem::declare` note l'empreinte de chaque structure que la recette lit, même si aucun paquet ne tient encore la recette. Un paquet lu ensuite se compare à ces empreintes à son chargement. Aucune liste écrite à la main n'existe : `t3dd_shader` est sous les crates qui portent ces structures.

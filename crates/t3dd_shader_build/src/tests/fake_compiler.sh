@@ -37,7 +37,8 @@ done
 echo "$said" >>launches.log
 case "$entry" in
 crash)
-    echo "crash.slang(3): error 30015: undefined identifier" >&2
+    # As slangc 2026.24 says it.
+    printf 'error[E30015]: undefined identifier\n --> crash.slang:3:20\n' >&2
     kill -KILL $$
     ;;
 hang)

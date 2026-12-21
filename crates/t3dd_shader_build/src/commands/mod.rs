@@ -13,7 +13,6 @@ mod status;
 mod views;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{
@@ -57,15 +56,13 @@ fn announce<const N: usize>(registry: &Registry, topic: &str, fields: [u64; N]) 
 
 /// The number of a job as an event says it.
 fn job_word(job: JobId) -> u64 {
-    let raw = job.raw();
-    t3dd_base::word_of_halves(raw.index(), raw.generation())
+    job.raw().to_word()
 }
 
 /// A build a command runs: the build, then what it made, kept while its files are written.
 struct Running {
     serving: &'static Serving,
     job: BuildJob,
-    woken: Arc<AtomicBool>,
     made: Option<Arc<BuildReport>>,
 }
 
@@ -95,22 +92,19 @@ fn step(
         let serving = serving().map_err(|error| refusal(&error))?;
         let request = request(serving)?;
         serving.begin(id).map_err(|error| refusal(&error))?;
-        let woken = Arc::new(AtomicBool::new(false));
         let waker = JobWaker {
             registry: serving.host.registry.clone(),
             job: id,
-            woken: Arc::clone(&woken),
         };
         match BuildJob::start(&request, Box::new(waker)) {
             Ok(job) => Ok(Running {
                 serving,
                 job,
-                woken,
                 made: None,
             }),
             Err(error) => {
                 serving.end();
-                tell(FAILED);
+                tell(FAILED_TOPIC);
                 Err(refusal(&error))
             }
         }
@@ -118,27 +112,23 @@ fn step(
     if let Some(made) = &running.made {
         return Ok(Some(Arc::clone(made)));
     }
-    running.woken.store(false, Ordering::SeqCst);
     let progress = running.job.advance();
     let counts = running.job.counts();
     running.serving.progressed(counts);
     match progress {
         BuildProgress::Running { done, total } => {
-            // An end that came since the reading above takes the job again at once.
-            let woken = running.woken.load(Ordering::SeqCst);
             let permille = u64::from(done) * 1_000 / u64::from(total.max(1));
             ctx.progress(u32::try_from(permille).unwrap_or(1_000), 0);
-            if !woken {
-                ctx.sleep();
-            }
+            // An end that came since the reading above takes the job again at once.
+            ctx.sleep();
             Ok(None)
         }
         BuildProgress::Finished(report) => {
             for _late in report.timed_out() {
-                tell(JOB_TIMED_OUT);
+                tell(TIMED_OUT_TOPIC);
             }
             if !report.failures.is_empty() {
-                tell(FAILED);
+                tell(FAILED_TOPIC);
                 return Err(refusal_text(COMPILE_FAILED, &failures_text(&report)));
             }
             let report = Arc::new(report);
@@ -146,16 +136,16 @@ fn step(
             Ok(Some(report))
         }
         BuildProgress::Failed(error) => {
-            tell(FAILED);
+            tell(FAILED_TOPIC);
             Err(refusal(&error))
         }
     }
 }
 
 /// Fixed (format): the topics of the build.
-const FINISHED: &str = "shader_build.finished";
-const FAILED: &str = "shader_build.failed";
-const JOB_TIMED_OUT: &str = "shader_build.job_timed_out";
+const FINISHED_TOPIC: &str = "shader_build.finished";
+const FAILED_TOPIC: &str = "shader_build.failed";
+const TIMED_OUT_TOPIC: &str = "shader_build.job_timed_out";
 
 /// Every failure of `report`, one per line.
 fn failures_text(report: &BuildReport) -> String {
@@ -348,11 +338,12 @@ pub mod shader_build {
 
     use super::{
         AxisRow, BuildGoal, BuildProfile, BuildResult, CHECK_FAILED, CacheFreed, CacheStatus,
-        CheckResult, ExportArgs, ExportedFile, ExportedFiles, FAILED, FILE_EXISTS, FINISHED,
-        GenerateArgs, GeneratedFiles, PackageRow, RunArgs, SourceList, SourceRow, StatusResult,
-        UNKNOWN_VARIANT, VariantList, VariantsArgs, announce, axis_costs, blocked_rows, bytes_of,
-        findings, job_word, path_of_entry, profile_of, project_path, refusal, refusal_text,
-        run_request, serving, source_rows, step, trim, variant_of, write_files,
+        CheckResult, ExportArgs, ExportedFile, ExportedFiles, FAILED_TOPIC, FILE_EXISTS,
+        FINISHED_TOPIC, GenerateArgs, GeneratedFiles, PackageRow, RunArgs, SourceList, SourceRow,
+        StatusResult, UNKNOWN_VARIANT, VariantList, VariantsArgs, announce, axis_costs,
+        blocked_rows, bytes_of, findings, job_word, path_of_entry, profile_of, project_path,
+        refusal, refusal_text, run_request, serving, source_rows, step, trim, variant_of,
+        write_files,
     };
     use crate::commands::host::package_file;
     use crate::commands::status;
@@ -411,7 +402,7 @@ pub mod shader_build {
         }
         announce(
             ctx.registry(),
-            FINISHED,
+            FINISHED_TOPIC,
             [
                 job_word(ctx.job()),
                 bytes_of(report.packages.len()),
@@ -468,7 +459,7 @@ pub mod shader_build {
         if let Some(running) = serving.running() {
             let registry = ctx.site().registry();
             if registry.cancel_job(running.job)? {
-                announce(registry, FAILED, [job_word(running.job)]);
+                announce(registry, FAILED_TOPIC, [job_word(running.job)]);
             }
         }
         Ok(NoResult::default())

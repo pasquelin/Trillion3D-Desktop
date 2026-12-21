@@ -877,7 +877,10 @@ impl BuildJob {
             program.entry.stage,
         );
         args.extend(
-            metal_chain::slangc_math(program.entry.math)
+            program
+                .entry
+                .math
+                .slangc_args()
                 .iter()
                 .copied()
                 .map(Argument::from),

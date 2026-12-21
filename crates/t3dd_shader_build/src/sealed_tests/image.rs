@@ -3,19 +3,14 @@
 //! §3.9): the same image, within the tolerance of its target. The image is computed into two
 //! buffers, its steps of 8 bits and its reals, read back whole.
 
-use core::time::Duration;
-
-use t3dd_alloc::{MemoryAccount, declare_account};
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, until_within};
+use t3dd_alloc::MemoryAccount;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder};
 use t3dd_collections::{NameId, intern};
-use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device, service_point};
+use t3dd_gpu::conformance::{COPY_TO_COMPUTE, NO_ADAPTER_AT_THE_FLOOR, ServedCard};
 use t3dd_gpu::{
-    AccessMask, BackgroundSubmit, BufferCopy, BufferDesc, BufferId, BufferRange, BufferRef,
-    BufferUsage, DeviceOptions, FixedState, GpuDevice, MemoryKind, PassHeader, PassRecorder,
-    PieceUse, PipelineDesc, PipelineFallbacks, PipelineId, PipelineKind, PipelineReads,
-    PipelineState, PrimitiveKind, QueueRole, RasterState, ReadOutcome, ReadSource, ReadbackRing,
-    ResourceState, SealedArtifact, StageEntry, StageMask, SyncCut, TARGET_SHAPE_COLORS,
-    TargetBlend, TargetShape, ViewDesc, ViewResource, WRITE_ALL,
+    FixedState, PieceUse, PipelineDesc, PipelineFallbacks, PipelineId, PipelineKind, PipelineReads,
+    PipelineState, PrimitiveKind, RasterState, SealedArtifact, StageEntry, TARGET_SHAPE_COLORS,
+    TargetBlend, TargetShape, WRITE_ALL,
 };
 use t3dd_shader_package::read_package;
 
@@ -36,30 +31,12 @@ const WORD_BYTES: u32 = 4;
 const PUSH_BYTES: u32 = 32;
 /// Fixed (test): the words of the reals of a pixel.
 const REALS: u32 = 4;
-/// Fixed (test): the cases of the ring of reading back.
-const READ_SLOTS: u32 = 2;
 /// Fixed (test): the tolerance of a target of 8 bits, in steps (`shader.check.branching_tolerance`).
 const STEPS: u32 = 1;
 /// Fixed (test): the tolerance of a target of reals (`shader.check.branching_tolerance_relative`).
 const RELATIVE: f32 = 1.0 / 1024.0;
 /// Fixed (format): under it, the smallest normal real of 16 bits, a difference is measured as it is.
 const FLOOR: f32 = 1.0 / 16_384.0;
-
-/// The writes of the processor made visible to the computation.
-const COPY_TO_COMPUTE: SyncCut = SyncCut::Stages {
-    before: StageMask::COPY,
-    after: StageMask::COMPUTE,
-    before_access: AccessMask::COPY_WRITE,
-    after_access: AccessMask::SHADER_READ.with(AccessMask::SHADER_WRITE),
-};
-
-/// The writes of the computation made visible to the reading back.
-const COMPUTE_TO_COPY: SyncCut = SyncCut::Stages {
-    before: StageMask::COMPUTE,
-    after: StageMask::COPY,
-    before_access: AccessMask::SHADER_WRITE,
-    after_access: AccessMask::COPY_READ,
-};
 
 /// The pipeline of the computation `entry` of `artifact`, of the block of `paint.slang`.
 pub(super) fn computation(
@@ -101,199 +78,56 @@ struct Image {
     reals: Vec<f32>,
 }
 
-/// Waits until `done`, a service point of `device` before each look.
-fn served(device: &GpuDevice, what: &str, done: &mut dyn FnMut() -> bool) {
-    let came = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
-        let _served = service_point(device);
-        done()
-    });
-    assert!(came, "{what}");
+/// A device of Metal, for the images; `None`, said "skipped", without an adapter at the floor.
+fn open_card() -> Outcome<Option<ServedCard>> {
+    let bytes = PIXELS * REALS * WORD_BYTES;
+    let realization = &t3dd_gpu_metal::REALIZATION;
+    let card = ServedCard::open(realization, "test.shader_build", bytes, TEST_WAIT_LIMIT)?;
+    if card.is_none() {
+        eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
+    }
+    Ok(card)
 }
 
-/// A device of Metal with its ring of reading back.
-struct Card {
-    device: GpuDevice,
-    ring: ReadbackRing,
-    account: MemoryAccount,
-}
-
-impl Card {
-    /// `None`, said "skipped", without an adapter at the floor.
-    fn open() -> Outcome<Option<Self>> {
-        let opened = open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default())?;
-        let Some(device) = opened else {
-            eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
-            return Ok(None);
-        };
-        let bytes = PIXELS * REALS * WORD_BYTES;
-        let ring = device.create_readback_ring(READ_SLOTS, u64::from(bytes))?;
-        served(&device, "the rings are made", &mut || {
-            device.upload_ring().background_regions() > 0 && ring.is_ready(&device)
-        });
-        let account = declare_account("test.shader_build").map_err(|error| format!("{error:?}"))?;
-        Ok(Some(Self {
-            device,
-            ring,
-            account,
-        }))
-    }
-
-    /// A buffer of `words` words, resident, and its rank in the table of the resources.
-    fn buffer(&self, words: u32) -> Outcome<(BufferId, u32)> {
-        let device = &self.device;
-        let desc = BufferDesc {
-            bytes: u64::from(words * WORD_BYTES),
-            kind: MemoryKind::Device,
-            usage: BufferUsage::SHADER_READ
-                .with(BufferUsage::SHADER_WRITE)
-                .with(BufferUsage::COPY_SOURCE)
-                .with(BufferUsage::COPY_DESTINATION),
-            account: self.account,
-            name: intern("trial").map_err(|error| format!("{error:?}"))?,
-        };
-        let buffer = device.create_buffer(&desc, None)?;
-        served(device, "the buffer is resident", &mut || {
-            device.buffer_state(buffer) == ResourceState::Ready
-        });
-        let view = ViewDesc {
-            resource: ViewResource::Buffer(buffer),
-            writable: true,
-        };
-        let mut rank = None;
-        served(device, "the view is made", &mut || {
-            rank = device.create_view(&view).ok().map(|view| view.index());
-            rank.is_some()
-        });
-        Ok((buffer, rank.ok_or("a rank")?.0))
-    }
-
-    /// Submits the pass `record` fills, and waits for the card.
-    fn submit(&self, copies: bool, record: &mut dyn FnMut(&mut PassRecorder<'_>)) -> Outcome {
-        let device = &self.device;
-        let mut lease = None;
-        served(device, "a region of the ring", &mut || {
-            lease = device.begin_background_region().ok();
-            lease.is_some()
-        });
-        let mut lease = lease.ok_or("a region")?;
-        let header = PassHeader::main(1, lease.pass_region());
-        let mut pass = if copies {
-            device.begin_copy(&header)?
-        } else {
-            device.begin_compute(&header)?
-        };
-        record(&mut pass);
-        let tape = pass.finish()?;
-        let submitted =
-            device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut lease))?;
-        let BackgroundSubmit::Submitted(point) = submitted else {
-            return Err("the tape is submitted".into());
-        };
-        drop(lease);
-        served(device, "the card ends", &mut || {
-            device.completed(QueueRole::Main) >= point.value
-        });
-        Ok(())
-    }
-
-    /// Writes `bytes` at the start of `buffer`.
-    fn write(&self, buffer: BufferId, bytes: &[u8]) -> Outcome {
-        let mut refused = None;
-        self.submit(true, &mut |pass| {
-            let uploaded = pass.upload(bytes.len(), &mut |slice| {
-                // The slice holds exactly the bytes asked: the write is never refused.
-                let _written = slice.write(0, bytes);
-            });
-            match uploaded {
-                Ok(from) => pass.copy_buffer(&BufferCopy {
-                    from,
-                    to: buffer,
-                    to_offset: 0,
-                }),
-                Err(error) => refused = Some(error),
-            }
-        })?;
-        refused.map_or(Ok(()), |error| Err(error.into()))
-    }
-
-    /// The first `words` words of `buffer`.
-    fn read(&self, buffer: BufferId, words: u32) -> Outcome<Vec<[u8; 4]>> {
-        let mut asked = None;
-        self.submit(true, &mut |pass| {
-            pass.cuts(&[COMPUTE_TO_COPY]);
-            let from = BufferRange {
-                buffer: BufferRef::Buffer(buffer),
-                offset: 0,
-                bytes: u64::from(words * WORD_BYTES),
-            };
-            asked = Some(pass.read_back(&self.ring, ReadSource::Buffer(from)));
-        })?;
-        let mut ticket = Some(asked.ok_or("a reading back")??);
-        let mut read = Vec::new();
-        let mut failure = None;
-        served(&self.device, "the reading back is taken", &mut || {
-            let Some(waiting) = ticket.take() else {
-                return true;
-            };
-            let outcome = self.ring.try_take(&self.device, waiting, &mut |bytes| {
-                read.extend_from_slice(bytes.as_chunks::<4>().0);
-            });
-            match outcome {
-                Ok(ReadOutcome::NotYet(again)) => {
-                    ticket = Some(again);
-                    false
-                }
-                Ok(ReadOutcome::Ready) => true,
-                Ok(other) => {
-                    failure = Some(format!("{other:?}"));
-                    true
-                }
-                Err(refused) => {
-                    failure = Some(format!("{:?}", refused.error));
-                    true
-                }
-            }
-        });
-        failure.map_or(Ok(read), |failure| Err(failure.into()))
-    }
-
-    /// The image the pipeline computes, the axis given as pushed data too.
-    fn image(&self, pipeline: PipelineId, curve: u32) -> Outcome<Image> {
-        let (steps, steps_rank) = self.buffer(PIXELS)?;
-        let (reals, reals_rank) = self.buffer(PIXELS * REALS)?;
-        // `Tint`: its colour, its strength, then the columns of its matrix.
-        let tint: [f32; 20] = [
-            0.9, 0.4, 0.1, 0.35, //
-            0.8, 0.1, 0.0, 0.0, //
-            0.1, 0.7, 0.2, 0.0, //
-            0.1, 0.2, 0.8, 0.0, //
-            0.02, 0.01, 0.03, 1.0,
-        ];
-        let (tints, tints_rank) = self.buffer(t3dd_base::saturated_u32(tint.len()))?;
-        self.write(tints, &tint.map(f32::to_le_bytes).concat())?;
-        let push = [
-            SIZE[0], SIZE[1], steps_rank, reals_rank, tints_rank, curve, 0, 0,
-        ]
+/// The image the pipeline computes, the axis given as pushed data too.
+fn image(card: &ServedCard, pipeline: PipelineId, curve: u32) -> Outcome<Image> {
+    let steps_bytes = u64::from(PIXELS * WORD_BYTES);
+    let reals_bytes = u64::from(PIXELS * REALS * WORD_BYTES);
+    let (steps, steps_rank) = card.buffer(steps_bytes)?;
+    let (reals, reals_rank) = card.buffer(reals_bytes)?;
+    // `Tint`: its colour, its strength, then the columns of its matrix.
+    let tint = [
+        0.9_f32, 0.4, 0.1, 0.35, //
+        0.8, 0.1, 0.0, 0.0, //
+        0.1, 0.7, 0.2, 0.0, //
+        0.1, 0.2, 0.8, 0.0, //
+        0.02, 0.01, 0.03, 1.0,
+    ]
+    .map(f32::to_le_bytes)
+    .concat();
+    let (tints, tints_rank) = card.buffer(u64::try_from(tint.len())?)?;
+    card.write(tints, &tint)?;
+    let ranks = [steps_rank.0, reals_rank.0, tints_rank.0];
+    let push = [SIZE[0], SIZE[1], ranks[0], ranks[1], ranks[2], curve, 0, 0]
         .map(u32::to_le_bytes)
         .concat();
-        let mut recorded = Ok(());
-        self.submit(false, &mut |pass| {
-            pass.cuts(&[COPY_TO_COMPUTE]);
-            recorded = pass
-                .set_pipeline(pipeline)
-                .and_then(|()| pass.push_data(&push));
-            pass.dispatch([SIZE[0].div_ceil(GROUP), SIZE[1].div_ceil(GROUP), 1]);
-        })?;
-        recorded?;
-        Ok(Image {
-            steps: self.read(steps, PIXELS)?.concat(),
-            reals: self
-                .read(reals, PIXELS * REALS)?
-                .into_iter()
-                .map(f32::from_le_bytes)
-                .collect(),
-        })
-    }
+    card.compute(&mut |pass| {
+        pass.cuts(&[COPY_TO_COMPUTE]);
+        pass.set_pipeline(pipeline)?;
+        pass.push_data(&push)?;
+        pass.dispatch([SIZE[0].div_ceil(GROUP), SIZE[1].div_ceil(GROUP), 1]);
+        Ok(())
+    })?;
+    let read = card.read(reals, reals_bytes)?;
+    Ok(Image {
+        steps: card.read(steps, steps_bytes)?,
+        reals: read
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| f32::from_le_bytes(*word))
+            .collect(),
+    })
 }
 
 /// For each value of the axis `curve`, the image of its specialized variant and that of the variant
@@ -305,11 +139,11 @@ fn images(label: &str) -> Outcome<Option<Vec<[Image; 2]>>> {
     };
     let bytes = package(&request)?;
     let read = read_package(&bytes)?;
-    let Some(card) = Card::open()? else {
+    let Some(card) = open_card()? else {
         return Ok(None);
     };
     let verified = card
-        .device
+        .device()
         .verify_package(read.signed_table(), read.signature())?;
     let recipe = read
         .recipes()
@@ -325,9 +159,9 @@ fn images(label: &str) -> Outcome<Option<Vec<[Image; 2]>>> {
             index,
         };
         let made = card
-            .device
-            .create_pipeline_now(&computation(artifact, entry, card.account));
-        assert_eq!(card.device.pipeline_state(made), PipelineState::Ready);
+            .device()
+            .create_pipeline_now(&computation(artifact, entry, card.account()));
+        assert_eq!(card.device().pipeline_state(made), PipelineState::Ready);
         Ok(made)
     };
     let branching = usize::try_from(recipe.branching.to_native())?;
@@ -343,8 +177,8 @@ fn images(label: &str) -> Outcome<Option<Vec<[Image; 2]>>> {
     for curve in 0..CURVES {
         let specialized = pipeline(usize::try_from(curve)?)?;
         images.push([
-            card.image(specialized, curve)?,
-            card.image(with_branches, curve)?,
+            image(&card, specialized, curve)?,
+            image(&card, with_branches, curve)?,
         ]);
     }
     Ok(Some(images))

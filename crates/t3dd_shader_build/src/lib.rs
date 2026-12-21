@@ -34,6 +34,8 @@ mod job;
 mod job_cache;
 #[cfg(feature = "compile")]
 pub mod manifest;
+#[cfg(any(feature = "compile", feature = "signing"))]
+pub mod math;
 #[cfg(feature = "compile")]
 mod metal_chain;
 #[cfg(feature = "compile")]
