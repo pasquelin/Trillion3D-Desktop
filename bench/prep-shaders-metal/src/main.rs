@@ -48,6 +48,12 @@ const SHADERS_FOLDER: &str = "shaders";
 /// The folder of the compilations, under the raw folder of the run, removed at its end.
 const WORK_FOLDER: &str = "work";
 
+/// What the result says of the choice of the chain: none here (the maintainer's choice of
+/// 2026-12-21, spec 324).
+const NO_CHOICE: &str = "none: this bench compares the chains without the GPU and declares no \
+     winner; line 235 (spec 332) measures their speed on the GPU, then chooses the chain \
+     (the maintainer's choice of 2026-12-21)";
+
 /// Fixed (math): the nanoseconds of a millisecond, as a float.
 const NANOS_PER_MILLI: f64 = 1_000_000.0;
 
@@ -507,6 +513,7 @@ impl Bench for PrepShadersMetal {
             "unit": "milliseconds of wall time per compilation, one program launched per step",
             "noise_rule": bench_runner::noise_rule_text(),
             "tools": tools.versions,
+            "chain_chosen": NO_CHOICE,
             "chains": chain_summaries(&cases, &records, &spreads),
             "comparisons": comparisons(&cases, &records, &spreads),
             "cases": written,

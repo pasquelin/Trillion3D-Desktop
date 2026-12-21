@@ -3,16 +3,21 @@
 Banc préparatoire B-GPU-8 de la spec des shaders et des pipelines
 (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/`, §3.3, §12, §14 ; ligne
 de `docs/specs/P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal/`). Il compare
-les chaînes vers Metal dont l'outil est admis, sur les mêmes sources Slang. Il ne lie aucune crate
-du moteur : il lance des programmes tiers (`slangc`, `spirv-cross`, les outils Metal d'Apple).
+les chaînes vers Metal dont l'outil est admis, sur les mêmes sources Slang, sans GPU. Il ne lie
+aucune crate du moteur : il lance des programmes tiers (`slangc`, `spirv-cross`, les outils Metal
+d'Apple).
+
+**Il compare et ne choisit pas.** Il ne déclare aucune chaîne gagnante. Choix du mainteneur du
+2026-12-21 : les chaînes admises restent jusqu'à la ligne 235 (spec 332). Cette ligne mesure leur
+vitesse sur le GPU, puis choisit.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; B-GPU-8 (choix de la chaîne de Metal, §3.3 de la spec des shaders), EX-4 (octets identiques d'une compilation à l'autre), EX-12 (disposition scalaire), EX-16 (une chaîne par plateforme) |
+| **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; B-GPU-8 (comparaison sans GPU des chaînes de Metal, §3.3 de la spec des shaders ; le choix revient à la ligne 235, spec 332), T-GPU-8 (chaque chaîne sait-elle écrire une fonction de tuile), EX-4 (octets identiques d'une compilation à l'autre), EX-12 (disposition scalaire) ; EX-16 (une chaîne par plateforme) : préparé ici, tranché à la ligne 235 |
 | **Chantier d'introduction** | P3 (banc préparatoire de la spec des shaders, avant `shader-build-L1`) |
 | **Commande** | depuis la racine du dépôt, arbre propre : `cargo run --locked --manifest-path bench/prep-shaders-metal/Cargo.toml --target-dir target/bench/prep-shaders-metal --` |
 | **Sortie** | `bench/resultats/P3/prep-shaders-metal.json` ; un essai (`--trial`) écrit sous `bench/resultats/brut/prep-shaders-metal/` |
-| **Durée** | environ 13 s par niveau d'optimisation et par tour sur la machine de mesure (30 compilations), soit environ 40 s par tour pour les trois niveaux (90 compilations) ; 17 tours par défaut (2 d'échauffement, 15 gardés), soit environ 11 min ; plus la pause de 60 s après la préparation et l'attente d'une machine calme (au plus 600 s) |
+| **Durée** | estimation d'un essai, pas une mesure : un tour compile 108 cas. L'essai du 2026-12-21 (commande ci-dessus suivie de `--trial`, un tour, commit `8a53e5eb3`) a donné 23,6 s de compilation (somme des temps), machine chargée, 18 cas de la chaîne 3 arrêtés à leur échec (corrigé au commit `aa5f2deef`). Un essai plus ancien donnait 40 s par tour de 90 cas. Estimation : environ 50 s par tour, 17 tours par défaut (2 d'échauffement, 15 gardés), soit environ 14 min ; plus la pause de 60 s après la préparation et l'attente d'une machine calme (au plus 600 s) |
 
 ## Ce que le banc mesure
 
@@ -29,33 +34,34 @@ Ce qu'il lit dans la bibliothèque, par son AIR (la forme intermédiaire de Meta
 - la sonde `layout` : les octets d'une structure à vecteurs de trois composantes, dans un tampon
   lu par indice et dans le bloc des données poussées (28 octets en disposition scalaire) ;
 - la sonde `fetch` : le fragment lit-il sa cible dans la mémoire de la tuile (`[[color(0)]]`) ;
+- la sonde `tile` : la chaîne écrit-elle une fonction de tuile, c'est-à-dire un noyau dont un
+  argument est un `imageblock` (la mémoire de la tuile), marqué `air.imageblock` dans l'AIR. Une
+  chaîne qui n'en écrit pas : le résultat le dit, avec la raison, sans échec du banc (voir
+  « Fonction de tuile ») ;
 - l'empreinte des octets de la bibliothèque à chaque tour : sont-ils les mêmes d'une compilation à
   l'autre (EX-4).
-
-Il lit aussi les étapes que `slangc` connaît (`slangc -h stage`) : existe-t-il une étape de tuile.
 
 **Ce qu'il ne mesure pas :**
 
 - la chaîne (4), Slang → DXIL par DXC → convertisseur d'Apple. Elle attend la question 7 de la
   spec des shaders (DXC) et la lecture de la licence du convertisseur. Le résultat la dit « non
   mesurée », sans rien conclure contre elle. Une reprise du banc la mesurera une fois admise ;
-- la vitesse sur la carte de chaque bibliothèque. La spec nomme l'interface sûre de
-  `t3dd_metal_bridge`. Ce pont ne prend que des paquets scellés par la clé de son build, et la
-  convention de liaison arrive avec `shader-build-L1`. Un banc préparatoire ne lie aucune crate du
-  moteur. Les instructions de l'AIR et l'empreinte du code en tiennent lieu ici ;
+- la vitesse sur le GPU de chaque bibliothèque : mesurée à la ligne 235 (spec 332), choix du
+  mainteneur du 2026-12-21 ;
 - la couverture de rust-gpu 0.11.0 (seconde partie de B-GPU-8), qui attend la question 5 ;
 - le temps de création du pipeline par le pilote (B-GPU-7, `bench/prep-gpu-pipelines`).
 
 ## Scène ou charge
 
-Cinq sondes Slang, dans `shaders/` :
+Six sondes Slang, dans `shaders/` :
 
 | Sonde | Points d'entrée | Ce qu'elle porte |
 |-------|-----------------|------------------|
 | `alu` | `alu_main` (calcul, 64 fils) | boucle de calcul, son nombre de tours en constante de spécialisation (64 par défaut) |
 | `layout` | `layout_main` (calcul) | structure `{ float3 a; float3 b; float c; }` dans un tampon lu, un tampon écrit et le bloc des données poussées |
 | `fetch` | `fetch_main` (fragment) | lecture de la cible courante par une entrée de sous-passe |
-| `bindless` | `bindless_main` (calcul) | accès d'un tampon par son adresse sur la carte, lue dans la table des ressources (liaison 0), bloc des données poussées en liaison 2 : la convention du moteur |
+| `tile` | `tile_main` (calcul, 8 × 8 fils) | une fonction de tuile, écrite au plus près de ce que Slang permet : les pixels de la tuile gardés dans la mémoire du groupe |
+| `bindless` | `bindless_main` (calcul) | accès d'un tampon par son adresse sur la carte, lue dans la table des ressources (liaison 0), bloc des données poussées en liaison 2 : la convention de liaison du moteur |
 | `material` | `material_vertex`, `material_fragment` | une matière simple : positions lues par le shader, une texture et son échantillonneur, lumières lues dans une boucle, lobe spéculaire |
 
 Trois chaînes (numéros de la spec des shaders, §3.3) :
@@ -64,7 +70,7 @@ Trois chaînes (numéros de la spec des shaders, §3.3) :
 |:--:|-----|--------|
 | 1 | `slangc-metallib` | `slangc -target metallib -capability <capacité> <niveau de Slang>` |
 | 2 | `slangc-msl-metal` | `slangc -target metal -capability <capacité> <niveau de Slang>`, puis `metal -std=<langage> -mmacosx-version-min=<système> <niveau de Metal> -fno-strict-aliasing -c`, puis `metallib` |
-| 3 | `slangc-spirv-cross-metal` | `slangc -target spirv -fvk-use-scalar-layout -fvk-use-entrypoint-name <niveau de Slang>`, puis par point d'entrée `spirv-cross --msl --msl-version <version> --msl-framebuffer-fetch --entry <nom> --stage <étape>` et `metal … -c` (mêmes options que la chaîne 2), puis `metallib` |
+| 3 | `slangc-spirv-cross-metal` | `slangc -target spirv -fvk-use-scalar-layout -fvk-use-entrypoint-name <niveau de Slang>`, puis par point d'entrée `spirv-cross --msl --msl-version <version> --msl-framebuffer-fetch [--msl-decoration-binding] --entry <nom> --stage <étape>` et `metal … -c` (mêmes options que la chaîne 2), puis `metallib` |
 
 Deux versions du langage Metal, les mêmes pour les trois chaînes :
 
@@ -93,18 +99,45 @@ chaîne 2 sont les mêmes, nom du fichier mis à part. `-fno-strict-aliasing` en
 options, la chaîne 2 compilait au niveau par défaut de `metal`, la chaîne 1 à `-Os` : la
 comparaison n'était pas à égalité. À `none`, les deux AIR diffèrent un peu ; `same_air_code` le dit.
 
+**La convention de liaison du moteur sous la chaîne 3.** Le moteur lie les ressources en 0, les
+échantillonneurs en 1, les données poussées en 2. `slangc` garde ces numéros sous Metal
+(`register(bN)` devient `[[buffer(N)]]`). Sans option, `spirv-cross` numérote les ressources dans
+leur ordre : sous la sonde `bindless`, le bloc des données poussées prenait `[[buffer(0)]]` et la
+table `[[buffer(1)]]`. L'option `--msl-decoration-binding` garde chaque liaison comme indice : la
+table en 0, le bloc en 2, comme la chaîne 1. Le banc la donne à la sonde `bindless` seulement,
+la seule écrite selon la convention. Les autres sondes laissent Slang numéroter leurs ressources
+et gardent leurs données poussées dans un bloc de constantes poussées, sans liaison. Avec
+l'option, `spirv-cross` met ce bloc en `[[buffer(0)]]`, avec la première ressource, et `metal` le
+refuse (lu sur la machine de mesure le 2026-12-21, sondes `alu`, `layout`, `material`).
+
+**Fonction de tuile.** Une fonction de tuile est le noyau d'un pipeline de tuile. Elle lit et
+écrit les pixels de sa tuile par un argument `imageblock`. Le banc lit dans l'AIR de la sonde
+`tile` si un argument porte `air.imageblock`. Lu sur la machine de mesure le 2026-12-21 (essai au
+commit `8a53e5eb3`) : aucune des trois chaînes n'en écrit, pour aucune version ni aucun niveau.
+Les raisons, écrites aussi dans le résultat (`tile_function_why_not`) :
+
+| Chaîne | Pourquoi elle n'écrit pas de fonction de tuile |
+|--------|-----------------------------------------------|
+| 1 et 2 | `slangc` 2026.24 ne connaît aucune étape de tuile (`slangc -h stage`) ni aucun type `imageblock`. Il refuse la lecture de la tuile hors d'un fragment (erreur E36107). Un type déclaré pour Metal par l'utilisateur n'est pas repris en argument. Une source Slang ne peut donc pas écrire une fonction de tuile : la sonde compile en noyau de calcul. |
+| 3 | SPIR-V n'a aucun modèle d'exécution de fonction de tuile, et `spirv-cross` 1.4.370.0 n'en écrit aucune (`spirv-cross --help-msl`). `slangc` n'en écrit pas non plus (raison des chaînes 1 et 2). |
+
+La spec des shaders (T-GPU-8) dit : si la chaîne retenue ne sait pas écrire un shader de tuile, la
+recette de tuile est bloquée et dite. Le banc donne ce fait ; il ne retire aucune promesse.
+
 Outils lus sur la machine de mesure le 2026-12-21 : `slangc` 2026.24 ; `metal` et `metallib`
 32023.928 (chaîne d'outils Metal 27.3) ; `spirv-cross` 1.4.370.0 (Homebrew, du 2026-12-02).
 Le résultat écrit les versions lues à chaque passage.
 
 ## Protocole
 
-- Build : le programme du banc, profil `dev` (il ne mesure pas son propre code) ; les outils
-  mesurés sont les programmes publiés par leurs auteurs, lancés tels quels.
+- Build : le programme du banc, profil `dev`, niveau de CPU par défaut de la cible (il ne mesure
+  pas son propre code) ; commit : celui de l'arbre, écrit dans le résultat (`commit`). Les outils
+  mesurés sont les programmes publiés par leurs auteurs, lancés tels quels : leur niveau de CPU
+  est celui de leur build publié.
 - Machine : la partie « machine » de `bench/shared/` (verrou, refus d'un compilateur ou d'un
   programme mesuré qui tourne, pause, attente d'une machine calme, conditions avant et après,
-  pression thermique). Le banc refuse de partir si `slangc`, `spirv-cross` ou `metal` tourne déjà.
-- Un tour compile chaque cas une fois (chaîne × version × niveau × sonde, 90 cas par défaut), dans un ordre
+  pression thermique). Le banc refuse de partir si `slangc`, `spirv-cross`, `metal` ou `metallib` tourne déjà.
+- Un tour compile chaque cas une fois (chaîne × version × niveau × sonde, 108 cas par défaut), dans un ordre
   tiré de la graine à chaque tour, pour étaler la dérive de la machine sur toutes les chaînes.
 - Chaque cas compile dans le même dossier à chaque tour, vidé avant : un nom de fichier ne change
   jamais d'un tour à l'autre. Le dossier est effacé à la fin.
@@ -122,7 +155,7 @@ Le résultat écrit les versions lues à chaque passage.
 ## Réglages
 
 Chaque paramètre est une variable d'environnement, lue une fois avant tout ; une valeur mal
-comprise arrête le passage (code 2). Ceux de la partie « machine » sont dans
+comprise ou un texte vide arrête le passage (code 2). Ceux de la partie « machine » sont dans
 `bench/shared/src/lib.rs`.
 
 | Réglage | Valeur du banc | Défaut | Pourquoi il diffère |
@@ -130,7 +163,7 @@ comprise arrête le passage (code 2). Ceux de la partie « machine » sont dans
 | `T3DD_PREP_SHADERS_METAL_CHAINS` | les trois | `slangc-metallib,slangc-msl-metal,slangc-spirv-cross-metal` | — |
 | `T3DD_PREP_SHADERS_METAL_VERSIONS` | les deux | `metal3.1,metal4.0` | — |
 | `T3DD_PREP_SHADERS_METAL_OPTIMIZATIONS` | les trois | `none,size,speed` | — |
-| `T3DD_PREP_SHADERS_METAL_PROBES` | les cinq | `alu,layout,fetch,bindless,material` | — |
+| `T3DD_PREP_SHADERS_METAL_PROBES` | les six | `alu,layout,fetch,tile,bindless,material` | — |
 | `T3DD_PREP_SHADERS_METAL_SAMPLES` | 15 | 15 (1 en essai) ; au moins 10 en mesure | — |
 | `T3DD_PREP_SHADERS_METAL_WARMUP_ROUNDS` | 2 | 2 (0 en essai) | — |
 | `T3DD_PREP_SHADERS_METAL_SEED` | 0x5EED5A9E | 0x5EED5A9E | — |
@@ -156,9 +189,12 @@ Par cas (`cases`) :
 | `air.function_constants` | oui ou non | sonde `alu` : le module déclare `!air.function_constants` |
 | `air.layout` | octets | sonde `layout` : octets du type pointé par chaque argument du point d'entrée, mémoire du device (tampons) et mémoire constante (bloc des données poussées) ; `*_scalar` vrai si tous valent 28 |
 | `air.tile_read` | oui ou non | sonde `fetch` : un argument porte `air.render_target` (lecture de la cible dans la tuile) |
+| `air.tile_function` | oui ou non | sonde `tile` : un argument porte `air.imageblock` (une fonction de tuile) |
 
 Par chaîne, version et niveau (`chains`) : toutes les sondes compilent, octets identiques à chaque tour,
-somme des temps médians, somme des instructions des points d'entrée, les trois lectures.
+somme des temps médians, somme des instructions des points d'entrée, les quatre lectures ;
+`tile_function_why_not` dit pourquoi la chaîne n'écrit pas de fonction de tuile, quand elle n'en
+écrit pas.
 Par paire de chaînes (`comparisons`) : verdict de la règle du bruit sur le temps, même code AIR ou
 non, instructions des points d'entrée.
 
@@ -169,19 +205,33 @@ Sans objet : banc préparatoire, sans scène `cmp-*`.
 ## Format du résultat
 
 Le JSON de `bench/shared/` : machine, OS, commit, commande, date, réglages, conditions avant et
-après, charge. Sous `result` : `tools` (versions lues), `slang_stages`, `chains`, `comparisons`,
-`cases`, `designed_not_measured_here` (la chaîne (4), la vitesse sur la carte, rust-gpu, le
+après, charge. Sous `result` : `tools` (versions lues), `chain_chosen` (aucune : le choix revient à la ligne
+235), `chains`, `comparisons`,
+`cases`, `designed_not_measured_here` (la chaîne (4), la vitesse sur le GPU, rust-gpu, le
 temps de création du pipeline par le pilote, les hôtes autres que macOS).
 
 ## Seuils
 
 | Métrique | Seuil | Source |
 |----------|-------|--------|
-| chaîne retenue | une seule chaîne de Metal reste, parmi les mesurées | spec des shaders, §3.3 et §12 (B-GPU-8), EX-16 |
 | octets d'une compilation à l'autre | identiques | spec des shaders, EX-4 (`same_sources_same_package_bytes`) |
 | disposition des tampons lus par indice | scalaire (28 octets) | spec des shaders, §3.3 et §3.7 |
+| fonction de tuile | un argument `air.imageblock` dans l'AIR de la sonde `tile` | spec des shaders, T-GPU-8 ; sinon la recette de tuile est bloquée et dite |
 
-Le banc ne choisit pas : le rapport de la ligne 324 lit le résultat et écrit le choix.
+Le banc ne choisit pas et ne déclare aucune gagnante. Le rapport de la spec 324 lit le résultat
+et compare. La ligne 235 (spec 332) mesure la vitesse sur le GPU et choisit la chaîne (choix du
+mainteneur du 2026-12-21).
+
+## Licences des outils lancés
+
+Le banc lance ces outils comme programmes. Il n'en lie aucun et n'en livre aucun. Licences lues
+le 2026-12-21 :
+
+| Outil | Licence | Source lue |
+|-------|---------|------------|
+| `slangc` 2026.24 | Apache-2.0 avec exception LLVM (`SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception`) | fichier `LICENSE` de l'archive publiée ; dépôt [shader-slang/slang](https://github.com/shader-slang/slang) |
+| `spirv-cross` 1.4.370.0 | Apache-2.0 | fichier `LICENSE` du paquet Homebrew ; dépôt [KhronosGroup/SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) |
+| `metal`, `metallib`, `metal-objdump` (chaîne d'outils Metal 27.3), `xcrun` | licence de Xcode : « Xcode and Apple SDKs Agreement » (identifiant `EA2002` de `LicenseInfo.plist`) | `Xcode.app/Contents/Resources/en.lproj/License.rtf`. Le §2.2 A (i) permet d'employer les outils de développement de Xcode pour essayer et développer un logiciel, sur un ordinateur Apple. Le §2.7 interdit de les redistribuer et de les lancer sur un autre matériel. La chaîne d'outils Metal, téléchargée par Xcode, n'a aucun fichier de licence à elle. |
 
 ## Pièges connus
 

@@ -1,8 +1,9 @@
 # The command of the preparatory bench `prep-shaders-metal` (README.md): it compiles the same
 # Slang sources by each admitted chain to Metal, times each compilation, and reads what each
 # chain leaves in the library of Metal (its instructions, its function constants, the layout of
-# its structures, the read of the tile, whether its bytes are the same from one compilation to
-# the next); on a quiet machine, through the machine side shared by the benches (`bench/shared/`).
+# its structures, the read of the tile, the function of tile, whether its bytes are the same
+# from one compilation to the next); on a quiet machine, through the machine side shared by the
+# benches (`bench/shared/`).
 #
 # A project of its own, outside the engine's workspace (its own `[workspace]` table). It links
 # no crate of the engine: the tools it measures are third-party programs (`slangc`,
