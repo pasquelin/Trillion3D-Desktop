@@ -611,8 +611,9 @@ pub mod commands {
     /// Run steps of `tools/check.sh` and answer one entry per step.
     ///
     /// `tools/check.sh` is the one list of the steps; without `steps`, it runs its default
-    /// ones, or those of the check of a lot (`lot`, `base`). Each entry: the step, whether it passed, how long it took, the end of what it
-    /// wrote. Each step that ends is the event `dev.check.step_done`. Fails with
+    /// ones, or those of the check of a lot (`lot`, `base`). Each entry: the step, whether it
+    /// passed, how long it took, the end of what it wrote. Each step that ends is the event
+    /// `dev.check.step_done`. Fails with
     /// `dev.check.step_failed` when a step fails or the script ends badly; a step the script
     /// does not know, or a word it takes for an option or its help, is refused. The script
     /// runs through the bash `shell` names (`auto`: the first of the `PATH`); the launcher of
@@ -977,6 +978,8 @@ mod tests {
             "full_check_reason='Cargo.lock changed'",
             "touched_crates='t3dd_alpha t3dd_math xtask'",
             "touched_libraries=t3dd_alpha",
+            "touched_with_features=t3dd_alpha",
+            "outside_crates='README.md bench'",
             "touched_features=--features=t3dd_alpha/fast",
             "reached_crates='t3dd_alpha t3dd_beta t3dd_math t3dd_settings xtask'",
             "reached_features=--features=t3dd_alpha/fast,t3dd_beta/slow",
@@ -999,8 +1002,10 @@ mod tests {
             "ran nextest run --no-tests=warn --package t3dd_alpha --package t3dd_math \
              --package xtask\n",
             "ran test --doc --package t3dd_alpha --package t3dd_math --package xtask\n",
-            "ran nextest run --no-tests=warn --package t3dd_alpha --package t3dd_math \
-             --features=t3dd_alpha/fast\n",
+            "ran nextest run --no-tests=warn --package t3dd_alpha --features=t3dd_alpha/fast\n",
+            "ran test --doc --package t3dd_alpha --features=t3dd_alpha/fast\n",
+            "touch no crate, tested by no step here, in: README.md bench\n",
+            "steps left to the full check: doc settings-coverage deny crate-graph",
             "ran xtask call dev.math_api.check",
             "== command-parity: passed",
             "settings-no-default: not run, the change touches none of: t3dd_settings",
@@ -1062,10 +1067,18 @@ mod tests {
         let (refused, _) = script_with(&["--lot", "doc"], &[], "cargo() { echo \"ran $*\"; }\n")?;
         assert_eq!(refused.status.code(), Some(i32::from(SCRIPT_USAGE_STATUS)));
         assert!(refused.stdout.is_empty(), "{refused:?}");
+        for unnamed in [&["--base="][..], &["--base"], &["--base", ""]] {
+            let (refused, _) = script_with(unnamed, &[], "cargo() { echo \"ran $*\"; }\n")?;
+            assert_eq!(refused.status.code(), Some(i32::from(SCRIPT_USAGE_STATUS)));
+        }
         let (unread, _) = script_with(&["--lot"], &[], "cargo() { return 1; }\n")?;
         assert_eq!(unread.status.code(), Some(1));
         assert!(
             !String::from_utf8_lossy(&unread.stdout).contains(STEP_MARK),
+            "{unread:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&unread.stdout).contains("(read the change)      FAILED"),
             "{unread:?}"
         );
         Ok(())

@@ -8,8 +8,8 @@
 //! out there is declared by no crate; a set whose stable name it cannot read fails it too, with its
 //! file. The editor's half compares that file with what its host carries.
 //!
-//! A test of the tooling, which the full check runs, without building the editor: a set added to the engine shows in the editor,
-//! or is said not to, whatever crate declares it.
+//! A test of the tooling, which the full check runs, without building the editor: a set added to
+//! the engine shows in the editor, or is said not to, whatever crate declares it.
 //!
 //! Its limits: it reads words, not meaning, as the guard of the editor did before it was split. A
 //! set declared through a macro that writes the attributes for it escapes it.

@@ -162,8 +162,8 @@ format = "t3dd.settings.v1"
 | `dev.check.tail_lines` | the last lines of each step `dev.check.run` keeps | `20` | `0` to `4294967295` | project, session |
 | `dev.changed_crates.base_branch` | the branch `dev.changed_crates.list` reads a change from when the call names no base: what differs between the last commit this branch and `HEAD` share and the working tree | `develop` | `1` to `4096` characters | project, session |
 | `dev.changed_crates.common_paths` | the paths common to every crate, each a file or a folder named whole: a change to one of them needs the full check before develop, which the check of a lot says. A path absent today stays, so that the file a lot adds is common at once | `["Cargo.toml","Cargo.lock","deny.toml",".cargo",".config",".gitattributes",".github",".gitignore","tools","xtask","rust-toolchain","rust-toolchain.toml","rustfmt.toml",".rustfmt.toml","clippy.toml",".clippy.toml"]` | `1` to `256` items | project, session |
-| `dev.changed_crates.read_by` | the files outside a crate that the tests of a crate read at run time, each entry `<path> <member>`: a change under the path, or matching it when it holds a `*` (`*` within a part, `**` for any number of parts), touches that member too, and no crate that depends on it. What a crate compiles or embeds from elsewhere by a literal path is read in its code, never listed here; a member that no longer exists is refused | `["docs/help t3dd_mcp","docs/help t3dd_settings","**/settings/**/*.toml t3dd_settings","**/settings/**/*.json t3dd_settings","tools xtask"]` | `0` to `256` items | project, session |
-| `dev.changed_crates.document_paths` | the paths of the documents, each a file or a folder named whole: a change whose every file lies under them compiles nothing, and the check of a lot runs the conformity alone | `["docs"]` | `0` to `256` items | project, session |
+| `dev.changed_crates.read_by` | the files outside a crate that the tests of a crate read at run time, each entry `<path> <member>`: a change under the path, or matching it when it holds a `*` (`*` within a part, `**` for any number of parts), touches that member too, and no crate that depends on it. What a crate compiles or embeds from elsewhere by a literal path is read in its code, never listed here; a member that no longer exists is refused | `["docs/help/en/settings/settings.md t3dd_settings","**/settings/**/*.toml t3dd_settings","**/settings/**/*.json t3dd_settings","crates/t3dd_engine/src t3dd_frame","examples/p1-simulation/src t3dd_frame","tools/crates.tsv conformity-check","docs/regles/16-decoupage-en-crates.md conformity-check","tools xtask"]` | `0` to `256` items | project, session |
+| `dev.changed_crates.document_paths` | the paths of the documents, each a file or a folder named whole: a change whose every file lies under them, none embedded nor read by a crate, compiles nothing, and the check of a lot runs the conformity alone | `["docs"]` | `0` to `256` items | project, session |
 
 `<date>` in a folder stands for the date of the call, in UTC, so that each call writes a folder
 of its own. `dev.bench.load_limit_percent` takes `auto`, in any source, for its rule. The
@@ -1972,25 +1972,30 @@ branch of the setting `dev.changed_crates.base_branch` (`develop`), given as `ba
 Then each file:
 
 - under the folder of a member of the workspace touches that member, the deepest one when
-  members nest;
+  members nest; it enters the build of the crates that depend on that member, unless it lies in the
+  `tests/`, `benches/` or `examples/` of the member;
 - named by a literal path of `#[path]`, `include!`, `include_str!` or `include_bytes!` in the
-  Rust files of a member outside its folder touches that member too: the code is read at each
+  Rust files of a member outside its folder touches that member too, and so does a file that file
+  names in turn: the code is read at each
   call, so a crate that starts to borrow a file of another is seen at once;
 - under the path of an entry of `dev.changed_crates.read_by`, or matching it when the path
   holds a `*`, touches the member it names too: its tests read the file at run time;
-- anywhere else (the specs, the reports, a bench outside the workspace) touches no crate.
+- anywhere else (the specs, the reports, a bench outside the workspace) touches no crate:
+  `outside` lists the folders and the files of the root that hold such files, `docs/` apart.
 
 The crates touched (`touched`) are those to test. The crates reached (`reached`) are those to
 compile: the crates touched, and every member that depends on one whose build the change enters,
 directly or through other members, with the members whose tests use one of those. A file read at
 run time enters no build: it reaches its reader alone. `touched_libraries` are the crates touched
-that have a library. `touched_features_argument` and `reached_features_argument` turn on the
+that have a library. `touched_with_features` are those whose tests a feature changes: the crates
+touched that have a feature, and the crates touched that depend on one of these.
+`touched_features_argument` and `reached_features_argument` turn on the
 features of each list permitted on this system, as
 [`dev.features.list`](#list-the-features-of-a-system-devfeatureslist) gives them for the
 workspace.
 
-When every file lies under a path of `dev.changed_crates.document_paths` (`docs/`),
-`documents_alone` is set and no crate is listed. When a file lies under a path of
+When every file lies under a path of `dev.changed_crates.document_paths` (`docs/`) and touches no
+crate, `documents_alone` is set and no crate is listed. When a file lies under a path of
 `dev.changed_crates.common_paths` (the root manifest, the lock, `deny.toml`, `.cargo/`, `.config/`,
 `.github/`, `.gitignore`, `.gitattributes`, `tools/`, `xtask/`, the toolchain, the files of the
 formatter and of the lints), `full_check_reason` names the file and its path: the full check is
@@ -2386,20 +2391,27 @@ compiles.
 | `conformity` | always | the whole repository |
 | `fmt`, `hardcoded` | unless the change holds documents alone | the whole repository |
 | `clippy`, `clippy-all-features` | when a crate is touched | the crates touched and those that depend on them, tests included |
-| `test`, `test-all-features` | when a crate is touched | the crates touched |
+| `test` | when a crate is touched | the crates touched |
+| `test-all-features` | when a crate touched has a feature | the crates touched that have a feature, and the crates touched that depend on one of these |
 | `settings-no-default`, `profiling-full`, `command-parity`, `math-api`, `bridge-alloc`, `sealed-draw` | when one of their crates is touched | what the step checks in a full check |
 
 - `clippy-all-features` and `test-all-features` are skipped when their crates have no feature:
   the plain step does the same work.
+- A file of the `tests/`, `benches/` or `examples/` of a crate compiles and tests that crate, not
+  the crates that depend on it.
 - A change under `docs/` alone (`dev.changed_crates.document_paths`) compiles nothing of the
-  engine and runs `conformity` alone. The script still builds the tooling, which reads the change.
+  engine and runs `conformity` alone. A page that a crate embeds or that its tests read is the
+  exception: the run tests that crate. The script still builds the tooling, which reads the change.
 - A file common to every crate (`dev.changed_crates.common_paths`) does not make the run the full
   check. The run says `full check needed before develop`, with the file, at its start and at its end.
 - A change under `tools/` or `xtask/` tests `xtask`.
+- The run says, at its start, where the files that touch no crate lie: no step tests them. A bench
+  outside the workspace is one: check it with `tools/check.sh bench`.
+- The run lists, at its end, the steps left to the full check.
 - A step that does not run says why, then `== <step>: skipped`.
 - The other steps belong to the full check: named with `--lot`, they are refused (status `2`).
 - When the change cannot be read (a lot whose tooling does not compile), no step runs, and the
-  script fails.
+  script fails, after its table.
 
 The full check, without `--lot`, runs once for all the lots that are ready, together on one
 branch, before the push of `develop`, and before `main`. It alone runs the tests of the crates that

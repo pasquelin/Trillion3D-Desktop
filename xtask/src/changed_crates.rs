@@ -5,14 +5,17 @@
 //! A change is every file that differs between a base commit and the working tree, files not
 //! yet added included. Each file is read once:
 //!
-//! - a file under the folder of a member of the workspace touches that member;
+//! - a file under the folder of a member of the workspace touches that member; it enters the build
+//!   of its dependents unless it is one of its tests, benches or examples;
 //! - a file a member compiles or embeds from outside its folder, by a literal path of `#[path]`,
 //!   `include!`, `include_str!` or `include_bytes!` in its code ([`borrowed_by`]), touches that
-//!   member too: the code is read, never listed by hand, so that a new borrowing is seen at once;
+//!   member too, and so does a file that file borrows in turn: the code is read, never listed by
+//!   hand, so that a new borrowing is seen at once;
 //! - a file under a path of `dev.changed_crates.read_by`, or that matches it when the path holds a
 //!   `*`, touches the member that entry names too: a crate whose tests read files outside its own
 //!   folder at run time;
-//! - any other file (the specs, the reports, a bench outside the workspace) touches no crate.
+//! - any other file (the specs, the reports, a bench outside the workspace) touches no crate, and
+//!   the check of a lot says where such files lie, the documents apart.
 //!
 //! The crates touched are tested. The crates reached are those touched and every member that
 //! depends, directly or through other members, their tests included, on one whose build the change
@@ -22,10 +25,10 @@
 //! A file under one of the common paths (`dev.changed_crates.common_paths`: the root manifest, the
 //! lock, the rules of the licences, the configuration of Cargo and of the tools, the toolchain)
 //! concerns every crate: the full check is needed before develop, which the check of a lot says.
-//! A change whose every file lies under `dev.changed_crates.document_paths` compiles nothing
-//! ([`holds_documents_alone`]).
+//! A change whose every file lies under `dev.changed_crates.document_paths`
+//! ([`holds_documents_alone`]) and touches no crate compiles nothing.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -66,6 +69,10 @@ const BORROWING_MARKS: &[&str] = &[
     "include_bytes!(\"",
 ];
 
+/// Fixed (format, Cargo): the folders of a member whose files enter its own tests, benches and
+/// examples, never the build of a member that depends on it.
+const OWN_BUILD_FOLDERS: &[&str] = &["tests", "benches", "examples"];
+
 /// The crates a change concerns, by name, sorted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reach {
@@ -74,6 +81,8 @@ pub struct Reach {
     /// The members touched and every member that depends on one whose build the change enters,
     /// tests included.
     pub reached: Vec<String>,
+    /// The files of the change no member holds, compiles or reads: they touch no crate.
+    pub outside: Vec<String>,
 }
 
 /// A file outside a member that the member reads: an entry of `dev.changed_crates.read_by`, or a
@@ -150,10 +159,13 @@ fn part_matches(part: &str, name: &str) -> bool {
 /// written with `/`.
 fn lies_under(file: &str, path: &str) -> bool {
     let path = path.trim_end_matches(PATH_SEPARATOR);
-    file == path
-        || file
-            .strip_prefix(path)
-            .is_some_and(|rest| rest.starts_with(PATH_SEPARATOR))
+    file == path || inside(file, path).is_some()
+}
+
+/// The path of `file` from the folder `folder` that holds it, both relative to the root of the
+/// repository; `None` when it does not lie under it.
+fn inside<'a>(file: &'a str, folder: &str) -> Option<&'a str> {
+    file.strip_prefix(folder)?.strip_prefix(PATH_SEPARATOR)
 }
 
 /// The folder of `member`, relative to `root`, written with `/`; `None` for a member outside it.
@@ -173,10 +185,11 @@ pub fn common_file<'a>(files: &'a [String], common: &'a [String]) -> Option<(&'a
     })
 }
 
-/// Whether the change `files` holds files, all of them under the paths `documents`: it compiles
-/// nothing.
-pub fn holds_documents_alone(files: &[String], documents: &[String]) -> bool {
-    !files.is_empty()
+/// Whether the change `files`, which touches the members `touched`, holds documents alone: files, all
+/// of them under the paths `documents`, none embedded nor read by a member.
+pub fn holds_documents_alone(files: &[String], documents: &[String], touched: &[String]) -> bool {
+    touched.is_empty()
+        && !files.is_empty()
         && files
             .iter()
             .all(|file| documents.iter().any(|path| lies_under(file, path)))
@@ -206,25 +219,33 @@ pub fn reach(workspace: &Workspace, files: &[String], read_by: &[ReadBy]) -> Res
     let mut touched: BTreeSet<usize> = BTreeSet::new();
     // Those whose build the change enters.
     let mut built: BTreeSet<usize> = BTreeSet::new();
+    let mut outside = Vec::new();
     for file in files {
         // The deepest folder holding the file: a member nested in another owns its files.
         let owner = folders
             .iter()
-            .filter(|(_, folder)| !folder.is_empty() && lies_under(file, folder))
-            .max_by_key(|(_, folder)| folder.len());
-        if let Some((index, _)) = owner {
-            built.insert(*index);
+            .filter_map(|(index, folder)| Some((*index, inside(file, folder)?)))
+            .min_by_key(|(_, inside)| inside.len());
+        if let Some((index, inside)) = owner {
+            touched.insert(index);
+            if !enters_own_build_alone(inside) {
+                built.insert(index);
+            }
         }
+        let mut concerned = owner.is_some();
         for (entry, index) in &read_by {
             if read_through(file, &entry.path) {
+                concerned = true;
                 touched.insert(*index);
                 if entry.compiled {
                     built.insert(*index);
                 }
             }
         }
+        if !concerned {
+            outside.push(file.clone());
+        }
     }
-    touched.extend(&built);
     let mut reached: BTreeSet<usize> = touched.clone();
     for &index in &built {
         reached.extend(workspace.dependents_with_tests_of(index));
@@ -240,6 +261,7 @@ pub fn reach(workspace: &Workspace, files: &[String], read_by: &[ReadBy]) -> Res
     Ok(Reach {
         touched: names(&touched),
         reached: names(&reached),
+        outside,
     })
 }
 
@@ -276,50 +298,91 @@ fn resolved(path: &Path) -> Option<PathBuf> {
     Some(parts.iter().collect())
 }
 
-/// The files outside its own folder that a member of `workspace` compiles or embeds, by a literal
-/// path of `#[path]`, `include!`, `include_str!` or `include_bytes!` in its Rust files, each as an
-/// entry `<file> <member>`. A path is read from the folder of the file that writes it, as the
-/// compiler reads those of the macros and of a `#[path]` outside an inline module; a `#[path]`
-/// inside an inline module, or under `cfg_attr`, is not read (the repository has none). The files
-/// of a member inside another are its own. Read in the code at each call: a borrowing added is
-/// seen at once.
+/// Whether the file `inside`, written from the folder of its member, enters the build of the tests,
+/// the benches or the examples of that member alone, never what its dependents are built from.
+fn enters_own_build_alone(inside: &str) -> bool {
+    inside
+        .split_once(PATH_SEPARATOR)
+        .is_some_and(|(folder, _)| OWN_BUILD_FOLDERS.contains(&folder))
+}
+
+/// The files the Rust file `file` of `workspace` names by a literal path the compiler reads,
+/// relative to the root, written with `/`; those outside the root are left out.
+fn borrowed_in(workspace: &Workspace, file: &Path) -> Result<Vec<String>> {
+    let bytes = fs::read(file).map_err(Error::io(action::READ, file))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let beside = file.parent().unwrap_or(&workspace.root);
+    Ok(borrowed_literals(&text)
+        .into_iter()
+        .filter_map(|literal| resolved(&beside.join(literal)))
+        .filter_map(|target| {
+            let relative = target.strip_prefix(&workspace.root).ok()?;
+            Some(crate::math_api::joined(relative))
+        })
+        .collect())
+}
+
+/// The files a member of `workspace` compiles or embeds from where its own build would not say so,
+/// by a literal path of `#[path]`, `include!`, `include_str!` or `include_bytes!` in its Rust
+/// files, each as an entry `<file> <member>`: a file outside its folder, or one of its tests its
+/// library takes. A file borrowed that borrows another in turn gives both. An entry is `compiled`
+/// when what borrows enters the build of the dependents, not when it is a test, a bench or an
+/// example. A path is read from the folder of the file that writes it, as the compiler reads those
+/// of the macros and of a `#[path]` outside an inline module; a `#[path]` inside an inline module,
+/// or under `cfg_attr`, is not read (the repository has none). The files of a member inside another
+/// are its own. Read in the code at each call: a borrowing added is seen at once.
 pub fn borrowed_by(workspace: &Workspace) -> Result<Vec<ReadBy>> {
     let folders: HashSet<&Path> = workspace.members().iter().map(Member::directory).collect();
-    let mut borrowed: BTreeSet<(String, String)> = BTreeSet::new();
+    // What each file that borrows names, and the members with their folder and such files.
+    let mut named: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut borrowers: Vec<(&Member, String, Vec<String>)> = Vec::new();
     for member in workspace.members() {
         let own = member.directory();
-        let Some(own_relative) = relative_folder(&workspace.root, member) else {
+        let Some(folder) = relative_folder(&workspace.root, member) else {
             continue;
         };
         let files = crate::math_api::rust_files_except(own, &|_, folder| {
             folder != own && folders.contains(folder)
         })?;
+        let mut borrowing = Vec::new();
         for file in files {
-            let bytes = fs::read(&file).map_err(Error::io(action::READ, &file))?;
-            let text = String::from_utf8_lossy(&bytes);
-            let Some(beside) = file.parent() else {
-                continue;
-            };
-            for literal in borrowed_literals(&text) {
-                let Some(target) = resolved(&beside.join(literal)) else {
-                    continue;
-                };
-                let Ok(relative) = target.strip_prefix(&workspace.root) else {
-                    continue;
-                };
+            let targets = borrowed_in(workspace, &file)?;
+            if let (false, Ok(relative)) = (targets.is_empty(), file.strip_prefix(&workspace.root))
+            {
                 let relative = crate::math_api::joined(relative);
-                if !lies_under(&relative, &own_relative) {
-                    borrowed.insert((relative, member.name.clone()));
+                borrowing.push(relative.clone());
+                named.insert(relative, targets);
+            }
+        }
+        borrowers.push((member, folder, borrowing));
+    }
+    let mut borrowed: BTreeMap<(&str, &str), bool> = BTreeMap::new();
+    for (member, folder, borrowing) in &borrowers {
+        for file in borrowing {
+            let compiled = !inside(file, folder).is_some_and(enters_own_build_alone);
+            let mut met: HashSet<&str> = HashSet::new();
+            let mut left: Vec<&str> = vec![file];
+            while let Some(file) = left.pop() {
+                for target in named.get(file).into_iter().flatten() {
+                    if !met.insert(target) {
+                        continue;
+                    }
+                    left.push(target);
+                    if inside(target, folder)
+                        .is_none_or(|own| compiled && enters_own_build_alone(own))
+                    {
+                        *borrowed.entry((target, &member.name)).or_default() |= compiled;
+                    }
                 }
             }
         }
     }
     Ok(borrowed
         .into_iter()
-        .map(|(path, member)| ReadBy {
-            path,
-            member,
-            compiled: true,
+        .map(|((path, member), compiled)| ReadBy {
+            path: path.to_owned(),
+            member: member.to_owned(),
+            compiled,
         })
         .collect())
 }
@@ -364,6 +427,45 @@ pub fn features_of(permitted: &[String], names: &[String]) -> Vec<String> {
         })
         .cloned()
         .collect()
+}
+
+/// The members among `touched` whose tests the features `permitted` change: those with one of
+/// them, and those that depend on such a member of `touched`, tests included. The others would only
+/// play again the tests they played without a feature.
+pub fn tested_with_features(
+    workspace: &Workspace,
+    permitted: &[String],
+    touched: &[String],
+) -> Vec<String> {
+    let mut changed: BTreeSet<usize> = BTreeSet::new();
+    for name in touched {
+        if let Some((index, _)) = workspace.member(name)
+            && !features_of(permitted, std::slice::from_ref(name)).is_empty()
+        {
+            changed.insert(index);
+            changed.extend(workspace.dependents_with_tests_of(index));
+        }
+    }
+    touched
+        .iter()
+        .filter(|name| {
+            workspace
+                .member(name)
+                .is_some_and(|(index, _)| changed.contains(&index))
+        })
+        .cloned()
+        .collect()
+}
+
+/// What the root of the repository holds of the files `files`, but those under the paths
+/// `documents`: a folder or a file, each once, sorted.
+pub fn roots_of(files: &[String], documents: &[String]) -> Vec<String> {
+    let roots: BTreeSet<&str> = files
+        .iter()
+        .filter(|file| !documents.iter().any(|path| lies_under(file, path)))
+        .filter_map(|file| file.split(PATH_SEPARATOR).next())
+        .collect();
+    roots.into_iter().map(str::to_owned).collect()
 }
 
 /// The commit the change is read from: `base` when the call names one, else the last commit the
@@ -412,8 +514,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        Reach, ReadBy, borrowed_literals, changed_files, common_file, features_of,
-        holds_documents_alone, lies_under, reach, read_by_entries, read_through, resolved,
+        Reach, ReadBy, base_commit, borrowed_by, borrowed_literals, changed_files, common_file,
+        features_of, holds_documents_alone, libraries, lies_under, reach, read_by_entries,
+        read_through, resolved, roots_of, tested_with_features,
     };
     use crate::settings::{self, ChangedCratesSettings};
     use crate::test_support::TemporaryDirectory;
@@ -484,8 +587,17 @@ mod tests {
             Reach {
                 touched: files(&["middle"]),
                 reached: files(&["middle", "tested", "top"]),
+                outside: files(&["docs/specs/a.md"]),
             }
         );
+        // A test of a crate enters no other build; a file no longer there touches its crate too.
+        let own = reach(
+            &workspace(),
+            &files(&["crates/middle/tests/gone.rs", "crates/base/benches/a.rs"]),
+            &[],
+        )?;
+        assert_eq!(own.touched, files(&["base", "middle"]));
+        assert_eq!(own.reached, own.touched);
         Ok(())
     }
 
@@ -510,13 +622,21 @@ mod tests {
         let documents = files(&["docs"]);
         assert!(holds_documents_alone(
             &files(&["docs/specs/a.md", "docs/help/en/a.md"]),
-            &documents
+            &documents,
+            &[]
+        ));
+        // A page a crate reads: that crate is tested.
+        assert!(!holds_documents_alone(
+            &files(&["docs/help/en/a.md"]),
+            &documents,
+            &files(&["alone"])
         ));
         assert!(!holds_documents_alone(
-            &files(&["docs/specs/a.md", "crates/alone/src/lib.rs"]),
-            &documents
+            &files(&["docs/specs/a.md", "bench/a/src/main.rs"]),
+            &documents,
+            &[]
         ));
-        assert!(!holds_documents_alone(&[], &documents));
+        assert!(!holds_documents_alone(&[], &documents, &[]));
     }
 
     /// A file the tests of a crate read at run time touches that crate alone; a file it compiles
@@ -531,13 +651,15 @@ mod tests {
             &files(&["docs/specs/a.md"]),
             std::slice::from_ref(&entry),
         )?;
-        assert_eq!(unread, Reach::default());
+        assert_eq!(unread.reached, files(&[]));
+        assert_eq!(unread.outside, files(&["docs/specs/a.md"]));
         let read = reach(&workspace(), &changed, std::slice::from_ref(&entry))?;
         assert_eq!(
             read,
             Reach {
                 touched: files(&["middle"]),
                 reached: files(&["middle"]),
+                outside: Vec::new(),
             }
         );
         entry.compiled = true;
@@ -547,7 +669,87 @@ mod tests {
             Reach {
                 touched: files(&["middle"]),
                 reached: files(&["middle", "tested", "top"]),
+                outside: Vec::new(),
             }
+        );
+        Ok(())
+    }
+
+    /// With every feature on, a crate plays its tests again when it has a feature, or uses, in its
+    /// tests too, a crate touched that has one: the others would play the same tests.
+    #[test]
+    fn the_tests_with_features_are_those_a_feature_changes() {
+        let permitted = files(&["middle/fast", "top/x"]);
+        let tested =
+            |touched: &[&str]| tested_with_features(&workspace(), &permitted, &files(touched));
+        assert_eq!(
+            tested(&["alone", "base", "middle", "tested"]),
+            files(&["middle", "tested"])
+        );
+        assert_eq!(tested(&["alone", "base", "tested"]), files(&[]));
+    }
+
+    #[test]
+    fn the_files_outside_every_crate_are_told_by_the_root_that_holds_them() {
+        assert_eq!(
+            roots_of(
+                &files(&[
+                    "bench/a/x.rs",
+                    "README.md",
+                    "bench/b/y.rs",
+                    "docs/specs/a.md"
+                ]),
+                &files(&["docs"])
+            ),
+            files(&["README.md", "bench"])
+        );
+    }
+
+    /// A file borrowed that borrows another gives both; what a test borrows enters no dependent;
+    /// a test the library takes enters them.
+    #[test]
+    fn a_borrowing_is_followed_and_keeps_the_build_it_enters() -> crate::error::Result<()> {
+        let directory = TemporaryDirectory::create("borrowed");
+        let root = directory.path();
+        directory.write(
+            "crates/base/tests/common/runner.rs",
+            "#[path = \"outcome.rs\"]\nmod outcome;\n",
+        );
+        directory.write(
+            "crates/base/src/lib.rs",
+            "#[path = \"../tests/aid.rs\"]\nmod aid;\n",
+        );
+        directory.write(
+            "crates/top/tests/a.rs",
+            "#[path = \"../../base/tests/common/runner.rs\"]\nmod runner;\n",
+        );
+        directory.write(
+            "crates/top/src/lib.rs",
+            "const T: &str = include_str!(\"../../../docs/t.md\");\n",
+        );
+        let member = |name: &str| Member {
+            manifest: root.join(format!("crates/{name}/Cargo.toml")),
+            ..member(name, &[])
+        };
+        let workspace = Workspace::new(
+            root.to_path_buf(),
+            root.join("target"),
+            vec![member("base"), member("top")],
+            Vec::new(),
+        );
+        let entry = |path: &str, member: &str, compiled| ReadBy {
+            path: path.to_owned(),
+            member: member.to_owned(),
+            compiled,
+        };
+        assert_eq!(
+            borrowed_by(&workspace)?,
+            [
+                entry("crates/base/tests/aid.rs", "base", true),
+                entry("crates/base/tests/common/outcome.rs", "top", false),
+                entry("crates/base/tests/common/runner.rs", "top", false),
+                entry("docs/t.md", "top", true),
+            ]
         );
         Ok(())
     }
@@ -560,6 +762,24 @@ mod tests {
             panic!("the entry reads");
         };
         assert!(reach(&workspace(), &files(&["a"]), &[dead]).is_err());
+    }
+
+    #[test]
+    fn the_libraries_are_the_members_with_a_library_target() {
+        let mut program = member("program", &[]);
+        for target in &mut program.targets {
+            target.kinds = files(&["bin"]);
+        }
+        let workspace = Workspace::new(
+            PathBuf::from("/r"),
+            PathBuf::from("/r/target"),
+            vec![member("base", &[]), program],
+            Vec::new(),
+        );
+        assert_eq!(
+            libraries(&workspace, &files(&["base", "program"])),
+            files(&["base"])
+        );
     }
 
     #[test]
@@ -617,18 +837,15 @@ mod tests {
         assert_eq!(resolved(Path::new("a/../../b")), None);
     }
 
-    /// What the default settings reach in this repository, for the files `changed`.
-    fn reached_here(changed: &[&str]) -> crate::error::Result<Reach> {
-        let workspace = Workspace::load(Path::new(env!("CARGO_MANIFEST_DIR")))?;
-        let read_by = read_by_entries(&ChangedCratesSettings::default(), &workspace)?;
-        reach(&workspace, &files(changed), &read_by)
-    }
-
     /// Each file below is read by the tests or the code of a crate that neither holds it nor
     /// depends on the crate that does: the check of a lot tests that crate all the same.
     #[test]
     fn in_this_repository_a_file_read_from_outside_its_crate_touches_its_reader()
     -> crate::error::Result<()> {
+        // What the default settings reach in this repository, for the files `changed`.
+        let workspace = Workspace::load(Path::new(env!("CARGO_MANIFEST_DIR")))?;
+        let read_by = read_by_entries(&ChangedCratesSettings::default(), &workspace)?;
+        let reached_here = |changed: &[&str]| reach(&workspace, &files(changed), &read_by);
         for (file, reader) in [
             // `#[path]` of the tests of the boundary of Metal, which depends on no crate of the GPU.
             (
@@ -647,6 +864,20 @@ mod tests {
             ),
             // The tests of the tooling read the script of the checks.
             ("tools/check.sh", "xtask"),
+            // Borrowed by a file that `t3dd_metal_bridge` borrows itself.
+            (
+                "crates/t3dd_base/tests/common/outcome.rs",
+                "t3dd_metal_bridge",
+            ),
+            // The tests of the settings of the frame look for their readers in the facade.
+            ("crates/t3dd_engine/src/lib.rs", "t3dd_frame"),
+            ("examples/p1-simulation/src/main.rs", "t3dd_frame"),
+            // The pages of the manual two tests compare with the declarations.
+            ("docs/help/en/commands-and-automation/mcp.md", "t3dd_mcp"),
+            ("docs/help/en/settings/settings.md", "t3dd_settings"),
+            // The map of the crates and the table it is made from.
+            ("tools/crates.tsv", "conformity-check"),
+            ("docs/regles/16-decoupage-en-crates.md", "conformity-check"),
         ] {
             let touched = reached_here(&[file])?.touched;
             assert!(
@@ -661,11 +892,14 @@ mod tests {
             Reach {
                 touched: files(&["t3dd_animation"]),
                 reached: files(&["t3dd_animation"]),
+                outside: Vec::new(),
             }
         );
-        // A page of the manual is read by tests, compiled by nothing: its readers alone.
+        // A page a test embeds enters the build of its reader alone; any other touches no crate.
+        let page = reached_here(&["docs/help/en/commands-and-automation/mcp.md"])?;
+        assert_eq!(page.reached, files(&["t3dd_mcp"]));
         let page = reached_here(&["docs/help/en/tools/workspace-tools.md"])?;
-        assert_eq!(page.touched, page.reached);
+        assert_eq!(page.touched, files(&[]));
         // The workflow of the CI, which names the steps and the versions of the tools, and the
         // rules of git, which the tests of the conformity read, need the full check.
         let common = settings::texts(&ChangedCratesSettings::default().common_paths);
@@ -717,6 +951,13 @@ mod tests {
                 "crates/e/src/lib.rs",
             ])
         );
+        // The base named, or the commit left; a base git does not know is an error, never no change.
+        assert_eq!(base_commit(root, Some("HEAD~1"), "gone")?, base);
+        git(&["branch", "trunk", &base])?;
+        assert_eq!(base_commit(root, None, "trunk")?, base);
+        assert!(base_commit(root, Some("gone"), "trunk").is_err());
+        assert!(base_commit(root, None, "gone").is_err());
+        assert!(changed_files(root, "gone").is_err());
         Ok(())
     }
 }

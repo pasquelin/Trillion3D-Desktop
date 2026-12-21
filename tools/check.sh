@@ -56,12 +56,14 @@
 #
 # The check of a lot (the rule of the maintainer of 2026-12-21, AGENTS.md, « Contrôle à trois
 # niveaux »): the crates touched are those that hold a file of the change, compile one, or whose
-# tests read one. Their tests run, with and without their features. The crates that depend on them
+# tests read one. Their tests run, then again with the features of those that have some, on the
+# crates these features change. The crates that depend on them
 # are compiled and analysed, their tests included (`clippy`, `clippy-all-features`), never tested.
 # A step tied to some crates runs when one of them is touched; `fmt`, `conformity` and `hardcoded`
 # read the whole repository and run. A change of documents alone
-# (`dev.changed_crates.document_paths`) runs `conformity` alone. A step that does not run says why,
-# then `== <step>: skipped`. A file common to every crate (`dev.changed_crates.common_paths`: the
+# (`dev.changed_crates.document_paths`), none read by a crate, runs `conformity` alone. A step that
+# does not run says why, then `== <step>: skipped`; the run says which files touch no crate, and
+# which steps are left to the full check. A file common to every crate (`dev.changed_crates.common_paths`: the
 # root manifest, the lock, tools/, xtask/...) does not make it the full check: the run says that the
 # full check is needed before develop. That one, without `--lot`, runs once for the lots put
 # together, before the push of develop, and before main.
@@ -339,12 +341,14 @@ settings_no_default() {
 # cargo-nextest, each test in a process of its own, the tests of all the selected crates at once
 # (.config/nextest.toml says which are slow); then the documentation tests by `cargo test --doc`,
 # which cargo-nextest does not run. Both build what `cargo test` builds, so neither compiles twice.
-# A selection with no library has no documentation test: the second command is left out, and said.
+# A selection with no library has no documentation test (`with_library` false, which
+# `tests_on_crates` sets): the second command is left out, and said.
+with_library=true
 run_tests() {
     require_cargo_nextest || return 1
     cargo nextest run --no-tests=warn "$@" || return 1
-    if [ -n "$lot_scope" ] && [ -z "$touched_libraries" ]; then
-        printf 'no crate touched has a library: no documentation test to run\n'
+    if [ "$with_library" = false ]; then
+        printf 'no crate tested has a library: no documentation test to run\n'
         return 0
     fi
     cargo test --doc "$@"
@@ -387,7 +391,16 @@ on_crates() {
 
 # Runs `run_tests` on the crates of `select_crates`, then the other arguments given.
 tests_on_crates() {
+    local crate with_library=true
     select_crates
+    if [ -n "$lot_scope" ]; then
+        with_library=false
+        for crate in $taken_crates; do
+            case " $touched_libraries " in
+                *" $crate "*) with_library=true ;;
+            esac
+        done
+    fi
     run_tests ${selection[@]+"${selection[@]}"} "$@"
 }
 
@@ -723,7 +736,7 @@ step() {
             # `xtask` has no feature: its suite would only run a second time.
             description="tests, every feature permitted on this system on, without xtask: cargo-nextest, then the documentation tests"
             shown="cargo nextest run --no-tests=warn --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument); then cargo test --doc with the same selection"
-            taken_crates="$touched_crates"
+            taken_crates="$touched_with_features"
             taken_features="$touched_features"
             left_out=xtask
             set -- with_permitted_features tests_on_crates ;;
@@ -911,14 +924,17 @@ step_concerned() {
 
 # What the check of a lot reads, from `dev.changed_crates.list`: the scope (`crates`, `documents` or
 # `none`; empty in a full check), the base, why the full check is needed before develop (empty when
-# no common file changed), the crates touched, those with a library among them, the crates reached
-# (touched, or depending on one touched), and, for each of the two lists, the argument of its
-# features permitted on this system.
+# no common file changed), the crates touched, what holds the files that touch no crate, the crates
+# touched with a library, those whose tests a feature changes, the crates reached (touched, or
+# depending on one touched), and, for each of the two lists, the argument of its features permitted
+# on this system.
 lot_scope=""
 lot_base=""
 full_check_reason=""
 touched_crates=""
+outside_crates=""
 touched_libraries=""
+touched_with_features=""
 touched_features=""
 reached_crates=""
 reached_features=""
@@ -944,6 +960,9 @@ read_change() {
     printf 'check of a lot since %s\n' "$lot_base"
     printf 'crates touched, tested: %s\n' "${touched_crates:-none}"
     printf 'crates that depend on them, compiled and analysed only:%s\n' "${dependents:- none}"
+    [ -z "$outside_crates" ] \
+        || printf 'files changed that touch no crate, tested by no step here, in: %s\n' \
+            "$outside_crates"
     say_full_check_reason
 }
 
@@ -989,18 +1008,18 @@ while [ "$#" -gt 0 ]; do
         --lot)
             of_a_lot=true
             continue ;;
-        --base=*)
+        --base|--base=*)
             of_a_lot=true
-            base="${argument#--base=}"
-            continue ;;
-        --base)
-            if [ "$#" -eq 0 ] || [ -z "$1" ]; then
+            base="${argument#--base}"
+            base="${base#=}"
+            if [ "$argument" = --base ] && [ "$#" -gt 0 ]; then
+                base="$1"
+                shift
+            fi
+            if [ -z "$base" ]; then
                 printf '%s\n' '--base takes a commit' >&2
                 exit "$usage_status"
             fi
-            of_a_lot=true
-            base="$1"
-            shift
             continue ;;
     esac
     if ! step "$argument" describe >/dev/null; then
@@ -1022,6 +1041,8 @@ if [ "$of_a_lot" = true ]; then
     done
     started="$SECONDS"
     if ! read_change "$base"; then
+        add_duration "$read_change_name" FAILED "$started"
+        print_durations
         printf 'the change could not be read (dev.changed_crates.list failed above): no step ran\n' >&2
         exit 1
     fi
@@ -1059,6 +1080,16 @@ for step_name in $requested; do
 done
 
 print_durations
+if [ "$of_a_lot" = true ]; then
+    left_to_the_full_check=""
+    for step_name in $default_steps; do
+        case " $lot_steps " in
+            *" $step_name "*) ;;
+            *) left_to_the_full_check="$left_to_the_full_check $step_name" ;;
+        esac
+    done
+    printf 'steps left to the full check:%s\n' "$left_to_the_full_check"
+fi
 say_full_check_reason
 if [ -n "$failed" ]; then
     printf 'Failed:%s\n' "$failed"

@@ -944,22 +944,25 @@ pub struct ChangedCratesSettings {
     /// dead.
     #[reflect(length(0..=256))]
     #[setting(default = SettingList::of(&[
-                  String::from("docs/help t3dd_mcp"),
-                  String::from("docs/help t3dd_settings"),
+                  String::from("docs/help/en/settings/settings.md t3dd_settings"),
                   String::from("**/settings/**/*.toml t3dd_settings"),
                   String::from("**/settings/**/*.json t3dd_settings"),
+                  String::from("crates/t3dd_engine/src t3dd_frame"),
+                  String::from("examples/p1-simulation/src t3dd_frame"),
+                  String::from("tools/crates.tsv conformity-check"),
+                  String::from("docs/regles/16-decoupage-en-crates.md conformity-check"),
                   String::from("tools xtask"),
               ]), machine = none,
-              origin = "reasoning: read in the code on 2026-12-21: the tests of t3dd_mcp and of t3dd_settings read their pages of docs/help, and those of t3dd_settings every file of settings of the repository (git ls-files of **/settings/**/*.toml and *.json); those of xtask read the script of the checks and the tables of tools/. What else the tests of xtask read, the whole repository, is not listed: a change of any crate would run them, and the rule of the maintainer (AGENTS.md, « Contrôle à trois niveaux ») leaves them to the full check",
+              origin = "reasoning: read in the code on 2026-12-21: the tests of t3dd_settings read their page of the manual and every file of settings of the repository (git ls-files of **/settings/**/*.toml and *.json); those of t3dd_frame look for the readers of its settings in the facade and in the example of P1; those of conformity-check compare the map of the crates with tools/crates.tsv; those of xtask read the script of the checks and the tables of tools/. Left to the full check, by the rule of the maintainer (AGENTS.md, « Contrôle à trois niveaux »): the tests that read the whole repository (the rest of xtask, the longest pattern of t3dd_reflect_macros), which any change would run, and those that read the sources of a crate they depend on (t3dd_editor, t3dd_engine), which the check of a lot compiles only",
               sources = "project, session", writer = author)]
     pub read_by: SettingList<String>,
 
     /// The paths of the documents, relative to the root of the repository, each a file or a folder
-    /// named whole: a change whose every file lies under them compiles nothing, and the check of a
-    /// lot runs the conformity alone.
+    /// named whole: a change whose every file lies under them, none embedded nor read by a crate,
+    /// compiles nothing, and the check of a lot runs the conformity alone.
     #[reflect(length(0..=256), path)]
     #[setting(default = SettingList::of(&[String::from("docs")]), machine = none,
-              origin = "reasoning: the rule of the maintainer of 2026-12-21 (AGENTS.md, « Contrôle à trois niveaux »): docs/ alone compiles nothing; the tests that read its pages belong to the full check",
+              origin = "reasoning: no crate holds a file of docs/; the few pages a crate embeds or its tests read touch that crate all the same (read_by, and what the code borrows)",
               sources = "project, session", writer = author)]
     pub document_paths: SettingList<String>,
 }
