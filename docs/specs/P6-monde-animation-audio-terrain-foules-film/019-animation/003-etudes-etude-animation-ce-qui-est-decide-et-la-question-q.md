@@ -60,7 +60,7 @@ résultat prévisible en multijoueur ? Réponse courte, développée plus bas :
 
 ### Ce que nos documents prévoient aujourd'hui
 
-La spec `animation.md` pose déjà vingt-deux exigences (EX-1 à EX-22) : évaluation par lots sans
+La spec `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-animation-sommaire-et-validation.md` pose déjà vingt-deux exigences (EX-1 à EX-22) : évaluation par lots sans
 allocation (EX-1 à EX-4), compression à erreur en distance de sommet (EX-6), machines d'état en
 données et inertialisation (EX-8), solveurs de cinématique inverse (EX-11), reciblage unifié
 (EX-12), skinning GPU à tampons persistants (EX-13), morphs creux (EX-14), chemin foule continu
