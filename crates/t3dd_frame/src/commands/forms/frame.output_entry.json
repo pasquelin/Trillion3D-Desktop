@@ -1,6 +1,6 @@
 {
   "name": "frame.output_entry",
-  "fingerprint": 406913663500839999,
+  "fingerprint": 5158295421739015361,
   "schema": {
     "type": "object",
     "properties": {
@@ -35,6 +35,14 @@
         ]
       },
       "phase_master": {
+        "type": "boolean"
+      },
+      "graphs_replaced": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "graph_waiting": {
         "type": "boolean"
       },
       "images": {
@@ -204,6 +212,16 @@
         "type": "boolean",
         "description": "Whether it sets the phase of the simulation."
       },
+      "graphs_replaced": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The times a module replaced the graph of its image (`frame.output_graph_replaced`)."
+      },
+      "graph_waiting": {
+        "type": "boolean",
+        "description": "Whether a graph a module deposited to replace its own is taken and waits for its image\nto be home: the one before draws."
+      },
       "images": {
         "type": "string",
         "pattern": "^[0-9]{1,20}$",
@@ -355,6 +373,8 @@
       "leaving": true,
       "group": 3,
       "phase_master": true,
+      "graphs_replaced": "14",
+      "graph_waiting": true,
       "images": "4",
       "images_refused": "5",
       "steps_skipped": "6",
@@ -387,6 +407,8 @@
       "leaving": false,
       "group": null,
       "phase_master": false,
+      "graphs_replaced": "0",
+      "graph_waiting": false,
       "images": "0",
       "images_refused": "0",
       "steps_skipped": "0",

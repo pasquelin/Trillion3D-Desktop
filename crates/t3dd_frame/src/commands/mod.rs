@@ -47,12 +47,12 @@ pub use declared::{
     ConductorEntry, ConsumerListArgs, FrameStatus, HistoryFingerprintEntry, HistoryImageEntry,
     HistoryPage, HistoryQuotaEntry, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs,
     IdleCheckResult, IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED,
-    OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, PHASE_MASTER_FALLBACK,
-    PauseResult, RELOAD_OVERRAN, ResumeResult, SET as FRAME_SET, STAGE_FAILED, STATE_PUBLISHED,
-    SYSTEM_DISABLED, SYSTEM_ENABLED, SourceEntry, StatusArgs, StepArgs, StepResult, TRACK_PAUSED,
-    TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT, TRACK_STEPPED, TRACK_TICKED,
-    TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
-    WaitArgs, WaitResult,
+    OUTPUT_ADDED, OUTPUT_GRAPH_REPLACED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
+    PHASE_MASTER_FALLBACK, PauseResult, RELOAD_OVERRAN, ResumeResult, SET as FRAME_SET,
+    STAGE_FAILED, STATE_PUBLISHED, SYSTEM_DISABLED, SYSTEM_ENABLED, SourceEntry, StatusArgs,
+    StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
+    TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList,
+    TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
 };
 pub use systems::{
     StepSystems, SwitchRefused, SystemArgs, SystemDescription, SystemList, SystemListArgs,
