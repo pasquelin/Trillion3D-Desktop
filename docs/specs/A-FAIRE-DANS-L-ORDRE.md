@@ -16,7 +16,6 @@
 | 238 | [Rendu : première image 3D](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) |
 | 239 | [Carte graphique : noyaux somme préfixe et tri](P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri) |
 | 240 | [Rendu de base, deuxième partie](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) |
-| 241 | [Scènes : commandes et module](P1-coeur-du-moteur/119-scenes-commandes-et-module) |
 | 242 | [Éditeur : fenêtre principale](P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale) |
 | 243 | [Éditeur : boutons du système](P3-rendu-3d-editeur-et-personnages/357-editeur-boutons-du-systeme) |
 | 244 | [Éditeur : services du système](P3-rendu-3d-editeur-et-personnages/358-editeur-services-du-systeme) |
@@ -43,6 +42,7 @@
 | 265 | [Ordonnanceur : destructeurs en panique](P1-coeur-du-moteur/166-ordonnanceur-destructeurs-en-panique) |
 | 266 | [Socle : étalonnage du chronomètre hors démarrage](P1-coeur-du-moteur/172-socle-etalonnage-du-chronometre-hors-demarrage) |
 | 267 | [Commandes : l'arrêt garde le travail non enregistré](P1-coeur-du-moteur/188-commandes-arret-garde-le-travail-non-enregistre) |
+| 241 | [Scènes : commandes et module](P1-coeur-du-moteur/119-scenes-commandes-et-module) |
 | 268 | [Socle : commandes de mémoire](P1-coeur-du-moteur/189-socle-commandes-de-memoire) |
 | 269 | [Commandes : destruction annulable](P1-coeur-du-moteur/186-commandes-destruction-annulable) |
 | 270 | [Commandes : plan de confirmation](P1-coeur-du-moteur/229-commandes-plan-de-confirmation) |
