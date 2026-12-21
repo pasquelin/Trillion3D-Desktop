@@ -144,7 +144,8 @@ slept.
 
 A track sleeps only when its last step wrote nothing and no system keeps it awake: a
 system that reads the clock, for instance, is called at every step and keeps its track
-awake; a system switched off (`system.disable`) never does, nor does its deadline. A system that
+awake; a system switched off (`system.disable`) or suspended after a panic never does, nor does its
+deadline. A system that
 asks to be called back at a step (`WakeAt`) does not: the track sleeps
 until the earliest step its systems asked for, its next dated setting, or the step of its
 nearest game action dated for a step, and plays that step on time; a game action dated by an

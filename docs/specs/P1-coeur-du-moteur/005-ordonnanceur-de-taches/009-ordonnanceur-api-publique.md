@@ -119,6 +119,8 @@ impl<'t> TaskContext<'t> {
     pub fn version(&self) -> u64;                                           // version base of the step + node rank
     pub fn spawn_child(&self, kind: &'static TaskKind, payload: TaskPayload) -> Result<(), TaskError>; // counted in the node
     pub fn is_cancelled(&self) -> bool;
+    pub fn suspensions(&self) -> Option<SuspensionMark>;   // what Scheduler::suspensions_moved compares (§3.24 point 1)
+    pub fn is_suspended(&self, node: NodeRank) -> bool;    // a node of the graph the task runs for
     pub fn should_yield(&self) -> bool;
     pub fn publish_progress(&self, ratio: f32, step: &'static str);
 }
