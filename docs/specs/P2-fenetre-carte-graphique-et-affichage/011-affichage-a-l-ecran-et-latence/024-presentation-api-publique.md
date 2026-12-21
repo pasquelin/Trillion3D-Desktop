@@ -348,7 +348,7 @@ La part du graphe de rendu est en [R5.1 à R5.10](../../P3-rendu-3d-editeur-et-p
 
 Précision du 2026-12-21, lot `present-consommateurs` (spec 401). Elle répond à la demande F-R3, côté `present`, du
 rendu de la scène ([§13.6](../../P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/010-ecarts-risques-et-questions.md)).
-**État : BROUILLON.** Elle s'appuie sur P1 et sur A55 à A57 de la
+**État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).** Elle s'appuie sur P1 et sur A55 à A57 de la
 [boucle d'image](../../P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md).
 
 - (PC.1) **Le résultat.** Chaque image d'une fenêtre donne au rendu les mouvements des objets, avant que le graphe décide quoi dessiner. Un objet qui bouge se voit à l'image qui prend son pas, jamais une image plus tard. Sans module inscrit, la fenêtre ne paie qu'une lecture de longueur
@@ -469,7 +469,7 @@ rendu de la scène ([§13.6](../../P3-rendu-3d-editeur-et-personnages/014-rendu-
 
 Précision du 2026-12-21, lot `present-passe-finale` (spec 335). Elle écrit la demande P-R3 du
 [rendu de la scène, §3.20](../../P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/005-groupes-de-tramage-et-dessins-indirects.md),
-dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue par la même passe. **État : BROUILLON.**
+dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue par la même passe. **État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).**
 
 - (PF.1) **Le résultat.** L'image du moteur, calculée en lumière linéaire, arrive à l'écran avec des couleurs justes. Les hautes lumières s'adoucissent au lieu de saturer. La passe s'ajoute au graphe de la fenêtre ; `present` copie ensuite l'image de sortie à l'écran, comme en P1. L'écran est en gamme standard (sRGB)
 
@@ -511,13 +511,14 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
   | gamut | une matrice, de l'espace de travail au sRGB linéaire ; ensuite, rien sous 0. La courbe publiée attend ces primaires et des valeurs positives |
   | tonalité | `neutral` : la courbe de Khronos, ses trois constantes publiées (0,04 ; 0,76 ; 0,15). `none` : coupée à 1 |
   | transfert | sRGB, par morceaux, comme `TransferCurve::Srgb` |
+  | tramer | après le transfert, un motif fixe par pixel, d'un demi-pas de 8 bits au plus de chaque côté. Sans lui, un ciel ou un dégradé montre des bandes. Le motif ne dépend ni du temps ni du numéro de l'image : une vue immobile reste immobile. Il ne touche pas le noir ni le blanc exacts. Sur une sortie de plus de 8 bits, l'amplitude suit le pas de son format |
   | écrire | opaque |
 
   L'espace de travail est `ScreenSource::color_space`. Le rendu y met le fait `render.working_color_space`, qu'il fournira ; la passe marche donc avant que ce fait existe
 
 - (PF.8) **Les quatre profils.** Un axe `program` : `sdr`, `extended_linear`, `hdr10_pq`, `hlg`. Les quatre programmes sont écrits, compilés et essayés hors écran dans ce lot. Un pipeline n'est créé qu'au chargement et seulement pour un chemin ouvert : ici `sdr`, pour les deux formats de `SDR_PREFERENCE`. Les trois autres sont bloqués et dits (`screen_pass.profile_blocked`, `present.path.list`) jusqu'à `presentation-L4`. La courbe est un axe `branch`, lu dans les données poussées : en changer ne crée aucun pipeline
 
-- (PF.9) **Les données poussées.** 80 octets, sous les 128 du plancher (`gpu.push_data_bytes`), dans la forme close de la spec des shaders (§3.7) : trois lignes de matrice (`float4`), l'échelle de la source (`float2`), sa taille (`uint2`), l'indice de la texture, celui de l'échantillonneur, les drapeaux (courbe, lecture exacte), et le blanc de papier (1 en SDR). La place reste pour la crête que demande `R-OCI-9`
+- (PF.9) **Les données poussées.** 80 octets, sous les 128 du plancher (`gpu.push_data_bytes`), dans la forme close de la spec des shaders (§3.7) : trois lignes de matrice (`float4`), l'échelle de la source (`float2`), sa taille (`uint2`), l'indice de la texture, celui de l'échantillonneur, les drapeaux (courbe, lecture exacte, tramage), et le blanc de papier (1 en SDR). La place reste pour la crête que demande `R-OCI-9`
 
 - (PF.10) **Chaque cas.**
 
@@ -536,7 +537,7 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
 
 - (PF.11) **Zéro allocation, verrou, attente par image.** La passe lit trois mots atomiques (la courbe, l'étendue de la source, la cellule), écrit 80 octets et enregistre un triangle. Son empreinte mêle la courbe, l'espace et l'étendue ; la version de la cellule et de la source fait le reste. `plan`, la demande des pipelines et les suiveurs vivent aux points de service
 
-- (PF.12) **Réglage.** `present.final.tone_curve` : choix `neutral`, `none` ; défaut `neutral` ; origine `standard:` Khronos PBR Neutral ; portée globale ; sources projet, utilisateur, session ; `writer = author` ; effet à l'image suivante, qu'il redemande. `none` sert au diagnostic. Un module absent n'a aucun choix listé : L18 (`ombres-ciel-et-image`) ajoutera `peak_adaptive` par une ligne. L'éditeur le montre dans la fenêtre des réglages, par le module
+- (PF.12) **Réglage.** `present.final.tone_curve` : choix `neutral`, `none` ; défaut `neutral` ; origine `standard:` Khronos PBR Neutral ; portée globale ; sources projet, utilisateur, session ; `writer = author` ; effet à l'image suivante, qu'il redemande. `none` sert au diagnostic. Second réglage, `present.final.dither` : oui ou non, défaut oui, mêmes sources et même effet ; origine `reasoning:` un dégradé sans bandes à 8 bits. Il est lu dans les données poussées, avec la courbe. Un module absent n'a aucun choix listé : L18 (`ombres-ciel-et-image`) ajoutera `peak_adaptive` par une ligne. L'éditeur le montre dans la fenêtre des réglages, par le module
 
 - (PF.13) **Commandes, état, événements, codes.** *Commande neuve* : `screen_pass.status`, une ligne par format et profil (prêt, en attente, bloqué, refusé, avec la raison). `setting.set present.final.tone_curve` change la courbe ; `render_graph.pass.disable present.final` éteint la passe ; `gpu.surface.export` montre l'image finale. *`present.output.list`* gagne `content` (`none`, `copied`, `drawn`), `profile` et `tone_curve`. *Événement neuf* : `screen_pass.unavailable {format, code}`. *Codes neufs* : `screen_pass.shader_absent`, `screen_pass.pipeline_refused`, `screen_pass.profile_blocked`, `screen_pass.not_ready`, `screen_pass.format_unserved`
 
@@ -594,6 +595,7 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
   |-------|---------|-----------------|-------------------------|
   | `final_pass_on_copy_writes_the_final_image` | scellé | un dégradé de 0 à 16 ; l'image de sortie égale la référence du processeur, à un pas de 1/255 | le transfert sRGB retiré |
   | `every_transfer_matches_the_curves_of_the_engine` | scellé | les quatre programmes, hors écran, contre `TransferCurve` | PQ sans sa normalisation |
+  | `a_slow_gradient_shows_no_band` | scellé | un dégradé très lent sur 1 024 pixels : la moyenne de chaque bloc suit la valeur exacte à un quart de pas ; deux images de suite sont égales au bit près ; noir et blanc exacts | le tramage retiré, ou lié au numéro de l'image |
   | `the_neutral_curve_keeps_a_painted_colour` | `tests.rs` | valeurs calculées à la main d'après la formule publiée | une constante changée |
   | `a_value_not_finite_never_reaches_the_screen` | scellé | non-nombre, infini, négatif : pixels finis | le nettoyage retiré |
   | `a_drawn_window_copies_nothing` | `stage_tests.rs` | la forme porte la passe : `present.copy` non due, `content = drawn`, image présentée | le mot de la tête non lu |

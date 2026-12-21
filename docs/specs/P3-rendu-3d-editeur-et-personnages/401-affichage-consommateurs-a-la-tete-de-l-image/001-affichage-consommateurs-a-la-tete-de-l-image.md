@@ -22,7 +22,7 @@ Source :
 
 ## La précision PC
 
-**État : BROUILLON (2026-12-21), à valider par l'agent qui conduit.** Le texte complet est dans la spec de la présentation,
+**État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).** Le texte complet est dans la spec de la présentation,
 [partie 024, « Les consommateurs nourris à la tête de l'image »](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/024-presentation-api-publique.md) (PC.1 à PC.19).
 
 En bref :
@@ -44,7 +44,7 @@ En bref :
 | `frame-graphe-remplace` (spec 400) | codé sur sa branche, non fusionné : **retient le temps 1** |
 | `graphe-sortie` (spec 345) | en cours sur sa branche : **retient le temps 2** |
 | `frame-calage-images` (spec 289) | pas fait ; **ne retient pas ce lot** (PC.5) |
-| PC | écrite, **à valider** |
+| PC | écrite et validée le 2026-12-21 |
 
 ## Attend
 

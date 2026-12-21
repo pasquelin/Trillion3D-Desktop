@@ -21,7 +21,7 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 
 ## La précision PF
 
-**État : BROUILLON (2026-12-21), à valider par l'agent qui conduit.** Le mainteneur a déjà validé l'aspect par défaut
+**État : VALIDÉ par l'agent qui conduit (2026-12-21, délégation du mainteneur).** Le mainteneur a déjà validé l'aspect par défaut
 (question 12). Le texte complet est dans la spec de la présentation,
 [partie 024, « La passe finale en SDR »](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/024-presentation-api-publique.md) (PF.1 à PF.22).
 
@@ -45,7 +45,7 @@ En bref :
 | `present-consommateurs` (spec 401) | pas fait : **passe avant**, mêmes fichiers |
 | `shader-build-L1` (spec 332) | pas fait, attend lui-même le banc 324 : **retient le temps 2 seulement** (PF.19) |
 | `gpu-empreinte` (G6) | non codé ; **ne retient pas ce lot** (PF.22), mais retient `rendu-L1` |
-| PF | écrite, **à valider** |
+| PF | écrite et validée le 2026-12-21 |
 
 ## Attend
 
