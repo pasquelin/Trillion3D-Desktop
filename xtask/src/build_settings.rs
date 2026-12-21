@@ -14,7 +14,11 @@
 //! of the workspace whose folder holds its file, and every member whose code compiles that file
 //! as one of its own, by a `#[path]` on a module or an `include!` (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md,
 //! amendment 22 point 3): such a member compiles the setting too, read from the same variable,
-//! so its tests are played with the same variables. A crate is tested with its own features
+//! so its tests are played with the same variables. So is every member that declares a setting
+//! fixed by the build (`takes_effect = build(…)`) whose key is that of a build setting another
+//! member declares: the value it shows is the constant that other member compiles, and its tests
+//! prove it only with the variable set (`001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md`
+//! §3.13, issue 55). A crate is tested with its own features
 //! permitted on this system on (`cargo test --package` takes no feature of another member), in a
 //! build directory of its own, so that the build of the workspace is not compiled again after
 //! the check.
@@ -84,6 +88,34 @@ const RAW_NAME_OPENING: &str = "r#";
 /// Fixed (format): what follows the name of a macro where it is called.
 const MACRO_CALL: &str = "!";
 
+/// Fixed (format): the attribute of a set of settings, `#[settings(domain = "…", …)]`.
+const SETTINGS_ATTRIBUTE: &str = "settings";
+
+/// Fixed (format): the key of that attribute that names the domain of its settings.
+const DOMAIN_KEY: &str = "domain";
+
+/// Fixed (format): the attribute of one setting, `#[setting(…)]`.
+const SETTING_ATTRIBUTE: &str = "setting";
+
+/// Fixed (format): the key of that attribute that says when a new value applies.
+const TAKES_EFFECT_KEY: &str = "takes_effect";
+
+/// Fixed (format): the value of that key for a setting fixed by the build, `build(…)`.
+const BUILD_EFFECT: &str = "build";
+
+/// Fixed (format): the attribute of the reflection of a field, whose `rename = "…"` names the
+/// setting in place of the field.
+const REFLECT_ATTRIBUTE: &str = "reflect";
+
+/// Fixed (format): the key of that attribute that renames the field.
+const RENAME_KEY: &str = "rename";
+
+/// Fixed (format): what joins the domain of a set and the name of one of its settings in a key.
+const KEY_SEPARATOR: &str = ".";
+
+/// Fixed (format): what binds a key of an attribute to its value.
+const VALUE_MARK: char = '=';
+
 /// A crate that reads numeric build settings, and the variables of the build that give them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reader {
@@ -130,15 +162,26 @@ pub struct BorrowedFile {
     pub file: String,
 }
 
+/// A setting fixed by the build (`takes_effect = build(…)`) that a member declares, by its key:
+/// the value it shows is the one the build compiled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownSetting {
+    /// The member whose code declares it.
+    pub package: String,
+    /// Its key, its domain and its name joined by a dot.
+    pub key: String,
+}
+
 /// The crates of `members`, in the repository at `root`, that declare the build settings
-/// `listed` or compile a file that declares one as one of their own (`borrowed`), by name, each
-/// with its variables. A setting whose file lies in no member is refused: it would never be
-/// checked.
+/// `listed`, compile a file that declares one as one of their own (`borrowed`), or declare a
+/// setting fixed by the build of the key of one (`shown`), by name, each with its variables. A
+/// setting whose file lies in no member is refused: it would never be checked.
 pub fn readers(
     root: &Path,
     members: &[Package],
     listed: &[ListedBuildSetting],
     borrowed: &[BorrowedFile],
+    shown: &[ShownSetting],
 ) -> Result<Vec<Reader>> {
     let folders = MemberFolders::of(root, members);
     let mut variables: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -162,6 +205,15 @@ pub fn readers(
         {
             variables
                 .entry(&borrower.package)
+                .or_default()
+                .push(declared.setting.variable.clone());
+        }
+        for holder in shown
+            .iter()
+            .filter(|holder| holder.key == declared.setting.key)
+        {
+            variables
+                .entry(&holder.package)
                 .or_default()
                 .push(declared.setting.variable.clone());
         }
@@ -236,6 +288,138 @@ pub fn borrowed_files(
         files = next;
     }
     Ok(borrowed)
+}
+
+/// The settings fixed by the build (`takes_effect = build(…)`) that `members` declare whose key
+/// is that of one of the build settings `listed`, by member, each once. They are read in the files
+/// of Rust where Cargo looks for the code of each member and in the files its targets start from,
+/// on `threads` threads, one per core of the machine when 0 (`dev.hardcoded.threads`): the
+/// fields of each structure whose `#[settings(…)]` names a domain, their keys the domain and the
+/// name of the field joined by a dot, or the name `#[reflect(rename = "…")]` gives. A file is
+/// parsed only when its text holds `takes_effect`; one that is absent, not UTF-8 or not Rust
+/// declares nothing.
+pub fn shown_settings(
+    members: &[Package],
+    listed: &[ListedBuildSetting],
+    threads: usize,
+) -> Result<Vec<ShownSetting>> {
+    let keys: HashSet<&str> = listed
+        .iter()
+        .map(|declared| declared.setting.key.as_str())
+        .collect();
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let files = own_files(members)?;
+    let found = in_parallel(&files, threads, &|compiled: &Compiled<'_>| {
+        fixed_by_the_build(&compiled.file)
+    })?;
+    let mut told: HashSet<(&str, String)> = HashSet::new();
+    let mut shown = Vec::new();
+    for (compiled, declared) in files.iter().zip(found) {
+        for key in declared {
+            if keys.contains(key.as_str()) && told.insert((compiled.package, key.clone())) {
+                shown.push(ShownSetting {
+                    package: compiled.package.to_owned(),
+                    key,
+                });
+            }
+        }
+    }
+    Ok(shown)
+}
+
+/// The keys of the settings fixed by the build the file `file` declares; none when it is absent,
+/// not UTF-8, not Rust, or holds no `takes_effect` in its text.
+fn fixed_by_the_build(file: &Path) -> Result<Vec<String>> {
+    if !file.is_file() {
+        return Ok(Vec::new());
+    }
+    let bytes = fs::read(file).map_err(Error::io(action::READ, file))?;
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Ok(Vec::new());
+    };
+    if !text.contains(TAKES_EFFECT_KEY) {
+        return Ok(Vec::new());
+    }
+    let mut sets = FixedSettings { keys: Vec::new() };
+    Ok(with_rust_text(text, |parsed| {
+        sets.visit_file(parsed);
+        sets.keys
+    })
+    .unwrap_or_default())
+}
+
+/// The keys of the settings fixed by the build the structures of one file declare.
+struct FixedSettings {
+    /// The keys found, in the order of the file.
+    keys: Vec<String>,
+}
+
+impl<'ast> Visit<'ast> for FixedSettings {
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        let domain = item
+            .attrs
+            .iter()
+            .find_map(|attribute| text_of(attribute, SETTINGS_ATTRIBUTE, DOMAIN_KEY));
+        if let (Some(domain), syn::Fields::Named(fields)) = (domain, &item.fields) {
+            for field in &fields.named {
+                if !field.attrs.iter().any(fixed_by_the_build_attribute) {
+                    continue;
+                }
+                let name = field
+                    .attrs
+                    .iter()
+                    .find_map(|attribute| text_of(attribute, REFLECT_ATTRIBUTE, RENAME_KEY))
+                    .or_else(|| field.ident.as_ref().map(|name| name.unraw().to_string()));
+                if let Some(name) = name {
+                    self.keys.push(format!("{domain}{KEY_SEPARATOR}{name}"));
+                }
+            }
+        }
+        visit::visit_item_struct(self, item);
+    }
+}
+
+/// The tokens of the list of `attribute` when it is the attribute `name`, written `#[name(…)]`.
+fn list_of(attribute: &syn::Attribute, name: &str) -> Option<Vec<proc_macro2::TokenTree>> {
+    let syn::Meta::List(list) = &attribute.meta else {
+        return None;
+    };
+    list.path
+        .is_ident(name)
+        .then(|| list.tokens.clone().into_iter().collect())
+}
+
+/// The literal text `key = "…"` gives at the top of the list of the attribute `name`, written
+/// `#[name(…, key = "…", …)]`.
+fn text_of(attribute: &syn::Attribute, name: &str, key: &str) -> Option<String> {
+    let tokens = list_of(attribute, name)?;
+    tokens.windows(3).find_map(|three| match three {
+        [
+            proc_macro2::TokenTree::Ident(written),
+            proc_macro2::TokenTree::Punct(mark),
+            proc_macro2::TokenTree::Literal(value),
+        ] if written == key && mark.as_char() == VALUE_MARK => match syn::Lit::new(value.clone()) {
+            syn::Lit::Str(text) => Some(text.value()),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// Whether `attribute` is `#[setting(…)]` and says `takes_effect = build(…)` at the top of its
+/// list.
+fn fixed_by_the_build_attribute(attribute: &syn::Attribute) -> bool {
+    list_of(attribute, SETTING_ATTRIBUTE).is_some_and(|tokens| {
+        tokens.windows(3).any(|three| {
+            matches!(three, [
+                proc_macro2::TokenTree::Ident(written),
+                proc_macro2::TokenTree::Punct(mark),
+                proc_macro2::TokenTree::Ident(effect),
+            ] if written == TAKES_EFFECT_KEY && mark.as_char() == VALUE_MARK && effect == BUILD_EFFECT)
+        })
+    })
 }
 
 /// A file a member compiles, and how it is read.
@@ -646,7 +830,7 @@ mod tests {
                 "T3DD_INNER_A_B",
             ),
         ];
-        let found = readers(root, &members, &listed, &[])?;
+        let found = readers(root, &members, &listed, &[], &[])?;
         let reader = |package: &str, variables: &[&str]| Reader {
             package: package.to_owned(),
             variables: variables
@@ -662,7 +846,7 @@ mod tests {
                 reader("t3dd_scene", &["T3DD_SCENE_A_B"]),
             ]
         );
-        assert!(readers(root, &members, &[], &[])?.is_empty());
+        assert!(readers(root, &members, &[], &[], &[])?.is_empty());
         Ok(())
     }
 
@@ -680,7 +864,7 @@ mod tests {
             "loose.a.b",
             "T3DD_LOOSE_A_B",
         )];
-        let refused = readers(root, &members, &listed, &[]).map_err(|error| error.to_string());
+        let refused = readers(root, &members, &listed, &[], &[]).map_err(|error| error.to_string());
         assert!(
             refused
                 .as_ref()
@@ -724,6 +908,7 @@ mod tests {
                 borrowed("crates/t3dd_reflect/src/tables.rs"),
                 borrowed("crates/t3dd_reflect/src/other.rs"),
             ],
+            &[],
         )?;
         let variables: Vec<(&str, Vec<&str>)> = found
             .iter()
@@ -741,6 +926,145 @@ mod tests {
                 ("t3dd_reflect", vec!["T3DD_REFLECT_P_A"]),
             ]
         );
+        Ok(())
+    }
+
+    /// A member that declares a setting fixed by the build of the key of a build setting
+    /// another member declares reads its variable, and only that one; a setting of a key no
+    /// build setting gives adds nothing. Fault seen failing: the crate of the settings of the
+    /// tasks, which shows a constant of the topology, was never played with its variable.
+    #[test]
+    fn a_crate_that_shows_the_setting_of_another_reads_its_variable() -> Result<()> {
+        let root = Path::new("/repository");
+        let members = [
+            Package::member_of_test(root, "crates/t3dd_topology", "t3dd_topology"),
+            Package::member_of_test(root, "crates/t3dd_tasks", "t3dd_tasks"),
+        ];
+        let listed = [
+            declared(
+                "crates/t3dd_topology/src/probe.rs",
+                "task.throttle.probe_pieces",
+                "T3DD_TASK_THROTTLE_PROBE_PIECES",
+            ),
+            declared(
+                "crates/t3dd_topology/src/probe.rs",
+                "topology.other.thing",
+                "T3DD_TOPOLOGY_OTHER_THING",
+            ),
+        ];
+        let shown = |key: &str| ShownSetting {
+            package: "t3dd_tasks".to_owned(),
+            key: key.to_owned(),
+        };
+        let found = readers(
+            root,
+            &members,
+            &listed,
+            &[],
+            &[
+                shown("task.throttle.probe_pieces"),
+                shown("task.spin.other"),
+            ],
+        )?;
+        let variables: Vec<(&str, Vec<&str>)> = found
+            .iter()
+            .map(|reader| {
+                (
+                    reader.package.as_str(),
+                    reader.variables.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            variables,
+            [
+                ("t3dd_tasks", vec!["T3DD_TASK_THROTTLE_PROBE_PIECES"]),
+                (
+                    "t3dd_topology",
+                    vec![
+                        "T3DD_TASK_THROTTLE_PROBE_PIECES",
+                        "T3DD_TOPOLOGY_OTHER_THING"
+                    ]
+                ),
+            ]
+        );
+        Ok(())
+    }
+
+    /// The settings fixed by the build are read where a member keeps its code: the domain of the
+    /// set joined to the name of the field, or to the name the reflection gives it, in a
+    /// structure at the top of a file or inside a module, a raw name without its `r#`; a setting
+    /// that takes effect otherwise, a structure without a domain, a key no build setting gives,
+    /// and a file that is not Rust are passed over; each key once per member.
+    #[test]
+    fn the_settings_fixed_by_the_build_are_found() -> Result<()> {
+        let directory = crate::test_support::TemporaryDirectory::create("shown");
+        let root = directory.path();
+        let members = [
+            Package::member_of_test(root, "crates/tasks", "tasks"),
+            Package::member_of_test(root, "crates/other", "other"),
+        ];
+        directory.write(
+            "crates/tasks/src/settings.rs",
+            "#[derive(Settings)]\n\
+             #[settings(domain = \"task.throttle\", group = none)]\n\
+             pub struct Throttle {\n\
+                 #[setting(default = 16, takes_effect = build(value = X, reason = \"r\"))]\n\
+                 pub probe_pieces: u64,\n\
+                 #[setting(default = 1, takes_effect = reload(host, reason = \"r\"))]\n\
+                 pub reloaded: u64,\n\
+                 #[reflect(rename = \"renamed\")]\n\
+                 #[setting(default = 2, takes_effect = build(value = Y, reason = \"r\"))]\n\
+                 pub written: u64,\n\
+                 #[setting(default = 3, takes_effect = build(value = Z, reason = \"r\"))]\n\
+                 pub not_listed: u64,\n\
+             }\n\
+             mod inner {\n\
+                 #[settings(domain = \"task.spin\")]\n\
+                 struct Spin {\n\
+                     #[setting(takes_effect = build(value = W, reason = \"r\"))]\n\
+                     r#type: u64,\n\
+                 }\n\
+             }\n\
+             struct NoDomain {\n\
+                 #[setting(takes_effect = build(value = V, reason = \"r\"))]\n\
+                 alone: u64,\n\
+             }\n",
+        );
+        directory.write(
+            "crates/tasks/tests/again.rs",
+            "#[settings(domain = \"task.throttle\")]\n\
+             struct Again {\n\
+                 #[setting(takes_effect = build(value = X, reason = \"r\"))]\n\
+                 probe_pieces: u64,\n\
+             }\n",
+        );
+        directory.write("crates/other/src/lib.rs", "takes_effect = build( fn (\n");
+        let listed: Vec<ListedBuildSetting> = [
+            "task.throttle.probe_pieces",
+            "task.throttle.renamed",
+            "task.throttle.reloaded",
+            "task.spin.type",
+            "alone",
+        ]
+        .into_iter()
+        .map(|key| declared("crates/topology/src/probe.rs", key, "T3DD_ANY"))
+        .collect();
+        let mut found = shown_settings(&members, &listed, 0)?;
+        found.sort_by(|one, other| one.key.cmp(&other.key));
+        let found: Vec<(&str, &str)> = found
+            .iter()
+            .map(|shown| (shown.package.as_str(), shown.key.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("tasks", "task.spin.type"),
+                ("tasks", "task.throttle.probe_pieces"),
+                ("tasks", "task.throttle.renamed"),
+            ]
+        );
+        assert!(shown_settings(&members, &[], 0)?.is_empty());
         Ok(())
     }
 
@@ -1053,7 +1377,7 @@ mod tests {
             ),
             "{found:?}"
         );
-        let readers = readers(root, &members, &declared, &found)?;
+        let readers = readers(root, &members, &declared, &found, &[])?;
         let macros = readers
             .iter()
             .find(|reader| reader.package == "t3dd_reflect_macros");

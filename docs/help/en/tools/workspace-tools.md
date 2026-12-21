@@ -1692,7 +1692,14 @@ its turn (`mod name;`), at any depth: its tests are played with the same
 variables (the macros of the reflection compile the file of the tables of the patterns of the
 reflection). An `include!` of anything but a literal path fails the command
 (`dev.build_settings.check_failed`), its file named, with what to write instead: the tool could
-not say what it compiles. The list is never written in the tool.
+not say what it compiles. A member that declares a setting fixed by the build
+(`takes_effect = build(…)`) whose key is that of a build setting of another member shows the
+value that member compiles: its tests are played with that variable too (the settings of the
+tasks show the pieces of the probe, which the topology compiles). Its key is the domain of its
+set (`#[settings(domain = "…")]`) and the name of its field, or the name
+`#[reflect(rename = "…")]` gives, joined by a dot; it is read in the files where Cargo looks for
+the code of the member, and in those its targets start from. The list is never written in the
+tool.
 
 What the reading of the borrowed files does and does not see:
 

@@ -3155,7 +3155,9 @@ mod tests {
     /// The two settings of the build say the constants the loops were built with, whatever the
     /// defaults. Fault seen failing, on a build at `T3DD_TASK_SPIN_CLOCK_READ_EVERY=most` and
     /// `T3DD_TASK_THROTTLE_PROBE_PIECES=most`: they said the defaults. The step `build-settings`
-    /// of `tools/check.sh` plays it at the first; the default build compiles the defaults, and
+    /// of `tools/check.sh` plays it at both bounds of both variables, the second because this
+    /// crate shows the setting `t3dd_topology` compiles (issue 55); the default build compiles
+    /// the defaults, and
     /// `a_setting_of_the_build_answers_the_value_compiled` of `t3dd_settings` proves there that a
     /// setting of the build shows its value compiled.
     #[test]
