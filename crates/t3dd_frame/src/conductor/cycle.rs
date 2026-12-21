@@ -5389,14 +5389,7 @@ impl FrameConductor {
         let mut at = 0;
         while let Some(retired) = self.retired.get_mut(at) {
             if retired.released {
-                if self.main_track.is_some() {
-                    at += 1;
-                } else {
-                    // No lot of service of a main track may take it: dropped here, as a port a
-                    // stage added replaces (off the steady state).
-                    let _ = self.retired.swap_remove(at);
-                    self.retired_released = self.retired_released.saturating_sub(1);
-                }
+                at += 1;
             } else if let Some(back) = retired.port.take() {
                 retired.flight = retired.flight.saturating_sub(1);
                 returned += 1;
@@ -5407,10 +5400,16 @@ impl FrameConductor {
                 // next lot of service of the main track takes it, for its node S6 to drop it: the
                 // thread of the conductor drops no port. Kept registered while a lot is in
                 // flight, or while a worker still ends its last lot through it
-                // (`task.graph_busy`): asked again at the next cycle.
-                retired.released = true;
-                self.retired_released += 1;
-                at += 1;
+                // (`task.graph_busy`): asked again at the next cycle. Without a main track, no lot
+                // may take it, and a main track once named stays: dropped here at once, as a port
+                // a stage added replaces with no lot in flight (off the steady state).
+                if self.main_track.is_none() {
+                    let _ = self.retired.swap_remove(at);
+                } else {
+                    retired.released = true;
+                    self.retired_released += 1;
+                    at += 1;
+                }
             } else {
                 at += 1;
             }
