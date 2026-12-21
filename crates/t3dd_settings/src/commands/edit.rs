@@ -74,7 +74,7 @@ use crate::file::{
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
-use crate::registry::types::{Position, ReplyOutcome, SettingsEntry};
+use crate::registry::types::{ReplyOutcome, SettingsEntry};
 use crate::registry::{ProfileCompiler, SettingsRegistry};
 use crate::source::{
     EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
@@ -1695,13 +1695,13 @@ impl AuthorTarget {
     /// What a write of values to the file fills, for what its answer says (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
     #[cfg(feature = "author-files")]
     pub(crate) fn written_aim(self) -> Aim {
-        Aim::Direct(Position::direct(self.source(), false))
+        Aim::Direct(crate::Position::direct(self.source(), false))
     }
 
     /// What a removal of values from the file fills.
     #[cfg(feature = "author-files")]
     pub(crate) fn cleared_aim(self) -> Aim {
-        Aim::Cleared(Position::direct(self.source(), false))
+        Aim::Cleared(crate::Position::direct(self.source(), false))
     }
 }
 
