@@ -107,6 +107,54 @@ pub fn version(name: &str) -> Option<&'static Version> {
     VERSIONS.iter().find(|v| v.name == name)
 }
 
+/// One level of optimization, the same for every chain: the level given to `slangc`, and the
+/// level the compiler of Metal gets from `slangc` itself in the chain (1), given by hand in the
+/// chains (2) and (3).
+#[derive(Debug, Clone, Copy)]
+pub struct Optimization {
+    /// Its name in the settings and the result: the choices of
+    /// `shader_build.compile.optimization` in the spec of the shaders.
+    pub name: &'static str,
+    /// The level of `slangc` (`-O<n>`).
+    pub slang_level: &'static str,
+    /// The level the compiler of Metal gets for it.
+    pub metal_level: &'static str,
+}
+
+/// Fixed (standard): the levels of `shader_build.compile.optimization` (`none` in development,
+/// `speed` in a shipped build, `size` on demand). The level of the compiler of Metal is the one
+/// `slangc` 2026.24 gives it for the same level: read on the machine of measure on 2026-12-21,
+/// the AIR of `-target metallib` and that of `-target metal` then `metal` at this level are the
+/// same, the name of the file aside (`-O1` gives `-Os`; `-O2` and `-O3` give `-O2`). At `none`
+/// the two AIR differ a little; the result says it by `same_air_code`.
+pub const OPTIMIZATIONS: [Optimization; 3] = [
+    Optimization {
+        name: "none",
+        slang_level: "-O0",
+        metal_level: "-O0",
+    },
+    Optimization {
+        name: "size",
+        slang_level: "-O1",
+        metal_level: "-Os",
+    },
+    Optimization {
+        name: "speed",
+        slang_level: "-O2",
+        metal_level: "-O2",
+    },
+];
+
+/// The level named `name`.
+pub fn optimization(name: &str) -> Option<&'static Optimization> {
+    OPTIMIZATIONS.iter().find(|o| o.name == name)
+}
+
+/// Fixed (standard): the option `slangc` gives the compiler of Metal past the level (read as
+/// above): without it the AIR of the chains (2) and (3) carries the marks of strict aliasing
+/// and differs from that of the chain (1).
+const METAL_NO_STRICT_ALIASING: &str = "-fno-strict-aliasing";
+
 /// What a step runs, as the result names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tool {
@@ -146,23 +194,44 @@ pub struct Step {
 /// The file of the library a compilation writes, in the folder of its case.
 pub const LIBRARY_FILE: &str = "probe.metallib";
 
-/// The steps that compile `source` (the probe `probe`) by `chain` for `version`, writing in
-/// `work`; the library is `work/LIBRARY_FILE`.
+/// The steps that compile `source` (the probe `probe`) by `chain` for `version` at the level
+/// `optimization`, writing in `work`; the library is `work/LIBRARY_FILE`.
 pub fn steps(
     tools: &Tools,
     chain: &Chain,
     version: &Version,
+    optimization: &Optimization,
     probe: &Probe,
     source: &Path,
     work: &Path,
 ) -> Vec<Step> {
     let library = work.join(LIBRARY_FILE);
+    let slang = |args: Vec<OsString>| Step {
+        tool: Tool::Slangc,
+        program: tools.slangc.clone(),
+        args,
+    };
+    // `slangc` to a target of Metal (`metallib` or `metal`) for the capability of `version`.
+    let slang_to_metal = |target: &str, output: PathBuf| {
+        slang(vec![
+            source.into(),
+            "-target".into(),
+            target.into(),
+            "-capability".into(),
+            version.slang_capability.into(),
+            optimization.slang_level.into(),
+            "-o".into(),
+            output.into(),
+        ])
+    };
     let metal_compile = |msl: PathBuf, air: PathBuf| Step {
         tool: Tool::Metal,
         program: tools.metal.clone(),
         args: vec![
             format!("-std={}", version.metal_std).into(),
             format!("-mmacosx-version-min={}", version.macos_min).into(),
+            optimization.metal_level.into(),
+            METAL_NO_STRICT_ALIASING.into(),
             "-c".into(),
             msl.into(),
             "-o".into(),
@@ -180,55 +249,28 @@ pub fn steps(
         }
     };
     match chain.route {
-        Route::Library => vec![Step {
-            tool: Tool::Slangc,
-            program: tools.slangc.clone(),
-            args: vec![
-                source.into(),
-                "-target".into(),
-                "metallib".into(),
-                "-capability".into(),
-                version.slang_capability.into(),
-                "-o".into(),
-                library.clone().into(),
-            ],
-        }],
+        Route::Library => vec![slang_to_metal("metallib", library.clone())],
         Route::Msl => {
             let msl = work.join("probe.metal");
             let air = work.join("probe.air");
             vec![
-                Step {
-                    tool: Tool::Slangc,
-                    program: tools.slangc.clone(),
-                    args: vec![
-                        source.into(),
-                        "-target".into(),
-                        "metal".into(),
-                        "-capability".into(),
-                        version.slang_capability.into(),
-                        "-o".into(),
-                        msl.clone().into(),
-                    ],
-                },
+                slang_to_metal("metal", msl.clone()),
                 metal_compile(msl, air.clone()),
                 link(vec![air]),
             ]
         }
         Route::SpirvCross => {
             let spirv = work.join("probe.spv");
-            let mut steps = vec![Step {
-                tool: Tool::Slangc,
-                program: tools.slangc.clone(),
-                args: vec![
-                    source.into(),
-                    "-target".into(),
-                    "spirv".into(),
-                    "-fvk-use-scalar-layout".into(),
-                    "-fvk-use-entrypoint-name".into(),
-                    "-o".into(),
-                    spirv.clone().into(),
-                ],
-            }];
+            let mut steps = vec![slang(vec![
+                source.into(),
+                "-target".into(),
+                "spirv".into(),
+                "-fvk-use-scalar-layout".into(),
+                "-fvk-use-entrypoint-name".into(),
+                optimization.slang_level.into(),
+                "-o".into(),
+                spirv.clone().into(),
+            ])];
             let mut airs = Vec::new();
             for entry in probe.entries {
                 let msl = work.join(format!("{}.metal", entry.name));
@@ -289,5 +331,40 @@ mod tests {
     fn the_chains_are_those_of_the_spec() {
         let numbers: Vec<u32> = CHAINS.iter().map(|c| c.number).collect();
         assert_eq!(numbers, [1, 2, 3]);
+    }
+
+    /// Every chain compiles at the same level: each step of `slangc` gets the level of Slang,
+    /// and each step of the compiler of Metal the level `slangc` gives it in the chain (1), with
+    /// the same aliasing rule.
+    #[test]
+    fn every_chain_compiles_at_the_same_level() {
+        let tools = Tools::default();
+        let work = Path::new("work");
+        for optimization in &OPTIMIZATIONS {
+            for chain in &CHAINS {
+                for probe in &crate::probes::PROBES {
+                    let steps = steps(
+                        &tools,
+                        chain,
+                        &VERSIONS[0],
+                        optimization,
+                        probe,
+                        Path::new("probe.slang"),
+                        work,
+                    );
+                    for step in &steps {
+                        let has = |flag: &str| step.args.iter().any(|a| a == flag);
+                        match step.tool {
+                            Tool::Slangc => assert!(has(optimization.slang_level)),
+                            Tool::Metal => {
+                                assert!(has(optimization.metal_level));
+                                assert!(has(METAL_NO_STRICT_ALIASING));
+                            }
+                            Tool::SpirvCross | Tool::Metallib => {}
+                        }
+                    }
+                }
+            }
+        }
     }
 }

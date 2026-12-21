@@ -1,6 +1,8 @@
 //! The probes: the Slang sources of `shaders/`, their entry points, and what the bench reads in
 //! the library each chain makes of them.
 
+use crate::air::FLOAT_BYTES;
+
 /// The stage of an entry point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -61,9 +63,6 @@ impl Probe {
         format!("{}.slang", self.name)
     }
 }
-
-/// Fixed (standard): the bytes of a `float` of Metal and of Slang.
-pub const FLOAT_BYTES: u64 = 4;
 
 /// Fixed (structure): the bytes of the structure `Shared` of `shaders/layout.slang` (two
 /// vectors of three `float` and one `float`) under the scalar layout: seven `float`, no padding.

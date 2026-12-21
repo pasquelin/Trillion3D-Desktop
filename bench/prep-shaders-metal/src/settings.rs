@@ -1,15 +1,17 @@
 //! The settings of the bench, each an environment variable read once before anything runs; a
 //! setting not understood stops the run (exit status 2). The table is in README.md.
 
-use crate::chains::{CHAINS, VERSIONS};
+use crate::chains::{CHAINS, OPTIMIZATIONS, VERSIONS};
 use crate::probes::PROBES;
-use bench_runner::{Stop, known_names_in, setting_text, whole_setting};
+use bench_runner::{Stop, known_names_in, mode_setting, setting_text, whole_setting};
 use serde_json::{Value, json};
 
 /// The chains compiled, among those of `chains.rs` (all by default).
 const CHAINS_VAR: &str = "T3DD_PREP_SHADERS_METAL_CHAINS";
 /// The versions of the Metal language compiled for (all by default).
 const VERSIONS_VAR: &str = "T3DD_PREP_SHADERS_METAL_VERSIONS";
+/// The levels of optimization compiled at, each the same for every chain (all by default).
+const OPTIMIZATIONS_VAR: &str = "T3DD_PREP_SHADERS_METAL_OPTIMIZATIONS";
 /// The probes compiled (all by default).
 const PROBES_VAR: &str = "T3DD_PREP_SHADERS_METAL_PROBES";
 /// The rounds kept, each compiling every case once.
@@ -19,11 +21,11 @@ const WARMUP_VAR: &str = "T3DD_PREP_SHADERS_METAL_WARMUP_ROUNDS";
 /// The seed of the order of the cases in each round.
 const SEED_VAR: &str = "T3DD_PREP_SHADERS_METAL_SEED";
 /// The program of Slang, looked up on the path when it is a bare name.
-const SLANGC_VAR: &str = "T3DD_PREP_SHADERS_METAL_SLANGC";
+pub const SLANGC_VAR: &str = "T3DD_PREP_SHADERS_METAL_SLANGC";
 /// The program of SPIRV-Cross, looked up on the path when it is a bare name.
-const SPIRV_CROSS_VAR: &str = "T3DD_PREP_SHADERS_METAL_SPIRV_CROSS";
+pub const SPIRV_CROSS_VAR: &str = "T3DD_PREP_SHADERS_METAL_SPIRV_CROSS";
 /// The program that finds the tools of Metal of Apple.
-const XCRUN_VAR: &str = "T3DD_PREP_SHADERS_METAL_XCRUN";
+pub const XCRUN_VAR: &str = "T3DD_PREP_SHADERS_METAL_XCRUN";
 
 /// Setting default (prep_shaders_metal.samples): the rounds kept in a measure, past the least
 /// of a measure (ten), so that the interquartile range reads on fifteen values.
@@ -52,6 +54,8 @@ pub struct Settings {
     pub chains: Vec<&'static str>,
     /// The versions of the Metal language, in the order of `VERSIONS`.
     pub versions: Vec<&'static str>,
+    /// The levels of optimization, in the order of `OPTIMIZATIONS`.
+    pub optimizations: Vec<&'static str>,
     /// The probes, in the order of `PROBES`.
     pub probes: Vec<&'static str>,
     /// The rounds kept.
@@ -81,18 +85,27 @@ fn text_setting(name: &str, default: &str) -> Result<String, Stop> {
 pub fn read(trial: bool) -> Result<Settings, Stop> {
     let chain_names: Vec<&'static str> = CHAINS.iter().map(|c| c.name).collect();
     let version_names: Vec<&'static str> = VERSIONS.iter().map(|v| v.name).collect();
+    let optimization_names: Vec<&'static str> = OPTIMIZATIONS.iter().map(|o| o.name).collect();
     let probe_names: Vec<&'static str> = PROBES.iter().map(|p| p.name).collect();
-    let (samples, warmup) = if trial {
-        (DEFAULT_TRIAL_SAMPLES, DEFAULT_TRIAL_WARMUP_ROUNDS)
-    } else {
-        (DEFAULT_SAMPLES, DEFAULT_WARMUP_ROUNDS)
-    };
     Ok(Settings {
         chains: known_names_in(&setting_text, CHAINS_VAR, &chain_names)?,
         versions: known_names_in(&setting_text, VERSIONS_VAR, &version_names)?,
+        optimizations: known_names_in(&setting_text, OPTIMIZATIONS_VAR, &optimization_names)?,
         probes: known_names_in(&setting_text, PROBES_VAR, &probe_names)?,
-        samples: whole_setting(SAMPLES_VAR, samples, bench_runner::least_samples(trial))?,
-        warmup: whole_setting(WARMUP_VAR, warmup, 0)?,
+        samples: mode_setting(
+            SAMPLES_VAR,
+            trial,
+            DEFAULT_SAMPLES,
+            DEFAULT_TRIAL_SAMPLES,
+            bench_runner::least_samples(trial),
+        )?,
+        warmup: mode_setting(
+            WARMUP_VAR,
+            trial,
+            DEFAULT_WARMUP_ROUNDS,
+            DEFAULT_TRIAL_WARMUP_ROUNDS,
+            0,
+        )?,
         seed: whole_setting(SEED_VAR, DEFAULT_SEED, 0)?,
         slangc: text_setting(SLANGC_VAR, DEFAULT_SLANGC)?,
         spirv_cross: text_setting(SPIRV_CROSS_VAR, DEFAULT_SPIRV_CROSS)?,
@@ -106,6 +119,7 @@ impl Settings {
         json!({
             "chains": self.chains,
             "versions": self.versions,
+            "optimizations": self.optimizations,
             "probes": self.probes,
             "samples": self.samples,
             "warmup_rounds": self.warmup,

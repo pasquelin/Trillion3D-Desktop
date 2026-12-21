@@ -11,8 +11,9 @@
 //! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
 //! This command does what is the bench's own: it reads its settings (`settings.rs`, the table in
 //! README.md); it finds the programs of the chains and reads their versions (`tools.rs`); then,
-//! round after round, it compiles every case (a chain, a version of the Metal language, a probe)
-//! once, in an order drawn from the seed, each step a program launched and timed alone
+//! round after round, it compiles every case (a chain, a version of the Metal language, a level
+//! of optimization, a probe) once, in an order drawn from the seed, each step a program launched
+//! and timed alone
 //! (`chains.rs`); it reads the AIR of each library once (`air.rs`) and the hash of its bytes at
 //! every round. It links no crate of the engine and runs nothing on the GPU. Nothing is written
 //! but the result: the folder of the compilations is removed at the end.
@@ -24,7 +25,7 @@ mod settings;
 mod tools;
 
 use bench_runner::{Bench, Context, SplitMix64, Stop, fnv1a, noise_gap, spread};
-use chains::{Chain, Tool, Version};
+use chains::{Chain, Optimization, Tool, Version};
 use probes::{Probe, Reading};
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -60,20 +61,42 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepShadersMetal::default())
 }
 
-/// One case: a chain, a version, a probe.
+/// One case: a chain, a version, a level of optimization, a probe.
 #[derive(Clone, Copy)]
 struct Case {
     chain: &'static Chain,
     version: &'static Version,
+    optimization: &'static Optimization,
     probe: &'static Probe,
 }
 
 impl Case {
     fn name(&self) -> String {
         format!(
-            "{}-{}-{}",
-            self.chain.name, self.version.name, self.probe.name
+            "{}-{}-{}-{}",
+            self.chain.name, self.version.name, self.optimization.name, self.probe.name
         )
+    }
+
+    /// The steps that compile the case from `source` in `work`.
+    fn steps(&self, tools: &tools::Tools, source: &Path, work: &Path) -> Vec<chains::Step> {
+        chains::steps(
+            tools,
+            self.chain,
+            self.version,
+            self.optimization,
+            self.probe,
+            source,
+            work,
+        )
+    }
+
+    /// Whether `other` compiles the same probe for the same version at the same level: the two
+    /// differ by their chains only.
+    fn same_but_the_chain(&self, other: &Case) -> bool {
+        self.version.name == other.version.name
+            && self.optimization.name == other.optimization.name
+            && self.probe.name == other.probe.name
     }
 }
 
@@ -111,7 +134,7 @@ fn compile(tools: &tools::Tools, case: &Case, source: &Path, work: &Path) -> Res
     fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
     let mut total = 0.0;
     let mut by_tool: BTreeMap<Tool, f64> = BTreeMap::new();
-    for step in chains::steps(tools, case.chain, case.version, case.probe, source, work) {
+    for step in case.steps(tools, source, work) {
         let start = Instant::now();
         let output = Command::new(&step.program)
             .args(&step.args)
@@ -199,14 +222,20 @@ fn cases(s: &Settings) -> Result<Vec<Case>, Stop> {
         for version_name in &s.versions {
             let version = chains::version(version_name)
                 .ok_or_else(|| Stop::Failed(bench_runner::unknown("version", version_name)))?;
-            for probe_name in &s.probes {
-                let probe = probes::probe(probe_name)
-                    .ok_or_else(|| Stop::Failed(bench_runner::unknown("probe", probe_name)))?;
-                cases.push(Case {
-                    chain,
-                    version,
-                    probe,
-                });
+            for optimization_name in &s.optimizations {
+                let optimization = chains::optimization(optimization_name).ok_or_else(|| {
+                    Stop::Failed(bench_runner::unknown("optimization", optimization_name))
+                })?;
+                for probe_name in &s.probes {
+                    let probe = probes::probe(probe_name)
+                        .ok_or_else(|| Stop::Failed(bench_runner::unknown("probe", probe_name)))?;
+                    cases.push(Case {
+                        chain,
+                        version,
+                        optimization,
+                        probe,
+                    });
+                }
             }
         }
     }
@@ -223,6 +252,7 @@ fn written_case(case: &Case, record: &Record) -> Value {
     json!({
         "chain": case.chain.name,
         "version": case.version.name,
+        "optimization": case.optimization.name,
         "probe": case.probe.name,
         "compiles": record.failure.is_none(),
         "failure": record.failure,
@@ -247,26 +277,25 @@ fn median_iqr(record: &Record) -> (f64, f64) {
     }
 }
 
-/// The comparisons of every two chains on the same version and probe: the time by the noise
+/// The comparisons of every two chains on the same version, level and probe: the time by the noise
 /// rule, whether the code of the AIR is the same, the instructions of the entry points.
-fn comparisons(cases: &[Case], records: &[Record]) -> Vec<Value> {
+/// `spreads` holds the median and interquartile range of each record.
+fn comparisons(cases: &[Case], records: &[Record], spreads: &[(f64, f64)]) -> Vec<Value> {
     let mut out = Vec::new();
     for (i, (a, ra)) in cases.iter().zip(records).enumerate() {
-        for (b, rb) in cases.iter().zip(records).skip(i + 1) {
-            if a.version.name != b.version.name || a.probe.name != b.probe.name {
+        for (j, (b, rb)) in cases.iter().zip(records).enumerate().skip(i + 1) {
+            if !a.same_but_the_chain(b) {
                 continue;
             }
-            let gap = noise_gap(median_iqr(ra), median_iqr(rb), None);
+            let gap = noise_gap(spreads[i], spreads[j], None);
             out.push(json!({
                 "version": a.version.name,
+                "optimization": a.optimization.name,
                 "probe": a.probe.name,
                 "first": a.chain.name,
                 "second": b.chain.name,
                 "compile_time": gap.words("first faster", "second faster"),
-                "same_air_code": match (ra.code_hash, rb.code_hash) {
-                    (Some(x), Some(y)) => Some(x == y),
-                    _ => None,
-                },
+                "same_air_code": ra.code_hash.zip(rb.code_hash).map(|(x, y)| x == y),
                 "entry_instructions": [ra.entry_instructions, rb.entry_instructions],
             }));
         }
@@ -274,34 +303,31 @@ fn comparisons(cases: &[Case], records: &[Record]) -> Vec<Value> {
     out
 }
 
-/// What the run writes of each chain, every probe of each version taken together.
-fn chain_summaries(cases: &[Case], records: &[Record]) -> Vec<Value> {
-    let mut by_key: BTreeMap<(usize, &str), Vec<usize>> = BTreeMap::new();
+/// What the run writes of each chain, every probe of each version and level taken together. `spreads`
+/// holds the median and interquartile range of each record.
+fn chain_summaries(cases: &[Case], records: &[Record], spreads: &[(f64, f64)]) -> Vec<Value> {
+    // The number of a chain is its place in `CHAINS`, which the spec numbers in order.
+    let mut by_key: BTreeMap<(u32, &str, &str), Vec<usize>> = BTreeMap::new();
     for (at, case) in cases.iter().enumerate() {
-        let order = chains::CHAINS
-            .iter()
-            .position(|c| c.name == case.chain.name)
-            .unwrap_or_default();
         by_key
-            .entry((order, case.version.name))
+            .entry((case.chain.number, case.version.name, case.optimization.name))
             .or_default()
             .push(at);
     }
     by_key
         .into_iter()
-        .map(|((_, version), ats)| {
+        .map(|((_, version, optimization), ats)| {
             let chain = cases[ats[0]].chain;
             let all = |f: &dyn Fn(&Record) -> bool| ats.iter().all(|at| f(&records[*at]));
             let reading = |key: &str| -> Value {
-                let values: Vec<Value> = ats
-                    .iter()
-                    .filter_map(|at| records[*at].air.as_ref().map(|air| air[key].clone()))
-                    .filter(|v| !v.is_null())
-                    .collect();
-                values.first().cloned().unwrap_or(Value::Null)
+                ats.iter()
+                    .filter_map(|at| records[*at].air.as_ref().map(|air| &air[key]))
+                    .find(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or(Value::Null)
             };
             let medians: Option<f64> = ats.iter().map(|at| {
-                let (median, _) = median_iqr(&records[*at]);
+                let (median, _) = spreads[*at];
                 median.is_finite().then_some(median)
             }).sum();
             json!({
@@ -309,6 +335,7 @@ fn chain_summaries(cases: &[Case], records: &[Record]) -> Vec<Value> {
                 "number": chain.number,
                 "said": chain.said,
                 "version": version,
+                "optimization": optimization,
                 "compiles_every_probe": all(&|r| r.failure.is_none()),
                 "library_bytes_same_every_round": all(&|r| r.failure.is_none() && r.library_hashes.len() == 1),
                 "sum_of_median_compile_ms": medians,
@@ -383,6 +410,7 @@ impl Bench for PrepShadersMetal {
         let tools = &self.tools;
         let cases = cases(s)?;
         let shaders: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join(SHADERS_FOLDER);
+        let shaders_text = shaders.display().to_string();
         let work_root = context.raw.join(WORK_FOLDER);
         let mut records: Vec<Record> = cases.iter().map(|_| Record::default()).collect();
         let mut order: Vec<usize> = (0..cases.len()).collect();
@@ -400,14 +428,12 @@ impl Bench for PrepShadersMetal {
                 let source = shaders.join(case.probe.source_file());
                 let work = work_root.join(case.name());
                 if record.lines.is_empty() {
-                    record.lines =
-                        chains::steps(tools, case.chain, case.version, case.probe, &source, &work)
-                            .iter()
-                            .map(|step| chains::step_line(step, &work))
-                            .map(|line| {
-                                line.replace(&shaders.display().to_string(), SHADERS_FOLDER)
-                            })
-                            .collect();
+                    record.lines = case
+                        .steps(tools, &source, &work)
+                        .iter()
+                        .map(|step| chains::step_line(step, &work))
+                        .map(|line| line.replace(&shaders_text, SHADERS_FOLDER))
+                        .collect();
                 }
                 match compile(tools, case, &source, &work) {
                     Err(why) => record.failure = Some(why),
@@ -445,13 +471,14 @@ impl Bench for PrepShadersMetal {
             .zip(&records)
             .map(|(case, record)| written_case(case, record))
             .collect();
+        let spreads: Vec<(f64, f64)> = records.iter().map(median_iqr).collect();
         Ok(json!({
             "unit": "milliseconds of wall time per compilation, one program launched per step",
             "noise_rule": bench_runner::noise_rule_text(),
             "tools": tools.versions,
             "slang_stages": tools::slang_stages(tools)?,
-            "chains": chain_summaries(&cases, &records),
-            "comparisons": comparisons(&cases, &records),
+            "chains": chain_summaries(&cases, &records, &spreads),
+            "comparisons": comparisons(&cases, &records, &spreads),
             "cases": written,
             bench_runner::DESIGNED_NOT_MEASURED_HERE: not_measured_here(),
         }))

@@ -1,6 +1,6 @@
 //! The third-party programs the bench runs, found once before the run, and their versions.
 
-use crate::settings::Settings;
+use crate::settings::{SLANGC_VAR, SPIRV_CROSS_VAR, Settings, XCRUN_VAR};
 use bench_runner::Stop;
 use serde_json::{Value, json};
 use std::env;
@@ -80,11 +80,17 @@ pub fn first_lines(bytes: &[u8]) -> String {
         .join(" | ")
 }
 
-/// The text of both outputs of `program` with `args`, trimmed; the first line only when `first`.
-fn version_text(program: &Path, args: &[&str], first: bool) -> Result<String, Stop> {
+/// The text of both outputs of `program` with `args`, the standard output first.
+fn both_outputs(program: &Path, args: &[&str]) -> Result<String, Stop> {
     let output = output_of(program, args).map_err(Stop::Failed)?;
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
+    Ok(text)
+}
+
+/// The text of both outputs of `program` with `args`, trimmed; the first line only when `first`.
+fn version_text(program: &Path, args: &[&str], first: bool) -> Result<String, Stop> {
+    let text = both_outputs(program, args)?;
     let text = text.trim();
     Ok(if first {
         text.lines().next().unwrap_or_default().to_owned()
@@ -107,20 +113,17 @@ fn metal_tool(xcrun: &Path, name: &str) -> Result<PathBuf, Stop> {
 /// Finds every program of the run, and reads its version. `spirv_cross` says whether a chain of
 /// the run asks for SPIRV-Cross.
 pub fn find(settings: &Settings, spirv_cross: bool) -> Result<Tools, Stop> {
-    let slangc = on_the_path(&settings.slangc, "T3DD_PREP_SHADERS_METAL_SLANGC")?;
-    let xcrun = on_the_path(&settings.xcrun, "T3DD_PREP_SHADERS_METAL_XCRUN")?;
+    let slangc = on_the_path(&settings.slangc, SLANGC_VAR)?;
+    let xcrun = on_the_path(&settings.xcrun, XCRUN_VAR)?;
     let metal = metal_tool(&xcrun, "metal")?;
     let metallib = metal_tool(&xcrun, "metallib")?;
     let objdump = metal_tool(&xcrun, "metal-objdump")?;
-    let spirv_cross_path = if spirv_cross {
-        on_the_path(&settings.spirv_cross, "T3DD_PREP_SHADERS_METAL_SPIRV_CROSS")?
+    let (spirv_cross_path, spirv_cross_version) = if spirv_cross {
+        let path = on_the_path(&settings.spirv_cross, SPIRV_CROSS_VAR)?;
+        let version = Value::from(version_text(&path, &["--revision"], false)?);
+        (path, version)
     } else {
-        PathBuf::new()
-    };
-    let spirv_cross_version = if spirv_cross {
-        Value::from(version_text(&spirv_cross_path, &["--revision"], false)?)
-    } else {
-        Value::Null
+        (PathBuf::new(), Value::Null)
     };
     let versions = json!({
         "slangc": version_text(&slangc, &["-v"], true)?,
@@ -140,17 +143,13 @@ pub fn find(settings: &Settings, spirv_cross: bool) -> Result<Tools, Stop> {
 
 /// The stages `slangc` knows (`slangc -h stage`), and whether one of them is a stage of tile.
 pub fn slang_stages(tools: &Tools) -> Result<Value, Stop> {
-    let output = output_of(&tools.slangc, &["-h", "stage"]).map_err(Stop::Failed)?;
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    let words: Vec<String> = text
+    let text = both_outputs(&tools.slangc, &["-h", "stage"])?;
+    let tile_stage = text
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect();
+        .any(|w| w.eq_ignore_ascii_case("tile"));
     Ok(json!({
         "command": "slangc -h stage",
-        "tile_stage": words.iter().any(|w| w == "tile"),
+        "tile_stage": tile_stage,
         "text": text.split_whitespace().collect::<Vec<_>>().join(" "),
     }))
 }

@@ -12,11 +12,11 @@ du moteur : il lance des programmes tiers (`slangc`, `spirv-cross`, les outils M
 | **Chantier d'introduction** | P3 (banc préparatoire de la spec des shaders, avant `shader-build-L1`) |
 | **Commande** | depuis la racine du dépôt, arbre propre : `cargo run --locked --manifest-path bench/prep-shaders-metal/Cargo.toml --target-dir target/bench/prep-shaders-metal --` |
 | **Sortie** | `bench/resultats/P3/prep-shaders-metal.json` ; un essai (`--trial`) écrit sous `bench/resultats/brut/prep-shaders-metal/` |
-| **Durée** | environ 13 s par tour sur la machine de mesure (30 compilations) ; 17 tours par défaut (2 d'échauffement, 15 gardés), soit environ 4 min ; plus la pause de 60 s après la préparation et l'attente d'une machine calme (au plus 600 s) |
+| **Durée** | environ 13 s par niveau d'optimisation et par tour sur la machine de mesure (30 compilations), soit environ 40 s par tour pour les trois niveaux (90 compilations) ; 17 tours par défaut (2 d'échauffement, 15 gardés), soit environ 11 min ; plus la pause de 60 s après la préparation et l'attente d'une machine calme (au plus 600 s) |
 
 ## Ce que le banc mesure
 
-Pour chaque chaîne, chaque version du langage Metal et chaque sonde : le temps de compilation,
+Pour chaque chaîne, chaque version du langage Metal, chaque niveau d'optimisation et chaque sonde : le temps de compilation,
 étape par étape, et ce que la chaîne laisse dans la bibliothèque Metal.
 
 Ce qu'il lit dans la bibliothèque, par son AIR (la forme intermédiaire de Metal, lue par
@@ -62,9 +62,9 @@ Trois chaînes (numéros de la spec des shaders, §3.3) :
 
 | N° | Nom | Étapes |
 |:--:|-----|--------|
-| 1 | `slangc-metallib` | `slangc -target metallib -capability <capacité>` |
-| 2 | `slangc-msl-metal` | `slangc -target metal -capability <capacité>`, puis `metal -std=<langage> -mmacosx-version-min=<système> -c`, puis `metallib` |
-| 3 | `slangc-spirv-cross-metal` | `slangc -target spirv -fvk-use-scalar-layout -fvk-use-entrypoint-name`, puis par point d'entrée `spirv-cross --msl --msl-version <version> --msl-framebuffer-fetch --entry <nom> --stage <étape>` et `metal … -c`, puis `metallib` |
+| 1 | `slangc-metallib` | `slangc -target metallib -capability <capacité> <niveau de Slang>` |
+| 2 | `slangc-msl-metal` | `slangc -target metal -capability <capacité> <niveau de Slang>`, puis `metal -std=<langage> -mmacosx-version-min=<système> <niveau de Metal> -fno-strict-aliasing -c`, puis `metallib` |
+| 3 | `slangc-spirv-cross-metal` | `slangc -target spirv -fvk-use-scalar-layout -fvk-use-entrypoint-name <niveau de Slang>`, puis par point d'entrée `spirv-cross --msl --msl-version <version> --msl-framebuffer-fetch --entry <nom> --stage <étape>` et `metal … -c` (mêmes options que la chaîne 2), puis `metallib` |
 
 Deux versions du langage Metal, les mêmes pour les trois chaînes :
 
@@ -75,6 +75,23 @@ Deux versions du langage Metal, les mêmes pour les trois chaînes :
 
 Le système minimal est celui que `slangc` 2026.24 écrit lui-même dans la bibliothèque pour la même
 capacité : les chaînes 2 et 3 visent la même cible que la chaîne 1.
+
+Trois niveaux d'optimisation, les mêmes pour les trois chaînes : les choix de
+`shader_build.compile.optimization` de la spec des shaders (`none` en développement, `speed` en
+livraison, `size` à la demande).
+
+| Niveau | Niveau de Slang | Niveau de Metal (chaînes 2 et 3) |
+|--------|-----------------|----------------------------------|
+| `none` | `-O0` | `-O0` |
+| `size` | `-O1` | `-Os` |
+| `speed` | `-O2` | `-O2` |
+
+La chaîne 1 laisse `slangc` lancer lui-même le compilateur de Metal : elle ne choisit pas ses
+options. Les chaînes 2 et 3 lui donnent celles que `slangc` lui donne. Elles ont été lues sur la
+machine de mesure le 2026-12-21 : à `size` et à `speed`, l'AIR de la chaîne 1 et celle de la
+chaîne 2 sont les mêmes, nom du fichier mis à part. `-fno-strict-aliasing` en fait partie. Sans ces
+options, la chaîne 2 compilait au niveau par défaut de `metal`, la chaîne 1 à `-Os` : la
+comparaison n'était pas à égalité. À `none`, les deux AIR diffèrent un peu ; `same_air_code` le dit.
 
 Outils lus sur la machine de mesure le 2026-12-21 : `slangc` 2026.24 ; `metal` et `metallib`
 32023.928 (chaîne d'outils Metal 27.3) ; `spirv-cross` 1.4.370.0 (Homebrew, du 2026-12-02).
@@ -87,7 +104,7 @@ Le résultat écrit les versions lues à chaque passage.
 - Machine : la partie « machine » de `bench/shared/` (verrou, refus d'un compilateur ou d'un
   programme mesuré qui tourne, pause, attente d'une machine calme, conditions avant et après,
   pression thermique). Le banc refuse de partir si `slangc`, `spirv-cross` ou `metal` tourne déjà.
-- Un tour compile chaque cas une fois (chaîne × version × sonde, 30 cas par défaut), dans un ordre
+- Un tour compile chaque cas une fois (chaîne × version × niveau × sonde, 90 cas par défaut), dans un ordre
   tiré de la graine à chaque tour, pour étaler la dérive de la machine sur toutes les chaînes.
 - Chaque cas compile dans le même dossier à chaque tour, vidé avant : un nom de fichier ne change
   jamais d'un tour à l'autre. Le dossier est effacé à la fin.
@@ -96,8 +113,8 @@ Le résultat écrit les versions lues à chaque passage.
 - Échauffement : 2 tours, écartés. Répétitions : 15 tours gardés ; médiane, quartiles, écart
   interquartile, p95, extrêmes publiés par cas et par outil.
 - Comparer deux chaînes : règle du bruit de DEC-103 (`bench/shared/src/noise.rs`), entre deux
-  chaînes de même version et même sonde ; un écart dans le bruit s'écrit « in the noise ». Les
-  instructions et les octets sont des comptes exacts, sans bruit.
+  chaînes de même version, même niveau et même sonde ; un écart dans le bruit s'écrit « in the
+  noise ». Les instructions et les octets sont des comptes exacts, sans bruit.
 - L'AIR est lue une fois par cas, à la première compilation réussie ; l'empreinte des octets à
   chaque tour, échauffement compris.
 - Affichage : sans objet (rien n'est dessiné).
@@ -112,6 +129,7 @@ comprise arrête le passage (code 2). Ceux de la partie « machine » sont dans
 |---------|----------------|--------|---------------------|
 | `T3DD_PREP_SHADERS_METAL_CHAINS` | les trois | `slangc-metallib,slangc-msl-metal,slangc-spirv-cross-metal` | — |
 | `T3DD_PREP_SHADERS_METAL_VERSIONS` | les deux | `metal3.1,metal4.0` | — |
+| `T3DD_PREP_SHADERS_METAL_OPTIMIZATIONS` | les trois | `none,size,speed` | — |
 | `T3DD_PREP_SHADERS_METAL_PROBES` | les cinq | `alu,layout,fetch,bindless,material` | — |
 | `T3DD_PREP_SHADERS_METAL_SAMPLES` | 15 | 15 (1 en essai) ; au moins 10 en mesure | — |
 | `T3DD_PREP_SHADERS_METAL_WARMUP_ROUNDS` | 2 | 2 (0 en essai) | — |
@@ -139,7 +157,7 @@ Par cas (`cases`) :
 | `air.layout` | octets | sonde `layout` : octets du type pointé par chaque argument du point d'entrée, mémoire du device (tampons) et mémoire constante (bloc des données poussées) ; `*_scalar` vrai si tous valent 28 |
 | `air.tile_read` | oui ou non | sonde `fetch` : un argument porte `air.render_target` (lecture de la cible dans la tuile) |
 
-Par chaîne et version (`chains`) : toutes les sondes compilent, octets identiques à chaque tour,
+Par chaîne, version et niveau (`chains`) : toutes les sondes compilent, octets identiques à chaque tour,
 somme des temps médians, somme des instructions des points d'entrée, les trois lectures.
 Par paire de chaînes (`comparisons`) : verdict de la règle du bruit sur le temps, même code AIR ou
 non, instructions des points d'entrée.

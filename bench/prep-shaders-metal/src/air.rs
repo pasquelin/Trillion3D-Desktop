@@ -52,21 +52,20 @@ fn names_the_file(line: &str) -> bool {
         || line.starts_with("; ModuleID")
 }
 
-/// `line` with the name the compiler makes from the file's name cut to its head.
-fn without_file_name(line: &str) -> String {
-    let mut kept = String::with_capacity(line.len());
+/// `hash` carried over `line`, the name the compiler makes from the file's name cut to its
+/// head: the pieces kept are hashed in place, nothing copied.
+fn hash_without_file_name(mut hash: u64, line: &str) -> u64 {
     let mut rest = line;
     while let Some(at) = rest.find(FILE_INITIALIZER) {
         let after = at + FILE_INITIALIZER.len();
-        kept.push_str(&rest[..after]);
+        hash = fnv1a(hash, &rest.as_bytes()[..after]);
         let tail = &rest[after..];
         let end = tail
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
             .unwrap_or(tail.len());
         rest = &tail[end..];
     }
-    kept.push_str(rest);
-    kept
+    fnv1a(hash, rest.as_bytes())
 }
 
 /// The name of the function a line `define … @name(…` defines.
@@ -92,7 +91,7 @@ pub fn read(text: &str) -> Air {
     let mut current: Option<String> = None;
     for line in text.lines() {
         if !names_the_file(line) {
-            hash = fnv1a(hash, without_file_name(line).as_bytes());
+            hash = hash_without_file_name(hash, line);
             hash = fnv1a(hash, b"\n");
         }
         if line.contains(FUNCTION_CONSTANTS) {
@@ -119,8 +118,10 @@ pub fn read(text: &str) -> Air {
             continue;
         }
         if let Some(name) = &current {
-            if is_instruction(line) {
-                *air.functions.entry(name.clone()).or_default() += 1;
+            if is_instruction(line)
+                && let Some(count) = air.functions.get_mut(name)
+            {
+                *count += 1;
             }
             continue;
         }
@@ -150,8 +151,8 @@ const BYTE_BITS: u64 = 8;
 const POINTER_BYTES: u64 = 8;
 /// Fixed (standard): the bytes of a `half`.
 const HALF_BYTES: u64 = 2;
-/// Fixed (standard): the bytes of a `float`.
-const FLOAT_BYTES: u64 = 4;
+/// Fixed (standard): the bytes of a `float`, in Metal as in Slang.
+pub const FLOAT_BYTES: u64 = 4;
 /// Fixed (standard): the bytes of a `double`.
 const DOUBLE_BYTES: u64 = 8;
 
@@ -199,8 +200,8 @@ impl Air {
                 align: POINTER_BYTES,
             });
         }
-        if let Some(name) = ty.strip_prefix('%').map(|_| ty) {
-            return self.sized(self.structures.get(name)?);
+        if ty.starts_with('%') {
+            return self.sized(self.structures.get(ty)?);
         }
         if let Some(inner) = ty.strip_prefix("<{").and_then(|t| t.strip_suffix("}>")) {
             let bytes = top_level_items(inner)
@@ -258,17 +259,15 @@ impl Air {
     /// address space `space` (`1` device, `2` constant), in the order of the arguments; a type
     /// this reading does not know is left out.
     pub fn pointee_bytes(&self, name: &str, space: u32) -> Vec<u64> {
-        let Some(line) = self.signatures.get(name) else {
-            return Vec::new();
-        };
-        let Some(open) = line.find('(') else {
-            return Vec::new();
-        };
-        let Some(close) = line.rfind(')') else {
+        let arguments = self
+            .signatures
+            .get(name)
+            .and_then(|line| Some(&line[line.find('(')? + 1..line.rfind(')')?]));
+        let Some(arguments) = arguments else {
             return Vec::new();
         };
         let mark = format!(" addrspace({space})*");
-        top_level_items(&line[open + 1..close])
+        top_level_items(arguments)
             .iter()
             .filter_map(|arg| {
                 let at = arg.find(&mark)?;
