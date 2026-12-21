@@ -3,8 +3,9 @@
 //! in a folder of the person ([`FOLDER`]), never in the project: a head (the project, the file of
 //! the scene, the state of that file), then the text of the scene. Written whole or not at all by
 //! the one writing of a file of one writer, a disk without locks comprised. A copy offered is held
-//! by a lock while its editor lives: no other editor offers it. Every reading and writing is off
-//! the images, on the thread of the files of the scenes.
+//! by a lock while its editor lives: no other editor offers it. On a disk that keeps no lock, it is
+//! offered all the same, the person warned that another editor may offer it too. Every reading and
+//! writing is off the images, on the thread of the files of the scenes.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -194,14 +195,35 @@ pub(crate) struct Offer {
     pub(crate) changed: bool,
     /// Whether the person was asked about it.
     pub(crate) asked: bool,
-    /// Its lock, let go with it.
-    _held: Held,
+    /// What the system said of its lock, on a disk that keeps none: offered without it, another
+    /// editor may offer it at the same time. None when it is held.
+    pub(crate) unlocked: Option<String>,
+    /// Its lock, let go with it; none on a disk that keeps no lock.
+    _held: Option<Held>,
 }
 
 impl Offer {
     /// Removes the copy, held meanwhile.
     pub(crate) fn remove(self) -> Result<(), String> {
         remove_copy(&self.copy)
+    }
+
+    /// The message of the question about it, in `language`: why it was kept, or that the file of
+    /// its scene changed since; then, on a disk that keeps no lock, that another editor open may
+    /// offer the same copy.
+    pub(crate) fn asked_words(&self, language: crate::labels::Language) -> String {
+        use crate::labels::Label;
+        let message = if self.changed {
+            Label::RescueAskChanged
+        } else {
+            Label::RescueAskMessage
+        };
+        let mut words = message.text(language).to_owned();
+        if self.unlocked.is_some() {
+            words.push_str("\n\n");
+            words.push_str(Label::RescueAskUnlocked.text(language));
+        }
+        words
     }
 }
 
@@ -240,13 +262,11 @@ impl Drop for Held {
 }
 
 /// What a search for a copy found: the one to offer, and what is to be told: the copies damaged
-/// and put aside, or that could not be read, each with why; the copies kept on a disk that keeps
-/// no lock, never offered, each with what the system said of its lock.
+/// and put aside, or that could not be read, each with why.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
     pub(crate) offer: Option<Offer>,
     pub(crate) damaged: Vec<(PathBuf, String)>,
-    pub(crate) not_offered: Vec<(PathBuf, String)>,
 }
 
 /// The newest copy of a scene of `project` in `folder` that no other editor holds, of `most_bytes`
@@ -254,8 +274,8 @@ pub(crate) struct Found {
 /// (`editor.lock_tries_most`). A copy damaged is put aside, never offered; one whose lock the
 /// system did not let be taken is told, never offered; one that holds what the file of its scene
 /// holds is removed, nothing being lost. On a disk that keeps no lock, a copy is read without its
-/// lock, removed as well when nothing is lost, else kept and told, never offered: another editor
-/// may offer it at the same time (point 6 of the rescue copy,
+/// lock, removed as well when nothing is lost, else offered without it ([`Offer::unlocked`]):
+/// losing the work is worse than a question asked twice (point 6 of the rescue copy,
 /// `018-editeur-calibreur-et-document-de-scene.md`).
 pub(crate) fn find(folder: &Path, project: &Path, bounds: (u64, u32)) -> Found {
     find_by(folder, project, bounds, crate::child::take_lock_where_kept)
@@ -291,8 +311,8 @@ fn find_by(
         let held = match Held::take(&copy, lock_tries, take_lock) {
             Ok(Some(held)) => Ok(held),
             Ok(None) => continue,
-            // A disk that keeps no lock: read without it, never offered. A passing want of locks
-            // on a disk that keeps them may say so too: a copy then removed as saved loses nothing.
+            // A disk that keeps no lock: read and offered without it. A passing want of locks on a
+            // disk that keeps them may say so too: a copy then removed as saved loses nothing.
             Err(error) if t3dd_base::keeps_no_lock(&error) => Err(error.to_string()),
             Err(error) => {
                 found.damaged.push((copy, error.to_string()));
@@ -331,12 +351,9 @@ fn find_by(
             }
             continue;
         }
-        let held = match held {
-            Ok(held) => held,
-            Err(why) => {
-                found.not_offered.push((copy, why));
-                continue;
-            }
+        let (held, unlocked) = match held {
+            Ok(held) => (Some(held), None),
+            Err(why) => (None, Some(why)),
         };
         found.offer = Some(Offer {
             changed: head.file.as_deref().and_then(Stamp::of) != head.stamp,
@@ -344,6 +361,7 @@ fn find_by(
             project: project.to_path_buf(),
             file: head.file,
             asked: false,
+            unlocked,
             _held: held,
         });
         break;

@@ -60,9 +60,8 @@ fn a_new_folder_of_the_copies_is_made_by_the_safe_writing() {
 }
 
 /// On a disk that keeps no lock (a network share without its service of locks), a copy is written
-/// anyway, without its lock, synced; the writing says it. At the next launch, on that disk, it is
-/// told and kept, never offered. The fault: the safe writing refused it, and a scene not saved was
-/// lost at a crash; then the copy was taken for another editor's, never told (issue #70).
+/// anyway, without its lock, synced; the writing says it. The fault: the safe writing refused it,
+/// and a scene not saved was lost at a crash (issue #70).
 #[test]
 fn a_copy_is_written_on_a_disk_without_locks() {
     let folder = HostTestFolder::new(None);
@@ -79,16 +78,57 @@ fn a_copy_is_written_on_a_disk_without_locks() {
             .any(|one| matches!(one, Asked::Written { synced: true, .. })),
         "written beside it without its lock, synced: {asked:?}"
     );
+}
+
+/// At the next launch, on a disk that keeps no lock, the copy kept is offered without its lock,
+/// with what the system said of it, and its question warns that another editor open may offer the
+/// same copy. The fault: the copy was kept and never offered, and the work it held was lost to the
+/// person (issue #70).
+#[test]
+fn a_copy_kept_on_a_disk_without_locks_is_offered_with_a_warning() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    let copy = copied(&rescue, "unlocked", &project, None);
     let bounds = (u64::MAX, crate::test_kit::lock_tries());
     let found = find_by(&rescue, &project, bounds, no_lock_kept);
-    assert!(found.offer.is_none(), "another editor may offer it");
     assert!(found.damaged.is_empty(), "not damaged: {found:?}");
-    let [(kept, _)] = found.not_offered.as_slice() else {
-        panic!("the copy is told: {found:?}");
+    let Some(offer) = found.offer else {
+        panic!("the copy kept is offered: {found:?}");
     };
-    assert_eq!(kept, &copy);
-    assert!(copy.is_file(), "the copy is kept");
+    assert_eq!(offer.copy, copy);
+    assert!(
+        offer.unlocked.as_deref().is_some_and(|why| !why.is_empty()),
+        "offered without its lock, what the system said kept: {offer:?}"
+    );
+    let language = crate::labels::Language::English;
+    let words = offer.asked_words(language);
+    let warning = crate::labels::Label::RescueAskUnlocked.text(language);
+    assert!(
+        words.starts_with(crate::labels::Label::RescueAskMessage.text(language))
+            && words.ends_with(warning),
+        "the question says why the copy was kept, then warns: {words}"
+    );
     assert!(!with_end(&copy, LOCK_AFTER).exists(), "no lock file left");
+    drop(offer);
+    assert!(copy.is_file(), "the copy is kept until the person answers");
+}
+
+/// A copy held by its lock is asked about without the warning of a disk that keeps no lock. The
+/// fault: every copy warned, and the warning said nothing.
+#[test]
+fn a_copy_held_is_asked_about_without_the_warning() {
+    let folder = HostTestFolder::new(None);
+    let (rescue, project) = folders(&folder);
+    copied(&rescue, "held", &project, None);
+    let Some(offer) = found_in(&rescue, &project).offer else {
+        panic!("the copy is offered");
+    };
+    assert!(offer.unlocked.is_none(), "held: {offer:?}");
+    let language = crate::labels::Language::English;
+    assert_eq!(
+        offer.asked_words(language),
+        crate::labels::Label::RescueAskMessage.text(language)
+    );
 }
 
 /// On a disk that keeps no lock, a copy that holds what the file of its scene holds is removed, as
@@ -102,10 +142,7 @@ fn a_copy_as_saved_goes_on_a_disk_without_locks() {
     let copy = copied(&rescue, "saved", &project, Some(&file));
     let bounds = (u64::MAX, crate::test_kit::lock_tries());
     let found = find_by(&rescue, &project, bounds, no_lock_kept);
-    assert!(
-        found.offer.is_none() && found.not_offered.is_empty(),
-        "{found:?}"
-    );
+    assert!(found.offer.is_none(), "{found:?}");
     assert!(!copy.exists(), "nothing lost, the copy removed");
     assert!(!with_end(&copy, LOCK_AFTER).exists(), "no lock file left");
 }

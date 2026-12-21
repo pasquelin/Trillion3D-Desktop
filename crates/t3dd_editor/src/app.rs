@@ -3844,7 +3844,7 @@ impl Running {
         labels::fill(&mut title, named, &[&self.session.editor.scene.name]);
         let question = asks::SaveQuestion {
             title,
-            message,
+            message: message.to_owned(),
             save,
             discard,
             stay: Label::SetCancel.text(self.language),
@@ -4150,8 +4150,8 @@ impl Running {
         self.give_scene_job(job, Label::RescueRemove);
     }
 
-    /// What the search of a rescue copy found: the one offered, and those damaged or kept without
-    /// being offered, said in the log.
+    /// What the search of a rescue copy found: the one offered, and those damaged, said in the
+    /// log; one offered without its lock is said there too.
     fn rescue_found(&mut self, found: crate::rescue::Found) {
         for (copy, why) in found.damaged {
             let lies = copy.display().to_string();
@@ -4162,23 +4162,21 @@ impl Running {
                 (LogLevel::Warning, LogTopic::Document),
             );
         }
-        for (copy, why) in found.not_offered {
-            let lies = copy.display().to_string();
-            self.events.fact(format_args!(
-                "rescue copy kept, not offered: the disk keeps no lock: {lies}: {why}"
-            ));
-            self.log.noted(
-                [Label::RescueNotOfferedLog.text(self.language), &why, &lies],
-                (LogLevel::Warning, LogTopic::Document),
-            );
-        }
-        let rescue = &mut self.session.editor.rescue;
         if let Some(offer) = found.offer
             && offer.project == self.session.editor.scene.project
         {
-            self.events
-                .fact(format_args!("rescue copy found: {}", offer.copy.display()));
-            rescue.offered = Some(offer);
+            let lies = offer.copy.display().to_string();
+            self.events.fact(format_args!("rescue copy found: {lies}"));
+            if let Some(why) = &offer.unlocked {
+                self.events.fact(format_args!(
+                    "rescue copy offered without a lock: the disk keeps none: {lies}: {why}"
+                ));
+                self.log.noted(
+                    [Label::RescueUnlockedLog.text(self.language), why, &lies],
+                    (LogLevel::Warning, LogTopic::Document),
+                );
+            }
+            self.session.editor.rescue.offered = Some(offer);
         }
         self.woken = true;
     }
@@ -4203,20 +4201,15 @@ impl Running {
             || panels::SCENE_NAME.to_owned(),
             crate::scene_file::scene_name,
         );
-        let message = if offer.changed {
-            Label::RescueAskChanged
-        } else {
-            Label::RescueAskMessage
-        };
+        let message = offer.asked_words(self.language);
         let copy = offer.copy.clone();
         let words = [
             Label::RescueAskTitle,
-            message,
             Label::RescueRestore,
             Label::RescueRemove,
             Label::RescueLater,
         ];
-        let [named, message, save, discard, stay] = words.map(|label| label.text(self.language));
+        let [named, save, discard, stay] = words.map(|label| label.text(self.language));
         let mut title = String::new();
         labels::fill(&mut title, named, &[&name]);
         // Its first button, the one Enter plays, restores: it loses nothing.

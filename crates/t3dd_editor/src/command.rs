@@ -511,7 +511,8 @@ pub struct RescueArgs {
 }
 
 /// What `editor.rescue.get` answers: the file of the rescue copy offered, the file of its scene
-/// (empty for a scene never saved), and whether that file changed or went since.
+/// (empty for a scene never saved), whether that file changed or went since, and whether the copy
+/// is offered without its lock, on a disk that keeps none: another editor may offer it too.
 #[t3dd_command::command_result]
 #[reflect(name = "editor.rescue_offer", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -521,6 +522,7 @@ pub struct RescueOffer {
     #[reflect(path)]
     pub file: String,
     pub changed: bool,
+    pub unlocked: bool,
 }
 
 /// Fixed (structure): the last place that folds: past the panels, the welcome
@@ -1862,6 +1864,7 @@ pub mod commands {
                 .map(|file| file.display().to_string())
                 .unwrap_or_default(),
             changed: offer.changed,
+            unlocked: offer.unlocked.is_some(),
         })
     }
 
