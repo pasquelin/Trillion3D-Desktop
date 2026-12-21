@@ -771,7 +771,7 @@ impl Drop for EndOfThread {
     /// thread wrote woke the loop already, when they marked its ring —, and an empty journal
     /// wakes nothing at rest. The ring and its bytes come back at the next drain that finds the
     /// ring empty, whatever wakes it, or before, empty, at the birth of a ring they would cut
-    /// down (`001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md` point 13); a thread of a host
+    /// down (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 13); a thread of a host
     /// stopped earlier, ending late, no longer wakes the host that runs now.
     fn drop(&mut self) {
         let untaken = {

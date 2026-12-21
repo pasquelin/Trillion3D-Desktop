@@ -1,4 +1,4 @@
-//! Nothing the document takes away is lost (docs/design/scene.md §3.6, §4, §9, §12): a subtree
+//! Nothing the document takes away is lost (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.6, §4, §9, §12): a subtree
 //! removed comes back whole — its values, kept blocks, unknown fields, comments, the keys and
 //! tables held by syntax (tracks, `meta`, overrides), its key of source, the parent its file
 //! writes and its place among its siblings — and a component replaced gives back the kept

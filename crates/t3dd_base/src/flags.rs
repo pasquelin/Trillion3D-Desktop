@@ -1,5 +1,5 @@
-//! The one writing of a set of flags held in one unsigned integer (`docs/design/core.md`
-//! `001-socle-du-moteur-et-reglages/amendements/065-un-ensemble-de-drapeaux-ecrit-une-fois.md`): the type, its constants and its operations, declared by a macro so that
+//! The one writing of a set of flags held in one unsigned integer (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
+//! `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): the type, its constants and its operations, declared by a macro so that
 //! each crate gets a concrete type of its own and no public interface is generic.
 
 /// Declares a set of flags held in one unsigned integer: a concrete newtype per use, so that

@@ -1,4 +1,4 @@
-//! The derived identities (docs/design/scene.md §3.8, §3.9): the identity of an object of a
+//! The derived identities (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.8, §3.9): the identity of an object of a
 //! composition seen through a chain of instances, the same on every machine without any
 //! exchange, never written in a source file.
 

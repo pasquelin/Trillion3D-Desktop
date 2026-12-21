@@ -1,4 +1,4 @@
-//! The catalogue of the settings, frozen once (`docs/design/reglages.md` §3.14; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`,
+//! The catalogue of the settings, frozen once (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.14; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`,
 //! points 1 and 11): a copy of the index of the names and the schema of every setting present,
 //! JSON Schema 2020-12, in two forms. It holds no live value: what changes after the freeze
 //! (the effective values, the profiles read from the files) is read at S2.

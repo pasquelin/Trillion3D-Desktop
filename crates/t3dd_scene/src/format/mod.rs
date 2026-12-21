@@ -2,7 +2,7 @@
 //! neither the world nor the reflection, then the meaning), the canonical writer, and the
 //! cutting of a file into blocks read one by one.
 //!
-//! Written by the lot scene-L1 (docs/design/scene.md §3.4 to §3.7, §3.19 to §3.22, §14).
+//! Written by the lot scene-L1 (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4 to §3.7, §3.19 to §3.22, §14).
 //!
 //! - **The syntax** (`syntax`): `toml_parser` reads each block alone — never a whole
 //!   document — into its events; they make a tree of values, then the syntax tree of the

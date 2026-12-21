@@ -1,4 +1,4 @@
-//! The catalog of the open documents (docs/design/scene.md §3.10): one entry per document,
+//! The catalog of the open documents (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.10): one entry per document,
 //! the sources of compositions included, each opened once and shared by all the instances
 //! that need it. No fixed ceiling: its room is reserved when the module is switched on
 //! (`scene.documents.capacity`), nothing is allocated while it suffices, and past it the

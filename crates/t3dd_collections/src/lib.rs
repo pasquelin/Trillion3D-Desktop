@@ -2,7 +2,7 @@
 //! small containers, sets of bits (some shared between threads), content hashes, and the stable
 //! order of a graph of indices.
 //!
-//! Work package P1. Design: `docs/design/core.md`.
+//! Work package P1. Design: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`.
 //!
 //! The tables hash fast where the engine chooses the keys (`FastMap`) and with a seed drawn
 //! at start where another chooses them (`SeededMap`). A name is interned once and compared

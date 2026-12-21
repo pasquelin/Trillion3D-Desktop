@@ -1,4 +1,4 @@
-//! The commands `setting.*` (`docs/design/reglages.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`; lot L4b), called as
+//! The commands `setting.*` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`; lot L4b), called as
 //! a client calls them: through the registry of commands, the boundary of the main track, the
 //! service batch that lends the settings service, and the jobs of the files.
 

@@ -1,4 +1,4 @@
-//! The reading of the meaning of a scene file (docs/design/scene.md §3.4 to §3.6, §3.12):
+//! The reading of the meaning of a scene file (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/003-architecture-format-et-migration.md §3.4 to §3.6, §3.12):
 //! the records of its objects, given to the caller's sink — the document in edit mode, the
 //! creation batches of the world in play mode.
 //!

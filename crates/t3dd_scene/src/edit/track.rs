@@ -1,4 +1,4 @@
-//! An edit called at the boundary of the edit track of its document (docs/design/scene.md
+//! An edit called at the boundary of the edit track of its document (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md
 //! §3.15): the document lives in the world of that track, among the documents open there
 //! (`OpenDocuments`, the resource the generic history reaches), and its one writer is that
 //! boundary. An edit is made in three times, without a lock and, once warm, without a buffer

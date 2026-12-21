@@ -1,4 +1,4 @@
-//! The meaning of a value of a file (`docs/design/reglages.md` §3.11, step 2): the events of
+//! The meaning of a value of a file (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11, step 2): the events of
 //! its syntax go to the reader of the reflection (`ReflectReader`), on the declaration of its
 //! setting, in a set of the setting's type made for the reading. Strict kinds, bounds, names
 //! of variants and names interned are the reader's; this module only places the value in its
@@ -475,7 +475,7 @@ struct Reading {
     item_step: Option<usize>,
 }
 
-/// The faults of the value of one entry, kept compact (`docs/design/reglages.md` §3.11): the
+/// The faults of the value of one entry, kept compact (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11): the
 /// first fault of each sort in a `FileError` of its own, its text written; each further fault of
 /// the same sort, at another item, only its item and its place, in the `further` of that first
 /// one. An entry has at most one `FileError` per sort, a count its declaration bounds, never the

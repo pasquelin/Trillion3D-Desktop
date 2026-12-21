@@ -1,5 +1,5 @@
 //! The errors of the projection and of the loading, and their codes in the domain `scene`
-//! (docs/design/scene.md §9, « Signalements »). A closed list: `codes::ALL` holds it.
+//! (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/009-surface-de-commande.md §9, « Signalements »). A closed list: `codes::ALL` holds it.
 
 use core::fmt;
 

@@ -1,5 +1,5 @@
 //! The reads of the commands `setting.*` that run at node S2, on the service the lot lends
-//! (`docs/design/reglages.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 6): after everything the pass posed
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 6): after everything the pass posed
 //! before them in the order of the main track, a coherent state, read without a copy.
 //!
 //! Each read builds its answer and nothing else: no list of the registry is made for it, no
@@ -162,7 +162,7 @@ fn outweighing_text(
 }
 
 /// What `setting.masked` and `setting.outweighs` say of a write or a clear
-/// (`docs/design/reglages.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`), read on the states it reads back.
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`), read on the states it reads back.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Said {
     /// `setting.masked`: a value read back masked by a stronger position or outweighed by
@@ -206,7 +206,7 @@ impl Said {
 }
 
 /// What a write or a clear of a source fills, for the judgment of what its answer says
-/// (`docs/design/reglages.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Aim {
     /// A value posed at this position: a direct entry of the project, of a platform that

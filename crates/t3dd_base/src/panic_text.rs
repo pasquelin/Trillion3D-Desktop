@@ -1,4 +1,4 @@
-//! The text of a caught panic, read in one place for every crate (`docs/design/core.md`, §4).
+//! The text of a caught panic, read in one place for every crate (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/011-core-api-publique.md`, §4).
 
 use core::any::Any;
 

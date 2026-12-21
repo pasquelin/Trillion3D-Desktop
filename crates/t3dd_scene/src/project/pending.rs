@@ -1,4 +1,4 @@
-//! The flags that tell the conductor a track has work for its scene node (docs/design/scene.md
+//! The flags that tell the conductor a track has work for its scene node (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md
 //! §3.15, §4): one bit per track, raised by whoever deposits work for it, read in one atomic
 //! load before the conductor schedules a service batch (`ServiceDemand::SCENE`), lowered by
 //! the node once the track has nothing left. No lock: a raise is one atomic or, a read one

@@ -1,4 +1,4 @@
-//! The readable path of an object of a syntax tree (docs/design/scene.md §3.8, §3.19):
+//! The readable path of an object of a syntax tree (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.8, §3.19):
 //! `/Level/Props/Crate`, from the root of its file, computed from the names and the parents
 //! the tree holds — the same form as the path of an object of a document. An object without
 //! a name, or with an empty one, is written by its identity; an object whose parent is not in

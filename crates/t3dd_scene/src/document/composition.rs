@@ -1,4 +1,4 @@
-//! The keys of composition of an object (docs/design/scene.md §3.9, §3.20, amendment 14
+//! The keys of composition of an object (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.9, §3.20, amendment 14
 //! point 1): read — the document it is an instance of, the variant it chooses, when it is
 //! projected, its overrides — and written. Each writing builds the keys of the object anew
 //! and takes the old ones, whole, into a buffer of the caller (`KeysReplaced`, emptied first,

@@ -1,4 +1,4 @@
-//! The exit statuses of the programs of the engine (docs/design/commandes.md §3.12.1): the
+//! The exit statuses of the programs of the engine (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.1): the
 //! terminal, the examples, every program that ends with a status says it by these, written once.
 
 /// Fixed (structure): the exit status of `done` or `unchanged`.

@@ -1,4 +1,4 @@
-//! The tests of the edits and of their undo (docs/design/scene.md §3.14, §3.15, §12, the group
+//! The tests of the edits and of their undo (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.14, §3.15, §12, the group
 //! « annulation et clients »; lot scene-L5): an edit undone gives the bytes of before back, and
 //! redone those of after; two calls are two steps; a gesture is one step and allocates
 //! nothing; a new step of a field allocates its box only; the bound of the history is said; a

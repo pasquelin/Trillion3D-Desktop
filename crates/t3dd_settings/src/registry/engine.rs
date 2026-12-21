@@ -1,6 +1,6 @@
 //! The settings task: one writer at a time, by ownership, without a lock. It applies a batch
 //! of entries in order, resolves only what changed, and gives back one version of the changed
-//! values (`docs/design/reglages.md` §3.8, §3.10). No allocation for a scalar write in a
+//! values (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8, §3.10). No allocation for a scalar write in a
 //! steady state: the work list, the buffers and the outputs keep their capacity.
 
 use core::cmp::Reverse;
@@ -473,7 +473,7 @@ impl SettingsRegistry {
     /// Checks a value for `key`: its kind, its width, the caps of texts and lists, the
     /// profile a selector names, its bounds through the reflection, and, when `direct`, the
     /// limits of the device and the check of the set on the running values of the common
-    /// context, the value posed (`docs/design/reglages.md` §3.8). Leaves the value in the
+    /// context, the value posed (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8). Leaves the value in the
     /// canonical form of its kind.
     pub(crate) fn check_value(
         &mut self,
@@ -2264,7 +2264,7 @@ impl SettingsRegistry {
     }
 
     /// The verdict of a write and what it would read back, with nothing posed and no number taken:
-    /// what a dry run answers (`docs/design/reglages.md` §3.8). The same admission and the same
+    /// what a dry run answers (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8). The same admission and the same
     /// checks as the write itself; the check of its set is made on the structure the write would
     /// resolve (the resolved values, those that wait for a reload included, and the value written
     /// where the resolution puts it, an `auto` by the value its rule gives), here on copies of the
@@ -2915,7 +2915,7 @@ impl SettingsRegistry {
             prepared.whole_refused,
         );
         // The file for all the projects, on a host without that source (`Source::read_by`), is
-        // never swapped in, so that no reading makes it enter (`docs/design/reglages.md`,
+        // never swapped in, so that no reading makes it enter (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
         // `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 5). Nothing of it is posed; the refusal is its one error.
         if layer == FileLayer::AllProjects && !Source::AllProjects.read_by(self.profile) {
             out.released_prepared.push(prepared);
@@ -6269,7 +6269,7 @@ mod tests {
     /// Values a file would write together, `cx.top` lowered and `cx.half` given back to its
     /// rule (`auto`), checked before the file is written: the `auto` tried is computed on the
     /// other value tried (2, half of 4), and `cx.low`, which reads it, after it, in the order
-    /// of the dependencies; the check sees 2 under 4 and admits them (`docs/design/reglages.md`,
+    /// of the dependencies; the check sees 2 under 4 and admits them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
     /// `001-socle-du-moteur-et-reglages/224-reglages-decision-046-lessai-a-blanc-recalcule-les-defauts-derives.md`). Fault posed: the `auto` tried computed on the running `cx.top` (10, half
     /// of 20) → `cx.low` at 10, not under 4, refused.
     #[cfg(feature = "author-files")]

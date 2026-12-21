@@ -429,7 +429,7 @@ pub struct SimSettings {
 pub const FLOOR_MODULE: ModuleName = ModuleName("floor");
 
 /// A value and the least value that acts, as `task.service_class` and its floor: a value under
-/// the floor is posed, and the floor acts in its place (`docs/design/reglages.md`,
+/// the floor is posed, and the floor acts in its place (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "floor.settings", version = 1, default)]

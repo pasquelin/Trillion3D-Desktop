@@ -5,7 +5,7 @@
 //! of the document when the step is undone, taken then into the redo stack of the document
 //! (`EditedDocument`): undo is linear, so when a step is undone the document is exactly as the
 //! step left it. A gesture that writes the same fields again therefore changes nothing of its
-//! step: the first old value stays, the last new one is the document's (docs/design/scene.md
+//! step: the first old value stays, the last new one is the document's (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md
 //! §3.14, « Regrouper un glisser »).
 
 use core::any::Any;
@@ -394,7 +394,7 @@ impl<T> OneOrMore<T> {
     }
 }
 
-/// The undo step of one edit of a scene document (docs/design/scene.md §3.14, §4).
+/// The undo step of one edit of a scene document (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/006-editions-annulation-et-reglages-de-scene.md §3.14, §4).
 pub struct SceneStep {
     /// The name of the outermost command.
     pub(crate) label: &'static str,

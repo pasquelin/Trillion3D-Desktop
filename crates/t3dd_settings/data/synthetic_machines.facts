@@ -1,5 +1,5 @@
 # The synthetic machines: the proof that no default supposes the machine (DEC-105,
-# docs/design/reglages.md §3.6, amendment 19, points 28 and 36). Every setting of every crate
+# docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md §3.6, amendment 19, points 28 and 36). Every setting of every crate
 # resolves on each, within its bounds; a design that adds a fact adds its line here. The
 # machine of measure is one example among them, never a target.
 #

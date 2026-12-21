@@ -1,4 +1,4 @@
-//! The validation of a scene file (docs/design/scene.md §3.19, §9 `scene.validate`): a
+//! The validation of a scene file (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.19, §9 `scene.validate`): a
 //! reading that projects nothing, its remarks listed with their line and column, judged by
 //! the sorts of remark a caller denies.
 //!
@@ -45,7 +45,7 @@ pub mod codes {
     }
 }
 
-/// What a deny rule names that is not a code (docs/design/scene.md §9).
+/// What a deny rule names that is not a code (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/009-surface-de-commande.md §9).
 const DENY_FORM: &str = "a sort of remark (`filled`, `unknown`, `orphaned`, `merge_conflict`) \
      or a code `domain.reason`";
 

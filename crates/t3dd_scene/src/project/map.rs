@@ -1,4 +1,4 @@
-//! The map of a projection (docs/design/scene.md §3.11): for one document projected into one
+//! The map of a projection (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.11): for one document projected into one
 //! world, the entity of each object, by its final identity, and the hierarchy of the objects
 //! projected — each linked to its parent and to its siblings both ways — so that a removal
 //! walks only what it removes, one object at a time. An object whose parent is not in the map

@@ -1,4 +1,4 @@
-//! The links of a document to the others it needs (docs/design/scene.md §3.10): its
+//! The links of a document to the others it needs (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.10): its
 //! inclusions and the sources of its instances. Found without walking its objects: only the
 //! few objects the document holds keys of by syntax can be instances. A deferred object
 //! (`load = "deferred"`), and everything under it, opens no source until it is projected

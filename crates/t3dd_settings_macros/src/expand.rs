@@ -4,7 +4,7 @@
 //! rank of each field. Nothing is built at run time, nothing is looked up by name.
 //!
 //! What the tokens tell, the derivation checks at once: the rules of a declaration
-//! (`docs/design/reglages.md` §3.3, §3.17, §3.18, §3.20), each refusal naming the setting and
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` §3.3, §3.17, §3.18, §3.20), each refusal naming the setting and
 //! the rule. What they do not tell (the kind of a field behind its type, the bounds and the
 //! unit the reflection writes, the grammar of a name), the expansion asks the compiler through
 //! constants of `t3dd_reflect`; a refusal there is a compile error whose text names the

@@ -1,7 +1,7 @@
 //! What leaves the registry for the worlds: a version of the changed values, one buffer per
 //! world (or output, or user profile), applied at step 1c by the owner of the world through
 //! `SettingsPublisher`, without resolution, lookup or allocation
-//! (`docs/design/reglages.md` §3.9, §3.10).
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/167-reglages-lire-sans-cout.md` §3.9, §3.10).
 
 use t3dd_base::{NameKey, TickIndex, TrackId};
 use t3dd_collections::FastMap;

@@ -1,4 +1,4 @@
-//! The walk the comparison and the merge share (docs/design/scene.md §3.19): two or three
+//! The walk the comparison and the merge share (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.19): two or three
 //! syntax trees aligned **by identity, table and key**, without world, reflection nor module.
 //!
 //! The walk pairs what the trees hold, leaf by leaf, and gives each pairing to a visitor:

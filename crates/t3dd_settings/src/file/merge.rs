@@ -1,5 +1,5 @@
 //! The merge of three versions of a file of the author, by name of setting and by section
-//! (`docs/design/reglages.md` §3.11, « Fusionner un fichier de réglages par clé »; DEC-143,
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11, « Fusionner un fichier de réglages par clé »; DEC-143,
 //! DEC-188; `001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 1): what changed on one side passes, as it was written; what
 //! changed on both sides to two values keeps ours, and the conflict is kept in a table
 //! `[[merge_conflict]]` of the same file, which stays valid TOML, one per entry. Values are

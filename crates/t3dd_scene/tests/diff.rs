@@ -1,4 +1,4 @@
-//! The tests of the comparison (docs/design/scene.md §3.11, §3.19, §9, §12; lot scene-L8):
+//! The tests of the comparison (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.11, §3.19, §9, §12; lot scene-L8):
 //! the walk the merge shares, pairing two or three trees by identity, table and key, without
 //! the engine; the semantic entries, a move one entry per key changed (parent, rank) and never
 //! a removal and an addition, with the readable paths of each side; their text form, the same

@@ -8,7 +8,7 @@ use t3dd_command::persist::StoragePath;
 
 use crate::format::SceneError;
 
-/// The codes of the saving (docs/design/scene.md §9, « Signalements »). A closed list: `ALL`
+/// The codes of the saving (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/009-surface-de-commande.md §9, « Signalements »). A closed list: `ALL`
 /// holds it. A file changed by another tool since it was read is refused with the general
 /// code of a conflict, `command.conflict`, as the design writes it (§3.13).
 pub mod codes {

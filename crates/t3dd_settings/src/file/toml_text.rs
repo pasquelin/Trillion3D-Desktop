@@ -1,4 +1,4 @@
-//! The text of a value in TOML 1.0, for the files of the author (`docs/design/reglages.md`
+//! The text of a value in TOML 1.0, for the files of the author (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md`
 //! §3.11: they are written in TOML 1.0, read in 1.1). Behind the option `author-files`, with
 //! the reader of those files.
 

@@ -1,4 +1,4 @@
-//! The conduct of a save (docs/design/scene.md §3.13, §4, §5): what the module keeps of the last
+//! The conduct of a save (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.13, §4, §5): what the module keeps of the last
 //! save of each document, the beginning at the boundary of the edit track (nothing to do when the
 //! revision is the one saved), the snapshot under its budget, the job of the background that
 //! serializes and writes, and its end applied at the boundary.
@@ -305,7 +305,7 @@ pub struct SaveOptions {
     pub save_as: Option<SaveAs>,
 }
 
-/// A save under another path (`scene.save_as`, docs/design/scene.md §3.13): a copy with an
+/// A save under another path (`scene.save_as`, docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.13): a copy with an
 /// identity of its own and new identities for its objects; the file of origin is not touched.
 #[derive(Debug)]
 pub struct SaveAs {

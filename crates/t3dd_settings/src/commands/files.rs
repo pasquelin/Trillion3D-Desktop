@@ -1,4 +1,4 @@
-//! The commands whose work reads or writes files and answers from a job (`docs/design/reglages.md`
+//! The commands whose work reads or writes files and answers from a job (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/171-reglages-surface-de-commande.md`
 //! §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 10): `setting.export {path}`, `setting.import {path}`,
 //! `setting.diff` with a file, `setting.file.check {path}`, `setting.file.merge`,
 //! `setting.machine.check`, `setting.get {facts}`, `setting.profile.check`,
@@ -1323,7 +1323,7 @@ fn known_files(
     }
     // A file of the player whose profile has a change not written yet: the registry holds
     // more than the file says, an equal hash (or a file absent both times) proves nothing.
-    // Read or migrated, it is taken whole, as the file says it (`docs/design/reglages.md`,
+    // Read or migrated, it is taken whole, as the file says it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
     // `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, points 8 and 13).
     for file in &mut files {
         if let Some(profile) = file.player_file() {
@@ -1718,7 +1718,7 @@ pub(crate) struct PreviewWork {
 }
 
 /// `setting.get`, prepared at S2: without facts, the states answered at once from the
-/// registry; with facts, a preview on another device (`docs/design/reglages.md` §3.6,
+/// registry; with facts, a preview on another device (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.6,
 /// `001-socle-du-moteur-et-reglages/192-reglages-decision-017-validation.md`, point 5): the facts of the machine with those given in their place, frozen in
 /// a job as `setting.machine.check` freezes a machine, the registry left as it is.
 pub(crate) fn get_prepare(

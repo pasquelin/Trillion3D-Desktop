@@ -1,5 +1,5 @@
 //! The files of a document, read and written only through the storage of the engine
-//! (docs/design/scene.md §3.13, §3.22.8; `commandes.md` §3.4.1, §3.18.7): the scene never
+//! (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.13, §3.22.8; `commandes.md` §3.4.1, §3.18.7): the scene never
 //! touches a file itself, so that the same code saves on a disk, in memory and in a browser.
 //! Every call here runs in a job of the service family, from the files of its context, never on
 //! the thread of a frame.
@@ -28,18 +28,18 @@ use crate::index::SINGLE_FILE_END;
 use crate::save::error::SaveError;
 
 /// Fixed (format): the folder of the project where « Play » finds the snapshot of a document,
-/// local to the machine and never next to the document (docs/design/scene.md §3.22.7).
+/// local to the machine and never next to the document (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.22.7).
 const PLAY_FOLDER: &str = ".t3dd/local/play";
 
 /// Fixed (standard): the most bytes of one name of a path — a folder or a file — that every
 /// system the engine writes on admits: 255 on ext4 and on APFS; NTFS counts 255 UTF-16 units,
-/// which 255 bytes of UTF-8 never pass (docs/design/scene.md §3.21).
+/// which 255 bytes of UTF-8 never pass (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.21).
 const NAME_MOST_BYTES: usize = 255;
 
 /// Fixed (standard): the most bytes of the path of a file of a document under its root: 1 024,
 /// the longest whole path of macOS and iOS, the shortest of the systems — Linux admits 4 096,
 /// Windows 32 767 characters by the long paths the standard library writes. A project goes from
-/// one system to another, so the shortest holds everywhere (docs/design/scene.md §3.21).
+/// one system to another, so the shortest holds everywhere (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.21).
 const PATH_MOST_BYTES: usize = 1_024;
 
 /// The most bytes the path of a file a save writes may hold under its root: `PATH_MOST_BYTES`,
@@ -205,7 +205,7 @@ pub fn check_unchanged(
 }
 
 /// Where « Play » finds the snapshot of the document `key`: in the local folder of the project,
-/// never next to the document (`scene.snapshot.write`, docs/design/scene.md §3.22.7).
+/// never next to the document (`scene.snapshot.write`, docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.22.7).
 pub fn play_snapshot_path(key: DocumentKey) -> Option<StoragePath> {
     let mut id = [0_u8; STABLE_ID_TEXT_BYTES];
     let id = id_text(key.0, &mut id);

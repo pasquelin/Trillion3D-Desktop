@@ -1,6 +1,6 @@
 //! The index of the documents of the project.
 //!
-//! Written by the lot scene-L2 (docs/design/scene.md §3.10, §3.13, §3.21).
+//! Written by the lot scene-L2 (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/004-identites-compositions-et-documents.md §3.10, §3.13, §3.21).
 //!
 //! A link to another document (`instance_of`, `[[include]]`, a field linking to an object of
 //! another document) carries the identity of the document and a path, which is only a hint.

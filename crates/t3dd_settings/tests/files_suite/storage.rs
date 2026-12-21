@@ -1,4 +1,4 @@
-//! The files on the storage (DEC-215, `docs/design/reglages.md` §3.11, §3.19): every file
+//! The files on the storage (DEC-215, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.11, §3.19): every file
 //! read through `StorageBackend`, written by the one way of `t3dd_command::persist`, which
 //! keeps the former version; the file of the user local, outside the project, one per
 //! project for a host of development; a file changed since it was read never written over.

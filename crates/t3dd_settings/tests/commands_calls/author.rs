@@ -1,4 +1,4 @@
-//! The files of the author as the first review of L4b settled them (`docs/design/reglages.md`,
+//! The files of the author as the first review of L4b settled them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 //! `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`): each file checked or compared read as the source it feeds, a save to the
 //! project that leaves a newer value of the session, the profiles and platforms checked before
 //! anything is written, a file read again unchanged that swaps nothing.
@@ -89,7 +89,7 @@ fn project_plan(host: &mut Host, name: &str, value: &str) -> Vec<String> {
 }
 
 /// A write to the file of the project says what masks it or what it outweighs
-/// (`docs/design/reglages.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): under its floor, `setting.masked`, which
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): under its floor, `setting.masked`, which
 /// its plan says first; a floor the session holds over the one written, `setting.masked` and
 /// no `setting.outweighs` — the floor that acts is the session's, not the one written; a value
 /// the session holds over the one written, `setting.masked`, and its plan says the session
@@ -975,7 +975,7 @@ fn the_session_given_up_after_a_save_to_the_project_says_its_refusals() -> Outco
 fn a_project_value_the_session_masks_is_written() -> Outcome {
     // The session holds the low bound; the project is given one over the default high bound,
     // which the session masks: checked as its dry run checks it, the value posed in the
-    // project, it is no wrong combination, and the file is written (`docs/design/reglages.md`,
+    // project, it is no wrong combination, and the file is written (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
     // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 56 (b)).
     let mut host = Host::new(Start::default());
     let set = host.run(SetCommand::NAME, r#"{"name":"duo.low","value":"2"}"#);
@@ -1048,7 +1048,7 @@ fn two_platforms() -> Host {
 fn a_platform_value_the_session_masks_is_written() -> Outcome {
     // The platform the program runs on is given a low bound over the default high bound,
     // which the session masks: checked as its dry run checks it, posed at the place of that
-    // platform, it is no wrong combination, and its file is written (`docs/design/reglages.md`,
+    // platform, it is no wrong combination, and its file is written (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
     // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 56 (b) and 57 (c)).
     let mut host = two_platforms();
     let set = host.run(SetCommand::NAME, r#"{"name":"duo.low","value":"2"}"#);
@@ -1088,7 +1088,7 @@ fn a_platform_value_that_breaks_its_set_is_refused_before_the_file() -> Outcome 
 fn a_value_for_another_platform_is_judged_alone() -> Outcome {
     // A high bound of 0 for a platform the program does not run on would break the pair here;
     // there it takes no part in the structure resolved: the value is checked alone, its kind
-    // and its bounds, and the set is judged where the file is read (`docs/design/reglages.md`,
+    // and its bounds, and the set is judged where the file is read (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
     // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 57 (c)).
     let mut host = two_platforms();
     let written = host.run(
@@ -1148,7 +1148,7 @@ fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
     // The main world holds a high bound of 12 of its own. A cap of 10 for the project, a field
     // common to every world, is right in common (over the high bound of 8) but not in that
     // world: judged there with its own high bound, it is refused before the file is written,
-    // the cap named. A cap of 12 is right in both, and written (`docs/design/reglages.md`,
+    // the cap named. A cap of 12 is right in both, and written (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
     // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 57 (a) and 58 (b)).
     let mut host = Host::new(Start::default());
     host.main_world_born();
@@ -1319,7 +1319,7 @@ fn a_file_clear_says_what_it_removed() -> Outcome {
     Ok(())
 }
 
-/// A clear of a platform whose conditions do not hold says nothing (`docs/design/reglages.md`,
+/// A clear of a platform whose conditions do not hold says nothing (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`, point 16 (a)), though the value that shows outweighs another. Fault seen
 /// failing: the platform judged at its source, the floor of the project said outweighing.
 #[test]

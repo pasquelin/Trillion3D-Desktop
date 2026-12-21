@@ -2,7 +2,7 @@
 //! world nor the reflection), semantic entries with readable paths, and the validation of a
 //! document.
 //!
-//! Written by the lot scene-L8 (docs/design/scene.md §3.11, §3.19, §9, §12).
+//! Written by the lot scene-L8 (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.11, §3.19, §9, §12).
 //!
 //! - **The walk** (`tree`): two or three syntax trees aligned by identity, table and key,
 //!   leaf by leaf; the comparison walks two, the merge three. It compiles without the option

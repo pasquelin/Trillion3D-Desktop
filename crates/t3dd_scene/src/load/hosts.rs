@@ -1,4 +1,4 @@
-//! The modules the host does not take (docs/design/scene.md §3.18, DEC-136): on a server
+//! The modules the host does not take (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md §3.18, DEC-136): on a server
 //! without a window, the components of the modules of the image and of the sound are, for it,
 //! those of a module absent — kept in the document, never in the world — and their absence is
 //! expected. The list is received when the service of the scene is made, filled by the

@@ -1,4 +1,4 @@
-//! The loading of a document, a job in steps (docs/design/scene.md §3.12, steps 3 to 6): the
+//! The loading of a document, a job in steps (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.12, steps 3 to 6): the
 //! text cut into blocks, the header read, then the blocks read **one at a time**, the job giving
 //! way as soon as the scheduler asks (`should_yield`, looked at after each block, never inside
 //! one); then the documents its compositions read, one per step; then the hierarchy built, the

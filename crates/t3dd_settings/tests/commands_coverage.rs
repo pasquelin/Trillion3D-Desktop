@@ -1,4 +1,4 @@
-//! C-9, the coverage of the settings (`docs/design/reglages.md` §3.15, §12): every setting
+//! C-9, the coverage of the settings (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.15, §12): every setting
 //! declared has the origin of its default, bounds and a unit for a number, a description, a
 //! group of levels or `group = none`, a source besides its default, a reason for a moment of
 //! effect that waits, and says whether it depends on the machine; on every profile of host

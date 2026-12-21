@@ -1,6 +1,6 @@
 //! Building the registry, before the first frame: the sets declared, the facts gathered, the
 //! files read, the command line, then the freeze and the first resolution
-//! (`docs/design/reglages.md` §3.3, §3.6, §3.12, §5).
+//! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/165-reglages-architecture.md` §3.3, §3.6, §3.12, §5).
 
 use core::fmt;
 use std::collections::BinaryHeap;
@@ -117,7 +117,7 @@ pub enum SettingsError {
     },
     /// A setting of the simulation, of the registry itself (`setting.*`) or of the tooling
     /// (`dev.*`) that takes the source for all the projects, which none of them ever does: the
-    /// rule of the derivation, held for a declaration written by hand (`docs/design/reglages.md`,
+    /// rule of the derivation, held for a declaration written by hand (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
     /// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 7 and 49).
     AllProjectsNotAdmitted(&'static str),
     /// A setting whose one source is the file for all the projects, which a shipped game, the CI
@@ -565,7 +565,7 @@ impl SettingsBuilder {
             return Err(error);
         }
         // The file for all the projects, given to a host without that source
-        // (`Source::read_by`), is refused whole, never posed (`docs/design/reglages.md`,
+        // (`Source::read_by`), is refused whole, never posed (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
         // `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`).
         if !Source::AllProjects.read_by(self.profile)
             && self
@@ -1653,7 +1653,7 @@ impl SettingsRegistry {
     }
 
     /// Opens the judgment of the sets with a check, fixed for the life of the registry, and
-    /// judges each on its resolved structure, every source in place (`docs/design/reglages.md`
+    /// judges each on its resolved structure, every source in place (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md`
     /// §3.8, step 7; `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 40): the judgment that runs at each change after the
     /// freeze. Here nothing arrives: a refused combination loses the line of its strongest
     /// source, the last written in it, and the registry resolves again; each refusal is an
