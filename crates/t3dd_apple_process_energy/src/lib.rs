@@ -1,6 +1,5 @@
-//! The boundary between the engine and the energy the Apple systems (macOS, iOS and iPadOS, tvOS,
-//! visionOS) count for a process: the one place where the calling process reads its own energy,
-//! in nanojoules, without administrator rights.
+//! The boundary between the engine and the energy macOS counts for a process: the one place
+//! where the calling process reads its own energy, in nanojoules, without administrator rights.
 //!
 //! Work package P1. Asked by spec 380 (`docs/specs/P1-coeur-du-moteur/380-boucle-d-image-mesure-du-reveil/`,
 //! the choice of the maintainer of 2026-12-21: the energy per frame of `002-boucle-d-image` A22.7,
@@ -58,20 +57,12 @@
 //! more, for the same 464 bytes and the same place of `ri_energy_nj`: the version 6 grows inside
 //! its reserve. A test holds the size, the alignment and that place.
 //!
-//! The code exists only on the Apple systems above; on every other system the crate is empty.
+//! The code exists only on macOS. The `libc` crate declares `proc_pid_rusage` for macOS alone:
+//! iOS, iPadOS, tvOS and visionOS forbid that call to an application. On every other system the
+//! crate is empty.
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
+#[cfg(target_os = "macos")]
 mod energy;
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
+#[cfg(target_os = "macos")]
 pub use energy::process_energy_nj;

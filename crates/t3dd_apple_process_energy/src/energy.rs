@@ -73,7 +73,8 @@ struct ResourceUsageV6 {
 
 /// The energy the calling process has used since it began, in nanojoules, as the system counts
 /// it (`ri_energy_nj` of the resource usage in its version 6). No administrator rights. None when
-/// the system refuses the version 6, or names the process by a number that does not fit.
+/// the system refuses the version 6, names the process by a number that does not fit, or counts
+/// no energy ([`counted`]).
 pub fn process_energy_nj() -> Option<u64> {
     let pid = c_int::try_from(std::process::id()).ok()?;
     let mut usage = ResourceUsageV6::default();
@@ -88,7 +89,14 @@ pub fn process_energy_nj() -> Option<u64> {
     // Every bit pattern is a valid value of its fields (integers and arrays of integers). The
     // flavour asked is the version of the buffer. `pid` is the calling process, which exists.
     let read = unsafe { libc::proc_pid_rusage(pid, RUSAGE_INFO_V6, buffer) };
-    (read == 0).then_some(usage.ri_energy_nj)
+    counted(read, usage.ri_energy_nj)
+}
+
+/// The energy of the answer `read` of `proc_pid_rusage`: none when the call failed (not zero), or
+/// when the field is zero. A process that calls this has run code, so it has spent energy: a zero
+/// says that the system does not count it (a machine without the counter), not a measure.
+fn counted(read: c_int, energy_nj: u64) -> Option<u64> {
+    (read == 0 && energy_nj > 0).then_some(energy_nj)
 }
 
 #[cfg(test)]
@@ -113,6 +121,15 @@ mod tests {
             offset_of!(ResourceUsageV6, ri_energy_nj),
             SYSTEM_ENERGY_OFFSET
         );
+    }
+
+    /// A failed call or an energy the system does not count gives none, never a zero read as a
+    /// measure.
+    #[test]
+    fn an_energy_not_counted_is_none() {
+        assert_eq!(counted(0, 1_500), Some(1_500));
+        assert_eq!(counted(0, 0), None);
+        assert_eq!(counted(-1, 1_500), None);
     }
 
     /// Fixed (test): the rounds of the computation between the two readings, enough for the

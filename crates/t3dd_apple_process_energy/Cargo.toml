@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_apple_process_energy"
-description = "Boundary crate to the energy the Apple systems count for the calling process: one reading of the resource usage of the process, without administrator rights."
+description = "Boundary crate to the energy macOS counts for the calling process: one reading of the resource usage of the process, without administrator rights."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,8 +16,9 @@ design = "docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et
 # The resource usage of the calling process in its version 6, read by `proc_pid_rusage`: one call
 # that is not safe Rust (spec 380, the choice of the maintainer of 2026-12-21 on the energy per
 # frame; `002-boucle-d-image` A22.7, B8). `libc` declares the function, not the structure of the
-# version 6, which the crate writes. Every other system builds an empty crate.
-[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+# version 6, which the crate writes; `libc` declares the function for macOS alone. Every other
+# system builds an empty crate.
+[target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }
 
 # The workspace's lints, but `unsafe_code`, which a boundary crate admits

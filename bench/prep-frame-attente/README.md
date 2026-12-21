@@ -125,7 +125,7 @@ annulée n'entre dans leur latence. B2 garde `recv_timeout`, que la demande impo
 | `thread-priority` | 3.1.1 | `timed/`, sous Unix seulement (les classes `fifo` et `round-robin` : `set_thread_priority_and_policy`, `thread_schedule_policy_param`) | MIT ; `bitflags` 2.13.2, `cfg-if` 1.0.5, `log` 0.4.35 (MIT OR Apache-2.0), `rustversion` 1.0.23 (MIT OR Apache-2.0), `libc` ; la version du moteur |
 | `dispatch2` | 0.3.1 | `timed/`, sous les systèmes d'Apple seulement (W5 : `DispatchSemaphore::new`, `wait`), sans ses options par défaut, avec `std` | Zlib OR Apache-2.0 OR MIT ; la version du `Cargo.lock` du moteur (DEC-249) |
 | `bench-runner` | `bench/shared/` | la commande ; `timed/`, pour la règle du bruit et le pas de l'horloge (`noise_gap`, `clock_step_ns`) | celle du dépôt |
-| `t3dd_apple_process_energy` | `crates/t3dd_apple_process_energy/` | `timed/`, sous les systèmes d'Apple seulement (B8 : l'énergie du processus, `process_energy_nj`) ; crate-frontière du moteur, `libc` 0.2.191 | celle du dépôt ; `libc` : MIT OR Apache-2.0 |
+| `t3dd_apple_process_energy` | `crates/t3dd_apple_process_energy/` | `timed/`, sous macOS seulement (B8 : l'énergie du processus, `process_energy_nj`) ; crate-frontière du moteur, `libc` 0.2.191 | celle du dépôt ; `libc` : MIT OR Apache-2.0 |
 
 Les paquets du registre sont épinglés (`=`), aux versions de `bench/prep-ecs/loops/`, et toute la chaîne figée par les deux
 `Cargo.lock` ; `cargo deny check bans licenses sources` passe sur les deux projets
@@ -914,7 +914,9 @@ seule charge de même classe : sur toutes les voies qui tiennent le budget, elle
    (classes, puis formes).
 5. La voie choisie tourne une fois, sous les trois charges de la commande 2. Chaque série y fait
    `T3DD_PREP_FRAME_A_SECOND_PASS_WAITS` attentes (10⁵ par défaut), échéance relative et grille.
-   La limite d'une série est levée : aucune série n'est coupée. Chaque grille tourne seule, le
+   Seules tournent les échéances et les cadences que lit Q-W1 : échéance ou pas de grille entre
+   1 et 33 ms (`rules::reads_the_deadline`). La limite d'une série est levée : aucune série n'est
+   coupée. Chaque grille tourne seule, le
    nombre entier de secondes le plus petit qui tient 10⁵ pas à sa cadence.
 6. Le résultat publie les deux passes : la première dans `result.a` et `result.questions`, la
    deuxième dans `result.a_second_pass`, avec Q-W1 relu sur elle seule (« Format du résultat »).
@@ -964,7 +966,7 @@ une attente est une image. Aux échéances relatives, une série tourne par tran
 avec les autres séries ; chaque tranche est encadrée de ses deux lectures. Une grille est encadrée
 en une fois.
 
-- Sous les systèmes d'Apple, la lecture passe par la crate-frontière `t3dd_apple_process_energy` :
+- Sous macOS, la lecture passe par la crate-frontière `t3dd_apple_process_energy` :
   `proc_pid_rusage` dans sa version 6, champ `ri_energy_nj`, l'énergie du processus comptée par le
   système, en nanojoules. Aucune crate sûre ne la donne (recherche du 2026-12-21) :
   `libproc` 0.15.0 (MIT) s'arrête à la version 4, dont `ri_billed_energy` n'est pas l'énergie
@@ -972,8 +974,11 @@ en une fois.
   aussi avant la version 6 ; `macpow` 0.3.0 (MIT) lit `ri_energy_nj` dans une fonction privée, et
   sa fonction publique parcourt tous les processus. Le dossier de l'`unsafe` est dans la
   documentation de la crate (DEC-083, DEC-086).
-- Hors des systèmes d'Apple, la série dit « not measured here » avec sa raison (DEC-148).
-- Le système refuse la version 6 : la série dit « not measured » avec sa raison. Une seule
+- Hors de macOS, la série dit « not measured here » avec sa raison (DEC-148). `libc` déclare
+  `proc_pid_rusage` pour macOS seulement : iOS, iPadOS, tvOS et visionOS l'interdisent à une
+  application.
+- Le système refuse la version 6, ou ne compte pas l'énergie (le champ vaut 0) : la série dit
+  « not measured » avec sa raison. Un zéro n'est jamais publié comme une mesure. Une seule
   lecture manquée suffit : la série ne publie jamais l'énergie d'une partie de ses attentes.
 - L'énergie est celle du processus entier : le thread qui attend, le thread principal, et sous
   charge les threads de charge. A-repos donne donc l'énergie de l'attente presque seule.
@@ -1021,9 +1026,9 @@ depuis eux, l'inverse est faux.
 | `under_sampled_for_p99_9` (A) | oui/non | moins de 1 000 attentes : le p99,9 de la série est `null` |
 | `calls` (A) | nombre | appels qui dorment |
 | `cpu_share_of_a_core` (A) | part | temps CPU du thread qui attend ÷ temps écoulé de la série |
-| `process_energy_nj` (A, B8) | nJ | somme, sur chaque passage de la série, de l'énergie du processus lue après moins celle lue avant (`ri_energy_nj`, systèmes d'Apple) ; `null` quand une lecture manque |
+| `process_energy_nj` (A, B8) | nJ | somme, sur chaque passage de la série, de l'énergie du processus lue après moins celle lue avant (`ri_energy_nj`, macOS) ; `null` quand une lecture manque ou vaut 0 |
 | `energy_nj_per_frame` (A, B8) | nJ | `process_energy_nj` ÷ attentes de la série (une attente, une image) ; `null` quand l'énergie n'est pas lue |
-| `energy_not_measured` (A, B8) | texte | `null` quand l'énergie est lue ; sinon la raison : hors des systèmes d'Apple, ou version 6 refusée par le système |
+| `energy_not_measured` (A, B8) | texte | `null` quand l'énergie est lue ; sinon la raison : hors de macOS, ou version 6 refusée ou énergie non comptée par le système |
 | `spin_share` (A, W3) | part | temps passé à tourner ÷ temps écoulé de la série |
 | `missed_deadlines`, `drift` (A, grille) | nombre, ns | échéances dont le retard atteint ou dépasse un pas ; premier et dernier dixièmes (médiane, écart interquartile, verdict), pente en ns par seconde |
 | `position_at_this_rate`, `thermal_pressure_level_before`, `_after` (A, grille) | rang, niveau | place de la forme dans l'ordre de sa cadence ; pression thermique avant et après sa grille (0 : nominale) |

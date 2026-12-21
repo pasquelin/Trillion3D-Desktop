@@ -73,7 +73,7 @@ mod tests {
         assert_eq!(s["count"], json!(3));
         // The 95th percentile, between the ranks around it: 20 + 0.9 · (30 − 20).
         assert!(
-            s["p95"]
+            s[fields::P95]
                 .as_f64()
                 .is_some_and(|p95| (p95 - 29.0).abs() < 1e-9),
             "{s}"

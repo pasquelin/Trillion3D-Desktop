@@ -97,7 +97,13 @@ fn deadline_ns(s: &Value) -> Option<u64> {
 }
 
 fn in_window(s: &Value) -> bool {
-    deadline_ns(s).is_some_and(|d| (WINDOW_NS.0..=WINDOW_NS.1).contains(&d))
+    deadline_ns(s).is_some_and(reads_the_deadline)
+}
+
+/// Whether Q-W1 reads a wait of `deadline_ns`, a relative deadline or the step of a grid: in its
+/// window, 1 to 33 ms.
+pub fn reads_the_deadline(deadline_ns: u64) -> bool {
+    (WINDOW_NS.0..=WINDOW_NS.1).contains(&deadline_ns)
 }
 
 /// The worst of a percentile over series, with the series that gave it.

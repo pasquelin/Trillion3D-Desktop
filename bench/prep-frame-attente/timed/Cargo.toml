@@ -41,9 +41,9 @@ thread-priority = "=3.1.1"
 dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
 
 # B8, the energy per frame (spec 380, the choice of the maintainer of 2026-12-21): the energy of
-# the process, read without administrator rights through the boundary crate of the engine, on the
-# Apple systems its code covers (`src/energy.rs`).
-[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+# the process, read without administrator rights through the boundary crate of the engine, on
+# macOS, the one system its code covers (`src/energy.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
 t3dd_apple_process_energy = { path = "../../../crates/t3dd_apple_process_energy" }
 
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of

@@ -73,9 +73,9 @@ const DEFAULT_LOAD_THREADS: u64 = 8;
 const DEFAULT_MARGINS_US: &str = "25,50,100,200,500";
 pub const DEFAULT_DEADLINES_NS: &str = "500000,1000000,4000000,8333333,16666667,33333333,100000000";
 const DEFAULT_WAITS: u64 = 1000;
-/// The waits of every series of the second pass of part A, run only for the ways that hold the
-/// budget on the first pass (spec 380, the choice of the maintainer of 2026-12-21): the 10⁵ of
-/// `002-boucle-d-image` A22.7.
+/// The waits of every series of the second pass of part A, run only for the way chosen among those
+/// that hold the budget on the first pass (spec 380, the choices of the maintainer of
+/// 2026-12-21): the 10⁵ of `002-boucle-d-image` A22.7.
 const DEFAULT_SECOND_PASS_WAITS: u64 = 100_000;
 /// The least waits per series of a measure: a 99.9th percentile needs a thousand. A series
 /// with fewer (a long deadline cut by the series limit, a short grid) publishes no 99.9th

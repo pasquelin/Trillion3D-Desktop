@@ -63,9 +63,10 @@ fn fixed_priority(asked: &str, read_at_birth: &str) -> Result<Value, String> {
         RealtimeThreadSchedulePolicy::RoundRobin
     };
     let policy = ThreadSchedulePolicy::Realtime(realtime);
-    set_thread_priority_and_policy(thread_native_id(), ThreadPriority::Max, policy)
+    let thread = thread_native_id();
+    set_thread_priority_and_policy(thread, ThreadPriority::Max, policy)
         .map_err(|e| pose_refused(asked, &e))?;
-    let (read, params) = thread_schedule_policy_param(thread_native_id())
+    let (read, params) = thread_schedule_policy_param(thread)
         .map_err(|e| format!("the class {asked}, read back: {e:?}"))?;
     Ok(json!({
         fields::ASKED: asked,

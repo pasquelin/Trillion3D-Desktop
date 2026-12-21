@@ -4,7 +4,8 @@
 //! series (10⁵ by default, `002-boucle-d-image` A22.7), and only under the load of the same class
 //! (command 2 of the fiche). A way is a form of one class of the waiting thread.
 
-use crate::fields;
+use crate::{fields, rules};
+use bench_runner::NANOS_PER_SECOND;
 use serde_json::{Value, json};
 
 /// The classes of the load threads under which the second pass runs: every load thread in
@@ -51,15 +52,23 @@ pub struct Launch {
 }
 
 /// The launches of the second pass: for every load, one launch of the relative deadlines and one
-/// launch per grid rate, each of the one `way`, with `waits` waits in every series.
+/// launch per grid rate, each of the one `way`, with `waits` waits in every series. Only the
+/// deadlines and the grid steps Q-W1 reads ([`rules::reads_the_deadline`]) run: a series outside
+/// its window would take hours that no rule reads.
 ///
 /// `a` is the settings of part A as the first pass ran them. The series limit of the relative
 /// launch is lifted to `waits` times the longest deadline, so that no series is cut short; a grid
 /// runs alone in its launch for the least whole seconds that hold `waits` steps at its rate,
 /// rather than every grid for the seconds the slowest rate needs.
 pub fn launches(a: &Value, loads: &[(String, u64)], way: &Way, waits: u64) -> Vec<Launch> {
-    let deadlines: Vec<u64> = numbers(&a[fields::DEADLINES_NS]);
-    let rates: Vec<u64> = numbers(&a[fields::GRID_HZ]);
+    let deadlines: Vec<u64> = numbers(&a[fields::DEADLINES_NS])
+        .into_iter()
+        .filter(|&d| rules::reads_the_deadline(d))
+        .collect();
+    let rates: Vec<u64> = numbers(&a[fields::GRID_HZ])
+        .into_iter()
+        .filter(|&hz| hz > 0 && rules::reads_the_deadline(NANOS_PER_SECOND / hz))
+        .collect();
     let longest = deadlines.iter().copied().max().unwrap_or(0);
     let mut out = Vec::new();
     for (load, threads) in loads {
@@ -165,6 +174,34 @@ mod tests {
         assert!(!runs_under(&["unset"]));
         assert!(!runs_under(&["unset", "critical"]));
         assert!(!runs_under(&["fifo"]));
+    }
+
+    /// The second pass runs only the deadlines and the grid steps Q-W1 reads: neither 0.5 ms nor
+    /// 100 ms, nor a grid whose step falls outside 1 to 33 ms.
+    #[test]
+    fn the_second_pass_runs_only_what_the_rule_reads() {
+        let mut a = part_a();
+        a["deadlines_ns"] = json!([500_000, 1_000_000, 33_333_333, 100_000_000]);
+        a["grid_hz"] = json!([20, 30, 240, 2_000]);
+        let loads = [("A-repos".to_owned(), 0)];
+        let made = launches(&a, &loads, &way(), 100_000);
+        let names: Vec<&str> = made.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "a2-A-repos-critical-W5-relative",
+                "a2-A-repos-critical-W5-grid-30",
+                "a2-A-repos-critical-W5-grid-240",
+            ]
+        );
+        assert_eq!(
+            made[0].params["deadlines_ns"],
+            json!([1_000_000, 33_333_333])
+        );
+        assert_eq!(
+            made[0].params["series_limit_ns"],
+            json!(100_000_u64 * 33_333_333)
+        );
     }
 
     /// No series of the second pass is cut short: the longest relative deadline gets every wait

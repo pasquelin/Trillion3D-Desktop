@@ -143,10 +143,15 @@ mod semaphore {
         static SEMAPHORE: OnceCell<DispatchRetained<DispatchSemaphore>> = const { OnceCell::new() };
     }
 
-    /// Makes the semaphore of the calling thread, at 0, if it has none yet.
+    /// A new semaphore, at 0.
+    fn new() -> DispatchRetained<DispatchSemaphore> {
+        DispatchSemaphore::new(0)
+    }
+
+    /// Makes the semaphore of the calling thread if it has none yet.
     pub fn make() {
         SEMAPHORE.with(|cell| {
-            cell.get_or_init(|| DispatchSemaphore::new(0));
+            cell.get_or_init(new);
         });
     }
 
@@ -163,8 +168,7 @@ mod semaphore {
         // The plain wait of the library: a signal, which nobody sends here, would be taken and
         // kept, as a wake is; its answer (zero for a signal) is not read, the clock is.
         SEMAPHORE.with(|cell| {
-            cell.get_or_init(|| DispatchSemaphore::new(0))
-                .wait(deadline);
+            cell.get_or_init(new).wait(deadline);
         });
     }
 }
@@ -833,7 +837,7 @@ mod tests {
     }
 
     /// A series publishes the energy of the process over its waits and its energy per frame (B8):
-    /// read on the Apple systems, said not measured elsewhere.
+    /// read on macOS, said not measured elsewhere.
     #[test]
     fn a_series_publishes_its_energy_per_frame() {
         let woken = AtomicBool::new(false);
@@ -849,13 +853,7 @@ mod tests {
             panic!("the waits run: {s:?}", s = s.err());
         };
         let (out, _) = s.finish("W1", Form::Park, 1, json!({}));
-        let apple = cfg!(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "tvos",
-            target_os = "visionos"
-        ));
-        if apple {
+        if energy::MEASURED {
             assert!(out["process_energy_nj"].is_u64(), "{out}");
             assert!(out["energy_nj_per_frame"].is_f64(), "{out}");
             assert_eq!(out["energy_not_measured"], Value::Null, "{out}");
