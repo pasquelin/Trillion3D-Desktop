@@ -1615,7 +1615,10 @@ impl ScriptRun {
     /// start: nothing held during the pause, a lot out may have planned past the step the track
     /// plays next.
     pub fn starts_now(&self) -> bool {
-        (self.start.is_none() || self.pause_ended.is_some()) && !self.asap && self.holds_main
+        (self.start.is_none() || self.pause_ended.is_some())
+            && !self.asap
+            && self.holds_main
+            && !self.paused()
     }
 
     /// The step the host that drives the replay holds the main track at: the step of the next
@@ -1687,9 +1690,10 @@ impl ScriptRun {
 
     /// The step the next dated line the main track paces is due at, from the start of that track
     /// not moved by a pause that ended; `None` before the first line, or when none is left. Read
-    /// once a pause ended alone: nothing allocated.
+    /// once a pause ended alone, from where `main_hold` looks: nothing allocated.
     fn next_main_due(&self, registry: &Registry) -> Option<u64> {
-        let at = (self.next..self.script.lines.len()).find_map(|rank| {
+        // Past `hold_from`: the lines `main_hold` passed are no dated lines of the main track.
+        let at = (self.hold_from.max(self.next)..self.script.lines.len()).find_map(|rank| {
             self.line_step(registry, rank)
                 .filter(|(track, _)| *track == TrackId::MAIN)
                 .map(|(_, at)| at)

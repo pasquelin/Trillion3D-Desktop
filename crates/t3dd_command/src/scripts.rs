@@ -1077,7 +1077,9 @@ pub(crate) fn script_run(
             state.run.collect(registry, &envelope);
         }
         let now = steps(&state.run);
-        if now == given_at {
+        // A pause that ended by the answers collected gives its lines again, held first, even at
+        // the same steps: its start moves at its `submit_due`.
+        if now == given_at && !state.run.starts_now() {
             break;
         }
         given_at = now;
