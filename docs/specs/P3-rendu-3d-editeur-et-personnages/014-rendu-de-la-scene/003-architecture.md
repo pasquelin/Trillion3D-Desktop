@@ -717,3 +717,29 @@ chemin. Une mémoire de la carte écrite directement par le processeur existe qu
 8. **La position relative à la caméra** se calcule en deux différences, puis une somme. Le compilateur de
    Metal change cet ordre par défaut et `precise` n'a pas d'effet sur cette cible. `cull_instances` se
    compile donc avec `-fp-mode precise`, sinon le millimètre à 10⁷ m est perdu.
+9. **Une scène de la carte par monde affiché.** Une vue nomme son monde (`TrackId`), `MAIN` par défaut.
+   La scène du §3.5 est celle d'un appareil **et** d'un monde. Deux mondes ne se mélangent jamais, même si
+   leurs entités ont les mêmes numéros. Chaque scène a sa clé de consommateur, ses tableaux et ses maillages.
+   L'hôte sert aujourd'hui les modules pour la piste principale seulement. Une vue d'un autre monde est donc
+   refusée par `render.capability_missing`.
+10. **Une image perdue ne perd rien.** La tête de l'image copie chaque fiche dans le lot de l'image. Le lot,
+    le modèle et les tableaux gardent leur contenu jusqu'à l'image qui part. Un emplacement prêté peut donc
+    partir avec son image : ses fiches sont déjà copiées. Seul un pas trop grand pour le lot perd des fiches.
+    Une publication complète le répare.
+11. **Les images d'une scène ont leur propre numéro**, celui de leur lot. Ce numéro monte toujours, même quand
+    la scène est refaite. Le `FrameIndex` compte les images d'une sortie : il ne sert pas ici.
+12. **La carte a fini une image** quand la relecture de ses comptes arrive. Une place rendue est reprise quand
+    toutes les sorties qui montrent la scène ont fini l'image. Une sortie sans passe ne retient rien.
+13. **La scène grandit par génération.** Les nouveaux tableaux se préparent hors image. La déclaration des
+    passes nomme une génération ; une passe d'une ancienne génération n'écrit rien. Les paquets de tous les
+    maillages d'une page de géométrie partagent un seul tampon.
+14. **La caméra et la lumière passent par l'anneau d'envoi.** Aucun écrivain ne remplit encore les blocs
+    d'image que le graphe promet (§3.16 de sa spec), et `rewrite_before_submit` n'existe pas. Chaque passe
+    écrit donc son bloc par `recorder().upload` et le lit par son adresse. Raccord : le jour où ces blocs
+    s'écrivent, `view_setup` et `shade_plain` changent chacune d'une ligne.
+15. **Le point de service ouvre les régions de l'anneau d'envoi** (`open_upload_regions`), dès qu'une sortie a
+    ses passes. Le graphe les ouvre seulement pour les formes qui ont des blocs d'image.
+16. **Sans vue, un monde ne garde rien** : ni consommateur, ni passe, ni tableau, ni maillage. Une vue qui
+    revient refait la scène depuis une publication complète.
+17. **Les liaisons des shaders** viennent de `t3dd_binding.slang` (spec des shaders, §3.7). `words.slang` ajoute
+    seulement la lecture par mots.

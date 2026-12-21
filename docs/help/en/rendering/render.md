@@ -5,8 +5,8 @@ scene: an object that does not change costs the processor nothing at each image,
 moves costs the sending of one record of 64 bytes. The card itself finds what a view sees and
 writes how much there is to draw: the processor records the same few commands whatever the scene.
 
-This page describes what is written so far: the scene, the component, the two reads and the
-settings. The passes are not yet installed in a window; the reads are empty until they are.
+The module needs the modules `present`, `render_graph`, `screen_pass` and `shader`. Without a view
+open, it holds nothing: no scene on the card, no pass, no mesh.
 
 ## Drawing an entity
 
@@ -39,6 +39,38 @@ stands around its own centre, its height along `y`.
 A name is matched by a fingerprint of 64 bits. The placement of an entity is kept to a millimetre
 at ten thousand kilometres from the origin of the world.
 
+## Seeing the world: a view
+
+A view is a camera on an output, the image of a window. The final pass shows the `main` view of the
+output, or its first `editor` view when it has no main one. Views of one output share one elimination
+and one scene.
+
+```rust
+if let Some(views) = t3dd_renderer::render_views(world) {
+    let view = views.open_view(ViewDesc { camera: CameraSource::Entity(eye), ..desc })?;
+}
+```
+
+The camera is an entity: it looks along its `-z`, `y` upwards. Move the entity and the image follows;
+nothing is compiled again. A view may be smaller than its output, never larger
+(`render.view_over_capacity`).
+
+| Command | What it does |
+|---------|--------------|
+| `render.view.open` | opens a view of the camera entity `camera`, on `output` or on the first output |
+| `render.view.set` | changes its camera, its projection, its size, its layers or its rules |
+| `render.view.close` | closes it |
+| `render.view.get`, `render.view.list` | what a view is, its sections and their hooks, its last image |
+
+The answer gives `image_texture`, which `gpu.texture.export` writes to a file, and `image_index`, where
+a shader reads it. A world other than the main one is refused for now (`render.capability_missing`).
+
+Another module adds its passes to a section of every view with a `SectionHook`. A hook that fails is
+left out and said (`render.view_section_failed`): the view is still drawn. A hook in the section
+`lighting` takes the place of the plain light.
+
+The program `examples/p3-premiere-scene` opens a window with a first scene.
+
 ## The plain light
 
 A scene without lights of its own is lit by a sun and a sky: the colour of a surface is its tint
@@ -63,6 +95,10 @@ render.cull.stats {}
 
 A view that never drew gives the error `render.unknown_view`.
 
+`render.status` says the state of each pipeline, what each output draws or why it does not, and the
+passes recorded at every image. `render.mesh.list` gives the meshes by pages, each with its state and,
+for one that failed, the cause.
+
 ## Settings
 
 | Setting | Default | What it does |
@@ -76,6 +112,7 @@ A view that never drew gives the error `render.unknown_view`.
 | `render.meshlet.cone_weight` | 0.5 | how much a meshlet prefers triangles that face the same way |
 | `render.mesh.max_shape_triangles` | 16777216 | the most triangles of a basic shape |
 | `render.mesh.position_precision_m` | 0.0001 | the largest step of the grid of the positions of a mesh |
+| `render.views.max_per_image` | empty | the most views open at once; empty, as many as their state holds under a hundredth of the memory of the card |
 | `render.view.near_m` | 0.05 | the near plane of a view that does not say its own |
 | `render.plain_light.sun_direction` | 0.35, 1, 0.55 | towards the sun; its length does not count |
 | `render.plain_light.sun_color` | 3, 3, 3 | the linear colour of the sun, its intensity in it |

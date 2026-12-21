@@ -252,6 +252,14 @@ mouvement avec un τ d'avant au-delà de lui.
 change pour une vue montrée. Sinon `frame.md` ne demande rien, et le rendu ne contredit jamais son
 redessin à la demande.
 
+#### Précision de réalisation des empreintes (`rendu-L1`)
+
+Trois passes s'enregistrent à chaque image : `render_view_setup`, `render_shade_plain` et
+`render_read_counts`. Les deux premières lisent la caméra ou la lumière ; la troisième copie les comptes.
+`render.status` les nomme (`always_recorded`). Chaque autre passe donne une empreinte de ce qu'elle
+enregistre. Quand seule la caméra bouge, ces empreintes ne changent pas. Les interrupteurs de cette
+section viennent avec `rendu-L2`.
+
 ### 3.18 Les dessins d'aide, hors de la scène, et l'interface (brief de P3)
 
 Le brief demande comment « un dessin en peu de lots, hors de la scène 3D, passe par le renderer ».

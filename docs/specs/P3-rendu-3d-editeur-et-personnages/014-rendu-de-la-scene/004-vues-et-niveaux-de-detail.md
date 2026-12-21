@@ -39,6 +39,27 @@ tramage, taux d'ombrage variable, capacité `variable_rate`) et reste **fixe** :
 par le regard attend la lecture des brevets par le conseil (T-NON-21). Conçu sans être mesuré : la
 machine de mesure n'a pas de casque.
 
+#### Précisions de réalisation des vues (`rendu-L1`)
+
+1. **Une seule élimination par sortie et par monde.** Une passe élimine toutes les vues d'un monde sur une
+   sortie, une dimension par vue. Le §3.9 se lit ainsi : la section `Geometry` de chaque vue commence par sa
+   part de cette passe commune, puis trame.
+2. **L'étendue d'une vue est lue à chaque image.** Les textures d'une vue ont l'étendue entière de la sortie.
+   Une vue plus petite dessine dans leur premier coin. Changer l'étendue ne compile rien. Une vue plus grande
+   que sa sortie est refusée par `render.view_over_capacity`. Une vue ouverte avant sa sortie attend.
+3. **La passe finale montre** la vue `Main` de la sortie, sinon sa première vue `Editor`.
+4. **Un crochet en échec est laissé de côté.** Le module essaie d'abord tous les crochets. En cas d'échec, il
+   les essaie un par un, chacun avec ceux qui ont réussi. Il dit chaque crochet laissé
+   (`render.view_section_failed`). Un crochet de la section `Scene` s'exécute une fois, avec la première vue.
+5. **L'image d'une vue** (`ViewImage`) donne sa place parmi les liaisons et le numéro de sa dernière image. La
+   place change seulement quand la texture change. Le module demande alors une image à ceux qui la montrent.
+   Il ne touche pas à l'arbre de l'interface.
+6. **Une contribution se redonne seulement quand sa déclaration change** : vues, crochets, génération de la
+   scène, taille de la liste visible. La liste visible double quand elle manque de place. Elle rétrécit sous
+   le quart.
+7. **`render.views.max_per_image` vide** applique la règle : l'état des vues tient sous 1 % de
+   `memory.budget_bytes`, une vue au moins.
+
 ### 3.9 L'assemblage d'une sortie : la scène une fois, puis les sections de chaque vue (EX-1 du shading, Q-10)
 
 `render-graph.md` reçoit des **contributions** ; les ressources d'une contribution ne se nomment que

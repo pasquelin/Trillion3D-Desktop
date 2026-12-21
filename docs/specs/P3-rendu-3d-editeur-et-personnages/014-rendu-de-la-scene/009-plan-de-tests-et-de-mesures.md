@@ -122,3 +122,13 @@ essais seulement**. **Bancs** :
   lot) à la référence unique, stabilité sous la mire `fine-detail-flicker`, fondu avec et sans ;
 - `bench/cmp-geometrie-massive` : CMP-2, comparé au moteur étudié (point 10).
 
+#### Précisions de réalisation des essais (`rendu-L1`)
+
+- Sur la réalisation de référence : `src/module/image_tests.rs`. Elle joue les copies, jamais un shader.
+- Sur une vraie piste : `src/module/step_tests.rs`, avec le conducteur des essais de la boucle d'image.
+- Sur la carte : `src/module/sealed_tests/`, étape `sealed-draw`. L'image de comparaison vient d'un lancer de
+  rayons du processeur, qui ne partage aucun code avec le rendu.
+- **Essais ajoutés** : `the_image_is_the_same_far_from_the_origin` (carte ; dix mille kilomètres) et
+  `a_step_of_a_lost_image_is_carried_by_the_next_one` (l'image d'un emplacement prêté est perdue).
+- Au premier lot, un mobile n'est pas interpolé. `two_outputs_at_different_instants_each_show_their_own`
+  vérifie donc que chaque sortie montre l'état lu par sa propre image, et qu'un pas s'applique une fois.
