@@ -100,7 +100,11 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   d'une bibliothèque) reçoit le sien à sa **première écriture** ; un thread qui n'écrit
   jamais n'a pas d'anneau. La liste des anneaux est un tableau en ajout seul (`boxcar`), lu
   sans verrou par le service ; un anneau dont le thread s'est terminé est rendu au premier
-  vidage qui le trouve vide, et sa place resservira. **Il n'y a pas de nombre maximal
+  vidage qui le trouve vide, et sa place resservira. La fin d'un thread n'alloue rien :
+  l'inscription fait tout ce que l'entrée de son anneau garde, verrous compris (sous macOS,
+  un verrou du système est une case du tas faite à sa première prise). La fin d'un worker
+  d'un ordonnanceur arrêté tombe donc sans allocation dans la frame d'un autre (issue #57).
+  **Il n'y a pas de nombre maximal
   d'écrivains** : il suit les participants de l'ordonnanceur et ses threads dédiés.
   *Dans la première et la seconde passe*, un réglage le plafonnait à 64 : le 65ᵉ thread
   recevait une erreur à son inscription et tout ce qu'il écrivait était perdu, sans trou
