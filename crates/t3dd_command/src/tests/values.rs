@@ -365,7 +365,7 @@ fn a_null_args_is_an_empty_object_and_a_list_is_refused() -> Outcome {
     Ok(())
 }
 
-/// A tree of values: a type met again inside itself.
+/// A tree of values: a type met again inside itself, its places without end.
 #[crate::command_args]
 #[reflect(name = "vt.node", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -424,13 +424,10 @@ static VT_CHOICE_SET: CommandSet = CommandSet {
 };
 
 #[test]
-fn places_are_found_once_through_a_recursive_type() -> Outcome {
-    let places = crate::value::ValueSlots::of(desc!(Node)).map_err(|out| out.holder)?;
-    // The value of the node itself; its children are not walked again.
-    let mut value = serde_json::json!({"value": "{\"a\":1}", "children": []});
-    places.as_objects(&mut value);
-    assert_eq!(value["value"], serde_json::json!({"a": 1}));
-    Ok(())
+fn a_value_in_a_recursive_type_is_refused() {
+    // The places of a tree would have no end: refused, never cut in silence.
+    let found = crate::value::ValueSlots::of(desc!(Node));
+    assert_eq!(found.map_err(|out| out.holder), Err("vt.node"));
 }
 
 #[test]

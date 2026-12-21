@@ -2195,8 +2195,8 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
         if let Err(out) = ValueSlots::of(desc) {
             return Err(invalid(&format!(
                 "a value whose type the call names (`command.value_json`, `command.args_json`) \
-                 lies inside `{}`, an enumeration or a tuple: the gate reaches it through \
-                 fields, items of lists and optional values only",
+                 lies inside `{}`, an enumeration, a tuple or a type met again inside itself: \
+                 the gate reaches it through fields, items of lists and optional values only",
                 out.holder
             )));
         }

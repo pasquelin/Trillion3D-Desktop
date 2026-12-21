@@ -231,7 +231,8 @@ pub(crate) struct ValueSlots {
     places: Box<[Place]>,
 }
 
-/// A place the gate could not reach: inside an enumeration or a tuple of several fields.
+/// A place the gate could not reach: inside an enumeration, a tuple of several fields, or a
+/// type met again inside itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PlaceOutOfReach {
     /// The type that holds it.
@@ -390,7 +391,14 @@ fn collect(
         };
     }
     if !entered.enter(desc) {
-        return Ok(());
+        // A type met again inside itself, or past the depth: its places would have no end.
+        return if holds_place(desc, &mut Entered::new()) {
+            Err(PlaceOutOfReach {
+                holder: desc.stable_name,
+            })
+        } else {
+            Ok(())
+        };
     }
     let collected = collect_within(desc, steps, out, entered);
     entered.leave();
@@ -426,7 +434,8 @@ fn collect_within(
         },
         (TypeKind::Struct, _) => {
             for (rank, field) in desc.fields.iter().enumerate() {
-                if !holds_place(field.type_desc(), entered) {
+                // Looked at alone: a field that leads back to a type entered holds places too.
+                if !holds_place(field.type_desc(), &mut Entered::new()) {
                     continue;
                 }
                 let rank = u32::try_from(rank).map_err(|_| PlaceOutOfReach {
