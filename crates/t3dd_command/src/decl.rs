@@ -488,6 +488,10 @@ pub struct Plan {
     pub starts_job: bool,
 }
 
+/// Fixed (format): the most arguments of a command that name a track whose world the call
+/// needs (`CommandDecl::lends_tracks`): a move goes from one world to another.
+pub const LENT_TRACKS_MOST: usize = 2;
+
 /// The static declaration of one command.
 #[derive(Clone, Copy, Debug)]
 pub struct CommandDecl {
@@ -576,6 +580,12 @@ pub struct CommandDecl {
     pub switches_module: Option<&'static str>,
     /// For a command whose end is an event: how the gate waits for it.
     pub ending: Option<&'static EndingDecl>,
+    /// The arguments that name a track whose world the call needs, at most
+    /// `LENT_TRACKS_MOST`: a global control command served at node S2 once the service lot
+    /// lends those worlds (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.15).
+    /// Each is an argument of the command that holds the number of a track. Empty for every
+    /// other command.
+    pub lends_tracks: &'static [&'static str],
 }
 
 impl CommandDecl {
@@ -624,6 +634,7 @@ impl CommandDecl {
             prepare: None,
             switches_module: None,
             ending: None,
+            lends_tracks: &[],
         }
     }
 
@@ -690,6 +701,14 @@ impl CommandDecl {
     /// With a phase.
     pub const fn phase(self, phase: Phase) -> Self {
         Self { phase, ..self }
+    }
+
+    /// Needing the worlds of the tracks its arguments `fields` name (`lends_tracks`).
+    pub const fn lends_tracks(self, fields: &'static [&'static str]) -> Self {
+        Self {
+            lends_tracks: fields,
+            ..self
+        }
     }
 
     /// Of global scope.

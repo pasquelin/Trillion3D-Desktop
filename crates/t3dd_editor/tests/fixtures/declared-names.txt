@@ -81,6 +81,7 @@ setting command.search.synonyms
 setting command.stop_wait_max_ms
 setting command.suggestions
 setting command.undo_wait_permille
+setting command.value_max_bytes
 setting confirmation.max_pending
 setting confirmation.ttl_ms
 setting controls.look.about_mark

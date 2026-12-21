@@ -752,7 +752,9 @@ fn played_line(
     let mut text = call.args.as_str();
     let read;
     if !command.federated && played.decl.name == crate::batch::CALL_BY_NAME {
-        read = crate::gate::read_args(played.decl, text).map_err(|error| played.at_line(&error))?;
+        read = registry
+            .read_registered_args(played.decl, text)
+            .map_err(|error| played.at_line(&error))?;
         let inner =
             crate::batch::named_call(read.as_ref()).map_err(|error| played.at_line(&error))?;
         let named = line_command(registry, &inner.name, None, call.line)
@@ -764,7 +766,9 @@ fn played_line(
     }
     if played.decl.gate_check.is_some() {
         played.args = Some(
-            crate::gate::read_args(played.decl, text).map_err(|error| played.at_line(&error))?,
+            registry
+                .read_registered_args(played.decl, text)
+                .map_err(|error| played.at_line(&error))?,
         );
     }
     Ok(played)
