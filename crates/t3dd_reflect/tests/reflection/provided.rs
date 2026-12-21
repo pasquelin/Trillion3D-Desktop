@@ -355,7 +355,10 @@ fn a_text_not_a_key_keeps_its_code_in_a_container() -> Outcome {
         t3dd_reflect::derive_support::made_from::<NameKey>(&bad).err(),
         Some(ReflectError::TextInvalid)
     );
-    let read = read_into(&mut list, &[E::ListStart, E::Text("Studio Log"), E::ListEnd]);
+    let read = read_into(
+        &mut list,
+        &[E::ListStart, E::Text("Studio Log"), E::ListEnd],
+    );
     assert_eq!(read[0].error, ReflectError::TextInvalid);
     Ok(())
 }
