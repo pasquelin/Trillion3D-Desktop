@@ -325,7 +325,8 @@ impl FrameSlot {
     /// that holds a value at the step marks it with the others. A family the slot held no lane of
     /// when the key took it, or a part put in place since, holds no value there and no mark: the
     /// other families say it, or, for a key of channels alone that found no lane of any, the mark
-    /// left apart (`SlotChannels::mark_alone`, issue #83). On the path of an image: a few words per step, no allocation.
+    /// left apart (`SlotChannels::mark_alone`, issue #83). On the path of an image: a few words per
+    /// step, no allocation.
     #[inline]
     pub(crate) fn had_at(&self, step: usize, taking: &crate::publish::Taking) -> bool {
         let placements = taking.placements

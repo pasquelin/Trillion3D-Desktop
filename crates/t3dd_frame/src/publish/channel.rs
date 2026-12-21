@@ -688,10 +688,11 @@ impl SlotChannels {
     }
 
     /// Adds the marks `mark_alone` left in `newer`, whose steps come after the `held` of this one,
-    /// each with its steps: a run that goes on from one of the same key makes one with it.
+    /// each with its steps: a run that goes on from one of the same key makes one with it. The
+    /// larger room stays here, where the joins to come need it: `newer` starts again.
     fn join_alone(&mut self, newer: &mut Self, held: usize) {
         self.alone_keys = self.alone_keys.max(newer.alone_keys);
-        if self.alone.is_empty() {
+        if self.alone.is_empty() && self.alone.capacity() < newer.alone.capacity() {
             core::mem::swap(&mut self.alone, &mut newer.alone);
             for run in &mut self.alone {
                 run.from += held;
@@ -1348,5 +1349,33 @@ mod tests {
         slot.restart();
         assert_eq!(had(&slot, 3), [0_usize; 0]);
         assert!(slot.alone.is_empty());
+    }
+
+    /// The room `ready_marks` made for the joins stays with the slot the steps are joined to, even
+    /// when it held no mark itself: a key that had one step out of two leaves a run at each, and
+    /// no join allocates (issue #83).
+    #[test]
+    fn the_room_made_for_the_marks_of_the_joins_stays_with_the_older_slot() {
+        const JOINS: usize = 16;
+        let closed = |marked: bool| {
+            let mut slot = SlotChannels::new(1);
+            slot.close_step();
+            slot.ready_marks(1, 1);
+            if marked {
+                slot.mark_alone(3);
+            }
+            slot
+        };
+        let mut slot = closed(false);
+        slot.ready_marks(0, JOINS + 1);
+        let mut newer: Vec<SlotChannels> = (0..JOINS).map(|at| closed(at % 2 == 0)).collect();
+        let mut room = RoomPool::default();
+        let allocated = t3dd_base::test_support::allocations_of!(|| {
+            for newer in &mut newer {
+                slot.join(newer, &mut room, &mut []);
+            }
+        });
+        assert_eq!(slot.alone.len(), JOINS / 2, "a run per step had");
+        assert_eq!(allocated, 0, "within the room made before");
     }
 }
