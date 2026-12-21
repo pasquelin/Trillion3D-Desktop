@@ -21,9 +21,9 @@ pub(crate) fn with_end(path: &Path, end: &str) -> PathBuf {
 }
 
 /// Writes `words` in the file at `path`, whole or not at all, by the editor's one safe writing of
-/// a file (`crate::scene_file::write_on`: its folder made and synced if need be, a file beside it,
-/// synced when `durable` (`editor.preferences.durable`), renamed over it, its folder synced when
-/// `durable`), so that neither a close cut short nor a cut of the power ever leaves half a file,
+/// a file (`crate::scene_file::write_on`: its folder made if need be, a file beside it, synced
+/// when `durable` (`editor.preferences.durable`), renamed over it, its folder synced when
+/// `durable`, a folder made synced then too), so that neither a close cut short nor a cut of the power ever leaves half a file,
 /// or an empty one. On a disk that keeps no lock (a network share without its service of locks),
 /// written anyway, the file beside it without its lock ([`NoLockKept::WrittenUnlocked`]): a file of
 /// the preferences has one writer, this editor. **The one writing** of a file of the person's

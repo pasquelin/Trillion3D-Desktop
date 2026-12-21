@@ -2131,8 +2131,8 @@ pub fn replace_files(
 }
 
 /// What a write without copy does on a disk that keeps no lock (some network shares): the lock
-/// of its temporary refused, said by `StorageError::keeps_no_lock` (docs/design/commandes.md
-/// §3.4.1).
+/// of its temporary refused, said by `StorageError::keeps_no_lock` (the rule "Disque sans verrou"
+/// of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum NoLockKept {
     /// The write is refused, nothing replaced: a file another writer may share ([`replace_files`]).
@@ -2155,8 +2155,9 @@ impl NoLockKept {
 }
 
 /// Writes `file` alone, keeping no copy, as [`replace_files`] writes it with `options`; on a disk
-/// that keeps no lock, as `no_lock` says (docs/design/commandes.md §3.4.1). `options` that keep
-/// copies are refused, nothing touched.
+/// that keeps no lock, as `no_lock` says (the rule "Disque sans verrou" of
+/// `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
+/// `options` that keep copies are refused, nothing touched.
 pub fn replace_file_without_copy(
     storage: &mut StorageCalls<'_>,
     file: &FileWrite<'_>,

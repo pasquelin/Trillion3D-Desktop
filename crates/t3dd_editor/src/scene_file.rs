@@ -608,11 +608,13 @@ fn parse(
 }
 
 /// Writes `bytes` in the file at `path` by the engine's one safe writing of a file
-/// (`replace_file_without_copy`, docs/design/commandes.md §3.4.1): into a file beside it, locked
-/// and synced, renamed over it, its folder synced (when `durable`); a temporary a writing cut
-/// short left beside it is taken away first. Never a file half written: cut anywhere, the file
-/// holds what it held, or what is written. A disk that keeps no lock refuses it
-/// ([`NoLockKept::Refused`]): a scene may be shared with another writer.
+/// (`replace_file_without_copy`): into a file beside it, locked and synced, renamed over it, its
+/// folder synced (when `durable`); a folder missing is made, and synced, when `durable`, too. A
+/// temporary a writing cut short left beside it is taken away first. Never a file half written:
+/// cut anywhere, the file holds what it held, or what is written. A disk that keeps no lock
+/// refuses it ([`NoLockKept::Refused`]): a scene may be shared with another writer (the rule
+/// "Disque sans verrou" of
+/// `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
 pub(crate) fn write_whole(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
     write_with(path, bytes, &persist_options(durable))
 }

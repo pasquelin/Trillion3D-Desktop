@@ -3,8 +3,11 @@
 //! text of a caught panic, the one writing of a set of flags (`define_flags!`) and of the
 //! table of a closed choice (`define_choice_table!`), the placement of the frame workers
 //! (`Placement`), a choice the reflection and the settings name, the one taking of a lock of
-//! the standard library through poison (`sync`), and the one answer of whether a path still names
-//! a lock file held open (`still_names`).
+//! the standard library through poison (`sync`), the one answer of whether a path still names
+//! a lock file held open (`still_names`), and the one answer of whether a lock refused says that
+//! the disk keeps none (`keeps_no_lock`, by the system's errors of `NO_LOCK_ERRORS`; what a write
+//! does there: the rule "Disque sans verrou" of
+//! `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
 //! `001-socle-du-moteur-et-reglages/amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md`, `001-socle-du-moteur-et-reglages/amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md` and `007-commandes-et-pilotage/010-commandes-api-publique.md`, §15).

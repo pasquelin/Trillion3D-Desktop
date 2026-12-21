@@ -227,6 +227,15 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   chemin qui ne nomme rien répond non ; une autre erreur du système revient à l'appelant. La
   création d'un projet et le verrou du dossier d'images de l'éditeur l'emploient.
 
+  **Le disque sans verrou** (précision du lot `issues-fichiers-editeur`, issue #63). Le module
+  `lock_file` dit aussi, une seule fois pour toute crate qui verrouille un fichier, si un verrou
+  refusé vient d'un disque qui n'en garde aucun. `keeps_no_lock` répond oui quand la bibliothèque
+  standard nomme l'échec « non pris en charge ». Il répond oui aussi pour une des erreurs du
+  système de `NO_LOCK_ERRORS` : `ENOLCK` sous Unix, les erreurs d'un partage sous Windows. Toute
+  autre erreur répond non. Ce que fait une écriture sur ce disque : règle « Disque sans verrou »
+  de la spec des commandes
+  (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
+
 ### 3.4 `t3dd_collections` : tables, noms, files, anneaux, petits conteneurs
 
 - **`FastMap<K, V>`, `FastSet<K>`** : hashbrown 0.17, hachage **`rustc-hash`**
