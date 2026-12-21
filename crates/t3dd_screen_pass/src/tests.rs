@@ -19,7 +19,7 @@ use t3dd_present::test_support::set_final;
 use t3dd_present::{
     DRAWN_OUTPUT, FinalProfile, OutputCounters, OutputShared, SDR_FORMATS, ToneCurve,
 };
-use t3dd_render_graph::nodes_by_hand::{CURRENT, image_by_hand, input_by_hand, play_by_hand};
+use t3dd_render_graph::test_support::{CURRENT, image_by_hand, input_by_hand, play_by_hand};
 use t3dd_render_graph::{
     CardObject, ContributionId, Footprint, FootprintSource, ImportedTexture, OutputExtent,
     OutputImage, PassDecision, PassSet, PassSetBuilder, ReadStage, RenderGraphError, ResourceShape,
@@ -269,11 +269,10 @@ impl Rig {
     /// The image of the output, its source drawn over `extent`.
     fn image_over(&self, extent: SourceExtent) -> Shown<'_> {
         let (texture, index) = self.source;
-        let image = image_by_hand(
+        let (image, _) = image_by_hand(
             &self.device,
             self.contribution(1, "scene", extent),
             &[CardObject::Texture { texture, index }, CURRENT],
-            &NoRoom,
             SIZE,
         );
         Shown { rig: self, image }

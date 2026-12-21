@@ -1011,6 +1011,8 @@ fn the_objects_of_a_form_stay_until_the_new_one_draws() {
         panic!("a graph of the new form");
     };
     assert_eq!(opened.facts().trial, TrialState::Waiting);
+    let in_force = |opened: &Opened| opened.graphs.form_in_force(id);
+    assert_eq!(in_force(&opened), Some(first.number()));
     // Taken, not exchanged: the old graph still draws.
     run_once(&mut me, slot);
     assert_eq!(opened.outcome().last().lost, None, "the old graph passes");
@@ -1019,6 +1021,8 @@ fn the_objects_of_a_form_stay_until_the_new_one_draws() {
     install_at(&opened.scheduler, slot, graph);
     assert_eq!(opened.graphs.graph_in_force(id), Ok(()));
     assert_eq!(opened.facts().trial, TrialState::OnTrial);
+    // Fault that turns it red: the newest form said, whether or not its graph draws.
+    assert_eq!(in_force(&opened), Some(opened.image().number()));
     assert!(alive(&opened), "kept while the new form is tried");
     run_once(&mut me, slot);
     let end = opened.outcome().last();

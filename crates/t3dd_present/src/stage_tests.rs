@@ -5,16 +5,19 @@
 //! standing for the main thread, its state placed in the world as the module `window` places it.
 
 use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+mod final_pass;
+
 use crate::settings::PresentBaseSettings;
 
 use t3dd_base::NO_MODULES;
-use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, name_key, until_within};
 use t3dd_base::{
     HostKind, HostProfile, HostSet, MonotonicClock, NanoDuration, Nanos, Rate, TrackId,
 };
@@ -28,7 +31,8 @@ use t3dd_frame::conductor::{
 };
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_gpu::{
-    BackendChoice, GpuBackend, GpuDevice, GpuModule, GpuSettings, QueueRole, module_device,
+    BackendChoice, BackgroundSubmit, GpuBackend, GpuDevice, GpuModule, GpuSettings, HandleKind,
+    HandleWord, PassHeader, QueueRole, Resolved, module_device,
 };
 use t3dd_module::test_support::{self, PrepareGiven, host_values, types_of};
 use t3dd_module::{
@@ -39,6 +43,12 @@ use t3dd_platform::conformance::{
     NativeLog, OwnedEvent, ask_leave, declare_window_state, one_display, place_window_state,
 };
 use t3dd_platform::{NativeWindowId, WindowClient, WindowId};
+use t3dd_render_graph::graphs::{OutputFacts, TrialState};
+use t3dd_render_graph::{
+    ContributionId, CurrentTexture, DeclaredResource, FirstEntry, ImageFacts, ImportedTexture,
+    OutputImage, PassContext, PassRecord, PassSet, PassSetBuilder, RecordFault, RenderGraphState,
+    RenderGraphs, RenderOutputId, Stamp, TextureCell, Use,
+};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service};
 use t3dd_settings::{FactSet, SettingSetValue, SettingValue, SettingsBuilder};
@@ -111,9 +121,15 @@ fn drives_the_display_of_the_tests(
     let inner = (t3dd_gpu::reference::REFERENCE_REALIZATION.make)(options)?;
     Ok(Box::new(DrivesTheDisplay(inner)))
 }
+static PRESENT_RENDER_GRAPH: PresentModule = PresentModule::new(
+    t3dd_render_graph::MODULE_NAME,
+    &[t3dd_gpu::MODULE_NAME.0],
+    HostSet::of(&[HostKind::Game]),
+    &t3dd_render_graph::MODULE,
+);
 static PRESENT_PRESENT: PresentModule = PresentModule::new(
     crate::MODULE_NAME,
-    &[t3dd_gpu::MODULE_NAME.0],
+    &[t3dd_gpu::MODULE_NAME.0, t3dd_render_graph::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game]),
     &crate::module::MODULE,
 );
@@ -156,6 +172,21 @@ const RESIZED: [u32; crate::PAIR] = [96, 72];
 /// Fixed (test): the size a window is resized to while the card is held.
 const RESIZED_HELD: [u32; crate::PAIR] = [80, 60];
 
+/// Fixed (test): the sizes a window takes one after the other.
+const SIZES: u32 = 20;
+/// Fixed (test): the recordings that fail while each finds its output replaced: past the images a
+/// form on trial may lose.
+const REPLACED: u32 = 3;
+/// Fixed (test): every recording fails.
+const ALL_FAIL: u32 = u32::MAX;
+/// Fixed (test): the bytes after which the pattern of the image shown begins again: a prime, so
+/// that no row repeats the one above.
+const PATTERN_TURN: u64 = 251;
+/// Fixed (test): the contribution of another module than `present`.
+const OTHER_CONTRIBUTION: ContributionId = ContributionId(1);
+/// Fixed (test): the name of its pass.
+const OTHER_PASS: &str = "test_other";
+
 /// Fixed (test): the events a read takes at most.
 const EVENTS_READ: usize = 64;
 
@@ -195,6 +226,9 @@ struct Bench {
     shown: Vec<(t3dd_gpu::TextureFormat, t3dd_gpu::TextureId)>,
     /// The format the image shown is given in; `None`, the output's, as a producer reads it.
     shown_format: Option<t3dd_gpu::TextureFormat>,
+    /// Whether the producer of the tests gives its image at each look; `false`, it gives nothing
+    /// new.
+    producing: bool,
     /// The registry of the commands, whose events a test listens to.
     commands: Arc<t3dd_command::Registry>,
     /// The service lot that applies the calls of the commands to the world, as node S2 does.
@@ -284,7 +318,7 @@ impl Bench {
         let client = started.client;
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
-            &[setup.gpu, &PRESENT_PRESENT],
+            &[setup.gpu, &PRESENT_RENDER_GRAPH, &PRESENT_PRESENT],
             NO_MODULES,
             host_values(MAX_DEDICATED_THREADS),
             clock,
@@ -348,6 +382,7 @@ impl Bench {
             period: period(),
             shown: Vec::new(),
             shown_format: None,
+            producing: true,
             commands,
             lot,
             commands_applied: 0,
@@ -472,6 +507,9 @@ impl Bench {
     /// Gives every output an image to show in the format of its output, as a producer does: read
     /// at each look, the image of each format made once on the device of the module.
     fn show_everywhere(&mut self) {
+        if !self.producing {
+            return;
+        }
         let records: Vec<_> = {
             let Ok(state) = self.world.resource::<PresentState>() else {
                 return;
@@ -816,6 +854,144 @@ impl Bench {
         Duration::from_nanos(self.period.0)
     }
 
+    /// Reads or changes the outputs of the graph of rendering by `act`.
+    fn with_graphs<R>(&mut self, act: impl FnOnce(&mut RenderGraphs) -> R) -> R {
+        let mut state = self
+            .world
+            .resource_mut::<RenderGraphState>()
+            .unwrap_or_else(|error| panic!("the module render_graph: {error}"));
+        act(&mut state.graphs)
+    }
+
+    /// The output of the graph of `window`, once `present` opened it.
+    fn graph_of(&self, window: WindowId) -> Option<RenderOutputId> {
+        let state = self.world.resource::<PresentState>().ok()?;
+        let outputs = state.shared.outputs();
+        outputs
+            .iter()
+            .find(|record| record.window == window)
+            .and_then(|record| record.graph)
+    }
+
+    /// What the graph of rendering says of the output of `window`, open.
+    #[track_caller]
+    fn graph_facts(&mut self, window: WindowId) -> OutputFacts {
+        self.graph_of(window)
+            .and_then(|id| self.with_graphs(|graphs| graphs.output_facts(id)))
+            .unwrap_or_else(|| panic!("an output of the graph"))
+    }
+
+    /// The image of the form the graph of rendering made last for `window`.
+    #[track_caller]
+    fn form_of(&mut self, window: WindowId) -> Arc<OutputImage> {
+        self.graph_of(window)
+            .and_then(|id| self.with_graphs(|graphs| graphs.image(id)))
+            .unwrap_or_else(|| panic!("a form of the output"))
+    }
+
+    /// What `present.output.list` says of `window`.
+    #[track_caller]
+    fn listed(&self, window: WindowId) -> crate::commands::OutputEntry {
+        self.world
+            .resource::<PresentState>()
+            .ok()
+            .and_then(|state| {
+                state
+                    .outputs()
+                    .outputs
+                    .into_iter()
+                    .find(|entry| WindowId::parse(&entry.window).is_ok_and(|id| id == window))
+            })
+            .unwrap_or_else(|| panic!("an output listed"))
+    }
+
+    /// Waits until the form of `window` drew: said `in_force` by `present.output.list`.
+    fn proved(&mut self, window: WindowId) -> bool {
+        self.until(|bench| bench.listed(window).graph_state.as_deref() == Some("in_force"))
+    }
+
+    /// Deposits on the output of `window`, open, the passes of another module that do `work`, as
+    /// that module does at its point of service.
+    #[track_caller]
+    fn deposit_other(&mut self, window: WindowId, work: &Arc<OtherWork>) {
+        let texture = self
+            .shown_in(crate::test_support::SDR_FORMAT)
+            .unwrap_or_else(|| panic!("a texture"));
+        let set = other_contribution(texture, work);
+        let id = self
+            .graph_of(window)
+            .unwrap_or_else(|| panic!("an output of the graph"));
+        let taken = self.with_graphs(|graphs| graphs.sink().deposit(id, set).is_ok());
+        assert!(taken, "the contribution deposited");
+    }
+
+    /// Writes `texels` into `texture`, of the size of the windows of the tests: from a thread that
+    /// is none of the image, as the card asks of a background submission.
+    fn send_texels(
+        &mut self,
+        texture: t3dd_gpu::TextureId,
+        format: t3dd_gpu::TextureFormat,
+        texels: &[u8],
+    ) {
+        let device = self.strong_device();
+        // A region of the upload ring opens at a point of service.
+        let sent = self.until(|_| {
+            thread::scope(|scope| {
+                scope
+                    .spawn(|| texels_sent(&device, texture, format, texels))
+                    .join()
+                    .unwrap_or_else(|_| panic!("the texels sent"))
+            })
+        });
+        assert!(sent, "a region of the upload ring");
+    }
+
+    /// The bytes of `texture` on the reference device.
+    fn texels_of(&self, texture: t3dd_gpu::TextureId) -> Vec<u8> {
+        let device = self.strong_device();
+        let word = HandleWord {
+            kind: HandleKind::Texture,
+            index: texture.raw().index(),
+            generation: texture.raw().generation().get(),
+        };
+        let Resolved::Live(slot) = device.handles().resolve(word) else {
+            panic!("a live texture");
+        };
+        let mut read = Vec::new();
+        assert!(
+            Self::reference(&device).read_content(slot, &mut |bytes| read = bytes.to_vec()),
+            "its content read"
+        );
+        read
+    }
+
+    /// The image shown in the format of `shared`, its output, filled with a pattern no other
+    /// texture holds: the bytes it holds.
+    fn show_a_pattern(&mut self, shared: &OutputShared) -> Vec<u8> {
+        let format = shared
+            .output_format()
+            .unwrap_or_else(|| panic!("the format of the output"));
+        let shown = self
+            .shown_in(format)
+            .unwrap_or_else(|| panic!("the image shown"));
+        let bytes = u64::from(SIZE[0]) * u64::from(SIZE[1]) * format.texel_bytes();
+        let pattern: Vec<u8> = (0..bytes)
+            .map(|at| u8::try_from(at % PATTERN_TURN).unwrap_or(0))
+            .collect();
+        self.send_texels(shown, format, &pattern);
+        pattern
+    }
+
+    /// Fails unless the output of `shared` holds `pattern`, byte for byte.
+    #[track_caller]
+    fn assert_output_holds(&self, shared: &OutputShared, pattern: &[u8]) {
+        let (output, size) = shared
+            .output()
+            .unwrap_or_else(|| panic!("the output of the window"));
+        assert_eq!(size, SIZE);
+        assert!(self.texels_of(output) == pattern, "the image shown in it");
+    }
+
     /// Switches `present` by `sense`, then serves until it took effect.
     fn switch_present(&mut self, sense: SwitchSense, state: ModuleState) {
         let _ = self
@@ -835,6 +1011,130 @@ impl Bench {
             "present switched"
         );
     }
+}
+
+/// Writes `texels` into `texture`, of the size of the windows of the tests, on `device`: `false`
+/// while no region of the upload ring is open.
+fn texels_sent(
+    device: &GpuDevice,
+    texture: t3dd_gpu::TextureId,
+    format: t3dd_gpu::TextureFormat,
+    texels: &[u8],
+) -> bool {
+    let Ok(mut leased) = device.begin_background_region() else {
+        return false;
+    };
+    let mut pass = device
+        .begin_copy(&PassHeader::main(1, leased.pass_region()))
+        .unwrap_or_else(|error| panic!("a pass: {error}"));
+    pass.upload_texels(texels, texture, SIZE, format)
+        .unwrap_or_else(|error| panic!("the texels: {error}"));
+    let tape = pass
+        .finish()
+        .unwrap_or_else(|error| panic!("the tape: {error}"));
+    let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
+    assert!(
+        matches!(sent, Ok(BackgroundSubmit::Submitted(_))),
+        "the texels sent"
+    );
+    true
+}
+
+/// What the pass of another module does, as a test asks.
+#[derive(Default)]
+struct OtherWork {
+    /// The recordings that fail from now on; `ALL_FAIL`, every one.
+    faults: AtomicU32,
+    /// The stamp of the pass: another one records it again.
+    stamp: AtomicU64,
+    /// The output published again as each recording fails, as by its thread of presentation: the
+    /// pass then draws into it, and fails for a texture gone.
+    replaces: Option<Arc<OutputShared>>,
+    /// Whether the image carries a block of constants, which takes a place in the upload ring.
+    block: bool,
+}
+
+impl OtherWork {
+    /// The work whose next `faults` recordings fail.
+    fn failing(faults: u32) -> Self {
+        Self {
+            faults: AtomicU32::new(faults),
+            ..Self::default()
+        }
+    }
+}
+
+/// The pass of another module.
+struct OtherPass(Arc<OtherWork>);
+
+impl PassRecord for OtherPass {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp(self.0.stamp.load(Ordering::Acquire))
+    }
+
+    fn record(
+        &self,
+        _ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        let work = &self.0;
+        let left = work.faults.load(Ordering::Acquire);
+        if left == 0 {
+            return Ok(());
+        }
+        if left != ALL_FAIL {
+            work.faults.store(left - 1, Ordering::Release);
+        }
+        let code = match &work.replaces {
+            Some(shared) => {
+                let cell = shared.output_cell();
+                cell.publish(cell.read());
+                t3dd_gpu::codes::STALE_HANDLE
+            }
+            None => t3dd_render_graph::codes::UNKNOWN_RESOURCE,
+        };
+        Err(RecordFault { code })
+    }
+}
+
+/// The contribution of another module: one pass that does `work`, into `texture` or into the output
+/// of the window it replaces.
+#[track_caller]
+fn other_contribution(texture: t3dd_gpu::TextureId, work: &Arc<OtherWork>) -> PassSet {
+    let cell = work.replaces.as_ref().map_or_else(
+        || {
+            let cell = TextureCell::new(FirstEntry::AsDeclared);
+            cell.publish(Some(CurrentTexture {
+                texture,
+                extent: SIZE,
+                format: crate::test_support::SDR_FORMAT,
+            }));
+            cell
+        },
+        |shared| shared.output_cell().clone(),
+    );
+    let mut builder = PassSetBuilder::new(OTHER_CONTRIBUTION, 1);
+    let target = builder.import_texture(
+        name_key("test_target"),
+        ImportedTexture::Current(cell),
+        Use::CopySource,
+        Use::CopySource,
+    );
+    if work.block {
+        let _ = builder.image_block(name_key("test_block"), 64);
+    }
+    let mut pass = builder.pass(name_key(OTHER_PASS));
+    let _ = pass.copy_to(DeclaredResource::Texture(target));
+    pass.record(Box::new(OtherPass(Arc::clone(work))));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("the contribution: {error}"))
+}
+
+/// Whether `words`, those of an event of `present`, are of `window`.
+fn of_window(window: WindowId, words: &t3dd_command::EventPayload) -> bool {
+    let raw = window.raw();
+    words[0] == u64::from(raw.index()) && words[1] == u64::from(raw.generation().get())
 }
 
 impl Drop for Bench {
@@ -939,7 +1239,7 @@ fn two_windows_of_one_device_never_overlap_their_images() {
     );
 }
 
-/// The copy node of each output claims the cases of its image before it records (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10),
+/// The plan of the image of each output claims its cases before a pass records (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10),
 /// and two outputs of one device never take one region: their images take turns, and the region
 /// is the number of the image among those of the device. Faults posed, each seen failing: the
 /// claim taken out (no region claimed); a counter of the images output by output (both outputs
@@ -1009,16 +1309,18 @@ fn a_refused_lend_is_a_lost_image_never_a_crash() {
     );
 }
 
-/// A list of the tapes lost after a fault of a node: the image lost `ImageAborted`, counted once
-/// in `tapes_lost`, the output rebuilt at the next point of service, and the images after it
-/// presented. Fault seen failing: `NoList` taken as `ImageOverlap`, the output never rebuilt
-/// (every image after it lost).
+/// `a_lost_list_closes_and_opens_the_output_once`: a list of the tapes lost after a fault of a
+/// node: the image lost `ImageAborted`, counted once in `tapes_lost`, the output of the graph
+/// closed and opened again once at the next point of service, and the images after it presented.
+/// Fault: how the image ended read from the case of the tapes of a form gone (the loss never seen,
+/// every image after it lost).
 #[test]
-fn a_lost_list_rebuilds_the_output_once() {
+fn a_lost_list_closes_and_opens_the_output_once() {
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
+    let first = bench.graph_of(window);
     // Taken between two images: the case may be borrowed by one in flight, tried again.
     assert!(
         bench.until(|_| shared.lose_list_for_tests()),
@@ -1043,6 +1345,10 @@ fn a_lost_list_rebuilds_the_output_once() {
         1,
         "lost once"
     );
+    let again = bench.graph_of(window);
+    assert!(again.is_some() && again != first, "opened again");
+    assert!(bench.proved(window), "{}", bench.status());
+    assert_eq!(bench.graph_facts(window).compiled, 1, "once");
 }
 
 /// `present.output.reread` reads the capabilities of the surface again, on its thread of
@@ -1924,6 +2230,17 @@ fn a_full_board_starts_no_thread_before_its_stage() {
         }),
         "the windows open"
     );
+    // The board answers at a cycle of the conductor alone: served without one, the first graph
+    // ready takes its one place, the other is sent back.
+    let shared = bench.present_shared();
+    assert!(
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            bench.serve();
+            shared.stage_requests_refused.load(Ordering::Relaxed) >= 1
+        }),
+        "the board sends one back: {}",
+        bench.status()
+    );
     for window in &windows {
         assert!(bench.presented(*window, 1), "{}", bench.status());
     }
@@ -2410,4 +2727,513 @@ fn failed_output_restarts_through_its_command() {
         bench.heard(&mut listener).is_empty(),
         "nothing failed nor restarted at the stop"
     );
+}
+
+/// `the_window_draws_through_the_render_graph` (P1.18): the module opens an output of the graph of
+/// rendering under the name of the window, whose one pass is the copy of the image shown; the
+/// output of the window holds that image, byte for byte, and `present.output.list` names the
+/// output of the graph and says it in force. Fault: the contribution of the module never
+/// deposited (no form, no stage, no image).
+#[test]
+fn the_window_draws_through_the_render_graph() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image: {}", bench.status());
+    let shared = bench.shared_of(window);
+    let pattern = bench.show_a_pattern(&shared);
+    // The second image from now is launched after the pattern was sent.
+    assert!(bench.presents_more(window, &shared, 2));
+    bench.assert_output_holds(&shared, &pattern);
+    let id = bench
+        .graph_of(window)
+        .unwrap_or_else(|| panic!("an output of the graph"));
+    let name = crate::graph::output_name(window).unwrap_or_else(|code| panic!("{code}"));
+    let opened: Vec<_> = bench.with_graphs(|graphs| graphs.outputs().collect());
+    assert_eq!(opened, [(id, name)], "one output, of the window");
+    let passes: Vec<_> = bench.form_of(window).form().pass_names().collect();
+    assert_eq!(passes, [crate::graph::COPY_PASS]);
+    assert!(bench.proved(window), "{}", bench.status());
+    let listed = bench.listed(window);
+    assert_eq!(listed.graph_output, Some(id.to_text()));
+    assert_eq!(listed.graph_failure, None);
+}
+
+/// `image_nodes_in_gpu_order` (P1.18): with the hooks of the module, the nodes of an image run in
+/// the order of the card: the head, the plan and the recording, the lend, the encoding, the
+/// submission, the take back, the notice. Fault: the head placed after the plan (the settings of
+/// the stage applied to an image planned already).
+#[test]
+fn image_nodes_in_gpu_order() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    let graph = t3dd_render_graph::image_graph(
+        &bench.scheduler.graph_compiler(),
+        &bench.form_of(window),
+        &crate::graph::PresentHooks::new(&shared),
+        crate::MODULE_NAME,
+    )
+    .unwrap_or_else(|code| panic!("the graph of the image: {code}"));
+    let slot = bench
+        .scheduler
+        .reserve_graph_slot()
+        .unwrap_or_else(|error| panic!("a place of graph: {error}"));
+    if let Err(refused) = bench.scheduler.install_graph(slot, graph) {
+        panic!("the graph installed: {}", refused.error);
+    }
+    let nodes = bench
+        .scheduler
+        .graph_nodes(slot)
+        .unwrap_or_else(|error| panic!("the nodes: {error}"));
+    let names: Vec<_> = nodes.iter().map(|node| node.name).collect();
+    assert_eq!(
+        names,
+        [
+            "present.root",
+            "render_graph.plan",
+            "render_graph.record",
+            "render_graph.gather",
+            "render_graph.lend",
+            "render_graph.encode",
+            "render_graph.submit",
+            "render_graph.take_back",
+            "present.notice",
+        ]
+    );
+}
+
+/// `a_window_resized_compiles_nothing` (P1.7, C-10): twenty sizes one after the other, the output
+/// made again at each; one compilation since the output of the graph opened, the same stage, the
+/// output presenting on. Fault: the capacity kept in the words of a form without a resource
+/// relative to the extent (a compilation at each size past its margin).
+#[test]
+fn a_window_resized_compiles_nothing() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    let stage = bench.stage_added(window);
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    for step in 1..=SIZES {
+        // From one size to twice it, and past.
+        let size = SIZE.map(|side| side + side * step / 8);
+        let _ = bench.timed_resize(window, &shared, size);
+    }
+    assert!(
+        bench.presents_more(window, &shared, 1),
+        "presents at its last size"
+    );
+    let facts = bench.graph_facts(window);
+    assert_eq!((facts.compilations_posted, facts.compiled), (1, 1));
+    assert_eq!(bench.stage_added(window), stage, "the same stage");
+}
+
+/// `a_redraw_asked_by_the_system_copies_nothing` (P1.6, D16): nothing new to show, the system asks
+/// an image: the copy is skipped, the output, which holds its image, is presented again. Fault:
+/// `shown` read from the pass recorded alone (the images asked counted empty, none presented).
+#[test]
+fn a_redraw_asked_by_the_system_copies_nothing() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    bench.producing = false;
+    // The last image given may wait for the image after the one under way.
+    assert!(bench.presents_more(window, &shared, 2), "presented again");
+    let form = bench.form_of(window);
+    let recorded = form.counts.recorded.load(Ordering::Relaxed);
+    let empty = OutputCounters::read(&shared.counters.empty);
+    let planned = form.counts.images.load(Ordering::Relaxed);
+    assert!(
+        bench.presents_more(window, &shared, IMAGES),
+        "each image asked presented: {}",
+        bench.status()
+    );
+    assert!(form.counts.images.load(Ordering::Relaxed) > planned);
+    assert_eq!(
+        form.counts.recorded.load(Ordering::Relaxed),
+        recorded,
+        "nothing copied"
+    );
+    assert_eq!(OutputCounters::read(&shared.counters.empty), empty);
+}
+
+/// `an_image_of_another_format_is_not_copied` (P1.6): the image shown in another format than the
+/// output, which never held one: counted `format_mismatch`, its notice saying nothing shown
+/// (`empty`), no pass recorded nor at fault, no image lost by the graph, nothing presented; one in
+/// the format of the output is presented. Fault: the answer « not due » of the pass not read (the
+/// copy recorded, refused by the card).
+#[test]
+fn an_image_of_another_format_is_not_copied() {
+    let mut bench = Bench::new(true);
+    bench.shown_format = Some(t3dd_gpu::TextureFormat::Rgba8Unorm);
+    let window = bench.window();
+    assert!(bench.stage_added(window).is_some(), "{}", bench.status());
+    let shared = bench.shared_of(window);
+    let form = bench.form_of(window);
+    let faulty = bench.faulty_commands();
+    let counters = &shared.counters;
+    assert!(
+        bench.until(
+            |_| OutputCounters::read(&counters.format_mismatch) >= IMAGES
+                && OutputCounters::read(&counters.empty) >= IMAGES
+        ),
+        "counted: {}",
+        bench.status()
+    );
+    assert_ne!(shared.output_format(), bench.shown_format, "two formats");
+    assert_eq!(form.counts.recorded.load(Ordering::Relaxed), 0);
+    assert_eq!(form.counts.faults.load(Ordering::Relaxed), 0);
+    assert_eq!(form.counts.images_lost.load(Ordering::Relaxed), 0);
+    assert_eq!(OutputCounters::read(&counters.presented), 0);
+    assert_eq!(bench.faulty_commands(), faulty, "the card refused nothing");
+    bench.shown_format = None;
+    assert!(bench.presents_more(window, &shared, 1), "in its format");
+}
+
+/// `a_case_refused_is_an_image_without_reserve` (P1.8): no region of the upload ring open, an image
+/// that needs one is lost and counted `NoReserve`, without a blame on its form; once the regions
+/// open again, the next images leave. Fault: the loss not written by the plan (the image counted
+/// nowhere, the answer of an older one read).
+#[test]
+fn a_case_refused_is_an_image_without_reserve() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    let first = bench.form_of(window).number();
+    let work = Arc::new(OtherWork {
+        block: true,
+        ..OtherWork::default()
+    });
+    bench.deposit_other(window, &work);
+    assert!(
+        bench.until(|bench| bench.form_of(window).number() != first
+            && bench.graph_facts(window).trial == TrialState::Proved),
+        "the form with a block in force"
+    );
+    let refused = shared.counters.lost(LostReason::NoReserve);
+    // No point of service: the regions the images seal never open again.
+    assert!(
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            bench.show_everywhere();
+            bench.ask_images();
+            bench.cycle();
+            shared.counters.lost(LostReason::NoReserve) > refused + u64::from(REPLACED)
+        }),
+        "the images without a region counted: {}",
+        bench.status()
+    );
+    assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
+    assert!(
+        bench.presents_more(window, &shared, IMAGES),
+        "the next images leave"
+    );
+    assert_eq!(bench.graph_facts(window).forms_rejected, 0);
+}
+
+/// `a_form_that_loses_its_images_gives_way_to_the_one_before` (P1.8 (b), C-11): a pass at fault in
+/// a new form: its images lost to the bound, `render_graph.form_rejected` said with them, the form
+/// before draws again, the same stage and the same output; the output of the window holds the
+/// image of the form before all along; `present.output.list` keeps the code. Fault: the form
+/// before given back at the exchange (no form left: the output fails and starts again).
+#[test]
+fn a_form_that_loses_its_images_gives_way_to_the_one_before() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    let stage = bench.stage_added(window);
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    let pattern = bench.show_a_pattern(&shared);
+    assert!(bench.presents_more(window, &shared, 2));
+    assert!(bench.proved(window), "{}", bench.status());
+    let mut listener = bench.listen(&["render_graph.form_rejected"]);
+    bench.deposit_other(window, &Arc::new(OtherWork::failing(ALL_FAIL)));
+    let mut heard = Vec::new();
+    assert!(
+        bench.until(|bench| {
+            bench.assert_output_holds(&shared, &pattern);
+            heard.extend(bench.heard(&mut listener));
+            !heard.is_empty()
+        }),
+        "the form rejected: {}",
+        bench.status()
+    );
+    let id = bench
+        .graph_of(window)
+        .unwrap_or_else(|| panic!("an output of the graph"));
+    let (slot, generation) = RenderGraphs::words(id);
+    let (_, words) = heard[0];
+    assert_eq!(words[..2], [slot, generation]);
+    assert!(words[2] >= 2, "the images lost, to the bound: {words:?}");
+    assert_eq!(words[3], 1, "the form before draws again");
+    assert!(bench.proved(window), "{}", bench.status());
+    let before = shared.counters.lost(LostReason::ImageAborted);
+    assert!(bench.presents_more(window, &shared, IMAGES));
+    assert_eq!(
+        shared.counters.lost(LostReason::ImageAborted),
+        before,
+        "no image lost any more"
+    );
+    bench.assert_output_holds(&shared, &pattern);
+    assert_eq!(bench.stage_added(window), stage, "the same stage");
+    assert_eq!(bench.graph_of(window), Some(id), "the same output");
+    assert_eq!(bench.graph_facts(window).forms_rejected, 1, "once");
+    let listed = bench.listed(window);
+    assert_eq!((listed.failure, listed.restarts), (None, 0));
+    assert_eq!(
+        listed.graph_failure.as_deref(),
+        Some("render_graph.form_rejected")
+    );
+}
+
+/// `a_texture_replaced_during_the_image_never_rejects_a_form` (P1.8 (c)): a form on trial, the
+/// output of the window replaced between the plan and the pass that draws into it, three images in
+/// a row: each lost as an overlap, another asked, the form kept and proved by the next one. Fault:
+/// the publication not compared at the loss (the form rejected at the second image, a window being
+/// resized going back to the form before).
+#[test]
+fn a_texture_replaced_during_the_image_never_rejects_a_form() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    assert!(bench.proved(window), "{}", bench.status());
+    let shared = bench.shared_of(window);
+    let first = bench.form_of(window).number();
+    let before = shared.counters.lost(LostReason::ImageOverlap);
+    let work = Arc::new(OtherWork {
+        replaces: Some(Arc::clone(&shared)),
+        ..OtherWork::failing(REPLACED)
+    });
+    bench.deposit_other(window, &work);
+    assert!(
+        bench.until(|bench| bench.form_of(window).number() != first
+            && bench.graph_facts(window).trial == TrialState::Proved),
+        "the new form proved: {}",
+        bench.status()
+    );
+    assert_eq!(work.faults.load(Ordering::Acquire), 0, "each failure met");
+    assert_eq!(
+        shared.counters.lost(LostReason::ImageOverlap),
+        before + u64::from(REPLACED)
+    );
+    assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
+    assert_eq!(bench.graph_facts(window).forms_rejected, 0);
+    assert!(bench.presents_more(window, &shared, IMAGES));
+}
+
+/// `a_proved_form_that_loses_its_images_fails_its_output` (P1.8 (f)): a form that drew, its pass at
+/// fault since: images asked again to the bound, then `present.output_failed` for the window, a
+/// restart following; the output of the graph is opened again, and the window presents. Fault: the
+/// loss forgotten after the trial (the window still for ever, nothing said).
+#[test]
+fn a_proved_form_that_loses_its_images_fails_its_output() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    let first = bench.form_of(window).number();
+    let opened = bench.graph_of(window);
+    let work = Arc::new(OtherWork::default());
+    bench.deposit_other(window, &work);
+    assert!(
+        bench.until(|bench| bench.form_of(window).number() != first
+            && bench.graph_facts(window).trial == TrialState::Proved),
+        "the new form proved: {}",
+        bench.status()
+    );
+    let mut listener = bench.listen(&["present.output_failed"]);
+    work.faults.store(ALL_FAIL, Ordering::Release);
+    work.stamp.fetch_add(1, Ordering::AcqRel);
+    let mut heard = Vec::new();
+    assert!(
+        bench.until(|bench| {
+            heard.extend(bench.heard(&mut listener));
+            heard.iter().any(|(_, words)| of_window(window, words))
+        }),
+        "the failure said: {}",
+        bench.status()
+    );
+    assert_eq!(heard[0].1[5], 1, "a restart follows: {heard:?}");
+    assert!(shared.counters.lost(LostReason::ImageAborted) >= 2);
+    // Opened again, without the passes of the other module, which deposits them anew.
+    assert!(
+        bench.presents_more(window, &shared, IMAGES),
+        "presents again: {}",
+        bench.status()
+    );
+    assert_ne!(bench.graph_of(window), opened, "opened again");
+    let listed = bench.listed(window);
+    assert_eq!(listed.restarts, 1);
+    assert!(
+        listed
+            .failure
+            .is_some_and(|code| code.starts_with("render_graph."))
+    );
+}
+
+/// `a_first_form_that_fails_fails_its_output` (P1.8 (d)): the first form at fault, at each opening
+/// of its output: no form drew before it, so the output fails, starts again within
+/// `present.output.max_restarts`, then stays failed, each failure said, never an image presented.
+/// Fault: the form before asked without one (the window empty, nothing said).
+#[test]
+fn a_first_form_that_fails_fails_its_output() {
+    let mut bench = Bench::new(true);
+    let mut listener = bench.listen(&["present.output_failed"]);
+    let window = bench
+        .client
+        .request_create(&window_spec())
+        .unwrap_or_else(|error| panic!("a window: {error}"));
+    let mut deposited = None;
+    let mut heard = Vec::new();
+    let failed = bench.until(|bench| {
+        // As a module that follows the outputs: its passes on each output opened, before the point
+        // of service that compiles its first form.
+        let opened = bench.graph_of(window);
+        if opened.is_some() && opened != deposited {
+            bench.deposit_other(window, &Arc::new(OtherWork::failing(ALL_FAIL)));
+            deposited = opened;
+        }
+        heard.extend(bench.heard(&mut listener));
+        heard
+            .iter()
+            .any(|(_, words)| of_window(window, words) && words[5] == 0)
+    });
+    assert!(
+        failed,
+        "failed past its bound: {heard:?} {}",
+        bench.status()
+    );
+    let bound = crate::settings::PresentOutputSettings::default().max_restarts;
+    assert_eq!(
+        heard.len(),
+        usize::try_from(bound + 1).unwrap_or(usize::MAX),
+        "each failure said, not one more: {heard:?}"
+    );
+    let listed = bench.listed(window);
+    assert_eq!(listed.state, "failed");
+    assert_eq!(
+        listed.failure.as_deref(),
+        Some("render_graph.form_rejected")
+    );
+    assert_eq!(
+        OutputCounters::read(&bench.shared_of(window).counters.presented),
+        0
+    );
+}
+
+/// `a_hidden_window_takes_its_form_and_proves_it_on_return` (P1.7): a window hidden asks no image;
+/// a new form is compiled and exchanged all the same, and stays on trial, the form before held;
+/// shown again, the first image of the new form proves it, and the form before is given back.
+/// Fault: the form proved at the exchange (the form before given back while nothing drew).
+#[test]
+fn a_hidden_window_takes_its_form_and_proves_it_on_return() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    assert!(bench.proved(window), "{}", bench.status());
+    let shared = bench.shared_of(window);
+    let entry = bench
+        .present_shared()
+        .outputs()
+        .iter()
+        .find(|record| record.window == window)
+        .map(|record| Arc::clone(&record.entry))
+        .unwrap_or_else(|| panic!("the entry of the window"));
+    entry.hide_for_tests(true);
+    // The image under way as the window was hidden ends.
+    bench.cycle();
+    let rendered = OutputCounters::read(&shared.counters.rendered);
+    bench.deposit_other(window, &Arc::new(OtherWork::default()));
+    assert!(
+        bench.until(|bench| bench.listed(window).graph_state.as_deref() == Some("on_trial")),
+        "exchanged while hidden: {}",
+        bench.status()
+    );
+    for _ in 0..HELD_CYCLES {
+        bench.serve();
+        bench.ask_images();
+        bench.cycle();
+    }
+    assert_eq!(
+        OutputCounters::read(&shared.counters.rendered),
+        rendered,
+        "no image while hidden"
+    );
+    let facts = bench.graph_facts(window);
+    assert_eq!((facts.trial, facts.forms_held), (TrialState::OnTrial, 2));
+    entry.hide_for_tests(false);
+    assert!(bench.proved(window), "{}", bench.status());
+    assert!(
+        bench.until(|bench| bench.graph_facts(window).forms_held == 1),
+        "the form before given back"
+    );
+    assert!(bench.presents_more(window, &shared, 1));
+}
+
+/// `module_reload_recompiles_in_place` (P1.7, D10): a module that adds passes to the window goes
+/// and comes back: it withdraws its contribution, then deposits it again; the form is replaced in
+/// place each time, the output of the graph, the stage and the window kept, no image lost to a
+/// fault. Fault: the output closed as a contribution goes (another output, another stage).
+#[test]
+fn module_reload_recompiles_in_place() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    let stage = bench.stage_added(window);
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    let id = bench
+        .graph_of(window)
+        .unwrap_or_else(|| panic!("an output of the graph"));
+    let passes = |bench: &mut Bench| bench.form_of(window).form().pass_names().count();
+    for expected in [2, 1, 2] {
+        if expected == 2 {
+            bench.deposit_other(window, &Arc::new(OtherWork::default()));
+        } else {
+            let withdrawn =
+                bench.with_graphs(|graphs| graphs.sink().withdraw(id, OTHER_CONTRIBUTION));
+            assert_eq!(withdrawn, Ok(()));
+        }
+        assert!(
+            bench.until(|bench| passes(bench) == expected
+                && bench.graph_facts(window).trial == TrialState::Proved),
+            "{expected} passes drawn: {}",
+            bench.status()
+        );
+    }
+    assert_eq!(bench.graph_of(window), Some(id), "the same output");
+    assert_eq!(bench.stage_added(window), stage, "the same stage");
+    assert!(
+        Arc::ptr_eq(&shared, &bench.shared_of(window)),
+        "its thread never started again"
+    );
+    assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
+}
+
+/// `a_fault_on_one_window_leaves_the_other_running` (P1.15, D11): two windows of one device, a pass
+/// at fault on the first: its form is rejected; the second keeps its form, loses no image to a
+/// fault, and presents on. Fault: the rejection applied to every output.
+#[test]
+fn a_fault_on_one_window_leaves_the_other_running() {
+    let mut bench = Bench::new(true);
+    let first = bench.window();
+    let second = bench.window();
+    for window in [first, second] {
+        assert!(bench.presented(window, 1), "each presents");
+        assert!(bench.proved(window), "{}", bench.status());
+    }
+    let form = bench.form_of(second).number();
+    bench.deposit_other(first, &Arc::new(OtherWork::failing(ALL_FAIL)));
+    assert!(
+        bench.until(|bench| bench.graph_facts(first).forms_rejected == 1),
+        "the form of the first rejected: {}",
+        bench.status()
+    );
+    let shared = bench.shared_of(second);
+    assert!(bench.presents_more(second, &shared, IMAGES), "presents on");
+    assert_eq!(bench.form_of(second).number(), form, "the same form");
+    assert_eq!(bench.graph_facts(second).forms_rejected, 0);
+    assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
+    let shared = bench.shared_of(first);
+    assert!(bench.presents_more(first, &shared, 1), "the first again");
 }

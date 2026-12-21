@@ -34,7 +34,9 @@ use t3dd_module::{
 use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
 use t3dd_platform::{WindowBackend, WindowError, WindowModule};
 
-use super::{GPU, HEADLESS_FORMAT, INPUT, MARK, PRESENT, TEST_PATTERN_ENTRY, WINDOW};
+use super::{
+    GPU, HEADLESS_FORMAT, INPUT, MARK, PRESENT, RENDER_GRAPH, TEST_PATTERN_ENTRY, WINDOW,
+};
 
 /// The bound of a whole run: a machine loaded by other builds may be slow to prepare the modules.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -343,10 +345,11 @@ static DRIVER_ENTRY: PresentModule = PresentModule::new(
 );
 
 /// The modules of the example, then the module of the test.
-static WITH_DRIVER: [&PresentModule; 6] = [
+static WITH_DRIVER: [&PresentModule; 7] = [
     &GPU,
     &INPUT,
     &WINDOW,
+    &RENDER_GRAPH,
     &PRESENT,
     &TEST_PATTERN_ENTRY,
     &DRIVER_ENTRY,
@@ -372,10 +375,11 @@ static REFERENCE_WINDOW: PresentModule = PresentModule::new(
 
 /// The modules of the example, the module `window` on the reference loop, then the module of the
 /// test.
-static ON_REFERENCE_WINDOWS: [&PresentModule; 6] = [
+static ON_REFERENCE_WINDOWS: [&PresentModule; 7] = [
     &GPU,
     &INPUT,
     &REFERENCE_WINDOW,
+    &RENDER_GRAPH,
     &PRESENT,
     &TEST_PATTERN_ENTRY,
     &DRIVER_ENTRY,
@@ -513,6 +517,50 @@ fn an_output_made_anew_gets_the_test_pattern() {
     );
     let status = &seen.presented;
     assert_eq!(presenting(status), 2, "{status}");
+}
+
+/// The command that says the outputs of the windows, and the output of the graph of each.
+const OUTPUTS: &str = "present.output.list";
+
+/// The command that says the passes of the graph of an output.
+const GRAPH: &str = "render_graph.graph.get";
+
+/// The script that reads the graph of the window, the first output opened.
+static THE_GRAPH: [Step; 4] = [
+    Step::Presented { outputs: 1 },
+    Step::Call(OUTPUTS, "{}"),
+    Step::Call(GRAPH, r#"{"output":"0v1","detail":"passes"}"#),
+    Step::Answers,
+];
+
+/// `the_example_takes_the_render_graph`
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/024-presentation-api-publique.md`
+/// P1.18): the example starts with the module `render_graph`; `present.output.list` names the
+/// output of the graph of its window, and `render_graph.graph.get` says its pass, the copy of the
+/// image shown. Fault: the module left out of the list (the engine does not start, `present`
+/// requiring it).
+#[test]
+fn the_example_takes_the_render_graph() {
+    let seen = run(
+        &ON_REFERENCE_WINDOWS,
+        HostProfile::Development,
+        &[
+            "--set",
+            "gpu.backend=reference",
+            "--set",
+            "gpu.upload.bytes_per_image=8388608",
+        ],
+        &THE_GRAPH,
+    );
+    let outputs = seen.answer(OUTPUTS);
+    let window = &outputs["result"]["outputs"][0];
+    assert_eq!(window["graph_output"], "0v1", "{outputs}");
+    let graph = seen.answer(GRAPH);
+    assert_eq!(graph["result"]["pass_count"], 1, "{graph}");
+    assert_eq!(
+        graph["result"]["passes"][0]["name"], "present_copy",
+        "{graph}"
+    );
 }
 
 /// The script of `present` switched on late, then off and on again.

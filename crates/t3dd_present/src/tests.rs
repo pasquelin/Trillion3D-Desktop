@@ -28,7 +28,9 @@ use t3dd_platform::{
     DisplayInfo, PumpOutlets, PumpProducers, WindowClient, WindowId, WindowMode, WindowPump,
     WindowSettings, WindowSpec,
 };
-use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
+use t3dd_render_graph::test_support::{CURRENT, image_by_hand};
+use t3dd_render_graph::{OutputHooks, OutputImage};
+use t3dd_tasks::{NativeThreads, NodeSpec, Scheduler, SchedulerConfig};
 use t3dd_topology::test_support::one_level_machine;
 
 use crate::handoff::{Handoff, PresentLine, WindowEntry};
@@ -220,7 +222,7 @@ pub(crate) fn test_texture_desc(size: [u32; crate::PAIR]) -> t3dd_gpu::TextureDe
     test_texture_desc_in(size, crate::test_support::SDR_FORMAT)
 }
 
-/// A texture of `size` in `format` the tests make on a device.
+/// A texture of `size` in `format` the tests make on a device, copied from and copied into.
 pub(crate) fn test_texture_desc_in(
     size: [u32; crate::PAIR],
     format: t3dd_gpu::TextureFormat,
@@ -228,7 +230,7 @@ pub(crate) fn test_texture_desc_in(
     t3dd_gpu::TextureDesc::one_level(
         size,
         format,
-        t3dd_gpu::TextureUsage::COPY_SOURCE,
+        t3dd_gpu::TextureUsage::COPY_SOURCE.with(t3dd_gpu::TextureUsage::COPY_DESTINATION),
         test_account(),
         test_name(),
     )
@@ -407,22 +409,24 @@ impl Rig {
     }
 
     /// The stage of the output `shared` on `entry`, at the period of the display of the tests, and
-    /// the case of the tapes it records into.
+    /// the image of its graph: the contribution of the module, as it deposits it.
     fn stage(
         &self,
         entry: &Arc<WindowEntry>,
         shared: &Arc<OutputShared>,
-    ) -> (t3dd_gpu::ImageTapesSlot, PresentStage) {
-        let slot = t3dd_gpu::ImageTapesSlot::new(&self.access, 0)
-            .unwrap_or_else(|error| panic!("a case of the tapes: {error}"));
+    ) -> (Arc<OutputImage>, PresentStage) {
+        let device = self.device.as_ref().unwrap_or_else(|| panic!("the device"));
+        let contribution = crate::graph::output_contribution(shared)
+            .unwrap_or_else(|error| panic!("the contribution: {error}"));
+        let (image, outcome) = image_by_hand(device, contribution, &[CURRENT; 2], SIZE);
         let stage = PresentStage::new(
             Arc::clone(shared),
             Arc::clone(entry),
             self.access.clone(),
-            slot.clone(),
+            outcome,
         );
         shared.set_period(period());
-        (slot, stage)
+        (image, stage)
     }
 
     /// A surface of the reference made offscreen on `device` at the size of the windows of the
@@ -817,13 +821,30 @@ fn every_present_wait_is_bounded() {
     );
 }
 
+/// The nodes of no owner: the graph of an image without those of the module.
+struct NoHooks;
+
+impl OutputHooks for NoHooks {
+    fn head(&self, _image: &Arc<OutputImage>) -> Vec<NodeSpec> {
+        Vec::new()
+    }
+
+    fn before_submit(&self, _image: &Arc<OutputImage>) -> Option<NodeSpec> {
+        None
+    }
+
+    fn after_submit(&self, _image: &Arc<OutputImage>) -> Vec<NodeSpec> {
+        Vec::new()
+    }
+}
+
 /// The conductor's side of an image allocates nothing in steady state: the image due, the graph
-/// the module compiles for its stage (`build_graph`: the root, the copy into the output, the lend,
-/// the encoding, the submission, the take back, the notice), the image done, the images in flight
-/// read — beyond what the copy and the nodes of the card allocate alone, the same graph without
-/// its root and its notice, measured the same way. Both graphs run on the thread of the test,
-/// attached to a scheduler without a worker of frame, which runs every node: each node of the
-/// module notes a run elsewhere, and none is seen. Fault seen failing: a
+/// of the image (the head, the plan, the copy into the output, the lend, the encoding, the
+/// submission, the take back, the notice), another image shown each time, the image done, the
+/// images in flight read — beyond what the nodes of the graph and of the card allocate alone, the
+/// same graph without the head and the notice of the module, measured the same way. Both graphs run
+/// on the thread of the test, attached to a scheduler without a worker of frame, which runs every
+/// node: each node of the module notes a run elsewhere, and none is seen. Fault seen failing: a
 /// list made per image in the notice.
 #[test]
 fn the_image_path_of_the_conductor_allocates_nothing() {
@@ -841,9 +862,10 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     let shown = device
         .create_texture(&test_texture_desc(SIZE), None)
         .unwrap_or_else(|error| panic!("the image shown: {error}"));
-    shared.show(Some((shown, SIZE, crate::test_support::SDR_FORMAT)));
+    // Given again before each image: its copy is recorded each time.
+    let show = || shared.show(Some((shown, SIZE, crate::test_support::SDR_FORMAT)));
     drop(device);
-    let (slot, mut stage) = rig.stage(&entry, &shared);
+    let (form, mut stage) = rig.stage(&entry, &shared);
     // No worker of frame, and the service never helping it: the thread of the test runs every
     // node of a graph as it waits for its run.
     let config = SchedulerConfig {
@@ -872,21 +894,12 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
         graph
     };
     let compiler = scheduler.graph_compiler();
-    let claims = Arc::new(core::sync::atomic::AtomicU64::new(0));
-    let graph = install(crate::stage::build_graph(
-        &compiler,
-        &shared,
-        &rig.access,
-        &slot,
-        &claims,
-    ));
-    let card_graph = install(crate::stage::build_card_graph(
-        &compiler,
-        &shared,
-        &rig.access,
-        &slot,
-        &claims,
-    ));
+    let hooks = crate::graph::PresentHooks::new(&shared);
+    let of_hooks = |hooks: &dyn OutputHooks| {
+        t3dd_render_graph::image_graph(&compiler, &form, hooks, crate::MODULE_NAME)
+    };
+    let graph = install(of_hooks(&hooks));
+    let card_graph = install(of_hooks(&NoHooks));
     // One run of `graph` to its end: whether it ran.
     let run = |me: &mut AttachedThread, graph: GraphSlot| -> u64 {
         let done = me
@@ -902,6 +915,7 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     let mut image =
         |me: &mut AttachedThread, stage: &mut PresentStage, now: &mut t3dd_base::Nanos| {
             *now = now.saturating_add(period());
+            show();
             if stage.image_due(*now).is_none() {
                 return;
             }
@@ -932,10 +946,12 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     });
     let mut card_ran = 0_u64;
     for _ in 0..WARMED {
+        show();
         card_ran += run(&mut me, card_graph);
     }
     let card = allocations_of!(|| {
         for _ in WARMED..MEASURED_FROM {
+            show();
             card_ran += run(&mut me, card_graph);
         }
     });
@@ -953,7 +969,12 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     assert_eq!(
         crate::counters::OutputCounters::read(&shared.counters.format_mismatch),
         0,
-        "each copy recorded"
+        "each image shown in the format of the output"
+    );
+    assert_eq!(
+        form.counts.images_lost.load(Ordering::Relaxed),
+        0,
+        "each copy recorded, none refused"
     );
     assert_eq!(
         ours, card,

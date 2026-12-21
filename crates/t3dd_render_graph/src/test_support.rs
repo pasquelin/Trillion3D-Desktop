@@ -1,6 +1,6 @@
-//! The image of an output made and played on the thread of a test, outside a host of the modules:
-//! for the tests of the crates that declare passes, behind the option `test-support` and the
-//! assertions of debugging.
+//! What the tests of the crates that own outputs or declare passes share, behind the option
+//! `test-support` and the assertions of debugging: the image of an output made and played on the
+//! thread of a test, outside a host of the modules.
 
 use core::num::NonZeroU32;
 use std::sync::Arc;
@@ -10,9 +10,9 @@ use t3dd_gpu::{BindIndex, BufferId, GpuDevice, ImageTapesSlot, TextureId};
 use t3dd_tasks::ExclusiveOutcome;
 
 use crate::bind::{CardObject, bind};
-use crate::compile::{CompileInput, CutsMode, FootprintSource, OrderMode, compile};
+use crate::compile::{CompileInput, CutsMode, OrderMode, compile};
 use crate::declare::PassSet;
-use crate::graphs::open_upload_regions;
+use crate::graphs::{NoFootprints, open_upload_regions};
 use crate::image::PlanSwitches;
 use crate::nodes::{OutputImage, OutputImageParts};
 use crate::output::{OutputExtent, OutputOutcome};
@@ -57,7 +57,7 @@ pub fn input_by_hand(device: &GpuDevice, extent: [u32; t3dd_gpu::EXTENT_AXES]) -
         arena: ArenaScope::Device,
         capacity: extent,
         images_in_flight: 1,
-        regions: device.upload_ring().regions(),
+        regions: device.upload_ring().regions().max(1),
         budget_bytes: u64::MAX,
         warn_permille: WARN_PERMILLE,
         limit_passes: LIMIT,
@@ -67,10 +67,9 @@ pub fn input_by_hand(device: &GpuDevice, extent: [u32; t3dd_gpu::EXTENT_AXES]) -
     }
 }
 
-/// The image of the contribution `set` on `device`, at `extent`, one in flight: compiled and bound on
-/// the calling thread. `objects` gives the object of the card of each resource, in the order `set`
-/// declares them ([`CURRENT`] for an import read at each image); `footprints`, the room of its
-/// transients.
+/// The image of the contribution `set` on `device`, at `extent`, one in flight, and how each of its
+/// images ends: compiled and bound on the calling thread. `objects` gives the object of the card of each resource, in the order `set`
+/// declares them ([`CURRENT`] for an import read at each image); none is a transient of the graph.
 ///
 /// # Panics
 ///
@@ -79,22 +78,21 @@ pub fn image_by_hand(
     device: &Arc<GpuDevice>,
     set: PassSet,
     objects: &[CardObject],
-    footprints: &dyn FootprintSource,
     extent: [u32; t3dd_gpu::EXTENT_AXES],
-) -> Arc<OutputImage> {
+) -> (Arc<OutputImage>, OutputOutcome) {
     let access = device
         .image_access()
         .unwrap_or_else(|error| panic!("the gate: {error}"));
-    let form = compile(&[set], &input_by_hand(device, extent), footprints)
+    let form = compile(&[set], &input_by_hand(device, extent), &NoFootprints)
         .unwrap_or_else(|error| panic!("the form: {error}"));
     let cases: Vec<Vec<CardObject>> = objects.iter().map(|object| vec![*object]).collect();
     let bound = bind(&form, &cases).unwrap_or_else(|error| panic!("the form bound: {error}"));
     let outcome = OutputOutcome::new(LOST_IMAGES);
     let slot = ImageTapesSlot::reporting(&access, form.kept_places(), outcome.tapes())
         .unwrap_or_else(|error| panic!("the case of the tapes: {error}"));
-    OutputImage::new(OutputImageParts {
+    let image = OutputImage::new(OutputImageParts {
         number: 1,
-        outcome,
+        outcome: outcome.clone(),
         form,
         bound,
         access,
@@ -113,7 +111,8 @@ pub fn image_by_hand(
         timing: false,
         timing_images: 1,
         takes_over: false,
-    })
+    });
+    (image, outcome)
 }
 
 /// One image of `image` played on the calling thread: the plan, each unit recorded, the gathering.
