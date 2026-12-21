@@ -161,33 +161,29 @@ fn no_accumulation(s: &Value) -> Option<bool> {
 /// The budget of Q-W1 read on every form (`002-boucle-d-image` A22.6 and A22.7), as published.
 const BUDGET_RULE: &str = "the budget of Q-W1 read on every form of the class (002-boucle-d-image A22.6, A22.7): on A-repos and A-charge, p99 <= 250 us and p99.9 <= 1 ms for every deadline of 1 to 33 ms (relative and grid), no accumulation on the grids, and at most 2 % of a core at the step rate (the grid at that rate, the higher of the two loads); every deadline and grid of the rule needed, else not measured unless a known figure misses; the form that holds it at the least cost becomes the default (lot frame-attente-precise); none: the question goes to the maintainer";
 
-/// The budget of Q-W1 on the series `series` of form `id` (in the window, on the loads of the
-/// rule), `all` the series of every load: its worst 95th, 99th and 99.9th percentiles, what it
-/// lacks, each gate, and whether it holds.
-fn budget(all: &[(&str, &Value)], series: &[(&str, &Value)], id: &str, step_rate: u64) -> Value {
-    let at_most =
-        |s: &Value, key: &str, limit: f64| f(&s[fields::LATENESS_NS][key]).map(|v| v <= limit);
-    let lacks = missing(all, id);
-    let gate = |key: &str, limit: f64| {
-        all_known(
-            series
-                .iter()
-                .map(|(_, s)| at_most(s, key, limit))
-                .chain([lacks.is_empty().then_some(true)]),
-        )
-    };
-    let (p99, p99_9) = (
-        gate(fields::P99, W1_P99_NS),
-        gate(fields::P99_9, W1_P99_9_NS),
-    );
-    let drift = all_known(
+/// A percentile of the lateness of a series at most `limit`; unknown when the figure is.
+fn at_most(s: &Value, key: &str, limit: f64) -> Option<bool> {
+    f(&s[fields::LATENESS_NS][key]).map(|v| v <= limit)
+}
+
+/// `test` on every series, with what the form lacks (`lacks`): not measured while it lacks one.
+fn on_every_series(
+    series: &[(&str, &Value)],
+    lacks: &[Value],
+    test: impl Fn(&Value) -> Option<bool>,
+) -> Option<bool> {
+    all_known(
         series
             .iter()
-            .map(|(_, s)| no_accumulation(s))
+            .map(|(_, s)| test(s))
             .chain([lacks.is_empty().then_some(true)]),
-    );
-    // The grid at the step rate, on both loads; unknown when it was not run on one.
-    let cost = Q_W1_LOADS
+    )
+}
+
+/// The share of a core of form `id` on the grid at the step rate, the higher of the loads of the
+/// rule; unknown when that grid was not run on one.
+fn cost_at_step_rate(all: &[(&str, &Value)], id: &str, step_rate: u64) -> Option<f64> {
+    Q_W1_LOADS
         .iter()
         .map(|load| {
             all.iter()
@@ -199,7 +195,18 @@ fn budget(all: &[(&str, &Value)], series: &[(&str, &Value)], id: &str, step_rate
                 .and_then(|(_, x)| f(&x[fields::CPU_SHARE_OF_A_CORE]))
         })
         .collect::<Option<Vec<f64>>>()
-        .and_then(|c| c.into_iter().reduce(f64::max));
+        .and_then(|c| c.into_iter().reduce(f64::max))
+}
+
+/// The budget of Q-W1 on the series `series` of form `id` (in the window, on the loads of the
+/// rule), `all` the series of every load: its worst 95th, 99th and 99.9th percentiles, what it
+/// lacks, each gate, and whether it holds.
+fn budget(all: &[(&str, &Value)], series: &[(&str, &Value)], id: &str, step_rate: u64) -> Value {
+    let lacks = missing(all, id);
+    let p99 = on_every_series(series, &lacks, |s| at_most(s, fields::P99, W1_P99_NS));
+    let p99_9 = on_every_series(series, &lacks, |s| at_most(s, fields::P99_9, W1_P99_9_NS));
+    let drift = on_every_series(series, &lacks, no_accumulation);
+    let cost = cost_at_step_rate(all, id, step_rate);
     let cost_holds = cost.map(|c| c <= W3_CPU_SHARE);
     json!({
         fields::FORM: id,
@@ -229,8 +236,6 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             .copied()
             .collect()
     };
-    let at_most =
-        |s: &Value, key: &str, limit: f64| f(&s[fields::LATENESS_NS][key]).map(|v| v <= limit);
     let w1 = of(fields::W1);
     let w1_missing = missing(&all, fields::W1);
     // A load, a deadline or a grid missing, or a figure unknown (a 99.9th percentile under a
@@ -270,26 +275,9 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
         .map(|(margin, id)| {
             let series = of(id);
             let lacks = missing(&all, id);
-            let p99_holds = all_known(
-                series
-                    .iter()
-                    .map(|(_, s)| at_most(s, fields::P99, W3_P99_NS))
-                    .chain([lacks.is_empty().then_some(true)]),
-            );
-            // The grid at the step rate, on both loads; unknown when it was not run on one.
-            let cost_max = Q_W1_LOADS
-                .iter()
-                .map(|load| {
-                    all.iter()
-                        .find(|(l, x)| {
-                            l == load
-                                && x[fields::FORM] == id.as_str()
-                                && x[fields::GRID_HZ].as_u64() == Some(s.steps_per_second)
-                        })
-                        .and_then(|(_, x)| f(&x[fields::CPU_SHARE_OF_A_CORE]))
-                })
-                .collect::<Option<Vec<f64>>>()
-                .and_then(|c| c.into_iter().reduce(f64::max));
+            let p99_holds =
+                on_every_series(&series, &lacks, |s| at_most(s, fields::P99, W3_P99_NS));
+            let cost_max = cost_at_step_rate(&all, id, s.steps_per_second);
             let cost_holds = cost_max.map(|c| c <= W3_CPU_SHARE);
             let holds = all_known([p99_holds, cost_holds]);
             let row = json!({

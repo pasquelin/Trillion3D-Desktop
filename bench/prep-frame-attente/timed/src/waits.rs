@@ -372,15 +372,13 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
             });
         }
         drop(say_born);
-        let loads_born = load_born.iter().collect::<Result<Vec<_>, _>>();
-        let loads_born = match loads_born {
+        load_classes_born = match load_born.iter().collect::<Result<Vec<_>, _>>() {
             Ok(born) => born,
             Err(e) => {
                 stop.store(true, Ordering::Relaxed);
                 return Err(e);
             }
         };
-        load_classes_born = loads_born;
         thread::sleep(Duration::from_millis(p.settle_ms));
         let measured = measure(&p, &waiters, &woken, tick, &mut rng, &mut series, &mut raw);
         stop.store(true, Ordering::Relaxed);

@@ -234,10 +234,13 @@ fn variant_parts(parts: &[&str], conductor_classes: &[&str], load_classes: &[&st
     if parts != PARTS {
         out.push(parts.iter().map(|p| p.to_lowercase()).collect());
     }
-    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && parts.contains(&"A") {
+    if !parts.contains(&"A") {
+        return out;
+    }
+    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES {
         out.push(conductor_classes.join("-"));
     }
-    if load_classes != DEFAULT_LOAD_CLASSES && parts.contains(&"A") {
+    if load_classes != DEFAULT_LOAD_CLASSES {
         out.push(format!(
             "{LOAD_CLASSES_IN_THE_NAME}-{}",
             load_classes.join("-")
