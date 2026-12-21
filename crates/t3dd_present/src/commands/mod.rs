@@ -11,7 +11,7 @@ pub(crate) use set::{
     PresentOutputRunCommand, SET,
 };
 #[cfg(test)]
-pub(crate) use status::{OutputAsked, OutputStatus};
+pub(crate) use status::{OutputAsked, OutputEntry, OutputStatus};
 pub(crate) use status::{PRESENT_RESOURCES, PresentState, STATE_RESOURCE};
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
@@ -69,7 +69,9 @@ mod set {
         Ok(PresentState::paths())
     }
 
-    /// The outputs: window, state, the failure and the restarts.
+    /// The outputs: window, state, the failure, the restarts, and where the graph of each stands.
+    ///
+    /// `graph_output` names the output for the commands `render_graph.*`: its passes, its times.
     #[command(
         name = "present.output.list",
         effect = observe,

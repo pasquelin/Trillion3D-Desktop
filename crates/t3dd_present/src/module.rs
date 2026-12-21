@@ -5,10 +5,11 @@
 //! **Its point of service**, off the image, at node S3: it reaches the windows through the client
 //! of the module `window` and the device through the module `gpu` (`module_device`), holds the
 //! device only while it builds, and lets it go before the end of the service; for each window
-//! without an output, it takes the gate of the image of the device and a case of the tapes, builds
-//! the graph of the output, compiles it by the board of the outputs, deposits the stage there
-//! (`OutputBoard::add_stage`) and keeps its lease, then starts the thread of presentation. A
-//! device that changes or goes rebuilds every output; a device without a watcher is noted and
+//! without an output, it takes the gate of the image of the device and opens an output of the graph
+//! of rendering, whose passes compile in the background; the first graph ready, it deposits the
+//! stage with it (`OutputBoard::add_stage`), keeps its lease, then starts the thread of
+//! presentation. Each graph after it replaces the one in place, the stage and the window kept
+//! (`crate::graph`). A device that changes or goes rebuilds every output; a device without a watcher is noted and
 //! never asked again until another comes; a board full asks again at the next service.
 //!
 //! **Its stop** never waits: each thread of presentation is asked to stop and woken; it gives its
@@ -24,13 +25,14 @@ use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, Rate};
 use t3dd_collections::NameId;
 use t3dd_ecs::World;
 use t3dd_frame::conductor::{OutputBoard, StageLease, StageRequest, StageState};
-use t3dd_gpu::{GpuDevice, GpuError, ImageAccess, ImageTapesSlot};
+use t3dd_gpu::{GpuDevice, GpuError, ImageAccess};
 use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
     PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext, TopicEmitter,
 };
 use t3dd_platform::{WindowClient, WindowId, WindowView};
 use t3dd_reflect::value_as;
+use t3dd_render_graph::{RenderGraphState, RenderGraphs, RenderOutputId};
 use t3dd_settings::{
     FieldBits, FieldIndex, ReloadTarget, SettingRef, SettingSetDecl, SettingSetValue, SettingValue,
     TakesEffect,
@@ -38,12 +40,11 @@ use t3dd_settings::{
 use t3dd_tasks::{CoreOccupancy, DedicatedClass, DedicatedRole, DedicatedSpec, DedicatedThread};
 
 use crate::commands::{self, PresentState, STATE_RESOURCE};
+use crate::graph::{GraphDesk, GraphFacts, Opening, OutputGraph, output_name};
 use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::restart::{AfterFailure, RestartBook};
 use crate::settings::{LayerImagesChoice, PresentBaseSettings, PresentOutputSettings};
-use crate::stage::{
-    OutputShared, OutputState, PresentStage, ProducerSlot, ask_producer, build_graph,
-};
+use crate::stage::{OutputShared, OutputState, PresentStage, ProducerSlot, ask_producer};
 use crate::thread::{PresentThreadParts, ThreadEnd, run};
 
 /// Fixed (format): the name a project takes the module under, as its manifest writes it.
@@ -51,9 +52,6 @@ pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("present");
 
 /// Fixed (format): the name of the threads of presentation, `t3dd-present-<n>` in the list.
 pub(crate) const THREAD_NAME: &str = "t3dd-present";
-
-/// Fixed (format): the start of the name of the stage of a window, its slot after it.
-const STAGE_PREFIX: &str = "present_window_";
 
 /// Fixed (format): the name of the outputs and their surfaces, as the lists of the card say it.
 const OUTPUT_NAME: &str = "present.output";
@@ -137,7 +135,6 @@ impl ModuleDefinition for PresentModule {
             outputs: Vec::new(),
             device: None,
             refused_device: None,
-            claims: Arc::new(AtomicU64::new(0)),
             layer_waiting: None,
             class_waiting: None,
             fallback_waiting: None,
@@ -248,6 +245,11 @@ pub struct OutputRecord {
     pub shared: Arc<OutputShared>,
     /// Its stage, once added: its number and generation.
     pub stage: Option<(u16, u32)>,
+    /// Its output of the graph of rendering, once open: where a module deposits its passes for
+    /// this window (`RenderGraphs::sink`). Another once the output is made again.
+    pub graph: Option<RenderOutputId>,
+    /// Where that graph stands, for `present.output.list`.
+    pub(crate) graph_facts: Option<GraphFacts>,
     /// Its restarts.
     pub restarts: RestartBook,
     /// The code that failed it last.
@@ -264,6 +266,8 @@ struct Output {
     entry: Arc<WindowEntry>,
     lease: Option<StageLease>,
     stage: Option<(u16, u32)>,
+    /// Its output of the graph of rendering, open from before its stage to after its lease.
+    graph: Option<OutputGraph>,
     thread: Option<DedicatedThread>,
     end: Arc<Mutex<Option<ThreadEnd>>>,
     restarts: RestartBook,
@@ -355,10 +359,6 @@ struct Life {
     device: Option<Weak<GpuDevice>>,
     /// A device refused for want of a watcher, never asked again while it is the module's.
     refused_device: Option<Weak<GpuDevice>>,
-    /// The images of the device of the outputs that claimed their cases, every output counted
-    /// together, so that two outputs of one device never take one region (amendment 25 line
-    /// 7); counted afresh on a device of its own.
-    claims: Arc<AtomicU64>,
     /// The value of `present.layer_images` that waits for its surfaces to be made again
     /// (`RunningModule::settings_waiting`), and whether they are said made with it.
     layer_waiting: Option<Wait<LayerImagesChoice>>,
@@ -569,9 +569,11 @@ impl RunningModule for Running {
         let Running { mut life } = *self;
         // Never a wait: each thread asked to stop and woken; it gives its surface to the main
         // thread, which destroys it; the windows stay open.
-        for output in life.outputs.drain(..) {
-            output.end();
+        let mut state = context.world().resource_mut::<RenderGraphState>().ok();
+        for mut output in life.outputs.drain(..) {
+            output.end(state.as_mut().map(|state| &mut state.graphs));
         }
+        drop(state);
         life.shared.outputs().clear();
         // The producer of the images is told its outputs are gone, so that it gives back what it
         // drew for them (amendment 25 line 1 (b)).
@@ -820,20 +822,25 @@ impl Life {
             self.layer_images(),
         );
         let device = t3dd_gpu::module_device(ctx.world);
-        self.follow_device(device.as_ref());
+        // The module is required: its state is there for as long as this one is served.
+        let Ok(mut state) = ctx.world.resource_mut::<RenderGraphState>() else {
+            return;
+        };
+        let graphs = &mut state.graphs;
+        self.follow_device(device.as_ref(), graphs);
         let Some(board) = ctx.output else {
             self.shared.no_output_board.store(true, Ordering::Relaxed);
-            self.publish();
+            self.publish(graphs);
             return;
         };
         self.shared.no_output_board.store(false, Ordering::Relaxed);
-        self.take_restarts_asked();
-        self.follow_outputs(&client);
+        self.take_restarts_asked(graphs);
+        self.follow_outputs(&client, graphs);
         self.pose_periods(&client);
         if let Some(device) = device.as_ref().and_then(Weak::upgrade) {
-            self.pose_outputs(&client, board, &device);
+            self.pose_outputs(&client, board, &device, graphs);
         }
-        self.publish();
+        self.publish(graphs);
         // Served again at the next lot only for a cause that passes: a stage asked and not
         // answered yet, or a thread that ends and is not seen finished yet (its own ask of the
         // service may come before its end is seen). Every other cause asks the service itself
@@ -846,7 +853,7 @@ impl Life {
 
     /// Follows the device of the module `gpu`: changed or gone, every output lets its lease go
     /// and is made again on the device present.
-    fn follow_device(&mut self, device: Option<&Weak<GpuDevice>>) {
+    fn follow_device(&mut self, device: Option<&Weak<GpuDevice>>, graphs: &mut RenderGraphs) {
         self.shared
             .no_device
             .store(device.is_none(), Ordering::Relaxed);
@@ -859,11 +866,10 @@ impl Life {
             // Every thread on the device before stops; each output starts again on the device
             // present once its thread is seen ended.
             for output in &mut self.outputs {
-                output.unpose();
+                output.unpose(graphs);
                 output.stop_thread(AfterStop::Fresh);
             }
             self.device = device.cloned();
-            self.claims = Arc::new(AtomicU64::new(0));
         }
         if !same(&self.refused_device) {
             self.refused_device = None;
@@ -874,7 +880,7 @@ impl Life {
     /// The restarts asked by `present.output.run`, applied to their outputs: after a failure,
     /// counted against `present.output.max_restarts`, said by `present.output_restarted` and to
     /// the journal; from outside, a base for the count.
-    fn take_restarts_asked(&mut self) {
+    fn take_restarts_asked(&mut self, graphs: &mut RenderGraphs) {
         let asked = core::mem::take(&mut *self.shared.restarts_asked.locked());
         for (window, after_failure) in asked {
             let Some(output) = self
@@ -890,7 +896,7 @@ impl Life {
                 // runs on it), the next failure poses its own: counted as a restart not posed. One
                 // put aside by a restart from outside was counted there.
                 if failed && output.thread.is_none() {
-                    output.restart_after_failure(&self.opener, &self.base, &self.restarted);
+                    output.restart_after_failure(&self.opener, &self.base, &self.restarted, graphs);
                 } else if core::mem::take(&mut output.restart_posed) {
                     self.shared.restarts_unposed.fetch_add(1, Ordering::Relaxed);
                 }
@@ -900,6 +906,7 @@ impl Life {
                     &self.base,
                     &self.restarted,
                     &self.shared.restarts_unposed,
+                    graphs,
                 );
             }
         }
@@ -944,7 +951,7 @@ impl Life {
     /// entry; any other answer (`window.stale_handle`) says it went, its output ended even while
     /// another window is skipped. The service is asked again: a new window skipped has its output
     /// at the next point of service.
-    fn follow_outputs(&mut self, client: &WindowClient) {
+    fn follow_outputs(&mut self, client: &WindowClient, graphs: &mut RenderGraphs) {
         let now = self.clock.now();
         let mut views = core::mem::take(&mut self.views);
         let partial = client.windows(&mut views) > 0;
@@ -974,10 +981,11 @@ impl Life {
             if let Some(state) = output.lease.as_mut().map(StageLease::state)
                 && output.stage_answered(state)
             {
+                output.unpose(graphs);
                 failed.emit(output.failed_words(false, settings));
             }
             if output.shared.take_rebuild() {
-                output.unpose();
+                output.unpose(graphs);
             }
             let ended = output
                 .thread
@@ -996,6 +1004,7 @@ impl Life {
                             base,
                             restarted,
                             &shared_state.restarts_unposed,
+                            graphs,
                         );
                     }
                     EndFollow::Fresh {
@@ -1005,11 +1014,11 @@ impl Life {
                         if stays_failed {
                             output.shared.set_state(OutputState::Failed);
                         }
-                        output.unpose();
+                        output.unpose(graphs);
                     }
                     EndFollow::Failed(code) => {
                         output.failure = Some(code);
-                        output.unpose();
+                        output.unpose(graphs);
                         // Said failed whatever follows; a restart within the bound is posed as
                         // the command `present.output.run`, which counts it as it applies.
                         output.shared.set_state(OutputState::Failed);
@@ -1041,7 +1050,7 @@ impl Life {
                 return true;
             }
             // The window went: its output with it.
-            output.end();
+            output.end(Some(&mut *graphs));
             false
         });
         self.shared.handoff.forget_closed(&open);
@@ -1064,6 +1073,7 @@ impl Life {
                     entry,
                     lease: None,
                     stage: None,
+                    graph: None,
                     thread: None,
                     end: Arc::new(Mutex::new(None)),
                     restarts: RestartBook::default(),
@@ -1078,12 +1088,14 @@ impl Life {
         self.open = open;
     }
 
-    /// Poses the stage and starts the thread of each output that has none, on `device`.
+    /// Opens the graph of each output that has none on `device`, poses its stage once its first
+    /// form is ready, starts its thread, and follows the graphs it is given after.
     fn pose_outputs(
         &mut self,
         client: &WindowClient,
         board: &OutputBoard,
         device: &Arc<GpuDevice>,
+        graphs: &mut RenderGraphs,
     ) {
         let Some(compiler) = board.graph_compiler() else {
             return;
@@ -1102,6 +1114,10 @@ impl Life {
                 self.refuse_device(device, error);
                 return;
             }
+        };
+        let desk = GraphDesk {
+            board,
+            compiler: &compiler,
         };
         // Taken out for the loop, which starts threads through `self`; put back after.
         let mut outputs = core::mem::take(&mut self.outputs);
@@ -1123,60 +1139,13 @@ impl Life {
             output
                 .shared
                 .set_device_capacity(device.images_in_flight_capacity());
-            if output.lease.is_none() && output.stage.is_none() {
-                // Refused, the code is said by `present.status`, and asked again at the next
-                // point of service.
-                let built = ImageTapesSlot::new(&access, 0)
-                    .map_err(|error| error.code())
-                    .and_then(|slot| {
-                        build_graph(&compiler, &output.shared, &access, &slot, &self.claims)
-                            .map(|graph| (slot, graph))
-                    });
-                let (slot, graph) = match built {
-                    Ok(built) => built,
-                    Err(code) => {
-                        self.stage_not_built(output, code);
-                        continue;
-                    }
-                };
-                #[cfg(test)]
-                output.shared.keep_slot_for_tests(&slot);
-                let stage = PresentStage::new(
-                    Arc::clone(&output.shared),
-                    Arc::clone(&output.entry),
-                    access.clone(),
-                    slot,
-                );
-                // The scope of the settings of the stage: one per window.
-                let name = match t3dd_base::NameKey::new(&format!(
-                    "{STAGE_PREFIX}{}",
-                    output.window.raw().index()
-                )) {
-                    Ok(name) => name,
-                    Err(error) => {
-                        self.stage_not_built(output, error.code());
-                        continue;
-                    }
-                };
-                match board.add_stage(StageRequest {
-                    name,
-                    stage: Box::new(stage),
-                    graph,
-                }) {
-                    Ok(lease) => {
-                        output.lease = Some(lease);
-                        output.entry.present_with(Some(access.clone()), None);
-                    }
-                    Err(_) => {
-                        // The board full: asked again at the next point of service, and no
-                        // thread meanwhile, which would ask a surface of a device not given.
-                        self.shared
-                            .stage_requests_refused
-                            .fetch_add(1, Ordering::Relaxed);
-                        self.opener.request_service();
-                        continue;
-                    }
-                }
+            if let Err(code) = self.follow_graph(output, &desk, &access, device, graphs) {
+                self.graph_failed(output, code, graphs);
+                continue;
+            }
+            // No thread before its stage, which would ask a surface of a device not given.
+            if output.lease.is_none() {
+                continue;
             }
             if output.thread.is_none() {
                 output.thread = self.start_thread(index, output, client, &access);
@@ -1188,11 +1157,128 @@ impl Life {
         self.outputs = outputs;
     }
 
-    /// The stage of `output` could not be built (`code`): a failure of the output, said by
-    /// `present.output_failed`; within the bound of its restarts, said restarted and tried again
-    /// at the next point of service; past it, failed, its thread stopped.
-    fn stage_not_built(&self, output: &mut Output, code: t3dd_base::ErrorCode) {
-        let after = output.build_refused(code, self.clock.now(), &self.output);
+    /// Brings the graph of `output` forward: opened when it is not, its stage added with its first
+    /// graph once that one is ready, then followed.
+    ///
+    /// # Errors
+    ///
+    /// The code by which no form is left to draw: the output fails.
+    fn follow_graph(
+        &self,
+        output: &mut Output,
+        desk: &GraphDesk<'_>,
+        access: &ImageAccess,
+        device: &GpuDevice,
+        graphs: &mut RenderGraphs,
+    ) -> Result<(), t3dd_base::ErrorCode> {
+        if output.graph.is_none() {
+            // The window busy for a moment, no output made yet: `follow_outputs` asked the service
+            // again.
+            let Some(extent) = self.extent_of(output) else {
+                return Ok(());
+            };
+            output.graph = Some(OutputGraph::open(
+                graphs,
+                &Opening {
+                    shared: &output.shared,
+                    access,
+                    images_in_flight: device.images_in_flight_capacity(),
+                    extent,
+                    owner: self.opener.service_requester(),
+                },
+            )?);
+        }
+        let Some(graph) = output.graph.as_mut() else {
+            return Ok(());
+        };
+        let _ = graphs.set_period(graph.id(), output.shared.period());
+        match output.lease.as_mut() {
+            // Its stage asked and not answered: nothing given meanwhile.
+            Some(_) if output.stage.is_none() => Ok(()),
+            Some(lease) => graph.follow(graphs, desk, lease, &output.shared),
+            None => self.add_stage(output, desk.board, access, graphs),
+        }
+    }
+
+    /// The extent the graph of `output` opens at: of the output its thread made, else of its
+    /// window; a window without a size yet (reduced) opens at one texel, its thread writing the
+    /// extent as it makes the output. `None` for a window the last read skipped.
+    fn extent_of(&self, output: &Output) -> Option<[u32; crate::PAIR]> {
+        let made = output.shared.output().map(|(_, size)| size);
+        made.or_else(|| {
+            self.views
+                .iter()
+                .find(|view| view.id == output.window)
+                .map(|view| view.size_px)
+        })
+        .map(|size| size.map(|side| side.max(1)))
+    }
+
+    /// Asks the stage of `output` of `board` with its first graph, once ready; asked again at the
+    /// next point of service when the board is full.
+    ///
+    /// # Errors
+    ///
+    /// The code the first form was refused by.
+    fn add_stage(
+        &self,
+        output: &mut Output,
+        board: &OutputBoard,
+        access: &ImageAccess,
+        graphs: &mut RenderGraphs,
+    ) -> Result<(), t3dd_base::ErrorCode> {
+        let Some(graph) = output.graph.as_mut() else {
+            return Ok(());
+        };
+        let request = match graph.first.take() {
+            Some(request) => request,
+            None => {
+                let Some(first) = graph.first_graph(graphs)? else {
+                    return Ok(());
+                };
+                let outcome = graphs
+                    .outcome_handle(graph.id())
+                    .map_err(|error| error.code())?;
+                StageRequest {
+                    // The scope of the settings of the stage: one per window.
+                    name: output_name(output.window)?,
+                    stage: Box::new(PresentStage::new(
+                        Arc::clone(&output.shared),
+                        Arc::clone(&output.entry),
+                        access.clone(),
+                        outcome,
+                    )),
+                    graph: first,
+                }
+            }
+        };
+        match board.add_stage(request) {
+            Ok(lease) => {
+                output.lease = Some(lease);
+                output.entry.present_with(Some(access.clone()), None);
+            }
+            Err(request) => {
+                graph.first = Some(request);
+                self.shared
+                    .stage_requests_refused
+                    .fetch_add(1, Ordering::Relaxed);
+                self.opener.request_service();
+            }
+        }
+        Ok(())
+    }
+
+    /// The graph of `output` has no form left to draw (`code`): a failure of the output, said by
+    /// `present.output_failed`; within the bound of its restarts, said restarted, its graph opened
+    /// again at the next point of service, its thread kept; past it, failed, its thread stopped.
+    fn graph_failed(
+        &self,
+        output: &mut Output,
+        code: t3dd_base::ErrorCode,
+        graphs: &mut RenderGraphs,
+    ) {
+        output.unpose(graphs);
+        let after = output.graph_refused(code, self.clock.now(), &self.output);
         let restarts = after == AfterFailure::Restart;
         self.failed
             .emit(output.failed_words(restarts, &self.output));
@@ -1201,7 +1287,7 @@ impl Life {
             t3dd_journal::journal!(
                 warn,
                 PRESENT_CHANNEL,
-                "the stage of the output of the window {} was not built ({}): tried again, restart {} of {}",
+                "the graph of the output of the window {} failed ({}): opened again, restart {} of {}",
                 output.window.raw(),
                 code.as_str(),
                 output.restarts.counted(),
@@ -1277,15 +1363,18 @@ impl Life {
     }
 
     /// Publishes the outputs for the commands.
-    fn publish(&self) {
+    fn publish(&self, graphs: &RenderGraphs) {
         let mut records = self.shared.outputs();
         // The producer is asked when the outputs are not those it read last time: one added,
-        // made anew or let go.
+        // made anew or let go, or its graph opened again, where it deposits its passes.
         let mut changed = records.len() != self.outputs.len()
             || records
                 .iter()
                 .zip(&self.outputs)
-                .any(|(record, output)| !Arc::ptr_eq(&record.shared, &output.shared));
+                .any(|(record, output)| {
+                    !Arc::ptr_eq(&record.shared, &output.shared)
+                        || record.graph != output.graph.as_ref().map(OutputGraph::id)
+                });
         // Or published anew: each word taken, so that the next look starts afresh.
         for output in &self.outputs {
             changed |= output.shared.take_republished();
@@ -1295,6 +1384,8 @@ impl Life {
             window: output.window,
             shared: Arc::clone(&output.shared),
             stage: output.stage,
+            graph: output.graph.as_ref().map(OutputGraph::id),
+            graph_facts: output.graph.as_ref().map(|graph| graph.facts(graphs)),
             restarts: output.restarts,
             failure: output.failure,
             entry: Arc::clone(&output.entry),
@@ -1318,10 +1409,14 @@ impl Output {
         self.period_with = None;
     }
 
-    /// Lets its stage go: posed again at the next point of service.
-    fn unpose(&mut self) {
+    /// Lets its stage go, then closes its graph, whose forms are given back: both posed again at the
+    /// next point of service.
+    fn unpose(&mut self, graphs: &mut RenderGraphs) {
         self.lease = None;
         self.stage = None;
+        if let Some(graph) = self.graph.take() {
+            graph.close(graphs);
+        }
     }
 
     /// Whether its stage is asked of the board and not answered yet: the one cause that passes
@@ -1331,10 +1426,12 @@ impl Output {
     }
 
     /// Whether the module is served again at the next lot for it: its stage asked and not
-    /// answered, or its thread asked to stop, or said ended or failed, and not seen finished yet.
-    /// Both pass: a stage is answered, a thread ends within its bounded turn.
+    /// answered, a graph given and not exchanged, a contribution a full queue gave back, or its
+    /// thread asked to stop, or said ended or failed, and not seen finished yet. All pass: a stage
+    /// is answered, a graph is exchanged between two images, a thread ends within its bounded turn.
     fn awaits_a_passing_cause(&self) -> bool {
         self.awaits_its_stage()
+            || self.graph.as_ref().is_some_and(OutputGraph::awaits)
             || self.thread.as_ref().is_some_and(|thread| {
                 !thread.is_finished()
                     && (self.stopping.is_some()
@@ -1345,12 +1442,11 @@ impl Output {
             })
     }
 
-    /// The stage of the output could not be built (`code`) at `now`: counted as a failure of the
-    /// output under `settings`. What follows: within the bound, tried again at the next point of
-    /// service; past it, the output fails and its thread, which may run on (its stage let go for
-    /// a rebuild), is asked to stop, the output staying failed after it until
-    /// `present.output.run`.
-    fn build_refused(
+    /// The graph of the output has no form left to draw (`code`) at `now`: counted as a failure of
+    /// the output under `settings`. What follows: within the bound, opened again at the next point
+    /// of service; past it, the output fails and its thread, which may run on, is asked to stop,
+    /// the output staying failed after it until `present.output.run`.
+    fn graph_refused(
         &mut self,
         code: t3dd_base::ErrorCode,
         now: t3dd_base::Nanos,
@@ -1405,10 +1501,11 @@ impl Output {
         opener: &ModuleOpener,
         base: &PresentBaseSettings,
         restarted: &TopicEmitter,
+        graphs: &mut RenderGraphs,
     ) {
         self.restarts.restarted_after_failure();
         self.restart_posed = false;
-        self.unpose();
+        self.unpose(graphs);
         self.fresh(opener, base);
         restarted.emit(self.restarted_words(true));
         t3dd_journal::journal!(
@@ -1479,19 +1576,25 @@ impl Output {
         base: &PresentBaseSettings,
         restarted: &TopicEmitter,
         unposed: &AtomicU64,
+        graphs: &mut RenderGraphs,
     ) {
         self.restarts.asked_from_outside();
         if core::mem::take(&mut self.restart_posed) {
             unposed.fetch_add(1, Ordering::Relaxed);
         }
-        self.unpose();
+        self.unpose(graphs);
         self.fresh(opener, base);
         restarted.emit(self.restarted_words(false));
     }
 
     /// Ends the output, never waiting: its thread asked to stop and woken, it gives its surface
-    /// to the main thread, which destroys it; its stage goes as the output drops.
-    fn end(&self) {
+    /// to the main thread, which destroys it; its stage goes, then its graph is closed in `graphs`,
+    /// `None` when their module went.
+    fn end(&mut self, graphs: Option<&mut RenderGraphs>) {
+        self.lease = None;
+        if let Some((graph, graphs)) = self.graph.take().zip(graphs) {
+            graph.close(graphs);
+        }
         if let Some(thread) = &self.thread {
             thread.request_stop();
         }
@@ -1629,6 +1732,7 @@ mod tests {
             entry: handoff.entry(window, &|| false),
             lease: None,
             stage: None,
+            graph: None,
             thread: Some(thread),
             end: Arc::new(Mutex::new(None)),
             restarts: RestartBook::default(),
@@ -1731,7 +1835,7 @@ mod tests {
         assert!(!output.awaits_a_passing_cause(), "finished: nothing more");
     }
 
-    /// A stage that could not be built is tried again at the next point of service, counted as a
+    /// A graph with no form left to draw is opened again at the next point of service, counted as a
     /// failure of the output, within `present.output.max_restarts`; past it, the output stays
     /// failed and its thread, which ran on, stops. Faults seen failing: the failure noted and
     /// nothing asked (the output never posed until another cause serves the module); past the
@@ -1739,7 +1843,7 @@ mod tests {
     /// ever); each failure after a healthy run counted from nothing again (the bound never
     /// reached).
     #[test]
-    fn a_stage_not_built_is_tried_again_within_the_bound() {
+    fn a_graph_refused_is_opened_again_within_the_bound() {
         let scheduler = scheduler();
         let mut output = running_output(&scheduler, window());
         let settings = PresentOutputSettings::default();
@@ -1751,12 +1855,12 @@ mod tests {
         );
         for _ in 0..settings.max_restarts {
             assert_eq!(
-                output.build_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings),
+                output.graph_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings),
                 AfterFailure::Restart
             );
         }
         assert_eq!(
-            output.build_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings),
+            output.graph_refused(crate::codes::UNKNOWN_OUTPUT, now, &settings),
             AfterFailure::StayFailed,
             "the bound reached after a healthy run"
         );

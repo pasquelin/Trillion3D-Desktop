@@ -254,7 +254,14 @@ impl OutputOutcome {
     /// Whether its last form lost as many images in a row as `render_graph.trial.lost_images`:
     /// its owner gives it up.
     pub fn gives_up(&self) -> bool {
-        self.lost_images() >= self.words.bound.load(Ordering::Relaxed)
+        self.gives_up_after(0)
+    }
+
+    /// `gives_up`, its owner having seen `failed` images in a row whose run failed: one that failed
+    /// after the card took its tapes back, in a node of the owner, left the graph and is not in
+    /// `lost_images`. The longer of the two rows is compared: an image in both counts once.
+    pub fn gives_up_after(&self, failed: u32) -> bool {
+        self.lost_images().max(failed) >= self.words.bound.load(Ordering::Relaxed)
     }
 
     /// The row of images lost, the last one ended as `lost` says.
@@ -390,6 +397,20 @@ mod tests {
         assert_eq!(outcome.lost_images(), 1);
         image(&outcome, 2, None);
         assert_eq!(outcome.lost_images(), 0);
+    }
+
+    /// The images whose run failed, counted by the owner, give a form up at the same bound, an
+    /// image in both rows counted once. Faults that turn it red: the runs of the owner ignored (a
+    /// notice that always fails asks images without end); the two rows added (a form given up
+    /// after its first image lost).
+    #[test]
+    fn a_run_that_fails_gives_the_form_up_too() {
+        let outcome = OutputOutcome::new(2);
+        image(&outcome, 1, None);
+        assert!(!outcome.gives_up_after(1));
+        assert!(outcome.gives_up_after(2));
+        image(&outcome, 1, Some(ImageLoss::PassFault));
+        assert!(!outcome.gives_up_after(1), "one image, in both rows");
     }
 
     /// An image the card did not run whole proves no form: it neither ends the row nor counts in

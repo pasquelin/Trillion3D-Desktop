@@ -547,8 +547,8 @@ in_words! {
 }
 
 in_words! {
-    /// The place of an output stage, its group and whether it sets the phase: kept in its record,
-    /// and flattened into the outputs of `frame.status`.
+    /// The place of an output stage, its group, whether it sets the phase, and the exchanges of the
+    /// graph of its image: kept in its record, and flattened into the outputs of `frame.status`.
     #[t3dd_command::command_result]
     #[reflect(name = "frame.output_place", default)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -563,6 +563,11 @@ in_words! {
         pub group: Option<u32>,
         /// Whether it sets the phase of the simulation.
         pub phase_master: bool,
+        /// The times a module replaced the graph of its image (`frame.output_graph_replaced`).
+        pub graphs_replaced: u64,
+        /// Whether a graph a module deposited to replace its own is taken and waits for its image
+        /// to be home: the one before draws.
+        pub graph_waiting: bool,
     }
 }
 
@@ -740,6 +745,9 @@ in_words! {
         /// The output stages added whose name was not kept, so said by no name: past
         /// `frame.output.names_limit` new names, or refused by the table of names.
         pub stage_names_not_kept: u64,
+        /// The exchanges of the graph of an output stage the scheduler put off, each tried again:
+        /// a worker still held the place, or the list of the graphs retired was full.
+        pub graph_swaps_put_off: u64,
     }
 }
 
@@ -768,6 +776,16 @@ in_words! {
         pub stage_requests_in_flight: u32,
         /// The bound of the requests in flight (`frame.output.stage_requests_max`).
         pub stage_requests_max: u32,
+        /// The graphs that replace the one of a stage given back to their module (its stage not
+        /// added or gone, every case of answer or place of the queue taken, or the conductor
+        /// closed), or answered refused: the graph before draws.
+        pub graph_requests_refused: u64,
+        /// The graphs let go before their exchange: their lease dropped, or a newer one deposited.
+        pub graph_requests_cancelled: u64,
+        /// The graphs in flight: deposited, and whose answer their module has not read yet.
+        pub graph_requests_in_flight: u32,
+        /// The bound of the graphs in flight (`frame.output.graph_requests_max`).
+        pub graph_requests_max: u32,
         /// The cycles at which a stage due waited for the image of its group out: two outputs of
         /// one graphics card, whose images leave in turn.
         pub group_waits: u64,
@@ -1878,6 +1896,7 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
     let (images, images_refused) = conductor.output_images(output)?;
     let drawing = conductor.output_drawing(output)?;
     let (generation, leaving, group) = conductor.output_life(output)?;
+    let (graphs_replaced, graph_waiting) = conductor.output_graph_swaps(output)?;
     let (case_changes, case, period_ns) = conductor.output_cadence(output)?;
     Some(OutputRecord {
         live: true,
@@ -1890,6 +1909,8 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
             phase_master: conductor
                 .phase_master()
                 .is_some_and(|(master, _)| master == output),
+            graphs_replaced,
+            graph_waiting,
         },
         images: OutputImages {
             images,
@@ -1955,6 +1976,7 @@ fn conductor_record(
 ) -> ConductorRecord {
     let master = conductor.phase_master();
     let requests = conductor.stage_request_counts();
+    let graphs = conductor.graph_request_counts();
     ConductorRecord {
         run_refused: status.run_refused,
         stage_failed: status.stage_failed,
@@ -1975,6 +1997,10 @@ fn conductor_record(
             stage_requests_cancelled: requests.cancelled,
             stage_requests_in_flight: requests.in_flight,
             stage_requests_max: requests.bound,
+            graph_requests_refused: graphs.refused,
+            graph_requests_cancelled: graphs.cancelled,
+            graph_requests_in_flight: graphs.in_flight,
+            graph_requests_max: graphs.bound,
             group_waits: status.group_waits,
         },
     }

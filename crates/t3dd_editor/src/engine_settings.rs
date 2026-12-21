@@ -5711,6 +5711,7 @@ mod tests {
             "t3dd_gpu_module",
             "t3dd_input",
             "t3dd_platform",
+            "t3dd_render_graph",
             "t3dd_present",
             "t3dd_link",
         ];

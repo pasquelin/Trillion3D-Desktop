@@ -38,6 +38,8 @@ pub mod record;
 pub mod settings;
 #[cfg(test)]
 mod test_kit;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 pub mod version;
 
 pub use bind::{BoundCase, BoundForm, CardObject, bind};
