@@ -58,22 +58,22 @@ modules :
 
 - **`link`** (`t3dd_link`, couche 5), le point d'entrée par lequel un outil pilote un hôte
   (`commandes.md` §3.2) : pris par défaut **avec la marque `test`** (ci-dessous, DEC-113 ;
-  `commandes.md` §3.2.3) : présent et allumé au lancement d'un hôte de développement,
+  `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` §3.2.3) : présent et allumé au lancement d'un hôte de développement,
   présent et éteint au lancement d'un jeu préparé en sortie « test », absent d'un jeu
   préparé en sortie « production » ;
 - **`scene`** (`t3dd_scene`, couche 1), le document de scène : **module au choix, actif par
   défaut**, hôtes `editor`, `tool`, `game` et `server` (tour d'accord final, point 11 ; `server`
-  depuis DEC-136 : un serveur dédié charge ses niveaux, `scene.md` §3.2),
-  comme le mainteneur l'a décidé (question 1 de `scene.md`, DEC-108). Un serveur ou
+  depuis DEC-136 : un serveur dédié charge ses niveaux, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.2),
+  comme le mainteneur l'a décidé (question 1 de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, DEC-108). Un serveur ou
   un jeu qui ne charge que des données cuites (P4) peut s'en passer. Le domaine de commandes
   `scene` lui appartient ; l'historique d'annulation générique (`history.*`) reste au socle,
   dans `t3dd_command`.
 
-**Un module présent en développement et absent du jeu livré** (`scene.md`, attente 3 ; la
+**Un module présent en développement et absent du jeu livré** (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`, attente 3 ; la
 conception revient à ce design, la commande de préparation d'un jeu livré à
-`application-native.md` en P7). Le mainteneur a retenu une marque par module, posée par
+`docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md` en P7). Le mainteneur a retenu une marque par module, posée par
 commande (DEC-108, question 9 du §13). Elle sert aussi les **deux sorties d'un jeu livré**,
-« test » et « production » (DEC-113, `commandes.md` §3.2.3) : en « test », le pilotage
+« test » et « production » (DEC-113, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` §3.2.3) : en « test », le pilotage
 (`link`) est présent, éteint au lancement, avec les explications des commandes ; en
 « production », il est retiré avec elles, pour que le jeu reste léger.
 
@@ -116,7 +116,7 @@ manifeste, `default-only-in` (§3.6, point 1) ; `link` y écrit `test`. `project
 | le manifeste du jeu | `project.module.add {"name": "scene", "only_in": "development"}` écrit la dépendance en `optional = true` et l'ajoute à l'option `t3dd-development` ; `only_in: "test"` l'ajoute à `t3dd-test` ; `project.module.set {"name", "only_in"}` fait passer un module déjà pris d'une marque à l'autre |
 | la liste générée | `project.module.generate` écrit l'entrée de ce module sous `#[cfg(feature = "t3dd-development")]` ou `#[cfg(feature = "t3dd-test")]` ; l'annuaire, lui, le nomme toujours (une commande `scene.*` dans un jeu livré répond « module absent », pas « commande inconnue ») |
 | la preuve | `project.module.check_presence` sur le binaire livré : il lit dans le binaire la marque de construction (§3.6 : modules présents et options avec lesquelles il a été construit), puis le graphe résolu pour ces options ; un module marqué est absent **sans** son option, présent avec ; la réponse dit aussi si les **textes des commandes** sont présents ou absents (ligne suivante) |
-| ce qui n'est pas un module : les explications des commandes | `commandes.md` (§3.2.3) les rattache à **`t3dd-test`** : cette option du jeu active l'option `descriptions` de `t3dd_reflect`. Elles sont donc présentes en développement et en sortie « test », absentes en sortie « production » ; la marque de construction le porte, et `project.module.check_presence` le rend (« textes : présents » ou « absents ») |
+| ce qui n'est pas un module : les explications des commandes | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` (§3.2.3) les rattache à **`t3dd-test`** : cette option du jeu active l'option `descriptions` de `t3dd_reflect`. Elles sont donc présentes en développement et en sortie « test », absentes en sortie « production » ; la marque de construction le porte, et `project.module.check_presence` le rend (« textes : présents » ou « absents ») |
 | le jeu livré | la sortie « production » n'est jamais construite avec l'une des deux options, la sortie « test » seulement avec `t3dd-test` (P7) ; la règle DEC-099, précisée par DEC-117, tient : les deux options compilent sur les trois systèmes, aucune n'est propre à une plateforme |
 | `crate-graph` et `project.module.check` | refusent qu'un module marqué `development` soit requis (`requires`) par un module marqué `test` ou `all`, et qu'un module marqué `test` soit requis par un module marqué `all` |
 
@@ -162,31 +162,31 @@ défaut, sauf amendement de ce design.
 
 | Pris par défaut dans un nouveau projet (hôte « jeu ») | Design qui pose `active-by-default = true` | Chantier |
 |--------------------------------------------------------|---------------------------------------------|:---:|
-| document de scène (`scene`) | `scene.md` | P1 |
-| pilotage par un outil (`link`), marque `test` (§3.2 ci-dessus) | `commandes.md` | P1 |
-| fenêtre, entrées, présentation : les modules `window`, `input` et `present` | `presentation.md` | P2 |
-| outils de faible latence des fabricants (`vendor_latency`), chargés par le pilote, jamais liés (DEC-154, DEC-156) ; l'outil du fabricant quand le pilote l'offre, notre pilote de rythme sinon (DEC-251, question 2 de `presentation.md`) | `presentation.md` | P2 |
-| carte graphique et son backend de la plateforme | `gpu.md` | P2 |
-| répartiteur entre processeur et carte graphique (`offload`) | `gpu.md` | P2 |
-| shaders | `shaders-et-pipelines.md` | P2 |
-| rendu et géométrie | `renderer.md` | P3 |
-| matériaux et éclairage | `eclairage.md` | P3 |
-| mise à l'échelle de l'image | `upscaling.md` | P3 |
-| niveaux de rendu | `niveaux-de-rendu.md` | P3 |
-| ombres | `ombres.md` | P3c |
-| ciel | `ciel-et-atmosphere.md` | P3c |
-| image finale | `image-finale.md` | P3c |
-| entrées (`input`) : dans « fenêtre, entrées, présentation » ci-dessus, nom fixé à la troisième passe | `presentation.md` | P2 |
-| interface des jeux : `ui`, avec `ui_text` (la pile de texte) et `ui_access` (l'accessibilité, dont l'arbre n'est construit que quand une technologie d'assistance se connecte), troisième passe (DEC-192, §3.16) | `interface-de-jeu.md` | P3b |
-| assets, lecture des fichiers, chargement progressif | `assets.md`, `io-et-streaming.md` | P4 |
-| physique | `physique.md` | P5 |
-| animation | `animation.md` | P6b |
-| son | `audio.md` | P6b |
-| code de jeu | `code-de-jeu.md` | P7 |
+| document de scène (`scene`) | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | P1 |
+| pilotage par un outil (`link`), marque `test` (§3.2 ci-dessus) | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | P1 |
+| fenêtre, entrées, présentation : les modules `window`, `input` et `present` | `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` | P2 |
+| outils de faible latence des fabricants (`vendor_latency`), chargés par le pilote, jamais liés (DEC-154, DEC-156) ; l'outil du fabricant quand le pilote l'offre, notre pilote de rythme sinon (DEC-251, question 2 de `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`) | `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` | P2 |
+| carte graphique et son backend de la plateforme | `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | P2 |
+| répartiteur entre processeur et carte graphique (`offload`) | `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | P2 |
+| shaders | `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` | P2 |
+| rendu et géométrie | `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` | P3 |
+| matériaux et éclairage | `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md` | P3 |
+| mise à l'échelle de l'image | `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md` | P3 |
+| niveaux de rendu | `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md` | P3 |
+| ombres | `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` | P3c |
+| ciel | `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md` | P3c |
+| image finale | `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/015-image-finale-exposition-tonalite-et-sortie.md` | P3c |
+| entrées (`input`) : dans « fenêtre, entrées, présentation » ci-dessus, nom fixé à la troisième passe | `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` | P2 |
+| interface des jeux : `ui`, avec `ui_text` (la pile de texte) et `ui_access` (l'accessibilité, dont l'arbre n'est construit que quand une technologie d'assistance se connecte), troisième passe (DEC-192, §3.16) | `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md` | P3b |
+| assets, lecture des fichiers, chargement progressif | `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md`, `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md` | P4 |
+| physique | `docs/specs/P5-physique/027-physique/009-physique-sommaire-et-validation.md` | P5 |
+| animation | `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-animation-sommaire-et-validation.md` | P6b |
+| son | `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/010-audio-sommaire-et-validation.md` | P6b |
+| code de jeu | `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/006-code-de-jeu-sommaire-et-validation.md` | P7 |
 | **caméra de base** (`camera`) et **sauvegarde** (`save`), troisième passe (DEC-205) ; les entrées sont dans « fenêtre, entrées, présentation » | `mecaniques-de-jeu.md` | P7 |
 | **effets visuels** : `effects` (la simulation) et `effects_render` (leur rendu), troisième passe (DEC-202, T-EFX-27) ; hôtes `game` et `editor`, **jamais `server`** : le serveur dédié n'en embarque aucun | designs des effets (P6b) | P6b |
-| **lumière indirecte** (module de `t3dd_gi`) | `illumination-globale.md` | P10 |
-| **réseau** (`net`) (DEC-136, DEC-147, §3.12) ; `server` (P9b) n'y est pas ; `project.module.suggest` conseille de retirer `net` à un jeu qui ne s'en sert pas | `reseau.md` | P9 |
+| **lumière indirecte** (module de `t3dd_gi`) | `docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md` | P10 |
+| **réseau** (`net`) (DEC-136, DEC-147, §3.12) ; `server` (P9b) n'y est pas ; `project.module.suggest` conseille de retirer `net` à un jeu qui ne s'en sert pas | `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md` | P9 |
 | **navigation** (`nav`) et **personnages non joueurs** (`npc`), seconde passe : l'étude `etude-pnj-navigation.md` (§8) les met dans un nouveau projet ; un jeu sans personnage les retire, et `project.module.suggest` le lui dit | designs de P6d (DEC-170) | P6d |
 
 **Modules au choix connus, hors du jeu par défaut** (seconde passe, 2026-11-18). Ces modules
@@ -194,15 +194,15 @@ n'existent pas encore ; leur nom est réservé dans l'annuaire dès qu'une crate
 leur design pose `active-by-default = false`. Les noms sont des identifiants du code, donc en
 anglais (`07-conventions-rust.md`) ; les études les écrivaient en français (`pnj`, `foule`,
 `pnj-langage`), la correspondance est dans la colonne de gauche. Ils sont **alignés sur les domaines
-réservés** par `commandes.md` (accord de la seconde passe ; `commandes.md` §9.3 s'aligne sur cette
+réservés** par `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (accord de la seconde passe ; `commandes.md` §9.3 s'aligne sur cette
 liste, mot pour mot) : `anim` (l'animation), `audio` (le son), `npc`, `nav`, `crowd`, `debug` (avec
 `inspect`, `trace`, `replay`), `console`, `render` (le rendu), `net` (le réseau), `ui` (l'interface des
 jeux), `effects` (les effets visuels), `input` (les entrées), `water` (l'eau), `traffic` (la
 circulation), `editor` (l'éditeur, hôte `editor` seulement) ; un module porte le nom de son domaine
-(les six derniers ajoutés à la troisième passe, §3.16 ; `commandes.md` les reprend). **Une exception,
+(les six derniers ajoutés à la troisième passe, §3.16 ; `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` les reprend). **Une exception,
 la cession** : le domaine `world` reste **au socle** ; le module `world` (les grands mondes) ne prend que
 les sous-domaines que le socle lui cède, `world.cell`, `world.source`, `world.layer`, `world.seed` et
-`world.delta`, par la table `CEDED_SUBDOMAINS` de `commandes.md` §3.18.1 ; un autre sous-domaine de
+`world.delta`, par la table `CEDED_SUBDOMAINS` de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md` §3.18.1 ; un autre sous-domaine de
 `world` qu'un module voudrait prendre est refusé.
 
 | Module (nom de l'étude) | Pourquoi hors du défaut | Marque par défaut à la prise | Chantier |
@@ -237,7 +237,7 @@ DEC-112).
 
 **La lumière indirecte, d'ici P10.** Son module n'existe qu'en P10 ; d'ici là, aucune crate
 ne porte encore `active-by-default` pour elle, et c'est **la ligne de la table ci-dessus qui
-la nomme** dans la liste par défaut. Son design, `illumination-globale.md`, pose
+la nomme** dans la liste par défaut. Son design, `docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md`, pose
 `active-by-default = true` et dit le coût du module éteint et son poids (DEC-112). Un projet
 créé avant l'arrivée d'un module de la table ne peut pas le prendre (il n'y a pas de crate à
 dépendre) : `project.module.suggest` le signale ensuite, comme « pris par défaut dans un

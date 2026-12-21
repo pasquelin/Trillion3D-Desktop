@@ -106,7 +106,7 @@ tranchées aussi (DEC-224, au début du §13) : **il ne reste aucune question au
 
 9. **Un module présent pendant le développement, absent du jeu livré** (par exemple le
    document de scène, si un jeu livré ne charge que des données préparées : question 1 de
-   `scene.md`). *Pour l'auteur d'un jeu* : il marque un module « seulement en
+   `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`). *Pour l'auteur d'un jeu* : il marque un module « seulement en
    développement » d'une commande ; le jeu qu'il livre ne le contient pas, et le moteur le
    prouve. (a) **recommandé** : une marque par module dans le projet, que l'outil applique
    à chaque build (§3.2) ; (b) pas de module « seulement en développement » : un module

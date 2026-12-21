@@ -14,7 +14,7 @@ une autre base de code).
 
 | Composition | Hôte (`HostKind`) | Modules | Ce qui n'y est pas |
 |-------------|-------------------|---------|--------------------|
-| **jeu solo** | `Game` | les modules choisis par le projet, **sans** `net` (P9) ni `server` (P9b) | rien du multijoueur : ni les options `rollback`, `paired-tracks`, `replication` des crates du socle (`commandes.md` §3.16, `ecs.md` §3.17, `frame.md` §3.15), ni transport ; un seul monde, qui fait foi |
+| **jeu solo** | `Game` | les modules choisis par le projet, **sans** `net` (P9) ni `server` (P9b) | rien du multijoueur : ni les options `rollback`, `paired-tracks`, `replication` des crates du socle (`commandes.md` §3.16, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15), ni transport ; un seul monde, qui fait foi |
 | **jeu en réseau** (rejoindre une partie, en héberger une) | `Game` | les mêmes, plus `net`, qui active ces trois options | — |
 | **serveur dédié** (P9b) | `Server` | les seuls modules dont les métadonnées nomment l'hôte `server` (`hosts`, §3.6), plus `net` et `server` | fenêtre, entrées, carte graphique, rendu, son, interface du jeu : leurs modules ne nomment pas `server` |
 
@@ -38,13 +38,13 @@ comme la lumière indirecte d'ici P10.
 le projet ou par la ligne de commande `--role`). Le rôle décide des pistes que la façade crée ;
 il ne change pas le code du jeu. Les noms disent ce que fait la machine du joueur ; ils
 remplacent ceux du métier (« listen », « dedicated », « bot »), moins clairs pour l'auteur, et ne
-reprennent ni les rôles des pistes (`frame.md` §3.15) ni les origines d'une action
+reprennent ni les rôles des pistes (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15) ni les origines d'une action
 (`commandes.md` §3.16) :
 
 | Rôle | Pistes au démarrage | Il faut | Sans ce qu'il faut |
 |------|---------------------|---------|--------------------|
 | `solo` (défaut) | une piste `authority` | un programme `Game` ou `Editor` (amendement 32) | `engine.role_needs_host {host: "game"}` dans un programme `Server` ou `Tool` |
-| `local_pair` | une `authority` et un `mirror`, appariés (`frame.md` §3.15) : le test local à plusieurs, la preuve de l'accord | l'option `paired-tracks` | démarrage refusé : `engine.role_needs_option {option}` |
+| `local_pair` | une `authority` et un `mirror`, appariés (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15) : le test local à plusieurs, la preuve de l'accord | l'option `paired-tracks` | démarrage refusé : `engine.role_needs_option {option}` |
 | `host` (le joueur héberge) | une paire, plus un transport ouvert aux autres joueurs ; DEC-168 : deux ordinateurs jouent ainsi ensemble sans serveur externe, en réseau local ou en connexion directe | le module `net` (P9), qui prend `paired-tracks` : l'option sert donc aussi un jeu livré qui héberge, pas seulement le test | `engine.role_needs_module {module: "net"}`, avec la commande qui l'ajoute |
 | `join` (le joueur rejoint une partie distante) | une piste `predicting`, son autorité est distante | `net` (P9) | idem |
 | `server` | une piste `authority` par canal, aucun étage de sortie | un programme construit pour l'hôte `Server`, avec `net` et `server` (P9b) | `engine.role_needs_host {host: "server"}` dans un autre programme |
@@ -59,8 +59,8 @@ toujours en `Headless` et n'admet que le rôle `server` ; un programme `Game` la
 **Comment la façade crée les pistes d'un rôle, sans dépendre des options.** Pour tout rôle qui
 joue sur la machine (`solo`, `local_pair`, `host`), la façade crée d'abord la piste principale
 **comme en solo** : la première piste créée, donc la même `WorldSeed` (tirée de la graine de
-session et du rang de création, `ecs.md` §3.17) qu'un monde solo de la même session — l'égalité de
-`solo_matches_paired` (`frame.md` §12) en dépend. Pour `local_pair`, la piste est créée en pause ;
+session et du rang de création, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17) qu'un monde solo de la même session — l'égalité de
+`solo_matches_paired` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §12) en dépend. Pour `local_pair`, la piste est créée en pause ;
 la façade envoie alors, avant de lancer le conducteur, la commande `frame.pairing.create` (par son
 nom, au registre), qui s'exécute au nœud S2 de la première frontière de cette piste : elle lui
 adjoint un miroir neuf (rang 1, qui reçoit la graine de l'autorité) et fait du miroir la piste
@@ -77,11 +77,11 @@ le monde qui fait foi corrige les clients, qui n'ont donc pas à calculer au bit
 
 | Usage | `math.deterministic` exigé ? | Pourquoi |
 |-------|:---:|----------|
-| jeu solo, serveur qui fait foi et ses clients (le défaut) | non | la correction rattrape les écarts (`frame.md` §3.15) |
-| rejeu, tests, accord solo contre pistes appariées, sur **le même binaire et la même plateforme** | non | la même suite d'opérations donne le même résultat sur la même cible (`frame.md` §3.11) |
+| jeu solo, serveur qui fait foi et ses clients (le défaut) | non | la correction rattrape les écarts (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15) |
+| rejeu, tests, accord solo contre pistes appariées, sur **le même binaire et la même plateforme** | non | la même suite d'opérations donne le même résultat sur la même cible (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.11) |
 | rejouer sur une autre architecture une partie enregistrée ailleurs (un rapport de bug d'un joueur, x86-64, rejoué sur un Mac) | **oui** | sinon les fonctions transcendantes et la fusion multiplication-addition diffèrent au dernier bit |
 | jeu entre pairs sans serveur qui fait foi (marche liée ou retour en arrière entre pairs : combat, stratégie), si un projet le choisit (P9) | **oui** | chacun calcule la vérité ; un bit d'écart est une partie différente |
-| comparer au bit près, entre deux architectures, les empreintes d'un client et du serveur (`ecs.md` §3.17) | **oui** | sans l'option, P9 compare avec une tolérance, ou seulement sur la même famille de machines |
+| comparer au bit près, entre deux architectures, les empreintes d'un client et du serveur (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17) | **oui** | sans l'option, P9 compare avec une tolérance, ou seulement sur la même famille de machines |
 
 Ce que l'option **garantit**, pour tout ce qui passe par `t3dd_math` : les fonctions
 transcendantes (sinus, cosinus, tangente, arc sinus, arc cosinus, arc tangente et `atan2`,
@@ -112,12 +112,12 @@ séries (lecture du texte, comme `dev.math_api.check`). **Ce qui le prouve** : u
 à des valeurs figées dans le dépôt les résultats d'un jeu d'entrées choisies (bornes,
 sous-normaux, grands arguments des fonctions trigonométriques), au bit près ; la CI le joue sur les
 trois systèmes, donc en x86-64 et en aarch64. wasm32 est conçu sans être prouvé en P1 : le même
-test entre dans la sortie web à P8b (`export-web.md`). Ce qu'elle **ne garantit pas** : l'ordre
-d'une réduction écrite par le jeu (une somme sur des lignes passe par `ReduceInOrder` d'`ecs.md`
+test entre dans la sortie web à P8b (`docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md`). Ce qu'elle **ne garantit pas** : l'ordre
+d'une réduction écrite par le jeu (une somme sur des lignes passe par `ReduceInOrder` d'`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
 §3.8, qui la fixe) ; le parcours d'une table de hachage (aucune donnée du monde ne se calcule en
 parcourant une `FastMap`, ce que la relecture vérifie) ; les bibliothèques tierces (la physique,
 P5, dit ce que Jolt garantit) ; la carte graphique. Les empreintes ramènent toujours les NaN à un
-seul motif (`ecs.md` §3.17), avec ou sans l'option. Son coût se mesure par `bench/maths-enveloppe`
+seul motif (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17), avec ou sans l'option. Son coût se mesure par `bench/maths-enveloppe`
 avec l'option allumée `[à mesurer : bench/maths-enveloppe, option deterministic]`.
 
 **Des joueurs, et plusieurs mondes, dès le socle.** `PlayerId` (32 bits) vit dans `t3dd_base`,
@@ -126,7 +126,7 @@ avec deux valeurs réservées, `PlayerId::WORLD` (une commande envoyée par un s
 (`commandes.md` §3.16). Rien dans le socle ne suppose un seul monde ni un seul joueur : les
 compteurs du processus (`WorldId`, sources d'identifiants) sont des identifiants, jamais un état
 de jeu ; la graine d'un monde se tire de la graine de session et de son rang de création
-(`ecs.md` §3.17), donc la même au rejeu. La fonction à compteur que `Random` emploie (`ecs.md`
+(`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17), donc la même au rejeu. La fonction à compteur que `Random` emploie (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
 §3.17) est une des « suites à graine » de `t3dd_math` (§3.8).
 
 **Le serveur sans fenêtre, dès P1.** Un hôte `Headless` tourne déjà sans fenêtre (`T-PIL-2`),

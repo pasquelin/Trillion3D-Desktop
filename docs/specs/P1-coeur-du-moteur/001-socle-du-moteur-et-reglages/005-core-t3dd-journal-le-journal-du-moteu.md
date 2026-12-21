@@ -4,7 +4,7 @@ Index : [core.md](001-core-sommaire-et-validation.md)
 ### 3.5 `t3dd_journal` : le journal du moteur, sans allocation ni dispute
 
 « Journal du moteur » (`journal.*`) : ce que le moteur dit de lui-même. Le journal **de
-session** des commandes appliquées est celui de `commandes.md` §3.8.2 ; ils ne se
+session** des commandes appliquées est celui de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.8.2 ; ils ne se
 confondent pas.
 
 État de l'art retenu : le formatage différé, côté lecteur (`defmt` pour Rust embarqué :
@@ -125,12 +125,12 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   budget 4 Mio ; 256 threads et 512 Gio → 32 Mio d'anneaux, budget 256 Mio ; la machine de
   référence (12 cœurs, 96 Gio) → environ 1,6 Mio.
 - **Vidage, sans réveil inutile et sans minuteur** (tour d'accord final, point 4). Tant
-  qu'un lot est en vol, le conducteur de `frame.md` regarde, à chaque point de service, si
+  qu'un lot est en vol, le conducteur de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` regarde, à chaque point de service, si
   un anneau est non vide (une lecture atomique par anneau) et ne poste le vidage que s'il y a
   quelque chose : une **tâche à charge fixe de la bande `Service`**, hors du lot de service et
-  sans monde (`frame.md` §3.8, `ordonnanceur.md` §3.12 ; passe de cohérence du 2026-11-19 : la
+  sans monde (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8, `ordonnanceur.md` §3.12 ; passe de cohérence du 2026-11-19 : la
   première écriture la mettait dans le lot, qui part en bande `Frame`). Le conducteur **dort entre chaque pas**
-  (`frame.md` §3.10) : la condition du réveil par l'écrivain n'est donc pas « le conducteur
+  (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10) : la condition du réveil par l'écrivain n'est donc pas « le conducteur
   dort », qui réveillerait jusqu'à une fois par pas et par thread, mais **« la boucle est au
   repos »** (plus aucun lot en vol). Le conducteur pose une valeur atomique **« réveil
   armé »** quand il entre au repos, et la retire quand il relance un lot. L'écrivain :
@@ -147,14 +147,14 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   repos**. **Ce qui porte le réveil à la couche 0** : le journal (couche 0) ne dépend pas de
   `t3dd_frame`. Il garde lui-même la valeur « réveil armé » (une valeur atomique alignée, à
   lui) et un `std::task::Waker`, type de la bibliothèque standard, posé par chaque hôte qui se lance et retiré à son arrêt (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 205) ; la première fois au démarrage
-  par la façade (`hold_idle_waker` à la première étape, puis `IdleWakerHold::set_waker`), qui le construit depuis le `WakeHandle` de `frame.md`. Le
+  par la façade (`hold_idle_waker` à la première étape, puis `IdleWakerHold::set_waker`), qui le construit depuis le `WakeHandle` de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`. Le
   conducteur arme et désarme par les crochets de service que la façade implémente
   (`ServiceHooks`, §3.7, étape 8), qui appellent `arm_idle_wake` et `disarm_idle_wake` du
   journal. Le service fusionne
   les anneaux par instant dans l'**historique**, un `SequencedRing` où chaque enregistrement
   reçoit un numéro croissant **quand le service le range** : `journal.read` lit après un
   numéro, depuis n'importe quel thread, sans verrou partagé avec la frame.
-- **Le sujet `journal.record`** (`commandes.md`) : un crochet **appelé par le service**,
+- **Le sujet `journal.record`** (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) : un crochet **appelé par le service**,
   après qu'il a numéroté et rangé un enregistrement, émet le sujet `journal.record` et, quand
   un anneau d'écrivain a perdu des enregistrements, un trou (combien, quel thread, quels
   niveaux). Il ne copie vers l'anneau d'événements que si un abonné existe (un compteur
@@ -165,7 +165,7 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
 - Les canaux se déclarent par module à l'étape `declare`, avec leur niveau par défaut
   (réglage). Le journal des bibliothèques tierces (`log`) s'y raccorde quand une dépendance
   l'émet (P2 : fenêtrage) ; ce raccord est un chemin froid.
-- **Un sujet facultatif** (seconde passe, DEC-144, étude `etude-debug.md` §4 point 2). Un
+- **Un sujet facultatif** (seconde passe, DEC-144, étude `docs/specs/P8-editeur-complet-export-web-et-ia/365-outils-de-debogage/002-etude-debug-ce-que-le-mainteneur-a-decide-et-l.md` §4 point 2). Un
   enregistrement peut nommer l'objet dont il parle et le pas où il est écrit :
   `journal!(warn, "ai", subject = entity, tick = tick, "target lost")`. Le sujet tient dans les
   arguments (un handle et un `TickIndex`, deux des douze places) et un bit
@@ -191,7 +191,7 @@ dépend des modules qu'il choisit, et qui les passe à la façade.**
    [package.metadata.t3dd]
    chantier = "P3c"
    couche = 3
-   design = "docs/design/ciel-et-atmosphere.md"
+   design = "docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md"
    kind = "module"                     # "socle" pour le socle, "tool" pour un outil
    public-deps = ["t3dd_math"]         # EX-2, contrôlé par crate-graph
 
@@ -256,10 +256,10 @@ dépend des modules qu'il choisit, et qui les passe à la façade.**
 
 **Quel programme génère et vérifie la liste.** L'outil `t3dd` (`commandes.md` §3.1), par ses
 commandes `project.module.*`, parce qu'un vrai jeu vit hors du dépôt du moteur et n'a pas
-`cargo xtask`. L'outil existe dès P1 (`t3dd_cli`, `commandes.md`) : en P1 il sert
+`cargo xtask`. L'outil existe dès P1 (`t3dd_cli`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`) : en P1 il sert
 l'exemple `p1-simulation`, et `tools/check.sh` lance `t3dd project.module.check` et
 `t3dd project.module.check_presence` sur lui (étape ajoutée par le lot d'outillage LT, §14) ; en P7, la commande de build d'un jeu
-(`application-native.md`) appelle la vérification avant chaque build. La logique de ces
+(`docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/025-jeu-livre-sommaire-et-validation.md`) appelle la vérification avant chaque build. La logique de ces
 commandes vit dans une crate d'outil, `t3dd_project` (couche 5, `kind = "tool"`, jamais dans
 un hôte), que ce design demande (§3.1) et que l'outil `t3dd` lie. `cargo xtask` ne garde que
 `dev.*`.
@@ -278,7 +278,7 @@ pas le voir : il ne connaît que ce qu'on lui passe.
 
 **L'annuaire des modules du moteur** (`commandes.md` §3.2 et §13). Pour répondre « module
 absent » sans lier le module, tout exécutable porte l'annuaire de **tous** les modules du
-moteur : `&'static [KnownModule]`, chaque entrée `{ name, extra_domains, hosts }` (les hôtes depuis DEC-136 : une scène chargée sur un serveur sait qu'un module de rendu y manque par construction, `scene.md` §3.18). C'est le **seul nom** de l'annuaire, dans tous les designs (pas de second type qui l'envelopperait). `KnownModule`, `HostSet`, `HostKind` et `HostProfile` sont des **formes de donnée sans comportement**, rangées dans `t3dd_base` à côté de `ModuleName` (passe de cohérence du 2026-11-19, §4) : `t3dd_command` et `t3dd_settings`, que `t3dd_module` nomme, les reçoivent ainsi sans dépendre de `t3dd_module` ni de la façade. C'est une **donnée**, pas une
+moteur : `&'static [KnownModule]`, chaque entrée `{ name, extra_domains, hosts }` (les hôtes depuis DEC-136 : une scène chargée sur un serveur sait qu'un module de rendu y manque par construction, `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §3.18). C'est le **seul nom** de l'annuaire, dans tous les designs (pas de second type qui l'envelopperait). `KnownModule`, `HostSet`, `HostKind` et `HostProfile` sont des **formes de donnée sans comportement**, rangées dans `t3dd_base` à côté de `ModuleName` (passe de cohérence du 2026-11-19, §4) : `t3dd_command` et `t3dd_settings`, que `t3dd_module` nomme, les reçoivent ainsi sans dépendre de `t3dd_module` ni de la façade. C'est une **donnée**, pas une
 dépendance : `project.module.export_catalog` la tire des métadonnées de toutes les crates
 `kind = "module"` du dépôt du moteur dans un **catalogue des modules** versionné
 (`t3dd.modules.v1`, qui porte aussi, pour les outils et la fenêtre des modules de

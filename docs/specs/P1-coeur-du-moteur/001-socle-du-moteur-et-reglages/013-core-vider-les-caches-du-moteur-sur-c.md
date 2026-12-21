@@ -38,7 +38,7 @@ threads, ni message aux abonnés).
     numéro de demande (`trim_requested_epoch`, une valeur atomique) ; chaque worker le lit
     une fois par étape, à sa remise à zéro, et ramène alors son arène à son plus haut niveau
     récent (`WorkerArena::end_stage`) ;
-  - les **`FrameBuffer`** des emplacements de frame appartiennent à `frame.md`, qui les
+  - les **`FrameBuffer`** des emplacements de frame appartiennent à `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, qui les
     traite à son étape `trim`.
   Ce qui est ainsi libéré retourne à l'allocateur global. **Qu'il le rende au système n'est
   pas acquis** : mesuré (`prep-memoire` A5, §12), mimalloc 3 n'a rendu **rien** d'un Gio
@@ -50,7 +50,7 @@ threads, ni message aux abonnés).
   question 11 du §13. Les
   `trim` des modules passent dans le nœud exclusif de S5, module après module (§3.7) ; ce
   qu'un module garde **dans le monde** est vidé côté monde : les magasins dans les nœuds parallèles
-  de S5, un par magasin (`trim_nodes(world)`, `ecs.md`), le reste par `World::trim` au début du
+  de S5, un par magasin (`trim_nodes(world)`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`), le reste par `World::trim` au début du
   nœud exclusif de S5.
 - **Qui le déclenche.** La commande `memory.trim` (portée : arènes, pools, tampons,
   tout) ; la pression du système quand elle atteint le niveau réglé ; jamais une opération
@@ -135,7 +135,7 @@ threads, ni message aux abonnés).
     réponse le dit avec sa raison. La lire demande `task_info` du noyau (un appel C, donc une
     crate-frontière) ou `libproc`, écartée pour son coût de build (§10). Elle diffère du
     résident quand la mémoire est rendue en « réutilisable » (CL-3). Ce qui lèverait la
-    limite : la crate-frontière des appels au système de macOS, si `ordonnanceur.md` en
+    limite : la crate-frontière des appels au système de macOS, si `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` en
     demande une (la lecture s'y ajouterait par amendement), ou une bibliothèque sûre sans
     `bindgen`. **Ce que l'écart pèse, mesuré** (`prep-memoire` A5) : tout ce qui est rendu.
     Une mémoire rendue en « réutilisable » quitte l'empreinte et reste résidente : snmalloc a
@@ -239,7 +239,7 @@ deux versions (recommandation de la fiche, retenue).
 **Les gros blocs d'octets rendus au système, sans `unsafe` (T-CPU-9, MUST).** Mesuré, mimalloc 3
 ne rend rien tant qu'aucune page ne se libère (§6.4, question 11). Pour les gros tampons faits de
 **types simples** (des octets ou des types `bytemuck::Pod` : les voies de publication de
-`frame.md`, l'historique du journal, les tampons de copie), un `DirectBuffer<T>` prend sa mémoire
+`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, l'historique du journal, les tampons de copie), un `DirectBuffer<T>` prend sa mémoire
 directement au système, par une mémoire anonyme de `memmap2` (`MmapMut::map_anon`, fonction sûre,
 lue sur docs.rs, version 0.9.12, le 2026-11-18), et la vue typée par `bytemuck` (sûre parce que `T`
 est `Pod`). Il la **rend au système à sa destruction** ou à l'étape `trim` de son propriétaire : un
