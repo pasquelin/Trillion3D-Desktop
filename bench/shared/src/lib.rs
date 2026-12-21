@@ -1106,6 +1106,25 @@ pub fn whole_setting(name: &str, default: u64, least: u64) -> Result<u64, Stop> 
     whole_setting_in(&setting_text, name, default, least)
 }
 
+/// The text `text` given to the setting `name`, trimmed; an empty text refused: the one refusal
+/// of an empty text setting.
+pub fn filled_text<'t>(name: &str, text: &'t str) -> Result<&'t str, Stop> {
+    let text = text.trim();
+    if text.is_empty() {
+        Err(Stop::Usage(format!("{name} is empty")))
+    } else {
+        Ok(text)
+    }
+}
+
+/// A text setting, `default` when unset; an empty text refused ([`filled_text`]).
+pub fn text_setting(name: &str, default: &str) -> Result<String, Stop> {
+    match setting_text(name)? {
+        None => Ok(default.to_owned()),
+        Some(text) => filled_text(name, &text).map(str::to_owned),
+    }
+}
+
 /// A whole-number setting whose default depends on the mode: `measure` for a measure,
 /// `in_trial` for a trial (`--trial`); at least `least`.
 pub fn mode_setting(
@@ -3651,6 +3670,12 @@ fn start(program: &str, command: &mut Command) -> Result<Child, String> {
         .map_err(|e| format!("{program}: {e}"))
 }
 
+/// What `command` prints, then what it writes on its error output though it succeeds, both
+/// trimmed; its error, when it cannot run or fails: [`output_of`] when the error output counts.
+pub fn outputs_of(program: &str, command: &mut Command) -> Result<(String, String), String> {
+    collect_with_errors(program, start(program, command))
+}
+
 /// What a started `program` prints, trimmed; its error, when it cannot run or fails.
 fn collect(program: &str, child: Result<Child, String>) -> Result<String, String> {
     collect_with_errors(program, child).map(|(printed, _)| printed)
@@ -4603,6 +4628,28 @@ pub(crate) fn describes(described: &Value, expected: &Value) -> bool {
 mod tests {
     use super::*;
     use crate::test_support::TestFolder;
+
+    /// A text setting is kept trimmed; an empty or blank text is refused, its variable named.
+    #[test]
+    fn an_empty_text_setting_is_refused() {
+        assert_eq!(filled_text("X", " slangc ").ok(), Some("slangc"));
+        for empty in ["", "  "] {
+            assert!(matches!(filled_text("X", empty), Err(Stop::Usage(m)) if m == "X is empty"));
+        }
+    }
+
+    /// Both outputs of a program are read, the error output of a success kept apart.
+    #[cfg(unix)]
+    #[test]
+    fn both_outputs_of_a_success_are_read() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo printed; echo said >&2"]);
+        let outputs = outputs_of("sh", &mut command);
+        assert_eq!(
+            outputs.ok(),
+            Some(("printed".to_owned(), "said".to_owned()))
+        );
+    }
 
     /// Each reader of a list of numbers keeps from the name of the whole result a list shorter than
     /// its default. The variables read from the environment are those Cargo sets for every test: the

@@ -33,7 +33,18 @@ pub struct Chain {
     pub route: Route,
     /// What it is, in words.
     pub said: &'static str,
+    /// Why it writes no function of tile, read by hand on the machine of measure on 2026-12-21;
+    /// the result writes it when the AIR of the probe `tile` holds no imageblock argument.
+    pub no_tile_function: &'static str,
 }
+
+/// Why `slangc` 2026.24 writes no function of tile, whatever its target: the language has no
+/// stage of tile and no type of imageblock, and the read of the tile is refused outside a
+/// fragment.
+const SLANG_NO_TILE_FUNCTION: &str = "slangc 2026.24 knows no stage of tile (slangc -h stage) \
+     and no type of imageblock, and refuses the read of the tile outside a fragment (error \
+     E36107): a Slang source cannot write a function of tile, and the probe compiles as a \
+     compute kernel whose pixels stay in the memory of its group";
 
 /// Fixed (structure): the chains whose tools are admitted, numbered and ordered as the spec
 /// numbers them (§3.3 of the spec of the shaders).
@@ -43,12 +54,14 @@ pub const CHAINS: [Chain; 3] = [
         number: 1,
         route: Route::Library,
         said: "Slang to a library of Metal by slangc alone (-target metallib)",
+        no_tile_function: SLANG_NO_TILE_FUNCTION,
     },
     Chain {
         name: "slangc-msl-metal",
         number: 2,
         route: Route::Msl,
         said: "Slang to MSL by slangc (-target metal), then the compiler of Metal and metallib",
+        no_tile_function: SLANG_NO_TILE_FUNCTION,
     },
     Chain {
         name: "slangc-spirv-cross-metal",
@@ -56,6 +69,9 @@ pub const CHAINS: [Chain; 3] = [
         route: Route::SpirvCross,
         said: "Slang to SPIR-V by slangc (scalar layout), MSL by SPIRV-Cross for each entry \
                point, then the compiler of Metal and metallib",
+        no_tile_function: "SPIR-V has no execution model of a function of tile, and spirv-cross \
+             1.4.370.0 writes none (spirv-cross --help-msl); slangc 2026.24 writes none either \
+             (no stage of tile, no type of imageblock): the probe compiles as a compute kernel",
     },
 ];
 
@@ -154,6 +170,11 @@ pub fn optimization(name: &str) -> Option<&'static Optimization> {
 /// above): without it the AIR of the chains (2) and (3) carries the marks of strict aliasing
 /// and differs from that of the chain (1).
 const METAL_NO_STRICT_ALIASING: &str = "-fno-strict-aliasing";
+
+/// Fixed (standard): the option of SPIRV-Cross that keeps the binding of each resource as its
+/// index under Metal: the binding convention of the engine (resources 0, samplers 1, push data
+/// 2), which `slangc` keeps by itself (`register(bN)` becomes `[[buffer(N)]]`).
+const MSL_DECORATION_BINDING: &str = "--msl-decoration-binding";
 
 /// What a step runs, as the result names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -286,6 +307,10 @@ pub fn steps(
                         // The read of the tile, as `slangc` gives it to Metal: an input of the
                         // subpass becomes `[[color(n)]]`, not a texture.
                         "--msl-framebuffer-fetch".into(),
+                        // The binding convention of the engine, as `slangc` gives it to Metal:
+                        // the binding of each resource is its index (resources 0, samplers 1,
+                        // push data 2), not an index counted in the order of the resources.
+                        MSL_DECORATION_BINDING.into(),
                         "--entry".into(),
                         entry.name.into(),
                         "--stage".into(),
@@ -331,6 +356,32 @@ mod tests {
     fn the_chains_are_those_of_the_spec() {
         let numbers: Vec<u32> = CHAINS.iter().map(|c| c.number).collect();
         assert_eq!(numbers, [1, 2, 3]);
+    }
+
+    /// The chain (3) keeps the binding convention of the engine: each step of SPIRV-Cross keeps
+    /// the binding of a resource as its index.
+    #[test]
+    fn spirv_cross_keeps_the_binding_convention() {
+        let tools = Tools::default();
+        for probe in &crate::probes::PROBES {
+            let steps = steps(
+                &tools,
+                &CHAINS[2],
+                &VERSIONS[0],
+                &OPTIMIZATIONS[0],
+                probe,
+                Path::new("probe.slang"),
+                Path::new("work"),
+            );
+            let crosses: Vec<&Step> = steps
+                .iter()
+                .filter(|s| s.tool == Tool::SpirvCross)
+                .collect();
+            assert_eq!(crosses.len(), probe.entries.len());
+            for step in crosses {
+                assert!(step.args.iter().any(|a| a == MSL_DECORATION_BINDING));
+            }
+        }
     }
 
     /// Every chain compiles at the same level: each step of `slangc` gets the level of Slang,

@@ -3,7 +3,7 @@
 
 use crate::chains::{CHAINS, OPTIMIZATIONS, VERSIONS};
 use crate::probes::PROBES;
-use bench_runner::{Stop, known_names_in, mode_setting, setting_text, whole_setting};
+use bench_runner::{Stop, known_names_in, mode_setting, setting_text, text_setting, whole_setting};
 use serde_json::{Value, json};
 
 /// The chains compiled, among those of `chains.rs` (all by default).
@@ -70,15 +70,6 @@ pub struct Settings {
     pub spirv_cross: String,
     /// The program that finds the tools of Metal.
     pub xcrun: String,
-}
-
-/// A text setting, `default` when unset; an empty text refused.
-fn text_setting(name: &str, default: &str) -> Result<String, Stop> {
-    match setting_text(name)? {
-        None => Ok(default.to_owned()),
-        Some(text) if text.trim().is_empty() => Err(Stop::Usage(format!("{name} is empty"))),
-        Some(text) => Ok(text),
-    }
 }
 
 /// Reads every setting; `trial` gives the defaults of a trial.

@@ -904,9 +904,8 @@ fn read_setting(
             )?)
         }
         (SettingDefault::Text(d), None) => json!(d),
-        (SettingDefault::Text(_), Some(text)) if !text.trim().is_empty() => json!(text.trim()),
-        (SettingDefault::Text(_), Some(_)) => {
-            return Err(Stop::Usage(format!("{} is empty", s.variable)));
+        (SettingDefault::Text(_), Some(text)) => {
+            json!(bench_runner::filled_text(s.variable, &text)?)
         }
     })
 }

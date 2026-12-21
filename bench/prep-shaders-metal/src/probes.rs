@@ -44,6 +44,8 @@ pub enum Reading {
     Layout,
     /// Whether the fragment reads its target from the memory of the tile (`[[color(0)]]`).
     TileRead,
+    /// Whether the chain writes a function of tile: an entry point with an imageblock argument.
+    TileFunction,
 }
 
 /// One probe.
@@ -70,7 +72,7 @@ pub const SCALAR_SHARED_BYTES: u64 = 7 * FLOAT_BYTES;
 
 /// Fixed (structure): the probes, one per source of `shaders/`, in the order the result writes
 /// them.
-pub const PROBES: [Probe; 5] = [
+pub const PROBES: [Probe; 6] = [
     Probe {
         name: "alu",
         entries: &[Entry {
@@ -94,6 +96,14 @@ pub const PROBES: [Probe; 5] = [
             stage: Stage::Fragment,
         }],
         readings: &[Reading::TileRead],
+    },
+    Probe {
+        name: "tile",
+        entries: &[Entry {
+            name: "tile_main",
+            stage: Stage::Compute,
+        }],
+        readings: &[Reading::TileFunction],
     },
     Probe {
         name: "bindless",
@@ -128,10 +138,26 @@ pub fn probe(name: &str) -> Option<&'static Probe> {
 mod tests {
     use super::*;
 
+    /// Every reading past the instructions has its probe: none is promised and never read.
+    #[test]
+    fn every_reading_has_its_probe() {
+        for reading in [
+            Reading::FunctionConstants,
+            Reading::Layout,
+            Reading::TileRead,
+            Reading::TileFunction,
+        ] {
+            assert!(
+                PROBES.iter().any(|p| p.readings.contains(&reading)),
+                "{reading:?}"
+            );
+        }
+    }
+
     /// Every probe has its source under `shaders/`, and each entry point is in it.
     #[test]
     fn every_probe_has_its_source_and_its_entries() {
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(crate::SHADERS_FOLDER);
         for probe in &PROBES {
             let text = std::fs::read_to_string(folder.join(probe.source_file()));
             assert!(text.is_ok(), "{}: no source", probe.name);

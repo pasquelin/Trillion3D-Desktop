@@ -1,6 +1,6 @@
 //! The reading of the AIR of a library of Metal, as `metal-objdump -d` prints it: its functions
-//! and their instructions, its structures and their bytes, the marks of function constants and
-//! of the read of the tile, and a hash of the code that leaves out what names the file.
+//! and their instructions, its structures and their bytes, the marks of function constants, of
+//! the read of the tile and of a function of tile, and a hash of the code that leaves out what names the file.
 //!
 //! AIR is the intermediate form of Metal (a form of LLVM IR); the driver turns it into the code
 //! of the GPU when the pipeline is made. Its instructions are a measure of the code a chain
@@ -24,6 +24,9 @@ pub struct Air {
     /// Whether an argument of a function is a target read from the tile (`air.render_target` on
     /// an argument).
     pub tile_read: bool,
+    /// Whether an argument of a function is an imageblock (`air.imageblock` on an argument): the
+    /// mark of a function of tile, which reads and writes the pixels of its tile.
+    pub tile_function: bool,
     /// The hash of the code, what names the file left out.
     pub code_hash: u64,
 }
@@ -32,6 +35,8 @@ pub struct Air {
 const FUNCTION_CONSTANTS: &str = "!air.function_constants";
 /// The mark of a target of a fragment.
 const RENDER_TARGET: &str = "!\"air.render_target\"";
+/// The mark of an imageblock, the memory of the tile a function of tile reads and writes.
+const IMAGEBLOCK: &str = "!\"air.imageblock\"";
 /// The head of the metadata of an argument: its index first.
 const ARGUMENT_HEAD: &str = "!{i32 ";
 /// What separates two items of a list of metadata.
@@ -100,10 +105,10 @@ pub fn read(text: &str) -> Air {
         }
         if let Some(at) = line.find(ARGUMENT_HEAD) {
             let tail = &line[at + ARGUMENT_HEAD.len()..];
-            if let Some(comma) = tail.find(ITEM_SEPARATOR)
-                && tail[comma + ITEM_SEPARATOR.len()..].starts_with(RENDER_TARGET)
-            {
-                air.tile_read = true;
+            if let Some(comma) = tail.find(ITEM_SEPARATOR) {
+                let kind = &tail[comma + ITEM_SEPARATOR.len()..];
+                air.tile_read |= kind.starts_with(RENDER_TARGET);
+                air.tile_function |= kind.starts_with(IMAGEBLOCK);
             }
         }
         if line.starts_with("define ") {
@@ -321,6 +326,17 @@ define void @layout_main(<3 x i32> noundef %0, %struct.Shared_natural_0 addrspac
     fn a_function_in_two_modules_counts_both() {
         let twice = format!("{PRINTED}{PRINTED}");
         assert_eq!(read(&twice).functions.get("layout_main"), Some(&4));
+    }
+
+    /// An argument marked as an imageblock makes a function of tile; a read of the target alone
+    /// does not.
+    #[test]
+    fn an_imageblock_argument_is_a_tile_function() {
+        let tile = read(
+            "!18 = !{i32 0, !\"air.imageblock\", !\"implicit\", !\"air.arg_name\", !\"ib\"}\n",
+        );
+        assert!(tile.tile_function);
+        assert!(!read(PRINTED).tile_function);
     }
 
     /// An output target alone is no read of the tile.

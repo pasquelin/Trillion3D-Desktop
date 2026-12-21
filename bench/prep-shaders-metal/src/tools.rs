@@ -5,7 +5,7 @@ use bench_runner::Stop;
 use serde_json::{Value, json};
 use std::env;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Command;
 
 /// The programs of a run, each an absolute path.
 #[derive(Debug, Clone, Default)]
@@ -48,51 +48,19 @@ fn on_the_path(name: &str, setting: &str) -> Result<PathBuf, Stop> {
     std::path::absolute(&found).map_err(|e| Stop::Failed(format!("{setting}: {name}: {e}")))
 }
 
-/// Runs `program` with `args`, its outputs read; a failure to launch or a status other than
-/// success is an error that names the program and the first lines of its error output.
-pub fn output_of(program: &Path, args: &[&str]) -> Result<Output, String> {
-    let output = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("{} does not start: {e}", program.display()))?;
-    if output.status.success() {
-        Ok(output)
-    } else {
-        Err(format!(
-            "{} {}: {}; {}",
-            program.display(),
-            args.join(" "),
-            output.status,
-            first_lines(&output.stderr)
-        ))
-    }
-}
-
-/// Fixed (structure): the lines of an error output a message keeps.
-const KEPT_ERROR_LINES: usize = 6;
-
-/// The first lines of an output, joined, for a message.
-pub fn first_lines(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes)
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .take(KEPT_ERROR_LINES)
-        .collect::<Vec<_>>()
-        .join(" | ")
-}
-
-/// The text of both outputs of `program` with `args`, the standard output first.
-fn both_outputs(program: &Path, args: &[&str]) -> Result<String, Stop> {
-    let output = output_of(program, args).map_err(Stop::Failed)?;
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    Ok(text)
+/// The command that runs `program` with `args`.
+pub fn command(program: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args);
+    command
 }
 
 /// The text of both outputs of `program` with `args`, trimmed; the first line only when `first`.
 fn version_text(program: &Path, args: &[&str], first: bool) -> Result<String, Stop> {
-    let text = both_outputs(program, args)?;
+    let (printed, said) =
+        bench_runner::outputs_of(&program.display().to_string(), &mut command(program, args))
+            .map_err(Stop::Failed)?;
+    let text = format!("{printed}\n{said}");
     let text = text.trim();
     Ok(if first {
         text.lines().next().unwrap_or_default().to_owned()
@@ -103,8 +71,12 @@ fn version_text(program: &Path, args: &[&str], first: bool) -> Result<String, St
 
 /// The tool of Metal `name`, found by `xcrun -f`.
 fn metal_tool(xcrun: &Path, name: &str) -> Result<PathBuf, Stop> {
-    let output = output_of(xcrun, &["-f", name]).map_err(Stop::Failed)?;
-    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let printed = bench_runner::output_of(
+        &xcrun.display().to_string(),
+        &mut command(xcrun, &["-f", name]),
+    )
+    .map_err(Stop::Failed)?;
+    let path = PathBuf::from(printed);
     if path.is_file() {
         Ok(path)
     } else {
@@ -141,19 +113,6 @@ pub fn find(settings: &Settings, spirv_cross: bool) -> Result<Tools, Stop> {
         objdump,
         versions,
     })
-}
-
-/// The stages `slangc` knows (`slangc -h stage`), and whether one of them is a stage of tile.
-pub fn slang_stages(tools: &Tools) -> Result<Value, Stop> {
-    let text = both_outputs(&tools.slangc, &["-h", "stage"])?;
-    let tile_stage = text
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|w| w.eq_ignore_ascii_case("tile"));
-    Ok(json!({
-        "command": "slangc -h stage",
-        "tile_stage": tile_stage,
-        "text": text.split_whitespace().collect::<Vec<_>>().join(" "),
-    }))
 }
 
 #[cfg(test)]

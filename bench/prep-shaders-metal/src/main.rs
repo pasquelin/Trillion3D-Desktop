@@ -32,7 +32,7 @@ use settings::Settings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 use std::time::Instant;
 
 /// The result file of a measure.
@@ -40,7 +40,7 @@ const OUTPUT: &str = bench_runner::result_file!("P3");
 
 /// Fixed (structure): the programs this bench launches, as `ps` names them: one of them
 /// already running stops a measure.
-const PROGRAMS: [&str; 3] = ["slangc", "spirv-cross", "metal"];
+const PROGRAMS: [&str; 4] = ["slangc", "spirv-cross", "metal", "metallib"];
 
 /// The folder of the sources of the probes, in the bench.
 const SHADERS_FOLDER: &str = "shaders";
@@ -126,34 +126,54 @@ struct Record {
 /// The time of the steps of one compilation, in milliseconds: the whole and each tool.
 type Timed = (f64, BTreeMap<Tool, f64>);
 
-/// Compiles `case` in `work`, emptied first: each step launched and timed alone.
-fn compile(tools: &tools::Tools, case: &Case, source: &Path, work: &Path) -> Result<Timed, String> {
-    if work.exists() {
-        fs::remove_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
+/// The folders the result names by their short names, never by a path of the machine: the
+/// sources of the probes ([`SHADERS_FOLDER`]) and the folder of the compilations
+/// ([`WORK_FOLDER`]).
+struct Shown {
+    /// The folder of the sources, as a path of the machine writes it.
+    shaders: String,
+    /// The folder of the compilations, as a path of the machine writes it.
+    work_root: String,
+}
+
+impl Shown {
+    fn new(shaders: &Path, work_root: &Path) -> Self {
+        Self {
+            shaders: shaders.display().to_string(),
+            work_root: work_root.display().to_string(),
+        }
     }
-    fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
+
+    /// `text` with each folder named by its short name.
+    fn text(&self, text: &str) -> String {
+        text.replace(&self.shaders, SHADERS_FOLDER)
+            .replace(&self.work_root, WORK_FOLDER)
+    }
+}
+
+/// Compiles `case` in `work`, emptied first: each step launched and timed alone. A failure names
+/// the step and what it wrote on its error output, the folders by their short names (`shown`).
+fn compile(
+    tools: &tools::Tools,
+    case: &Case,
+    source: &Path,
+    work: &Path,
+    shown: &Shown,
+) -> Result<Timed, String> {
+    if work.exists() {
+        fs::remove_dir_all(work).map_err(|e| shown.text(&format!("{}: {e}", work.display())))?;
+    }
+    fs::create_dir_all(work).map_err(|e| shown.text(&format!("{}: {e}", work.display())))?;
     let mut total = 0.0;
     let mut by_tool: BTreeMap<Tool, f64> = BTreeMap::new();
     for step in case.steps(tools, source, work) {
+        let line = shown.text(&chains::step_line(&step, work));
+        let mut command = Command::new(&step.program);
+        command.args(&step.args).current_dir(work);
         let start = Instant::now();
-        let output = Command::new(&step.program)
-            .args(&step.args)
-            .current_dir(work)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output();
+        let run = bench_runner::output_of(&line, &mut command);
         let elapsed = start.elapsed().as_nanos() as f64 / NANOS_PER_MILLI;
-        let output =
-            output.map_err(|e| format!("{} does not start: {e}", step.program.display()))?;
-        if !output.status.success() {
-            return Err(format!(
-                "{}: {}; {}",
-                chains::step_line(&step, work),
-                output.status,
-                tools::first_lines(&output.stderr)
-            ));
-        }
+        run.map_err(|why| shown.text(&why))?;
         total += elapsed;
         *by_tool.entry(step.tool).or_default() += elapsed;
     }
@@ -167,8 +187,11 @@ fn read_air(
     library: &Path,
 ) -> Result<(Value, u64, u64), String> {
     let library_text = library.to_string_lossy();
-    let output = tools::output_of(&tools.objdump, &["-d", &library_text])?;
-    let air = air::read(&String::from_utf8_lossy(&output.stdout));
+    let printed = bench_runner::output_of(
+        &tools.objdump.display().to_string(),
+        &mut tools::command(&tools.objdump, &["-d", &library_text]),
+    )?;
+    let air = air::read(&printed);
     let mut entries = Map::new();
     let mut entry_total = 0;
     for entry in case.probe.entries {
@@ -189,6 +212,9 @@ fn read_air(
             }
             Reading::TileRead => {
                 read["tile_read"] = json!(air.tile_read);
+            }
+            Reading::TileFunction => {
+                read["tile_function"] = json!(air.tile_function);
             }
             Reading::Layout => {
                 let mut device = Vec::new();
@@ -266,17 +292,6 @@ fn written_case(case: &Case, record: &Record) -> Value {
     })
 }
 
-/// The median and interquartile range of the times of `record`.
-fn median_iqr(record: &Record) -> (f64, f64) {
-    let mut sorted = record.times.clone();
-    sorted.sort_by(f64::total_cmp);
-    if sorted.is_empty() {
-        (f64::NAN, f64::NAN)
-    } else {
-        bench_runner::median_iqr(&sorted)
-    }
-}
-
 /// The comparisons of every two chains on the same version, level and probe: the time by the noise
 /// rule, whether the code of the AIR is the same, the instructions of the entry points.
 /// `spreads` holds the median and interquartile range of each record.
@@ -326,6 +341,7 @@ fn chain_summaries(cases: &[Case], records: &[Record], spreads: &[(f64, f64)]) -
                     .cloned()
                     .unwrap_or(Value::Null)
             };
+            let tile_function = reading("tile_function");
             let medians: Option<f64> = ats.iter().map(|at| {
                 let (median, _) = spreads[*at];
                 median.is_finite().then_some(median)
@@ -343,6 +359,9 @@ fn chain_summaries(cases: &[Case], records: &[Record], spreads: &[(f64, f64)]) -
                 "function_constants": reading("function_constants"),
                 "layout": reading("layout"),
                 "tile_read": reading("tile_read"),
+                "tile_function": tile_function,
+                "tile_function_why_not": (tile_function == Value::Bool(false))
+                    .then_some(chain.no_tile_function),
             })
         })
         .collect()
@@ -360,10 +379,10 @@ fn not_measured_here() -> Vec<Value> {
         ),
         bench_runner::case_not_measured(
             "speed on the GPU of each library",
-            "the spec names the safe interface of t3dd_metal_bridge, which only takes packages \
-             sealed by the key of its build and the binding convention of shader-build-L1; a \
-             preparatory bench links no crate of the engine; the instructions of the AIR and \
-             the identity of its code stand for it here",
+            "measured at line 235 (spec 332), the maintainer's choice of 2026-12-21: once the \
+             engine makes a pipeline, that line measures the speed of each admitted chain on the \
+             GPU and chooses the chain; this bench compares the chains without the GPU and \
+             declares none the winner",
         ),
         bench_runner::case_not_measured(
             "coverage of rust-gpu 0.11.0 (second part of B-GPU-8)",
@@ -415,8 +434,8 @@ impl Bench for PrepShadersMetal {
         let tools = &self.tools;
         let cases = cases(s)?;
         let shaders: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join(SHADERS_FOLDER);
-        let shaders_text = shaders.display().to_string();
         let work_root = context.raw.join(WORK_FOLDER);
+        let shown = Shown::new(&shaders, &work_root);
         let mut records: Vec<Record> = cases.iter().map(|_| Record::default()).collect();
         let mut order: Vec<usize> = (0..cases.len()).collect();
         let mut draw = SplitMix64::labelled(s.seed, "order of the cases");
@@ -436,11 +455,10 @@ impl Bench for PrepShadersMetal {
                     record.lines = case
                         .steps(tools, &source, &work)
                         .iter()
-                        .map(|step| chains::step_line(step, &work))
-                        .map(|line| line.replace(&shaders_text, SHADERS_FOLDER))
+                        .map(|step| shown.text(&chains::step_line(step, &work)))
                         .collect();
                 }
-                match compile(tools, case, &source, &work) {
+                match compile(tools, case, &source, &work, &shown) {
                     Err(why) => record.failure = Some(why),
                     Ok((total, by_tool)) => {
                         let library = work.join(chains::LIBRARY_FILE);
@@ -476,16 +494,68 @@ impl Bench for PrepShadersMetal {
             .zip(&records)
             .map(|(case, record)| written_case(case, record))
             .collect();
-        let spreads: Vec<(f64, f64)> = records.iter().map(median_iqr).collect();
+        // The median and interquartile range of each case, read from the spread it writes: the
+        // times sorted once.
+        let spreads: Vec<(f64, f64)> = written
+            .iter()
+            .map(|case| {
+                bench_runner::written_median_iqr(&case["compile_ms"])
+                    .unwrap_or((f64::NAN, f64::NAN))
+            })
+            .collect();
         Ok(json!({
             "unit": "milliseconds of wall time per compilation, one program launched per step",
             "noise_rule": bench_runner::noise_rule_text(),
             "tools": tools.versions,
-            "slang_stages": tools::slang_stages(tools)?,
             "chains": chain_summaries(&cases, &records, &spreads),
             "comparisons": comparisons(&cases, &records, &spreads),
             "cases": written,
             bench_runner::DESIGNED_NOT_MEASURED_HERE: not_measured_here(),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bench_runner::test_support::TestFolder;
+
+    /// Every tool a step runs is a program that stops a measure when it already runs.
+    #[test]
+    fn every_tool_stops_a_measure_when_it_runs() {
+        for tool in [Tool::Slangc, Tool::SpirvCross, Tool::Metal, Tool::Metallib] {
+            assert!(PROGRAMS.contains(&tool.name()), "{}", tool.name());
+        }
+    }
+
+    /// A step that fails names the sources and the folder of the compilations by their short
+    /// names, as the steps of the result do: never a path of the machine.
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_names_no_path_of_the_machine() {
+        let folder = TestFolder::new("prep-shaders-metal-failure");
+        let failing = PathBuf::from("/usr/bin/false");
+        let tools = tools::Tools {
+            slangc: failing.clone(),
+            metal: failing.clone(),
+            metallib: failing,
+            ..tools::Tools::default()
+        };
+        let shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join(SHADERS_FOLDER);
+        let work_root = folder.join(WORK_FOLDER);
+        let shown = Shown::new(&shaders, &work_root);
+        let case = Case {
+            chain: &chains::CHAINS[1],
+            version: &chains::VERSIONS[0],
+            optimization: &chains::OPTIMIZATIONS[0],
+            probe: &probes::PROBES[0],
+        };
+        let source = shaders.join(case.probe.source_file());
+        let work = work_root.join(case.name());
+        let failure = compile(&tools, &case, &source, &work, &shown).err();
+        let failure = failure.unwrap_or_default();
+        assert!(failure.contains("shaders/alu.slang"), "{failure}");
+        assert!(!failure.contains(&shown.shaders), "{failure}");
+        assert!(!failure.contains(&shown.work_root), "{failure}");
     }
 }
