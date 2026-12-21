@@ -1,4 +1,4 @@
-//! The server on `rmcp` (pinned exactly, docs/design/commandes.md §3.12.2, T-PIL-4,
+//! The server on `rmcp` (pinned exactly, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2, T-PIL-4,
 //! §3.12.2): a thin adapter, `rmcp`'s handler over our server, and none of its
 //! types out of this file. The pages of `tools/list` are served as they were serialized: the
 //! adapter reads each message first (at most `mcp.max_message_bytes`), answers `tools/list`
@@ -960,7 +960,7 @@ fn output_queue(settings: &McpSettings) -> (mpsc::Sender<Line>, mpsc::Receiver<L
 /// waited for. `rmcp` reads lines of at most `mcp.max_message_bytes` too: the bound of a
 /// message is the same on both servers.
 ///
-/// The executor is `current_thread` (docs/design/commandes.md §10), with
+/// The executor is `current_thread` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §10), with
 /// [`McpSettings::blocking_threads`](crate::McpSettings::blocking_threads) threads of blocking:
 /// the guarantee of the end of the input relies on it, since there the tasks `rmcp` creates run
 /// in the order it creates them, those of the calls and cancellations before that of the

@@ -116,7 +116,7 @@ enum Awaits {
     /// its key: cancelled, it leaves at once.
     Wait,
     /// The end of a call whose `pending` came by the boundary, marked that its answer follows
-    /// (docs/design/commandes.md, §3.7.1): that envelope kept here, given, its mark
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): that envelope kept here, given, its mark
     /// taken off, at the deadline of the wait of the source that holds the call
     /// (`Registry::hold_marked_answer`), unless the end comes first. Cancelled, it leaves at once,
     /// its wait with it.
@@ -477,7 +477,7 @@ impl Answers {
     /// at once, never kept, its key left in flight for that first call (commandes.md §3.9.2).
     ///
     /// A call queued for a boundary whose envelope held is its `pending`, marked that its answer
-    /// follows (docs/design/commandes.md, §3.7.1), waits in its place for its end,
+    /// follows (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1), waits in its place for its end,
     /// held by a wait of the source ([`held_for_end`]), or hears that `pending` now, unmarked,
     /// when the source holds no wait more; once the gate closed, `link.interrupted`.
     fn deposited(
@@ -629,7 +629,7 @@ impl Answers {
     }
 
     /// Hands `outbound` to its call, the source and the table held, in this order
-    /// (docs/design/commandes.md, §3.7.1). To a call queued for a boundary, a
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1). To a call queued for a boundary, a
     /// `pending` marked that its answer follows makes it wait for its end, held by a wait of the
     /// source ([`held_for_end`]); cancelled already, the call leaves, and that `pending` goes to no
     /// call, counted. To a call that waits for its end, that end is given, and the wait that held
@@ -1050,7 +1050,7 @@ fn wait_in(
 }
 
 /// A wait of `source` holds the end of the call whose `pending`, `envelope`, came by the boundary
-/// marked that its answer follows (docs/design/commandes.md, §3.7.1): no thread
+/// marked that its answer follows (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): no thread
 /// blocked, its deadline `job.wait_max_ms` from now (`Registry::hold_marked_answer`); its call
 /// waits for that end with `envelope` kept. Refused (the waits of the source full, a caller that
 /// may not wait), `envelope` is its answer now, its mark taken off: `pending`, never a wait
@@ -1185,7 +1185,7 @@ impl Drop for Gate {
 }
 
 /// The gate of a registry in the same process, as the MCP surface sees it: the host of calls of
-/// a host that serves MCP itself (docs/design/commandes.md, §3.12.2). A handle:
+/// a host that serves MCP itself (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.12.2). A handle:
 /// the server holds one, the host keeps another to close it when it stops serving its registry;
 /// the gate closes when the last handle goes.
 #[derive(Clone)]

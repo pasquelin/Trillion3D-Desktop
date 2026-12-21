@@ -1,6 +1,6 @@
 //! What the tests of this crate and of the crates that lend a world to commands share, and nothing
 //! the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
-//! crates; docs/design/commandes.md §4): the two forms of a world of the
+//! crates; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4): the two forms of a world of the
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
 //! of a module (commandes.md §4), the source of a person at a
 //! terminal and of one at the interface, a call answered at once and one that waits (`call_now`,
@@ -352,7 +352,7 @@ fn form_of(values: &[&dyn Reflect]) -> Result<serde_json::Value, String> {
 /// the build holds the texts, the schema with them, but for the fields of `texts_changed`, whose
 /// documentation must differ from the one kept, said each time, and still be written (each of
 /// them a field of the type, checked with or without the texts). What a type that flattens part
-/// of its fields (docs/design/ecs.md, amendment 66) proves against the form it had when it wrote
+/// of its fields (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md, amendment 66) proves against the form it had when it wrote
 /// each field itself; the failure says what differs, both forms written out.
 pub fn written_as_kept(
     values: &[&dyn Reflect],
@@ -404,7 +404,7 @@ pub fn written_as_kept(
 
 /// Checks that the commands of `set` are named `names`, in their sorted order: the one comparison
 /// of the test that pins, in clear, the public names of each set beside its declaration
-/// (`declared_names`, docs/design/commandes.md §4).
+/// (`declared_names`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4).
 #[track_caller]
 pub fn assert_names_pinned(set: &CommandSet, names: &[&str]) {
     let mut declared: Vec<&str> = set.commands.iter().map(|decl| decl.name).collect();
@@ -460,7 +460,7 @@ pub fn queued(ticket: CallTicket) -> crate::InvocationId {
 }
 
 /// The answers a test took from the outbound queue of a registry, each kept until its caller asks
-/// for it (docs/design/commandes.md §4): the reads of a boundary are played in parallel,
+/// for it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4): the reads of a boundary are played in parallel,
 /// so their answers come out in any order, and the answer to one call met while looking for
 /// another is kept, as long as the same `KeptAnswers` is asked again: an aid that makes one for a
 /// single look lets go of the others when it ends.
@@ -704,7 +704,7 @@ impl<T: Any + Send + Sync> WorldAccess for OneResource<T> {
 }
 
 impl HostFacts {
-    /// The host the registries of the commands of the tests serve (docs/design/commandes.md
+    /// The host the registries of the commands of the tests serve (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md
     /// §4): a game in development, without capability, whose caller may
     /// wait, playing `TEST_STEPS_PER_SECOND`; a test that needs another host changes its fields
     /// (`HostFacts { kind: HostKind::Tool, ..HostFacts::for_tests() }`).
@@ -886,7 +886,7 @@ impl TestServiceLot {
     }
 }
 
-/// The gate of the commands of a module in the tests (docs/design/commandes.md §4): a person who may call every class, whose calls service lots run on the world
+/// The gate of the commands of a module in the tests (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4): a person who may call every class, whose calls service lots run on the world
 /// the test lends.
 pub struct CommandGate {
     registry: Arc<Registry>,
@@ -1043,7 +1043,7 @@ struct HeldQueue {
     given: Vec<(&'static str, JobPriority)>,
 }
 
-/// The runner of the background jobs of the tests (docs/design/commandes.md §4): it keeps each job given for the test to step, notes its command and its band, and
+/// The runner of the background jobs of the tests (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4): it keeps each job given for the test to step, notes its command and its band, and
 /// counts the panics of handlers it is told. The registry holds it behind an `Arc` the test
 /// shares (`registry.set_runner(Box::new(Arc::clone(&jobs)))`). A cancel wakes nothing here: a
 /// job held is stepped by the test, whose next step reads the cancel and ends it.
@@ -1196,7 +1196,7 @@ impl Heard {
     }
 
     /// Subscribes to the topics `names` of `registry`, whose host holds the one sorter and sorts
-    /// at its lots (every host, docs/design/core.md amendments 64 and 66): each reading gives what
+    /// at its lots (every host, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendments 64 and 66): each reading gives what
     /// the host numbered, the test never sorts.
     ///
     /// # Errors
@@ -1214,7 +1214,7 @@ impl Heard {
     /// of its topic among the names heard, and its words. Built by `sorted_by_the_host`, it reads
     /// only what the host numbered: a host without a track sorts at each lot and at rest, a host
     /// with a conductor at the return of each lot of service and at the end of its cycles
-    /// (`docs/design/core.md` amendments 64 to 66). An event lost (by the queue or the ring)
+    /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendments 64 to 66). An event lost (by the queue or the ring)
     /// fails the test, and so do more than `at_most`: never cut in silence.
     pub fn all(&mut self, registry: &Registry, at_most: usize) -> Vec<(usize, EventPayload)> {
         let read = self.read_from(registry, 0, at_most);

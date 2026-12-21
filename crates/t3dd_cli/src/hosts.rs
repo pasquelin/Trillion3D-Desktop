@@ -1,4 +1,4 @@
-//! The hosts the tool finds and launches (docs/design/commandes.md §3.1, §3.9.1, §9.1 `host.*`):
+//! The hosts the tool finds and launches (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md §3.1, §3.9.1, §9.1 `host.*`):
 //! each host announces itself by a file of the private folder of the person (`link.socket_dir`);
 //! the tool reads every announcement there, says which host answers, chooses the one a call goes
 //! to, and launches a host as its child, waiting for its announcement.

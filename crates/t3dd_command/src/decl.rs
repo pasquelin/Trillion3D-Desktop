@@ -1,4 +1,4 @@
-//! The declaration of a command (docs/design/commandes.md §3.3, §4): static, produced at
+//! The declaration of a command (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.3, §4): static, produced at
 //! compile time by the macros of `t3dd_command_macros`, which this crate uses for its own
 //! commands too (a declaration written by hand is worth one, as the tests write them).
 //! Nothing is built by reflection call by call. The class of effect is the variant of the
@@ -234,7 +234,7 @@ impl JobPriority {
 }
 
 t3dd_base::define_flags! {
-    /// The capabilities of a host a command may require (docs/design/commandes.md §3.13). The
+    /// The capabilities of a host a command may require (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.13). The
     /// registry holds the capabilities in force in one atomic word, `bits` and `of_bits`
     /// (`Registry::set_capabilities`).
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -285,7 +285,7 @@ pub enum Applied {
 /// What a handler answers.
 pub type HandlerResult = Result<Applied, CommandError>;
 
-/// A command whose end is an event (docs/design/commandes.md, §3.7.3): its
+/// A command whose end is an event (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3): its
 /// handler deposits a request that its module applies later, notes it
 /// (`ControlCtx::end_on_event`) and answers `pending`; the gate then waits, without a thread,
 /// for the outcome the module writes, read through `answer` and woken by an event of `done` or
@@ -331,7 +331,7 @@ pub struct Ending {
 }
 
 /// How the module of a command whose end is an event reads the outcome of a request it wrote,
-/// and builds the final answer from it (docs/design/commandes.md, §3.7.3). Never
+/// and builds the final answer from it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3). Never
 /// generic: the registry reaches it through its declaration.
 pub trait EndingAnswer: Sync {
     /// Whether the outcome of `ending` is written, read on the state the module published.
@@ -374,7 +374,7 @@ pub type JobFn =
 pub type ApplyFn =
     fn(&dyn Reflect, &mut dyn Reflect, &mut EditCtx<'_>) -> Result<JobStep, CommandError>;
 /// The preparation of a global command, played at node S2 of the service lot with what the
-/// lot lends (docs/design/commandes.md, §3.15): it answers alone,
+/// lot lends (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.15): it answers alone,
 /// hands a state to the job it starts, or waits. In a dry run (`CallSite::dry_run`) it takes
 /// nothing and poses nothing: it validates and answers as it would.
 pub type PrepareFn =
@@ -864,7 +864,7 @@ impl CommandRef {
 }
 
 /// A command whose types are known at compile time: what the macro implements, and what a
-/// system sends through `DeferredWriter::send` (docs/design/ecs.md §3.8).
+/// system sends through `DeferredWriter::send` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/005-changements-de-structure-differes.md §3.8).
 pub trait TypedCommand: 'static {
     /// The arguments.
     type Args: Reflected;

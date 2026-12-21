@@ -1,4 +1,4 @@
-//! The registry (docs/design/commandes.md §3.2, §4): what the modules present in the project
+//! The registry (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md §3.2, §4): what the modules present in the project
 //! put in it at their step `declare`, frozen before the first frame, with its catalogue
 //! cached once. The directory of every module of the engine lets it answer `module_absent`
 //! without linking an absent module. Switching a module on or off changes only the state the
@@ -463,7 +463,7 @@ impl TrackInbound {
     }
 }
 
-/// One place of a local source (docs/design/commandes.md, §3.5.1): made
+/// One place of a local source (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1): made
 /// at the freeze as a few words; its queues and its wake are made at its first opening, never
 /// before, so that a host without a local source pays the index only. No lock on any path.
 pub(crate) struct LocalPlace {
@@ -621,7 +621,7 @@ impl LocalPlace {
     }
 }
 
-/// The places of the local sources (docs/design/commandes.md, §3.5.1), each alone
+/// The places of the local sources (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1), each alone
 /// on its line of cache (a sender of one never writes the line of another), and the places a
 /// source let go without its close left with things to end (`left`, a bit per place): the next
 /// sorting of events, or the next opening of the place, ends them. Shared with each local source,
@@ -820,7 +820,7 @@ pub struct Registry {
     #[cfg(not(feature = "federation"))]
     pub(crate) generation: u64,
     /// The generation of the catalogue: one more at each reload, and at each inscription or
-    /// withdrawal of the commands of a provider (docs/design/commandes.md, §3.14.1); a word read without a lock.
+    /// withdrawal of the commands of a provider (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1); a word read without a lock.
     #[cfg(feature = "federation")]
     pub(crate) generation: AtomicU64,
     /// The federation of the providers outside the host, made at the first declaration of a
@@ -1064,7 +1064,7 @@ pub trait ServiceWaker: Send + Sync {
 
     /// Wakes the service for events to sort only (`Registry::events_pending`), raised from
     /// another thread than the sorter's: a service that can sort without serving the rest of a
-    /// lot does so, then sleeps again (docs/design/core.md, amendment 65). By default, `wake`.
+    /// lot does so, then sleeps again (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, amendment 65). By default, `wake`.
     /// The same contract: lock-free, allocates nothing, never waits, never lost.
     fn wake_for_events(&self) {
         self.wake();
@@ -1125,7 +1125,7 @@ pub struct RegistryBuilder {
 /// Fixed (structure): the places reserved to the stop of the host, in its own place before
 /// node S2 and in the waiting table of node S2 for its answer: one, since one stop in flight
 /// stops the host; a second asks what the first asks already, and goes the way of any call
-/// (docs/design/commandes.md, §5).
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/011-commandes-modele-d-execution.md, §5).
 pub(crate) const STOP_PLACES: NonZeroUsize = NonZeroUsize::MIN;
 
 /// Fixed (structure): no stop in its place (`Registry::stop_state`).
@@ -2364,7 +2364,7 @@ impl Registry {
 
     /// The catalogue of today, as bytes built once per generation: the frozen catalogue, or,
     /// under the option `federation` once a provider has commands inscribed, the catalogue
-    /// merged with them (docs/design/commandes.md, §3.14.1). It reads as a
+    /// merged with them (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1). It reads as a
     /// `&Catalog`; held, it keeps the generation it was read in.
     pub fn catalog(&self) -> CatalogRef<'_> {
         #[cfg(feature = "federation")]
@@ -2642,7 +2642,7 @@ impl Registry {
     }
 
     /// Gives the job of `envelope` the generation of the table of its track it belongs to, never
-    /// 0, by who started it (`docs/design/core.md` amendment 59 point 14). A call the track itself
+    /// 0, by who started it (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 59 point 14). A call the track itself
     /// admitted carries the generation it was admitted in (`deposit`): its job keeps it, and is
     /// refused — false — when the table is no longer open in it, so that a job the track removed
     /// started is never ended by a track born at its place. A call from elsewhere — a person, a
@@ -2910,8 +2910,8 @@ impl Registry {
     ///
     /// Public for the wake of a provider outside the host in a host the facade carries (the
     /// editor), whose program neither sets nor reads the waker of the service: the wake of its
-    /// provider calls this through a weak reference to the registry (docs/design/editeur.md,
-    /// amendment 20 point 9; docs/design/commandes.md, §3.14.1).
+    /// provider calls this through a weak reference to the registry (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md,
+    /// amendment 20 point 9; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
     ///
     /// Why no wake is lost: the proof of `wake_service_for`, word for word, node S2 taking the
     /// place of the boundary (`global_pass_begins` lowers the mark, passes a barrier, then reads
@@ -3325,7 +3325,7 @@ impl Registry {
 
     /// Releases the stop of the host held in its place when the main track is closed, in a host
     /// whose program holds the main track (`core.md` amendment 68): no boundary of it will ever
-    /// release it (docs/design/commandes.md, §3.5.1). **The one
+    /// release it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1). **The one
     /// rule, the one call**: node S2 calls it, at the head of each of its passes
     /// (`apply_global_writes`), in the lot of the service, once the mark of the global work is
     /// down, so that a gate that deposits the stop after this read finds the mark down and wakes
@@ -3630,7 +3630,7 @@ impl Registry {
 
 impl Registry {
     /// Sets the own wake of `track`, once for the life of the registry, the thread that calls
-    /// becoming its holder (docs/design/commandes.md, §3.5.1): what goes through
+    /// becoming its holder (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1): what goes through
     /// the mark of the track (a deposit, what its boundary or its node 2 leaves, room made for
     /// its answers) calls it in place of the wake of the service, and nothing on the holder's own
     /// thread. `false` when the place of the track was never opened, or has its wake already.

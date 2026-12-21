@@ -39,7 +39,7 @@ pub const PROTOCOL_VERSIONS: [&str; 2] = [PROTOCOL_LATEST, PROTOCOL_WITH_INITIAL
 /// The name this server gives of itself.
 pub const SERVER_NAME: &str = TOOL_NAME;
 
-/// What the server tells an agent before anything else (docs/design/commandes.md §3.12.2).
+/// What the server tells an agent before anything else (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2).
 /// Written in the code, never from data.
 pub const INSTRUCTIONS: &str = "Start with session.info, then command.search to find the \
 command you need, and command.describe to read its schema. Check every effect with a read. \
@@ -646,7 +646,7 @@ impl McpServer {
     }
 
     /// Takes, of `settings` (the copy the registry of settings published), the settings
-    /// `mcp.*` that change while a session stays open (docs/design/commandes.md, §9.4 and §3.12.2): those of the pages (`mcp.exposure`,
+    /// `mcp.*` that change while a session stays open (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md, §9.4 and §3.12.2): those of the pages (`mcp.exposure`,
     /// `mcp.pinned`, `mcp.domains`, `mcp.list_page_size`, `mcp.list_ttl_ms`), whose pages are
     /// only marked stale here, made again by the refresh of the next request (out of the lock of
     /// a server held under one), under the generation of the host then: a list made under

@@ -1,7 +1,7 @@
 //! Command registry: one declaration feeds the terminal, MCP and UTCP surfaces.
 //!
 //! Work package P1, lots `commandes-L1` and `commandes-L2`. Design:
-//! `docs/design/commandes.md` (§3 to §6, §9).
+//! `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` (§3 to §6, §9).
 //!
 //! - **Declarations** (`CommandDecl`, `CommandSet`, `TopicDecl`): static, produced by the
 //!   macros of `t3dd_command_macros`, which this crate re-exports (`command_set`, `command`,
@@ -55,7 +55,7 @@
 //! The options `rollback`, `paired-tracks` and `federation` are off by default: without them,
 //! their types do not exist. `federation` brings the providers outside the host
 //! (`ProviderDecl`, `ProviderTransport`, `Registry::declare_provider`, `FEDERATION_SET`;
-//! docs/design/commandes.md, §3.14.1). This crate makes no thread for them: the
+//! docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1). This crate makes no thread for them: the
 //! transport of a provider waits on its own thread, outside the foundation.
 #![cfg_attr(
     not(feature = "rollback"),
@@ -213,7 +213,7 @@ pub use search::{FIELDS, Hit, SHIPPED_SYNONYMS, SearchIndex, SynonymError, parse
 pub use settings::{BoundaryBudget, CommandSettingsChanged, CommandSettingsValues, PersistSync};
 
 /// The macros that declare commands, topics and their types: a crate that declares commands
-/// names this crate for them (docs/design/commandes.md, §4 and §3.3).
+/// names this crate for them (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md, §4 and §3.3).
 pub use t3dd_command_macros::{
     command, command_args, command_result, command_set, event_topic, plan,
 };

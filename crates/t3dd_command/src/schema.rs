@@ -1,4 +1,4 @@
-//! The one writer of schemas (docs/design/commandes.md §3.3.1): JSON Schema 2020-12 drawn
+//! The one writer of schemas (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.3.1): JSON Schema 2020-12 drawn
 //! from the static descriptors of the reflection, built once when the registry is frozen.
 //! It reads names, kinds, bounds, units and documentation; it writes the rule of the
 //! 64-bit integers (a decimal text unless the declared range fits within ±2⁵³, the same in
@@ -25,7 +25,7 @@ pub const WIDE_INTEGER_PATTERN: &str = "^-?[0-9]{1,19}$";
 pub const WIDE_UNSIGNED_PATTERN: &str = "^[0-9]{1,20}$";
 
 /// The mark of a text field whose value comes from data, never trusted
-/// (docs/design/commandes.md §3.9.4): its writer here, its readers on the surfaces.
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.4): its writer here, its readers on the surfaces.
 pub const UNTRUSTED_MARK: &str = "x-t3dd-untrusted";
 
 /// The mark of the kind of a value a schema writes as a string (a text, a name, a key…), its

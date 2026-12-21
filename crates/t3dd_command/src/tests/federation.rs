@@ -1,4 +1,4 @@
-//! The federation of a provider outside the host (docs/design/commandes.md, §3.14.1 part
+//! The federation of a provider outside the host (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1 part
 //! B), on a stand-in of the transport (`Scripted`): it keeps the readings and the calls it is
 //! given, answers them when the test says so, and notes the cancels and the closes; no process.
 

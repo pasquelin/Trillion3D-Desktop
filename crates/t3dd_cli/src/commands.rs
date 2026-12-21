@@ -1,4 +1,4 @@
-//! The commands the tool serves itself (docs/design/commandes.md §9.1): `host.list`,
+//! The commands the tool serves itself (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md §9.1): `host.list`,
 //! `host.launch`, `utcp.get_manual` and `utcp.export_manual`, `mcp.get_client_config`,
 //! `http.enable`, `http.disable` and `http.status`. They read what the tool knows of its process — the private
 //! folder where the hosts announce themselves, the gate it serves — through [`ToolContext`], set

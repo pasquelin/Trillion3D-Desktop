@@ -1,4 +1,4 @@
-//! The plan B (docs/design/commandes.md §3.12.2, §3.12.2): a minimal server of
+//! The plan B (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2, §3.12.2): a minimal server of
 //! ours, JSON-RPC 2.0 over standard input and output and over HTTP, with only what the
 //! revision `2026-07-28` asks of a server of tools and of resources (and the handshake of
 //! `2025-11-25`). It shares everything else with the server on `rmcp`: the pages, the tools,
@@ -499,7 +499,7 @@ enum Task {
 
 /// How the server gets the threads it serves on: the tool's own ([`StdThreads`]), or the
 /// dedicated threads of a host, declared to its scheduler, counted and listed
-/// (docs/design/commandes.md, §3.12.2).
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.12.2).
 pub trait ServeThreads: Send + Sync {
     /// Runs `body` on a thread of its own named `name`, and returns once it is started. An
     /// error says the thread did not start: `body` is then dropped without having run.
@@ -884,7 +884,7 @@ pub fn serve_lines(
 }
 
 /// Serves MCP over a stream of lines on the threads `threads` gives (the tool's, or a host's
-/// dedicated ones: docs/design/commandes.md, §3.12.2), one message per line,
+/// dedicated ones: docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.12.2), one message per line,
 /// until `input` ends and every request read is answered, or cancelled by its client.
 ///
 /// The input is read on a thread of its own, at most `mcp.max_message_bytes` a message. Every

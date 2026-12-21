@@ -1,5 +1,5 @@
 //! What the holder of the boundary of a track lends its handlers, and the answers they hold
-//! (docs/design/commandes.md, §3.7.1): a module of test,
+//! (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): a module of test,
 //! `holder`, reaches a cell the test lends as the loop lends the cell of control of a track, and
 //! holds the answer of a call that the test gives later at the boundary.
 

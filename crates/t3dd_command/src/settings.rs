@@ -1,4 +1,4 @@
-//! The values of the settings this crate reads (docs/design/commandes.md §9.4), as plain
+//! The values of the settings this crate reads (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4), as plain
 //! values. The settings themselves are declared by the facade, in `CommandCoreSettings`:
 //! `t3dd_settings` depends on this crate, so it cannot declare them itself. This crate gives
 //! what the declaration needs, written once: each default (none depends on the machine),
@@ -29,7 +29,7 @@ const KIB_BYTES: usize = t3dd_base::exact_usize_of_u64(KIB);
 
 /// The defaults of the settings, each written once, with its reason in the table of §9.4: the
 /// declaration of the facade (`CommandCoreSettings`) names these constants, never a copy
-/// (docs/design/reglages.md, amendment 19 point 7). None depends on the machine.
+/// (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/194-reglages-decision-019-2-reglages-amendement-19-suite-2.md, amendment 19 point 7). None depends on the machine.
 pub mod defaults {
     use t3dd_base::MIB;
 
@@ -134,7 +134,7 @@ pub mod defaults {
     /// each (a stamp and a box), make 2 KiB per local source open.
     pub const LOCAL_ANSWERS_CAPACITY: u32 = 64;
     /// Setting default (command.provider.read_bytes_max): the greatest output a provider makes
-    /// read is a catalogue, read whole before its names are sorted (docs/design/commandes.md,
+    /// read is a catalogue, read whole before its names are sorted (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md,
     /// §3.14.1); measured on 2026-12-13, the catalogue of the tooling makes 60 941
     /// bytes with texts and that of a host of the engine 347 801; 16 MiB leave twenty-five times
     /// the estimate of the catalogue of the tool `t3dd` (650 KiB); to measure by
@@ -487,7 +487,7 @@ pub mod bounds {
     /// Setting bound (command.local.envelope_reserve): a take looks for its command among the
     /// envelopes kept, one comparison each, and shifts at most as many words: at 64, within the
     /// routing budget of a call; and a source holds about 64 x 0.65 KiB of envelopes and kept
-    /// boxes, small beside the journal of its arguments (docs/design/commandes.md, §3.5.1).
+    /// boxes, small beside the journal of its arguments (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
     pub const LOCAL_ENVELOPE_RESERVE_MOST: u32 = 64;
     /// Setting bound (command.local.sources_max): no local source, `open_local_source` refused.
     pub const LOCAL_SOURCES_MAX_LEAST: u32 = 0;

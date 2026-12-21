@@ -1,6 +1,6 @@
 //! How a command of this crate writes a file of the project. The rule of the commands is
 //! that a write keeps the previous copy, and the command registry is the one that holds
-//! that copy (`PersistCtx::replace_files`, docs/design/commandes.md §3.4.1): the `t3dd` tool
+//! that copy (`PersistCtx::replace_files`, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.4.1): the `t3dd` tool
 //! gives this crate a writer that goes through it. A file that must be new replaces nothing, and
 //! has no copy to keep: the writer creates it, never over another ([`ProjectWriter::create_file`]).
 //! This crate never writes a project file any other way.

@@ -835,7 +835,7 @@ fn unsubscribe_of_another_connection_is_refused() -> Outcome {
 /// The hints of MCP of the two commands say what each does, whatever their class `observe`:
 /// a subscription opens a state of its connection, so neither is read only; `event.subscribe`
 /// opens one more at each call, `event.unsubscribe` ends only the state its connection opened,
-/// once, and is never destructive, as no observation is (docs/design/commandes.md, §3.7.3, after §3.9.2). Fault posed: hints read from the class
+/// once, and is never destructive, as no observation is (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3, after §3.9.2). Fault posed: hints read from the class
 /// alone → both `readOnlyHint: true`, `idempotentHint: true`.
 #[test]
 fn the_hints_of_a_subscription_say_what_it_does() -> Outcome {

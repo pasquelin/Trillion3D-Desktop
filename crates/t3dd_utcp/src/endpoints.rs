@@ -1,4 +1,4 @@
-//! How a client reaches the commands of a manual (docs/design/commandes.md §3.12.3): the
+//! How a client reaches the commands of a manual (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.3): the
 //! templates asked for (`cli`, `http`, `sse`), the address of the HTTP server of the tool when
 //! it is on, and the program the `cli` template runs. Each value is checked once, when it is
 //! made, so that a manual is never written with an address other than `127.0.0.1` or a program the
@@ -60,7 +60,7 @@ t3dd_base::define_flags! {
 
 /// The HTTP server of the tool: a port of `127.0.0.1`, written literally in each template,
 /// as the OpenAPI form of the catalogue names it, and plain HTTP that the reference client
-/// accepts (docs/design/commandes.md §3.9.1, §3.12.3: HTTP is local in P1).
+/// accepts (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.1, §3.12.3: HTTP is local in P1).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct HttpEndpoint {
     address: SocketAddr,
@@ -95,7 +95,7 @@ static VARIABLE_NOT_A_NAME: MessageTemplate = MessageTemplate::checked(
 
 /// The variables of the environment the engine reads to find the folders of the person, under
 /// Unix (`UNIX_FOLDER_VARIABLES`) and under Windows (`WINDOWS_FOLDER_VARIABLES`), published by the
-/// crate that reads them (`001-socle-du-moteur-et-reglages/amendements/077-la-lecture-des-dossiers-de-la-personne-dans-une-petite-crate.md`): the configuration, the data, the cache
+/// crate that reads them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): the configuration, the data, the cache
 /// (`reglages.md` §3.6, `os.user_*_dir`), and the private folder where the tool finds its hosts
 /// (`commandes.md` §3.9.1). The `cli` template passes on each: without them, `t3dd call` run by
 /// a client of UTCP would read other folders than the terminal does.

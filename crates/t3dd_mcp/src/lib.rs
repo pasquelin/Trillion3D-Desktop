@@ -1,7 +1,7 @@
 //! MCP server generated from the command registry.
 //!
 //! Work package P1, lots `commandes-L4`, `commandes-L4d` and `commandes-L4c`. Design:
-//! `docs/design/commandes.md` (§3.7.3, §3.9.2, §3.9.4, §3.12.2, §5, §9.4, §12, §14; amendments
+//! `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` (§3.7.3, §3.9.2, §3.9.4, §3.12.2, §5, §9.4, §12, §14; amendments
 //! 26 to 30, 32, 33). The topics of events are resources an agent lists, reads and subscribes
 //! to, at both revisions of MCP and on both servers (commandes.md §9.4).
 //!

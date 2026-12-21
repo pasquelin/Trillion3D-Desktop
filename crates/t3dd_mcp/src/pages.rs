@@ -1,5 +1,5 @@
 //! The tools of the catalogue and the pages of `tools/list`, serialized once per generation
-//! of the catalogue, mode of exposure and scopes (docs/design/commandes.md §3.12.2; retained
+//! of the catalogue, mode of exposure and scopes (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2; retained
 //! by `prep-commandes-mcp-liste`): a `tools/list` hands bytes already made, under `rmcp` as
 //! under the plan B. The topics of events, the resources of `resources/list` (commandes.md §9.4), are paged so too.
 
@@ -110,7 +110,7 @@ impl Catalogue {
         let mut catalogue: Value = serde_json::from_slice(full)?;
         let commands = take_catalog_commands(&mut catalogue).unwrap_or_default();
         // The pinned tools of the mode `search` carry no `outputSchema` (commandes.md §3.12.2 of
-        // docs/design/commandes.md): the initial call stays under 8 KiB; `command.describe`
+        // docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md): the initial call stays under 8 KiB; `command.describe`
         // gives the schema of a tool found by the search.
         let output = settings.exposure() != Exposure::Search;
         let grants = settings.grants();

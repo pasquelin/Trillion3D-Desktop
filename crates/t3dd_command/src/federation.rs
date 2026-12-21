@@ -1,4 +1,4 @@
-//! The federation of a provider outside the host (docs/design/commandes.md, §3.14.1 part
+//! The federation of a provider outside the host (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1 part
 //! B): a program the host does not link (the tooling of the repository, the tool `t3dd`) offers
 //! its commands; the host inscribes them after its freeze, in a new generation of its catalogue,
 //! and serves each call of one as a job of its own, whose answer comes back through a transport
@@ -249,7 +249,7 @@ fn progress_of(line: &str) -> Option<u32> {
 /// What wakes the service of a registry when one of its providers answers: through a weak
 /// reference to the registry, its wake (`Registry::wake_service`); nothing once the registry is
 /// gone. The waker a program that holds the registry gives a provider it declares
-/// (docs/design/commandes.md §4).
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md §4).
 pub struct WakeThroughRegistry(pub Weak<Registry>);
 
 impl ServiceWaker for WakeThroughRegistry {
@@ -968,7 +968,7 @@ pub(crate) fn is_carrier(decl: &CommandDecl) -> bool {
 
 impl Registry {
     /// Declares a provider outside the host on the frozen registry, at the start of the program
-    /// that holds the host (docs/design/commandes.md, §3.14.1). Nothing is launched:
+    /// that holds the host (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1). Nothing is launched:
     /// the provider is off until `command.provider.enable`. Refused `command.invalid_arguments`
     /// for a name that is not a segment of a name or a domain that is not one of the tool or of
     /// the tooling; `command.id_conflict` for a name declared already or a domain a command of
@@ -1208,7 +1208,7 @@ impl Registry {
     }
 
     /// The name of the provider that inscribes `name` today, whatever its domain
-    /// (docs/design/commandes.md, §3.8.3): what a line recorded from another
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3): what a line recorded from another
     /// provider is refused for.
     pub(crate) fn federated_holder(&self, name: &str) -> Option<&'static str> {
         let (today, rank) = self.find_federated(name)?;
@@ -1325,7 +1325,7 @@ impl Registry {
 
     /// The end of the federated job of `decl`, its answer `outcome` come, cancelled when
     /// `cancelled`: its envelope relays the envelope the provider wrote, or says why it does not
-    /// (docs/design/commandes.md, §3.14.1). The state it ends in.
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1). The state it ends in.
     pub(crate) fn settle_federated(
         &self,
         envelope: &mut Envelope,
@@ -1389,7 +1389,7 @@ impl Registry {
     }
 
     /// The name of the provider of the federated command `id`, whatever its generation: what
-    /// a line of an export names in `provider` (docs/design/commandes.md, §3.8.3
+    /// a line of an export names in `provider` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.8.3
     /// (e)).
     pub(crate) fn provider_of(&self, id: CommandId) -> Option<&'static str> {
         let rank = self.federated_rank(id)?;
@@ -1452,7 +1452,7 @@ impl Registry {
 
     // --- The inscription ----------------------------------------------------------------
 
-    /// Inscribes the catalogue the provider of rank `provider` wrote (docs/design/commandes.md,
+    /// Inscribes the catalogue the provider of rank `provider` wrote (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md,
     /// §3.14.1), on the thread of the job that read it, the reading begun in the
     /// epoch `epoch` of the provider: its entries in the domains of the provider kept as they are,
     /// the others skipped and counted; refused whole, nothing inscribed, for a text that is no

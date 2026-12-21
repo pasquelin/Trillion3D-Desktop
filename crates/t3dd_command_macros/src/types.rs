@@ -1,5 +1,5 @@
 //! What `#[command_args]` and `#[command_result]` write: the derivation of the reflection,
-//! and nothing else (`docs/design/commandes.md` §3.3.1). One description of a type serves
+//! and nothing else (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.3.1). One description of a type serves
 //! the schema, the reading of the arguments, the writing of the result and their bounds. The
 //! derivation names the reflection through `t3dd_command` (`#[reflect(crate = "…")]`), as the
 //! rest of the expansion does. The expansion adds one check at compile time: the type has a

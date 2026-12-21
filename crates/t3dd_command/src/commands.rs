@@ -1,7 +1,7 @@
-//! The commands of the foundation that this crate owns (docs/design/commandes.md §9.1):
+//! The commands of the foundation that this crate owns (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md §9.1):
 //! the domains `command`, `session`, `script`, `job`, `event`, `confirmation`, `history`,
 //! `gesture`, `backup`, `persist` and `play`. Declared with the macros of
-//! `t3dd_command_macros`, as any module declares its own (docs/design/commandes.md, §4 and §3.3); the facade adds `CORE_SET` to the registry at its step
+//! `t3dd_command_macros`, as any module declares its own (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md, §4 and §3.3); the facade adds `CORE_SET` to the registry at its step
 //! `declare`.
 
 /// The commands and topics of the foundation this crate owns.
@@ -584,7 +584,7 @@ mod declared {
         pub local_answers_late: u64,
         /// The answers to a local source let go because the overflow of its place was full.
         pub local_answers_dropped: u64,
-        /// Each local source open, with its counts (docs/design/commandes.md, §3.5.1).
+        /// Each local source open, with its counts (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1).
         pub local_sources: Vec<LocalSourceStatus>,
     }
 

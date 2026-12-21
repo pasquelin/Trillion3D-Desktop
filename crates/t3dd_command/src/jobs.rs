@@ -1,4 +1,4 @@
-//! The background jobs (docs/design/commandes.md §3.7.1, §3.18.6): one model for every long
+//! The background jobs (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1, §3.18.6): one model for every long
 //! action. A job runs on the scheduler of the engine through `BackgroundRunner`, never on a
 //! thread of its own and never in a frame; its state is a word the job moves forward, read
 //! without a lock. A job is cancelled honestly, pauses and resumes in the process
@@ -489,7 +489,7 @@ pub struct JobControl {
     /// own and the old one of a resume, as a cancel does, and erases none (commandes.md §3.7.1).
     pub(crate) stopped: bool,
     /// For the job of a command a provider inscribed: the number of its name in the table of
-    /// names of the process, plus one; 0 for any other job (docs/design/commandes.md, §3.14.1). A word, so that the task the runner moves at each step stays small.
+    /// names of the process, plus one; 0 for any other job (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1). A word, so that the task the runner moves at each step stays small.
     #[cfg(feature = "federation")]
     pub(crate) federated: u32,
     /// The call of the job is handed to the transport of its provider: what it waits for is
@@ -855,7 +855,7 @@ impl Waiting {
     }
 
     /// The wait of `invocation` on topics, `wait`, until `deadline_ns`, registered on `registry`
-    /// in the one order of its inscription (docs/design/commandes.md, §3.7.3):
+    /// in the one order of its inscription (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3):
     /// counted among the readers of its topics, then among the waits of the sorter; the level
     /// of the sorter it looked up to is read after (`TopicsWait::looked`). The condition is
     /// judged by the caller, after.
@@ -880,7 +880,7 @@ impl Waiting {
     }
 
     /// The wait of the end `wait` until `deadline_ns`, registered on `registry` in the order of
-    /// its side of the protocol (docs/design/commandes.md, §3.7.3): counted
+    /// its side of the protocol (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3): counted
     /// among the waits of the sorter and among the readers of its topics, then the fence; the
     /// level it looked up to is read after (`EndingWait::looked`), and only then the outcome.
     fn ending(registry: &Registry, deadline_ns: u64, mut wait: EndingWait) -> Self {
@@ -1177,16 +1177,16 @@ pub enum WaitOn {
     /// the order of arrival. Its final envelope is the answer when it comes in time; at the
     /// deadline, `pending`, with the job once it started, without one before.
     Prepared(PreparedWait),
-    /// The end of a request a command deposited, its end an event (docs/design/commandes.md,
+    /// The end of a request a command deposited, its end an event (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
     /// §3.7.3): answered from the outcome its module wrote, found at the
     /// registration, at an event of its end, after a gap, or at the deadline; `pending`
     /// otherwise, which names the command that reads the outcome again.
     Ending(EndingWait),
     /// The end of a call whose `pending`, marked that its answer follows, came by the boundary
-    /// of its track, held by the host that serves it (docs/design/commandes.md, §3.7.1): its end comes through the outbound queue as any envelope; this wait only says
+    /// of its track, held by the host that serves it (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): its end comes through the outbound queue as any envelope; this wait only says
     /// its deadline, at which it answers `pending`, unmarked, and leaves.
     Held,
-    /// A condition of a module on its topics (docs/design/commandes.md, §3.7.1 and §3.7.3): answered as soon as an event of its topics meets it, or as it
+    /// A condition of a module on its topics (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1 and §3.7.3): answered as soon as an event of its topics meets it, or as it
     /// holds on the state after a gap, or at the deadline with what it reads, never a failure.
     Topics(TopicsWait),
 }
@@ -1378,7 +1378,7 @@ pub struct JobInfo {
     pub command: u32,
 }
 
-// The life of a checkpoint (docs/design/commandes.md §3.4, §3.7.1). The
+// The life of a checkpoint (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.4, §3.7.1). The
 // checkpoints of a registry belong to it: written in its own folder,
 // `<token>/<command>/<birth>-<job>.ckpt` under the root of checkpoints, under the lock of
 // `<token>.lock`, created already held at its freeze (made aside, locked, renamed) and held
@@ -2007,7 +2007,7 @@ impl Registry {
             return JobPoll::Done;
         };
         // The job of a command a provider inscribed: handed to the transport, then ended by its
-        // answer, never by a handler here (docs/design/commandes.md, §3.14.1).
+        // answer, never by a handler here (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
         #[cfg(feature = "federation")]
         if crate::gate::is_federation_carrier(task.decl) {
             return self.step_federated(slot, task);
@@ -2192,7 +2192,7 @@ impl Registry {
     }
 
     /// The job of a call `job.resume` becomes the job resumed, once its step read the point
-    /// (docs/design/commandes.md §3.7.3 and §3.7.1): the same number, the
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3 and §3.7.1): the same number, the
     /// same place of the table and of the runner, nothing given back nor counted again. It
     /// takes the command resumed, its own envelope (the case put back in it, the old point
     /// kept until the command writes its first point of its own; the warnings of the call),
@@ -2256,7 +2256,7 @@ impl Registry {
     }
 
     /// The pass of a job resumed once the command wrote its first point of its own, or once
-    /// the job comes to its end (docs/design/commandes.md §3.7.1): the old point is
+    /// the job comes to its end (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.1): the old point is
     /// erased, then its mark given back (a point that cannot be erased stays marked for the
     /// life of the registry, `command.io_failed` said with the end of the job), then an
     /// adopted folder given back; an operation that waits on the storage keeps the job aside,
@@ -2851,7 +2851,7 @@ impl Registry {
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
         // The case of a job that waited for a provider outside the host waits for no one any
-        // more: its answer, come or late, is let go (docs/design/commandes.md, §3.14.1).
+        // more: its answer, come or late, is let go (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
         #[cfg(feature = "federation")]
         self.release_provider_case(task.control.id);
         // What a resume marked and did not erase, and a folder it adopted and did not give
@@ -2987,7 +2987,7 @@ impl Registry {
         fence(Ordering::SeqCst);
         // A job that waits for the answer of a provider outside the host: the cancel goes to its
         // transport, which answers it (skipped before it left, its tree stopped in flight), and
-        // that answer ends the job (docs/design/commandes.md, §3.14.1).
+        // that answer ends the job (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
         #[cfg(feature = "federation")]
         if self.cancel_provider_call(id) {
             return Ok(true);
@@ -3576,7 +3576,7 @@ impl Registry {
             "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:0width$x}\nstage\t{stage}\nargs\t{}{CHECKPOINT_HEADER_END}",
             command.name,
             // The frozen catalogue of the host: a provider enabled or disabled meanwhile never
-            // makes a point of the host stale (docs/design/commandes.md, §3.14.1).
+            // makes a point of the host stale (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
             self.catalog.fingerprint,
             self.host.project_fingerprint,
             String::from_utf8_lossy(&control.args_json),
@@ -4290,7 +4290,7 @@ impl Registry {
         ended
     }
 
-    /// One step of the job of a command a provider inscribed (docs/design/commandes.md,
+    /// One step of the job of a command a provider inscribed (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md,
     /// §3.14.1): its first hands the call to the transport of its provider
     /// and parks, as a job that waits on its storage, no thread waiting; taken up by the pass of
     /// service once the answer came, the next relays it and ends the job. Cancelled before it
@@ -4629,7 +4629,7 @@ impl Registry {
 
     /// The host that serves `source` holds the call `invocation`, whose `pending` came by the
     /// boundary of its track marked that its answer follows, until its end
-    /// (docs/design/commandes.md, §3.7.1): a wait of the source, no thread
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): a wait of the source, no thread
     /// blocked, counted among `command.max_waiting_calls`, whose deadline is now plus
     /// `job.wait_max_ms` as it is now. The nearest deadline of the source is lowered to it
     /// (`CallSource::take_nearest_advanced` says whether it moved). `false`, nothing held, when
@@ -4664,7 +4664,7 @@ impl Registry {
     }
 
     /// The gate waits for the end of a call of the command `command` whose handler noted it
-    /// (`ControlCtx::end_on_event`) and answered `pending` (docs/design/commandes.md, §3.7.3). The wait is registered in the order of its side of the protocol
+    /// (`ControlCtx::end_on_event`) and answered `pending` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3). The wait is registered in the order of its side of the protocol
     /// (`Waiting::ending`); an outcome written already answers now. Otherwise the wait holds the
     /// call, which answers `pending` with an answer to follow. A caller that cannot wait, a wait
     /// of no length, or a source whose waits are full, gets `pending` now, with the command that
@@ -4774,7 +4774,7 @@ impl Registry {
     }
 
     /// The wait on topics a handler gives (`ObserveCtx::wait_on_topics`) for the call
-    /// `invocation` on `track` (docs/design/commandes.md, §3.7.1 and §3.7.3). A caller that cannot wait, a wait of no length, or no source to hold it: the answer
+    /// `invocation` on `track` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1 and §3.7.3). A caller that cannot wait, a wait of no length, or no source to hold it: the answer
     /// of the state, now, in `out`. Otherwise, a source whose waits are full refuses it
     /// (`command.busy`); else the wait is inscribed in its one order (`Waiting::topics`), and
     /// the condition judged on the state: true, the answer now, in `out`, the wait let go;

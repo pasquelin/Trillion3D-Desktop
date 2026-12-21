@@ -1,4 +1,4 @@
-//! The events of the engine offered as resources (docs/design/commandes.md §3.7.3, §3.12.2,
+//! The events of the engine offered as resources (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3, §3.12.2,
 //! §9.4 and §5): each topic is a resource
 //! `t3dd://events/<topic>`, listed, read (its newest events, or those after a number), and
 //! subscribed to, by `subscriptions/listen` at the revision `2026-07-28` or by

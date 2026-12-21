@@ -3,7 +3,7 @@
 //! terminal, MCP, UTCP, the documentation and the internal call all derive from that one
 //! declaration.
 //!
-//! Work package P1, lot `commandes-L2`. Design: `docs/design/commandes.md` (§3.3, §3.3.1, §3.4,
+//! Work package P1, lot `commandes-L2`. Design: `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` (§3.3, §3.3.1, §3.4,
 //! §3.6, §3.7.1, §3.9.4, §3.16, §3.18.4, §3.18.6, §4, §9.3, §14).
 //!
 //! The expansion writes what a person would write by hand with the types of `t3dd_command`

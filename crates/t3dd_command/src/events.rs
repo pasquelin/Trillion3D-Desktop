@@ -1,4 +1,4 @@
-//! The events (docs/design/commandes.md §3.7.3): named topics, numbered, never lost in
+//! The events (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.7.3): named topics, numbered, never lost in
 //! silence. Emitting costs one atomic read when nobody listens: the payload is not even
 //! built. With subscribers, a fixed record goes into a lock-free queue of several producers;
 //! one sorter per host numbers the records and puts them in the ring of their topic (one
@@ -93,7 +93,7 @@ pub(crate) fn thread_number() -> u64 {
 pub struct TopicId(pub u16);
 
 /// Fixed (format): the words of the arguments of a condition of a wait on topics, and of what it
-/// finds (docs/design/commandes.md, §3.7.1): its arguments (a track, a kind, a
+/// finds (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1): its arguments (a track, a kind, a
 /// step aimed at) and what it finds (a step, a state) each fit in four.
 pub const TOPIC_WAIT_WORDS: usize = 4;
 
@@ -101,7 +101,7 @@ pub const TOPIC_WAIT_WORDS: usize = 4;
 pub type TopicWaitWords = [u64; TOPIC_WAIT_WORDS];
 
 /// A condition a module declares with its commands, judged by a wait on its topics
-/// (`ObserveCtx::wait_on_topics`; docs/design/commandes.md, §3.7.1 and §3.7.3): on the state the module published, on each event of the topics, and how its answer
+/// (`ObserveCtx::wait_on_topics`; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.1 and §3.7.3): on the state the module published, on each event of the topics, and how its answer
 /// is made. Shared by every wait of the command, `'static`, without a type parameter.
 pub trait TopicCondition: Sync {
     /// Whether the condition holds on the state the module published now
@@ -253,7 +253,7 @@ pub(crate) struct EventHub {
     /// The topics this crate emits itself, found once.
     pub(crate) core: CoreTopics,
     /// The readers of each topic, by rank: its subscriptions and the waits of an end on it
-    /// (docs/design/commandes.md, §3.7.3): the one count `emit` reads, so that an
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3): the one count `emit` reads, so that an
     /// event nobody reads is never built. Shared with the waits of an end, which give their
     /// count back however they go.
     pub(crate) readers: Arc<[AtomicU32]>,
@@ -261,7 +261,7 @@ pub(crate) struct EventHub {
     sorter_taken: AtomicBool,
     /// Whether a record waits in a queue for the sorter, or a loss for its mark: raised by the
     /// emitter that finds it lowered, lowered by the sorter at the start of its pass. A pass
-    /// that finds it lowered reads nothing else (docs/design/core.md, amendment 65).
+    /// that finds it lowered reads nothing else (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, amendment 65).
     pending: CacheAligned<AtomicBool>,
     /// The number of the thread the sorter sorts on (`thread_number`), set by the service as it
     /// starts to run its lots there (`Registry::sort_on_this_thread`), `UNKNOWN_THREAD` before:
@@ -281,7 +281,7 @@ pub(crate) struct EventHub {
     pub(crate) waited: std::sync::Arc<[AtomicU32]>,
     /// The places of the local sources that hold a subscription to each topic, by rank, one bit
     /// per place (`command.local.sources_max` is at most 64): a pass of the sorter that numbers a
-    /// record of a topic wakes each of them, once (docs/design/commandes.md, §3.5.1). Written under the lock of the subscriptions.
+    /// record of a topic wakes each of them, once (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1). Written under the lock of the subscriptions.
     pub(crate) local_readers: Box<[AtomicU64]>,
     /// The subscriptions of the other sources (those the endpoint serves) to each topic, by rank:
     /// with the waits of events and of an end (`waited`), what wakes the endpoint, one count
@@ -327,7 +327,7 @@ struct Subscription {
 /// The step a mark of losses carries in place of a step: no event is dated so far.
 const LOSS_MARK: u64 = u64::MAX;
 
-/// The atomics the protocol of a wait of an end is written over (docs/design/commandes.md,
+/// The atomics the protocol of a wait of an end is written over (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
 /// §3.7.3): the hardware's in the engine, the model checker's in its test. The
 /// protocol is the one code both run: the model calls it, it does not copy it.
 pub(crate) trait EndingAtomics {
@@ -653,7 +653,7 @@ impl Registry {
 
     /// `command.catalog_changed {fingerprint, generation}` from this registry: the one writer of
     /// the topic, for a reload (`announce_replacement`) and, under the option `federation`, for
-    /// each generation the commands of a provider make (docs/design/commandes.md, §3.14.1).
+    /// each generation the commands of a provider make (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1).
     pub(crate) fn announce_catalog(
         &self,
         fingerprint: t3dd_collections::ContentHash,
@@ -782,7 +782,7 @@ pub(crate) fn release_count(count: &AtomicU32) {
 
 /// The one sorter of a host: it numbers the records and writes the rings. Owned by the service
 /// loop of the host, which sorts at each lot after the last emitter of the lot
-/// (docs/design/core.md, amendment 64): the entry point, the link, MCP and a window read the
+/// (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, amendment 64): the entry point, the link, MCP and a window read the
 /// rings without a lock and never sort.
 pub struct EventSorter {
     rings: Vec<Option<SequencedRing<EventRecord>>>,
@@ -864,7 +864,7 @@ impl Registry {
     }
 
     /// Emits the event that ends a request whose outcome the caller has just written
-    /// (docs/design/commandes.md, §3.7.3): a sequentially consistent fence
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3): a sequentially consistent fence
     /// between the outcome and the read of the readers, so that a wait of that end that
     /// registers meanwhile either reads the outcome or is read here, and this event reaches it.
     /// A module one of whose commands declares an `ending` emits the events of its ends by this
@@ -900,7 +900,7 @@ impl Registry {
         );
     }
 
-    /// Counts a wait on topics among the readers of `topics` (docs/design/commandes.md,
+    /// Counts a wait on topics among the readers of `topics` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
     /// §3.7.1 and §3.7.3): the count `emit` reads, never
     /// a place of subscription, each advanced in the one total order; no fence. The queue of a
     /// topic is made at its first reader, as for a wait of an end.
@@ -1309,10 +1309,10 @@ impl Registry {
     /// frame. A pass where nothing was emitted since the last one reads one atomic, the mark
     /// « something waits » (`raise_pending`), and returns: it writes nothing, allocates nothing
     /// and wakes no one. Otherwise it lowers the mark, then looks at every topic that has a
-    /// queue (docs/design/core.md, amendment 65). Once the pass is numbered, the endpoint is
+    /// queue (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, amendment 65). Once the pass is numbered, the endpoint is
     /// woken when a topic the pass numbered a record of has a wait of events on it (§5: the
     /// sorter and the end of a job wake it alike), so that the wait answers at the event, not
-    /// at its deadline, or a live reader, a subscription (docs/design/commandes.md, §3.7.3), so that an endpoint that reads its subscriptions without a wait reads them now:
+    /// at its deadline, or a live reader, a subscription (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3), so that an endpoint that reads its subscriptions without a wait reads them now:
     /// at most two atomic reads per topic the pass numbered, none for a topic it did not, none
     /// once the wake is decided; no wake when no one reads them.
     pub fn sort_events(&self, sorter: &mut EventSorter) -> u64 {
@@ -1623,7 +1623,7 @@ mod tests {
     }
 
     /// A pass of the sorter that finds the mark « something waits » lowered reads nothing else:
-    /// a record in a queue waits for the pass after the mark is raised (docs/design/core.md,
+    /// a record in a queue waits for the pass after the mark is raised (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md,
     /// amendment 65). Fault posed: the queues looked at whatever the mark → the record numbered
     /// by the first pass.
     #[test]
@@ -1657,7 +1657,7 @@ mod tests {
 
     /// The `event.gap` of a loss is numbered by the pass that tells the loss, in the ring of its
     /// topic, and leaves the mark « something waits » lowered: no second pass for it
-    /// (docs/design/core.md, amendment 65 point 9). Fault posed: `event.gap` emitted through its
+    /// (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, amendment 65 point 9). Fault posed: `event.gap` emitted through its
     /// queue → the mark raised again, the gap numbered by the next pass only.
     #[test]
     fn a_gap_is_numbered_by_the_pass_that_tells_the_loss() -> Result<(), String> {

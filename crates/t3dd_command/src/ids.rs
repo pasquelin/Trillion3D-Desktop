@@ -1,5 +1,5 @@
 //! The identities a call carries: its source and number, its origin, its author, the
-//! document and step it touches, the job it starts (docs/design/commandes.md §3.8, §3.15,
+//! document and step it touches, the job it starts (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.8, §3.15,
 //! §3.16, §3.18.6). No counter is shared: each source numbers its own calls.
 
 use core::fmt;
@@ -42,7 +42,7 @@ impl SourceId {
     };
 
     /// The place of a local source this number names, when it is the number of a live source
-    /// in the range of the local sources (docs/design/commandes.md, §3.5.1): one
+    /// in the range of the local sources (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1): one
     /// comparison and one subtraction, never a walk.
     pub(crate) const fn local_place(self) -> Option<usize> {
         if self.run == 0 && self.number >= LOCAL_SOURCE_FIRST && self.number < Self::ENGINE.number {
@@ -107,7 +107,7 @@ impl fmt::Display for SourceId {
 
 /// Fixed (structure): the first number of the range of the local sources, just under the
 /// reserved sources (`SourceId::ENGINE`, `SourceId::SYSTEM`): the number of a local source is
-/// this plus its place (docs/design/commandes.md, §3.5.1). The range holds the
+/// this plus its place (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.5.1). The range holds the
 /// upper bound of `command.local.sources_max`, so that it never moves with the setting; the
 /// numbers a registry gives to its live sources and its replays stop below it.
 pub(crate) const LOCAL_SOURCE_FIRST: u32 =
@@ -202,7 +202,7 @@ impl CallOrigin {
     }
 }
 
-/// Who made a call: a person, an agent or an extension (docs/design/commandes.md §3.18.6).
+/// Who made a call: a person, an agent or an extension (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md §3.18.6).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum AuthorKind {
     /// A person at the interface or a terminal.

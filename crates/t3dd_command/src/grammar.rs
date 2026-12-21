@@ -1,4 +1,4 @@
-//! The grammar of the names, for every design (docs/design/commandes.md §9.3): commands,
+//! The grammar of the names, for every design (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md §9.3): commands,
 //! topics, codes and settings share one space of domains. The lists of the domains of the
 //! foundation, of the tool and of the repository's tooling, the reserved domains and the
 //! subdomains ceded to a module are published here, their one copy: the freeze of the
@@ -178,7 +178,7 @@ pub const INPUT_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("input");
 pub const EDITOR_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("editor");
 
 /// The reserved domains and the module each belongs to, word for word and in the order of
-/// the modules of docs/design/core.md §3.2. A reserved domain is taken by its module only.
+/// the modules of docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md §3.2. A reserved domain is taken by its module only.
 pub const RESERVED_DOMAINS: &[(&str, &str)] = &[
     ("anim", "anim"),
     ("audio", "audio"),
@@ -262,7 +262,7 @@ pub const fn is_verb_segment(segment: &str) -> bool {
 }
 
 /// The argument of a gesture command that opens, feeds and closes its gesture
-/// (docs/design/commandes.md §3.18.6, §3.3).
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md §3.18.6, §3.3).
 pub const GESTURE_PHASE_FIELD: &str = "phase";
 
 /// Fixed (format): the variants of the argument `phase`, in their order: their ranks are
@@ -444,7 +444,7 @@ pub fn is_tool_domain(domain: &str) -> bool {
 /// the declaration takes the name of its command, `<Function>Command::NAME`; one that does not
 /// takes it from here, and the declaring crate checks beside its declaration, by
 /// `t3dd_base::named_below!`, that each is the name it declares: a renaming on one side alone
-/// does not compile (`docs/design/commandes.md`, §4).
+/// does not compile (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md`, §4).
 pub mod cited_below {
     /// `setting.get`, declared by `t3dd_settings`: the hint of a batch too long.
     pub const SETTING_GET: &str = "setting.get";

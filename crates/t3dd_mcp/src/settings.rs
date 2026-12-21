@@ -1,4 +1,4 @@
-//! The settings `mcp.*` (docs/design/commandes.md §9.4, §9.4): declared
+//! The settings `mcp.*` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md §9.4, §9.4): declared
 //! here, by the derivation of `t3dd_settings`, each default and each bound written once, in the
 //! attributes of its field (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 8). The host that serves MCP — the
 //! tool `t3dd`, or a host that is never a game — inscribes the set and hands its values to the
@@ -1101,7 +1101,7 @@ mod tests {
                 refused.to_string().contains(&format!("`{wrong}`")),
                 "{refused}"
             );
-            // Refused by the judgment of its series, in its form (`docs/design/reglages.md`,
+            // Refused by the judgment of its series, in its form (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
             // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 47 (b) and 56 (c)): its code, the line written, the setting
             // and the reason.
             let through = written(&mut registry, name, texts(wrong, 1));

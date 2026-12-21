@@ -947,7 +947,7 @@ fn check_phase(command: &Command, refusals: &mut Refusals) {
 }
 
 /// The rules of a prepared command: global, at a boundary or in a job, of class `persist` or
-/// `destroy`, or a background job of any class (docs/design/commandes.md, §3.15).
+/// `destroy`, or a background job of any class (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.15).
 fn check_prepared(command: &Command, path: &Path, refusals: &mut Refusals) {
     let name = command.text.as_str();
     if command.scope != ScopeWord::Global {
@@ -1836,7 +1836,7 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
     }
 }
 
-/// The checks that a dotted name follows the grammar of the names (`docs/design/commandes.md`
+/// The checks that a dotted name follows the grammar of the names (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md`
 /// §9.3), against the bounds, the segments and the verbs of `t3dd_command::grammar`, the one
 /// copy of each rule: its length, its count of segments, each segment lower snake_case, and,
 /// for a command, its verb.

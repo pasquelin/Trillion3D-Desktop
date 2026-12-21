@@ -1,4 +1,4 @@
-//! The result of a tool from the envelope of its command (docs/design/commandes.md §3.12.2,
+//! The result of a tool from the envelope of its command (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2,
 //! §3.9.4, §3.12.2): `structuredContent` is the envelope; a text block copies it
 //! for a client that does not read it, each text that comes from data between the bounds
 //! `«untrusted:…»`, which no text can close (its own `«` and `»` are written otherwise); a

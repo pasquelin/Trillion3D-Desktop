@@ -1,4 +1,4 @@
-//! The switch of the module window, and its mark (docs/design/core.md §3.2, §3.6, §9):
+//! The switch of the module window, and its mark (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md §3.2, §3.6, §9):
 //! `project.module.add` takes a module (and what it requires), `project.module.remove`
 //! leaves one (refused while a taken module requires it, unless `cascade`), and
 //! `project.module.set` moves a taken module from one mark to another. Each edits the

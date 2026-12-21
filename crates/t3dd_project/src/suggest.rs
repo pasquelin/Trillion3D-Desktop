@@ -1,5 +1,5 @@
 //! `project.module.suggest`: an engine that helps its author, both ways
-//! (docs/design/core.md §3.10, §3.12): a taken module that serves nothing (no scene names a
+//! (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.10, §3.12): a taken module that serves nothing (no scene names a
 //! type it provides; the network module of a game that uses none of its types among them),
 //! a module that a scene needs and the project does not take, a module dependency added by
 //! hand without the list generated again, and, apart and for information only, the modules

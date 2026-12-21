@@ -1,4 +1,4 @@
-//! The game actions (DEC-136, docs/design/commandes.md §3.16): the stamp the gate sets
+//! The game actions (DEC-136, docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/008-commandes-les-commandes-de-jeu-une-estamp.md §3.16): the stamp the gate sets
 //! (player, source, number, date, origin), the dates on another base than the step, the
 //! table of players of a world and its windows of duplicates, the bindings of a source to a
 //! player, and the order of node 1. Everything here is reserved when a track or a world is
@@ -1025,7 +1025,7 @@ pub(crate) enum PlayerKnown {
 }
 
 /// The changes of players dated for a group that a track has still to apply, in the place of the
-/// track in the registry (docs/design/commandes.md, §5): filled by the
+/// track in the registry (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/011-commandes-modele-d-execution.md, §5): filled by the
 /// deposits of any thread (`Registry::date_player_change`), emptied by the boundary of the track
 /// alone, into its own table. Made at the first opening of the place, with
 /// `command.play.max_players` places, as the published list of its players: a change in flight
@@ -1158,7 +1158,7 @@ impl DatedChanges {
 #[cfg(feature = "paired-tracks")]
 impl crate::registry::Registry {
     /// Deposits the change of players `dated` in every track of `group`, under the invocation of
-    /// its call, to apply at its step in each world (docs/design/commandes.md, §5): what the hook of a group calls in `BoundaryHook::player_change`, on node 1
+    /// its call, to apply at its step in each world (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/011-commandes-modele-d-execution.md, §5): what the hook of a group calls in `BoundaryHook::player_change`, on node 1
     /// of the track that received the call, which it then routes with the receipt
     /// (`ChangeRoute::DatedForGroup`). All or nothing: the deposit counts itself in flight in
     /// each track of the group, checks its table and takes a place in it, in the generation of

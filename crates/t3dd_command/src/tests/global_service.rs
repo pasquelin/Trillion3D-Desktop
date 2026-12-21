@@ -4453,7 +4453,7 @@ fn a_job_end_without_its_command_ends_its_job() -> Outcome {
 
 /// The end of a job a track removed started is never applied to the track born at its place:
 /// it entered the queue of the place in a later generation, and ends with its job, the world of
-/// the track born untouched (`docs/design/frame.md` amendment 46).
+/// the track born untouched (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 46).
 #[test]
 fn a_job_end_of_a_track_removed_is_never_applied_to_the_track_born_at_its_place() -> Outcome {
     let (registry, runner) = ends_registry()?;
