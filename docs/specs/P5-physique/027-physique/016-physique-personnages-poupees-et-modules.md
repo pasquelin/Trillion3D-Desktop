@@ -124,13 +124,13 @@ vitesse devient une impulsion bornée, datée, en mot `IMPULSE`. L'appui se lit 
 
 #### 3.13.5 Un pas de retard, et la prédiction pour le joueur (DEC-330, Q-2)
 
-- Tout corps s'affiche avec un pas de retard au plus : le temps de calculer un pas (`frame.md` §3.9,
+- Tout corps s'affiche avec un pas de retard au plus : le temps de calculer un pas (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9,
   §3.12).
 - **Le personnage du joueur** porte le commutateur `LatePresented` de P1 par défaut. La physique
   fournit sa **fonction de présentation tardive** : à l'heure de l'image, elle lit l'entrée la plus
   récente (P2) et l'état publié, et demande à la bibliothèque **un pas partiel** du personnage rapide,
   sans rien écrire dans le monde (demande D-14 : aperçu d'un déplacement). L'image montre ce résultat ; l'écart avec le pas suivant se résorbe par
-  `frame.late.blend_ticks` (`frame.md` §3.12). La simulation seule décide.
+  `frame.late.blend_ticks` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.12). La simulation seule décide.
 - Unreal affiche ses corps deux pas fixes en retard (PHY-F2). Banc : C-7 (`bench/latence`, P2).
 
 #### 3.13.6 Mesures et tests des personnages
@@ -163,7 +163,7 @@ repère dans chaque corps, limites, moteurs, seuils de rupture et de déformatio
 paires sans collision** ; des **profils nommés** (de liaison, de pilotage) ; et sa **classe** :
 `gameplay` (le résultat compte pour le jeu : composants prédits, simulé partout, serveur compris) ou
 `presentation` (seulement vu : composants cosmétiques, jamais simulé sur un hôte sans sortie d'image,
-donc ni sur un serveur, `ecs.md` §3.20). Les bornes d'affichage d'un personnage sont celles de
+donc ni sur un serveur, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.20). Les bornes d'affichage d'un personnage sont celles de
 l'animation (bornes cuites par clip, DEC-335) : l'asset n'en porte aucune.
 
 #### 3.14.2 Création, pilotage, mélange : la bibliothèque
@@ -449,7 +449,7 @@ image, temps d'un saut, erreur maximale).
   qui touche beaucoup de corps à la fois est un **champ** `impulse` daté (§3.16.1) : une seule écriture
   au lieu d'une impulsion par corps. Les effets lisent la même liste de champs.
 - **Deux versions** par effet, choisies par le répartiteur de DEC-173 ; repli processeur à budget réduit,
-  visible (`physics.status`, module bloqué de `core.md`).
+  visible (`physics.status`, module bloqué de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 - **Brevet US 10,614,541** : aucun pipeline rigide partagé. Un effet fait tout son calcul sur GPU ; le
   processeur ne génère pas ses îlots, ne filtre pas ses paires, ne gère pas ses déclencheurs. Les solveurs
   d'effets de P6 écartent aussi US 10,776,532 et US 11,256,835 (masses coupées par contact).
@@ -531,4 +531,4 @@ image, temps d'un saut, erreur maximale).
 | `cloth`, `fluids` (P6) | aucune lecture de la liste des collisionneurs ; `physics.effects_colliders` non planifié | `effects_colliders_not_planned_without_reader` |
 
 Un module éteint ne laisse aucune trace dans le graphe du pas : ses systèmes sont retirés par le lot de
-service de P1 (`frame.md` §3.8).
+service de P1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.8).

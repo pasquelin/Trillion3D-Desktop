@@ -62,7 +62,7 @@ et le banc qui le montrera. Aucun chiffre n'est encore mesuré chez nous.
 | Unreal fait (constat de spec) | Nous faisons | Gain attendu | Banc ou test |
 |---|---|---|---|
 | Pas variable par défaut, pas fixe en option « expérimentale » (PHY-F1) | Pas fixe de la boucle de P1, 120 pas par seconde (DEC-116), un sous-pas par défaut, sous-pas en plus par îlot difficile | même résultat à toute cadence d'écran ; piles stables | `replay_is_exact_across_rates` (P1) ; `prep-physique-solveur` |
-| Affichage deux pas fixes en retard, 66 ms à 30 Hz (PHY-F2) | Un pas de retard (8,3 ms à 120 Hz), et présentation tardive avec prédiction pour le personnage du joueur (DEC-330, `frame.md` §3.12) | retard d'affichage des corps divisé par deux à cadence égale | C-7 (P2), `bench/latence` |
+| Affichage deux pas fixes en retard, 66 ms à 30 Hz (PHY-F2) | Un pas de retard (8,3 ms à 120 Hz), et présentation tardive avec prédiction pour le personnage du joueur (DEC-330, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.12) | retard d'affichage des corps divisé par deux à cadence égale | C-7 (P2), `bench/latence` |
 | Deux copies complètes par corps, formes et filtres compris (PHY-F6) | Deux copies légères : environ 120 octets de données de jeu par corps dynamique (§6), dont 80 octets écrits par pas pour un corps actif ; l'état complet une seule fois dans le moteur physique | moins de mémoire par corps | `bench/physique-memoire` |
 | Accélérateur de requêtes recopié à chaque pas, même au repos (PHY-F7) ; verrou par requête (PHY-F5) | La phase large de Jolt dans la bibliothèque, en une seule couche (D-3), sans copie ; requêtes en lots dans deux fenêtres du pas, sans verrou côté jeu ; aucun second index | coût au repos nul ; un seul index en mémoire | `prep-physique-requetes` ; `sleeping_world_costs_nothing` |
 | Requêtes du mouvement sur le fil du jeu, en série (PHY-F8) | Toutes les requêtes des personnages d'un pas en un lot parallèle (DEC-330) | coût des personnages divisé par le nombre de cœurs | `prep-physique-personnages` |
@@ -130,10 +130,10 @@ le mesure contre Unreal, plancher « plus d'images par seconde », cible « le d
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
 | D1 | oui | Aucun ramasse-miettes. Un corps est une entité de l'ECS ; la bibliothèque le nomme par un identifiant moteur donné par nous (`BodyKey`, index et génération). Aucun `Rc` ni `Arc` dans les données de jeu ; les formes partagées sont comptées dans la bibliothèque, hors de l'ECS | revue : aucun `Rc`/`Arc` hors de `t3dd_physics_backend` ; `body_key_stale_refused` |
-| D2 | oui | Aucun fil créé par la physique : la bibliothèque reçoit notre système de tâches (demande D-2) ; les tâches de Jolt sont des **enfants du nœud** qui appelle `jolt_step` (`ordonnanceur.md`, seconde passe, point 9). Régions en parallèle | `physics_creates_no_thread` (exigé par le brief) ; `prep-physique-scaling` |
-| D3 | oui | La physique est un ensemble de systèmes du graphe du pas ; la sortie n'attend jamais la simulation (`frame.md` §3.6). Aucun rappel ne demande le fil du jeu | `library_never_waits_game_code` ; `bench/frame-pipeline` (P1) avec la physique |
+| D2 | oui | Aucun fil créé par la physique : la bibliothèque reçoit notre système de tâches (demande D-2) ; les tâches de Jolt sont des **enfants du nœud** qui appelle `jolt_step` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, seconde passe, point 9). Régions en parallèle | `physics_creates_no_thread` (exigé par le brief) ; `prep-physique-scaling` |
+| D3 | oui | La physique est un ensemble de systèmes du graphe du pas ; la sortie n'attend jamais la simulation (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.6). Aucun rappel ne demande le fil du jeu | `library_never_waits_game_code` ; `bench/frame-pipeline` (P1) avec la physique |
 | D4 | oui | Tampons à capacité gardée : tampons de la bibliothèque, files d'événements, résultats de requêtes. L'allocateur temporaire de Jolt est le prêt `TaskScratch` de `t3dd_alloc` (demande D-2). Une croissance de capacité a lieu au lot de service, jamais dans le pas | C-2 : `physics_step_allocates_nothing`, `query_batch_allocates_nothing`, `events_allocate_nothing` |
-| D5 | oui | Composants et réglages décrits par la réflexion à la compilation (`#[derive(Component)]`, `ecs.md`) ; aucune réflexion au pas | revue ; C-1 |
+| D5 | oui | Composants et réglages décrits par la réflexion à la compilation (`#[derive(Component)]`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) ; aucune réflexion au pas | revue ; C-1 |
 | D6 | non | Sans objet sur le processeur. Les effets sur GPU (§3.17) passent par les pipelines de P2 compilés au chargement | — |
 | D7 | non | Sans objet : la physique ne dessine pas. L'affichage de débogage passe par le dessin commun de P3 | — |
 | D8 | non | Sans objet : aucune barrière GPU écrite ici ; les effets passent par le graphe de rendu de P2 | — |
@@ -163,7 +163,7 @@ Défauts locaux relevés par la spec :
 | `PHY-F11` déclencheurs par requêtes | Capteurs plus test de balayage (§3.10) | `fast_body_never_crosses_sensor_silently` |
 | `PHY-F12` déterminisme conditionnel | Ordre canonique toujours ; option entre architectures (§3.12) | `prep-physique-determinisme` |
 | `PHY-F13` rejeu greffé | Rejeu par îlot conçu dès P5 (§3.12) | `prep-physique-retour` |
-| `PHY-F14` mode de blocage qui borne le pipelining | La boucle de P1 : aucun étage n'attend ; aucun pas abandonné en silence (`frame.md` §3.6) | `bench/frame-pipeline` |
+| `PHY-F14` mode de blocage qui borne le pipelining | La boucle de P1 : aucun étage n'attend ; aucun pas abandonné en silence (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.6) | `bench/frame-pipeline` |
 | `PHY-F15` matériaux recopiés sous verrou | Table de matériaux, ressource versionnée du monde, lue sans verrou (§3.11) | `material_table_no_copy_at_rest` |
 | `PHY-F16` « endormi » pour un statique | État par type, sans réponse fausse (§3.4) | `static_body_has_no_sleep_state` |
 | `PHY-F17` mouvement lié au temps de frame | Mouvement à pas fixe, état entier par pas (§3.13) | `character_same_at_any_rate` |
@@ -192,14 +192,14 @@ Le chemin de chaque plateforme vient de la table des chemins (§3.6, partie 011)
 |-----------|:---:|:---:|---------|------------------------------------|
 | `T-CPU-4` topologie, domaines | MUST | oui (usage) | les enfants du nœud du solveur et les lots de requêtes suivent le vol « domaine d'abord » de l'ordonnanceur (§3.23 point 1) | mesuré ici |
 | `T-CPU-5` files sans verrou | MUST | oui | fenêtres de requêtes ordonnées par le graphe ; files d'événements de l'ECS ; aucun mutex côté jeu | mesuré ici |
-| `T-CPU-6` pas fixe découplé du rendu, interpolation | MUST | oui (usage) | la physique écrit `Placement` ; la publication et l'interpolation sont celles de `frame.md` §3.9 | mesuré ici |
+| `T-CPU-6` pas fixe découplé du rendu, interpolation | MUST | oui (usage) | la physique écrit `Placement` ; la publication et l'interpolation sont celles de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9 | mesuré ici |
 | `T-PHY-1` moteur et banc | MUST | oui, sous DEC-296 et DEC-346 | la bibliothèque Trillion3D-Physics ; `prep-physique-moteurs` donne les chiffres face à Rapier et PhysX en repère (Box3D hors du choix, DEC-346) ; il ne choisit pas | à mesurer |
 | `T-PHY-2` 120 Hz, sous-pas par îlot, budget qui dégrade doucement | MUST | oui | `SubSteps(n)` de P1 ; sous-pas en plus par îlot ; quota de la famille `physics_solve` (§3.7) | à mesurer |
 | `T-PHY-3` arbres fixes par cellule, positions locales | MUST | oui, sous une autre forme | formes cuites restaurées sans arbre, rangées dans la phase large de Jolt en une couche (§3.8.2, US 7,940,265) ; régions en `f32` placées en `f64` (§3.5) | `prep-physique-statique` |
 | `T-PHY-4` sommeil à coût nul à chaque étage | MUST | oui | §3.7 ; test étage par étage | à mesurer |
 | `T-PHY-5` tâches de l'ordonnanceur seulement | MUST | oui, après D-2 | adaptateur de tâches donné à la bibliothèque (§3.3) ; régions en parallèle au-delà de 16 cœurs | à mesurer |
 | `T-PHY-6` photo sans état caché, empreinte, resimulation par îlot | MUST | oui | §3.12 | à mesurer |
-| `T-PHY-7` même binaire par défaut, identité entre architectures en option | SHOULD | oui | le niveau suit `math.deterministic` (`core.md`) ; actif dans les modules qui prédisent (DEC-298) | à mesurer (arm64 ici, x86-64 en CI) |
+| `T-PHY-7` même binaire par défaut, identité entre architectures en option | SHOULD | oui | le niveau suit `math.deterministic` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) ; actif dans les modules qui prédisent (DEC-298) | à mesurer (arm64 ici, x86-64 en CI) |
 | `T-PHY-8` physique de jeu sur le processeur | MUST | oui | aucun corps de jeu sur GPU (DEC-174) | mesuré ici |
 | `T-PHY-9` physique d'effets sur GPU sans retour | MUST | oui (le contrat) | liste des collisionneurs d'effets publiée par pas ; solveurs d'effets en P6 (§3.17) | conçu sans être mesuré |
 | `T-PHY-10` requêtes en lots sur instantané versionné | MUST | oui, sous une autre forme | porte unique en lots ; l'« instantané » est l'état de la bibliothèque entre deux pas (§3.8.3) | à mesurer |
@@ -291,8 +291,8 @@ Patents le 2026-12-18 (statut et échéance tels que la page les affiche ; ce n'
 | Leçon, difficulté ou réglage relevé dans Trillion3D | Ce que ce design en fait | Test ou banc qui couvre la difficulté |
 |-----------------------------------------------------|--------------------------|---------------------------------------|
 | Le moteur web fait tourner Jolt en WebAssembly dans un fil de travail (`11-trillion3d.md`) | **retenu** : le même module Jolt, partagé, en natif et au web : même conduite avec les mêmes valeurs (DEC-296, DEC-346) | `prep-physique-moteurs` publie les chiffres du natif |
-| La page lit la physique avec plusieurs pas de retard (`frame.md`, « Notions ») | **dépassé** : un pas de retard, présentation tardive du joueur | C-7 |
-| Pas de 1/60 s et rattrapage de quatre pas (`frame.md`, « Notions ») | **dépassé** : 120 pas par seconde, rattrapage de la boucle de P1 | `bench/frame-pipeline` |
+| La page lit la physique avec plusieurs pas de retard (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, « Notions ») | **dépassé** : un pas de retard, présentation tardive du joueur | C-7 |
+| Pas de 1/60 s et rattrapage de quatre pas (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, « Notions ») | **dépassé** : 120 pas par seconde, rattrapage de la boucle de P1 | `bench/frame-pipeline` |
 | Le module Jolt du moteur web devient un dépôt partagé avec rupture, déformation et mélange (DEC-296) | **retenu** : le pont lie ce dépôt (Trillion3D-Physics), sans le modifier depuis ce dépôt (T3D-12) ; la rupture et le mélange y vivent déjà, la plasticité y est demandée (D-13) | lot `physique-pont-bibliotheque` |
 
 ### Export web
@@ -304,7 +304,7 @@ Patents le 2026-12-18 (statut et échéance tels que la page les affiche ; ce n'
 | porte des requêtes | gardée | gardée | chemin 1 : la même bibliothèque, les mêmes requêtes ; tri en Rust ou dans la page |
 | événements triés par paire | réduite | gardée | chemin 1 : convertis vers les rappels de la cible, ordre signalé |
 | table de matériaux à poids, zones de surface | réduite | gardée | chemin 1 : frottement et rebond par corps recalculés à l'export, avertissement |
-| rejeu par îlot, prédiction | perdue | à décider (P8) | chemin 1 : pas d'option `rollback` dans la page (`frame.md`, « Export web ») |
+| rejeu par îlot, prédiction | perdue | à décider (P8) | chemin 1 : pas d'option `rollback` dans la page (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, « Export web ») |
 | personnages rapide et simulé | réduite | gardée | chemin 1 : le personnage de la cible, réglages convertis, écart dit |
 | poupées, véhicules | gardée | gardée | chemin 1 : la même bibliothèque |
 | destruction | réduite | gardée | chemin 1 : à écrire côté web ; perdu et dit d'ici là |
@@ -315,7 +315,7 @@ Patents le 2026-12-18 (statut et échéance tels que la page les affiche ; ce n'
 ## 9. Surface de commande
 
 Règle : `docs/regles/09-tout-pilotable.md`. Domaines : `physics` (module `physics`), `vehicle` et
-`destruction` (modules du même nom, `core.md` §3.2). Les noms suivent la grammaire de `commandes.md`
+`destruction` (modules du même nom, `core.md` §3.2). Les noms suivent la grammaire de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 §9.3. Ce que P1 offre déjà ne se redéclare pas : pause, pas à pas et ralenti d'un monde
 (`frame.pause`, `frame.step`) ; couper un système ou un module (`system.disable`, `module.disable`) ;
 réglages (`setting.*`) ; lecture des événements (`world.event.list`, `world.event.read`) ;
@@ -330,8 +330,8 @@ Une commande non datée sur un corps dynamique est refusée (`physics.write_not_
 de `Placement` par un autre système, sans action datée, est défaite : `physics.intake` la voit, la compte
 (`physics.write_not_dated`, journal), et `physics.collect` réécrit au même pas la pose du moteur
 physique (§3.4.4). **Exception : un monde `view`** (éditeur à l'arrêt, aperçu). Il n'a ni actions de jeu
-ni rejeu (`frame.md` §3.15) : une édition y est une édition du document de scène, annulable par la
-scène (`scene.md`), et `physics.intake` l'applique comme une téléportation.
+ni rejeu (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15) : une édition y est une édition du document de scène, annulable par la
+scène (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`), et `physics.intake` l'applique comme une téléportation.
 
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---------------------|-----------|----------|-------|:---:|-----------------|
@@ -403,14 +403,14 @@ graphique.
 ### Réglages
 
 Règle : `docs/regles/10-tout-reglable.md`. Le budget de la physique n'est **pas** redéclaré : c'est
-`frame.family.physics_solve.budget_permille` de `frame.md` §3.16 point 9, dont ce module donne le
+`frame.family.physics_solve.budget_permille` de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9, dont ce module donne le
 défaut. La fenêtre de rejeu est celle de P1 (`ecs.rollback.*`, `frame.resim.*`). Les réglages
-marqués `simulation` changent le résultat : au rejeu, leur valeur vient du relevé (`reglages.md`).
+marqués `simulation` changent le résultat : au rejeu, leur valeur vient du relevé (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`).
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
 | `frame.family.physics_solve.budget_permille` (déclaré par P1, défaut donné ici) | entier | 300 ‰ du pas (2,5 ms à 120 Hz) ; règle : « quelques millisecondes » de l'étude `004-…` §2.7, à mesurer `prep-physique-moteurs` | 10 à 1 000 | ‰ | projet, plateforme | immédiat | — |
-| `physics.gravity_mps2` | `Vec3` | (0 ; −9,80665 ; 0) ; constante physique (gravité normale), axe haut +Y (`core.md`) | module ≤ 1 000 | m/s² | projet, scène | immédiat, `simulation` | — |
+| `physics.gravity_mps2` | `Vec3` | (0 ; −9,80665 ; 0) ; constante physique (gravité normale), axe haut +Y (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) | module ≤ 1 000 | m/s² | projet, scène | immédiat, `simulation` | — |
 | `physics.solver.substeps` | entier | 1 (DEC-176, T-PHY-2) ; le `SubSteps(n)` de P1 | 1 à 16 | sous-pas | projet, scène | immédiat, `simulation` | — |
 | `physics.island.extra_substeps_max` | entier | 3 (jusqu'à quatre sous-pas, étude `004-…` §2.2) ; à mesurer `prep-physique-solveur` | 0 à 15 | sous-pas | projet | immédiat, `simulation` | — |
 | `physics.island.hard_rule` | énumération | `ratio_or_chain` : îlot difficile si rapport de masse > `physics.island.mass_ratio_hard` ou chaîne de liaisons ; règle de l'étude `004-…` §2.2 | `never`, `ratio_or_chain`, `always` | — | projet | immédiat, `simulation` | — |
@@ -432,7 +432,7 @@ marqués `simulation` changent le résultat : au rejeu, leur valeur vient du rel
 | `physics.capacity.bodies` | entier ou `auto` | `auto` : corps du contenu chargé × (1 + `capacity.margin`) | 1 à 2²³ | corps | projet, plateforme | service (lot de service) | — |
 | `physics.capacity.pairs`, `physics.capacity.contacts` | entier ou `auto` | `auto` : corps × rapport mesuré au banc ; à mesurer | 1 à 2³¹ | paires, contacts | projet, plateforme | service | — |
 | `physics.capacity.margin` | réel | 0,25 ; règle écrite, à mesurer | 0 à 4 | fraction | projet | service | — |
-| `frame.family.physics_queries.budget_permille` (déclaré par P1, défaut donné ici) | entier | 100 ‰ du pas ; règle : le défaut commun d'une famille de P1 (`FAMILY_BUDGET_DEFAULT_PERMILLE`, `frame.md` A20.197) ; traduit en requêtes par le régulateur de P1 (famille non prédite : quota mesuré sur la machine, permis) | 0 à 1 000 | ‰ | projet, plateforme | immédiat | — |
+| `frame.family.physics_queries.budget_permille` (déclaré par P1, défaut donné ici) | entier | 100 ‰ du pas ; règle : le défaut commun d'une famille de P1 (`FAMILY_BUDGET_DEFAULT_PERMILLE`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` A20.197) ; traduit en requêtes par le régulateur de P1 (famille non prédite : quota mesuré sur la machine, permis) | 0 à 1 000 | ‰ | projet, plateforme | immédiat | — |
 | `physics.filter.profiles_max` | entier | 256 ; règle : la table des réponses fait 16 Kio et tient dans un cache de premier niveau | 16 à 4 096 | profils | projet | service | — |
 | `physics.solver_state.max_bytes` | entier | règle : l'état interne du moteur pour la capacité de corps actifs de la région, mesuré par `prep-physique-retour` ; il compte dans la borne de la photo du monde, `ecs.rollback.max_bytes` (DEC-345 : un seul historique, celui du monde) | 0 à 2⁴⁰ | octets | projet, plateforme | rechargement | — |
 | `physics.events.capacity_per_step` | entier ou `auto` | `auto` : `capacity.contacts` / 4 ; à mesurer `prep-physique-evenements` | 16 à 2²⁴ | événements | projet | service | — |
@@ -443,7 +443,7 @@ marqués `simulation` changent le résultat : au rejeu, leur valeur vient du rel
 | `physics.resim.velocity_mps` | réel | 0,05 ; valeur d'attente, à mesurer ; **actif** (EX-30) | 0 à 100 | m/s | projet, corps | immédiat | — |
 | `physics.resim.angular_velocity_rads` | réel | 0,05 ; valeur d'attente, à mesurer ; actif | 0 à 100 | rad/s | projet, corps | immédiat | — |
 | `physics.resim.sleep_mismatch` | booléen | vrai | — | — | projet, corps | immédiat | — |
-| `physics.resim.budget_permille` | entier | 500 ‰ du pas pour une rafale de rejeu par îlot ; règle : la rafale tient dans l'image (`frame.md` §3.15) ; à mesurer | 10 à 4 000 | ‰ | projet, plateforme | immédiat | — |
+| `physics.resim.budget_permille` | entier | 500 ‰ du pas pour une rafale de rejeu par îlot ; règle : la rafale tient dans l'image (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15) ; à mesurer | 10 à 4 000 | ‰ | projet, plateforme | immédiat | — |
 | `physics.character.max_slope_deg` | réel | 50 ; défaut de Jolt (spec flux H) ; à mesurer | 0 à 89 | ° | projet, personnage | immédiat, `simulation` | — |
 | `physics.character.step_height_m` | réel | 0,4 ; défaut de Jolt (spec flux H) | 0 à 5 | m | projet, personnage | immédiat, `simulation` | — |
 | `physics.character.skin_m` | réel | 0,02 ; défaut de Jolt (marge, spec flux H) | 0,001 à 0,2 | m | projet, personnage | immédiat, `simulation` | — |
@@ -451,7 +451,7 @@ marqués `simulation` changent le résultat : au rejeu, leur valeur vient du rel
 | `physics.character.ground_hold_m` | réel | 0,4 ; règle : égal à `step_height_m`, une marche qui se monte se descend sans quitter le sol | 0 à 5 | m | projet, personnage | immédiat, `simulation` | — |
 | `physics.character.free_grip` | réel | 0 ; règle : sans sol ni fluide, rien ne pousse le personnage, l'intention ne change pas la vitesse ; un jeu l'augmente pour diriger en l'air | 0 à 1 | rapport | projet, personnage | immédiat, `simulation` | — |
 | `physics.character.push_impulse_max_ns` | réel | 100 ; défaut de Jolt (force maximale 100 N, spec flux H) × 1 s, à mesurer | 0 à 10⁶ | N·s | projet, personnage | immédiat, `simulation` | — |
-| `frame.family.physics_characters.budget_permille` (déclaré par P1, défaut donné ici) | entier | 100 ‰ ; règle : défaut commun d'une famille de P1 (`frame.md` A20.197). Famille prédite : quota fixe ou relevé par l'autorité. Unité : une itération de personnage. **Dépassement** : chaque personnage garde son itération de base (déplacement, sol) ; les itérations en plus, les marches et les plates-formes se coupent d'abord loin du joueur, dans l'ordre trié des distances ; le personnage du joueur garde toujours toutes les siennes (§3.13.3) | 10 à 1 000 | ‰ | projet, plateforme | immédiat | — |
+| `frame.family.physics_characters.budget_permille` (déclaré par P1, défaut donné ici) | entier | 100 ‰ ; règle : défaut commun d'une famille de P1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` A20.197). Famille prédite : quota fixe ou relevé par l'autorité. Unité : une itération de personnage. **Dépassement** : chaque personnage garde son itération de base (déplacement, sol) ; les itérations en plus, les marches et les plates-formes se coupent d'abord loin du joueur, dans l'ordre trié des distances ; le personnage du joueur garde toujours toutes les siennes (§3.13.3) | 10 à 1 000 | ‰ | projet, plateforme | immédiat | — |
 | `physics.ragdoll.max_active` | entier ou `auto` | `auto` : le nombre de ragdolls pilotés que tient la marge de capacité de la région, `physics.capacity.bodies` × `physics.capacity.margin` (règle : un ragdoll ne prend jamais la place du contenu chargé) | 0 à 4 096 | ragdolls | projet, plateforme | immédiat | une valeur par niveau |
 | `physics.ragdoll.near_distance_m` | réel | 20 ; règle : au-delà, un pas de retard (1/120 s) d'un membre à 2 m/s (1,7 cm) couvre moins d'un pixel d'une image de 1 920 pixels de large à 90° de champ (1 pixel ≈ 0,8 mrad, soit 1,6 cm à 20 m) ; DEC-335 : aucun retard en deçà. À mesurer | 0 à 10⁴ | m | projet | immédiat | une valeur par niveau |
 | `physics.ragdoll.far_lag_steps` | entier | 1 (DEC-335 : une image au loin) | 0 à 4 | pas | projet | immédiat | — |
@@ -469,7 +469,7 @@ marqués `simulation` changent le résultat : au rejeu, leur valeur vient du rel
 | `debug.draw.physics_fields` (catégorie du module `debug`, même règle que la ligne suivante) | booléen | faux | — | — | utilisateur | immédiat | — |
 | `debug.draw.physics_shapes`, `debug.draw.physics_contacts`, `debug.draw.physics_islands`, `debug.draw.physics_sleep`, `debug.draw.physics_bounds`, `debug.draw.physics_index`, `debug.draw.physics_ccd`, `debug.draw.physics_sensors`, `debug.draw.physics_regions`, `debug.draw.physics_joints` (catégories `debug.draw.<catégorie>.enabled` du module `debug`, règle de P1 : `001-socle-du-moteur-et-reglages/169-…`, famille `debug.*`) | booléen | faux (règle de P1 : catégories éteintes par défaut ; jamais `simulation`) | — | — | utilisateur | immédiat | — |
 | `vehicle.sleep_idle_s` | réel | règle : la durée de sommeil du projet, `physics.sleep.time_s` (un véhicule arrêté dort comme tout corps) | 0 à 600 | s | projet | immédiat, `simulation` | — |
-| `frame.family.destruction_fracture.budget_permille` (déclaré par P1, défaut donné ici) | entier | 100 ‰ ; règle : défaut commun d'une famille de P1 (`frame.md` A20.197) ; famille prédite : quota relevé par l'autorité, rejoué (`frame.md` §3.16 point 9) ; une cassure de plus attend le pas suivant | 0 à 1 000 | ‰ | projet, plateforme | immédiat | — |
+| `frame.family.destruction_fracture.budget_permille` (déclaré par P1, défaut donné ici) | entier | 100 ‰ ; règle : défaut commun d'une famille de P1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` A20.197) ; famille prédite : quota relevé par l'autorité, rejoué (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9) ; une cassure de plus attend le pas suivant | 0 à 1 000 | ‰ | projet, plateforme | immédiat | — |
 | `destruction.debris_bodies_max` | entier ou `auto` | `auto` : la marge de capacité de la région, `physics.capacity.bodies` × `physics.capacity.margin`, moins les ragdolls pilotés ; au-delà, éclats en effets GPU (T-EFX-19) ; règle | 0 à 10⁵ | corps | projet, plateforme | immédiat | une valeur par niveau |
 
 Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
@@ -482,7 +482,7 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 | `PHYSICS_STATE_FORMAT` | version | version du format de l'état exporté par `physics.state.export` : format |
 | `GRAVITY_STANDARD` | 9,80665 m/s² | constante physique, défaut du réglage de gravité |
 | `QUERY_IGNORE_MAX` | 8 | corps d'une liste d'ignorance par requête : largeur d'une colonne du lot de requêtes (format) ; une liste plus longue passe par le post-filtre |
-| `CHARACTER_FORCES_MAX`, `CHARACTER_CONSTRAINTS_MAX` | 4, 4 | forces et contraintes du jeu d'un personnage (§3.13.2) : taille fixe de `CharacterState`, composant prédit `Copy` (`ecs.md` : un type prédit est `Copy`, dense). Règle : l'état tient alors sous `CHARACTER_STATE_MAX_BYTES` ; un jeu qui veut plus somme ses forces dans son propre système |
+| `CHARACTER_FORCES_MAX`, `CHARACTER_CONSTRAINTS_MAX` | 4, 4 | forces et contraintes du jeu d'un personnage (§3.13.2) : taille fixe de `CharacterState`, composant prédit `Copy` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` : un type prédit est `Copy`, dense). Règle : l'état tient alors sous `CHARACTER_STATE_MAX_BYTES` ; un jeu qui veut plus somme ses forces dans son propre système |
 | `RAGDOLL_PARTS_MAX` | 8 | parties d'un ragdoll qui choisissent chacune un profil de pilotage (§3.14.2) : jambes, tronc, bras, tête font 6 ; 8 laisse deux parties au projet et tient en un mot de 64 bits d'indices `u8` |
 | `CHARACTER_STATE_MAX_BYTES` | 384 | plafond de `size_of::<CharacterState>()` : six lignes de cache ; l'état de 10⁴ personnages tient en 3,8 Mio par copie de la photo ; vérifié à la compilation (`character_state_size_capped`, §3.13.2) |
 | `BODY_KEY_REGION_BITS`, `BODY_KEY_INDEX_BITS`, `BODY_KEY_GENERATION_BITS` | 8, 24, 32 | découpage de `BodyKey` sur 64 bits : 256 régions, 2²⁴ corps par région (au-delà du plafond de Jolt, 2²³, spec flux F point 3), génération qui retarde le réemploi ; invariant de format |
@@ -565,7 +565,7 @@ configurations (spec flux F point 11), notre banc de déterminisme. Cette ligne 
 | Deux couches de phase large, fixe et mobile (ce que fait la bibliothèque aujourd'hui) | conseil de Jolt ; arbre fixe jamais reconstruit | revendications 16 et 18 de US 7,940,265 (IBM, actif jusqu'au 2028-06-18) : une seule couche (D-3, §3.8.2) |
 | Un index à nous à côté de celui de Jolt (la lettre de DEC-334) | instantanés lus pendant le pas | deux index à payer en mémoire et en mise à jour ; demande du mainteneur du 2026-12-18 ; écart §13.1 |
 | Pas variable pour l'éditeur | Unreal le fait par défaut | Q-1 tranchée (DEC-116, DEC-176) ; un seul pas, rejeu exact |
-| Interpolation propre à la physique | Unreal la fait dans sa couche physique | doublon : `frame.md` §3.9 interpole tout `GlobalPlacement` |
+| Interpolation propre à la physique | Unreal la fait dans sa couche physique | doublon : `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.9 interpole tout `GlobalPlacement` |
 | Une seule copie par corps, lue dans la bibliothèque | moins de mémoire | DEC-330 : deux copies légères ; une seule copie mettrait l'ECS sous le pas de la bibliothèque |
 | Deux copies complètes, comme Unreal | modèle connu | PHY-F6 : mémoire doublée, coût par propriété |
 | Une grille pour toutes les requêtes | mise à jour en O(1) | perd sur les rayons et les tailles variées (étude `007-…` §5.1) ; la grille sert seulement la perception des foules, en P6 |

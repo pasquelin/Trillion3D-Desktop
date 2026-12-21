@@ -13,10 +13,10 @@ active dans les modules réseau (DEC-296 (4)) ; rejeu par groupe d'objets dès P
 | Niveau | Ce qu'il garantit | Quand | Comment |
 |--------|-------------------|-------|---------|
 | ordre canonique | même résultat quel que soit le nombre de fils, l'ordre d'arrivée des entrées, la forme de l'index | **toujours** | tri par `BodyKey` canonique à l'entrée, à la sortie, aux événements, aux requêtes |
-| même binaire, même machine | même résultat d'un lancement à l'autre sur la même machine | `math.deterministic` faux (`core.md`) | ordre canonique ; solveur déterministe sous mêmes appels (Jolt 5.7 : « toujours déterministe », notes du 2026-11-14) |
-| entre architectures | même empreinte sur x86-64 et arm64, et entre compilateurs | `math.deterministic` vrai, ce que demandent les modules qui prédisent ou rejouent (DEC-298) | option de compilation du solveur (Jolt : déterminisme entre plateformes, environ 8 % annoncés, spec flux F point 11) ; `math.deterministic` de `t3dd_math` (`core.md`) ; cuisson identique (§3.19) |
+| même binaire, même machine | même résultat d'un lancement à l'autre sur la même machine | `math.deterministic` faux (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) | ordre canonique ; solveur déterministe sous mêmes appels (Jolt 5.7 : « toujours déterministe », notes du 2026-11-14) |
+| entre architectures | même empreinte sur x86-64 et arm64, et entre compilateurs | `math.deterministic` vrai, ce que demandent les modules qui prédisent ou rejouent (DEC-298) | option de compilation du solveur (Jolt : déterminisme entre plateformes, environ 8 % annoncés, spec flux F point 11) ; `math.deterministic` de `t3dd_math` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) ; cuisson identique (§3.19) |
 
-**Aucun réglage à nous** : le niveau suit le réglage de build `math.deterministic` de `core.md`. Quand il
+**Aucun réglage à nous** : le niveau suit le réglage de build `math.deterministic` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`. Quand il
 est vrai, le pont construit la bibliothèque avec l'option de déterminisme entre plateformes de Jolt.
 
 **Ce qui manque à la bibliothèque (demande D-6).** Son fichier de construction laisse
@@ -40,19 +40,19 @@ cette plateforme »), jamais supposé.
 | Cause | Parade |
 |-------|--------|
 | fusion multiplication-addition selon la machine | aucune dans `t3dd_math` sous `deterministic` ; l'option de Jolt l'exclut (D-6) |
-| fonctions transcendantes de la plateforme | `t3dd_math::transcendental` (portable) ; refus des maths de la plateforme dans un système prédit (`ecs.md`, attribut `predicted`) |
-| tri, tas, tables de hachage de la bibliothèque standard | tris stables à nous ; aucune table de hachage parcourue dans un système prédit (`core.md`) |
+| fonctions transcendantes de la plateforme | `t3dd_math::transcendental` (portable) ; refus des maths de la plateforme dans un système prédit (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, attribut `predicted`) |
+| tri, tas, tables de hachage de la bibliothèque standard | tris stables à nous ; aucune table de hachage parcourue dans un système prédit (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) |
 | ordre des rappels de Jolt, ordre des corps actifs | relevés rejoués dans l'ordre des paires par la bibliothèque (§3.9) ; poses dans l'ordre des identifiants (D-11) |
 | ordre de création | `BodyKey` donnés dans l'ordre des identités stables (§3.12.2) |
 | requêtes de phase large non déterministes | résultats triés en Rust (§3.8.7) |
 | état caché d'une structure (arbre, cache de paires) | résultats indépendants de l'arbre ; état de la bibliothèque sauvé par îlot, paires comprises (§3.12.3, D-5) |
-| quota de budget selon la vitesse de la machine | quota relevé par l'autorité ou compte fixe (`frame.md` §3.16 point 9) |
-| réglage qui change le résultat | réglages `simulation` relevés et rejoués (`reglages.md`) |
+| quota de budget selon la vitesse de la machine | quota relevé par l'autorité ou compte fixe (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 9) |
+| réglage qui change le résultat | réglages `simulation` relevés et rejoués (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`) |
 
 #### 3.12.2 Identités et ordre canonique (EX-34)
 
 - **Donner un `BodyKey`.** Les créations d'un pas sont triées par identité stable (`StableIdentity`,
-  ou `NetIdentity` sous réseau, `ecs.md`) avant de recevoir leur index ; l'index pris est **le plus
+  ou `NetIdentity` sous réseau, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`) avant de recevoir leur index ; l'index pris est **le plus
   petit libre** de la région. Deux machines qui créent le même ensemble de corps au même pas, dans
   n'importe quel ordre d'appel, donnent les mêmes index.
 - **Rendre un index.** Un index libéré n'est réemployé qu'après la fenêtre de rejeu de P1 : un rejeu
@@ -73,7 +73,7 @@ cette plateforme »), jamais supposé.
 
 | État | Où il vit | Dans la photo de l'ECS ? | Comment il revient |
 |------|-----------|:---:|--------------------|
-| pose, vitesses, éveil des corps | `Placement`, `BodyMotion`, `BodyAwake` | oui (types prédits, par ligne ou par bloc, `ecs.md` §3.17.2) | restauration de P1 |
+| pose, vitesses, éveil des corps | `Placement`, `BodyMotion`, `BodyAwake` | oui (types prédits, par ligne ou par bloc, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2) | restauration de P1 |
 | ensemble des paires en contact | `PairIndex` de la bibliothèque, rangé dans `SolverState` (D-5) | oui | restauration filtrée de la bibliothèque |
 | table de matériaux, profils, table des réponses | ressources prédites de `t3dd_physics_rules` | oui | restauration de P1 |
 | régions (origines, cellules) | ressource prédite `Regions` | oui | restauration de P1 |
@@ -98,8 +98,8 @@ sur la bibliothèque, au banc et en CI.
 #### 3.12.4 Le rejeu par îlot (DEC-330, EX-16, Q-10, Q-20)
 
 **Ce que la boucle de P1 donne déjà.** Une rafale de resimulation rejoue le graphe du pas n fois, sans
-passer par le conducteur, et seulement pour les entités prédites dans la portée `marked` (`frame.md`
-§3.15, `ecs.md` §3.17). La physique ne refait pas cette boucle : elle dit **quels corps rejouent**, et
+passer par le conducteur, et seulement pour les entités prédites dans la portée `marked` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`
+§3.15, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17). La physique ne refait pas cette boucle : elle dit **quels corps rejouent**, et
 **comment les autres se tiennent** pendant la rafale.
 
 **Les étapes.**
@@ -168,7 +168,7 @@ proportionnel aux îlots touchés. **Banc** : `prep-physique-retour` (photo, res
 #### 3.12.6 L'empreinte d'état
 
 - **Aucune commande ni fonction d'empreinte à nous.** L'empreinte de l'état est celle du monde,
-  `world.get_fingerprint` (`ecs.md`, `crates/t3dd_ecs/src/fingerprint/mod.rs`, forme `by_component`) :
+  `world.get_fingerprint` (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, `crates/t3dd_ecs/src/fingerprint/mod.rs`, forme `by_component`) :
   elle couvre déjà les composants prédits des corps (`Placement`, `BodyMotion`, `BodyAwake`).
 - **Ce que la physique y ajoute** : l'empreinte **interne** du moteur, que seul le moteur connaît
   (démarrage à chaud, cache de contacts). `physics.solver_state` la calcule chaque pas par région
@@ -176,7 +176,7 @@ proportionnel aux îlots touchés. **Banc** : `prep-physique-retour` (photo, res
   l'état final, spec flux F point 11) et la range dans le composant prédit `RegionDigest` (un
   `ContentHash` de `t3dd_collections`) d'une entité par région. `world.get_fingerprint` la couvre
   donc, comme tout composant.
-- Les empreintes tous les M pas du rejeu de P1 (`frame.md` §3.16 point 10) la voient : un désaccord
+- Les empreintes tous les M pas du rejeu de P1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.16 point 10) la voient : un désaccord
   entre deux machines se voit au premier pas qui diverge, y compris dans l'état caché du moteur.
 - La CI compare l'empreinte du monde de 10⁴ pas d'une scène de banc sur x86-64 et sur arm64
   (`prep-physique-determinisme`, puis `fingerprint_same_on_x86_and_arm`).
@@ -296,15 +296,15 @@ lui manque.
 
 | Besoin | Qui le donne |
 |--------|--------------|
-| entrées de la partie (actions datées, réglages `simulation`, quotas) | le relevé de P1 (`frame.md` §3.11) |
+| entrées de la partie (actions datées, réglages `simulation`, quotas) | le relevé de P1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.11) |
 | état à un pas donné | la photo de P1 ; le rejeu depuis un point d'ancrage |
-| retour en arrière dans l'éditeur | le rembobinage de P1 (`frame.md` §3.15) |
+| retour en arrière dans l'éditeur | le rembobinage de P1 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.15) |
 | preuve que la relecture est fidèle | l'empreinte d'état physique tous les M pas (§3.12.6) |
 | vue de ce qui s'est passé : formes, contacts, îlots, régions, capteurs, balayages | le dessin de débogage, par les catégories `debug.draw.physics_*`, à n'importe quel pas relu |
 | état figé pour un rapport de défaut | `physics.state.export` (fichier hors de la frame) |
 
 Le dessin de débogage est un système **cosmétique** : il ne change rien, il ne tourne que si un canal
-est allumé, et il n'existe pas dans un jeu de production (module `debug` de `core.md`, marque `test`).
+est allumé, et il n'existe pas dans un jeu de production (module `debug` de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, marque `test`).
 
 #### 3.12.16 Ce que les plateformes et l'export changent
 
@@ -312,13 +312,13 @@ est allumé, et il n'existe pas dans un jeu de production (module `debug` de `co
   x86-64 et arm64 ; les consoles et les mobiles sont « conçus sans être mesurés » jusqu'à un kit
   (DEC-142, DEC-148).
 - **WebAssembly** : Jolt annonce depuis 5.1 un résultat identique à Windows et Linux (étude `004-…`
-  §2.6). Au chemin 1 de l'export, la page n'a pas l'option `rollback` (`frame.md`, « Export web ») :
+  §2.6). Au chemin 1 de l'export, la page n'a pas l'option `rollback` (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, « Export web ») :
   le déterminisme sert le rejeu de test, pas la prédiction.
 
 #### 3.12.17 Réglages propres à ce chapitre
 
 | Réglage | Défaut | Où il est décrit |
 |---------|--------|------------------|
-| `math.deterministic` (de `core.md`, pas de la physique) | voir `core.md` | §3.12.1 |
+| `math.deterministic` (de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, pas de la physique) | voir `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | §3.12.1 |
 | `physics.resim.*` (seuils, budget) | voir §9 de la tête | §3.12.5 |
 | `physics.solver_state.max_bytes` | règle : l'état du moteur pour la capacité de corps actifs, mesuré par `prep-physique-retour` ; compte dans `ecs.rollback.max_bytes` | §3.12.7 |
