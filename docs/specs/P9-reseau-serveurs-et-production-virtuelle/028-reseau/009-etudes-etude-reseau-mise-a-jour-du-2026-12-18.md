@@ -251,16 +251,16 @@ Autres brevets lus par leur seul résumé ou leur revendication (pas pertinents)
 
 ### 16.13 Ce que les designs déjà écrits doivent prévoir
 
-Numéros de section repris de 003 §13 et de 029 ; les designs P9 `reseau.md` et `serveurs.md` ne sont pas écrits.
+Numéros de section repris de 003 §13 et de 029 ; les designs P9 `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md` et `serveurs.md` ne sont pas écrits.
 
-- **`ecs.md` §3.6 et §3.13 (marques de ligne, un repère par destinataire).** Écrire la marque comme un **pas d'écriture**, pas comme un drapeau dans un instantané (brevet Valve, 16.11). Prévoir trois paliers de précision partagés par composant répliqué (16.4).
-- **`ecs.md` §3.17.2 (photo et retour en arrière).** Garder le rejeu par îlot de 027. Ajouter le compte (objets, pas, µs) par rejeu.
-- **`frame.md`.** Un réglage `net.send.rate_hz` distinct de la cadence de simulation, avec défaut décidé par banc (Q-28). Le tampon d'entrées ne règle que la file et l'horloge (brevet 11,771,984).
-- **`commandes.md` §3.5.2.** Champ facultatif de décalage sous-pas dans la commande. Une commande en retard est refusée et comptée, jamais rejouée.
-- **`reglages.md`.** Espaces `net.quantize.tier.*` (paliers), `net.entropy.model.*` (modèles versionnés avec le protocole), `net.send.*`, `net.ack.*`. Les valeurs sont au banc.
-- **`scene.md` et reconnexion.** Photo initiale complète, proches d'abord, **puis** écarts (brevet Verizon).
-- **`core.md`.** Aucun nouveau `unsafe` : quinn est une dépendance, pas du code de la crate-frontière. Le réglage `fast-apple-datapath` reste éteint.
-- **P9 `reseau.md`.** Acquittement dans le datagramme d'entrée ; deux voies (structure fiable atomique, valeurs non fiables) ; budget de datagramme de 1 200 octets ; version minimale de `quinn-proto` ; `datagram_receive_buffer_size` explicite ; transport à interface avec la réalisation `noq` possible.
+- **`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.6 et §3.13 (marques de ligne, un repère par destinataire).** Écrire la marque comme un **pas d'écriture**, pas comme un drapeau dans un instantané (brevet Valve, 16.11). Prévoir trois paliers de précision partagés par composant répliqué (16.4).
+- **`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §3.17.2 (photo et retour en arrière).** Garder le rejeu par îlot de 027. Ajouter le compte (objets, pas, µs) par rejeu.
+- **`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`.** Un réglage `net.send.rate_hz` distinct de la cadence de simulation, avec défaut décidé par banc (Q-28). Le tampon d'entrées ne règle que la file et l'horloge (brevet 11,771,984).
+- **`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.2.** Champ facultatif de décalage sous-pas dans la commande. Une commande en retard est refusée et comptée, jamais rejouée.
+- **`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`.** Espaces `net.quantize.tier.*` (paliers), `net.entropy.model.*` (modèles versionnés avec le protocole), `net.send.*`, `net.ack.*`. Les valeurs sont au banc.
+- **`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` et reconnexion.** Photo initiale complète, proches d'abord, **puis** écarts (brevet Verizon).
+- **`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`.** Aucun nouveau `unsafe` : quinn est une dépendance, pas du code de la crate-frontière. Le réglage `fast-apple-datapath` reste éteint.
+- **P9 `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/010-reseau-sommaire-et-validation.md`.** Acquittement dans le datagramme d'entrée ; deux voies (structure fiable atomique, valeurs non fiables) ; budget de datagramme de 1 200 octets ; version minimale de `quinn-proto` ; `datagram_receive_buffer_size` explicite ; transport à interface avec la réalisation `noq` possible.
 - **P9 `serveurs.md`.** Pas de rembobinage entre serveurs ; certificat court pour WebTransport remis avec le jeton (Trillion3D Server).
 
 ### 16.14 Où le reste se range dans le plan
