@@ -595,8 +595,8 @@ impl SceneKeeper {
         // A copy restored without its lock is never written over (`Rescue::target`): the new one,
         // written whole from it, holds all it held, and it goes, never offered again with older
         // work; a new copy partial, or not made from it, keeps it.
+        // `holds_restored` implies `recovered` is whole: a document held, or the copy read.
         if written.is_ok()
-            && recovered.is_ok()
             && holds_restored
             && let Some((restored, _)) = &ask.restored
             && restored != &ask.copy

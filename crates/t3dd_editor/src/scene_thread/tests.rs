@@ -632,6 +632,16 @@ fn end_rescue(
     }
 }
 
+/// The copy found of a scene of `session` restored, as read on a disk that keeps no lock.
+fn restore_unlocked(session: &mut Session) {
+    let Some(mut restored) = found(session) else {
+        panic!("the copy is found");
+    };
+    let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
+    restored.unlocked = Some(unsupported.to_string());
+    session.editor.rescue.restored = Some(restored);
+}
+
 /// The copy found of a scene of `session`, held.
 fn found(session: &Session) -> Option<crate::rescue::Offer> {
     let folder = session.editor.rescue.folder.as_deref()?;
@@ -803,12 +813,7 @@ fn a_copy_restored_without_its_lock_goes_once_a_new_one_is_written() {
     let Some(RescueEnd::Written(first)) = end_rescue(&mut session, true, start, later()) else {
         panic!("a copy is written");
     };
-    let Some(mut restored) = found(&session) else {
-        panic!("the copy is found");
-    };
-    let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
-    restored.unlocked = Some(unsupported.to_string());
-    session.editor.rescue.restored = Some(restored);
+    restore_unlocked(&mut session);
     let Some(RescueEnd::Written(second)) = end_rescue(&mut session, true, start, later()) else {
         panic!("a copy is written");
     };
@@ -836,12 +841,7 @@ fn a_copy_restored_and_gone_is_made_again_from_the_file_of_its_scene() {
     let Some(RescueEnd::Written(first)) = end_rescue(&mut session, true, start, later()) else {
         panic!("a copy is written");
     };
-    let Some(mut restored) = found(&session) else {
-        panic!("the copy is found");
-    };
-    let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
-    restored.unlocked = Some(unsupported.to_string());
-    session.editor.rescue.restored = Some(restored);
+    restore_unlocked(&mut session);
     assert!(std::fs::remove_file(&first.copy).is_ok());
     let Some(RescueEnd::Written(second)) = end_rescue(&mut session, true, start, later()) else {
         panic!("a copy is written");
