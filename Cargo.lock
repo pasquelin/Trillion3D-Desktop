@@ -3371,6 +3371,7 @@ dependencies = [
  "t3dd_project_settings",
  "t3dd_reflect",
  "t3dd_settings",
+ "t3dd_shader_build",
  "t3dd_user_folders",
  "t3dd_utcp",
  "tokio",
@@ -3516,6 +3517,7 @@ dependencies = [
  "t3dd_scene",
  "t3dd_settings",
  "t3dd_shader",
+ "t3dd_shader_build",
  "t3dd_tasks",
  "t3dd_utcp",
  "winit",
@@ -4120,6 +4122,28 @@ dependencies = [
  "t3dd_shader_package",
  "t3dd_tasks",
  "t3dd_topology",
+]
+
+[[package]]
+name = "t3dd_shader_build"
+version = "0.0.0"
+dependencies = [
+ "ed25519-compact",
+ "serde_json",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_command",
+ "t3dd_gpu",
+ "t3dd_gpu_metal",
+ "t3dd_gpu_words",
+ "t3dd_process_transport",
+ "t3dd_profiling",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_shader_package",
+ "t3dd_user_folders",
+ "toml_edit",
 ]
 
 [[package]]
@@ -5445,6 +5469,7 @@ dependencies = [
  "t3dd_project",
  "t3dd_reflect",
  "t3dd_settings",
+ "t3dd_shader_build",
  "t3dd_user_folders",
 ]
 
