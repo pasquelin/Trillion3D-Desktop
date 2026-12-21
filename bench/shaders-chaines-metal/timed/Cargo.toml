@@ -32,7 +32,6 @@ t3dd_shader_build = { path = "../../../crates/t3dd_shader_build", features = ["s
 # folder that holds the key.
 t3dd_shader_package = { path = "../../../crates/t3dd_shader_package" }
 t3dd_command = { path = "../../../crates/t3dd_command" }
-t3dd_alloc = { path = "../../../crates/t3dd_alloc" }
 t3dd_collections = { path = "../../../crates/t3dd_collections" }
 t3dd_user_folders = { path = "../../../crates/t3dd_user_folders" }
 
