@@ -14,7 +14,7 @@ use t3dd_settings::{
 
 use crate::{builder, dry_runs, freeze, key, main_delta, run, set, write_in};
 
-/// A seed, and two sizes its rule gives.
+/// A seed, and the sizes its rules give: in the common value, per world, per output, per user.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "origin.settings", version = 1, default)]
 #[settings(domain = "origin", group = none)]
@@ -404,9 +404,11 @@ fn an_origin_moved_alone_by_auto_or_in_each_target_tells_its_target() {
     }
     let mut registry = freeze(start);
     let world = TrackId::from_raw(1);
+    let wall = name_key("wall");
+    let person = user_profile("p1");
     let _world = registry.track_born(world, Some(name_key("preview")), None);
-    let _output = registry.output_born(name_key("wall"));
-    let _person = registry.user_born(user_profile("p1"), None);
+    let _output = registry.output_born(wall);
+    let _person = registry.user_born(person, None);
     registry.follow_origins(true);
     let targets = [
         (SIZE, SIZE, None),
@@ -418,12 +420,12 @@ fn an_origin_moved_alone_by_auto_or_in_each_target_tells_its_target() {
         (
             "origin.per_output",
             "origin.per_output@output:wall",
-            Some(PublishTarget::Output(name_key("wall"))),
+            Some(PublishTarget::Output(wall)),
         ),
         (
             "origin.per_person",
             "origin.per_person@user:p1",
-            Some(PublishTarget::User(user_profile("p1"))),
+            Some(PublishTarget::User(person)),
         ),
     ];
     let mut out = VersionOut::new();
