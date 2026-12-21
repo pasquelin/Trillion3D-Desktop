@@ -61,6 +61,10 @@ const GROUP_BYTES: usize = group_bytes(TableTarget {
     miri: cfg!(miri),
 });
 
+/// The web target is held at compile time: a change of the rule that moves its group fails here.
+#[cfg(target_arch = "wasm32")]
+const _: () = assert!(GROUP_BYTES == 8);
+
 /// The architectures on which the table of the collections chooses its group otherwise.
 #[derive(Clone, Copy)]
 enum TableArch {
@@ -81,8 +85,9 @@ struct TableTarget {
     miri: bool,
 }
 
-/// The group of the table of the collections on `target`, by the rule of the version the
-/// workspace pins: 16 bytes with SSE2 on x86 outside the interpreter; otherwise 8 bytes on a
+/// The group of the table of the collections on `target`, by the rule of the
+/// version of the table in use (`Cargo.toml` asks 0.17.1 or a later 0.17, `Cargo.lock` fixes
+/// 0.17.1): 16 bytes with SSE2 on x86 outside the interpreter; otherwise 8 bytes on a
 /// 64-bit target, on aarch64, on x86-64 and on wasm32, 4 bytes elsewhere. On aarch64 the group
 /// of NEON, taken on a little-endian target outside the interpreter, and the word both hold 8
 /// bytes. The vector group of loongarch64 needs an option of the table the workspace does not
