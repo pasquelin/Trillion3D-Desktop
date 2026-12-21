@@ -414,19 +414,36 @@ impl Rig {
         entry: &Arc<WindowEntry>,
         shared: &Arc<OutputShared>,
     ) -> (Arc<OutputImage>, PresentStage) {
+        let (image, outcome) = self.image_of(shared);
+        (image, self.stage_of(entry, shared, outcome))
+    }
+
+    /// The image of the graph of the output `shared`, and how each of its images ends.
+    fn image_of(
+        &self,
+        shared: &Arc<OutputShared>,
+    ) -> (Arc<OutputImage>, t3dd_render_graph::OutputOutcome) {
         let device = self.device.as_ref().unwrap_or_else(|| panic!("the device"));
         let contribution = crate::graph::output_contribution(shared)
             .unwrap_or_else(|error| panic!("the contribution: {error}"));
-        let (image, outcome) =
-            t3dd_render_graph::test_support::image_of_currents(device, contribution, SIZE);
-        let stage = PresentStage::new(
+        t3dd_render_graph::test_support::image_of_currents(device, contribution, SIZE)
+    }
+
+    /// The stage of the output `shared` on `entry`, whose images end as `outcome` says, at the
+    /// period of the display of the tests.
+    fn stage_of(
+        &self,
+        entry: &Arc<WindowEntry>,
+        shared: &Arc<OutputShared>,
+        outcome: t3dd_render_graph::OutputOutcome,
+    ) -> PresentStage {
+        shared.set_period(period());
+        PresentStage::new(
             Arc::clone(shared),
             Arc::clone(entry),
             self.access.clone(),
             outcome,
-        );
-        shared.set_period(period());
-        (image, stage)
+        )
     }
 
     /// A surface of the reference made offscreen on `device` at the size of the windows of the
@@ -819,6 +836,55 @@ fn every_present_wait_is_bounded() {
         joined(presenting.handle).is_some(),
         "ended within its bound, unwoken"
     );
+}
+
+/// An image of a form on trial that the card did not run whole for a reason that passes proves
+/// nothing and blames nothing: another is asked, as many times as a form may lose images, never
+/// without end; a whole one proves the form. Fault that turns it red: another image asked at each (a
+/// window still that draws for ever while a resource is not resident).
+#[test]
+fn a_form_on_trial_asks_a_bounded_number_of_images() {
+    use t3dd_frame::conductor::{ImageReport, OutputStage};
+    use t3dd_gpu::ImageShortfall;
+
+    /// Fixed (test): the number of the form.
+    const FORM: u64 = 7;
+    let rig = Rig::new();
+    let (entry, shared, _) = rig.output_parts();
+    let (_, outcome) = rig.image_of(&shared);
+    let mut stage = rig.stage_of(&entry, &shared, outcome.clone());
+    let copies = t3dd_settings::PublishedCopies::default();
+    let mut now = t3dd_base::Nanos(0);
+    // Whether the image after one the card fell short of so is asked by the stage itself.
+    let mut asks = |short: Option<ImageShortfall>| {
+        now = now.saturating_add(period());
+        outcome.gathered_for_tests(FORM).taken_back_for_tests(short);
+        stage.image_done(
+            &ImageReport {
+                image: 0,
+                launched: now,
+                returned: now,
+                gpu_ns: None,
+                settings_applied: 0,
+                failed: false,
+            },
+            &copies,
+        );
+        now = now.saturating_add(period());
+        stage
+            .image_due(now)
+            .unwrap_or_else(|| panic!("an image due at its refresh"))
+            .redraw
+    };
+    let mut asked = 0;
+    for short in [ImageShortfall::NotResidentYet, ImageShortfall::PathBlocked].repeat(4) {
+        asked += u32::from(asks(Some(short)));
+    }
+    assert_eq!(asked, outcome.bound());
+    assert_eq!(shared.take_given_up_form(), None);
+    assert_eq!(shared.take_proved_form(), None);
+    assert!(!asks(None));
+    assert_eq!(shared.take_proved_form(), Some(FORM));
 }
 
 /// The nodes of no owner: the graph of an image without those of the module.

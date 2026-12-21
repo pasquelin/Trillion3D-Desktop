@@ -1,14 +1,16 @@
 //! What the tests of the crates that own outputs share, behind the option `test-support` and the
-//! assertions of debugging: the image of an output outside a host of the modules.
+//! assertions of debugging: the image of an output outside a host of the modules, and the faults
+//! a test asks of the outputs.
 
 use core::num::NonZeroU32;
 use std::sync::Arc;
 
-use t3dd_base::RawHandle;
+use t3dd_base::{ErrorCode, RawHandle};
 use t3dd_gpu::{BindIndex, BufferId, GpuDevice, ImageTapesSlot, TextureId};
 
 use crate::bind::{CardObject, bind};
 use crate::compile::{CompileInput, CutsMode, OrderMode, compile};
+use crate::compile_work::CompileEnd;
 use crate::declare::PassSet;
 use crate::graphs::NoFootprints;
 use crate::image::PlanSwitches;
@@ -35,6 +37,26 @@ const NEUTRAL: NeutralObjects = NeutralObjects {
 const LOST_IMAGES: u32 = 2;
 /// Fixed (test): the passes and the resources it holds at most.
 const LIMIT: u32 = 64;
+
+/// What goes wrong in the outputs of a test (`RenderGraphs::faults`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GraphFaults {
+    /// The compilations whose end is taken for an interruption, from now on.
+    pub interrupted: u32,
+    /// The code the graph of the form before is refused by, each time it is asked.
+    pub no_graph_before: Option<ErrorCode>,
+}
+
+impl GraphFaults {
+    /// The end `end` of a compilation, or an interruption while one is asked.
+    pub(crate) fn end(&mut self, end: CompileEnd) -> CompileEnd {
+        if self.interrupted == 0 {
+            return end;
+        }
+        self.interrupted -= 1;
+        CompileEnd::Interrupted
+    }
+}
 
 /// The image of the contribution `set` on `device`, at `extent`, one in flight, and how each of its
 /// images ends: compiled and bound on the calling thread, for a test that plays it without a host.

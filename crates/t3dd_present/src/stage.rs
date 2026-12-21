@@ -19,7 +19,7 @@ use t3dd_frame::conductor::{ImageGroup, ImageReport, ImageRequest, OutputStage};
 use t3dd_gpu::{ImageAccess, TextureId};
 use t3dd_platform::WindowId;
 use t3dd_render_graph::{
-    CurrentTexture, FirstEntry, ImageLoss, OutputExtent, OutputOutcome, TextureCell,
+    CurrentTexture, FirstEntry, ImageEnd, ImageLoss, OutputExtent, OutputOutcome, TextureCell,
 };
 use t3dd_settings::PublishedCopies;
 
@@ -103,6 +103,12 @@ pub struct OutputShared {
     notices: BoundedQueue<ImageSubmitted>,
     /// The image the current run draws: written by the head of its graph, read by its notice.
     pub(crate) image: AtomicU64,
+    /// The form of the graph the current run draws, by its number: written first by the head of
+    /// its graph, before anything of it may fail; `NO_FORM` before the first run.
+    pub(crate) drawing: AtomicU64,
+    /// The form a node of the module panicked in, by its number, since the last image whose run
+    /// ended well; `NO_FORM` without one: why that form is given up.
+    pub(crate) panicked: AtomicU64,
     /// The output of the window, its size and its format: made without content, its first image
     /// enters it so.
     output: TextureCell,
@@ -206,6 +212,15 @@ pub struct OutputShared {
     /// set once, without an allocation on the path of an image.
     #[cfg(test)]
     pub(crate) first_region: OnceLock<u32>,
+    /// The heads of graph that fail from now on, those of the forms made after `head_after`, for
+    /// the tests.
+    #[cfg(test)]
+    pub(crate) head_faults: core::sync::atomic::AtomicU32,
+    #[cfg(test)]
+    pub(crate) head_after: AtomicU64,
+    /// The nodes of notice that panic from now on, for the tests.
+    #[cfg(test)]
+    pub(crate) notice_panics: core::sync::atomic::AtomicU32,
     /// The thread a test expects the nodes of the module to run on, for the tests.
     #[cfg(test)]
     pub(crate) nodes_on: OnceLock<std::thread::ThreadId>,
@@ -256,6 +271,8 @@ impl OutputShared {
                 core::num::NonZeroUsize::new(NOTICES).unwrap_or(core::num::NonZeroUsize::MIN),
             ),
             image: AtomicU64::new(0),
+            drawing: AtomicU64::new(NO_FORM),
+            panicked: AtomicU64::new(NO_FORM),
             output: TextureCell::new(FirstEntry::WithoutContent),
             output_format: AtomicU8::new(NO_FORMAT),
             shown: TextureCell::new(FirstEntry::AsDeclared),
@@ -305,6 +322,12 @@ impl OutputShared {
             watch: OnceLock::new(),
             #[cfg(test)]
             first_region: OnceLock::new(),
+            #[cfg(test)]
+            head_faults: core::sync::atomic::AtomicU32::new(0),
+            #[cfg(test)]
+            head_after: AtomicU64::new(NO_FORM),
+            #[cfg(test)]
+            notice_panics: core::sync::atomic::AtomicU32::new(0),
             #[cfg(test)]
             nodes_on: OnceLock::new(),
             #[cfg(test)]
@@ -616,6 +639,36 @@ impl OutputShared {
         let _ = self.push_notice(notice);
     }
 
+    /// Fails the head of the form `form` while the test asks it, for the tests.
+    #[cfg(test)]
+    pub(crate) fn head_fault_for_tests(&self, form: u64) -> Result<(), t3dd_tasks::TaskFault> {
+        if form <= self.head_after.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let asked = self
+            .head_faults
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                left.checked_sub(1)
+            });
+        match asked {
+            Ok(_) => Err(t3dd_tasks::TaskFault {
+                code: crate::codes::SURFACE_REFUSED,
+            }),
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// Panics while the test asks it of the node of notice, for the tests.
+    #[cfg(test)]
+    pub(crate) fn notice_panic_for_tests(&self) {
+        let asked = self
+            .notice_panics
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                left.checked_sub(1)
+            });
+        assert!(asked.is_err(), "a panic of the test");
+    }
+
     /// Keeps the image of the last form made, for the tests.
     #[cfg(test)]
     pub(crate) fn keep_image_for_tests(&self, image: &Arc<t3dd_render_graph::OutputImage>) {
@@ -769,8 +822,15 @@ pub struct PresentStage {
     outcome: OutputOutcome,
     /// The form its images proved last; `NO_FORM` before one.
     proved: u64,
-    /// Its images in a row whose run failed, those a consumer lost aside.
+    /// The images its plans began, at the last one that returned (`ImageEnd::begun`): the same
+    /// again says one that ended before its plan.
+    begun: u64,
+    /// The form of its last image, whose rows are counted below.
+    form: u64,
+    /// The images of that form in a row whose run failed.
     failed_runs: u32,
+    /// The images asked for that form on trial, the card having skipped some of its commands.
+    asked_again: u32,
     /// Its images in a row a consumer of the simulation lost by its panic: never charged to the
     /// form.
     consumer_row: u32,
@@ -809,13 +869,50 @@ impl PresentStage {
             access,
             outcome,
             proved: NO_FORM,
+            begun: 0,
+            form: NO_FORM,
             failed_runs: 0,
+            asked_again: 0,
             consumer_row: 0,
             consumers_failed: Arc::new(AtomicBool::new(false)),
             timer: TimerSource::default(),
             asked: false,
             retired: false,
         }
+    }
+
+    /// How the image that returned with `report` ended, and whether its run failed; the rows of
+    /// images begin again with another form. One that ended before its plan left no word in the
+    /// outcome, which says the image before it: it is interrupted, of the form its head said.
+    fn end_of(&mut self, report: &ImageReport) -> (ImageEnd, bool) {
+        let read = self.outcome.last();
+        let planned = read.begun != self.begun;
+        self.begun = read.begun;
+        let end = if planned {
+            read
+        } else {
+            ImageEnd {
+                form: self.shared.drawing.load(Ordering::Acquire),
+                lost: Some(ImageLoss::Interrupted),
+                ..read
+            }
+        };
+        if self.form != end.form {
+            self.form = end.form;
+            self.failed_runs = 0;
+            self.asked_again = 0;
+        }
+        let failed = report.failed || !planned;
+        self.failed_runs = if failed {
+            self.failed_runs.saturating_add(1)
+        } else {
+            // Read first: no write of the word at each image.
+            if self.shared.panicked.load(Ordering::Relaxed) != NO_FORM {
+                self.shared.panicked.store(NO_FORM, Ordering::Relaxed);
+            }
+            0
+        };
+        (end, failed)
     }
 
     /// The word that says its consumers failed the output, read by the point of service of the
@@ -834,13 +931,27 @@ impl PresentStage {
         self.consumer_row = self.consumer_row.saturating_add(1);
         // The bound reached by this row, never by the images of the form, which it has its own
         // way out for.
-        if self.consumer_row >= self.outcome.lost_images()
-            && self.outcome.gives_up_after(self.consumer_row)
-        {
+        if self.consumer_row >= self.outcome.bound() {
             self.retired = true;
             self.consumers_failed.store(true, Ordering::Release);
             shared.ask_service();
         } else {
+            self.asked = true;
+        }
+    }
+
+    /// Follows an image of the form `form` on trial that the card did not run whole: shown, it
+    /// proves nothing. Another is asked, as many times as a form may lose images; past them the form
+    /// is given up if it names an object gone for ever, else waits for an image asked for another
+    /// reason.
+    fn try_again(&mut self, form: u64) {
+        if form == self.proved {
+            return;
+        }
+        if self.outcome.names_gone_objects() {
+            self.shared.give_up(form);
+        } else if self.asked_again < self.outcome.bound() {
+            self.asked_again += 1;
             self.asked = true;
         }
     }
@@ -902,19 +1013,14 @@ impl OutputStage for PresentStage {
 
     fn image_done(&mut self, report: &ImageReport, _copies: &PublishedCopies) {
         OutputCounters::count(&self.shared.counters.rendered);
-        // Before the end the graph says: its nodes did not run, that end is of an image before.
+        // Before the end the graph says: its plan did not run, that end is of an image before.
         if report.consumer_fault {
             self.lost_by_a_consumer();
             return;
         }
         self.consumer_row = 0;
+        let (end, failed) = self.end_of(report);
         let shared = &self.shared;
-        self.failed_runs = if report.failed {
-            self.failed_runs.saturating_add(1)
-        } else {
-            0
-        };
-        let end = self.outcome.last();
         // An image whose notice never left is lost here; one whose notice left is the thread's.
         let lost = match end.lost {
             Some(ImageLoss::DeviceEnded) => {
@@ -926,13 +1032,21 @@ impl OutputStage for PresentStage {
                 self.retire(LostReason::ImageAborted);
                 return;
             }
-            Some(ImageLoss::NoReserve) => LostReason::NoReserve,
-            Some(ImageLoss::LendRefused | ImageLoss::Retaken) => LostReason::ImageOverlap,
-            Some(ImageLoss::PassFault | ImageLoss::Interrupted) => LostReason::ImageAborted,
-            None | Some(ImageLoss::Incomplete) if report.failed => LostReason::ImageAborted,
-            Some(ImageLoss::Incomplete) => {
-                // It shows, and proves nothing: a form on trial waits for another image.
-                self.asked |= end.form != self.proved;
+            Some(ImageLoss::NoReserve) => Some(LostReason::NoReserve),
+            Some(ImageLoss::LendRefused | ImageLoss::Retaken) => Some(LostReason::ImageOverlap),
+            Some(ImageLoss::PassFault | ImageLoss::Interrupted) => Some(LostReason::ImageAborted),
+            // It went to its end; its notice may never have left.
+            None
+            | Some(
+                ImageLoss::Incomplete
+                | ImageLoss::CommandFault
+                | ImageLoss::NotResidentYet
+                | ImageLoss::PathBlocked,
+            ) if failed => Some(LostReason::ImageAborted),
+            // Its notice left: it shows, and counts against its form.
+            Some(ImageLoss::CommandFault) => None,
+            Some(ImageLoss::Incomplete | ImageLoss::NotResidentYet | ImageLoss::PathBlocked) => {
+                self.try_again(end.form);
                 return;
             }
             None => {
@@ -943,8 +1057,10 @@ impl OutputStage for PresentStage {
                 return;
             }
         };
-        shared.counters.lose(lost);
-        if self.outcome.gives_up_after(self.failed_runs) {
+        if let Some(lost) = lost {
+            shared.counters.lose(lost);
+        }
+        if self.outcome.gives_up_after(end.form, self.failed_runs) {
             // No image more is asked for it: the point of service puts another form in its place,
             // or fails the output.
             shared.give_up(end.form);

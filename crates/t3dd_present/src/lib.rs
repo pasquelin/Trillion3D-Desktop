@@ -59,6 +59,10 @@ pub mod codes {
         /// The thread of presentation of an output ended on a panic: its surface went to the
         /// main thread, and the output follows `present.output.failure_policy`.
         pub THREAD_PANICKED = "present.thread_panicked";
+        /// A node the module adds to the graph of a window panicked: the image is lost, and the
+        /// output fails after as many lost so in a row as `render_graph.trial.lost_images`, unless
+        /// a graph drew before the one at fault.
+        pub NODE_PANICKED = "present.node_panicked";
         /// The surface of the window, its capabilities read again, carries no format of the
         /// standard range an output takes: the output failed.
         pub FORMAT_NOT_CARRIED = "present.format_not_carried";

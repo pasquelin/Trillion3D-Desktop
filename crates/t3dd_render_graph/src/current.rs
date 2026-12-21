@@ -396,6 +396,13 @@ impl CurrentSlots {
             .is_some_and(|slot| slot.cell.publication() != slot.publication.load(Ordering::Relaxed))
     }
 
+    /// Whether a cell has a newer publication than the one the plan read (`retaken`).
+    pub(crate) fn any_retaken(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|slot| slot.cell.publication() != slot.publication.load(Ordering::Relaxed))
+    }
+
     /// Notes in its cell each first entry whose pass is in the image `image` gathered now:
     /// `submitted` says it of a position.
     pub(crate) fn note_entries(&self, image: u64, submitted: impl Fn(usize) -> bool) {

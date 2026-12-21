@@ -1265,10 +1265,7 @@ static RENDER_GRAPH: PresentModule = PresentModule::new(
 #[cfg(feature = "module-present")]
 static PRESENT: PresentModule = PresentModule::new(
     t3dd_present::MODULE_NAME,
-    &[
-        t3dd_gpu::MODULE_NAME.0,
-        t3dd_render_graph::MODULE_NAME.0,
-    ],
+    &[t3dd_gpu::MODULE_NAME.0, t3dd_render_graph::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_present::MODULE,
 );

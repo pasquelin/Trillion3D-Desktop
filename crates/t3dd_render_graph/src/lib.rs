@@ -153,6 +153,10 @@ pub mod codes {
         /// A new form lost its images while it was tried: it is not tried again before a
         /// contribution is deposited or its shape changes.
         pub FORM_REJECTED = "render_graph.form_rejected";
+        /// A compilation ended without its form: cancelled by a command, interrupted, or refused
+        /// for good by the scheduler. It is not tried again before a contribution is deposited or
+        /// its shape changes; an output without a form in place fails, and starts again.
+        pub COMPILE_INTERRUPTED = "render_graph.compile_interrupted";
         /// The device of the output ends: its gate is closed.
         pub DEVICE_ENDED = "render_graph.device_ended";
         /// A pass declares more buffers and textures than the whole place of a list of the device
