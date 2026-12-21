@@ -9,7 +9,7 @@
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `scene-preuves` (neuf, 2026-11-30 ; contrôle des specs, rapport 07 ; `006-scenes-et-sauvegarde` A21.6)
-- **Contenu** : **des preuves seulement, sur du code fusionné** : cinq des douze essais que la table des défauts évités de `scene.md` (§7) cite et qui n'existaient pas, sous leur nom exact ; les aides d'essai réunies dans `tests/common/` ; aucun fichier de `src/`
+- **Contenu** : **des preuves seulement, sur du code fusionné** : cinq des douze essais que la table des défauts évités de `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (§7) cite et qui n'existaient pas, sous leur nom exact ; les aides d'essai réunies dans `tests/common/` ; aucun fichier de `src/`
 - **Fichiers possédés** : `crates/t3dd_scene/tests/{compose,identity,format,migrate,diff}.rs`, `crates/t3dd_scene/tests/common/{documents,files,types,mod}.rs`
 - **Dépend de** : aucun (code fusionné)
 - **Critère de fin** : idem
