@@ -2630,9 +2630,6 @@ mod tests {
         );
     }
 
-    /// Fixed (test): the turns of a region an image and a service point open together.
-    const OPENING_ROUNDS: usize = 2_000;
-
     /// Opens every region of `device` whose image ended, as whoever opens the regions ahead of
     /// their images does.
     fn open_every_region(device: &GpuDevice) {
