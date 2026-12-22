@@ -484,6 +484,33 @@ réveil par `mio::Waker` (forme B retenue ; son chemin lu par le banc : un `keve
 suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube nommé réservé
 à l'utilisateur sous Windows aurait demandé un appel non sûr ; il est écarté (§3.9.1).
 
+**Dossier : `t3dd launch` lu par un tuyau sous Windows** (2026-12-22, issue #160 ; crate non
+inscrite, donc non écrite : l'agent qui conduit tranche).
+
+- **Le défaut, prouvé sous Windows.** `t3dd launch` écrit dans un fichier : l'essai passe en 1,1 s.
+  Dans un tuyau : il ne finit pas. Windows donne au programme lancé tous les descripteurs
+  transmissibles de celui qui le lance. L'hôte garde donc le tuyau de `t3dd`, même si
+  `Launching::start` lui donne une autre sortie. Qui lit ce tuyau attend la fin de l'hôte.
+- **La recherche (bibliothèque standard, crates.io déjà téléchargées, GitHub).**
+
+| Piste | Ce qui l'écarte |
+|-------|-----------------|
+| `CommandExt::inherit_handles` (bibliothèque standard) | instable dans Rust 1.100 (rust-lang/rust#146407) ; à faux, elle retire aussi la sortie d'erreur donnée à l'hôte |
+| La liste des descripteurs à transmettre (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) | instable dans la bibliothèque standard, et `unsafe` |
+| `process-wrap` 11.1.0, déjà employée | elle lance par la bibliothèque standard, qui transmet tout |
+| `windows` 0.62, déjà employée | l'appel utile est `unsafe` |
+| `subprocess` (Apache-2.0) | son appel sûr est interne, elle ne l'offre pas |
+| Un programme entre les deux | il hérite du tuyau et le transmet à son tour |
+| Lancer par PowerShell | perd la sortie d'erreur, dépend des règles de la machine, démarre lentement |
+
+- **Ce que l'`unsafe` enveloppe.** Un seul appel, `SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0)`,
+  sur l'entrée, la sortie et la sortie d'erreur de `t3dd`, avant le lancement. L'invariant : `h` est
+  ouvert pendant l'appel. L'emprunt `BorrowedHandle` de la bibliothèque standard le garantit. L'hôte
+  reçoit toujours la sortie d'erreur, car la bibliothèque standard en fait une copie transmissible.
+- **La crate demandée.** Une crate-frontière d'une fonction, vide hors de Windows, appelée par
+  `Launching::start` (`t3dd_cli`). L'essai existe :
+  `a_host_launched_by_the_terminal_announces_itself_through_a_job`, rouge sous Windows.
+
 ## 11. Alternatives rejetées
 
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
