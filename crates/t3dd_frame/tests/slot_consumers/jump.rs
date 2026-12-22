@@ -20,8 +20,7 @@ fn a_jump_in_place_is_published_once() {
         // One entity moves, once, at the step `FIRST_HOP`.
         let (world, _, entities) = scene(1);
         let (mut rig, track, start) = rig_of(world, false);
-        let (output, generation, _) =
-            add_consumers_view(&mut rig, OutputRedraw::Continuous, start);
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::Continuous, start);
         let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         let Some(&entity) = entities.last() else {
             panic!("an entity that moves");

@@ -8265,10 +8265,7 @@ impl FrameConductor {
             entry.ring.ready_joins(plan.end(), &mut lot.reserves);
         }
         if let Some(history) = lot.history.as_mut() {
-            let due = sim
-                .clock
-                .real_pace()
-                .map(|real| (real, sim.clock.anchor()));
+            let due = sim.clock.real_pace().map(|real| (real, sim.clock.anchor()));
             history.begin_lot(plan.ticks, sim.steps_slept(), due);
         }
         // A resume from a pause goes with the first lot that plays a step, where node 10 ends

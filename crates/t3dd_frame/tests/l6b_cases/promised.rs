@@ -186,9 +186,7 @@ impl TimeBase for Desk {
     }
 
     fn span_of_step(&self, step: TickIndex) -> Option<(RationalTime, RationalTime)> {
-        let at = |step: u64| {
-            RationalTime::new(i64::try_from(step).unwrap_or(i64::MAX), STEPS)
-        };
+        let at = |step: u64| RationalTime::new(i64::try_from(step).unwrap_or(i64::MAX), STEPS);
         Some((at(step.0), at(step.0 + 1)))
     }
 }
@@ -255,13 +253,27 @@ fn timecode_source_is_a_time_base() {
         let holds = Desk
             .span_of_step(at)
             .is_some_and(|(start, end)| start <= image && image < end);
-        assert!(holds, "applied at the step {}, not the one of the code", at.0);
+        assert!(
+            holds,
+            "applied at the step {}, not the one of the code",
+            at.0
+        );
         assert_eq!(digits(&mut bench, track), 12);
         // Replayed at the steps they were applied at.
         let (mut replayed, again) = bench_of();
         let lines = [
-            (again.to_raw(), calls::AddDigitCommand::NAME, &*digit(1), first.0),
-            (again.to_raw(), calls::AddDigitCommand::NAME, &*digit(2), at.0),
+            (
+                again.to_raw(),
+                calls::AddDigitCommand::NAME,
+                &*digit(1),
+                first.0,
+            ),
+            (
+                again.to_raw(),
+                calls::AddDigitCommand::NAME,
+                &*digit(2),
+                at.0,
+            ),
         ];
         let run = replayed.replay(&script_of(&lines), REPLAY_STEPS);
         assert!(run.is_done(), "the replay is over");

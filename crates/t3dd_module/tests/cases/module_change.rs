@@ -274,7 +274,10 @@ fn module_change_waits_for_graphs() -> Outcome {
         assert_eq!(play.state()?, Some(ModuleState::Starting));
     }
     assert_eq!(play.host()?.board().generation_in_force(), in_force);
-    assert!(PLAYED.locked().is_empty(), "its node played before its graphs");
+    assert!(
+        PLAYED.locked().is_empty(),
+        "its node played before its graphs"
+    );
     // Compiled: a lot carries them to node S6, and the module is installed by node S3.
     let graphs = compile(&recipe, &play.scheduler, &play.commands)?;
     play.turn_with(graphs)?;
@@ -312,12 +315,19 @@ fn module_change_waits_for_graphs() -> Outcome {
     let (Some(&first), Some(&last)) = (played.first(), played.last()) else {
         return Err("its node never played".into());
     };
-    assert!((from..=installed_by).contains(&first), "from the step {first}");
+    assert!(
+        (from..=installed_by).contains(&first),
+        "from the step {first}"
+    );
     assert!(
         (stopped_from..=stopped_by).contains(&(last + 1)),
         "to the step {last}, stopped in {stopped_from}..={stopped_by}"
     );
-    assert_eq!(played, (first..=last).collect::<Vec<_>>(), "no step forgotten");
+    assert_eq!(
+        played,
+        (first..=last).collect::<Vec<_>>(),
+        "no step forgotten"
+    );
     let Loop {
         conductor,
         scheduler,

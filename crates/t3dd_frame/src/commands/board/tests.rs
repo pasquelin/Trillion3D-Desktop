@@ -242,11 +242,19 @@ fn topics_cost_one_read_without_subscriber() -> Outcome {
         rig.cycle(now)?;
         assert_eq!(looks(), before, "nothing to say as the lot leaves");
         rig.finish(now)?;
-        assert_eq!(looks(), before + 1, "a step played: one look, at `frame.ticked`");
+        assert_eq!(
+            looks(),
+            before + 1,
+            "a step played: one look, at `frame.ticked`"
+        );
         now = now.saturating_add(NanoDuration(STEP_120));
     }
     let before = looks();
-    let paused = rig.conductor.track_mut(track).ok_or("the track")?.pause(now);
+    let paused = rig
+        .conductor
+        .track_mut(track)
+        .ok_or("the track")?
+        .pause(now);
     drop(paused);
     for _ in 0..20 {
         rig.cycle(now)?;

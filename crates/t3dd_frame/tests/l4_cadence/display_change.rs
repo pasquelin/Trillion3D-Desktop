@@ -69,7 +69,10 @@ fn a_display_change_blends_without_a_jump() {
                 let tau = stage.show(start, &what);
                 if let Some(before) = before.replace(tau) {
                     let moved = tau.0 - before.0;
-                    assert!(moved <= image + share + TAKEN_NS, "{what}: moved by {moved}");
+                    assert!(
+                        moved <= image + share + TAKEN_NS,
+                        "{what}: moved by {moved}"
+                    );
                 }
                 start += image;
             }

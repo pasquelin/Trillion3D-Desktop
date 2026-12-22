@@ -766,7 +766,8 @@ fn a_raised_job_cap_waits_for_the_ring() {
         let (mut rig, main, other) = two_tracks_of(&SETS, |_| {}, None);
         let start = rig.conductor.time();
         let cap = |rig: &Rig| limits(rig, other).map_or(0, |limits| limits.max_ticks_per_job);
-        let slot_steps = |rig: &Rig| limits(rig, other).map_or(0, |limits| limits.max_pending_ticks);
+        let slot_steps =
+            |rig: &Rig| limits(rig, other).map_or(0, |limits| limits.max_pending_ticks);
         let images = Arc::new(ImageProbe::default());
         let graph = image_graph(&rig.scheduler, &images);
         let output = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
@@ -780,7 +781,11 @@ fn a_raised_job_cap_waits_for_the_ring() {
         let held = Lift::holding(&images.hold);
         let at = start.saturating_add(NanoDuration(3 * STEP_120));
         let entry = named_session_write(name, value);
-        assert!(super::home_settings::home_settings(&mut rig).push(entry).is_ok());
+        assert!(
+            super::home_settings::home_settings(&mut rig)
+                .push(entry)
+                .is_ok()
+        );
         for _ in 0..2 {
             rig.ask_service(main);
             settle_but_held(&mut rig, at, output, &images);
@@ -792,7 +797,10 @@ fn a_raised_job_cap_waits_for_the_ring() {
         for step in 3..3 + CATCH_STEPS {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             runs = running(&mut rig, other, name) == wanted;
-            assert!(cap(&rig) == raised || !runs, "running before the ring is in place");
+            assert!(
+                cap(&rig) == raised || !runs,
+                "running before the ring is in place"
+            );
             if runs {
                 break;
             }
