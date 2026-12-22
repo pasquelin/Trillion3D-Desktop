@@ -758,7 +758,9 @@ fn a_reload_is_running_once_the_ring_is_in_place() {
 
 /// `frame.sim.max_ticks_per_job` raised in play, by the session as `setting.set` writes it: the
 /// track plays under the bound before while a slot of its ring is out, and under the new one from
-/// the instant the ring is in place, the value running then and never before.
+/// the instant the ring is in place, the value running then and never before. The lag kept,
+/// `frame.sim.max_backlog_ticks`, raised with it, is in force on the clock while the slot is still
+/// out.
 #[test]
 fn a_raised_job_cap_waits_for_the_ring() {
     within(|| {
@@ -780,17 +782,28 @@ fn a_raised_job_cap_waits_for_the_ring() {
         pause(&mut rig, other);
         let held = Lift::holding(&images.hold);
         let at = start.saturating_add(NanoDuration(3 * STEP_120));
-        let entry = named_session_write(name, value);
-        assert!(
-            super::home_settings::home_settings(&mut rig)
-                .push(entry)
-                .is_ok()
-        );
+        let backlog = |rig: &Rig| limits(rig, other).map_or(0, |limits| limits.max_backlog_ticks);
+        let lag_kept = backlog(&rig) + 1;
+        for (name, value) in [
+            (name, value),
+            (
+                FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
+                SettingValue::Unsigned(u64::from(lag_kept)),
+            ),
+        ] {
+            let entry = named_session_write(name, value);
+            assert!(
+                super::home_settings::home_settings(&mut rig)
+                    .push(entry)
+                    .is_ok()
+            );
+        }
         for _ in 0..2 {
             rig.ask_service(main);
             settle_but_held(&mut rig, at, output, &images);
         }
         assert_eq!(cap(&rig), before, "in force before the ring is in place");
+        assert_eq!(backlog(&rig), lag_kept, "the lag kept waits for the ring");
         assert_ne!(running(&mut rig, other, name), wanted);
         drop(held);
         let mut runs = false;

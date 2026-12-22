@@ -8,11 +8,10 @@ use t3dd_base::{
     ErrorCode, ErrorMessage, HostSet, KnownModule, ModuleName, Nanos, TickIndex, TrackId,
 };
 use t3dd_collections::InlineVec;
-use t3dd_command::DateTarget;
 use t3dd_command::test_support::KeptAnswers;
 use t3dd_command::{
-    CallRequest, CallSource, Envelope, Grants, InvocationId, NoArgs, Registry, Script, ScriptRun,
-    Status,
+    CallRequest, CallSource, DateTarget, Envelope, Grants, InvocationId, NoArgs, Registry, Script,
+    ScriptRun, Status,
 };
 use t3dd_ecs::{AuthorityCheck, DeferredWriter, EcsError, World, WorldId, system};
 use t3dd_frame::commands::{
@@ -553,11 +552,7 @@ impl Bench {
 
     /// Calls `name` with `args` on `track`: queued for its next boundary.
     pub(super) fn call(&mut self, track: TrackId, name: &str, args: &str) -> InvocationId {
-        let request = CallRequest {
-            track: Some(track),
-            ..CallRequest::json(name, args)
-        };
-        t3dd_command::test_support::queued(self.registry.call(&mut self.source, request))
+        self.queue(track, CallRequest::json(name, args))
     }
 
     /// Calls `name` with `args` on `track`, dated by `date`.
@@ -568,9 +563,14 @@ impl Bench {
         args: &str,
         date: DateTarget,
     ) -> InvocationId {
+        self.queue(track, CallRequest::json(name, args).at(date))
+    }
+
+    /// Queues `request` on `track`.
+    fn queue(&mut self, track: TrackId, request: CallRequest<'_>) -> InvocationId {
         let request = CallRequest {
             track: Some(track),
-            ..CallRequest::json(name, args).at(date)
+            ..request
         };
         t3dd_command::test_support::queued(self.registry.call(&mut self.source, request))
     }

@@ -5,14 +5,15 @@
 //! plays it any more, even when the graphs without it are refused at their binding.
 
 use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
-use t3dd_base::{EngineError, NanoDuration, Rate, TrackId};
+use t3dd_base::{EngineError, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::Registry;
-use t3dd_ecs::{EcsError, ResourceRead, TypeRegistry, World, system};
+use t3dd_ecs::{ResourceRead, SystemDecl, TypeRegistry, World, system};
 use t3dd_frame::clock::{SimClock, StepMode};
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, ParkWaiter, ServiceBundle, ServiceDemand,
@@ -28,69 +29,52 @@ use t3dd_module::{
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use super::common::{
-    Inert, ask, closed, commands, launch_target, prepared_host, present, scheduler, until,
+    Inert, ask, closed, commands, declaring, launch_target, prepared_host, present, scheduler,
+    until,
 };
+
+/// A module of the tests of one system, played at every step it is there for.
+struct OneSystem(&'static SystemDecl);
+
+impl ModuleDefinition for OneSystem {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        declaring(|declared| declared.system(self.0))
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(Inert))
+    }
+}
 
 /// The steps the system of the module played, in their order.
 static PLAYED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// Writes the step it plays.
 #[system(module = "switched", always)]
-fn witness_steps(clock: ResourceRead<'_, SimClock>) -> Result<(), EcsError> {
+fn witness_steps(clock: ResourceRead<'_, SimClock>) {
     PLAYED.locked().push(clock.tick.0);
-    Ok(())
 }
 
-/// A module of the tests of one system, played at every step it is there for.
-struct Switched;
+static SWITCHED_MODULE: OneSystem = OneSystem(&WITNESS_STEPS);
 
-impl ModuleDefinition for Switched {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.system(&WITNESS_STEPS);
-        Ok(declared)
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(Inert))
-    }
-}
-
-static SWITCHED: PresentModule = present("switched", &[], &Switched);
+static SWITCHED: PresentModule = present("switched", &[], &SWITCHED_MODULE);
 
 /// The steps the system of the module left on played, in their order.
 static STEADY: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// Writes the step it plays.
 #[system(module = "steady", always)]
-fn steady_steps(clock: ResourceRead<'_, SimClock>) -> Result<(), EcsError> {
+fn steady_steps(clock: ResourceRead<'_, SimClock>) {
     STEADY.locked().push(clock.tick.0);
-    Ok(())
 }
 
-/// A module of the tests of one system, left on: it keeps the track awake whatever the other
-/// becomes.
-struct Steady;
+/// The module left on: it keeps the track awake whatever the other becomes.
+static STEADY_MODULE: OneSystem = OneSystem(&STEADY_STEPS);
 
-impl ModuleDefinition for Steady {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.system(&STEADY_STEPS);
-        Ok(declared)
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(Inert))
-    }
-}
-
-static STEADY_ON: PresentModule = present("steady", &[], &Steady);
+static STEADY_ON: PresentModule = present("steady", &[], &STEADY_MODULE);
 
 /// Fixed (structure): the steps a second of the track.
 const STEPS_HZ: u32 = 120;
@@ -147,15 +131,15 @@ struct Loop {
     commands: Arc<Registry>,
     facade: Facade,
     track: TrackId,
-    now: t3dd_base::Nanos,
+    now: Nanos,
 }
 
 impl Loop {
-    /// The loop of a host launched without the module, the graphs of the launch in force.
-    fn new() -> Outcome<Self> {
+    /// The loop of a host launched without its `modules`, the graphs of the launch in force.
+    fn new(modules: &[&'static PresentModule]) -> Outcome<Self> {
         let scheduler = scheduler()?;
         let commands = commands()?;
-        let mut host = prepared_host(&[&SWITCHED, &STEADY_ON], false, &scheduler, &commands)?;
+        let mut host = prepared_host(modules, false, &scheduler, &commands)?;
         let mut world = step_world()?;
         let recipe = host.launch_recipe(launch_target(&world)?, 0)?;
         let compiled = compile(&recipe, &scheduler, &commands)?;
@@ -212,6 +196,21 @@ impl Loop {
     /// The state of the module.
     fn state(&mut self) -> Outcome<Option<ModuleState>> {
         Ok(self.host()?.board().state_of("switched"))
+    }
+
+    /// The loop over, its host closed.
+    fn close(self) -> Outcome {
+        let Self {
+            conductor,
+            scheduler,
+            mut facade,
+            ..
+        } = self;
+        let host = facade.host.take().ok_or("the host is home")?;
+        drop(conductor);
+        scheduler.stop();
+        assert!(closed(host), "the host kept its board");
+        Ok(())
     }
 
     /// The number of the next step of the track: past those played and those slept through.
@@ -312,7 +311,7 @@ fn compile(
 
 #[test]
 fn module_change_waits_for_graphs() -> Outcome {
-    let mut play = Loop::new()?;
+    let mut play = Loop::new(&[&SWITCHED, &STEADY_ON])?;
     // The module left on, installed first: it plays every step from then on.
     ask(play.host()?, "steady", true, 3)?;
     let recipe = play.recipe()?;
@@ -389,15 +388,51 @@ fn module_change_waits_for_graphs() -> Outcome {
         (since..play.steps()).collect::<Vec<_>>(),
         "no step without the module left on"
     );
-    let Loop {
-        conductor,
-        scheduler,
-        mut facade,
-        ..
-    } = play;
-    let host = facade.host.take().ok_or("the host is home")?;
-    drop(conductor);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
-    Ok(())
+    play.close()
+}
+
+/// The runs of the system of the module that reacts to changes.
+static REACTED: AtomicU64 = AtomicU64::new(0);
+
+/// Counts its runs: it reads nothing that changes, so it runs at its first step only.
+#[system(module = "reactive")]
+fn count_reactions() {
+    REACTED.fetch_add(1, Ordering::Relaxed);
+}
+
+static REACTIVE_MODULE: OneSystem = OneSystem(&COUNT_REACTIONS);
+
+static REACTIVE: PresentModule = present("reactive", &[], &REACTIVE_MODULE);
+
+/// A module whose one system runs on a change only, switched on while the track sleeps: the system
+/// plays its first step, once, as on a track that never sleeps, and the track sleeps again.
+#[test]
+fn a_module_of_a_system_on_change_plays_once_on_a_sleeping_track() -> Outcome {
+    let mut play = Loop::new(&[&REACTIVE])?;
+    for _ in 0..TURNS {
+        play.turn()?;
+    }
+    let played = |play: &Loop| play.conductor.track_steps(play.track);
+    let before = played(&play);
+    for _ in 0..TURNS {
+        play.turn()?;
+    }
+    assert_eq!(played(&play), before, "the track sleeps, served or not");
+    ask(play.host()?, "reactive", true, 1)?;
+    let recipe = play.recipe()?;
+    play.graphs_carried(recipe)?;
+    for _ in 0..TURNS {
+        play.turn()?;
+    }
+    assert_eq!(
+        play.host()?.board().state_of("reactive"),
+        Some(ModuleState::On)
+    );
+    assert_eq!(REACTED.load(Ordering::Relaxed), 1, "its first step, once");
+    let after = played(&play);
+    for _ in 0..TURNS {
+        play.turn()?;
+    }
+    assert_eq!(played(&play), after, "the track sleeps again");
+    play.close()
 }

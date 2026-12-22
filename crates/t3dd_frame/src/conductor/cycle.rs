@@ -335,6 +335,15 @@ impl TrackEntry {
         self.step_kept.as_ref().map(|(_, code)| *code)
     }
 
+    /// The bounds of catching up its track will run, `running` being those in force: those that
+    /// wait with the ring reserved, when one waits.
+    #[inline]
+    fn limits_to_run(&self, running: CatchupLimits) -> CatchupLimits {
+        self.pending_raise
+            .as_ref()
+            .map_or(running, |(waiting, _)| *waiting)
+    }
+
     /// The graph of steps refused that `lot`, back or not left, was to let go and did not (node S6
     /// not reached): kept again with its refusal, so that the track never loses it. One test of an
     /// `Option` for any other lot.
@@ -4371,12 +4380,8 @@ impl FrameConductor {
             if dropped {
                 mark_clock_fresh(entry, &mut self.clock_fresh);
             }
-            // The steps pending it will run: those of a ring that waits, when one does.
             let running = track.clock.limits();
-            let mut limits = entry
-                .pending_raise
-                .as_ref()
-                .map_or(running, |(waiting, _)| *waiting);
+            let mut limits = entry.limits_to_run(running);
             if substeps <= limits.max_pending_ticks {
                 continue;
             }
@@ -6300,10 +6305,15 @@ impl FrameConductor {
             );
             self.rest.moved(before, sim.state);
         }
-        // A module switched on, or a graph installed, while the track slept: its systems of each
-        // step play from the next one, and none is there to wake the track.
-        if matches!(sim.state, TrackState::Asleep { .. }) && StepSystems::keep_awake(&lot.world) {
+        // A module switched on, or a graph installed: its systems run a first time at the next
+        // step, as on a track that never slept, and nothing else is there to wake it. At a variable
+        // step, that step waits for an image, which a master that draws on demand makes only if
+        // asked. Paused, the track plays that step once resumed.
+        if !matches!(sim.state, TrackState::Paused { .. }) && StepSystems::came_in(&lot.world) {
             self.rest.wake(sim, now);
+            if wakes_with_images(&sim.clock) {
+                entry.images_wanted = ImagesWanted::Each;
+            }
         }
         entry.carrier = Some(back.input);
         if authority != entry.authority_told {
@@ -6725,7 +6735,7 @@ impl FrameConductor {
         status.events.clock_reloads += 1;
         let limits = reload.limits;
         let running = sim.clock.limits().max_pending_ticks;
-        let wanted = reload.limits.max_pending_ticks;
+        let wanted = limits.max_pending_ticks;
         let replaced = match ring {
             // A ring for the steps pending wanted: it waits to take the place of the ring.
             Some(mut ring) => {
@@ -6746,13 +6756,20 @@ impl FrameConductor {
             entry.old_rings.push(replaced);
         }
         match entry.pending_raise.as_mut() {
-            // The bounds stay those of the ring before until it is replaced; the ones wanted
-            // wait with the ring reserved, for the steps pending it holds.
+            // The steps of a lot and the steps pending stay those of the ring before until it is
+            // replaced: the ones wanted wait with the ring reserved. The lag kept is in
+            // force at once, with the rate it was worked out for: the ring that runs still bounds
+            // the steps pending.
             Some((waiting, _)) => {
                 *waiting = CatchupLimits {
                     max_pending_ticks: waiting.max_pending_ticks,
                     ..limits
                 };
+                let running = sim.clock.limits();
+                sim.clock.reload_limits(CatchupLimits {
+                    max_backlog_ticks: limits.max_backlog_ticks,
+                    ..running
+                });
             }
             None => sim.clock.reload_limits(limits),
         }
@@ -9691,13 +9708,8 @@ fn follow_clock(
         sim.clock.set_speed(wanted.speed, now);
     }
     sim.clock.set_variable_bounds(wanted.variable);
-    // The bounds the track will run: those that wait with the ring reserved to take the place of
-    // its ring, when one waits.
-    let mut limits = sim.clock.limits();
-    let running = limits.max_pending_ticks;
-    if let Some((waiting, _)) = &entry.pending_raise {
-        limits = *waiting;
-    }
+    let running = sim.clock.limits();
+    let limits = entry.limits_to_run(running);
     let rate_moved = rate != sim.clock.rate();
     if wanted.limits == limits
         && wanted.lockstep_substeps == sim.clock.lockstep_substeps()
@@ -9714,7 +9726,7 @@ fn follow_clock(
         facts: rate_moved || wanted.limits.max_backlog_ticks != limits.max_backlog_ticks,
         // A ring of another size than the one it runs and the one that waits: the same size is
         // never asked again.
-        ring: (pending != running && pending != limits.max_pending_ticks)
+        ring: (pending != running.max_pending_ticks && pending != limits.max_pending_ticks)
             .then_some((entry.ring.slots(), order)),
         done: false,
     });

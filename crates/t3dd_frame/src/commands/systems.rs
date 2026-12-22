@@ -195,15 +195,15 @@ impl StepSystems {
         before
     }
 
-    /// Whether a system of the graph of steps installed in `world` keeps its track awake. An asleep
-    /// track had none: true after a lot of service, the lot installed the graph or switched on the
-    /// module that brings one.
-    pub(crate) fn keep_awake(world: &World) -> bool {
+    /// Whether the graph of steps installed in `world` holds systems that came in since the last
+    /// look (`AwakeSystems::came_in`): after a lot of service that installed the graph, or switched
+    /// on a module that has a system in it.
+    pub(crate) fn came_in(world: &World) -> bool {
         world.resource::<Self>().is_ok_and(|table| {
             table
                 .graphs
                 .iter()
-                .any(|of| of.graph == STEP_GRAPH && of.installed.is_some() && of.awake.keep_awake())
+                .any(|of| of.graph == STEP_GRAPH && of.installed.is_some() && of.awake.came_in())
         })
     }
 

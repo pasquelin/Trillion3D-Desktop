@@ -69,7 +69,7 @@ fn a_display_change_blends_without_a_jump() {
                 if let Some((before, since)) = before.replace((tau, image)) {
                     // The two rules are a step and the delay of display apart, less than two
                     // steps.
-                    let share = 2 * STEP_NS * since / (BLEND_STEPS * STEP_NS);
+                    let share = 2 * since / BLEND_STEPS;
                     let moved = tau.0 - before.0;
                     assert!(
                         moved <= since + share + TAKEN_NS,
