@@ -11,11 +11,12 @@ use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
     RunningModule, ServiceContext, StartOutput, StopContext, TopicEmitter,
 };
+use t3dd_platform::WindowClient;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 
 use crate::settings::{ButtonsSettings, FullScreenSettings, HeaderSettings, Values};
-use crate::state::{Shared, SystemUi};
+use crate::state::{Shared, SystemUi, Windows};
 
 /// Fixed (format): the name a project takes the module under, its domain of commands.
 pub const MODULE_NAME: ModuleName = ModuleName("system_ui");
@@ -129,28 +130,31 @@ impl PreparedModule for Prepared {
         let shared = Arc::new(Shared::new(client.slots(), self.values));
         let ui = SystemUi {
             shared,
-            client,
+            windows: Windows::Module(client.clone()),
             available: cfg!(target_os = "macos"),
         };
         ctx.world
             .insert_resource(SystemUiState { ui: ui.clone() })
             .map_err(|error| not_installed(&error))?;
         output.resource(HeldResource::of::<SystemUiState>(STATE_RESOURCE));
-        serve(&ui, self.events)?;
-        Ok(Box::new(Running { ui }))
+        serve(&client, &ui.shared, self.events)?;
+        Ok(Box::new(Running {
+            shared: ui.shared,
+            client,
+        }))
     }
 }
 
 /// Hands the loop the line of the headers.
 #[cfg(target_os = "macos")]
-fn serve(ui: &SystemUi, events: Events) -> Result<(), EngineError> {
+fn serve(client: &WindowClient, shared: &Arc<Shared>, events: Events) -> Result<(), EngineError> {
     use crate::shell::header::{
         appkit,
         line::{ButtonsLine, Told},
     };
 
-    let shared = Arc::clone(&ui.shared);
-    ui.client
+    let shared = Arc::clone(shared);
+    client
         .serve_headers(Box::new(move || {
             Box::new(ButtonsLine::new(
                 shared,
@@ -171,14 +175,15 @@ fn serve(ui: &SystemUi, events: Events) -> Result<(), EngineError> {
 
 /// Says that this system is not served.
 #[cfg(not(target_os = "macos"))]
-fn serve(ui: &SystemUi, _events: Events) -> Result<(), EngineError> {
-    ui.client.headers_unavailable();
+fn serve(client: &WindowClient, _shared: &Arc<Shared>, _events: Events) -> Result<(), EngineError> {
+    client.headers_unavailable();
     Ok(())
 }
 
 /// The module running.
 struct Running {
-    ui: SystemUi,
+    shared: Arc<Shared>,
+    client: WindowClient,
 }
 
 impl RunningModule for Running {
@@ -191,8 +196,7 @@ impl RunningModule for Running {
         values: &dyn SettingSetValue,
         _ctx: &mut ServiceContext<'_>,
     ) {
-        let shared = &self.ui.shared;
-        let mut next = Values::clone(&shared.values.load());
+        let mut next = Values::clone(&self.shared.values.load());
         if let Some(buttons) = value_as::<ButtonsSettings>(values) {
             next.buttons = buttons.clone();
         } else if let Some(header) = value_as::<HeaderSettings>(values) {
@@ -200,15 +204,15 @@ impl RunningModule for Running {
         } else if let Some(full_screen) = value_as::<FullScreenSettings>(values) {
             next.full_screen = full_screen.clone();
         }
-        shared.values.store(Arc::new(next));
-        self.ui.client.wake_loop();
+        self.shared.values.store(Arc::new(next));
+        self.client.wake_loop();
     }
 
     /// The loop told that the headers are served no more, the line asked to give everything back.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
-        self.ui.client.headers_absent();
-        self.ui.shared.stopping.store(true, Ordering::Release);
-        self.ui.client.wake_loop();
+        self.client.headers_absent();
+        self.shared.stopping.store(true, Ordering::Release);
+        self.client.wake_loop();
         context.remove_resource(STATE_RESOURCE);
     }
 }
