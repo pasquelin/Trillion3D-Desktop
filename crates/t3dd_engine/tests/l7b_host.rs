@@ -2383,8 +2383,11 @@ const REST_POLL_MS: u64 = 50;
 const REST_RECORDS: u32 = 3;
 
 /// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (g)): the rest of the test with both sources of
-/// its wakes on: long enough for the readings of the pressure to be counted by the dozen.
-const SOURCES_REST: std::time::Duration = std::time::Duration::from_millis(600);
+/// its wakes on, in sleeps of `REST_POLL_MS` its driver takes one after the other: enough for the
+/// readings of the pressure to be counted by the dozen. A machine that wakes its threads late makes
+/// the rest longer by as much, so that the readings are held to the pace the machine keeps, never to
+/// the clock.
+const REST_POLLS: u64 = 12;
 
 /// Fixed (test, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 38): one reading of the pressure out of this many
 /// due in a rest at least falls in it. A reading that never falls at rest, or that waits for a
@@ -2392,17 +2395,11 @@ const SOURCES_REST: std::time::Duration = std::time::Duration::from_millis(600);
 /// pause of a loaded machine loses one or two.
 const READINGS_DUE_PER_ONE_FALLEN: u64 = 2;
 
-/// The fewest readings of the pressure that fall in a rest of `SOURCES_REST`.
-fn readings_at_rest() -> u64 {
-    let rest_ms = u64::try_from(SOURCES_REST.as_millis()).unwrap_or(u64::MAX);
-    rest_ms / REST_POLL_MS / READINGS_DUE_PER_ONE_FALLEN
-}
-
 /// Fixed (test): the rests tried after each call of the test (g) before it fails, when a drain
 /// of the journal took the records of each one by one.
 const REST_ATTEMPTS: u32 = 5;
 
-/// The rest of `SOURCES_REST` after each call of the test (g), both sources of its wakes on:
+/// The rest of `REST_POLLS` sleeps after each call of the test (g), both sources of its wakes on:
 /// three records written at its opening, the reading of the pressure falling during it. Its
 /// waits, and the readings that fell. The three records are one source only while no drain
 /// takes the first before the others are written: the engine wakes its loop once per rest
@@ -2434,15 +2431,9 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
             at_rest(registry)?;
             continue;
         }
-        std::thread::sleep(SOURCES_REST);
-        // A machine that wakes its threads late plays fewer readings in that time: the rest goes on
-        // until they fell, its waits held to the same bound. Read off the scheduler, as a command
-        // would end the rest. A reading that never falls spends the patience, and fails the test.
-        let scheduler = scheduler_of(registry)?;
-        let _fell =
-            t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, DRIVER_LOOK, &mut || {
-                scheduler.status().timers.fired.saturating_sub(fired) >= readings_at_rest()
-            });
+        for _ in 0..REST_POLLS {
+            std::thread::sleep(std::time::Duration::from_millis(REST_POLL_MS));
+        }
         let (closed, _) = ran_counts(registry)?;
         let (_, fired_after) = timers(registry)?;
         return Ok((closed - opened, fired_after - fired));
@@ -2453,7 +2444,7 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
 }
 
 /// The bound of the rests holds with both its sources on (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (g)):
-/// after each call of the test (e), a rest of `SOURCES_REST` where three records are written to
+/// after each call of the test (e), a rest of `REST_POLLS` sleeps where three records are written to
 /// the journal at its opening and the reading of the pressure falls every `REST_POLL_MS` (at
 /// least one reading out of `READINGS_DUE_PER_ONE_FALLEN` due), costs at most `REST_WAITS_MOST`
 /// waits, and no lot of service for nothing. The speed probe is off (`PROBE_OFF`): a fact it
@@ -2491,7 +2482,7 @@ fn a_rest_with_its_sources_costs_at_most_two_waits_at(class: &str) {
         Ok((rests, idle_after - idle_before))
     })
     .unwrap_or_else(|said| panic!("{said}"));
-    let fewest = readings_at_rest();
+    let fewest = REST_POLLS / READINGS_DUE_PER_ONE_FALLEN;
     for (name, (waits, fired)) in &rests {
         assert!(
             *fired >= fewest,
@@ -2729,10 +2720,15 @@ const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
     "\"task.service.start_wait_ms\" = 10000\n\"task.service.max_blocking\" = 4\n"
 );
 
-/// Fixed (test condition): places of participants past the workers of the start. The rule gives as
-/// many as the machine has units, taken once at the start: on three units, a second worker of
-/// service would find none, and its value would never be taken.
-const ROOM_FOR_A_SECOND_SERVICE: &str = "--set=task.max_participants=8";
+/// Fixed (test condition): one worker of frame, and places of participants past the workers of the
+/// start. The rule gives as many places as the machine has units, taken once at the start: on three
+/// units, a second worker of service would find none, and its value would never be taken. The workers
+/// of frame are written with them: those the rule gives on a machine of many units would not hold
+/// within the places written.
+const ROOM_FOR_A_SECOND_SERVICE: [&str; 2] = [
+    "--set=task.frame_workers=1",
+    "--set=task.max_participants=8",
+];
 
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
 /// service asked at `idle` and one waited worker (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 51), its module the
@@ -2745,10 +2741,11 @@ const ROOM_FOR_A_SECOND_SERVICE: &str = "--set=task.max_participants=8";
 fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static) {
     let _alone = alone();
     let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
+    let [one_frame_worker, places] = ROOM_FOR_A_SECOND_SERVICE;
     let (engine, lent) = started_with(
         builder(
             &project,
-            &["--set=frame.idle.sleep=false", ROOM_FOR_A_SECOND_SERVICE],
+            &["--set=frame.idle.sleep=false", one_frame_worker, places],
         ),
         &NOTING_LIST,
     );
