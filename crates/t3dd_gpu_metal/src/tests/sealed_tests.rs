@@ -1301,6 +1301,13 @@ fn a_ring_that_grows_keeps_what_the_images_in_flight_read() {
                 ));
             });
             drop(lease);
+            // The other regions open ahead of their images, unused: they do not hold the change.
+            for region in 1..ring.regions() {
+                assert_eq!(
+                    device.begin_upload_region(region),
+                    Ok(RegionOutcome::Opened)
+                );
+            }
             served_until(
                 || service_point(&device),
                 "the ring grows",

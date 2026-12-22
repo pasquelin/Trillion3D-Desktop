@@ -311,7 +311,7 @@ La table pleine refuse l'ouverture par `gpu.table_full`.
 
 **G-R3.5** **La croissance se fait en deux points de service.** Point N : la couche fait le tampon neuf, sous le
 budget. Point N+1 : le tampon est résident ; la couche écrit ses vues, puis change d'anneau, aucune région d'image
-ouverte. Une vue refusée laisse l'ancien anneau en service (`upload.switch_refused`). À l'ouverture, les vues sont
+prise par son image (G-R3.19). Une vue refusée laisse l'ancien anneau en service (`upload.switch_refused`). À l'ouverture, les vues sont
 écrites au premier point de service qui trouve l'anneau résident.
 
 **G-R3.6** **Les erreurs de `upload_span`.** `gpu.not_resident_yet` avant les vues ; `gpu.usage_mismatch` pour une plage
@@ -426,6 +426,27 @@ que `graphe-sortie` (`crates/t3dd_render_graph/src/nodes.rs`) : le second part d
   `crates/t3dd_metal_bridge/src/lib.rs` (la plage d'une vue) ; `crates/t3dd_gpu_kernels/src/kernel/tests.rs` (les deux
   limites) ; `crates/t3dd_shader/src/sealed_tests/{load,mod}.rs` (les deux shaders d'essai) ;
   `docs/help/en/gpu-and-display/gpu-readback.md`.
+
+**G-R3.19** **Une région ouverte et inutilisée ne retient pas l'anneau** (précision du 2026-12-22, issue 103). Le
+graphe de rendu ouvre d'avance toutes les régions libres (R1.12 du graphe). Une région ouverte retenait tout
+changement : l'anneau ne grandissait jamais et `gpu.memory.trim` ne le réduisait jamais.
+
+- **Deux états.** Une région d'image est ouverte, puis prise. La première prise d'une tranche la marque par un échange
+  atomique ; les suivantes paient une lecture. Seule une région prise retient le changement, jusqu'à son sceau.
+- **Le changement.** Au point de service, la couche met de côté chaque région ouverte et inutilisée, par un échange
+  atomique, puis change d'anneau. Elle rouvre ces régions dans le tampon neuf, au même point. Si une région est prise,
+  la couche rouvre les autres dans l'ancien tampon et réessaie au point suivant.
+- **La course.** La prise et la mise de côté échangent le même mot : une seule gagne. Une tranche prise reste donc dans
+  le tampon servi jusqu'à la soumission de son image.
+- **Le choix.** Une prise qui tombe pendant la mise de côté est refusée (`gpu.usage_mismatch`), sans attente. Le graphe
+  perd alors cette image et la compte. Cela arrive au plus à un changement de tampon, jamais en régime établi.
+- **L'image perdue avant sa soumission.** `GpuDevice::abandon_upload_region` rend sa région, scellée à son sceau
+  d'avant. Le point de service lit alors ce qu'elle a refusé. Sans cela, des blocs plus grands qu'une région ne
+  feraient jamais grandir l'anneau.
+- **Limite dite.** Une image arrêtée après la prise de ses blocs, mais jamais soumise, garde sa région prise jusqu'au
+  prochain tour de cette région. Le changement attend ce tour.
+- **Écarté : n'ouvrir que la région de l'image suivante.** Cette région serait encore ouverte à chaque point de
+  service, et un point de service manqué perdrait une image.
 
 #### G6 : l'empreinte mémoire d'une ressource
 

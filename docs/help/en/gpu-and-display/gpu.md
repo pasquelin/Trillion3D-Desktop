@@ -151,7 +151,11 @@ settings, counted in `gpu.table.resource_slots`. A table too small refuses the o
 A region that refused an upload makes the ring grow, in two service points. The first makes the new
 buffer. The next one, once the buffer is resident, writes its views and changes the ring. The images
 in flight still read the old buffer: it is given back, with its views, once the card passed them. No
-image waits.
+image waits. `gpu.memory.trim` brings the ring back to its setting by the same steps.
+
+An image that takes from its region holds the change until its submission. A region open ahead of its
+image, from which nothing is taken yet, does not: it opens again in the new buffer. An image that starts
+to take at the very moment of the change can be refused once (`gpu.usage_mismatch`); the next one goes.
 
 See [The tapes of an image](gpu-tapes.md) for the reading of the ring by a shader.
 
