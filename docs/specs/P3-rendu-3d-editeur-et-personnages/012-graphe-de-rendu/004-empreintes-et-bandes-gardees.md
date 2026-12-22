@@ -259,6 +259,14 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     tranche de blocs est refusée, ou qu'une passe en faute perd avant sa soumission, rend sa région
     (`GpuDevice::abandon_upload_region`) et demande le service : l'anneau grandit pour ce qu'elle a
     demandé, et une image suivante passe.
+    **L'image ouvre aussi sa région elle-même** (précision du 2026-12-22, issue 162). Le point de service
+    ouvre d'avance ; il ne suffit pas. S'il passe avant que la carte ait fini l'image d'avant, la région
+    reste fermée, puis l'image suivante s'enregistre. Le plan de chaque image tient donc sa région après
+    `claim_image_cases` (`GpuDevice::hold_image_region`, `gpu.md` G-R3.20), que sa forme porte des blocs
+    ou non. La carte lit encore la région : l'image est perdue avant tout enregistrement, sans attente.
+    Elle est comptée (`images_lost`, `ImageLoss::NoReserve`), sa prise est rendue, et la fenêtre garde la
+    dernière bonne image. Le rythme des images en vol attend déjà la fin de l'image d'avant : cette perte
+    n'arrive pas en régime établi.
 
 **R1.17** **Le nombre d'unités au plus d'une passe longue** est le plus petit de ses éléments et des
     participants de la machine, lus à l'ouverture des sorties (`available_parallelism`) : il fixe
@@ -280,9 +288,9 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     `gpu.md` (G8, faible) : une texture et un tampon neutres publics de la couche rendraient ceux-ci
     inutiles.
 
-**R1.31** **Les régions de l'anneau d'envoi des images** ne s'ouvrent qu'au point de service (`gpu.md`
-    §3.8) ; chaque image d'une forme qui porte des blocs demande donc le service du module, qui les
-    rouvre. **Demande à `gpu.md` (G9)** : que la couche rouvre elle-même la région d'une image une fois
+**R1.31** **Les régions de l'anneau d'envoi des images** s'ouvrent d'avance au point de service (`gpu.md`
+    §3.8), et par l'image qui s'enregistre quand ce point est passé trop tôt (R1.12) ; chaque image
+    d'une forme qui porte des blocs demande encore le service du module, qui les rouvre. **Demande à `gpu.md` (G9)** : que la couche rouvre elle-même la région d'une image une fois
     la carte passée (à la reprise des bandes, ou au service de `gpu`), ce qui retirerait cette demande
     par image. Une image perdue après la prise de ses cases rend sa prise (`claims`) : l'image suivante
     reprend la même région, dans l'ordre ; les réserves prises restent à la région, libres pour son

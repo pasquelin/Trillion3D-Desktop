@@ -174,6 +174,10 @@ An image holds the change from the claim of its region until its submission. A r
 image does not: it opens again in the new buffer. An image that starts at the very moment of the change
 can be refused whole, before it records (`gpu.usage_mismatch`); the next one goes.
 
+An image opens its own region when no service point did it since the card ended the image that held it:
+call `hold_image_region(region)` after `claim_image_cases(region)`, before you record. It never waits.
+When it gives `false`, the card still reads the region: do not record the image, keep the last one shown.
+
 A node of the card that panics, at the encoding or at the submission, loses its image alone. The run
 of the image fails with `gpu.node_panicked`, the journal gives the text of the panic, the region of the
 image is given back, and the next image goes. When the panic comes while the image is sent, the card may

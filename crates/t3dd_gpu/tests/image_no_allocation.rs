@@ -121,6 +121,8 @@ fn image(device: &GpuDevice, images: &mut TestImages, round: &mut Round) {
         assert!(tapes.push(ImageTape::Recorded(tape)).is_ok());
     }
     assert_eq!(device.claim_image_cases(round.region), Ok(()));
+    // Sealed by the image of its turn before, which the card ended: opened again here.
+    assert!(device.hold_image_region(round.region));
     round.region = (round.region + 1) % device.upload_ring().regions();
     assert!(device.lend_image_tapes(tapes).is_ok());
     images.run();
