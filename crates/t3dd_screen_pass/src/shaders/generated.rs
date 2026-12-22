@@ -6,7 +6,7 @@ use bytemuck::{Pod, Zeroable};
 // The hash of the manifest and of the sources of the structures, then that of this text,
 // its line left out.
 // SOURCE_HASH: acac4abf4c22835a4a6d6e55245aab5862688957b933ce6b82b8c92deadd4b32
-// GENERATED_HASH: b2cd106234c5efc64b89d020654ea9f6490d5590d7d78e1ef21153bbacda35b4
+// GENERATED_HASH: 08f552ca07447ad581a62d8b13de1d773c4c370316d434e69d9beac551f88ef9
 
 /// Fixed (format): a length the shaders give a field.
 const LENGTH_2: usize = 2;
@@ -61,7 +61,7 @@ impl FinalPassPush {
 /// Fixed (format): the bytes of `FinalPassPush` in the shaders.
 const _: () = assert!(size_of::<FinalPassPush>() == 80);
 
-/// The recipe `screen_pass.final_bgra8`.
+/// Fixed (format): the recipe `screen_pass.final_bgra8`, as its manifest declares it.
 #[rustfmt::skip]
 pub const SCREEN_PASS_FINAL_BGRA8: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
     name: "screen_pass.final_bgra8",
@@ -103,7 +103,7 @@ pub const SCREEN_PASS_FINAL_BGRA8: t3dd_shader::RecipeDecl = t3dd_shader::Recipe
     ],
 };
 
-/// The recipe `screen_pass.final_rgba8`.
+/// Fixed (format): the recipe `screen_pass.final_rgba8`, as its manifest declares it.
 #[rustfmt::skip]
 pub const SCREEN_PASS_FINAL_RGBA8: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
     name: "screen_pass.final_rgba8",
@@ -145,7 +145,7 @@ pub const SCREEN_PASS_FINAL_RGBA8: t3dd_shader::RecipeDecl = t3dd_shader::Recipe
     ],
 };
 
-/// The recipe `screen_pass.final_rgba16f`.
+/// Fixed (format): the recipe `screen_pass.final_rgba16f`, as its manifest declares it.
 #[rustfmt::skip]
 pub const SCREEN_PASS_FINAL_RGBA16F: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
     name: "screen_pass.final_rgba16f",

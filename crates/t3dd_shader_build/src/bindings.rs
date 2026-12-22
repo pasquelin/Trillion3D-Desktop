@@ -404,7 +404,7 @@ fn write_recipe(out: &mut String, recipe: &RecipeSource, axes: &[&str]) -> fmt::
     // The formatter leaves a recipe as it is written here: its form is that of its table.
     writeln!(
         out,
-        "\n/// The recipe `{name}`.\n\
+        "\n/// Fixed (format): the recipe `{name}`, as its manifest declares it.\n\
          #[rustfmt::skip]\n\
          pub const {constant}: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {{\n    \
              name: {name:?},\n    \
