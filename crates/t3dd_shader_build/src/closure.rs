@@ -4,7 +4,7 @@
 //! sources of a generated file is checked on every machine.
 //!
 //! The lines taken: `import a.b;`, `import "a.slang";`, `__include a;`, `implementing a;` and
-//! `#include "a.slang"`, comments left out. A line under a condition of the preprocessor counts
+//! `#include "a.slang"`, comments left out; one of another form is refused. A line under a condition of the preprocessor counts
 //! all the same: the closure may hold one file more than a compilation reads, never one less.
 
 use std::collections::BTreeMap;
@@ -63,7 +63,15 @@ impl Closure {
                         .at(format!("{shown}/{name}"), 0)
                 })?
             };
-            for (line, taken) in taken_files(&text) {
+            let taken = taken_files(&text).map_err(|line| {
+                BuildError::new(
+                    SOURCE_MISSING,
+                    "the file taken here is not read: name it between quotes, or a module up to \
+                     its `;`, without a macro",
+                )
+                .at(format!("{shown}/{name}"), line)
+            })?;
+            for (line, taken) in taken {
                 let found = resolve(folder, &name, &taken).ok_or_else(|| {
                     BuildError::new(
                         SOURCE_MISSING,
@@ -116,43 +124,52 @@ struct Taken {
     paths: Vec<String>,
 }
 
-/// The files the text `text` takes in, each with its line, from 1.
-fn taken_files(text: &str) -> Vec<(u32, Taken)> {
+/// The files the text `text` takes in, each with its line, from 1; or the line of a word that takes
+/// one in a way this reading does not follow (a macro, a line cut before its `;`): it is refused,
+/// because a file left out of the closure would change without a new compilation.
+fn taken_files(text: &str) -> Result<Vec<(u32, Taken)>, u32> {
+    let is_word = |character: char| character.is_ascii_alphanumeric() || character == '_';
+    // Between a word and what it names: the blanks, and the mark of a line that goes on.
+    let is_blank = |character: char| character.is_whitespace() || character == '\\';
+    let text = without_comments(text);
+    let mut rest = text.as_str();
     let mut taken = Vec::new();
-    for (number, line) in (1_u32..).zip(without_comments(text).lines()) {
-        let line = line.trim();
-        // Several statements may share one line.
-        for statement in line.split(';').map(str::trim) {
-            let named = ["import", "__include", "implementing"]
-                .iter()
-                .find_map(|word| argument_of(statement, word))
-                .or_else(|| {
-                    let directive = statement.strip_prefix('#')?.trim_start();
-                    argument_of(directive, "include").filter(|path| path.starts_with('"'))
-                });
-            if let Some(file) = named.and_then(taken_file) {
-                taken.push((number, file));
+    let (mut line, mut quoted, mut directive) = (1_u32, false, false);
+    while let Some(first) = rest.chars().next() {
+        let length = if is_word(first) && !quoted {
+            rest.find(|character| !is_word(character))
+                .unwrap_or(rest.len())
+        } else {
+            first.len_utf8()
+        };
+        let (word, after) = rest.split_at(length);
+        rest = after;
+        match first {
+            '\n' => {
+                line = line.saturating_add(1);
+                quoted = false;
             }
+            '"' => quoted = !quoted,
+            _ => {}
+        }
+        let named = after.trim_start_matches(is_blank);
+        let file = match word {
+            "include" if directive => Some(taken_file(named).filter(|_| named.starts_with('"'))),
+            "import" | "__include" | "implementing" => Some(taken_file(named)),
+            _ => None,
+        };
+        if let Some(file) = file {
+            taken.push((line, file.ok_or(line)?));
+        }
+        if !word.contains(is_blank) {
+            directive = word == "#";
         }
     }
-    taken
+    Ok(taken)
 }
 
-/// What follows the word `word` at the start of `statement`; the marks before an import that gives
-/// it on (`__exported`, `public`) are skipped.
-fn argument_of<'t>(statement: &'t str, word: &str) -> Option<&'t str> {
-    let statement = ["__exported", "public"]
-        .iter()
-        .find_map(|mark| statement.strip_prefix(mark))
-        .map_or(statement, str::trim_start);
-    let rest = statement.strip_prefix(word)?;
-    rest.starts_with([' ', '\t', '"'])
-        .then(|| rest.trim())
-        .filter(|rest| !rest.is_empty())
-}
-
-/// The file the argument `named` of a line names: a path in quotes as it is, a name of module by
-/// its parts, whose `_` the compiler also reads as `-`.
+/// The file named at the start of `named`: a path in quotes as it is, or a name of module, up to its
+/// `;`, by its parts, whose `_` the compiler also reads as `-`.
 fn taken_file(named: &str) -> Option<Taken> {
     if let Some(quoted) = named.strip_prefix('"') {
         let path = quoted.split('"').next()?.to_owned();
@@ -161,9 +178,11 @@ fn taken_file(named: &str) -> Option<Taken> {
             paths: vec![path],
         });
     }
-    let is_module = named
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '.'));
+    let named = named.split(';').next()?.trim_end();
+    let is_module = !named.is_empty()
+        && named
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '.'));
     is_module.then(|| {
         let path = format!("{}{SLANG_EXTENSION}", named.replace('.', "/"));
         let dashed = path.replace('_', "-");
