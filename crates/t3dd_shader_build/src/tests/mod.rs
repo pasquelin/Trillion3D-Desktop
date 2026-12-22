@@ -133,6 +133,8 @@ fn variants_are_those_counted() -> Outcome {
 /// counted from zero.
 #[test]
 fn a_manifest_refuses_what_it_does_not_know() {
+    /// Fixed (test): the line of the axes of [`computation`].
+    const AXES_LINE: u32 = 6;
     for (text, line, word) in [
         ("[[recipe]]\nnane = \"a\"\n", 1, "nane"),
         (
@@ -146,6 +148,21 @@ fn a_manifest_refuses_what_it_does_not_know() {
             "-o.slang",
         ),
         ("[[recipe]\n", 1, ""),
+        (
+            &computation("{ name = \"a\", values = 2, development_only = [2] }"),
+            AXES_LINE,
+            "development_only",
+        ),
+        (
+            &computation("{ name = \"a\", values = 2, development_only = [0, 1] }"),
+            AXES_LINE,
+            "every value",
+        ),
+        (
+            &computation("{ name = \"a\", values = 2, kind = \"branch\", development_only = [0] }"),
+            AXES_LINE,
+            "no pipeline of its own",
+        ),
     ] {
         let Err(error) = manifest(text) else {
             panic!("{text} is taken");

@@ -21,6 +21,8 @@
 //!     { stage = "fragment", source = "cover.slang", name = "paint" },
 //! ]                               # `math = "precise"` in one: its operations, as they are written
 //! axes = [{ name = "profile", values = 4, changes_interface = true }]
+//! development_only = false        # `true`: no shipped game draws it; in an axis, the list of its
+//!                                 # values no shipped game draws
 //! targets = { colors = ["bgra8_unorm"] }
 //! fixed = { cull = "none" }
 //! ```
@@ -96,6 +98,8 @@ pub struct AxisDecl {
     pub kind: AxisKindRecord,
     /// Whether it changes what the shader reads or writes.
     pub changes_interface: bool,
+    /// Its values no shipped game draws.
+    pub development_only: Vec<u32>,
 }
 
 /// A recipe: the one declaration of its pipelines.
@@ -125,6 +129,8 @@ pub struct RecipeSource {
     pub neutral: bool,
     /// Whether it is a program of the engine, prepared first at the gate.
     pub engine: bool,
+    /// Whether no shipped game draws it, whatever its values.
+    pub development_only: bool,
     /// Its line in the manifest.
     pub line: u32,
 }
@@ -604,8 +610,19 @@ fn stages_of(sort: PipelineSortRecord) -> (&'static [Stage], &'static [Stage]) {
 
 fn read_recipe(row: &Row<'_>) -> Result<RecipeSource, BuildError> {
     row.only(&[
-        "name", "sort", "group", "entries", "push", "reads", "axes", "fixed", "targets", "slot",
-        "neutral", "engine",
+        "name",
+        "sort",
+        "group",
+        "entries",
+        "push",
+        "reads",
+        "axes",
+        "fixed",
+        "targets",
+        "slot",
+        "neutral",
+        "engine",
+        "development_only",
     ])?;
     let name = row.required_text("name")?;
     if name.contains(char::is_whitespace) {
@@ -664,6 +681,12 @@ fn read_recipe(row: &Row<'_>) -> Result<RecipeSource, BuildError> {
     if neutral && slot.is_none() {
         return Err(row.refuse(format!("the neutral matter `{name}` names no slot")));
     }
+    let development_only = row.flag("development_only")?;
+    if development_only && neutral {
+        return Err(row.refuse(format!(
+            "the neutral matter `{name}` is what a shipped game falls back on"
+        )));
+    }
     Ok(RecipeSource {
         name,
         sort,
@@ -677,6 +700,7 @@ fn read_recipe(row: &Row<'_>) -> Result<RecipeSource, BuildError> {
         slot,
         neutral,
         engine: row.flag("engine")?,
+        development_only,
         line: row.line,
     })
 }
@@ -732,7 +756,13 @@ fn read_group(row: &Row<'_>, sort: PipelineSortRecord) -> Result<[u32; GROUP_AXE
 }
 
 fn read_axis(row: &Row<'_>) -> Result<AxisDecl, BuildError> {
-    row.only(&["name", "values", "kind", "changes_interface"])?;
+    row.only(&[
+        "name",
+        "values",
+        "kind",
+        "changes_interface",
+        "development_only",
+    ])?;
     let name = row.required_text("name")?;
     if !t3dd_base::is_name_segment(&name) {
         return Err(row.refuse(format!("`{name}` is not the name of an axis")));
@@ -756,11 +786,31 @@ fn read_axis(row: &Row<'_>) -> Result<AxisDecl, BuildError> {
             "the axis `{name}` changes the interface: it is a `program`"
         )));
     }
+    let development_only = row
+        .optional("development_only", "a list of values of the axis", |item| {
+            let listed = item.as_array()?.iter();
+            listed
+                .map(|value| u32::try_from(value.as_integer()?).ok())
+                .map(|value| value.filter(|value| *value < values))
+                .collect::<Option<Vec<u32>>>()
+        })?
+        .unwrap_or_default();
+    if !development_only.is_empty() && kind == AxisKindRecord::Branch {
+        return Err(row.refuse(format!(
+            "the axis `{name}` makes no pipeline of its own: none of its values is left out"
+        )));
+    }
+    if (0..values).all(|value| development_only.contains(&value)) {
+        return Err(row.refuse(format!(
+            "every value of the axis `{name}` is left out: write `development_only` in the recipe"
+        )));
+    }
     Ok(AxisDecl {
         name,
         values,
         kind,
         changes_interface,
+        development_only,
     })
 }
 

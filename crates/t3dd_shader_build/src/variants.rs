@@ -28,6 +28,16 @@ pub(crate) const LEAST_VALUES: u32 = 2;
 /// branches beside specialized ones.
 pub const BRANCHING_AXIS: &str = "with_branches";
 
+/// Whether a shipped game may draw the variant `variant` of `recipe`: a value left out leaves out
+/// each variant developed for it, never the one with branches, which serves the others too.
+pub(crate) fn is_shipped(recipe: &RecipeSource, variant: &VariantPlan) -> bool {
+    let left_out = |(axis, used): (&AxisDecl, &AxisUse)| match used {
+        AxisUse::Value(value) => axis.development_only.contains(value),
+        AxisUse::Runtime => false,
+    };
+    !recipe.development_only && !recipe.axes.iter().zip(&variant.axes).any(left_out)
+}
+
 /// How an axis is given to the compiler, for one variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AxisUse {
@@ -107,6 +117,7 @@ pub fn plan(recipe: &RecipeSource, shown: &str) -> Result<RecipePlan, BuildError
         values: LEAST_VALUES,
         kind: AxisKindRecord::Program,
         changes_interface: false,
+        development_only: Vec::new(),
     });
     let mut first_bit = 0_u32;
     let mut axes = Vec::with_capacity(recipe.axes.len() + 1);
