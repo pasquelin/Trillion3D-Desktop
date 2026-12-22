@@ -10369,6 +10369,46 @@ mod tests {
         Ok(())
     }
 
+    /// Fixed (test): the sleeps of a conductor counted for their allocations.
+    const COUNTED_SLEEPS: u64 = 100;
+
+    /// Its first sleeps made, a conductor allocates nothing to sleep: among the sleepers of the
+    /// service while it has no worker, a deadline of the timers read, and with workers of both
+    /// families.
+    #[test]
+    fn the_sleep_of_a_conductor_allocates_nothing() -> Outcome {
+        for workers in [0, 1] {
+            let mut config = t3dd_tasks::SchedulerConfig::for_tests(workers, workers);
+            config.attached_participants_max = 0;
+            let (scheduler, attached, waiter) = scheduler_of(&config)?;
+            let mut conductor = FrameConductor::new(
+                &FrameSettings::default(),
+                waiter,
+                attached,
+                &scheduler,
+                ConductorDrive::Owned,
+            )?;
+            let far = NanoDuration::from_duration(FAR);
+            arm_at(&scheduler, scheduler.clock().now().saturating_add(far));
+            let mut sleeps = |count: u64| {
+                for _ in 0..count {
+                    let now = conductor.clock.now();
+                    let slept = conductor.sleep(&scheduler, &mut NoServices, Some(now));
+                    assert!(slept.is_ok(), "the sleep was refused");
+                }
+                conductor.status.waits
+            };
+            let before = sleeps(2);
+            let mut after = 0;
+            let counted =
+                t3dd_base::test_support::allocations_of!(|| after = sleeps(COUNTED_SLEEPS));
+            assert_eq!(after - before, COUNTED_SLEEPS, "with {workers} workers");
+            assert_eq!(counted, 0, "with {workers} workers");
+            conductor.close(&scheduler, &mut NoServices)?;
+        }
+        Ok(())
+    }
+
     /// Fixed (test): the bound of the graphs retired of the scheduler of the test that replaces
     /// more graphs than it: few enough to fill at once.
     const RETIRED_MOST: u32 = 8;

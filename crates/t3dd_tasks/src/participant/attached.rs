@@ -1066,8 +1066,9 @@ impl AttachedThread {
         // search found its own queues empty and took their bits out (amendment 25 point 20).
         // True after each empty search, false again as soon as a task runs.
         let mut emptied = false;
-        // Whether it kept time in its last sleep, and has not slept since.
-        let mut kept_last = false;
+        // Whether a deadline may have been told to it alone in its last sleep, and it has not slept
+        // since: it kept time, or was woken among the sleepers of the service.
+        let mut told_time = false;
         let answer = loop {
             let shared = &self.shared;
             if awaited.finished(shared) {
@@ -1087,7 +1088,7 @@ impl AttachedThread {
             }
             if let Some(found) = seeker.find(shared) {
                 searching.stop(StopSearch::Found);
-                if core::mem::take(&mut kept_last) {
+                if core::mem::take(&mut told_time) {
                     pass_time_on(shared);
                 }
                 run_found(shared, place, arena, &mut self.stage, found);
@@ -1139,13 +1140,14 @@ impl AttachedThread {
                 }
                 // The keeper of time sleeps until its deadline at most.
                 kept_time = park(shared, place, keeper);
-                kept_last = kept_time;
+                told_time = kept_time;
                 parked = true;
             }
             for family in families.iter().flatten() {
                 if !shared.sleep.sleepers[family.rank()].remove(place, Ordering::SeqCst) {
                     // A poster took its bit and counted it as searching.
                     searching.woken(*family);
+                    told_time |= *family == Family::Service;
                 } else if !parked {
                     // It declined to sleep — work seen, its task ended: it counts again as
                     // searching, so that leaving from here passes the wake on.
@@ -1167,9 +1169,9 @@ impl AttachedThread {
                 }
             }
         };
-        // It leaves its search, and the time it kept.
+        // It leaves its search, and the time told to it.
         drop(searching);
-        if kept_last {
+        if told_time {
             pass_time_on(&self.shared);
         }
         if self.place.is_some() {

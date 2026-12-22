@@ -1033,9 +1033,9 @@ fn gives_back_and_leaves(
     if marks.take_left_keeper() && family == Family::Service {
         keeper_leaves(shared, place);
     }
-    // No worker of service is left to keep it: a deadline posed nearer while this one kept time
+    // With no worker of service left to keep it, a deadline posed nearer while this one kept time
     // was told to it alone, and goes to the loop that plays the work of the service from now on.
-    if family == Family::Service && shared.family_size(family) == 0 {
+    if family == Family::Service {
         pass_time_on(shared);
     }
     shared.graphs.at_rest(shared, place, graphs, true);
@@ -3062,14 +3062,14 @@ pub(super) mod tests {
     /// Tests only: the threads of the system, the body of each thread whose name `holds` says
     /// held until the test lets it go, as a loaded machine keeps it off the cores; `waiting`
     /// counts the bodies held.
-    struct HeldThreads {
+    pub(in crate::participant) struct HeldThreads {
         holds: fn(&str) -> bool,
-        let_go: std::sync::Arc<AtomicBool>,
+        pub(in crate::participant) let_go: std::sync::Arc<AtomicBool>,
         waiting: std::sync::Arc<AtomicU64>,
     }
 
     impl HeldThreads {
-        fn new(holds: fn(&str) -> bool) -> Self {
+        pub(in crate::participant) fn new(holds: fn(&str) -> bool) -> Self {
             Self {
                 holds,
                 let_go: std::sync::Arc::default(),

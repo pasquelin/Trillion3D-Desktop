@@ -31,8 +31,8 @@
 //!
 //! The loop that plays the work of the service while it has no worker sleeps among its sleepers
 //! without the role of keeper: it reads the deadline once its bit is posed, and sleeps until it at
-//! most. A task posted, a deadline posed nearer, a keeper that waits and then works, each wakes it;
-//! the last worker of service taken away wakes it too, asleep out of the bits.
+//! most. A task posted, a deadline posed nearer, a participant told of a deadline that then works or
+//! leaves, each wakes it.
 //!
 //! The shelf of the indivisible steps without a worker of service has a scenario of its own
 //! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, its first point): the post of a step and the close of the last run
@@ -425,12 +425,18 @@ impl World {
             && self.keeper.load(Ordering::Acquire) == 0
             && self.searching.load(Ordering::SeqCst) <= u32::from(counted)
         {
-            self.wake_worker(me);
+            // The last worker, its departure on its way: any sleeper.
+            if self.workers == 0 {
+                self.wake_one();
+            } else {
+                self.wake_worker(me);
+            }
         }
     }
 
-    /// `pass_time_on`: an attached participant that kept time gave the role back and
-    /// works; a deadline left that nobody keeps goes to any sleeper.
+    /// `pass_time_on`, the service without a worker: a participant that kept time gave the role
+    /// back, or was woken for a deadline, and works or leaves; a deadline left that nobody keeps
+    /// goes to any sleeper.
     fn pass_time_on(&self) {
         fence(Ordering::SeqCst);
         if self.deadline.load(Ordering::Acquire) != NO_DEADLINE
@@ -885,47 +891,56 @@ fn wake_protocol_targeted_a_loop_misses_no_post_nor_deadline() {
     }
 }
 
-/// A loop asleep until a deadline while another participant keeps time as it waits: a deadline
-/// posed nearer is told to that keeper alone, which gives the role back and works. The loop never
-/// sleeps past the nearer one. Fault posed: the time not handed over → the deadline left to nobody.
+/// A loop asleep until a deadline while another participant keeps time: a deadline posed nearer is
+/// told to that keeper alone, which gives the role back and works — an attached participant that
+/// waited (`pass_time_on`), or the last worker of service, its departure on its way
+/// (`hand_over_time`). The loop never sleeps past the nearer one. Faults posed: the time not passed
+/// on, or handed over to a worker alone → the deadline left to nobody.
 #[test]
-fn wake_protocol_targeted_an_attached_keeper_hands_the_time_to_the_loop() {
+fn wake_protocol_targeted_a_keeper_hands_the_time_to_the_loop() {
+    for last_worker in [false, true] {
+        crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
+            // Place 0: the loop; place 1: the keeper, which wakes then works. No worker counts any
+            // more.
+            let world = new_world(vec![Kind::Loop, Kind::Attached], 0, 0);
+            world.deadline.store(FAR, Ordering::SeqCst);
+            world.keeper.store(2, Ordering::SeqCst);
+            targeted(
+                &world,
+                0,
+                vec![Box::new(move |world: &World| {
+                    world.leave_keeper(1);
+                    if last_worker {
+                        world.hand_over_time(1, false);
+                    } else {
+                        world.pass_time_on();
+                    }
+                })],
+                |world| world.set_deadline_at(NEAR),
+            );
+        });
+    }
+}
+
+/// A deadline posed while a loop and an attached participant sleep, nobody keeping time: its poser
+/// wakes the participant alone, whose wait ends meanwhile. It leaves, and passes the deadline to
+/// the loop. Fault posed: the time passed on by a keeper alone → the deadline left to nobody.
+#[test]
+fn wake_protocol_targeted_a_participant_woken_for_a_deadline_passes_it_on() {
     crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
-        // Place 0: the loop; place 1: the keeper, which waits then works.
-        let world = new_world(vec![Kind::Loop, Kind::Attached], 0, 0);
-        world.deadline.store(FAR, Ordering::SeqCst);
-        world.keeper.store(2, Ordering::SeqCst);
+        // Place 0: the participant asleep, its wait about to end; place 1: the loop.
+        let world = new_world(vec![Kind::Attached, Kind::Loop], 1, 0);
         targeted(
             &world,
-            0,
+            1,
             vec![Box::new(|world: &World| {
-                world.leave_keeper(1);
-                world.pass_time_on();
+                if world.sleepers.fetch_and(!1, Ordering::SeqCst) & 1 == 0 {
+                    world.stop_searching(0, Kind::Attached, Why::Leaving);
+                    world.pass_time_on();
+                }
             })],
             |world| world.set_deadline_at(NEAR),
         );
-    });
-}
-
-/// The last worker of service taken away while a loop goes to sleep on the count of before, out of
-/// the bits: the count written, the loop is woken whatever it read, and reads the count again. Its
-/// wake is its own park, as nothing else parks between its look and its sleep. Fault posed: the
-/// loop not woken → parked for good, which the checker reports.
-#[test]
-fn wake_protocol_targeted_a_loop_sees_the_last_worker_gone() {
-    crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
-        let wanted = Arc::new(AtomicU32::new(1));
-        let asleep = {
-            let wanted = Arc::clone(&wanted);
-            thread::spawn(move || {
-                while wanted.load(Ordering::Relaxed) != 0 {
-                    thread::park();
-                }
-            })
-        };
-        wanted.store(0, Ordering::Relaxed);
-        asleep.thread().unpark();
-        assert!(asleep.join().is_ok());
     });
 }
 

@@ -1277,12 +1277,13 @@ fn played_while_asleep(acted: impl FnOnce(&t3dd_tasks::Scheduler) + Send) -> boo
     );
     let waker = Arc::clone(&service_loop.waker);
     let ended = AtomicBool::new(false);
-    let played = || THE_LOOP_PLAYED.load(Ordering::SeqCst);
     std::thread::scope(|scope| {
         let driver = scope.spawn(|| {
             once_asleep(&state);
             acted(&scheduler);
-            let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || played());
+            let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                THE_LOOP_PLAYED.load(Ordering::SeqCst)
+            });
             ended.store(true, Ordering::SeqCst);
             waker.wake();
             came

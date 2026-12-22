@@ -269,7 +269,7 @@ le réveille aussi. Avec un worker de service, une lecture d'un compte de plus p
 tâche posée. Une tâche de frame posée par un autre fil ne le réveille pas : les workers de frame la jouent ; sans eux, issue #166.
 Protocole : `ordonnanceur.md` §3.9. Essais (`t3dd_frame`) : `a_task_of_service_posted_in_a_sleep_wakes_the_loop`,
 `the_loop_without_a_worker_of_service_sleeps_until_the_next_timer`, `a_timer_armed_in_a_sleep_wakes_the_loop`,
-`the_workers_of_service_taken_away_in_a_sleep_wake_the_loop`. Un
+`the_workers_of_service_taken_away_in_a_sleep_wake_the_loop`. Un sommeil n'alloue rien : `the_sleep_of_a_conductor_allocates_nothing`. Un
 conducteur conduit par l'hôte (`ConductorDrive::Host`) ne dort pas chez lui : c'est son hôte qui pompe
 (§3.17 point 9) ; seule sa vidange de `close` suit ce paragraphe. **Les promesses des deux réglages**
 (`task.frame_workers = 0` : « le fil appelant seul » ; `task.service_workers = 0` : « le service passe

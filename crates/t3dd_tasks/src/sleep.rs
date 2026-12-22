@@ -408,20 +408,29 @@ pub(crate) fn hand_over_time(shared: &Shared, place: usize, counted: bool) {
         && !shared.sleep.has_keeper()
         && shared.sleep.searching(Family::Service) <= u32::from(counted)
     {
-        wake_worker(shared, Family::Service, place);
+        // The last worker, its departure on its way: any sleeper, as `pass_time_on`.
+        if shared.family_size(Family::Service) == 0 {
+            wake_one(shared, Family::Service, place);
+        } else {
+            wake_worker(shared, Family::Service, place);
+        }
     }
 }
 
 /// Hands the time over while the service has no worker: an attached participant that kept it as it
-/// waited, and now runs a task or ends its wait instead of sleeping again, or the last worker of
-/// the service that leaves. The role given back when it woke, a barrier, then the looks at the
-/// deadline and at the keeper. A deadline nobody keeps goes to a
-/// sleeper of the service — another participant that waits, or the loop that plays its work, which
-/// reads the deadline again: posed nearer meanwhile, it was told to the keeper alone. While the
-/// timekeeper runs, nobody is woken.
+/// waited, or that a poser of a deadline woke, and now runs a task or ends its wait instead of
+/// sleeping again, or the last worker of the service that leaves. The role given back when it woke,
+/// a barrier, then the looks at the workers, at the deadline and at the keeper: a loop reads that
+/// the service has no worker before its own barrier, so whoever is told of a deadline in its place
+/// reads it here too. A deadline nobody keeps goes to a sleeper of the service — another
+/// participant that waits, or the loop that plays its work, which reads the deadline again: posed
+/// nearer meanwhile, it was told to this one alone. While the timekeeper runs, nobody is woken.
 pub(crate) fn pass_time_on(shared: &Shared) {
     fence(Ordering::SeqCst);
-    if shared.sleep.deadline_of_sleepers().is_some() && !shared.sleep.has_keeper() {
+    if shared.family_size(Family::Service) == 0
+        && shared.sleep.deadline_of_sleepers().is_some()
+        && !shared.sleep.has_keeper()
+    {
         wake_one(shared, Family::Service, 0);
     }
 }
@@ -1461,12 +1470,16 @@ mod calibration_tests {
 
 #[cfg(test)]
 mod rule_tests {
-    use core::sync::atomic::Ordering;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
-    use super::{FAR_AHEAD, Sleep, StopSearch, stop_searching, wake_worker};
+    use super::{FAR_AHEAD, Sleep, StopSearch, hand_over_time, stop_searching, wake_worker};
     use crate::fixed::{PooledTask, TaskKind, TaskPayload};
-    use crate::participant::{Family, Scheduler, SchedulerConfig, Shared, TaskError};
+    use crate::participant::test_waits::until;
+    use crate::participant::{AttachedRole, Family, Scheduler, SchedulerConfig, Shared, TaskError};
     use crate::queue::{Band, Shelf, TaskRef};
+    use crate::threads::CoreOccupancy;
+    use t3dd_base::test_support::{Lift, held_until};
     use t3dd_topology::test_support::one_level_machine;
 
     /// A scheduler without threads whose places are played by hand: four places of
@@ -1705,6 +1718,94 @@ mod rule_tests {
             !last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
             "nobody woken"
         );
+    }
+
+    /// The last worker of service, its departure on its way, takes work after it kept time: it hands
+    /// the deadline over to an attached sleeper, the loop that plays the work of the service from
+    /// then on. While the service has workers, that sleeper is left asleep. Fault caught: a worker
+    /// alone looked for → the loop told only once that work ended.
+    #[test]
+    fn the_last_worker_that_takes_work_hands_the_time_to_an_attached_sleeper() {
+        let scheduler = by_hand_with_far_deadline();
+        let shared = &scheduler.shared;
+        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
+        for (workers, woken) in [(1, false), (0, true)] {
+            shared.tunables.wanted[Family::Service.rank()].store(workers, Ordering::Relaxed);
+            sleepers.insert(5, Ordering::SeqCst);
+            hand_over_time(shared, 0, false);
+            assert_eq!(
+                !sleepers.remove(5, Ordering::SeqCst),
+                woken,
+                "with {workers} workers"
+            );
+        }
+    }
+
+    /// A participant that waits is woken for a deadline, as its poser wakes one sleeper of the
+    /// service, and its wait ends at that moment: it leaves, and passes the deadline to the other
+    /// sleeper, the loop. Fault caught: only a keeper of time passes it on → the deadline left to
+    /// nobody.
+    #[test]
+    fn a_wait_that_ends_as_a_deadline_wakes_it_passes_the_deadline_on() -> Result<(), TaskError> {
+        let scheduler = by_hand();
+        let shared = &*scheduler.shared;
+        shared.tunables.wanted[Family::Service.rank()].store(0, Ordering::Relaxed);
+        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
+        // The bit of the loop, posed by hand at the last place, which nobody takes here.
+        let of_loop = shared.slots.len() - 1;
+        let (begun, ends) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let awaited = {
+            let (begun, ends) = (Arc::clone(&begun), Arc::clone(&ends));
+            scheduler.spawn_boxed(
+                Band::Service,
+                crate::TaskTraits::default(),
+                Box::new(move |_| {
+                    begun.store(true, Ordering::Release);
+                    held_until(&ends);
+                }),
+            )?
+        };
+        std::thread::scope(|threads| {
+            let _ends = Lift::releasing(&ends);
+            let plays = threads.spawn(|| {
+                scheduler
+                    .attach_current_thread(
+                        AttachedRole::Participant("plays"),
+                        CoreOccupancy::Sleeping,
+                    )?
+                    .pump(t3dd_base::NanoDuration(0))
+            });
+            assert!(until(|| begun.load(Ordering::Acquire)), "the task began");
+            let waits = threads.spawn(|| {
+                scheduler
+                    .attach_current_thread(
+                        AttachedRole::Participant("waits"),
+                        CoreOccupancy::Sleeping,
+                    )?
+                    .wait_task(awaited)
+            });
+            assert!(
+                until(|| !sleepers.is_empty(Ordering::SeqCst)),
+                "the wait sleeps"
+            );
+            // What `wake_one` does for the poser of a deadline, its unpark left to the end of the
+            // task: the wait finds both at once.
+            shared.sleep.store_deadline(far_deadline());
+            shared.sleep.begin_search(Family::Service);
+            assert!(sleepers.take_one(0).is_some(), "the wait woken");
+            sleepers.insert(of_loop, Ordering::SeqCst);
+            ends.store(true, Ordering::Release);
+            assert!(matches!(plays.join(), Ok(Ok(_))), "the task played");
+            assert!(matches!(waits.join(), Ok(Ok(_))), "the wait ended");
+        });
+        assert!(
+            !sleepers.remove(of_loop, Ordering::SeqCst),
+            "the deadline left to nobody"
+        );
+        Ok(())
     }
 
     /// The keeper running what was due poses the next deadline without a wake; another poser

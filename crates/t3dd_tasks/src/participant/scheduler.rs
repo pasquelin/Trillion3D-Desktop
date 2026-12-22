@@ -2698,6 +2698,7 @@ mod tests {
     };
     use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
     use crate::participant::test_waits::until;
+    use crate::participant::worker::tests::HeldThreads;
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
         TaskContext, TaskError,
@@ -2834,41 +2835,10 @@ mod tests {
         }
     }
 
-    /// The threads of the system, the body of each worker of the frame held at its birth until
-    /// `open` is raised.
-    struct HeldAtBirth {
-        open: Arc<AtomicBool>,
-    }
-
-    impl ThreadProvider for HeldAtBirth {
-        fn spawn(
-            &self,
-            name: &str,
-            stack_bytes: usize,
-            body: Box<dyn FnOnce() + Send>,
-        ) -> Result<(), TaskError> {
-            let role = name.strip_prefix(crate::participant::worker::WORKER_THREAD_PREFIX);
-            if !role.is_some_and(|role| role.starts_with(Family::Frame.name())) {
-                return NativeThreads.spawn(name, stack_bytes, body);
-            }
-            let open = Arc::clone(&self.open);
-            NativeThreads.spawn(
-                name,
-                stack_bytes,
-                Box::new(move || {
-                    held_until(&open);
-                    body();
-                }),
-            )
-        }
-
-        fn max_threads(&self) -> u32 {
-            NativeThreads.max_threads()
-        }
-
-        fn caller_may_block(&self) -> bool {
-            NativeThreads.caller_may_block()
-        }
+    /// A worker of the frame, held at its birth.
+    fn holds_a_worker_of_frame(name: &str) -> bool {
+        name.strip_prefix(crate::participant::worker::WORKER_THREAD_PREFIX)
+            .is_some_and(|role| role.starts_with(Family::Frame.name()))
     }
 
     /// A placement applied while a worker is being born — its units computed by the thread that
@@ -2877,21 +2847,17 @@ mod tests {
     /// after the change, and takes it for the one its units were computed from.
     #[test]
     fn a_placement_changed_during_a_birth_reaches_the_worker() {
-        let open = Arc::new(AtomicBool::new(false));
+        let held = HeldThreads::new(holds_a_worker_of_frame);
+        let let_go = Arc::clone(&held.let_go);
         let mut config = SchedulerConfig::for_tests(0, 0);
         config.pin_workers = Some(Placement::Off);
-        let (scheduler, topology) = started_with_provider(
-            &config,
-            Box::new(HeldAtBirth {
-                open: Arc::clone(&open),
-            }),
-        );
-        let _opened = Lift::releasing(&open);
+        let (scheduler, topology) = started_with_provider(&config, Box::new(held));
+        let _released = Lift::releasing(&let_go);
         config.frame_workers = Count::Set(1);
         assert!(scheduler.apply(&config, &topology).is_ok());
         config.pin_workers = Some(Placement::Core);
         assert!(scheduler.apply(&config, &topology).is_ok());
-        open.store(true, Ordering::Release);
+        let_go.store(true, Ordering::Release);
         // Placed, or refused by the system: either way it was asked.
         assert!(
             until(|| scheduler.thread_list().iter().any(|thread| {
