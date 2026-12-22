@@ -290,6 +290,16 @@ struct Shown<'a> {
 }
 
 impl Shown<'_> {
+    /// Plays the first image, then the source drawn again: from there the output has a content. An API
+    /// that keeps layouts (Vulkan, Direct3D 12) never keeps the commands of the first image, which leave
+    /// from an undefined layout; the second image then records those it keeps.
+    fn play_first_entry(&self) {
+        assert_eq!(self.play(), RECORDED);
+        self.rig.version.publish(1);
+        let second = self.play();
+        assert!(second == REUSED || second == RECORDED, "{second:?}");
+    }
+
     /// Plays one image: what it decided for the final pass.
     fn play(&self) -> Option<PassDecision> {
         assert!(
@@ -431,7 +441,7 @@ fn two_final_passes_on_one_window_are_refused() {
         );
     };
     let shown = rig.image();
-    assert_eq!(shown.play(), RECORDED);
+    shown.play_first_entry();
     let both = [
         rig.contribution(1, "scene", SourceExtent::Output),
         rig.contribution(2, "film", SourceExtent::Output),
@@ -440,7 +450,7 @@ fn two_final_passes_on_one_window_are_refused() {
         Err(refused) => taken(refused),
         Ok(_) => panic!("two writers of one output"),
     }
-    rig.version.publish(1);
+    rig.version.publish(2);
     assert_eq!(shown.play(), REUSED, "the form in place goes on");
 
     let (mut set, source) = rig.producer(1, "scene", SourceExtent::Output);
@@ -585,11 +595,11 @@ fn the_stamp_follows_the_case_of_the_sampler() {
 fn a_still_view_records_no_final_pass() {
     let rig = Rig::new();
     let shown = rig.image();
-    assert_eq!(shown.play(), RECORDED);
+    shown.play_first_entry();
     for _ in 0..WARM {
         assert_eq!(shown.play(), UNCHANGED);
     }
-    rig.version.publish(1);
+    rig.version.publish(2);
     assert_eq!(shown.play(), REUSED);
 }
 

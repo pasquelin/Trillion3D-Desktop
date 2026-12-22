@@ -2101,8 +2101,8 @@ fn waiting_resource_returns_even_when_the_queue_is_full() {
     assert_eq!(device.destroy(DeviceObject::Texture(texture)), Ok(()));
 }
 
-/// An object of `device` with a case, released in two calls: a view of `texture`, or a sampler once
-/// the resource table is full, which holds the cases of the upload ring too.
+/// An object of `device` with a case of its own, released in two calls: a view of `texture`, or a
+/// sampler no one holds once the resource table is full, which holds the cases of the upload ring too.
 fn cased(device: &GpuDevice, texture: ViewResource) -> DeviceObject {
     let view = device.create_view(&ViewDesc {
         resource: texture,
@@ -2110,10 +2110,21 @@ fn cased(device: &GpuDevice, texture: ViewResource) -> DeviceObject {
     });
     match view {
         Ok(view) => DeviceObject::View(view),
-        Err(GpuError::TableFull { .. }) => device
-            .create_sampler(&SamplerDesc::default())
-            .map(DeviceObject::Sampler)
-            .unwrap_or_else(|error| panic!("a sampler: {error}")),
+        Err(GpuError::TableFull { .. }) => distinct_samplers()
+            .find_map(|description| {
+                let held = device.objects.samplers.held_count();
+                let sampler = device
+                    .create_sampler(&description)
+                    .map(DeviceObject::Sampler)
+                    .unwrap_or_else(|error| panic!("a sampler: {error}"));
+                if device.objects.samplers.held_count() > held {
+                    return Some(sampler);
+                }
+                // The case of an equal one: its use is given back.
+                assert_eq!(device.destroy(sampler), Ok(()));
+                None
+            })
+            .unwrap_or_else(|| panic!("a description no sampler has")),
         Err(error) => panic!("a view: {error}"),
     }
 }
