@@ -366,3 +366,49 @@ fn capabilities_read_from_the_compiled_bytes() -> Outcome {
     assert!(needs(PackageApi::Metal)?.is_empty());
     Ok(())
 }
+
+/// The module of the bindings reads a texel of integers and one of depth and writes a texel, for
+/// Metal and for Vulkan, and asks nothing past the floor of the engine. Faults:
+/// a function left out of the branch of Vulkan; a texture written that is declared read too, whose
+/// capability no device of the floor promises.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn texels_of_each_sort_are_read_and_written() -> Outcome {
+    let folder = TestFolder::new("sealed-texels");
+    let Some(request) = trial(folder.path()) else {
+        return Ok(());
+    };
+    let source = folder.path().join("texels.slang");
+    write_file(
+        &source,
+        "struct TexelPush { uint visibility; uint depth; uint color; uint padding; };\n\
+         #define T3DD_PUSH_BLOCK TexelPush\n#include \"t3dd_binding.slang\"\n\
+         [shader(\"compute\")] [numthreads(8, 8, 1)]\n\
+         void copy_texels(uint3 at : SV_DispatchThreadID) {\n\
+         float seen = float(read_uint_texel(push.visibility, at.xy));\n\
+         float depth = read_depth_texel(push.depth, at.xy);\n\
+         write_texel(push.color, at.xy, float4(seen, depth, 0, 1)); }\n",
+    );
+    let entry = ["-entry", "copy_texels", "-stage", "compute"];
+    let metal = [
+        &entry[..],
+        &["-target", "metallib", "-DT3DD_TARGET_METAL=1"],
+    ]
+    .concat();
+    if cfg!(target_vendor = "apple") {
+        reflection(&request, &source, &metal)?;
+    }
+    let vulkan = [
+        &entry[..],
+        &["-target", "spirv", "-capability", "spirv_1_6"],
+    ]
+    .concat();
+    reflection(&request, &source, &vulkan)?;
+    let bytes = std::fs::read(request.options.cache_dir.join("compiled"))?;
+    let module = Module::read(&bytes, "texels")?;
+    let closure = Closure::read(folder.path(), "shaders", ["texels.slang"])?;
+    let (api, stage) = (PackageApi::Vulkan, Stage::Compute);
+    let needs = crate::capabilities::needs("texels", api, stage, &module, &closure)?;
+    assert!(needs.is_empty(), "{needs:?}");
+    Ok(())
+}

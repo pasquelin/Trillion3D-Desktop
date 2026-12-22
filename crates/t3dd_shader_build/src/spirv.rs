@@ -46,12 +46,14 @@ const FLOOR_CAPABILITIES: &[u32] = &[
     47,   // ImageBuffer
     50,   // ImageQuery
     51,   // DerivativeControl
+    56,   // StorageImageWriteWithoutFormat, of Vulkan 1.3
     61,   // GroupNonUniform
     4427, // DrawParameters
     5301, // ShaderNonUniform
     5302, // RuntimeDescriptorArray
     5307, // SampledImageArrayNonUniformIndexing
     5308, // StorageBufferArrayNonUniformIndexing
+    5309, // StorageImageArrayNonUniformIndexing
     5345, // VulkanMemoryModel
     5346, // VulkanMemoryModelDeviceScope
     5347, // PhysicalStorageBufferAddresses

@@ -57,6 +57,35 @@ float4 t3dd_metal_read(StructuredBuffer<uint64_t> resources, uint texture, uint2
     }
 }
 
+uint t3dd_metal_read_uint(
+    StructuredBuffer<uint64_t> resources, uint texture, uint2 at, uint level)
+{
+    __target_switch
+    {
+    case metal:
+        __intrinsic_asm "(reinterpret_cast<const device texture2d<uint>*>($0)[$1].read($2, $3).x)";
+    }
+}
+
+float t3dd_metal_read_depth(
+    StructuredBuffer<uint64_t> resources, uint texture, uint2 at, uint level)
+{
+    __target_switch
+    {
+    case metal:
+        __intrinsic_asm "(reinterpret_cast<const device depth2d<float>*>($0)[$1].read($2, $3))";
+    }
+}
+
+void t3dd_metal_write(StructuredBuffer<uint64_t> resources, uint texture, uint2 at, float4 value)
+{
+    __target_switch
+    {
+    case metal:
+        __intrinsic_asm "reinterpret_cast<const device texture2d<float, access::write>*>($0)[$1].write($3, $2)";
+    }
+}
+
 uint2 t3dd_metal_size(StructuredBuffer<uint64_t> resources, uint texture, uint level)
 {
     __target_switch
@@ -71,6 +100,12 @@ uint2 t3dd_metal_size(StructuredBuffer<uint64_t> resources, uint texture, uint l
 // Elsewhere, each table is an array of descriptors, its length that of the table of the device.
 [[vk::binding(0, 0)]]
 Texture2D<float4> t3dd_textures[] : register(t0, space0);
+[[vk::binding(0, 0)]]
+Texture2D<uint> t3dd_uint_textures[] : register(t0, space2);
+// The format is that of the view: a source names none.
+[[vk::binding(0, 0)]]
+[format("unknown")]
+WTexture2D<float4> t3dd_written_textures[] : register(u0, space2);
 [[vk::binding(0, 0)]]
 ByteAddressBuffer t3dd_buffers[] : register(t0, space1);
 [[vk::binding(0, 0)]]
@@ -99,6 +134,37 @@ float4 read_texel(uint texture, uint2 at, uint level = 0)
     return t3dd_metal_read(t3dd_resources, texture, at, level);
 #else
     return t3dd_textures[NonUniformResourceIndex(texture)].Load(int3(int2(at), int(level)));
+#endif
+}
+
+// The first channel of the texel `at` of the level `level` of the texture `texture`, whose channels
+// are unsigned integers.
+uint read_uint_texel(uint texture, uint2 at, uint level = 0)
+{
+#ifdef T3DD_TARGET_METAL
+    return t3dd_metal_read_uint(t3dd_resources, texture, at, level);
+#else
+    return t3dd_uint_textures[NonUniformResourceIndex(texture)].Load(int3(int2(at), int(level)));
+#endif
+}
+
+// The depth of the texel `at` of the level `level` of the depth target `texture`.
+float read_depth_texel(uint texture, uint2 at, uint level = 0)
+{
+#ifdef T3DD_TARGET_METAL
+    return t3dd_metal_read_depth(t3dd_resources, texture, at, level);
+#else
+    return t3dd_textures[NonUniformResourceIndex(texture)].Load(int3(int2(at), int(level))).x;
+#endif
+}
+
+// Writes `value` as the texel `at` of the texture `texture`, whose view is writable.
+void write_texel(uint texture, uint2 at, float4 value)
+{
+#ifdef T3DD_TARGET_METAL
+    t3dd_metal_write(t3dd_resources, texture, at, value);
+#else
+    t3dd_written_textures[NonUniformResourceIndex(texture)].Store(at, value);
 #endif
 }
 

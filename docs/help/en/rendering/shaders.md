@@ -203,8 +203,9 @@ struct CoverPush { uint texture; uint sampler; uint2 size; };
 #include "t3dd_binding.slang"
 ```
 
-The module gives `push`, `read_element`, `write_element`, `sample_texture`, `read_texel` and
-`texture_size`; each takes the index of its resource.
+The module gives `push`, `read_element`, `write_element`, `sample_texture`, `read_texel`,
+`read_uint_texel` (integers), `read_depth_texel` (a depth target), `write_texel` (from a
+computation) and `texture_size`; each takes the index of its resource.
 
 | Command | What it does |
 |---------|--------------|
