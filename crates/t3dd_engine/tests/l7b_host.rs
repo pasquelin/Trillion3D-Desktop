@@ -1735,7 +1735,9 @@ impl StepHours {
             let come = |at: &u64| *at <= now.now_ns;
             let hour = self.seen.step_due_ns.filter(come);
             let shown = before.deadline_ns.filter(come);
-            self.reached += u64::from(hour.is_some() && (shown.is_none() || shown == hour));
+            if hour.is_some_and(|hour| shown.is_none_or(|shown| shown == hour)) {
+                self.reached += 1;
+            }
         }
         self.seen = look;
         Ok(())
@@ -1761,7 +1763,7 @@ fn at_full_rest(registry: &Registry) -> Result<u64, String> {
 
 /// The waits of the conductor of `registry` once it rests, fully when `full`
 /// (`t3dd_engine::test_support::at_rest`), its patience spent at most (`Patience`); `each` runs
-/// after each look, and its error ends the wait.
+/// after each look but the last, and its error ends the wait.
 fn rest_of(
     registry: &Registry,
     full: bool,
@@ -1820,15 +1822,26 @@ impl Effect {
     }
 }
 
-/// Calls `name` with `args` and waits for its final answer, done, and its effect: the waits of
-/// the conductor from its rest before to the first rest after both, those of them that ended at
-/// the hour of a step (`StepHours`), and those of the rest of `IDLE_REST` that follows; when `quiet`, nothing
-/// written to the journal during either.
+/// What a counted call cost the conductor.
+#[derive(Debug)]
+struct CallCost {
+    /// The command called.
+    name: &'static str,
+    /// The waits from the rest before the call to the first rest after its answer and its effect.
+    waits: u64,
+    /// Those of `waits` that ended at the hour of a step (`StepHours`).
+    at_hour: u64,
+    /// The waits of the rest of `IDLE_REST` that follows.
+    rest: u64,
+}
+
+/// Calls `name` with `args` and waits for its final answer, done, and its effect, then for a rest
+/// of `IDLE_REST`: what it cost; when `quiet`, nothing written to the journal during either.
 fn waits_of_a_call(
     registry: &Registry,
-    (name, args, effect): (&str, &str, Effect),
+    (name, args, effect): (&'static str, &str, Effect),
     quiet: bool,
-) -> Result<(u64, u64, u64), String> {
+) -> Result<CallCost, String> {
     let before = at_rest(registry)?;
     let mut hours = StepHours::new(registry)?;
     let opened = journal_mark();
@@ -1865,16 +1878,20 @@ fn waits_of_a_call(
     if quiet {
         nothing_written(rest_opened, "the rest")?;
     }
-    Ok((after - before, hours.reached, rested - after))
+    Ok(CallCost {
+        name,
+        waits: after - before,
+        at_hour: hours.reached,
+        rest: rested - after,
+    })
 }
 
-/// What a run of counted calls measured: each call with its waits, those of them that ended at
-/// the hour of a step and those of its rest, and the lots of service that did nothing.
-type CallCosts = (Vec<(&'static str, u64, u64, u64)>, u64);
+/// What a run of counted calls measured: the cost of each call, and the lots of service that did
+/// nothing.
+type CallCosts = (Vec<CallCost>, u64);
 
 /// Plays `calls` on the engine `engine`, whose commands are `lent`, each waited for to its final
-/// answer and its effect and followed by a rest: each with its waits and those of its rest, and
-/// the lots of service that did nothing; the engine stopped once played.
+/// answer and its effect and followed by a rest: what they cost; the engine stopped once played.
 fn run_counted(
     engine: t3dd_engine::Engine,
     lent: Arc<Registry>,
@@ -1884,8 +1901,7 @@ fn run_counted(
     driven(engine, lent, move |lent| {
         let mut counted = Vec::new();
         for call in calls {
-            let (waits, at_hour, rest) = waits_of_a_call(lent, call, quiet)?;
-            counted.push((call.0, waits, at_hour, rest));
+            counted.push(waits_of_a_call(lent, call, quiet)?);
         }
         let (_, idle) = ran_counts(lent)?;
         Ok((counted, idle))
@@ -1893,17 +1909,23 @@ fn run_counted(
 }
 
 /// Asserts each call within its bound, a pair: its waits at most, and how many waits ended at
-/// the hour of a step it may have on top; each rest within `REST_WAITS_MOST`; and no lot of service
-/// for nothing.
+/// the hour of a step it may have on top; each rest within `REST_WAITS_MOST`; and no lot of
+/// service for nothing.
 fn within_bounds(costs: &CallCosts, bounds: &[(u64, u64)]) {
-    for ((name, waits, at_hour, rest), (most, hours_most)) in costs.0.iter().zip(bounds) {
+    for (cost, &(most, hours_most)) in costs.0.iter().zip(bounds) {
+        let &CallCost {
+            name,
+            waits,
+            at_hour,
+            rest,
+        } = cost;
         assert!(
-            waits - at_hour.min(hours_most) <= *most,
+            waits - at_hour.min(hours_most) <= most,
             "{name}: {waits} waits, {at_hour} of them to the hour of a step, at most {most} and \
              {hours_most} to the hour of a step: {costs:?}"
         );
         assert!(
-            *rest <= REST_WAITS_MOST,
+            rest <= REST_WAITS_MOST,
             "the rest after {name}: {rest} waits, at most {REST_WAITS_MOST}: {costs:?}"
         );
     }
