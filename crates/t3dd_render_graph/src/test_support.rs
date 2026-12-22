@@ -81,7 +81,7 @@ impl GraphFaults {
 ///
 /// Those of the compilation.
 pub fn compile_by_hand(
-    device: &GpuDevice,
+    device: &Arc<GpuDevice>,
     sets: &[PassSet],
     extent: [u32; t3dd_gpu::EXTENT_AXES],
 ) -> Result<CompiledRenderGraph, RenderGraphError> {

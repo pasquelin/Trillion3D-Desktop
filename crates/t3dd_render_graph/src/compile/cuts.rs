@@ -210,7 +210,61 @@ pub(crate) fn entering_access(
     })
 }
 
-/// How the resource `resource` of `graph` enters each image.
+/// Adds to `access`, how a resource of role `role` and rank `resource` enters each image, the stages
+/// of the image before that read it and that no write followed (`left`, by resource): its use outside
+/// orders the writes before it, never those reads, which the first write of an image waits for. The
+/// two layers of a history change places at each image: each waits for the reads of both.
+pub(crate) fn after_reads_left(
+    access: UseAccess,
+    role: ResourceRole,
+    resource: u32,
+    left: &[StageMask],
+) -> UseAccess {
+    let of = |resource: u32| left.get(to_index(resource)).copied();
+    let twin = match role {
+        ResourceRole::HistoryPrevious => resource.checked_add(1),
+        ResourceRole::HistoryCurrent => resource.checked_sub(1),
+        ResourceRole::Transient | ResourceRole::Kept | ResourceRole::Imported => None,
+    };
+    let read = of(resource)
+        .into_iter()
+        .chain(twin.and_then(of))
+        .fold(StageMask::NONE, StageMask::with);
+    UseAccess {
+        stages: access.stages.with(read),
+        reads: access.reads || !read.is_empty(),
+        ..access
+    }
+}
+
+/// The stages that read each resource of an image and that no write of its whole followed, the
+/// passes in their order: `uses` gives those of one pass after the other, and `levels` the levels
+/// and layers of a resource.
+pub(crate) fn reads_left<'u>(
+    resources: usize,
+    passes: impl Iterator<Item = impl Iterator<Item = (u32, Interval, &'u UseAccess)> + Clone>,
+    levels: impl Fn(u32) -> (u32, u32),
+) -> Vec<StageMask> {
+    let mut left = vec![StageMask::NONE; resources];
+    for uses in passes {
+        for (resource, interval, _) in uses.clone().filter(|(.., access)| access.writes) {
+            let (mips, layers) = levels(resource);
+            if interval.covers(Interval::real(mips, layers))
+                && let Some(left) = left.get_mut(to_index(resource))
+            {
+                *left = StageMask::NONE;
+            }
+        }
+        for (resource, _, access) in uses.filter(|(.., access)| !access.writes) {
+            if let Some(left) = left.get_mut(to_index(resource)) {
+                *left = left.with(access.stages);
+            }
+        }
+    }
+    left
+}
+
+/// How the resource `resource` of `graph` enters each image, its use outside alone read.
 fn entering(graph: &Graph, resource: u32) -> UseAccess {
     graph
         .resource(resource)
@@ -306,8 +360,25 @@ pub(crate) fn cuts(
     let mut pasts: Vec<Vec<Past>> = Vec::with_capacity(resources);
     let mut maps: Vec<Option<LayoutMap>> = Vec::with_capacity(resources);
     let mut levels: Vec<(u32, u32)> = Vec::with_capacity(resources);
+    let left = reads_left(
+        resources,
+        order.iter().map(|&pass| {
+            let uses = graph.uses_of(pass).iter();
+            uses.map(|used| (used.resource, used.interval, &used.access))
+        }),
+        |resource| {
+            graph
+                .resource(resource)
+                .map_or((1, 1), |entry| origin_levels(&entry.origin))
+        },
+    );
     for (resource, entry) in graph.resources.iter().enumerate() {
         let access = entering(graph, rank(resource));
+        let access = if entry.role == ResourceRole::Transient {
+            access
+        } else {
+            after_reads_left(access, entry.role, rank(resource), &left)
+        };
         pasts.push(if access.writes || access.reads {
             vec![Past {
                 position: ENTERING,

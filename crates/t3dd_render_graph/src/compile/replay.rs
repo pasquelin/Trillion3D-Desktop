@@ -12,7 +12,8 @@ use t3dd_base::NameKey;
 use t3dd_gpu::{AccessMask, Layout, StageMask};
 
 use crate::compile::cuts::{
-    FormCut, LayoutMap, aliased, entering_access, has_layouts, origin_levels,
+    FormCut, LayoutMap, after_reads_left, aliased, entering_access, has_layouts, origin_levels,
+    reads_left,
 };
 use crate::compile::form::CompiledRenderGraph;
 use crate::compile::graph::Interval;
@@ -83,10 +84,12 @@ struct Met {
     access: UseAccess,
 }
 
-/// How each resource enters the image, as the strict model sees it.
-fn entering(form: &CompiledRenderGraph, resource: u32) -> Option<UseAccess> {
+/// How each resource enters the image, as the strict model sees it, `left` the stages of the image
+/// before that read it last.
+fn entering(form: &CompiledRenderGraph, resource: u32, left: &[StageMask]) -> Option<UseAccess> {
     let entry = form.resource(resource)?;
-    entering_access(entry.role, entry.enter, entry.leave)
+    let access = entering_access(entry.role, entry.enter, entry.leave)?;
+    Some(after_reads_left(access, entry.role, resource, left))
 }
 
 /// Whether a cut of stages covers the hazard from `earlier` to `later`.
@@ -214,8 +217,19 @@ pub fn replay(form: &CompiledRenderGraph) -> Vec<ReplayFinding> {
         met: Vec::with_capacity(form.resources.len()),
         taken: Vec::new(),
     };
+    let left = reads_left(
+        form.resources.len(),
+        (0..form.passes.len()).map(|position| {
+            let uses = form.uses_at(position).iter();
+            uses.map(|used| (used.resource, used.interval, &used.access))
+        }),
+        |resource| {
+            form.resource(resource)
+                .map_or((1, 1), |entry| origin_levels(&entry.origin))
+        },
+    );
     for (resource, entry) in form.resources.iter().enumerate() {
-        let access = entering(form, rank(resource));
+        let access = entering(form, rank(resource), &left);
         state.met.push(
             access
                 .map(|access| Met {

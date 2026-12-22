@@ -290,7 +290,11 @@ déclaré est refusé par `PassContext` et compté (`undeclared_pipeline`).
 
 **Les importations et les vies hors graphe** (Q-7). L'usage d'entrée d'une importation est l'usage
 de son dernier utilisateur hors du graphe ; l'usage de sortie, celui de son prochain. Le graphe émet
-les coupures entre eux et ses passes comme entre deux passes. **Le mode d'accès externe n'existe
+les coupures entre eux et ses passes comme entre deux passes. **La première écriture d'une image attend
+aussi les dernières lectures de l'image d'avant** (précision du 2026-12-22, trouvée par la première
+image) : les passes qui ont lu la ressource après sa dernière écriture entière, en plus de l'usage de
+sortie. Les deux couches d'un historique échangent leur place : chacune attend les lectures des deux.
+**Le mode d'accès externe n'existe
 pas** : un travail qui touche une ressource hors du graphe est une soumission de fond de `gpu.md`
 (`submit_background`), avec son en-tête d'accès, vérifiée par le même contrôle.
 

@@ -866,6 +866,31 @@ fn layout_cuts_never_name_an_empty_range() -> Result<(), RenderGraphError> {
     Ok(())
 }
 
+/// An exported texture a pass of the image also reads: the first write of the next image waits for
+/// that read too, not for the use outside alone. Fault to see failing: the use outside taken as the
+/// only reader since the last write, the copy of the image before left without a cut.
+#[test]
+fn the_first_write_waits_for_the_last_reads_of_the_image_before() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
+    builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
+    let mut draw = builder.pass(name_key("draw"));
+    draw.color(view, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    draw.record(Box::new(Nothing));
+    copy(&mut builder, "read", view, out);
+    let form = compiled(builder.finish()?, &input(ApiFamily::Metal))?;
+    let waits = |stage| {
+        let cuts = form.entry_at(position(&form, "draw"));
+        cuts.iter()
+            .any(|cut| matches!(cut, FormCut::Stages { before, .. } if before.contains(stage)))
+    };
+    assert!(waits(StageMask::COPY), "{:?}", form.entry_at(0));
+    assert!(waits(Use::Sampled(ReadStage::Fragment).access().stages));
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    Ok(())
+}
+
 /// What a pass that keeps its output writes enters each image as its last use left it, never as
 /// a content « undefined » that a layout from nothing would throw away. Fault seen failing: the
 /// output kept read as undefined at the next image, its content lost under Vulkan.
