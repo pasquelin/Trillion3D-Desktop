@@ -1709,9 +1709,37 @@ fn ran_counts(registry: &Registry) -> Result<(u64, u64), String> {
     ))
 }
 
-/// The waits of the conductor of `registry` that ended at their deadline.
-fn deadlines_reached(registry: &Registry) -> Result<u64, String> {
-    Ok(ran_look(registry)?.conductor.cycle.tally.wakes_at_deadline)
+/// The waits of the conductor that ended at the hour of a step of its main track, counted from
+/// one look at the loop to the next.
+struct StepHours {
+    seen: LoopLook,
+    reached: u64,
+}
+
+impl StepHours {
+    /// None reached yet, the loop of `registry` looked at a first time.
+    fn new(registry: &Registry) -> Result<Self, String> {
+        Ok(Self {
+            seen: ran_look(registry)?,
+            reached: 0,
+        })
+    }
+
+    /// Looks at the loop of `registry` again. A wait that ended at its deadline since the look
+    /// before counts when the step due at that look has come, and when the deadline that look
+    /// showed, if it has come too, was the hour of that step: no other deadline counts.
+    fn follow(&mut self, registry: &Registry) -> Result<(), String> {
+        let look = ran_look(registry)?;
+        let (before, now) = (&self.seen.conductor.cycle, &look.conductor.cycle);
+        if now.tally.wakes_at_deadline > before.tally.wakes_at_deadline {
+            let come = |at: &u64| *at <= now.now_ns;
+            let hour = self.seen.step_due_ns.filter(come);
+            let shown = before.deadline_ns.filter(come);
+            self.reached += u64::from(hour.is_some() && (shown.is_none() || shown == hour));
+        }
+        self.seen = look;
+        Ok(())
+    }
 }
 
 /// What `look` says once the loop ran a cycle (`ran_loop_look`).
@@ -1722,18 +1750,23 @@ fn ran_look(registry: &Registry) -> Result<LoopLook, String> {
 /// The waits of the conductor of `registry` once it rests: its main track asleep, the count of
 /// its waits ended the same for `IDLE_QUIET`.
 fn at_rest(registry: &Registry) -> Result<u64, String> {
-    rest_of(registry, false)
+    rest_of(registry, false, || Ok(()))
 }
 
 /// `at_rest`, with nothing left in flight for the same `IDLE_QUIET` (`RestWait::full`): a window
 /// opened at this rest owes the engine no lot but the ones it causes.
 fn at_full_rest(registry: &Registry) -> Result<u64, String> {
-    rest_of(registry, true)
+    rest_of(registry, true, || Ok(()))
 }
 
 /// The waits of the conductor of `registry` once it rests, fully when `full`
-/// (`t3dd_engine::test_support::at_rest`), its patience spent at most (`Patience`).
-fn rest_of(registry: &Registry, full: bool) -> Result<u64, String> {
+/// (`t3dd_engine::test_support::at_rest`), its patience spent at most (`Patience`); `each` runs
+/// after each look, and its error ends the wait.
+fn rest_of(
+    registry: &Registry,
+    full: bool,
+    mut each: impl FnMut() -> Result<(), String>,
+) -> Result<u64, String> {
     let mut patience = Patience::new();
     t3dd_engine::test_support::at_rest(
         registry,
@@ -1743,7 +1776,11 @@ fn rest_of(registry: &Registry, full: bool) -> Result<u64, String> {
             full,
             quiet: IDLE_QUIET,
             look: DRIVER_LOOK,
-            spent: &mut || patience.spent(registry).then(|| patience.said()),
+            spent: &mut || {
+                each()
+                    .err()
+                    .or_else(|| patience.spent(registry).then(|| patience.said()))
+            },
         },
     )
 }
@@ -1785,7 +1822,7 @@ impl Effect {
 
 /// Calls `name` with `args` and waits for its final answer, done, and its effect: the waits of
 /// the conductor from its rest before to the first rest after both, those of them that ended at
-/// their deadline, and those of the rest of `IDLE_REST` that follows; when `quiet`, nothing
+/// the hour of a step (`StepHours`), and those of the rest of `IDLE_REST` that follows; when `quiet`, nothing
 /// written to the journal during either.
 fn waits_of_a_call(
     registry: &Registry,
@@ -1793,7 +1830,7 @@ fn waits_of_a_call(
     quiet: bool,
 ) -> Result<(u64, u64, u64), String> {
     let before = at_rest(registry)?;
-    let deadlines_before = deadlines_reached(registry)?;
+    let mut hours = StepHours::new(registry)?;
     let opened = journal_mark();
     let invocation = asked(registry, name, args)?;
     let mut patience = Patience::new();
@@ -1815,10 +1852,10 @@ fn waits_of_a_call(
                 patience.said()
             ));
         }
+        hours.follow(registry)?;
         std::thread::sleep(DRIVER_LOOK);
     }
-    let after = at_rest(registry)?;
-    let at_deadline = deadlines_reached(registry)? - deadlines_before;
+    let after = rest_of(registry, false, || hours.follow(registry))?;
     if quiet {
         nothing_written(opened, name)?;
     }
@@ -1828,11 +1865,11 @@ fn waits_of_a_call(
     if quiet {
         nothing_written(rest_opened, "the rest")?;
     }
-    Ok((after - before, at_deadline, rested - after))
+    Ok((after - before, hours.reached, rested - after))
 }
 
 /// What a run of counted calls measured: each call with its waits, those of them that ended at
-/// their deadline and those of its rest, and the lots of service that did nothing.
+/// the hour of a step and those of its rest, and the lots of service that did nothing.
 type CallCosts = (Vec<(&'static str, u64, u64, u64)>, u64);
 
 /// Plays `calls` on the engine `engine`, whose commands are `lent`, each waited for to its final
@@ -1847,8 +1884,8 @@ fn run_counted(
     driven(engine, lent, move |lent| {
         let mut counted = Vec::new();
         for call in calls {
-            let (waits, at_deadline, rest) = waits_of_a_call(lent, call, quiet)?;
-            counted.push((call.0, waits, at_deadline, rest));
+            let (waits, at_hour, rest) = waits_of_a_call(lent, call, quiet)?;
+            counted.push((call.0, waits, at_hour, rest));
         }
         let (_, idle) = ran_counts(lent)?;
         Ok((counted, idle))
@@ -1856,14 +1893,14 @@ fn run_counted(
 }
 
 /// Asserts each call within its bound, a pair: its waits at most, and how many waits ended at
-/// their deadline it may have on top; each rest within `REST_WAITS_MOST`; and no lot of service
+/// the hour of a step it may have on top; each rest within `REST_WAITS_MOST`; and no lot of service
 /// for nothing.
 fn within_bounds(costs: &CallCosts, bounds: &[(u64, u64)]) {
-    for ((name, waits, at_deadline, rest), (most, deadlines_most)) in costs.0.iter().zip(bounds) {
+    for ((name, waits, at_hour, rest), (most, hours_most)) in costs.0.iter().zip(bounds) {
         assert!(
-            waits - at_deadline.min(deadlines_most) <= *most,
-            "{name}: {waits} waits, {at_deadline} of them to their deadline, at most {most} and \
-             {deadlines_most} to a deadline: {costs:?}"
+            waits - at_hour.min(hours_most) <= *most,
+            "{name}: {waits} waits, {at_hour} of them to the hour of a step, at most {most} and \
+             {hours_most} to the hour of a step: {costs:?}"
         );
         assert!(
             *rest <= REST_WAITS_MOST,
