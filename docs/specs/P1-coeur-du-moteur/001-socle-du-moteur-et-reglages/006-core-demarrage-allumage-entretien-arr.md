@@ -79,7 +79,10 @@ aussi un travail du lot de service.
    permise et la pression sont ensuite relues à l'intervalle de la pression (§6.4) ; `t3dd_topology` lit la topologie avec elles
    (`read_topology(line, page)`). Des faits fournis au lieu d'être lus
    (`setting.facts_override`, `--fact`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`) remplacent cette lecture : c'est le
-   seul moyen de forcer une machine (tour d'accord final, point 7). Avec ces faits, la façade
+   seul moyen de forcer une machine (tour d'accord final, point 7). Une mémoire permise fournie
+   au lancement l'emporte aussi sur les relectures de la marche (précision du lot
+   `issues-controle-github`, issue #117 : la première relecture remettait la mémoire de la
+   machine à la place du fait fourni). Avec ces faits, la façade
    lit **une fois** les quatre dossiers de l'utilisateur que demande `reglages.md` (§3.6) :
    `os.user_config_dir`, `os.user_data_dir`, `os.user_cache_dir`, `os.user_runtime_dir`, par
    la bibliothèque standard seule (variables d'environnement et dossier personnel, selon le

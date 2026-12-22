@@ -53,7 +53,6 @@ pub(super) fn system_of(config: ShaderConfig) -> ShaderSystem {
     };
     ShaderSystem::new(
         config,
-        &[],
         account,
         UnforeseenQueue::new(NonZeroUsize::MIN.saturating_add(15)),
         t3dd_base::MonotonicClock::start(),

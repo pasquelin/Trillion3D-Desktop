@@ -358,7 +358,6 @@ fn whole_inventory_prepared_before_load_done() {
     };
     let mut system = ShaderSystem::new(
         config,
-        &[],
         account,
         UnforeseenQueue::new(NonZeroUsize::MIN.saturating_add(15)),
         t3dd_base::MonotonicClock::start(),

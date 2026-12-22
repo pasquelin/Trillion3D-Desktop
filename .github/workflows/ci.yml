@@ -46,6 +46,9 @@ env:
   # The machines of the CI run nothing else: Cargo and the tests take every core, where
   # tools/check.sh takes half of them by default to leave a machine of development usable.
   T3DD_CHECK_JOBS_DIVISOR: "1"
+  # For the same reason, at the priority of any program: the tests that wait for a thread are not
+  # put behind the services of the machine.
+  T3DD_CHECK_NICE: "0"
 
 # One shell on the three systems. On Windows the default would be PowerShell, where a
 # step of several lines only fails on its last command; bash stops at the first failure.
@@ -217,7 +220,7 @@ jobs:
         run: tools/check.sh bridge-alloc
       # The sealed tests of drawing, which read the package of the test shaders the tooling seals
       # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6): macOS only, the one system with Metal.
-      # The hosted machines have no slangc nor graphics card: the step says why and passes; the
+      # The hosted machines have no slangc nor graphics card: the step says why and is skipped; the
       # proof is held by the full check on the machine of measure.
       - name: Sealed tests of drawing
         if: runner.os == 'macOS'
