@@ -11,7 +11,7 @@ Index : [009-editeur-sommaire-et-validation.md](009-editeur-sommaire-et-validati
 | Essais des composants | `widgets/*tests*.rs`, `test_kit.rs` | 10 775 | valeurs de la charte, comportements, dessin au pixel, absence d'allocation |
 | Texte | `text.rs`, `text/*` | 3 134 | Parley, Fontique, HarfRust, Skrifa ; cache des lignes et des glyphes ; ligne directe des chiffres |
 | Vue 3D et image | `space.rs`, `bands.rs`, `swarm.rs`, `view_tools.rs`, `canvas.rs`, `presenter.rs` | 8 104 | le dessinateur provisoire de la vue, ses bandes sur plusieurs cœurs, le monde ECS de la scène, la présentation par le pont vers Metal |
-| En-tête et cadre | `shell.rs`, `readout.rs`, `own_header.rs`, `sysmenu.rs` | 5 447 | l'en-tête, le compteur, les boutons du système, la table des menus et la barre du système |
+| En-tête et cadre | `shell.rs`, `readout.rs`, `system_buttons.rs` (remplacé depuis par `own_header.rs`, spec 357), `sysmenu.rs` | 5 447 | l'en-tête, le compteur, les boutons du système, la table des menus et la barre du système |
 | Panneaux et fenêtres | `panels.rs`, `panel_menu.rs`, `panes.rs`, `editor_windows.rs`, `layout.rs`, `surfaces.rs`, `scene_menu.rs`, `documents.rs` | 11 789 | les panneaux, leur place, les fenêtres du système, les surfaces flottantes, les documents et l'accueil |
 | Réglages | `config.rs`, `engine_settings.rs`, `sample_data.rs` | 5 191 | la fenêtre Réglages sur le registre du moteur ; les données d'exemple |
 | Commandes | `command.rs`, `session.rs`, `history.rs` | 4 050 | les commandes `preview.*`, la session, l'historique |
