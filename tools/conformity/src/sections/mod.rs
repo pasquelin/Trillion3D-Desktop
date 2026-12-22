@@ -15,6 +15,7 @@ mod structure;
 mod vocabulary;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::crate_map::CRATE_TABLE;
@@ -315,7 +316,8 @@ fn one_file(
                 Section::Provenance => provenance::file(file, found),
                 Section::Languages => languages::file(file, text, found),
                 Section::Documentation => {
-                    documentation::file(file, text, setup.settings.header_stem_chars, found);
+                    let header_stem_chars = setup.settings.header_stem_chars;
+                    documentation::file(repository, file, text, header_stem_chars, found);
                 }
                 Section::Structure => structure::file(file, text, found),
                 Section::Gate => {
@@ -431,6 +433,32 @@ pub fn in_crate(path: &str) -> Option<(&str, &str)> {
         .split_once('/')
 }
 
+/// The path, relative to the root, of `target` written in the file at `path`; none outside the
+/// repository.
+pub fn beside(path: &str, target: &str) -> Option<String> {
+    let folder = Path::new(path).parent().unwrap_or(Path::new(""));
+    let mut plain = PathBuf::new();
+    for component in folder.join(target).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !plain.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(part) => plain.push(part),
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(
+        plain
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -540,5 +568,11 @@ mod tests {
         }
         assert!(!one.fingerprints.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn a_path_is_read_beside_the_file_that_writes_it() {
+        assert_eq!(beside("a/b/c.rs", "../d.rs").as_deref(), Some("a/d.rs"));
+        assert_eq!(beside("c.rs", "../d.rs"), None);
     }
 }
