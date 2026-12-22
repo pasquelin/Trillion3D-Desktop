@@ -609,7 +609,9 @@ bridge_alloc() {
             --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests:: \
             ${without_package[@]+"${without_package[@]}"} 2>&1 | tee /dev/stderr
     )" || return 1
-    if printf '%s\n' "$output" | grep 'skipped:' | grep -vqxF "$no_card_skip"; then
+    # A test program with its own harness writes the reason after `test <name> ... `.
+    if printf '%s\n' "$output" | grep 'skipped:' \
+        | sed 's/^test [^ ]* *\.\.\. *//' | grep -vqxF "$no_card_skip"; then
         printf 'bridge-alloc: a test was skipped for another reason than no card at the floor\n' >&2
         return 1
     fi
