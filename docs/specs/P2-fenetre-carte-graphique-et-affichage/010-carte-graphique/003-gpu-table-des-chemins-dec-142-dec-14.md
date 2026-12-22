@@ -218,6 +218,27 @@ fixe) ; elle ne grandit jamais en marche.
 | Metal 3 | tampon d'arguments de rang 2 de la même forme | idem | octets en ligne de l'encodeur (4 Ko au plus, A1) ; *(amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](001-gpu-sommaire-et-validation.md) : l'adresse du bloc dans l'anneau d'envoi, liée sur l'encodeur, sans copie)* | ensemble de résidence, toujours : le plancher des systèmes d'Apple (macOS 15, iOS 18, DEC-241) le porte (A13) ; la déclaration de nos tas par encodeur n'est pas écrite |
 | WebGPU (contrat, §3.24) | liaison bornée : tableaux de textures, atlas, groupes en nombre borné | idem | constantes en tampon | sans objet |
 
+**Les échantillonneurs, précision du 2026-12-22 (lot `gpu-echantillonneurs-metal`).** Un
+échantillonneur suit la règle d'une vue : une case, une écriture par la frontière, un rendu en
+deux temps.
+
+1. *Deux descriptions égales* font deux échantillonneurs du moteur : chacun a sa case, son
+   identité et sa vie. Rendre l'un ne touche pas l'autre. Le moteur ne cherche pas de
+   description égale : ni verrou, ni table de recherche. L'interface native partage elle-même ce
+   qui est dessous quand elle le sait (Metal : page `supportArgumentBuffers`, lue le 2026-12-22).
+   Il y a 216 descriptions différentes : Metal compte les échantillonneurs différents, et sa
+   limite (`maxArgumentBufferSamplerCount`) est plus haute.
+2. *La case vide* garde l'échantillonneur neutre de l'appareil : celui de la description par
+   défaut (le texel le plus proche, le bord répété). Il est fait à l'ouverture et vit autant que
+   la table.
+3. *Sous Metal*, chaque case porte 64 bits : le `gpuResourceID` de l'échantillonneur, fait avec
+   `supportArgumentBuffers`. Chaque passe de dessin et de calcul lie la table entière à la
+   liaison 1. Un échantillonneur n'a pas d'allocation : il n'entre pas dans l'ensemble de
+   résidence.
+4. *Tous les champs* de `SamplerDesc` ont leur valeur native sur tout appareil du plancher.
+   Une création que l'interface native refuse rend `gpu.native_refused`, et la case redevient libre.
+5. *Le nombre d'échantillonneurs* est borné par `gpu.table.sampler_slots` seul.
+
 **Taille des tables.** `gpu.table.resource_slots` et `gpu.table.sampler_slots` : défaut
 dérivé, la plus petite de la limite lue de l'appareil et d'une règle sur le budget mémoire
 (§9). Sur la machine de mesure, la limite lue est d'un million de textures par étage

@@ -111,7 +111,7 @@ objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "N
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lines 3 and 5): a library made of the bytes of a `metallib`
 # (`dispatch2`, `MTLLibrary`); the pipelines of render and of compute, by the compiler of Metal 4
 # and by the device under Metal 3; the states of depth and stencil; the argument tables of Metal 4;
-# the passes of compute; the addresses on the GPU of the indirect arguments.
+# the passes of compute; the addresses on the GPU of the indirect arguments; the samplers.
 objc2-metal = { workspace = true, features = [
     "objc2-core-foundation",
     "dispatch2",
@@ -123,6 +123,7 @@ objc2-metal = { workspace = true, features = [
     "MTLLibrary",
     "MTLPipeline",
     "MTLRenderPipeline",
+    "MTLSampler",
     "MTL4ArgumentTable",
     "MTL4Compiler",
     "MTL4CompilerTask",

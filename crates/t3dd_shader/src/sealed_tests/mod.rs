@@ -74,6 +74,7 @@ impl TestShaders {
             "depth_pair",
             "read_span",
             "read_texels",
+            "sample_case",
             "triangle",
             "write_args",
             "write_id",

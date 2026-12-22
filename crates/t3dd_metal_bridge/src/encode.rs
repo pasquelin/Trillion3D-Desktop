@@ -3191,7 +3191,7 @@ pub(crate) mod tests {
 
         /// Writes `bytes`, rows packed, into the whole of `texture` of `sides`, in `batch`, then
         /// cuts.
-        fn write_texture(
+        pub(crate) fn write_texture(
             &self,
             batch: &mut NativeBatch,
             texture: NativeSlot,
