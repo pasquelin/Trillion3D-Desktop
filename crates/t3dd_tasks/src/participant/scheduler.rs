@@ -26,7 +26,7 @@ use super::post::{Placed, Poster, post, post_fixed_outside, post_to_inbox};
 use super::rest::{end_wait, pose_wait, waiter_to_wake, write_stop};
 use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
-use super::worker::spawn_worker;
+use super::worker::{BirthPlacement, spawn_worker};
 use super::{
     AttachedId, Choice, Count, CreationRules, Family, FrameHelpsBackground, Occupant,
     ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
@@ -387,7 +387,11 @@ impl SchedulerControl {
             Family::Service => &plan.service_domains,
         };
         let domain = domains.get(rank).copied().unwrap_or(0);
-        let placed_on = worker_placement(
+        // The number before the units: a placement changed from here on is taken by the worker at
+        // its first rest. Read by the worker itself, at its birth, the number would already be that
+        // of the change, and the units those of before.
+        let epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
+        let units = worker_placement(
             &shared.topology.locked(),
             plan,
             placement,
@@ -406,7 +410,13 @@ impl SchedulerControl {
         slot.state
             .domain
             .store(u32::from(domain), Ordering::Relaxed);
-        spawn_worker(shared, place, family, placed_on, false)
+        spawn_worker(
+            shared,
+            place,
+            family,
+            BirthPlacement { units, epoch },
+            false,
+        )
     }
 
     /// Starts a new worker of `family` when the last one just left on a panic not taken up: work
@@ -529,7 +539,8 @@ impl SchedulerControl {
                 mask.remove(place, Ordering::Relaxed);
             }
             slot.state.domain.store(super::NO_DOMAIN, Ordering::Relaxed);
-            spawn_worker(shared, place, Family::Service, None, true)
+            let unplaced = BirthPlacement::default();
+            spawn_worker(shared, place, Family::Service, unplaced, true)
                 .map_err(|error| (started, error))?;
             started += 1;
             held += 1;
@@ -4160,7 +4171,7 @@ mod tests {
             (super::Family::Service, true),
         ] {
             assert!(matches!(
-                super::spawn_worker(shared, 0, family, None, waited),
+                super::spawn_worker(shared, 0, family, super::BirthPlacement::default(), waited),
                 Err(TaskError::Stopping)
             ));
             assert_eq!(workers_in_place(shared), 0);
