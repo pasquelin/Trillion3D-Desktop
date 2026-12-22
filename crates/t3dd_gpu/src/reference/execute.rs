@@ -82,7 +82,7 @@ use crate::reference::open::ReferenceDevice;
 use crate::reference::readback::{CHAIN_END, ReadRing, ReferenceReadback};
 use crate::reference::retire::ReferenceObjects;
 use crate::reference::surface::CasePresent;
-#[cfg(test)]
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 use crate::reference::surface::{COPY_STEPS, CopyStep};
 use crate::retire::widen;
 use crate::settings::validate::GpuValidateSettings;
@@ -805,7 +805,7 @@ pub(super) struct ReferenceExecution {
     #[cfg(test)]
     fills_by_bytes: AtomicBool,
     /// For the tests: the steps the last present submitted noted in the case of its batch.
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     last_copy: Mutex<Option<[CopyStep; COPY_STEPS]>>,
     /// For the tests: the marks of a head cut `encode` received; running in order, the
     /// reference writes nothing for them.
@@ -964,7 +964,7 @@ impl ReferenceExecution {
             parts_asked: AtomicU32::new(0),
             #[cfg(test)]
             fills_by_bytes: AtomicBool::new(false),
-            #[cfg(test)]
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
             last_copy: Mutex::new(None),
             #[cfg(test)]
             head_cuts: AtomicU64::new(0),
@@ -1574,6 +1574,18 @@ impl ReferenceDevice {
     #[cfg(test)]
     pub(crate) fn last_copy_steps(&self) -> Option<[CopyStep; COPY_STEPS]> {
         *self.execution.last_copy.locked()
+    }
+
+    /// For the tests: the layouts the last present submitted took its output from and gave it back in;
+    /// `None` before any.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn last_present_layouts(&self) -> Option<[crate::Layout; 2]> {
+        let steps = (*self.execution.last_copy.locked())?;
+        let mut layouts = steps.iter().filter_map(|step| match step {
+            CopyStep::Layout { from, to, .. } => Some((*from, *to)),
+            CopyStep::Stages { .. } | CopyStep::Copy => None,
+        });
+        Some([layouts.next()?.0, layouts.next()?.1])
     }
 
     /// For the tests: where the case `slot` of the ring `ring` starts in its native object.
@@ -2913,7 +2925,7 @@ impl SubmitBackend for ReferenceDevice {
                 let present = held.present.take();
                 drop(held);
                 if let Some(present) = present {
-                    #[cfg(test)]
+                    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
                     {
                         *execution.last_copy.locked() = Some(present.steps());
                     }

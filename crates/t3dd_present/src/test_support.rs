@@ -4,11 +4,11 @@
 //! has none of them.
 
 use t3dd_base::{FrameIndex, NanoDuration};
-use t3dd_gpu::{GpuDevice, GpuSurface, TextureFormat, TextureId};
+use t3dd_gpu::{GpuDevice, GpuSurface, OutputLastWrite, TextureFormat, TextureId};
 
 use crate::counters::{LostReason, OutputCounters};
 use crate::settings::{PresentFinalSettings, ToneCurve};
-use crate::stage::OutputShared;
+use crate::stage::{DrawnOutput, OutputShared};
 
 /// Fixed (structure): the format of the standard range an output prefers, which a test makes its
 /// surface and its output with.
@@ -21,7 +21,7 @@ pub struct OutputPresenter {
 }
 
 impl OutputPresenter {
-    /// Presents `output` on `surface` of `device` for the image `frame`, an acquisition bounded
+    /// Presents `output`, last written by a copy into it, on `surface` of `device` for the image `frame`, an acquisition bounded
     /// by `timeout`: the value of the main queue its presentation signals, or `None`, counted.
     pub fn present(
         &self,
@@ -31,6 +31,10 @@ impl OutputPresenter {
         output: TextureId,
         timeout: NanoDuration,
     ) -> Option<u64> {
+        let output = DrawnOutput {
+            texture: output,
+            left: OutputLastWrite::COPY_WRITE,
+        };
         crate::thread::present_output(surface, device, frame, output, timeout, &self.counters)
     }
 

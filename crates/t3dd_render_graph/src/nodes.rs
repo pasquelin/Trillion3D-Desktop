@@ -24,8 +24,8 @@ use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NameKey};
 use t3dd_collections::{BoundedQueue, FixedRecord, RingRead, RingReader, SequencedRing};
 use t3dd_gpu::{
     BindIndex, CommandTape, GpuDevice, ImageAccess, ImageTape, ImageTapes, ImageTapesSlot,
-    KeptTape, LendTapesTask, NativeEncodeTask, PassHeader, PassKind, PassRegion, QueueRole,
-    RenderPassDesc, SubmitTask, TakeBackTapesTask, TimingLabel, UploadSpan,
+    KeptTape, LendTapesTask, NativeEncodeTask, OutputLastWrite, PassHeader, PassKind, PassRegion,
+    QueueRole, RenderPassDesc, SubmitTask, TakeBackTapesTask, TimingLabel, UploadSpan,
 };
 use t3dd_tasks::{
     BlockOutput, BoundGraph, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphCompiler, GraphSpec,
@@ -187,6 +187,19 @@ pub struct BlockSlot {
 pub struct ContentSlot {
     /// Its rank among the imports of the form.
     import: usize,
+    /// What the form leaves it in.
+    left: OutputLastWrite,
+}
+
+impl ContentSlot {
+    /// What the graph leaves the import in at the end of each image: the layout its contribution
+    /// declared for the use after the graph, with the stages and the accesses of that use, which the
+    /// exit of its last pass made wait for its last write. Whoever uses it after the graph (the copy
+    /// of a presentation) starts from there, and gives it back there: an image that skips the import
+    /// finds it so.
+    pub const fn left(self) -> OutputLastWrite {
+        self.left
+    }
 }
 
 /// One import of a form, and who writes it.
@@ -697,11 +710,19 @@ impl OutputImage {
     /// The import `import`, resolved once, off the image: what `holds_content` reads at each
     /// image. `None` when the form has no import of that name.
     pub fn content_slot(&self, import: NameKey) -> Option<ContentSlot> {
-        self.writers
-            .imports
-            .iter()
-            .position(|written| written.name == import)
-            .map(|import| ContentSlot { import })
+        let (import, written) = (0..)
+            .zip(&self.writers.imports)
+            .find(|(_, written)| written.name == import)?;
+        // Every import declares the use it leaves for.
+        let left = self.form.resource(written.resource)?.leave?.access();
+        Some(ContentSlot {
+            import,
+            left: OutputLastWrite {
+                layout: left.layout,
+                stages: left.stages,
+                accesses: left.accesses,
+            },
+        })
     }
 
     /// Whether the import `slot` holds its content once the image being made ran: its last

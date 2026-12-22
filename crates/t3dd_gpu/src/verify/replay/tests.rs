@@ -131,12 +131,7 @@ fn busy_after_two_refusals(device: &GpuDevice, list: &BatchList) {
 
 /// The codes of the faults of the ring, since the opening.
 fn faults(device: &GpuDevice) -> Vec<ErrorCode> {
-    let mut codes = Vec::new();
-    device
-        .verify
-        .status(true, &mut |fault| codes.push(fault.code))
-        .unwrap_or_else(|error| panic!("a status: {error}"));
-    codes
+    device.verify_faults_for_tests()
 }
 
 /// The cut of the copies after the copies.

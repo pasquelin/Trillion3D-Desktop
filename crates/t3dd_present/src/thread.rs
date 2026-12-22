@@ -16,9 +16,9 @@ use std::time::{Duration, Instant};
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration};
 use t3dd_gpu::{
-    DeviceObject, FinalStep, GpuDevice, GpuError, GpuSurface, ImageAccess, OutputLastWrite,
-    PresentMode, SurfaceColorSpace, SurfaceDesc, SurfaceFormat, TextureDesc, TextureFormat,
-    TextureId, TextureUsage,
+    DeviceObject, FinalStep, GpuDevice, GpuError, GpuSurface, ImageAccess, PresentMode,
+    SurfaceColorSpace, SurfaceDesc, SurfaceFormat, TextureDesc, TextureFormat, TextureId,
+    TextureUsage,
 };
 use t3dd_module::{ServiceRequester, TopicEmitter};
 use t3dd_platform::{DisplayInfo, HdrCaps, WindowClient, WindowNotice};
@@ -28,7 +28,7 @@ use crate::counters::{LostReason, OutputCounters};
 use crate::handoff::{CaseTake, DisplayCard, Handoff, SurfaceThread, WindowEntry};
 use crate::loan::{LoanState, SurfaceLoan, Waiter};
 use crate::settings::{ModeChoice, ModeReason, ResolvedMode};
-use crate::stage::{ImageSubmitted, OutputShared, OutputState};
+use crate::stage::{DrawnOutput, ImageSubmitted, OutputShared, OutputState};
 
 /// Fixed (structure): the formats of the standard range an output asks of the surface of its
 /// window, in the order it prefers them (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md` §3.13): 8-bit BGRA in
@@ -1036,7 +1036,7 @@ pub(crate) fn present_one(
     };
     // Made again since (a resize, another format): the output there now has received nothing, and
     // the one drawn into does not have the size of the surface.
-    if parts.shared.output().map(|(output, _)| output) != Some(drawn) {
+    if parts.shared.output().map(|(output, _)| output) != Some(drawn.texture) {
         counters.lose(LostReason::Recreating);
         return None;
     }
@@ -1051,7 +1051,7 @@ pub(crate) fn present_one(
 }
 
 /// Presents `output` on `surface` of `device` for the image `frame`, by a copy at the last
-/// moment, an acquisition bounded by `timeout`: the value of the main queue its presentation
+/// moment that starts from what its graph left it in, an acquisition bounded by `timeout`: the value of the main queue its presentation
 /// signals, or `None` when it was not presented, counted in `counters`
 /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.7, `stale_layer_image_is_replaced_once`). An image of the
 /// layer that no longer fits it (held from before a change of the layer, or made before it and
@@ -1062,7 +1062,7 @@ pub fn present_output(
     surface: &mut GpuSurface,
     device: &GpuDevice,
     frame: FrameIndex,
-    output: TextureId,
+    output: DrawnOutput,
     timeout: NanoDuration,
     counters: &OutputCounters,
 ) -> Option<u64> {
@@ -1082,10 +1082,10 @@ pub fn present_output(
         match surface.present(
             device,
             frame,
-            output,
+            output.texture,
             image,
             FinalStep::Copy {
-                last_write: OutputLastWrite::COPY_WRITE,
+                last_write: output.left,
             },
             None,
         ) {
