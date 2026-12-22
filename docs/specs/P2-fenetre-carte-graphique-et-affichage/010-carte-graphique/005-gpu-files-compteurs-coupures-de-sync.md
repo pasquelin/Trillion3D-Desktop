@@ -335,6 +335,9 @@ natif respecte une règle de l'API.
   spec `014-rendu-de-la-scene`)* : la lecture de l'**anneau d'envoi** ne se déclare pas et n'est pas
   refusée. Une passe n'y lit que ce qu'elle a écrit, dans la région que nomme son en-tête, avant le
   départ de son lot.
+  *(précision du 2026-12-22)* : une passe longue peut tenir en plusieurs bandes. Chaque bande après la
+  première le dit (`PassRecorder::continues_pass`). La passe est jugée une fois, contre les coupures de
+  sa première bande. Rien n'ordonne deux bandes d'une même passe : elles ne dépendent pas l'une de l'autre.
 - **Son refus** : `gpu.cut_missing { pass, resource, last, declared }`. Le lot est refusé avant
   tout appel natif, comme pour `gpu.layout_mismatch`.
 - **Ce qu'il ne voit pas**, limite connue du mainteneur à la validation :

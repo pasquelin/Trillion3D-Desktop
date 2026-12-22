@@ -137,6 +137,43 @@ const COPY_CUT: SyncCut = SyncCut::Stages {
     after_access: AccessMask::COPY_READ,
 };
 
+/// A pass written by two tapes, the second going on with the first, is one pass: judged against
+/// the cuts of its first tape, its accesses declared once, a new access of its second tape added.
+/// Fault seen failing: the second tape not said to go on, the list is refused
+/// (`gpu.cut_missing`).
+#[test]
+fn a_pass_of_two_tapes_is_judged_once() {
+    let device = tracked_device();
+    let (target, other, scratch) = (buffer(&device), buffer(&device), buffer(&device));
+    let accesses = [copy_access(target, true), copy_access(other, true)];
+    let part = |shown: &[DeclaredAccess], goes_on: bool| {
+        let header = PassHeader {
+            accesses: shown,
+            ..PassHeader::main(1, PassRegion::image(0))
+        };
+        crate::encode::tests::copy_tape(&device, &header, |recorder| {
+            if goes_on {
+                recorder.continues_pass();
+            }
+            recorder.fill_buffer(whole(scratch, 16), 1);
+        })
+    };
+    let (one, _) = accesses.split_at(1);
+    let first = part(one, false);
+    let list = |second: &CommandTape| {
+        list_of(
+            &device,
+            &[(&first, PassKinds::NONE), (second, PassKinds::NONE)],
+        )
+    };
+    let whole_pass = list(&part(&accesses, true));
+    let declared = whole_pass.declared();
+    assert_eq!((declared.passes.len(), declared.uses.len()), (1, 2));
+    judge(&device, &whole_pass, Some(1)).unwrap_or_else(|error| panic!("one pass: {error}"));
+    let refused = judge(&device, &list(&part(&accesses, false)), Some(2));
+    assert!(matches!(refused, Err(GpuError::CutMissing { .. })));
+}
+
 /// A read of a buffer after its write, on the same queue, without a cut, is refused by the
 /// verifier on the reference (`gpu.cut_missing`, naming the write and its pass), within a list
 /// and across two lists, the second against the value the first received; the same read behind

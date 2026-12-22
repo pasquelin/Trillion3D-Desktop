@@ -311,6 +311,23 @@ impl DeclaredEntry {
         Ok(())
     }
 
+    /// Whether a tape of `pass` on `queue` can go on with the pass opened last: the same one.
+    pub(crate) fn goes_on(&self, pass: u32, queue: QueueRole) -> bool {
+        self.passes
+            .last()
+            .is_some_and(|open| open.pass == pass && open.queue == queue)
+    }
+
+    /// Whether the pass opened last declares `used` at the rank `rank` of its accesses: what each
+    /// tape of one pass declares again.
+    pub(crate) fn declares(&self, rank: usize, used: &DeclaredUse) -> bool {
+        self.passes.last().is_some_and(|open| {
+            let own = widen(open.accesses).min(self.uses.len());
+            let own = self.uses.len() - own..;
+            self.uses.get(own).and_then(|uses| uses.get(rank)) == Some(used)
+        })
+    }
+
     /// Adds `used` to the pass opened last.
     ///
     /// # Errors

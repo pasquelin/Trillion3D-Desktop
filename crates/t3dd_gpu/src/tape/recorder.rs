@@ -333,6 +333,8 @@ pub struct PassRecorder<'d> {
     owes: PassKinds,
     /// What the cuts recorded inside its render pass ask of it; nothing in another pass.
     cuts_inside: RenderCuts,
+    /// Whether it goes on with the pass of the tape before it.
+    continues: bool,
     /// `gpu.timing.scopes` read once when the pass began: the same for all its ranges.
     timing: TimingScopes,
     /// The ranges of timing open in the tape, recorded or not.
@@ -412,6 +414,7 @@ impl<'d> PassRecorder<'d> {
             serves: PassKinds::NONE,
             owes: PassKinds::NONE,
             cuts_inside: RenderCuts::opened(false, false),
+            continues: false,
             timing: device.timing.scopes(),
             timing_depth: 0,
         };
@@ -515,6 +518,14 @@ impl<'d> PassRecorder<'d> {
         self.names_upload_ring |= sink.names_upload_ring;
         self.words += u64::from(1 + words);
         self.commands += 1;
+    }
+
+    /// Says that this tape goes on with the pass of the tape before it: a long pass shared among
+    /// several tapes, each on a part of its own. The whole pass is judged once, against the cuts
+    /// of its first tape; nothing orders two tapes of one pass, which must not depend on each
+    /// other.
+    pub fn continues_pass(&mut self) {
+        self.continues = true;
     }
 
     /// Notes `cuts` for its render pass, if it is one.
@@ -1138,6 +1149,7 @@ impl<'d> PassRecorder<'d> {
                 serves: self.serves,
                 owes: self.owes,
                 cuts_inside: self.cuts_inside,
+                continues: self.continues,
             },
             owns_chunks: true,
             encoded: AtomicBool::new(false),
@@ -1261,6 +1273,8 @@ pub(crate) struct TapeShape {
     pub(crate) owes: PassKinds,
     /// What the cuts recorded inside its render pass ask of it.
     pub(crate) cuts_inside: RenderCuts,
+    /// Whether it goes on with the pass of the tape before it.
+    pub(crate) continues: bool,
 }
 
 /// A finished tape: its chunks, its words and its pass. Thrown away, it gives its chunks back,
@@ -1387,6 +1401,11 @@ impl CommandTape {
     /// a draw splits it, known before its first command is encoded.
     pub fn cuts_inside(&self) -> RenderCuts {
         self.shape.cuts_inside
+    }
+
+    /// Whether it goes on with the pass of the tape before it ([`PassRecorder::continues_pass`]).
+    pub fn continues_pass(&self) -> bool {
+        self.shape.continues
     }
 
     /// The kind of its pass.

@@ -1132,7 +1132,9 @@ impl OutputImage {
             PassKind::Copy => device.begin_copy(&header),
         };
         let mut recorder = recorder.map_err(|error| error.code())?;
-        if first {
+        if !first {
+            recorder.continues_pass();
+        } else {
             let taking_over = self
                 .taking_over_flag(pass, position, &facts)
                 .is_some_and(|flag| flag.load(Ordering::Relaxed));

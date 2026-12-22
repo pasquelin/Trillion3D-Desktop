@@ -58,7 +58,9 @@ le nombre d'unités d'une passe suit la cible d'un bloc (le nombre de mots de l'
 participants, la règle de `gpu.md` §3.10), mesurée au dernier enregistrement de la passe ; aucun
 nombre n'est écrit par l'auteur ; sur une carte à tuiles, le nombre d'unités d'une passe de rendu est
 borné par ce que B-GPU-4 montre sans perte (§3.11). Une unité inchangée garde sa bande comme une
-passe.
+passe. Les coupures d'entrée de la passe sont dans la bande de sa première unité ; les autres unités
+disent qu'elles la continuent, et la carte juge la passe une fois *(précision du 2026-12-22)*. Les unités
+d'une passe écrivent donc des parties séparées.
 
 **Ce que coûte une image immobile mais demandée** (un panneau de l'éditeur a changé, la vue non) :
 `PlanImageTask` (P empreintes, A versions, le passage en arrière), aucun enregistrement, le

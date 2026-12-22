@@ -296,7 +296,9 @@ pub(crate) fn head_cut(after: PassKinds) -> Option<SyncCut> {
 /// Adds the pass of `tape` to `entry`: its name and its logical queue, its accesses resolved by
 /// `handles` (an object gone or retiring does not enter: no command can name it live; `verifier`
 /// says it with the pass), the cuts of its tape before its first command that serves a sort, then
-/// the cut at its head when the plan marked it towards `head`. Nothing allocated.
+/// the cut at its head when the plan marked it towards `head`. A tape that goes on with the pass
+/// opened last adds only the accesses that pass does not declare yet: the pass is judged once,
+/// against the cuts of its first tape. Nothing allocated.
 ///
 /// # Errors
 ///
@@ -310,22 +312,33 @@ pub(crate) fn declare_tape(
 ) -> Result<(), EntryFull> {
     let (handles, verifier, boundary) = (device.handles(), &device.verify, device.backend_ref());
     let header = tape.header();
-    entry.open_pass(header.pass, header.queue)?;
-    for access in tape.accesses() {
+    let goes_on = tape.continues_pass() && entry.goes_on(header.pass, header.queue);
+    if !goes_on {
+        entry.open_pass(header.pass, header.queue)?;
+    }
+    for (rank, access) in tape.accesses().enumerate() {
         // Neither a buffer nor a texture: it has no record.
         let Some(word) = handle_word_of(access.resource) else {
             continue;
         };
         match handles.resolve(word) {
-            Resolved::Live(slot) => entry.add_use(DeclaredUse {
-                object: access.resource,
-                boundary: boundary.boundary_word(slot),
-                stages: access.stages,
-                accesses: access.accesses,
-                writes: access.writes,
-            })?,
+            Resolved::Live(slot) => {
+                let used = DeclaredUse {
+                    object: access.resource,
+                    boundary: boundary.boundary_word(slot),
+                    stages: access.stages,
+                    accesses: access.accesses,
+                    writes: access.writes,
+                };
+                if !goes_on || !entry.declares(rank, &used) {
+                    entry.add_use(used)?;
+                }
+            }
             Resolved::Stale | Resolved::Retiring => verifier.retired(header.pass, access.resource),
         }
+    }
+    if goes_on {
+        return Ok(());
     }
     for cut in border_cuts(tape) {
         entry.add_cut(cut)?;
