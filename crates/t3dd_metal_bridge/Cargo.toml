@@ -104,9 +104,9 @@ dispatch2 = { workspace = true, features = ["alloc", "block2"] }
 # modes (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §3.20); the list of the children of a view and its walk, which the
 # buttons of a window read (`NSArray`, `NSEnumerator`; F35, P210); the range of a fill (`NSRange`,
 # F16h, which `objc2-metal` takes already); the page of the system, the rounding of a heap
-# (`NSPageSize`, under `NSZone`; docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8 (d)): declared here
+# (`NSPageSize`, under `NSZone`; the bytes of the timestamps read from their heap: `NSData`, F16k; docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8 (d)): declared here
 # because the code uses them, even where another crate pulls them too.
-objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "NSGeometry", "NSRange", "NSRunLoop", "NSString", "NSZone", "objc2-core-foundation"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSEnumerator", "NSGeometry", "NSRange", "NSRunLoop", "NSString", "NSZone", "objc2-core-foundation"] }
 # The times of a presentation (`CFTimeInterval`, F21 `present`, P158). The drawing
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lines 3 and 5): a library made of the bytes of a `metallib`
 # (`dispatch2`, `MTLLibrary`); the pipelines of render and of compute, by the compiler of Metal 4

@@ -30,11 +30,6 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
     (NavigationSettings::DECL, NavigationSettings::TYPE_DESC),
     (CameraSettings::DECL, CameraSettings::TYPE_DESC),
     (LookSettings::DECL, LookSettings::TYPE_DESC),
-    (FullScreenSettings::DECL, FullScreenSettings::TYPE_DESC),
-    (
-        SystemButtonsSettings::DECL,
-        SystemButtonsSettings::TYPE_DESC,
-    ),
     (ChartValues::DECL, ChartValues::TYPE_DESC),
     (ChartLightValues::DECL, ChartLightValues::TYPE_DESC),
     (ChartCompactValues::DECL, ChartCompactValues::TYPE_DESC),
@@ -1001,114 +996,6 @@ pub(crate) struct LookSettings {
               origin = "reasoning: the option of the accessibility of the system, as its applications follow it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) reduce_motion: ReduceMotion,
-}
-
-/// What the band at the top of the window is painted with in full screen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
-#[reflect(name = "system_ui.band_fill", version = 1, default)]
-pub(crate) enum BandFillChoice {
-    /// Black, as the band the system leaves on a screen with a housing of a camera.
-    #[default]
-    Black,
-    /// The ground of the header.
-    Header,
-}
-
-/// The head of the window in the full screen of the system (`system_ui.full_screen.*`,
-/// docs/specs/P2-fenetre-carte-graphique-et-affichage/260-carte-graphique-pont-metal-plein-ecran/001-carte-graphique-pont-metal-plein-ecran.md, « La ligne du plan »), served by the editor until the service of the system of the
-/// engine serves it, which then declares this set, one name; the command line is one of their
-/// sources (`--hold-head`, `--reserve-menu-band`, `--hover-signs`, `--band-fill`,
-/// `--exit-answer-wait`, `--exit-resend-span`).
-#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
-#[reflect(
-    name = "system_ui.full_screen_settings",
-    version = 1,
-    default,
-    editor(title = "Full screen", category = "general")
-)]
-#[settings(domain = "system_ui.full_screen", group = none)]
-pub(crate) struct FullScreenSettings {
-    /// The head held whole in full screen: the band of the menu bar kept free at the top, the
-    /// header under it with the three buttons of the window on its line.
-    #[reflect(editor(title = "Hold the head", category = "general"))]
-    #[setting(default = true, machine = none,
-              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/260-carte-graphique-pont-metal-plein-ecran/001-carte-graphique-pont-metal-plein-ecran.md, « La ligne du plan »)",
-              scope = user, sources = "user, session", writer = player)]
-    pub(crate) hold_head: bool,
-
-    /// The band of the menu bar kept free where the system leaves none.
-    #[reflect(editor(title = "Keep the band of the menu bar", category = "general"))]
-    #[setting(default = true, machine = none,
-              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/260-carte-graphique-pont-metal-plein-ecran/001-carte-graphique-pont-metal-plein-ecran.md, « La ligne du plan »)",
-              scope = user, sources = "user, session", writer = player)]
-    pub(crate) reserve_menu_band: bool,
-
-    /// Close and zoom show their signs while the pointer is over the three buttons.
-    #[reflect(editor(title = "Signs of the buttons", category = "general"))]
-    #[setting(default = true, machine = none,
-              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/260-carte-graphique-pont-metal-plein-ecran/001-carte-graphique-pont-metal-plein-ecran.md, « La ligne du plan »)",
-              scope = user, sources = "user, session", writer = player)]
-    pub(crate) hover_signs: bool,
-
-    /// What the band is painted with: `black` or `header`.
-    #[reflect(editor(title = "Fill of the band", category = "general"))]
-    #[setting(default = BandFillChoice::Black, machine = none,
-              origin = "reasoning: the band the system leaves on a screen with a notch is black: the same on every screen",
-              scope = user, sources = "user, session", writer = player)]
-    pub(crate) band_fill: BandFillChoice,
-
-    /// How long an exit asked holds « exit under way » while the window keeps the full screen,
-    /// in milliseconds; past it, the exit is sent again.
-    #[reflect(range(100..=5000), unit = "ms", editor(title = "Wait of an exit", category = "general"))]
-    #[setting(default = 500, machine = none,
-              origin = "to_measure: a wide margin over the time the style of the window takes to lose the full screen, for a slower machine; the benches of the editor, step 1",
-              scope = global, sources = "user, session", writer = player)]
-    pub(crate) exit_answer_wait_ms: u64,
-
-    /// How long after its first send an exit the system did not take is sent again, in
-    /// milliseconds; 0, never.
-    #[reflect(range(0..=10_000), unit = "ms", editor(title = "Span of the resends of an exit", category = "general"))]
-    #[setting(default = 2000, machine = none,
-              origin = "reasoning: four resends at the default wait",
-              scope = global, sources = "user, session", writer = player)]
-    pub(crate) exit_resend_span_ms: u64,
-}
-
-/// How the editor follows its three buttons of the system and the full screen of its window while
-/// they settle (`editor.system_buttons.*`): the editor's own rules, beside the settings of the
-/// full screen the service of the system's interface declares (`system_ui.full_screen.*`).
-#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
-#[reflect(
-    name = "editor.system_buttons_settings",
-    version = 1,
-    default,
-    editor(title = "Buttons of the system", category = "general")
-)]
-#[settings(domain = "editor.system_buttons", group = none)]
-pub(crate) struct SystemButtonsSettings {
-    /// The calls the pointer may make, crossing the top of the header while the detached bar of
-    /// the full screen is not hidden yet, before the full screen is left or a new row is asked:
-    /// one going up, one coming down.
-    #[reflect(range(0..=16), unit = "count(calls)", editor(title = "Calls of the pointer at the top", category = "general"))]
-    #[setting(default = 2, machine = none,
-              origin = "reasoning: one call going up, one coming down",
-              scope = global, sources = "user, session", writer = player)]
-    pub(crate) pointer_recalls: u8,
-
-    /// The looks at the system after a change of the full screen of the window, at most, while
-    /// its style does not say the same yet or the head is not held: they span its animation.
-    #[reflect(range(1..=255), unit = "count(times)", editor(title = "Looks while the full screen settles", category = "general"))]
-    #[setting(default = 15, machine = none,
-              origin = "to_measure: the looks span the animation of the full screen, half a second to a second, seen in the runs of the window, not measured by a bench",
-              scope = global, sources = "user, session", writer = player)]
-    pub(crate) settle_looks: u8,
-
-    /// How often the system is looked at again while the full screen settles, in milliseconds.
-    #[reflect(range(10..=1000), unit = "ms", editor(title = "Period of the looks while the full screen settles", category = "general"))]
-    #[setting(default = 100, machine = none,
-              origin = "to_measure: a tenth of a second, under the step of the animation of the full screen, not measured by a bench",
-              scope = global, sources = "user, session", writer = player)]
-    pub(crate) settle_every_ms: u64,
 }
 
 /// The chart of the editor itself (`editor.chart.*`): the colours, the sizes and the shares of its

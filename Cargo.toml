@@ -150,6 +150,9 @@ uds_windows = "1.2.1"
 # Windows only: inherited under `[target.'cfg(windows)'.dependencies]` (the buffers of a
 # connection of the link).
 socket2 = "0.6.5"
+# Windows only: inherited under `[target.'cfg(windows)'.dependencies]` (the standard streams of the
+# tool `t3dd`, kept from the hosts it launches).
+filedescriptor = "0.8.3"
 # Pinned exactly: its `unstable-dynamic` option is unstable; a newer version comes through
 # an amendment of the design.
 clap_complete = { version = "=4.6.12", default-features = false, features = ["unstable-dynamic"] }
@@ -242,8 +245,8 @@ libtest-mimic = "=0.8.2"
 # the shared events, buffers, textures, heaps, the residency set, command buffers, the
 # render pass that clears, the copy, the fences of the cuts of Metal 3, the drawable, and the
 # feedback of a commit of Metal 4 (`MTL4CommitFeedback`: the block a commit calls back once Metal
-# is done with it, §3.10; it pulls `objc2-foundation/NSError`, already in the tree); each later
-# use adds the files it needs.
+# is done with it, §3.10; it pulls `objc2-foundation/NSError`, already in the tree), and the heap
+# of the timestamps of Metal 4 (`MTL4Counters`, §3.21, F16k); each later use adds the files it needs.
 objc2-metal = { version = "0.3.2", default-features = false, features = [
     "std",
     "block2",
@@ -271,6 +274,7 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "MTL4CommandQueue",
     "MTL4CommitFeedback",
     "MTL4ComputeCommandEncoder",
+    "MTL4Counters",
     "MTL4RenderCommandEncoder",
     "MTL4RenderPass",
 ] }

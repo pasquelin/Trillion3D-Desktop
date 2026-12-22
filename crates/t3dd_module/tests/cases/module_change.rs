@@ -29,22 +29,43 @@ use t3dd_module::{
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use super::common::{
-    Inert, ask, closed, commands, declaring, launch_target, prepared_host, present, scheduler,
-    until,
+    Inert, Latch, ask, closed, commands, declaring, launch_target, prepared_host, present,
+    scheduler, until,
 };
 
 /// A module of the tests of one system, played at every step it is there for.
-struct OneSystem(&'static SystemDecl);
+struct OneSystem {
+    system: &'static SystemDecl,
+    /// Its preparation waits for this latch, if any.
+    held: Option<&'static Latch>,
+    /// Opened by its preparation as it ends.
+    prepared: Latch,
+}
+
+impl OneSystem {
+    /// The module of `system`, whose preparation waits for nothing.
+    const fn new(system: &'static SystemDecl) -> Self {
+        Self {
+            system,
+            held: None,
+            prepared: Latch::new(),
+        }
+    }
+}
 
 impl ModuleDefinition for OneSystem {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        declaring(|declared| declared.system(self.0))
+        declaring(|declared| declared.system(self.system))
     }
 
     fn prepare(
         &self,
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        if let Some(held) = self.held {
+            held.pass()?;
+        }
+        self.prepared.signal();
         Ok(Box::new(Inert))
     }
 }
@@ -58,7 +79,7 @@ fn witness_steps(clock: ResourceRead<'_, SimClock>) {
     PLAYED.locked().push(clock.tick.0);
 }
 
-static SWITCHED_MODULE: OneSystem = OneSystem(&WITNESS_STEPS);
+static SWITCHED_MODULE: OneSystem = OneSystem::new(&WITNESS_STEPS);
 
 static SWITCHED: PresentModule = present("switched", &[], &SWITCHED_MODULE);
 
@@ -71,8 +92,14 @@ fn steady_steps(clock: ResourceRead<'_, SimClock>) {
     STEADY.locked().push(clock.tick.0);
 }
 
+/// The latch the preparation of the module left on waits for.
+static STEADY_HELD: Latch = Latch::new();
+
 /// The module left on: it keeps the track awake whatever the other becomes.
-static STEADY_MODULE: OneSystem = OneSystem(&STEADY_STEPS);
+static STEADY_MODULE: OneSystem = OneSystem {
+    held: Some(&STEADY_HELD),
+    ..OneSystem::new(&STEADY_STEPS)
+};
 
 static STEADY_ON: PresentModule = present("steady", &[], &STEADY_MODULE);
 
@@ -82,7 +109,8 @@ const STEPS_HZ: u32 = 120;
 /// Fixed (structure): the simulated nanoseconds between two turns: one step.
 const TURN: NanoDuration = NanoDuration(8_333_334);
 
-/// Fixed (structure): the turns played where nothing may move, or where the module plays.
+/// Fixed (structure): the turns played where nothing may move, or where the module plays; never a
+/// wait for what another thread does (`Loop::turns_until`).
 const TURNS: u64 = 12;
 
 /// The facade of the tests: it lends the host to each lot of service of the main track, with the
@@ -230,6 +258,29 @@ impl Loop {
         Ok((before, self.steps()))
     }
 
+    /// Turns until `done` holds after one, what `what` names.
+    fn turns_until(&mut self, what: &str, mut done: impl FnMut(&Self) -> bool) -> Outcome {
+        let mut failed = None;
+        let came = until(|| {
+            failed = self.turn().err();
+            failed.is_some() || done(self)
+        });
+        match failed {
+            Some(error) => Err(error),
+            None if came => Ok(()),
+            None => Err(format!("never came: {what}").into()),
+        }
+    }
+
+    /// Turns until the module `name` is on: its graphs in force, its preparation ends when a worker
+    /// of the service played it, and the next lot installs it.
+    fn turns_until_on(&mut self, name: &str) -> Outcome {
+        self.turns_until("the module on", |play| {
+            let host = play.facade.host.as_ref();
+            host.is_some_and(|host| host.board().state_of(name) == Some(ModuleState::On))
+        })
+    }
+
     /// Cycles at the instant of the turn until every lot due is back.
     fn lots_home(&mut self) -> Outcome {
         let mut failed = None;
@@ -252,21 +303,12 @@ impl Loop {
     /// Turns until the host posts a recipe, which it gives.
     fn recipe(&mut self) -> Outcome<GraphRecipe> {
         let mut posted = None;
-        let mut failed = None;
-        let came = until(|| {
-            failed = self.turn().err();
-            posted = self
-                .facade
-                .host
-                .as_ref()
-                .and_then(|host| host.board().take_recipe());
-            posted.is_some() || failed.is_some()
-        });
-        match (failed, posted) {
-            (Some(error), _) => Err(error),
-            (None, Some(recipe)) if came => Ok(recipe),
-            _ => Err("no recipe was posted".into()),
-        }
+        self.turns_until("a recipe posted", |play| {
+            let host = play.facade.host.as_ref();
+            posted = host.and_then(|host| host.board().take_recipe());
+            posted.is_some()
+        })?;
+        posted.ok_or_else(|| "no recipe was posted".into())
     }
 
     /// The graphs of `recipe` compiled, carried by a lot to node S6, which binds them, then said
@@ -309,23 +351,34 @@ fn compile(
     )?)
 }
 
+/// A module switched on waits for its graphs, and for its preparation when its graphs come first,
+/// as on a loaded machine whose worker of the service is kept off its core; then it is installed.
+/// Faults caught: a module installed before its graphs; the end of a preparation that asks no lot
+/// for its installation.
 #[test]
 fn module_change_waits_for_graphs() -> Outcome {
     let mut play = Loop::new(&[&SWITCHED, &STEADY_ON])?;
+    // Dropped before the loop: opened as the test ends, even on a failure.
+    let steady_held = STEADY_HELD.held();
     // The module left on, installed first: it plays every step from then on.
     ask(play.host()?, "steady", true, 3)?;
     let recipe = play.recipe()?;
     play.graphs_carried(recipe)?;
     for _ in 0..TURNS {
         play.turn()?;
+        assert_eq!(
+            play.host()?.board().state_of("steady"),
+            Some(ModuleState::Starting),
+            "on before its preparation ended"
+        );
+        assert!(STEADY.locked().is_empty(), "its node played uninstalled");
     }
-    assert_eq!(
-        play.host()?.board().state_of("steady"),
-        Some(ModuleState::On)
-    );
+    drop(steady_held);
+    play.turns_until_on("steady")?;
     // Switched on: prepared, its graphs asked, and nothing else while they compile.
     ask(play.host()?, "switched", true, 1)?;
     let recipe = play.recipe()?;
+    SWITCHED_MODULE.prepared.reached()?;
     let in_force = play.host()?.board().generation_in_force();
     for _ in 0..TURNS {
         play.turn()?;
@@ -340,8 +393,8 @@ fn module_change_waits_for_graphs() -> Outcome {
     play.graphs_carried(recipe)?;
     let from = play.steps();
     assert!(PLAYED.locked().is_empty(), "its node played uninstalled");
-    let (_, installed_by) = play.turn()?;
-    assert_eq!(play.state()?, Some(ModuleState::On));
+    play.turns_until_on("switched")?;
+    let installed_by = play.steps();
     for _ in 0..TURNS {
         play.turn()?;
     }
@@ -400,7 +453,7 @@ fn count_reactions() {
     REACTED.fetch_add(1, Ordering::Relaxed);
 }
 
-static REACTIVE_MODULE: OneSystem = OneSystem(&COUNT_REACTIONS);
+static REACTIVE_MODULE: OneSystem = OneSystem::new(&COUNT_REACTIONS);
 
 static REACTIVE: PresentModule = present("reactive", &[], &REACTIVE_MODULE);
 
@@ -421,13 +474,10 @@ fn a_module_of_a_system_on_change_plays_once_on_a_sleeping_track() -> Outcome {
     ask(play.host()?, "reactive", true, 1)?;
     let recipe = play.recipe()?;
     play.graphs_carried(recipe)?;
+    play.turns_until_on("reactive")?;
     for _ in 0..TURNS {
         play.turn()?;
     }
-    assert_eq!(
-        play.host()?.board().state_of("reactive"),
-        Some(ModuleState::On)
-    );
     assert_eq!(REACTED.load(Ordering::Relaxed), 1, "its first step, once");
     let after = played(&play);
     for _ in 0..TURNS {
