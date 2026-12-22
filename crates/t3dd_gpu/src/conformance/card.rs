@@ -37,7 +37,10 @@ fn said(error: impl core::fmt::Debug) -> String {
 }
 
 /// The range of the upload ring `bytes` lie in, written by the pass `pass`.
-fn uploaded(pass: &mut PassRecorder<'_>, bytes: &[u8]) -> Result<BufferRange, GpuError> {
+pub(super) fn uploaded(
+    pass: &mut PassRecorder<'_>,
+    bytes: &[u8],
+) -> Result<BufferRange, GpuError> {
     pass.upload(bytes.len(), &mut |slice| {
         // The slice holds exactly the bytes asked: the write is never refused.
         let _written = slice.write(0, bytes);
