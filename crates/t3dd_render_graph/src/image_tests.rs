@@ -604,7 +604,7 @@ struct Chain {
     lighting: Arc<AtomicU64>,
     /// The version of the import the lighting reads.
     sky: VersionCell,
-    /// The current import the last pass reads.
+    /// The current import the last pass writes.
     shown: TextureCell,
 }
 
@@ -644,10 +644,9 @@ fn chain(api: ApiFamily) -> Result<Chain, RenderGraphError> {
     let given = builder.import_texture(
         name_key("given"),
         ImportedTexture::Current(shown.clone()),
-        sampled,
-        sampled,
+        Use::Color,
+        Use::Color,
     );
-    let out = presented_window(&mut builder, VersionCell::new());
     let still = || Box::new(Stamped(Arc::new(AtomicU64::new(1))));
     let mut pass = builder.pass(name_key("depth_pass"));
     pass.depth(depth, LoadAction::Clear([1.0; 4]), StoreAction::Store, true);
@@ -665,8 +664,7 @@ fn chain(api: ApiFamily) -> Result<Chain, RenderGraphError> {
     pass.record(still());
     let mut pass = builder.pass(name_key("compose"));
     pass.sample(view, ReadStage::Fragment, None);
-    pass.sample(given, ReadStage::Fragment, None);
-    pass.color(out, LoadAction::DontCare, StoreAction::Store);
+    pass.color(given, LoadAction::DontCare, StoreAction::Store);
     pass.record(still());
     let form = compile(&[builder.finish()?], &small_input(api), &Flat)?;
     shown.publish(Some(named_texture(8, 8)));

@@ -64,8 +64,8 @@ passe a deux mots à chaque image, et chacun répond à une seule question.
 - Une bande qui lit un bloc de l'image ne se garde pas : son adresse change à chaque image.
 - La passe qui porte la première entrée d'une texture (R5.1 (f)) s'enregistre toujours : sa bande
   gardée part d'une autre disposition.
-- Une passe qui s'enregistre prend d'abord les bandes restées aux places de sa case. Sans cela,
-  l'ancienne bande garderait la place, la neuve serait lâchée, et l'image suivante reprendrait l'ancienne.
+- Une passe qui s'enregistre vide les places de sa case au rassemblement, une fois la liste de
+  l'image prise : la liste d'une image perdue vient d'y rendre ses bandes. Sans cela, l'ancienne bande garderait la place, la neuve serait lâchée, et l'image suivante reprendrait l'ancienne.
 - Le contrat d'une empreinte ne change pas : elle suit tout ce que le code de la passe lit hors du
   graphe. Le numéro de l'image, sa case et sa région n'entrent pas dans la clé.
 

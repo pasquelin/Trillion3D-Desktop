@@ -1426,6 +1426,16 @@ impl OutputImage {
             if matches!(decision, Some(PassDecision::Skip(_)) | None) {
                 continue;
             }
+            if decision == Some(PassDecision::Record) {
+                // The tapes of an older encoding give their places to the new ones: left there,
+                // they would come back for the new encoding at the next image. Here, once the list
+                // is taken: that of an image lost gave its kept tapes back to their places.
+                for unit in 0..pass.max_units {
+                    if let Some(place) = ImagePlan::kept_place(&self.form, position, &facts, unit) {
+                        drop(self.slot.take_kept(place));
+                    }
+                }
+            }
             for unit in 0..state.plan.units_of(position) {
                 let place =
                     ImagePlan::kept_place(&self.form, position, &facts, unit).unwrap_or(u32::MAX);

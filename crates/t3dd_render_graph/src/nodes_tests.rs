@@ -1760,9 +1760,10 @@ impl PassRecord for DrawsItsStamp {
     }
 }
 
-/// The tape taken back is the last one recorded, never an older one its place still held. Fault seen
-/// failing: a pass that records leaves the tape before at its place, the new one finds it taken and
-/// falls, and the next image submits the commands of the stamp before.
+/// The tape taken back is the last one recorded, never an older one that comes back to its place as
+/// the list of the image before is emptied. Fault seen failing: a pass that records leaves the tape
+/// before at its place, the new one finds it taken and falls, and the next image submits the
+/// commands of the stamp before.
 #[test]
 fn a_tape_taken_back_is_the_last_recorded() {
     let (_scheduler, device) = reference();
@@ -1817,11 +1818,10 @@ impl PassRecord for Panics {
 
     fn record(
         &self,
-        ctx: &mut PassContext<'_>,
+        _ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
         self.at(PanicsAt::Record);
-        ctx.recorder().draw(&t3dd_gpu::DrawArgs::default());
         Ok(())
     }
 }

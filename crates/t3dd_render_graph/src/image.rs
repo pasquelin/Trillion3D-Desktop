@@ -444,8 +444,6 @@ impl ImagePlan {
     /// the whole image. `switched_off` says, by position, the optional passes switched off.
     /// `take_kept` takes the kept tape of a place for the image and says whether one was there: a
     /// pass of the same encoding whose tape is taken is taken back, one whose tape is gone records.
-    /// A pass that records takes the tapes left at the places of its case too: they are given up,
-    /// their places free for the new ones.
     pub fn plan(
         &mut self,
         form: &CompiledRenderGraph,
@@ -613,7 +611,7 @@ impl ImagePlan {
             }
         }
         // The decisions that remain: take back the kept tape, or record.
-        for (position, pass) in form.passes.iter().enumerate() {
+        for position in 0..form.passes.len() {
             let Some(decision) = self.decisions.get(position).copied() else {
                 continue;
             };
@@ -641,13 +639,6 @@ impl ImagePlan {
                 PassDecision::Reuse
             } else {
                 self.counts.recorded += 1;
-                // The tapes of an older encoding give their places to the new ones: left there,
-                // they would come back for the new encoding at the next image.
-                for unit in 0..pass.max_units {
-                    if let Some(place) = Self::kept_place(form, position, facts, unit) {
-                        take_kept(place);
-                    }
-                }
                 let at = t3dd_base::saturated_u32(position);
                 self.units
                     .extend((0..units).map(|unit| Self::unit_word(at, unit, units)));
