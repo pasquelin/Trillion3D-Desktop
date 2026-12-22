@@ -70,6 +70,10 @@ Two counts say what could not be followed:
 With a build of the engine instrumented for the profiler, every range kept also shows in the
 profiler as a zone on a timeline of its queue (`gpu native queue N`), under its label.
 
+Under Metal 4, the card writes its clock between two encoders, never inside one. A range inside a
+render pass therefore measures the whole pass, and a range opened after a draw of that pass is
+empty.
+
 A timestamp the realization cannot keep is lost with the rest of its submission, and counted:
 a lost end never closes an outer range.
 
@@ -107,8 +111,9 @@ profiler, never in a shipped game.
 
 ## Not wired yet
 
-- **Only the reference backend times its passes.** Its clock of the card is invented (the
-  processor's clock, from an origin of its own, in ticks of a nanosecond and a half), so that a
-  test proves the conversion. Metal, Vulkan and Direct3D 12 calibrate nothing yet:
-  `gpu.timing.get` then says `calibration_carried: false` and keeps no range, and the profiler
-  shows no zone of the card.
+- **Only Metal 4 and the reference backend time their passes.** The reference's clock of the card
+  is invented (the processor's clock, from an origin of its own, in ticks of a nanosecond and a
+  half), so that a test proves the conversion. Metal 3, Vulkan and Direct3D 12 calibrate nothing
+  yet, nor does Metal 4 with the path `command_buffer` forced for `timing`: `gpu.timing.get` then
+  says `calibration_carried: false` and keeps no range, the journal says once that the card gives no
+  time of its passes, and the profiler shows no zone of the card.
