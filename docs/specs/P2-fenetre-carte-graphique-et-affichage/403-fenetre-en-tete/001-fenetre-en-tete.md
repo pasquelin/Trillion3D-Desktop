@@ -71,11 +71,22 @@ Les renvois 14.x, 15.x et 16.x nomment des parties validées de la présentation
 
 ## Ce que la passe en fenêtre vraie a montré (2026-12-22)
 
-L'essai `window_header` a ouvert une vraie fenêtre, une fois, sous macOS.
+L'essai `window_header` a ouvert deux vraies fenêtres, une fois, sous macOS. Il a duré 4,92 s et il est vert.
 
-- **Vu** : les boutons sur la ligne demandée ; la même place après une nouvelle taille ; les boutons rendus au système ; la fenêtre fermée.
-- **Non prouvé** : le plein écran posé. L'essai entier a duré 0,30 s, moins que l'animation du système. Il a donc lu l'état pendant la transition. Avant de fermer cette spec, refais la passe en attendant la fin de l'animation, à l'entrée et à la sortie.
-- **Non essayé dans une vraie fenêtre** : le clic qui déplace, le double-clic, la langue de droite à gauche, le changement d'écran et d'échelle, le mode sombre, le lecteur d'écran.
+| Étape | Ce que le module a dit |
+|-------|------------------------|
+| Fenêtre ouverte, ligne demandée | boutons posés à 20 pt du bord, 19 pt du haut |
+| Nouvelle taille | la même place |
+| Entrée en plein écran | en-tête tenu 21 ms après la demande, puis 2 s de suite ; barre du système cachée |
+| Ligne changée exprès en plein écran | boutons vus 6 pt plus bas : le contrôle sait dire une mauvaise place |
+| Sortie du plein écran | boutons posés 566 ms après la demande, puis 2 s de suite, à la même place |
+| Sorties renvoyées ou abandonnées | aucune |
+| Seconde fenêtre, qui prend le focus puis se ferme | chaque fenêtre garde ses boutons sur sa ligne |
+| Ligne retirée | le module dit les boutons rendus au système |
+
+- **La bande de la barre de menus valait 0 pt** sur cette machine, pendant cette passe. Une bande plus haute reste prouvée par les essais sans fenêtre seulement.
+- **Non essayé dans une vraie fenêtre** : le clic qui déplace, le double-clic, la langue de droite à gauche, le plein écran exclusif, le changement d'écran et d'échelle, le mode sombre, le lecteur d'écran, le module éteint en marche.
+- **À regarder à la souris** : AppKit pourrait aussi traiter un clic dans la bande du haut, sur une zone `content`.
 
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-22)
 
@@ -94,4 +105,23 @@ L'essai `window_header` a ouvert une vraie fenêtre, une fois, sous macOS.
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**La part macOS est faite. Les parts Windows et Linux ne sont pas faites** : elles attendent les questions 12 et 19. Là, le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
+
+| Critère de fin | Résultat (macOS) |
+|----------------|------------------|
+| 1. Essais nommés | verts ; la relecture a revu rouges ceux qu'elle a ajoutés ou changés, par dix fautes posées exprès |
+| 2. Aucune allocation au passage de la souris | tenu, par un essai |
+| 3. Aucun `unsafe` neuf | tenu |
+| 4. Windows et Linux | refus écrits ; Linux est contrôlé par GitHub à chaque envoi ; Windows n'est pas compilé |
+| 5. Passe en fenêtre vraie | verte, voir plus haut |
+
+La relecture complète a fait trois tours. Elle a corrigé surtout :
+
+- la sortie d'un plein écran exclusif, qui ne rendait pas l'écran ;
+- une sortie perdue quand plusieurs demandes se suivent pendant l'animation ;
+- le clic pris par l'en-tête alors que le pointeur est tenu par le jeu ;
+- une ligne demandée juste après la création, refusée à tort ;
+- un service gardé après l'arrêt du module, qui ne disait rien ;
+- les états de la partie 16.17 qui manquaient à `system_ui.status`, et l'événement d'abandon.
+
+**Reste** : les parts Windows et Linux ; l'emploi par l'éditeur (spec 357).
