@@ -957,13 +957,14 @@ const THREAD_ROUNDS: usize = 25;
 /// The sleepers of each track in those rounds.
 const THREAD_SLEEPERS: usize = 8;
 
-/// How often each of them falls asleep in a round.
-const THREAD_SLEEPS: usize = 32;
+/// The steps of its track that begin, at least, while the sleepers of a round fall asleep.
+const THREAD_STEPS: u64 = 4;
 
 /// The sleeps of two tracks on threads of their own while both tracks step: once they are made, a
 /// single boundary more has woken every sleeper. What no meeting placed by a test shows: the orders
-/// of memory between real threads. No thread waits for its turn: a track steps until its sleeps are
-/// made, and no longer.
+/// of memory between real threads. Neither thread of a track waits idle for the other: the one
+/// makes sleeps until the other began enough steps (`THREAD_STEPS`), the other steps until the
+/// sleeps are made.
 #[test]
 fn sleeps_on_threads_beside_two_tracks_stepping_all_wake() -> Outcome {
     let registry = registry()?;
@@ -978,12 +979,16 @@ fn sleeps_on_threads_beside_two_tracks_stepping_all_wake() -> Outcome {
         sides.push((id, Track::open(&registry, id)?, jobs));
     }
     for round in 0..THREAD_ROUNDS {
+        // Per track: the steps begun, counted without an order that would hide a missing one, and
+        // whether its thread steps, lowered as that thread ends, by a panic too.
+        let stepping = [0, 1].map(|_| (AtomicU64::new(0), AtomicBool::new(true)));
         std::thread::scope(|scope| {
-            for (id, track, jobs) in &mut sides {
+            for ((id, track, jobs), (begun, up)) in sides.iter_mut().zip(&stepping) {
                 let (registry, id, jobs) = (&registry, *id, &*jobs);
                 let due = TickIndex(track.tick);
                 let sleeps = scope.spawn(move || {
-                    for _ in 0..THREAD_SLEEPS {
+                    while begun.load(Ordering::Relaxed) < THREAD_STEPS && up.load(Ordering::Relaxed)
+                    {
                         for &job in jobs {
                             let _woken_before = registry.jobs.take_wake(job);
                             // Until a step never reached first: a boundary that kept it would
@@ -994,7 +999,9 @@ fn sleeps_on_threads_beside_two_tracks_stepping_all_wake() -> Outcome {
                     }
                 });
                 scope.spawn(move || {
+                    let _up = Lift::holding(up);
                     while !sleeps.is_finished() {
+                        begun.fetch_add(1, Ordering::Relaxed);
                         track.step(registry);
                     }
                 });
