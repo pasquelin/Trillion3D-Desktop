@@ -352,6 +352,7 @@ pub fn run(
                 }
                 shared.in_flight.notice_handled(presented);
             }
+            shared.events.note_shown(surface.presented_times());
             lent_while_waiting = false;
             // While it presents, the displays are read again only where no notice of the
             // system says a display plugged (`window.display.poll_ms`, §3.8 point 4); never at

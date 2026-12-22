@@ -694,3 +694,18 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
   Fichiers de plus que PF.18, temps 1 : dans `t3dd_screen_pass`, `src/error.rs`, `src/state.rs`, `src/pipelines.rs`, `src/shaders/mod.rs`, et `src/shaders/generated.rs`, écrit par `shader_build.bindings.generate` depuis le temps 2 ; `crates/t3dd_math/src/color_space.rs`, `color.rs`, `lib.rs` ; dans `t3dd_present`, `src/final_pass.rs`, `src/test_support.rs`, `src/commands/mod.rs`, `src/stage_tests/final_pass.rs` ; `examples/p2-fenetre/src/tests.rs`, nommé par PF.20 ; `crates/t3dd_editor/src/engine_host.rs`, `src/engine_settings.rs`, `Cargo.toml` et `tests/fixtures/engine-sets.txt` ; `docs/help/en/rendering/final-pass.md`, `engine-core/math.md`, `README.md`. Pour les essais seulement : `crates/t3dd_gpu/src/conformance/{mod,sealed,unrun}.rs`, `src/reference/seal.rs`, `src/reference/seal/unrun.rs` (un pipeline qui n'exécute rien) ; `crates/t3dd_render_graph/Cargo.toml`, `src/{nodes,test_support}.rs` (l'image d'une sortie jouée à la main, la seule aide de ce genre). Dans `crates/t3dd_shader` : `src/module.rs`, `src/module/tests.rs`, `src/sealed_tests/loading.rs` (le rappel des paquets). Temps 2 : `crates/t3dd_screen_pass/tests/shaders/`, et la ligne de ce dossier dans `dev.test_shaders.sources` ; `crates/t3dd_shader_build/src/bindings.rs` (le commentaire d'une recette générée)
 
   Sources, vérifiées le 2026-12-21 : matrice de Bradford, http://www.brucelindbloom.com/Eqn_ChromAdapt.html ; bruit entrelacé, https://blog.demofox.org/2022/01/01/interleaved-gradient-noise-a-different-kind-of-low-discrepancy-sequence/ (Jimenez, SIGGRAPH 2014) ; passage de BT.709 à BT.2020, recommandation UIT-R BT.2087
+
+#### Les notes de chaque image, pour qui mesure (PM)
+
+Précision du 2026-12-22, pour le panneau de mesures ([004](004-mires-les-familles-de-l-image-le-cadre.md) §3.14).
+
+- **PM.1** `OutputShared::events` (`ImageEvents`) note trois choses : l'heure d'affichage de chaque image, comme la surface la dit ;
+  le temps processeur et le temps carte de chaque image revenue ; l'image qui part après un refus faute de nouveauté.
+- **PM.2** Un seul suiveur par sortie (`follow`, `unfollow`). Sans suiveur, une image paie une lecture atomique par note et rien n'est
+  réservé. Suivie, chaque note entre dans une file bornée, sans verrou ni allocation. File pleine : `take_missed` le dit.
+- **PM.3** Une image demandée alors que la précédente n'est jamais partie suit un repos. La boucle ne demande rien tant qu'une image
+  est dehors : une image lente ne passe donc jamais pour un repos. Une fenêtre cachée compte comme un repos.
+- **PM.4** Le suiveur peut dormir (`wake_at_next`). Le fil de présentation le réveille à l'heure suivante lue, jamais un nœud de
+  l'image.
+- **PM.5** `OutputShared::period` et `OutputShared::ask_image` deviennent publics : la cadence de l'écran ; une image demandée quand
+  ce qui remplit la sortie change.

@@ -199,6 +199,8 @@ pub struct OutputShared {
     rereads: AtomicU64,
     /// Those of them that found the capabilities changed since the surface was made.
     capability_changes: AtomicU64,
+    /// What each image did, for a module that measures it.
+    pub events: crate::events::ImageEvents,
     /// What its final pass reads, and what the last image holds (`crate::final_pass`).
     pub(crate) final_pass: crate::final_pass::FinalPassWords,
     /// Whether the thread of presentation panics at its next notice, for the tests.
@@ -324,6 +326,7 @@ impl OutputShared {
             capabilities: AtomicU64::new(0),
             rereads: AtomicU64::new(0),
             capability_changes: AtomicU64::new(0),
+            events: crate::events::ImageEvents::default(),
             final_pass: crate::final_pass::FinalPassWords::new(),
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
@@ -407,7 +410,7 @@ impl OutputShared {
 
     /// The period of the display of its window: the cadence of its timer, the bound of its
     /// acquisitions with `present.acquire_timeout_periods`.
-    pub(crate) fn period(&self) -> NanoDuration {
+    pub fn period(&self) -> NanoDuration {
         NanoDuration(self.period_ns.load(Ordering::Relaxed))
     }
 
@@ -549,7 +552,7 @@ impl OutputShared {
 
     /// Asks the next image of the output launched though nothing new is shown: what fills it
     /// changed.
-    pub(crate) fn ask_image(&self) {
+    pub fn ask_image(&self) {
         self.shown_new.store(true, Ordering::Release);
     }
 
@@ -879,6 +882,9 @@ pub struct PresentStage {
     /// Its list of tapes lost, or its device ended: it asks no image more, its output being
     /// built again. One image lost per loss, never a run of them.
     retired: bool,
+    /// Whether an image was asked and none came back since: asked again so, the one before was
+    /// refused for want of news.
+    offered: bool,
 }
 
 impl core::fmt::Debug for PresentStage {
@@ -916,6 +922,7 @@ impl PresentStage {
             timer: TimerSource::default(),
             asked,
             retired: false,
+            offered: false,
         }
     }
 
@@ -1010,6 +1017,8 @@ impl PresentStage {
 impl OutputStage for PresentStage {
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
         if self.idle() {
+            // A window hidden rests: the image after it is no late image.
+            self.offered = true;
             return None;
         }
         // The refresh first: a request of the system waits for its refresh, never more.
@@ -1028,6 +1037,9 @@ impl OutputStage for PresentStage {
         let shown_new = self.shared.shown_new.load(Ordering::Acquire)
             && self.shared.shown_new.swap(false, Ordering::AcqRel);
         let redraw = core::mem::take(&mut self.asked) | shown_new;
+        self.shared
+            .events
+            .note_asked(core::mem::replace(&mut self.offered, true));
         Some(ImageRequest {
             at: now,
             display_at: Some(self.timer.next(now)),
@@ -1049,6 +1061,12 @@ impl OutputStage for PresentStage {
 
     fn image_done(&mut self, report: &ImageReport, _copies: &PublishedCopies) {
         OutputCounters::count(&self.shared.counters.rendered);
+        self.offered = false;
+        self.shared.events.note_worked(
+            report.returned,
+            report.returned.0.saturating_sub(report.launched.0),
+            report.gpu_ns,
+        );
         // Its plan never began: no end of the graph is read for it, no row of its form moves.
         if report.consumer_fault {
             self.lost_by_a_consumer();

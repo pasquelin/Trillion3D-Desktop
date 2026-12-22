@@ -16,6 +16,7 @@ use t3dd_gpu_module as _;
 
 pub(crate) mod commands;
 pub mod counters;
+pub mod events;
 pub mod final_pass;
 pub(crate) mod follow;
 pub(crate) mod graph;
@@ -40,6 +41,7 @@ mod stage_tests;
 mod tests;
 
 pub use counters::{LostReason, OutputCounters};
+pub use events::{ImageEvent, ImageEvents};
 pub use final_pass::{DRAWN_OUTPUT, FinalProfile, OutputContent, SDR_FORMATS};
 pub use follow::OutputFollow;
 pub use module::{

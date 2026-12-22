@@ -1831,6 +1831,43 @@ fn a_read_asked_while_the_device_is_away_never_spins_the_thread() {
     let _ = presenting.stopped();
 }
 
+/// An image refused for want of news is a rest: the next one that leaves says so, and the one after an
+/// image that came back does not. Fault seen failing: the word never lowered at the return.
+#[test]
+fn the_image_after_a_refusal_follows_a_rest() {
+    use t3dd_frame::conductor::OutputStage;
+
+    let rig = Rig::new();
+    let (entry, shared) = rig.output();
+    let (_, mut stage) = rig.stage(&entry, &shared);
+    shared.events.follow();
+    let turn = |image: u64| t3dd_base::Nanos(image * period().0);
+    let after_rest = |shared: &OutputShared| {
+        core::iter::from_fn(|| shared.events.next())
+            .any(|event| matches!(event, crate::ImageEvent::AfterRest { .. }))
+    };
+    assert!(stage.image_due(turn(1)).is_some());
+    // Nothing new: the conductor launched none. The next one leaves.
+    assert!(stage.image_due(turn(2)).is_some());
+    shared.events.note_submitted(1);
+    assert!(after_rest(&shared), "after a refusal");
+    stage.image_done(
+        &ImageReport {
+            image: 1,
+            launched: turn(2),
+            returned: turn(2),
+            gpu_ns: None,
+            settings_applied: 0,
+            failed: false,
+            consumer_fault: false,
+        },
+        &t3dd_settings::PublishedCopies::default(),
+    );
+    assert!(stage.image_due(turn(3)).is_some());
+    shared.events.note_submitted(2);
+    assert!(!after_rest(&shared), "after an image");
+}
+
 /// `present.images_in_flight` and `present.acquire_timeout_periods` are taken while the output
 /// runs: the stage made under one image in flight lets a second leave once two are applied, and
 /// the bound of an acquisition follows. Fault seen failing: the images in flight read once, as the

@@ -283,6 +283,9 @@ impl NoticeTask {
                 })
             });
         shared.note_content(shown.is_some());
+        shared
+            .events
+            .note_submitted(shared.image.load(Ordering::Relaxed));
         let notice = ImageSubmitted {
             image: FrameIndex(shared.image.load(Ordering::Relaxed)),
             shown,
