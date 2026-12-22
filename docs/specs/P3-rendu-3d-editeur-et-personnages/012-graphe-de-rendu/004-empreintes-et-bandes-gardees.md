@@ -212,7 +212,11 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     (`GpuDevice::begin_upload_region`, « au point de service seulement ») pour chaque appareil dont
     une forme porte des blocs de l'image ; la tranche des blocs est prise par le plan de chaque image
     dans la bande de tête. `reserve_frame_pools`, que nomme le §3.5, n'existe pas dans `t3dd_gpu` :
-    seul `claim_image_cases` est appelé.
+    seul `claim_image_cases` est appelé. Toutes les régions libres sont ouvertes d'avance. Une région
+    ouverte et inutilisée ne retient pas la taille de l'anneau (`gpu.md`, G-R3.19). Une image dont la
+    tranche de blocs est refusée, ou qu'une passe en faute perd avant sa soumission, rend sa région
+    (`GpuDevice::abandon_upload_region`) et demande le service : l'anneau grandit pour ce qu'elle a
+    demandé, et une image suivante passe.
 
 **R1.17** **Le nombre d'unités au plus d'une passe longue** est le plus petit de ses éléments et des
     participants de la machine, lus à l'ouverture des sorties (`available_parallelism`) : il fixe
