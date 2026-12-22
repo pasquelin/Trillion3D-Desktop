@@ -1625,7 +1625,11 @@ mod tests {
         );
         // Its place and its lanes taken again, by another image.
         let _ = feed_instance(&mut input, 9, 44);
-        assert_eq!(kept_of(&mut input, 7), None, "never what another image took");
+        assert_eq!(
+            kept_of(&mut input, 7),
+            None,
+            "never what another image took"
+        );
     }
 
     /// A slot whose key had some of its steps already is read again as it was given: those steps by

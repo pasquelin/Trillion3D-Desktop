@@ -590,7 +590,8 @@ fn the_instant_goes_on_through_a_new_graph() {
         .filter(|(_, complete)| *complete)
         .count();
     assert_eq!(completes, 1, "one complete publication, at its inscription");
-    let most = period_at(STEPS_HZ).0 / u64::from(FrameInterpolationSettings::DELAY_SLEW_FRACTION_DEFAULT)
+    let most = period_at(STEPS_HZ).0
+        / u64::from(FrameInterpolationSettings::DELAY_SLEW_FRACTION_DEFAULT)
         + ROUNDING_NS;
     let settling = usize::try_from(SETTLING_IMAGES).unwrap_or(usize::MAX);
     for pair in seen.get(settling..).unwrap_or_default().windows(2) {
@@ -737,7 +738,11 @@ fn a_consumer_that_always_panics_fails_its_output() {
             .iter()
             .any(|(_, words)| of_window(window, words) && words[5] == 0)
     });
-    assert!(failed, "failed past its bound: {heard:?} {}", bench.status());
+    assert!(
+        failed,
+        "failed past its bound: {heard:?} {}",
+        bench.status()
+    );
     let bound = crate::settings::PresentOutputSettings::default().max_restarts;
     assert_eq!(
         heard.len(),
@@ -751,9 +756,8 @@ fn a_consumer_that_always_panics_fails_its_output() {
         Some(crate::codes::CONSUMER_PANICKED.as_str())
     );
     assert_eq!(rejected, 0, "no form is at fault");
-    let lost = u64::from(
-        t3dd_render_graph::settings::RenderGraphTrialSettings::default().lost_images,
-    );
+    let lost =
+        u64::from(t3dd_render_graph::settings::RenderGraphTrialSettings::default().lost_images);
     assert_eq!(
         listed.consumer_faults,
         lost * u64::from(bound + 1),
