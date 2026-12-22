@@ -36,7 +36,7 @@
 //! pools and batches, the clearing pass and the copies, the upload ring, the readback slots, the
 //! submission; the seal of the artifacts of shaders, the pipelines of render and of compute made
 //! from them, the states of depth and stencil, the passes of drawing and of compute, their draws
-//! and dispatches, direct and indirect, and the check of the declared accesses of a submission
+//! and dispatches, direct and indirect, the times of the card, and the check of the declared accesses of a submission
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`); and the presentation layer of a window; under macOS, the place of the three buttons
 //! of the system of that window, in a row of its own header (F35), and, in the full screen of the
 //! system, the head of that window held whole: the detached title bar hidden, three buttons made by
@@ -61,6 +61,7 @@ mod argument_table;
 mod autorelease;
 mod budget;
 mod compute;
+mod counters;
 mod cut;
 mod depth_stencil;
 mod device;
@@ -94,6 +95,7 @@ pub use access::{
 };
 pub use budget::MemoryBudget;
 pub use compute::DISPATCH_ARGUMENTS_BYTES;
+pub use counters::TimestampClock;
 pub use cut::{Cut, PassKinds};
 pub use depth_stencil::{CompareOp, DepthStencilDesc, FACES, StencilFace, StencilOp};
 pub use device::{

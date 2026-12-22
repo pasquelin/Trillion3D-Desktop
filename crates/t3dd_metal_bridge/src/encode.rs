@@ -299,6 +299,10 @@ pub(crate) struct BatchNative {
     /// Metal 3, at the start of its pass; under Metal 4, at the start of its pass, or before it in
     /// the open pass of copy.
     cut: Option<Cut>,
+    /// What the cuts written inside the open pass of copy or of compute ordered of its own commands:
+    /// the barrier of an encoder holds back that encoder alone, so a mark of timing that ends the
+    /// pass gives it back to the next one.
+    cut_in_pass: Option<Cut>,
     /// Whether a pass of the batch was opened.
     opened_a_pass: bool,
     /// Whether the first pass of the batch waited for a cut, given before it (§3.9): the cut
@@ -1365,6 +1369,7 @@ impl BatchNative {
             work: crate::draw::OpenWork::None,
             declared,
             cut: None,
+            cut_in_pass: None,
             opened_a_pass: false,
             began_with_cut: false,
             #[cfg(test)]
@@ -1390,6 +1395,7 @@ impl BatchNative {
     /// ends, at its widest stage (P139), one message.
     pub(crate) fn end_pass(&mut self) {
         self.work = crate::draw::OpenWork::None;
+        self.cut_in_pass = None;
         self.declared.pass_ended();
         let fence = match &self.parts {
             Parts::Metal3 { fence, .. } => Some(fence),
@@ -1417,6 +1423,25 @@ impl BatchNative {
             compute.end();
         }
         self.count_cut_messages(written);
+    }
+
+    /// Ends the open pass of copy or of compute for a mark of timing: what the cuts inside it ordered
+    /// still holds back the commands after the mark, which go in another encoder.
+    pub(crate) fn end_pass_for_mark(&mut self) {
+        let ordered = self.cut_in_pass.take();
+        self.end_pass();
+        self.put_back_cut(ordered);
+    }
+
+    /// Notes that `cut` was written inside the open pass of `kind`.
+    pub(crate) fn cut_written_in_pass(&mut self, cut: Cut, kind: PassKinds) {
+        if cut.before.contains(kind) {
+            let own = Cut {
+                before: kind,
+                after: cut.after,
+            };
+            self.cut_in_pass = Some(own.joined(self.cut_in_pass));
+        }
     }
 
     /// Nothing of the last batch of these parts is left: no pass open, no cut waiting.
@@ -1582,6 +1607,7 @@ impl BatchNative {
                     cut,
                     PassKinds::COPY,
                 );
+                self.cut_written_in_pass(cut, PassKinds::COPY);
                 self.count_cut_messages(written);
             }
             return Ok(self.copy.insert(open));
