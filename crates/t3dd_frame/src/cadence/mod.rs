@@ -53,6 +53,12 @@ struct TakenSteps {
 }
 
 impl TakenSteps {
+    /// Whether no step is kept.
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.held[self.newest].is_none()
+    }
+
     /// Keeps a step taken, in the place of the oldest.
     #[inline]
     fn note(&mut self, clock: SimClock, real: RealAnchor) {
@@ -221,14 +227,17 @@ impl OutputCadence {
 
     /// Measures the delay of each step of `slot`, taken by an image at the real instant
     /// `taken`: from the instant each was due, under the real anchor of the lot that played it,
-    /// to `taken`. A step without an anchor measures nothing. One record per step, and the
-    /// step kept.
+    /// to `taken`. A step without an anchor, which does not follow the real time, measures nothing,
+    /// and forgets the steps before it: their anchors say nothing of the simulated time after it.
+    /// One record per step, and the step kept.
     pub fn take_slot(&mut self, slot: &FrameSlot, taken: Nanos) {
         for step in slot.step_index() {
             if let Some(real) = step.real {
                 let due = real.real_at(step.clock.start);
                 self.meter.record(taken.0.saturating_sub(due.0));
                 self.steps.note(step.clock, real);
+            } else if !self.steps.is_empty() {
+                self.forget_steps();
             }
         }
     }
@@ -237,6 +246,22 @@ impl OutputCadence {
     /// own.
     pub(crate) fn forget_steps(&mut self) {
         self.steps = TakenSteps::default();
+    }
+
+    /// The instant the image that starts at the real instant `start` shows when the steps do not
+    /// follow the real time: the end of `newest`, the newest step published, whatever the mode. No
+    /// delay places it, no blend goes on, and the delay of display is taken whole again at the
+    /// first image placed by it.
+    pub(crate) fn newest_shown(&mut self, start: Nanos, newest: SimClock) -> DisplayInstant {
+        self.delay_ns = 0;
+        self.meter.forget_delay();
+        self.blend = None;
+        self.last = Some((start, newest.end));
+        self.drawn = InterpolationMode::Latest;
+        DisplayInstant {
+            tau: newest.end,
+            fraction: 1.0,
+        }
     }
 
     /// The instant the image that starts at the real instant `start` shows, under the real

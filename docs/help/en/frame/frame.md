@@ -154,6 +154,8 @@ next instant of the family's cadence, and the system is called there, as on a tr
 sleeps; a change of the track's rate while it sleeps moves that step with it. If the system
 cannot run for another reason (a quota of zero, a module off), its family keeps the track
 awake, and the system is called at the first step it can run. A setting changed wakes it.
+A module switched on wakes it too when it has a system in the step, and so does a new graph of
+steps: each system runs once as it comes in, then the track sleeps again unless one keeps it awake.
 A call waiting for the track keeps it awake; an answer that waits only for room in the
 outbound queue does not: while no program takes its answers, the track sleeps. Room comes
 back only when the queue has a free place and its overflow is empty (the answers sent past a
@@ -555,7 +557,9 @@ allocating, and without copying a single record.
   does not raise it. A paused track leaves the instant past the newest step: a consumer shows the
   end of that step, and goes on from it at the resume. A new speed or a new rate of the steps
   neither holds nor hurries what is shown: an image placed before the change goes on at the pace
-  the track had then. A new `frame.interpolation.delay_window_ticks` takes effect while the game
+  the track had then. Under `as_fast_as_possible`, `lockstep` or `external`, the steps do not
+  follow the real time: the image shows the end of the newest step, with no delay and a fraction
+  of 1. A new `frame.interpolation.delay_window_ticks` takes effect while the game
   runs: the ring of the delays is reserved anew between two images, and the delay is kept. Before
   the first step, the instant is 0 and the fraction 1. The delay, the fraction and the case are in the history of the images (`frame.history.read`, `kind: "image"`).
   `frame.interpolation.mode` is obeyed; `follow_sim`, which needs a display that allows it, keeps
