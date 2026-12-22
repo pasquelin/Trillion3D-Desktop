@@ -110,6 +110,20 @@ t3dd_frame = { path = ".", features = ["test-support"] }
 # documentation included, with its form kept from before
 # (`t3dd_command::test_support::written_as_kept`).
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
+# The harness of the program of allocation without the standard one (`late_slot`): the runner
+# written once in `t3dd_base` (`tests/common/`) reads its arguments with it and runs its tests one
+# after the other on the main thread
+# (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/011-plan-de-tests-et-mesures.md`).
+libtest-mimic = { workspace = true }
 
 [lints]
 workspace = true
+
+# The program whose windows count every allocation of the process, without the standard harness: its
+# tests run one after the other on the main thread, with no other test and no line of the harness
+# written while a window is open
+# (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/011-plan-de-tests-et-mesures.md`).
+[[test]]
+name = "late_slot"
+path = "tests/late_slot.rs"
+harness = false

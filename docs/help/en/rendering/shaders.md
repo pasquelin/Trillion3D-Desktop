@@ -255,7 +255,8 @@ The capability `Int16` of SPIR-V is refused until a path of the engine names it.
 `commands/mod.rs`, `settings/mod.rs`). What leaves the crate: `ShaderSystem` (`request`,
 `admit_shape`, `release`, `load_gate`, `unload_package`, `declare`; each names its device, a
 `t3dd_gpu::DeviceId`, `request` by the device it creates on), `ShaderState` (its `system`, its
-published `table` and `variant_table` of a device), `VariantTable` (`get`, `fill_list`) and
+published `table` and `variant_table` of a device, `follow_packages`, which asks the service of a
+module each time a package is loaded), `VariantTable` (`get`, `fill_list`) and
 `ListFill`, `LoadGate`
 (`pending`, `failed`), `RecipeDecl`, `ShaderError`, the handles and words of the recipes
 (`RecipeId`, `PackageId`, `AxisValues`, `AxisKind`, `Need`, `PipelineQuality`,

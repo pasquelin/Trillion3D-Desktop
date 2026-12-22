@@ -11,7 +11,9 @@ use t3dd_frame::conductor::WakeHandle;
 use t3dd_gpu::{GpuError, GpuHandleSettings, PipelineFallbacks, PipelineId, PipelineState};
 
 use super::load::{package_of, package_value, package_with, shipped, test_recipes, written};
-use super::system::{config, load, on_device, on_device_with, system_of, until_open};
+use super::system::{
+    HeldWorker, config, load, on_device, on_device_spawning, on_device_with, system_of, until_open,
+};
 use crate::error::ShaderError;
 use crate::recipe::{AxisValues, Need, PipelineQuality, owner_key};
 use crate::system::ShaderSystem;
@@ -24,15 +26,20 @@ use crate::system::ShaderSystem;
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn shader_gate_opens_without_polling() {
-    on_device(|shaders, device, host| {
+    on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
+        let worker = HeldWorker::default();
+        let let_go = worker.let_go();
         let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
         let mut system = system_of(config());
         let _ = load(&mut system, device, package_of(shaders));
         assert_eq!(system.prepare_inventory(), 3);
         let gate = system.gate();
-        // The first creation handed to the layer (one in flight at most).
+        // The first creation handed to the layer (one in flight at most), its worker held: the
+        // point of service that asks it never reads its end.
+        worker.hold(spawner);
         let _ = system.serve(device, &[], false);
         assert_eq!(system.waiting(), (2, 1));
+        drop(let_go);
         // Made by the works of the module gpu, its end in the ring of the watcher.
         let made = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             host();
@@ -390,7 +397,9 @@ fn second_package(shaders: &super::TestShaders) -> t3dd_shader_package::PackageB
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn a_place_freed_by_a_failed_pipeline_is_taken_at_once() {
-    on_device_with(lowest_table(), |shaders, device, host| {
+    on_device_spawning(lowest_table(), |shaders, device, host, spawner| {
+        let worker = HeldWorker::default();
+        let _let_go = worker.let_go();
         let mut system = system_of(config());
         // A package whose triangle the layer refuses before any call (its pushed data past the
         // device), each refusal holding a place; its kernel is made.
@@ -422,6 +431,8 @@ fn a_place_freed_by_a_failed_pipeline_is_taken_at_once() {
         assert_eq!(system.unload_package(first), Ok(()));
         let (_, _, _, build) = system.table_builder();
         system.table_published(build);
+        // What is asked stays in flight while it is counted, its worker held.
+        worker.hold(spawner);
         let _ = system.serve(device, &[], false);
         assert_eq!(system.counts().failed_for_room, 0);
         // The head of the queue asked with its fallback: the two places freed taken.

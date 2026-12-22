@@ -2,8 +2,7 @@
 //!
 //! The name of the curves, [`TransferCurve`], belongs to the foundation types, where the
 //! colour spaces that carry it are labelled; this module gives their maths, through
-//! [`TransferMath`]. The matrices between colour spaces come with the work package that needs
-//! them.
+//! [`TransferMath`]. The matrices between colour spaces are in [`crate::color_space`].
 //!
 //! What each curve reads and writes:
 //!

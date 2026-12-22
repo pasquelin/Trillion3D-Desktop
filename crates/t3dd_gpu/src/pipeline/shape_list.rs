@@ -26,6 +26,8 @@ const OWNER_NUMBER_BITS: u32 = 56;
 pub enum OwnerHead {
     /// The render graph: a compiled shape of one of its outputs.
     RenderGraph = 0x01,
+    /// The pass that ends each image on its output: the pipelines of its profiles.
+    ScreenPass = 0x02,
 }
 
 /// Who holds pipelines: a compiled shape of the graph of rendering, an asset, an output. Made
