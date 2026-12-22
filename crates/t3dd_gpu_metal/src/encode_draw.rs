@@ -34,9 +34,9 @@ use t3dd_gpu::{
     EXTENT_AXES, GROUP_AXES, GpuError, GpuValidateSettings, HandleKind, HandleTable, HandleWord,
     INDIRECT_ALIGN, LoadAction, Opcode, PIPELINE_ON_ANOTHER_OBJECT, PLACE_FIELDS, PassKind,
     PassKinds, PassRegion, RENDER_PIPELINE_OUTSIDE_ITS_PASS, RenderCounts, RenderCuts,
-    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SyncCut, TextureId, TextureUsage,
-    TimestampMark, TimingLabel, UploadBytes, check_clear, check_inside, faulty_command,
-    misused_command,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SyncCut, TapeReader, TextureId,
+    TextureUsage, TimestampMark, TimingLabel, UploadBytes, check_clear, check_inside,
+    faulty_command, misused_command,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -449,19 +449,20 @@ impl MetalDevice {
         }
     }
 
-    /// Writes the marks `marks` of the render pass about to open, those recorded before its first
-    /// draw (`TapeReader::marks_ahead`): written before the pass, a range that holds the draws times
-    /// it whole. The commands before that draw are read again per render pass.
+    /// Writes the marks of the render pass about to open recorded before its first draw, among the
+    /// commands `after` its `BeginRender` (`TapeReader::marks_ahead`): written before the pass, a
+    /// range that holds the draws times it whole. The commands before that draw are read again, in a
+    /// tape that times alone.
     pub(crate) fn write_marks_ahead(
         &self,
-        marks: impl Iterator<Item = TimestampMark>,
+        after: &TapeReader<'_>,
         batch: &mut bridge::NativeBatch,
         state: &mut TapeEncoding<'_>,
     ) {
         if self.timing.is_err() || state.refused.is_some() {
             return;
         }
-        for mark in marks {
+        for mark in after.marks_ahead() {
             self.mark(batch, state, mark);
             state.marks_ahead += 1;
         }

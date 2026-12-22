@@ -334,6 +334,8 @@ pub struct PassRecorder<'d> {
     header: PassHeader<'static>,
     kind: PassKind,
     writes_readback: bool,
+    /// Whether a mark of timing was recorded.
+    timed: bool,
     names_upload_ring: bool,
     /// The sorts its commands serve, and the sorts of the cuts no command of their sort follows
     /// yet (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1 (a)).
@@ -422,6 +424,7 @@ impl<'d> PassRecorder<'d> {
             },
             kind,
             writes_readback: false,
+            timed: false,
             names_upload_ring: false,
             serves: PassKinds::NONE,
             owes: PassKinds::NONE,
@@ -1107,6 +1110,7 @@ impl<'d> PassRecorder<'d> {
         let depth = self.timing_depth;
         self.timing_depth = depth.saturating_add(1);
         if self.timing.keeps(depth) {
+            self.timed = true;
             self.command(Opcode::BeginTiming, 1, |sink| sink.word(label.0.raw()));
         }
     }
@@ -1171,6 +1175,7 @@ impl<'d> PassRecorder<'d> {
                 header: self.header,
                 kind: self.kind,
                 writes_readback: self.writes_readback,
+                timed: self.timed,
                 names_upload_ring: self.names_upload_ring,
                 serves: self.serves,
                 owes: self.owes,
@@ -1289,6 +1294,8 @@ pub(crate) struct TapeShape {
     pub(crate) kind: PassKind,
     /// Whether it writes a case of a ring of reading back.
     pub(crate) writes_readback: bool,
+    /// Whether it records a mark of timing.
+    pub(crate) timed: bool,
     /// Whether it names the buffer of the upload ring.
     pub(crate) names_upload_ring: bool,
     /// The sorts its commands serve, noted at `finish` (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
@@ -1511,12 +1518,14 @@ impl TapeReader<'_> {
     /// The marks of timing among the commands left before their first draw, in their order, read
     /// without moving this reader: written before a render pass opens, they time its draws, and
     /// whole the pass of a range that holds them. Without a draw, those before the first end of a
-    /// range: the range still times what the pass does, its clears.
+    /// range: the range still times what the pass does, its clears. Nothing is read in a tape that
+    /// begins no range.
     pub fn marks_ahead(&self) -> impl Iterator<Item = TimestampMark> {
-        let drawn = self.clone().any(|(opcode, words)| draws(opcode, words));
+        let timed = self.tape.shape.timed;
+        let drawn = timed && self.clone().any(|(opcode, words)| draws(opcode, words));
         self.clone()
             .take_while(move |(opcode, words)| {
-                !draws(*opcode, *words) && (drawn || *opcode != Opcode::EndTiming)
+                timed && !draws(*opcode, *words) && (drawn || *opcode != Opcode::EndTiming)
             })
             .filter_map(|(opcode, mut words)| match opcode {
                 Opcode::BeginTiming => {
