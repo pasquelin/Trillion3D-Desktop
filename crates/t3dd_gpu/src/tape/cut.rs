@@ -472,6 +472,21 @@ pub fn draws(opcode: Opcode, words: CommandWords<'_>) -> bool {
     opcode.draws() && command_kinds(opcode, words).0.contains(PassKinds::RENDER)
 }
 
+/// Whether a command `opcode` that serves `serves` ends the border of its tape: the cuts before it
+/// order the whole pass, those after it do not. The opening of a render pass ends none, even when
+/// it clears; a `Cuts` serves nothing.
+#[inline]
+pub(crate) fn ends_border(opcode: Opcode, serves: PassKinds) -> bool {
+    opcode != Opcode::BeginRender && serves != PassKinds::NONE
+}
+
+impl SyncCut {
+    /// Whether it changes what a texture holds, its layout or its content, whatever it orders.
+    pub(crate) const fn changes_texture(&self) -> bool {
+        matches!(self, Self::Layout { .. } | Self::Discard { .. })
+    }
+}
+
 impl RenderCuts {
     /// Fixed (format): the stages that reach the attachments alone, in the order of the draws.
     const ATTACHMENTS: StageMask = StageMask::COLOR_OUTPUT.with(StageMask::DEPTH);
@@ -543,7 +558,7 @@ impl PassRecorder<'_> {
     /// the draws that follow may end the pass and open it again ([`RenderCuts`]), which costs the
     /// store and the load of its targets on a card by tiles.
     pub fn cuts(&mut self, cuts: &[SyncCut]) {
-        self.note_cuts_inside(cuts);
+        self.note_cuts(cuts);
         let limit = self.command_words_limit();
         let mut rest = cuts;
         while !rest.is_empty() {
