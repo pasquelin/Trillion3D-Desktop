@@ -951,6 +951,65 @@ fn sleep_met_at(point: SleepPoint, within: Within, listed: bool) -> Outcome {
     Ok(())
 }
 
+/// The rounds of the sleeps and boundaries left to threads of their own, and in each round the
+/// sleepers of a track and how often each falls asleep.
+const THREAD_ROUNDS: usize = 25;
+const THREAD_SLEEPERS: usize = 8;
+const THREAD_SLEEPS: usize = 32;
+
+/// The sleeps of two tracks on threads of their own while both tracks step: once they are made, a
+/// single boundary more has woken every sleeper. What no meeting placed by a test shows: the orders
+/// of memory between real threads. No thread waits for its turn: a track steps until its sleeps are
+/// made, and no longer.
+#[test]
+fn sleeps_on_threads_beside_two_tracks_stepping_all_wake() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut source = interface();
+    let mut sides = Vec::new();
+    for id in [TrackId::MAIN, TrackId::from_raw(1)] {
+        let mut jobs = Vec::new();
+        for _ in 0..THREAD_SLEEPERS {
+            jobs.push(paused_job(&registry, &runner, &mut source)?);
+        }
+        sides.push((id, Track::open(&registry, id)?, jobs));
+    }
+    for round in 0..THREAD_ROUNDS {
+        std::thread::scope(|scope| {
+            for (id, track, jobs) in &mut sides {
+                let (registry, id, jobs) = (&registry, *id, &*jobs);
+                let due = TickIndex(track.tick);
+                let sleeps = scope.spawn(move || {
+                    for _ in 0..THREAD_SLEEPS {
+                        for &job in jobs {
+                            let _woken_before = registry.jobs.take_wake(job);
+                            // Until a step never reached first: a boundary that kept it would
+                            // lose the sleep that follows.
+                            registry.sleep_until(job, id, TickIndex(u64::MAX - 1));
+                            registry.sleep_until(job, id, due);
+                        }
+                    }
+                });
+                scope.spawn(move || {
+                    while !sleeps.is_finished() {
+                        track.step(registry);
+                    }
+                });
+            }
+        });
+        for (id, track, jobs) in &mut sides {
+            track.step(&registry);
+            for (rank, &job) in jobs.iter().enumerate() {
+                assert!(
+                    registry.jobs.take_wake(job),
+                    "the sleeper {rank} of {id:?} not woken, round {round}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The rounds each sleeper sleeps in the load test.
 const LOAD_ROUNDS: usize = 2000;
 
@@ -1095,7 +1154,8 @@ impl Drop for EndOnPanic<'_> {
 
 /// Sleepers of two tracks, one per thread of the machine but those of the tracks, each sleep once
 /// a round while both tracks step at once: every one is woken by the boundary of its step, every
-/// round. What no meeting placed by a test shows: the orders of memory between real threads.
+/// round. The long run of `sleeps_on_threads_beside_two_tracks_stepping_all_wake`, every thread of
+/// the machine taken.
 #[test]
 #[ignore = "under load, run at rest by name: cargo test -p t3dd_command -- --ignored \
             sleepers_of_two_tracks_stepping_at_once_all_wake_under_load"]
