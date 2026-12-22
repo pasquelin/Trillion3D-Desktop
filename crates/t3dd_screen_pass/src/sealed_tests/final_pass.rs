@@ -9,9 +9,10 @@ use t3dd_math::color::TransferMath as _;
 use t3dd_present::FinalProfile;
 
 use super::{Card, Picture, colors_of_bgra8, colors_of_half, pushed};
-use crate::reference::written;
+use crate::pass::{SourceSpace, push_of};
+use crate::reference::{read, written};
 use crate::shaders::generated::FinalPassPush;
-use crate::shaders::{FLAG_DITHER, FLAG_NEUTRAL_CURVE};
+use crate::shaders::{FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE};
 
 /// Fixed (standard): one step of an output of 8 bits.
 const STEP: f32 = 1.0 / 255.0;
@@ -80,6 +81,53 @@ fn final_pass_on_copy_writes_the_final_image() {
     );
     let seen = colors_of_bgra8(&bytes);
     same_as_the_processor(FinalProfile::Sdr, &push, &picture, &seen, STEP + ROUNDING);
+}
+
+/// `a_stretched_source_fills_the_output_on_the_card`: a source smaller than the output, then larger,
+/// then the part drawn of a texture whose rest holds a light no pixel may show, each read by the
+/// sampler of the module: every pixel is, to one step, the mix of texels the processor computes.
+/// Faults to be seen: the sampler left at the nearest texel; the scale fixed at 1; the read not kept
+/// half a texel inside the part drawn.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_stretched_source_fills_the_output_on_the_card() {
+    /// Fixed (test): the light around the part drawn.
+    const NOT_DRAWN: f32 = 64.0;
+    let Some(card) = Card::open() else {
+        return;
+    };
+    let space = SourceSpace::of(ColorSpace::LinearSrgb)
+        .unwrap_or_else(|error| panic!("a linear space: {error}"));
+    // The size of the texture, the part drawn, the output: each stretch a power of two, so that the
+    // weights of the filter are exact on a card that rounds them.
+    for (texture, part, output) in [
+        ([8, 4], [8, 4], [64, 32]),
+        ([32, 16], [32, 16], [16, 8]),
+        ([8, 8], [6, 5], [48, 40]),
+    ] {
+        let picture = Picture::of(texture, |[x, y]| {
+            if x < part[0] && y < part[1] {
+                // Neighbours far apart, in numbers a half float holds.
+                [(x * 5 + y * 3) % 8, (x * 3 + y * 7) % 8, (x + y) % 2 * 8]
+                    .map(|light| light as f32 / 8.0)
+            } else {
+                [NOT_DRAWN; AXES]
+            }
+        });
+        let push = push_of(&space, FLAG_NEUTRAL_CURVE | FLAG_DITHER, part, output);
+        assert_eq!(push.flags & FLAG_EXACT_READ, 0, "a stretched read");
+        let drawn = (FinalProfile::Sdr, TextureFormat::Bgra8Unorm);
+        let seen = colors_of_bgra8(&card.drawn(drawn, push, &picture, output));
+        // The stretch the picture must have, not the one the pass gave the card.
+        let stretched = FinalPassPush {
+            source_scale: core::array::from_fn(|axis| part[axis] as f32 / output[axis] as f32),
+            ..push
+        };
+        let wanted = Picture::of(output, |pixel| {
+            read(&stretched, (picture.size, &picture.colors), pixel)
+        });
+        same_as_the_processor(FinalProfile::Sdr, &push, &wanted, &seen, STEP + ROUNDING);
+    }
 }
 
 /// `every_transfer_matches_the_curves_of_the_engine`: the four programs, off screen in half floats, each

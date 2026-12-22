@@ -29,7 +29,8 @@ entries = [
 ]
 targets = { colors = ["rgba8_unorm"] }
 
-# The four profiles, tried off screen. No profile stands for another: the axis changes the interface,
+# The four profiles, tried off screen: no window takes a half float target, so that no shipped game
+# creates them. No profile stands for another: the axis changes the interface,
 # so that the build adds no program with branches.
 [[recipe]]
 name = "screen_pass.final_rgba16f"
@@ -39,5 +40,6 @@ entries = [
     { stage = "vertex", source = "final_pass.slang", name = "final_vertex" },
     { stage = "fragment", source = "final_pass.slang", name = "final_fragment" },
 ]
+development_only = true
 axes = [{ name = "profile", values = 4, changes_interface = true }]
 targets = { colors = ["rgba16_float"] }

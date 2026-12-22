@@ -350,6 +350,12 @@ Every word the window shows is in one table (`src/labels.rs`), in the fifteen la
 editor; `--language` chooses one, by default the language of the system. The words are those of
 the web editor; the names of the code are ours.
 
+The letters come from the fonts of the system. When none of the fonts asked has a letter, a box
+is drawn in its place, and the text says it on the error output, once for each writing: the writing
+that lacks, the letter, and what to install. A Linux with no font added often lacks Hindi, Japanese,
+Korean and Chinese; install a font that has them with the package manager, then open the program
+again.
+
 ## What is of the engine, what is not
 
 Of the engine: the window library the design chose (`winit`), the maths of the view (`t3dd_math`),

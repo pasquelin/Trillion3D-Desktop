@@ -140,12 +140,16 @@ device.destroy(DeviceObject::Sampler(sampler))?;
 | `magnify`, `minify`, `between_levels` | `Nearest`, `Linear` | `Nearest` |
 | `address_u`, `address_v`, `address_w` | `Clamp`, `Repeat`, `Mirror` | `Clamp` |
 
-- Make a sampler outside an image, once, and keep it. The making allocates.
-- Two equal descriptions make two samplers. Each has its own index and its own life.
-- `destroy` may be called while the card still reads the sampler. Its index stays taken until the
-  card is past every batch that may read it.
-- A sampler made past `gpu.table.sampler_slots` is refused with `gpu.table_full`. The table never
-  grows while the device is open. By default, it has as many places as the device allows.
+- Make a sampler outside an image, once, and keep it. The making of a new description allocates.
+- Two equal descriptions share one sampler: the second request returns the same `SamplerId`, and
+  takes no place in the table and no memory.
+- Call `destroy` once for each request. The sampler stays until the last of them. One `destroy` too
+  many takes the sampler away from another owner.
+- `destroy` may be called while the card still reads the sampler. After the last use, its index
+  stays taken until the card is past every batch that may read it.
+- A new description past `gpu.table.sampler_slots` is refused with `gpu.table_full`. The table never
+  grows while the device is open. By default, it has as many places as the device allows, up to
+  `gpu.table.sampler_slots_ceiling`.
 - A shader that reads an index no sampler holds reads the neutral sampler: nearest, clamped.
 
 ## The indirect draw of one draw
@@ -230,7 +234,8 @@ realization says `skipped:`.
 | Setting | What it does |
 |---------|--------------|
 | `gpu.objects.max_pipelines` | the pipelines a device holds at once; read when the device opens |
-| `gpu.table.sampler_slots` | the samplers a device holds at once; read when the device opens |
+| `gpu.table.sampler_slots` | the different samplers a device holds at once; read when the device opens |
+| `gpu.table.sampler_slots_ceiling` | the most places the table takes when `gpu.table.sampler_slots` is empty; read when the device opens |
 | `gpu.validate.declared_accesses` | the check of the declared accesses; takes effect at the reload of the module |
 | `gpu.validate.declared_per_pass` | the accesses per pass that size the declared entry of a list: `gpu.tape.tapes_per_image` times this is the place its passes share, and the room of each batch; only a pass past the whole place is skipped, each command counted `gpu.table_full` |
 
