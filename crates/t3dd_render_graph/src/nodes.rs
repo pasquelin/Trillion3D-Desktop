@@ -916,6 +916,8 @@ impl OutputImage {
         if device.claim_image_cases(region).is_err() {
             return unclaim();
         }
+        self.region.store(region, Ordering::Release);
+        let _held = RegionOfAPanic(self);
         // The head of the image: the slice of its image blocks, taken from the upload ring of its
         // region, each block written by its author or by the lock of the owner: nothing written
         // here. A slice no shader reads yet (the views of the ring not written) loses the image, as a
@@ -956,7 +958,6 @@ impl OutputImage {
         let asked = self.extent.read();
         let extent = [asked[0].min(capacity[0]), asked[1].min(capacity[1])];
         self.image.store(number, Ordering::Release);
-        self.region.store(region, Ordering::Release);
         self.real_extent
             .store(t3dd_base::word_of_pair(extent), Ordering::Release);
         let facts = self.facts();
@@ -1258,6 +1259,7 @@ impl OutputImage {
     /// the graph.
     pub(crate) fn gather(&self) -> ExclusiveOutcome {
         let watch = t3dd_base::ThreadStopwatch::start();
+        let _held = RegionOfAPanic(self);
         self.with_state(|state| {
             let outcome = self.gather_with(state);
             if outcome == ExclusiveOutcome::Continue {
@@ -1562,6 +1564,18 @@ impl OutputImage {
             {
                 self.takes_over.fetch_sub(1, Ordering::Relaxed);
             }
+        }
+    }
+}
+
+/// The region of the upload ring an image claimed, given back when a panic of the node that holds
+/// this goes on past it: its image is lost, and nothing of it leaves.
+struct RegionOfAPanic<'a>(&'a OutputImage);
+
+impl Drop for RegionOfAPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.give_region_back();
         }
     }
 }

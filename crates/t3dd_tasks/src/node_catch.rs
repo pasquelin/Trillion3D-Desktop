@@ -53,8 +53,9 @@ impl NodeCatch {
         self.state.store(next, Ordering::Relaxed);
     }
 
-    /// Whether a part of the node panicked in this run: the others have nothing left to do.
-    pub fn panicked(&self) -> bool {
+    /// For the tests: whether a part of the node panicked in this run.
+    #[cfg(test)]
+    fn panicked(&self) -> bool {
         self.state.load(Ordering::Relaxed) == NOW
     }
 

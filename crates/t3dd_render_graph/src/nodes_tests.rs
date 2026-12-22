@@ -1875,6 +1875,10 @@ fn a_panic_of_a_pass_loses_its_images_alone() {
             for lost in 1..=3 {
                 assert_eq!(run(), Some(loss), "{at:?}");
                 assert_eq!(outcome.lost_images(), lost, "{at:?}");
+                assert!(
+                    !device.upload_ring().held_by_an_image(),
+                    "{at:?}: its region"
+                );
             }
             panics.store(PanicsAt::Nowhere as u8, Ordering::Relaxed);
             for _ in 0..4 {

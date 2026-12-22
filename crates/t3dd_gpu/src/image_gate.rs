@@ -952,70 +952,103 @@ impl LendTapesTask {
     }
 }
 
-/// A node of the card, by its name, whose panics end in the fault `gpu.node_panicked`: the image is
-/// lost and its run fails, which its stage counts; let out of the node, a panic would suspend it for
-/// good (`NodeCatch`), and every image after would go on without it: no encoding, or a
-/// submission that never comes, the end of an image before read for theirs.
+/// A node of the card, by its name, on the device of its `ImageAccess`, whose panics end in the
+/// fault `gpu.node_panicked`: the image is lost and its run fails, which its stage counts; let out
+/// of the node, a panic would suspend it for good (`NodeCatch`), and every image after would go on
+/// without it: no encoding, or a submission that never comes, the end of an image before read for
+/// theirs.
 ///
 /// What the image held is found again by the next one: its list lent (`take_for_new_image`), its
-/// batches in their cases (the plan of the encoding), its lists filled (the submission).
+/// batches in their cases (the plan of the encoding), its lists filled (the submission). Its region
+/// of the upload ring is given back at once: held, it would keep the ring from ever changing.
 #[derive(Debug)]
 pub(crate) struct CardNode {
     name: &'static str,
     panics: NodeCatch,
+    pub(crate) access: ImageAccess,
 }
 
 impl CardNode {
-    /// The node `name`, as the journal says it.
-    pub(crate) const fn new(name: &'static str) -> Self {
+    /// The node `name`, as the journal says it, on the device of `access`.
+    pub(crate) fn new(name: &'static str, access: &ImageAccess) -> Self {
         Self {
             name,
             panics: NodeCatch::new(),
+            access: access.clone(),
         }
     }
 
-    /// The fault of a panic of the node.
-    const FAULT: TaskFault = TaskFault {
-        code: codes::NODE_PANICKED,
-    };
-
     /// Runs `body`, the whole work of an exclusive node.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.node_panicked` for a panic of `body`, the region of the image given back.
     pub(crate) fn exclusive(
         &self,
         body: &mut dyn FnMut() -> ExclusiveOutcome,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let mut outcome = ExclusiveOutcome::Continue;
-        self.panics.once(
-            Self::FAULT.code,
-            format_args!("the {} of an image", self.name),
-            &mut || outcome = body(),
-        )?;
-        Ok(outcome)
+        self.panics.begin();
+        match self.caught(&mut || outcome = body()) {
+            Ok(()) => Ok(outcome),
+            Err(_) => Err(self.lose()),
+        }
     }
 
-    /// Runs `body`, which plans the blocks of a parallel node: a plan cannot fail its run, so a
-    /// panic of it plans one block, which does (`part`).
-    pub(crate) fn plan(&self, body: &mut dyn FnMut() -> u32) -> u32 {
+    /// Runs `body`, the plan of a parallel node, which starts the image: its panic plans nothing,
+    /// and is said by the submission, as one of a part (`part`).
+    pub(crate) fn plan(&self, body: &mut dyn FnMut(&GpuDevice) -> u32) -> u32 {
         self.panics.begin();
-        let mut blocks = 1;
-        // Its fault is said by the block planned in its place.
-        let _ = self.caught(&mut || blocks = body());
+        let Some(device) = self.access.enter() else {
+            return 0;
+        };
+        device.image.panicked.store(false, Ordering::Relaxed);
+        let mut blocks = 0;
+        if self.caught(&mut || blocks = body(&device)).is_err() {
+            device.image.panicked.store(true, Ordering::Relaxed);
+            return 0;
+        }
         blocks
     }
 
-    /// Runs `body`, the blocks a worker took of a parallel node; nothing once its plan or another
-    /// worker panicked in this image, which is lost.
-    pub(crate) fn part(&self, body: &mut dyn FnMut()) -> Result<(), TaskFault> {
-        if self.panics.panicked() {
-            return Err(Self::FAULT);
+    /// Runs `body`, the blocks a worker took of a parallel node; nothing once another worker
+    /// panicked in this image, which is lost. The submission says it (`lost_before`): it alone runs
+    /// once every worker is done with the region of the image.
+    pub(crate) fn part(&self, body: &mut dyn FnMut(&GpuDevice)) {
+        let Some(device) = self.access.enter() else {
+            return;
+        };
+        // Relaxed: the graph orders the submission, its reader, after every part.
+        let panicked = &device.image.panicked;
+        if !panicked.load(Ordering::Relaxed) && self.caught(&mut || body(&device)).is_err() {
+            panicked.store(true, Ordering::Relaxed);
         }
-        self.caught(body)
     }
 
-    /// Runs `body`, a part of a parallel node.
+    /// For the submission, the node after the encoding: the fault of an image whose encoding
+    /// panicked, its region given back.
+    pub(crate) fn lost_before(&self) -> Result<(), TaskFault> {
+        let panicked = self
+            .access
+            .enter()
+            .is_some_and(|device| device.image.panicked.swap(false, Ordering::Relaxed));
+        if panicked { Err(self.lose()) } else { Ok(()) }
+    }
+
+    /// The fault of the image, its region given back.
+    fn lose(&self) -> TaskFault {
+        if let Some(device) = self.access.enter() {
+            device.abandon_image_region();
+        }
+        TaskFault {
+            code: codes::NODE_PANICKED,
+        }
+    }
+
+    /// Runs `body`, a part of the node.
     fn caught(&self, body: &mut dyn FnMut()) -> Result<(), TaskFault> {
         self.panics.caught(
-            Self::FAULT.code,
+            codes::NODE_PANICKED,
             format_args!("the {} of an image", self.name),
             body,
         )
@@ -1070,7 +1103,6 @@ impl GpuDevice {
 #[derive(Debug)]
 struct TapesNode {
     card: CardNode,
-    access: ImageAccess,
     slot: ImageTapesSlot,
 }
 
@@ -1078,8 +1110,7 @@ impl TapesNode {
     /// The node `name` of the output of `slot`, on the device of `access`.
     fn new(name: &'static str, access: &ImageAccess, slot: &ImageTapesSlot) -> Self {
         Self {
-            card: CardNode::new(name),
-            access: access.clone(),
+            card: CardNode::new(name, access),
             slot: slot.clone(),
         }
     }
@@ -1088,7 +1119,7 @@ impl TapesNode {
     /// case then says (`DeviceEnded`): the image ends there.
     fn enter(&self) -> Option<(&Arc<SlotShared>, ImageUse<'_>)> {
         let case = &self.slot.shared;
-        match self.access.enter() {
+        match self.card.access.enter() {
             Some(device) => Some((case, device)),
             None => {
                 case.say(ImageTapesOutcome::DeviceEnded);
@@ -1128,6 +1159,7 @@ impl TapesNode {
             Err(tapes) => {
                 case.give_back(tapes);
                 self.node
+                    .card
                     .access
                     .gate()
                     .lends_refused

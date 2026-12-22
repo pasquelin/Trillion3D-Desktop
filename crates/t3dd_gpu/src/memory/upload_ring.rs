@@ -1069,6 +1069,13 @@ impl UploadRing {
         })
     }
 
+    /// For the tests: whether an image holds its region, which keeps the ring from changing.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn held_by_an_image(&self) -> bool {
+        let mut images = self.regions.iter().take(widen(self.images));
+        images.any(|held| state_of(held.state.load(Ordering::Acquire)) == TAKEN)
+    }
+
     /// Opens again the regions a change set aside, the ring not switched: still open in the
     /// realization, nothing taken from them. At the service point, by one thread.
     fn put_back_unused(&self) {

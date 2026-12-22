@@ -173,6 +173,10 @@ An image holds the change from the claim of its region until its submission. A r
 image does not: it opens again in the new buffer. An image that starts at the very moment of the change
 can be refused whole, before it records (`gpu.usage_mismatch`); the next one goes.
 
+A node of the card that panics, at the encoding or at the submission, loses its image alone. The run
+of the image fails with `gpu.node_panicked`, the journal gives the text of the panic, the region of the
+image is given back, and the next image goes.
+
 See [The tapes of an image](gpu-tapes.md) for the reading of the ring by a shader.
 
 ## A resource made ready asks for an image

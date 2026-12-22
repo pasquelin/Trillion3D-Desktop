@@ -787,6 +787,9 @@ pub(crate) struct ImageWork {
     /// native queue, folded before the choice of the forms: one byte per place of a list of
     /// tapes, reserved at the opening, read again by the marks.
     tape_owed: Box<[AtomicU8]>,
+    /// Whether the encoding of the image in progress panicked: written by its plan and its parts,
+    /// said by the submission (`CardNode::lost_before`), which the graph orders after.
+    pub(crate) panicked: AtomicBool,
     /// The panics the tests ask of the nodes of the card.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) asked_panics: AskedPanics,
@@ -913,6 +916,7 @@ impl ImageWork {
             owed_read: core::array::from_fn(|_| AtomicU8::new(0)),
             owed_out: core::array::from_fn(|_| AtomicU8::new(0)),
             tape_owed: (0..tape_places).map(|_| AtomicU8::new(0)).collect(),
+            panicked: AtomicBool::new(false),
             #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
             asked_panics: AskedPanics::default(),
             #[cfg(test)]
@@ -2070,35 +2074,29 @@ fn share(
 #[derive(Debug)]
 pub struct NativeEncodeTask {
     card: CardNode,
-    access: ImageAccess,
 }
 
 impl NativeEncodeTask {
     /// The encoding node of the device of `access`, off the image.
     pub fn new(access: &ImageAccess) -> Self {
         Self {
-            card: CardNode::new("encoding"),
-            access: access.clone(),
+            card: CardNode::new("encoding", access),
         }
     }
 }
 
 impl FrameTask for NativeEncodeTask {
     fn plan(&self, input: &PlanInput) -> WorkPlan {
-        let blocks = self.card.plan(&mut || {
-            self.access
-                .enter()
-                .map_or(0, |device| device.image.plan(&device, input.participants))
-        });
+        let blocks = self
+            .card
+            .plan(&mut |device| device.image.plan(device, input.participants));
         WorkPlan { blocks, rows: None }
     }
 
     fn run(&self, ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
-        self.card.part(&mut || {
-            if let Some(device) = self.access.enter() {
-                device.image.encode_parts(&device, ctx, blocks.clone());
-            }
-        })
+        self.card
+            .part(&mut |device| device.image.encode_parts(device, ctx, blocks.clone()));
+        Ok(())
     }
 }
 

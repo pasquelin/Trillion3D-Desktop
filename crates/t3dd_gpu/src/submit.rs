@@ -97,21 +97,19 @@ use crate::watch::image_thread;
 #[derive(Debug)]
 pub struct SubmitTask {
     card: CardNode,
-    access: ImageAccess,
 }
 
 impl SubmitTask {
     /// The submission node of the device of `access`, off the image.
     pub fn new(access: &ImageAccess) -> Self {
         Self {
-            card: CardNode::new("submission"),
-            access: access.clone(),
+            card: CardNode::new("submission", access),
         }
     }
 
     /// Submits the image of `input`; one without a number outside an image of the conductor.
     fn submit(&self, input: &mut dyn RunInput) {
-        let Some(device) = self.access.enter() else {
+        let Some(device) = self.card.access.enter() else {
             return;
         };
         let Some(input) = input.as_any_mut().downcast_mut::<ImageInput>() else {
@@ -134,6 +132,7 @@ impl ExclusiveTask for SubmitTask {
         _ctx: &TaskContext<'_>,
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
+        self.card.lost_before()?;
         self.card.exclusive(&mut || {
             self.submit(input);
             ExclusiveOutcome::Continue
@@ -1064,6 +1063,23 @@ impl GpuDevice {
         let main = self.queues().native(QueueRole::Main);
         self.upload_ring()
             .seal_thrown(region, self.last_submitted(main));
+    }
+
+    /// Gives back the region of the image in progress, lost by a panic of a node of the card, no
+    /// recorder of it left. A list of it deposited on the main queue keeps it: its drainer seals it.
+    /// Nothing for a region sealed already.
+    pub(crate) fn abandon_image_region(&self) {
+        // Relaxed: written by `claim_image_cases` before the image, which the graph orders.
+        let region = self.image.region.load(Ordering::Relaxed);
+        let deposited = self
+            .background
+            .queue(self.queues().native(QueueRole::Main))
+            .and_then(|deposits| deposits.images.get(widen(region)))
+            // Acquire: as a claim reads it.
+            .is_some_and(|case| case.word.load(Ordering::Acquire) == PENDING);
+        if !deposited {
+            self.abandon_upload_region(region);
+        }
     }
 
     /// Seals the region of image `region` at `value` when `queue` is the main queue: the

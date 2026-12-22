@@ -1354,6 +1354,10 @@ fn a_panic_of_a_node_of_the_card_fails_its_image_alone() -> Outcome {
                 );
                 assert_eq!(device.panics_left_for_tests(step), 0, "{step:?}");
                 assert_eq!(slot.last_outcome(), ImageTapesOutcome::Lent, "{step:?}");
+                assert!(
+                    !device.upload_ring().held_by_an_image(),
+                    "{step:?}: its region"
+                );
             }
             let before = words(&device, x);
             for value in [2 + round, 20 + round] {

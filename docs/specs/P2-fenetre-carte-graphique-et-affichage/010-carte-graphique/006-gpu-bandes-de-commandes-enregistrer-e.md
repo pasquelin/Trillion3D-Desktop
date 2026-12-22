@@ -77,7 +77,9 @@ l'appel par lequel le nœud de l'image fait prendre ses réserves se tranchent a
 **Une panique d'un nœud de la carte** (précision du 2026-12-22, #111, écrite avec le code ; la
 conformité la relit). Le prêt, l'encodage, la soumission et la reprise arrêtent leur panique dans le
 nœud (`t3dd_tasks::NodeCatch`). Le tour de l'image échoue par `gpu.node_panicked` ; son étage compte
-la perte. Un plan ne peut pas échouer : sa panique prévoit un seul bloc, qui rend la faute. L'image
+la perte. L'encodage est parallèle : le nœud de la soumission dit sa faute, une fois tous les workers
+finis. La région de l'anneau d'envoi est rendue aussitôt, sauf si un dépôt de l'image la tient encore :
+tenue par une image perdue, elle empêcherait l'anneau de changer. L'image
 suivante retrouve tout : la liste prêtée, les lots dans leurs cases, les listes remplies, que le nœud
 jette. Les formes gardées déjà mises dans une liste ne sont jamais jetées deux fois.
 
