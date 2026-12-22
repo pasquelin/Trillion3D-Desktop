@@ -4741,7 +4741,7 @@ fn told(heard: &mut crate::test_support::Heard, registry: &Registry) -> Vec<u64>
 fn the_stop_cancels_the_jobs_left_and_is_woken_by_their_ends() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let wakes = count_service_wakes(&registry);
+    let _wakes = count_service_wakes(&registry);
     let mut heard = ends_heard(&registry)?;
     let paused = start(&registry)?;
     runner.run_once(&registry);
@@ -4753,10 +4753,12 @@ fn the_stop_cancels_the_jobs_left_and_is_woken_by_their_ends() -> Outcome {
     registry
         .global_wake_asked
         .store(false, core::sync::atomic::Ordering::SeqCst);
-    let before = wakes.load(core::sync::atomic::Ordering::SeqCst);
     while runner.run_once(&registry) > 0 {}
+    // The mark, not the count of the wakes: `job.finished` wakes too, but before its job is over.
     assert!(
-        wakes.load(core::sync::atomic::Ordering::SeqCst) > before,
+        registry
+            .global_wake_asked
+            .load(core::sync::atomic::Ordering::SeqCst),
         "the end of a job wakes the host that waits for it"
     );
     assert_eq!(registry.cancel_jobs_for_the_stop(), 0);
