@@ -135,7 +135,8 @@ fn a_batch_put_back_keeps_what_could_be_redone() -> Outcome {
             call_on_track(&registry, track, &mut source, CallRequest::json(name, args))
         };
         for value in [5, 7] {
-            let args = format!(r#"{{"document":"0v1","value":{value}}}"#);
+            // Each the end of its own gesture: two steps, not one that goes on.
+            let args = format!(r#"{{"document":"0v1","value":{value},"phase":"end"}}"#);
             play(&mut track, "demo.set_value", &args)?;
         }
         track.history.mark_saved(doc());
