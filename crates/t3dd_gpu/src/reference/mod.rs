@@ -77,7 +77,8 @@ impl GpuBackend for ReferenceBackend {
 /// it lists one simulated adapter (`REFERENCE_ADAPTER`) that runs on the processor, meets the
 /// floor, and carries every link of the column the platform takes (`ApiFamily::PLATFORM`).
 /// `gpu.adapter.allow_software` must be true for the rule of `auto` to choose it. A test that
-/// wants another column or another profile makes its `ReferenceBackend` itself.
+/// wants another column takes `reference_of`; another profile, it makes its `ReferenceBackend`
+/// itself.
 pub const REFERENCE_REALIZATION: Realization = Realization {
     backend: BackendChoice::Reference,
     make: make_reference,
@@ -102,11 +103,21 @@ fn adapter_name_refused(error: NameError) -> GpuError {
 /// Makes the backend of `REFERENCE_REALIZATION`. Off the frame, at the preparation of the
 /// module; it reads nothing of `_options`.
 fn make_reference(_options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    reference_of(ApiFamily::PLATFORM)
+}
+
+/// The reference backend, its one adapter carrying every link of `column`: what the layers above
+/// do for the API of another platform, layouts of images included, runs on every machine.
+///
+/// # Errors
+///
+/// `gpu.name_refused` when the table of interned names refuses the names of the adapter.
+pub fn reference_of(column: ApiFamily) -> Result<Box<dyn GpuBackend>, GpuError> {
     let adapter = simulated_adapter(
         REFERENCE_ADAPTER,
         AdapterKind::Software,
         FloorVerdict::Meets,
-        simulated_profile(ApiFamily::PLATFORM, ALL_LINKS),
+        simulated_profile(column, ALL_LINKS),
     )
     .map_err(adapter_name_refused)?;
     Ok(Box::new(ReferenceBackend::new(vec![adapter])))
