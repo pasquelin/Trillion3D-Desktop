@@ -9,12 +9,13 @@ use std::sync::Arc;
 use t3dd_base::{ModuleName, MonotonicClock};
 
 use super::GraphWork;
-use super::body::{NOT_TIMED, NodeTask, accept_signal, mark_as_range, withdraw_signal};
+use super::body::{GraphBody, NOT_TIMED, NodeTask, accept_signal, mark_as_range, withdraw_signal};
 use super::compile::{BoundGraph, CompiledGraph, compile};
 use super::error::GraphError;
 use super::run::{CompletionPort, MilestoneRef, NodeId, SuspendedSystem};
 use super::spec::{AccessSet, Determinism, GpuVariantId, GraphSpec, NodeOrigin};
-use super::table::{GraphSlot, PortId};
+use super::table::{GraphSlot, PortId, SlotState, SuspensionMark};
+use crate::diagnostics::HostWake;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload};
 use crate::participant::{
     NodeRank, Poster, Route, Scheduler, TaskContext, TaskError, post_ref, run_pooled,
@@ -403,7 +404,8 @@ impl Scheduler {
     }
 
     /// Resumes a system suspended after a panic: it runs again from the next step, unless it
-    /// is switched off, which a resume never undoes.
+    /// is switched off, which a resume never undoes. The host is woken (`HostWake::SystemResumed`):
+    /// a graph no run of which is due may owe that step.
     ///
     /// # Errors
     ///
@@ -417,10 +419,24 @@ impl Scheduler {
             .get(node.0 as usize)
             .ok_or(GraphError::UnknownGraph)?;
         if node_state.resume() {
+            state.suspensions_changed();
+            self.shared.signals.wake_host(HostWake::SystemResumed);
             Ok(())
         } else {
             Err(GraphError::SystemNotSuspended)
         }
+    }
+
+    /// Whether what is suspended in the slot of `mark` changed since it was read
+    /// (`TaskContext::suspensions`): a system suspended or resumed, or gone with its graph while
+    /// suspended. `false` for a slot given back. Two atomic loads.
+    #[inline]
+    pub fn suspensions_moved(&self, mark: SuspensionMark) -> bool {
+        self.shared
+            .graphs
+            .slot(mark.slot.index)
+            .map(|state| state.suspension_mark(mark.slot.index))
+            .is_some_and(|now| now.slot == mark.slot && now != mark)
     }
 
     /// Switches system `node` of the graph installed in `slot` off (`on` false) or on again
@@ -463,6 +479,8 @@ pub(crate) struct NodeOfTask<'t> {
     pub(crate) slot: u32,
     pub(crate) node: u32,
     pub(crate) units: &'t core::sync::atomic::AtomicU32,
+    pub(crate) body: &'t GraphBody,
+    pub(crate) state: &'t SlotState,
 }
 
 /// Posts a child of the node `ctx` runs (§3.7, nesting): counted in the node, which ends only
@@ -472,7 +490,10 @@ pub(crate) fn spawn_child(
     kind: &'static TaskKind,
     payload: TaskPayload,
 ) -> Result<(), TaskError> {
-    let Some(NodeOfTask { slot, node, units }) = ctx.node else {
+    let Some(NodeOfTask {
+        slot, node, units, ..
+    }) = ctx.node
+    else {
         return ctx.spawn_fixed(kind, payload, ctx.band);
     };
     let shared = ctx.shared;
