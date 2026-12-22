@@ -173,8 +173,9 @@ static DIRECTORY: [KnownModule; 0] = [];
 
 /// The sets of settings of the crates the facade does not link, passed by the editor
 /// (`HostLaunch::sets`): its own and the controls' (which it follows), the scene's (its documents,
-/// its loading, its edits), the server of MCP's (carried for its declarations alone: the
-/// editor does not run it yet); never those of the tool `t3dd_project`, which no host links
+/// its loading, its edits), the server of MCP's and those of the build of the shaders, which `t3dd`
+/// runs (carried for their declarations alone); never those of the tool `t3dd_project`, which no
+/// host links
 /// (`engine_settings::LEFT_OUT`). Made once per process: the facade takes a list that lives as
 /// long as it.
 pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
@@ -201,6 +202,7 @@ pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
             )
             .chain([t3dd_scene::settings::SceneEditSettings::DECL])
             .chain([t3dd_mcp::McpSettings::DECL])
+            .chain(t3dd_shader_build::settings::SETTING_SETS.iter().copied())
             .collect()
     })
 }

@@ -129,7 +129,8 @@ impl JobSlot {
     /// Forgets a wake that came before this step, the one every wake raises: written only
     /// when it is up. Who raises it: `take_up_woken`, before it looks for the task, for
     /// `wake_job_for_storage` (the service of storage) and for `wake_job` (the boundary of a
-    /// track that wakes its sleepers, the answers of a script, room made for an end), which
+    /// track that wakes its sleepers, the answers of a script, room made for an end, the owner
+    /// of a command whose job waits for a process), which
     /// raises `sleep_woken` first; who lowers it: only the holder of the task, here. Read up, it is lowered as before (a
     /// wake raised between the read and the write was forgotten as much by the write
     /// alone); read down, writing nothing is writing down at the read, and a wake raised
@@ -4378,9 +4379,11 @@ impl Registry {
         );
     }
 
-    /// Takes a parked job again: what it waited on came (a sleep due, an answer, room made).
-    /// `true` when it was parked.
-    pub(crate) fn wake_job(&self, id: JobId) -> bool {
+    /// Takes a parked job again: what it waited on came (a sleep due, an answer, room made, a
+    /// process a command launched that ended). `true` when it was parked. A wake that comes
+    /// while the job goes to sleep is never lost, and a job a person paused stays paused:
+    /// [`Registry::resume_job`] gives neither.
+    pub fn wake_job(&self, id: JobId) -> bool {
         self.jobs.slot(id).is_some_and(|slot| {
             // Before the flag every wake raises: a pass that forgets that flag, then reads
             // this one, never loses the wake of a sleep.

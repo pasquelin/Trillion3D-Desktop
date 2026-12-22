@@ -41,6 +41,9 @@ t3dd_process_transport = { path = "../t3dd_process_transport" }
 t3dd_project_settings = { path = "../t3dd_project_settings" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
+# The commands and the settings `shader_build.*`, which this tool serves, with the key of the
+# machine that seals a package.
+t3dd_shader_build = { path = "../t3dd_shader_build", features = ["signing"] }
 # The folder of the engine in the folders of the person (its cache, the announcements it reads).
 t3dd_user_folders = { path = "../t3dd_user_folders" }
 t3dd_utcp = { path = "../t3dd_utcp" }

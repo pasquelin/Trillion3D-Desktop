@@ -118,7 +118,15 @@ pub const CORE_DOMAINS: &[&str] = &[
 ];
 
 /// The domains of the `t3dd` tool, served outside any host.
-pub const TOOL_DOMAINS: &[&str] = &["project", "host", "mcp", "utcp", "http", "cli"];
+pub const TOOL_DOMAINS: &[&str] = &[
+    "project",
+    "host",
+    "mcp",
+    "utcp",
+    "http",
+    "cli",
+    "shader_build",
+];
 
 /// The domain of the repository's tooling (`cargo xtask`).
 pub const DEV_DOMAIN: &str = "dev";

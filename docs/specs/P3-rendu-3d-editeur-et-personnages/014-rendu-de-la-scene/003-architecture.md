@@ -488,10 +488,10 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     de 65 535 pas (§3.7), et un maillage qui s'étend à plus de 2³¹ − 1 pas de son origine (l'origine
     du paquet est sur 32 bits) ; essai `oversized_meshlet_is_split_or_its_grid_coarsened`.
 
-**R1.12** **La structure générée** : `src/shaders/generated.rs` est écrit à la main en attendant
-    `shader-build-L1` (sans `LAYOUT_HASH`, que le générateur calcule) ; l'essai
-    `meshlet_header_follows_its_slang_source` compare d'ici là les noms, l'ordre et les décalages des
-    champs avec la source ; `shared_structs_match_their_slang_source` reste en attente.
+**R1.12** **La structure générée** : `shader_build.bindings.generate` écrit `src/shaders/generated.rs`
+    depuis `shaders/manifest.toml` et `shaders/meshlet.slang` (spec 013, `shader-build-L1`), avec
+    `LAYOUT_HASH`. Personne ne la change à la main : `shared_structs_match_their_slang_source` et
+    `generated_files_follow_the_hash_of_their_sources` la comparent à sa source.
 
 **R1.13** **La conversion en demi-flottant vit dans `t3dd_math`** (DEC-072 : les maths viennent du socle,
     et de là seulement). Le lot l'écrivait une deuxième fois, après celle, privée, du moteur de
