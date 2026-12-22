@@ -51,7 +51,7 @@ use super::service::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
 use super::waiter_choice::WaitChange;
 use crate::cadence::DELAY_WINDOW;
-use crate::clock::{ClockMode, Due, LotPlan, StepMode};
+use crate::clock::{CatchupLimits, ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::commands::{
     ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, StepSystems, TouchedMarks,
@@ -175,10 +175,10 @@ struct TrackEntry {
     variable_image: u64,
     blocked: Blocked,
     left_over_half: bool,
-    /// In lockstep, the raised `max_pending_ticks` and the ring reserved for it when a stage
-    /// was added, off the steady state: it takes the place of the ring once every slot of
-    /// that one is home.
-    pending_raise: Option<(u32, FrameRing)>,
+    /// The bounds of catching up that wait for a ring, and the ring reserved for their
+    /// `max_pending_ticks`, raised by lockstep when a stage was added or read from the settings
+    /// of the track: they take their place together once every slot of the ring is home.
+    pending_raise: Option<(CatchupLimits, FrameRing)>,
     /// The rings it replaced, the one it ran and the one reserved that waited, kept until the
     /// next reload of its clock or the next change off the frame drops them. Its room, the rings
     /// one reload retires, is reserved when the track is added: never grown in a cycle.
@@ -4362,24 +4362,25 @@ impl FrameConductor {
                 mark_clock_fresh(entry, &mut self.clock_fresh);
             }
             // The steps pending it will run: those of a ring that waits, when one does.
-            let running = track.clock.limits().max_pending_ticks;
-            let pending = entry
+            let running = track.clock.limits();
+            let mut limits = entry
                 .pending_raise
                 .as_ref()
-                .map_or(running, |(raised, _)| *raised);
-            if substeps <= pending {
+                .map_or(running, |(waiting, _)| *waiting);
+            if substeps <= limits.max_pending_ticks {
                 continue;
             }
             let raised = usize::try_from(substeps).unwrap_or(usize::MAX);
             // A ring that lives has its slots checked: the same count is never refused.
             let ring = FrameRing::new(id, entry.ring.slots(), raised, order)?;
-            if let Some((_, replaced)) = entry.pending_raise.replace((substeps, ring)) {
+            limits.max_pending_ticks = substeps;
+            if let Some((_, replaced)) = entry.pending_raise.replace((limits, ring)) {
                 entry.old_rings.push(replaced);
             }
             let placed = take_raised_ring(track, entry);
             // Replaced here, off the frame: the old rings go at once.
             entry.old_rings.clear();
-            journal_raise(running, substeps, placed);
+            journal_raise(running.max_pending_ticks, substeps, placed);
             if placed && entry.clock_reload.is_none() {
                 say_reloaded(id, entry, &mut self.reloaded);
             }
@@ -6707,7 +6708,7 @@ impl FrameConductor {
         }
         entry.clock_reload = None;
         status.events.clock_reloads += 1;
-        let mut limits = reload.limits;
+        let limits = reload.limits;
         let running = sim.clock.limits().max_pending_ticks;
         let wanted = reload.limits.max_pending_ticks;
         let replaced = match ring {
@@ -6719,7 +6720,7 @@ impl FrameConductor {
                 if ring.order() != order {
                     ring.reorder(order, &[]);
                 }
-                entry.pending_raise.replace((wanted, ring))
+                entry.pending_raise.replace((limits, ring))
             }
             // The steps pending the ring runs: a ring that waited is no longer wanted.
             None if wanted == running => entry.pending_raise.take(),
@@ -6729,11 +6730,17 @@ impl FrameConductor {
         if let Some((_, replaced)) = replaced {
             entry.old_rings.push(replaced);
         }
-        if entry.pending_raise.is_some() {
-            // The steps pending stay those the ring before holds until it is replaced.
-            limits.max_pending_ticks = running;
+        match entry.pending_raise.as_mut() {
+            // The bounds stay those of the ring before until it is replaced; the ones wanted
+            // wait with the ring reserved, for the steps pending it holds.
+            Some((waiting, _)) => {
+                *waiting = CatchupLimits {
+                    max_pending_ticks: waiting.max_pending_ticks,
+                    ..limits
+                };
+            }
+            None => sim.clock.reload_limits(limits),
         }
-        sim.clock.reload_limits(limits);
         if reload.rate != sim.clock.rate() {
             // The rate changes: the first step not played is the first at the new rate, from a
             // new anchor; an asleep track leaves its sleep first.
@@ -9439,21 +9446,19 @@ fn journal_raise(asked: u32, raised: u32, now: bool) {
 }
 
 /// Gives `entry` the ring reserved for its new `max_pending_ticks` — raised by lockstep, or
-/// read from the settings of the track — and the clock that bound, once every slot of its ring
-/// is home; before, nothing. Whether it was put in place.
+/// read from the settings of the track — and the clock the bounds that waited with it, once every
+/// slot of its ring is home; before, nothing. Whether it was put in place.
 fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) -> bool {
     if entry.pending_raise.is_none() || entry.ring.free_slots() != entry.ring.slots() {
         return false;
     }
-    let Some((raised, mut ring)) = entry.pending_raise.take() else {
+    let Some((limits, mut ring)) = entry.pending_raise.take() else {
         return false;
     };
     // The boxes of the copies of the settings, and the stages passed with the copies they hold.
     ring.take_settings_from(&mut entry.ring);
     let replaced = core::mem::replace(&mut entry.ring, ring);
     entry.old_rings.push(replaced);
-    let mut limits = sim.clock.limits();
-    limits.max_pending_ticks = raised;
     sim.clock.reload_limits(limits);
     true
 }
@@ -9671,12 +9676,12 @@ fn follow_clock(
         sim.clock.set_speed(wanted.speed, now);
     }
     sim.clock.set_variable_bounds(wanted.variable);
-    // The steps pending the track will run: those of the ring reserved that waits to take the
-    // place of its ring, when one waits.
+    // The bounds the track will run: those that wait with the ring reserved to take the place of
+    // its ring, when one waits.
     let mut limits = sim.clock.limits();
     let running = limits.max_pending_ticks;
-    if let Some((raised, _)) = &entry.pending_raise {
-        limits.max_pending_ticks = *raised;
+    if let Some((waiting, _)) = &entry.pending_raise {
+        limits = *waiting;
     }
     let rate_moved = rate != sim.clock.rate();
     if wanted.limits == limits
