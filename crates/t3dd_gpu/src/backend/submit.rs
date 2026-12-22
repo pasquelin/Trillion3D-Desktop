@@ -149,8 +149,11 @@ pub struct DeclaredPass {
     pub queue: QueueRole,
     /// Its accesses, taken in order from `DeclaredView::uses`.
     pub accesses: u32,
-    /// Its cuts, taken in order from `DeclaredView::cuts`.
+    /// The cuts of its border, taken in order from `DeclaredView::cuts`.
     pub cuts: u32,
+    /// The cuts recorded after its commands that change what a texture holds, taken in order from
+    /// `DeclaredView::cuts` after those of its border.
+    pub changes: u32,
 }
 
 /// An access a pass declares, resolved: the handle, to name it and for the verifier; the word of
@@ -230,24 +233,34 @@ pub struct DeclaredView<'a> {
     pub passes: &'a [DeclaredPass],
     /// Their accesses, pass after pass.
     pub uses: &'a [DeclaredUse],
-    /// Their cuts at their borders, pass after pass.
+    /// Pass after pass, the cuts of its border, then those after its commands that change what a
+    /// texture holds.
     pub cuts: &'a [SyncCut],
     /// Its waits.
     pub waits: &'a [DeclaredWait],
 }
 
 impl<'a> DeclaredView<'a> {
-    /// Each pass, with its accesses and its cuts.
+    /// Each pass, with its accesses, the cuts of its border and its changes of textures after its
+    /// commands.
     pub fn each_pass(
         &self,
-    ) -> impl Iterator<Item = (DeclaredPass, &'a [DeclaredUse], &'a [SyncCut])> + 'a {
+    ) -> impl Iterator<
+        Item = (
+            DeclaredPass,
+            &'a [DeclaredUse],
+            &'a [SyncCut],
+            &'a [SyncCut],
+        ),
+    > + 'a {
         let (mut uses, mut cuts) = (self.uses, self.cuts);
         self.passes.iter().map(move |pass| {
             let (own_uses, rest) = uses.split_at(widen(pass.accesses).min(uses.len()));
             uses = rest;
             let (own_cuts, rest) = cuts.split_at(widen(pass.cuts).min(cuts.len()));
+            let (changes, rest) = rest.split_at(widen(pass.changes).min(rest.len()));
             cuts = rest;
-            (*pass, own_uses, own_cuts)
+            (*pass, own_uses, own_cuts, changes)
         })
     }
 
@@ -307,6 +320,7 @@ impl DeclaredEntry {
             queue,
             accesses: 0,
             cuts: 0,
+            changes: 0,
         });
         Ok(())
     }
@@ -328,12 +342,27 @@ impl DeclaredEntry {
         Ok(())
     }
 
-    /// Adds `cut` to the border of the pass opened last.
+    /// Adds `cut` to the border of the pass opened last, before any of its changes.
     ///
     /// # Errors
     ///
     /// `EntryFull` when its cuts are full, or no pass is open.
     pub(crate) fn add_cut(&mut self, cut: SyncCut) -> Result<(), EntryFull> {
+        self.push_cut(cut).map(|pass| pass.cuts += 1)
+    }
+
+    /// Adds `cut`, recorded after the commands of the pass opened last, to its changes of
+    /// textures: after the last cut of its border.
+    ///
+    /// # Errors
+    ///
+    /// As `add_cut`.
+    pub(crate) fn add_change(&mut self, cut: SyncCut) -> Result<(), EntryFull> {
+        self.push_cut(cut).map(|pass| pass.changes += 1)
+    }
+
+    /// Writes `cut` after the others: the pass opened last, which counts it.
+    fn push_cut(&mut self, cut: SyncCut) -> Result<&mut DeclaredPass, EntryFull> {
         let Some(pass) = self.passes.last_mut() else {
             return Err(EntryFull::Passes);
         };
@@ -341,8 +370,7 @@ impl DeclaredEntry {
             return Err(EntryFull::Cuts);
         }
         self.cuts.push(cut);
-        pass.cuts += 1;
-        Ok(())
+        Ok(pass)
     }
 
     /// Adds `wait`, once: a second wait of the same two queues keeps the higher value.

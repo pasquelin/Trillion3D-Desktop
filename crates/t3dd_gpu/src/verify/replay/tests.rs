@@ -435,6 +435,69 @@ fn verifier_refuses_a_wrong_layout_on_metal() {
     .unwrap_or_else(|error| panic!("the layout a list sent left: {error}"));
 }
 
+/// `the_layout_a_pass_leaves_is_the_one_the_next_finds`: a pass that gives its texture back in the
+/// layout its owner reads, by a cut after its commands, sent again and again as the render graph
+/// does at each image: every list goes, and no fault is said; one that enters from another layout
+/// is refused still. The same from the entry of a kept form. Fault: the cuts after the commands of
+/// a pass left out of its declared entry (the second list refused, and every one after it).
+#[test]
+fn the_layout_a_pass_leaves_is_the_one_the_next_finds() {
+    let device = tracked_device();
+    let scratch = buffer(&device);
+    let texture = device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let copied = |pass, from| {
+        let access = DeclaredAccess {
+            resource: DeviceObject::Texture(texture),
+            stages: StageMask::COPY,
+            accesses: AccessMask::COPY_WRITE,
+            writes: true,
+        };
+        let header = PassHeader {
+            accesses: &[access],
+            ..PassHeader::main(pass, PassRegion::image(0))
+        };
+        let layout = |from, to| SyncCut::Layout {
+            texture,
+            range: SubresourceRange::FIRST_LEVEL,
+            from,
+            to,
+        };
+        crate::encode::tests::copy_tape(&device, &header, |recorder| {
+            recorder.cuts(&[COPY_CUT, layout(from, Layout::CopyDestination)]);
+            recorder.fill_buffer(whole(scratch, 16), pass);
+            recorder.cuts(&[
+                COPY_CUT,
+                layout(Layout::CopyDestination, Layout::CopySource),
+            ]);
+        })
+    };
+    let first = copied(1, Layout::Undefined);
+    let next = copied(2, Layout::CopySource);
+    assert_eq!(next.changes(), 1, "the layout it leaves, noted");
+    let sent = |tape: &CommandTape, value| {
+        judge(
+            &device,
+            &list_of(&device, &[(tape, PassKinds::NONE)]),
+            Some(value),
+        )
+    };
+    assert_eq!(sent(&first, 1), Ok(()));
+    assert_eq!(sent(&next, 2), Ok(()));
+    let mut kept = BatchList::with_places(1, 0).declaring(PLACES);
+    kept.declared_mut()
+        .append(&crate::verify::entry::declared_entry_of(&next, &device))
+        .unwrap_or_else(|_| panic!("an entry of room"));
+    assert_eq!(judge(&device, &kept, Some(3)), Ok(()));
+    assert_eq!(sent(&next, 4), Ok(()));
+    assert_eq!(faults(&device), Vec::new());
+    assert_eq!(
+        sent(&copied(3, Layout::CopyDestination), 5),
+        Err(GpuError::LayoutMismatch { pass: 3, texture })
+    );
+}
+
 /// An entry whose accesses are full refuses: never a pass judged in part.
 #[test]
 fn declared_entry_full_refuses_its_image() {
@@ -456,7 +519,7 @@ fn declared_entry_full_refuses_its_image() {
     assert!(declared.is_err());
     assert_eq!(
         crate::verify::entry::declared_entry_places(&DeviceOptions::default())
-            .map(|places| places.cuts == places.uses + places.passes),
+            .map(|places| places.cuts == 2 * places.uses + places.passes),
         Ok(true)
     );
     assert_eq!(GpuError::QueueBusy.code(), codes::QUEUE_BUSY);
