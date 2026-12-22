@@ -408,3 +408,15 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    reprise à faire. La reprise ne tourne pas après une panique : elle ne lit donc jamais le résultat de l'image
    d'avant. `loss_code` rend le code de la passe ; pour un nœud, `frame.stage_failed` dit le code et le journal
    (canal `task`) dit le texte, une fois par série. Essai `a_panic_of_a_pass_loses_its_images_alone`
+
+**L'import posé par-dessus** (précision du 2026-12-22, pour le panneau de mesures, spec des mires §3.14).
+`PassSetBuilder::overlay_texture` nomme la cellule d'une texture qu'une contribution de rang plus bas dessine déjà.
+
+1. Les deux déclarations deviennent un seul import du graphe : le dernier de cette cellule déclaré avant. La passe posée
+   par-dessus suit donc ses écrivains, avec les bons changements de disposition. Sans ce lien, deux imports d'une même cellule
+   n'ont ni ordre ni barrière entre eux.
+2. Une passe qui écrit cet import ne dit jamais à elle seule que la texture porte une image : `holds_content` laisse le mot à la
+   passe d'avant. Une fenêtre vide avec un panneau reste une fenêtre vide.
+3. Une contribution qui n'emploie pas cette fonction compile comme avant.
+
+Essai `a_pass_laid_over_follows_the_writer_and_says_no_content`.
