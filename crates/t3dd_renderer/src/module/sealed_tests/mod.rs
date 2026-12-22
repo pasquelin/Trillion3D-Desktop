@@ -414,8 +414,8 @@ fn the_image_is_the_same_far_from_the_origin() {
 }
 
 /// Ten thousand kilometres from the origin of the world, where the camera and the objects say
-/// fractions of a millimetre, the place the card gives each object relative to the camera is that of
-/// the processor to the millimetre. Fault to see failing: the low part of a position forgotten.
+/// fractions of a millimetre, the place the card gives each object relative to the camera is that
+/// of the processor to the millimetre. Fault to see failing: the low part of a position forgotten.
 #[test]
 #[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
 fn relative_position_is_millimetric_at_1e7_m() {
@@ -458,9 +458,9 @@ fn relative_position_is_millimetric_at_1e7_m() {
     });
 }
 
-/// An object whose mesh is on its way to the card draws nothing and is counted; the one beside it is
-/// drawn, and both are once the mesh came. Fault to see failing: an object without its mesh kept by
-/// the elimination.
+/// An object whose mesh is on its way to the card draws nothing and is counted; the one beside it
+/// is drawn, and both are once the mesh came. Fault to see failing: an object without its mesh kept
+/// by the elimination.
 #[test]
 #[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
 fn mesh_pending_draws_nothing_and_counts() {
@@ -720,8 +720,8 @@ fn two_outputs_at_different_instants_each_show_their_own() {
 }
 
 /// More visible meshlets than the list holds: those over are counted, the point of service reads the
-/// count and says it once, and what is in the list is drawn. Fault to see failing: a meshlet written past the list;
-/// the count stopped at its room; the event sent at each image.
+/// count and says it once, and what is in the list is drawn. Fault to see failing: a meshlet
+/// written past the list; the count stopped at its room; the event sent at each image.
 #[test]
 #[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
 fn visible_overflow_is_counted_and_said() {

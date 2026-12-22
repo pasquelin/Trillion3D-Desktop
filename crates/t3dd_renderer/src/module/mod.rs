@@ -379,7 +379,8 @@ struct Running {
     builds: Builds,
     seen: Seen,
     sections_failed: u64,
-    /// The outputs of the device before, by what shows them, until those that replace them are there.
+    /// The outputs of the device before, by what shows them, until those that replace them are
+    /// there.
     former: Vec<(ShownBy, RenderOutputId)>,
     /// The number of the last image of the scenes that left.
     images: u64,
@@ -400,9 +401,9 @@ fn camera_place(world: &World, entity: EntityHandle) -> Option<CameraPlace> {
         .map(|placement| CameraPlace::from(&placement_record(0, &placement, tolerance)))
 }
 
-/// Takes from `former`, the outputs of the device before by what shows them, those `place_of` places
-/// again: `move_views` gives their views to the output of today. A window without an output yet
-/// waits; the output of one gone goes to `gone`.
+/// Takes from `former`, the outputs of the device before by what shows them, those `place_of`
+/// places again: `move_views` gives their views to the output of today. A window without an output
+/// yet waits; the output of one gone goes to `gone`.
 fn follow_former(
     former: &mut Vec<(ShownBy, RenderOutputId)>,
     place_of: &dyn Fn(ShownBy) -> Option<Option<RenderOutputId>>,
@@ -458,8 +459,9 @@ impl Served {
         }
     }
 
-    /// Follows the outputs of `present`, and those no window shows, as they are now. The views of one made again follow it; those
-    /// of a window gone are closed. Whether one is new, or made again: its heads are to be written.
+    /// Follows the outputs of `present`, and those no window shows, as they are now. The views of
+    /// one made again follow it; those of a window gone are closed. Whether one is new, or made
+    /// again: its heads are to be written.
     fn follow_outputs(
         &mut self,
         present: Option<&PresentShared>,

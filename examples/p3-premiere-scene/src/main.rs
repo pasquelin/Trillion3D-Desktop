@@ -25,8 +25,8 @@
 //!
 //! Without a window (`--set module.window.initial_state=off`), the device opens off screen
 //! (`gpu.headless = offscreen`, its default in development) and the scene is drawn in an output no
-//! surface shows, of `first_scene.offscreen_width` by `first_scene.offscreen_height` pixels: the way
-//! of a capture on a machine without a screen.
+//! surface shows, of `first_scene.offscreen_width` by `first_scene.offscreen_height` pixels: the
+//! way of a capture on a machine without a screen.
 //!
 //! The packages of shaders of `render` and of `screen_pass` are read from the folder
 //! `shader.package.dir` names, in the settings of the project alone. They are sealed by the key of
@@ -140,10 +140,10 @@ pub const LOOK_MOST_MS: u32 = 60_000;
 pub const CAPTURE_WAIT_LEAST_MS: u32 = 1_000;
 /// Setting bound (first_scene.capture_wait_ms): the most, an hour.
 pub const CAPTURE_WAIT_MOST_MS: u32 = 3_600_000;
-/// Setting bound (first_scene.offscreen_width, first_scene.offscreen_height): the least side.
+/// Setting bound (first_scene.offscreen_width): the least side, of the height too.
 pub const OFFSCREEN_LEAST_PX: u32 = 1;
-/// Setting bound (first_scene.offscreen_width, first_scene.offscreen_height): the largest side of a
-/// texture of the cards of today.
+/// Setting bound (first_scene.offscreen_width): the largest side of a texture of the cards of
+/// today, of the height too.
 pub const OFFSCREEN_MOST_PX: u32 = 16_384;
 /// Setting bound (first_scene.offscreen_image_ms): the least time between two images.
 pub const OFFSCREEN_IMAGE_LEAST_MS: u32 = 1;
@@ -646,7 +646,8 @@ impl Running {
         }
     }
 
-    /// The texture of the image of the view and the size drawn in it, once it holds the whole scene.
+    /// The texture of the image of the view and the size drawn in it, once it holds the whole
+    /// scene.
     fn whole_image(&self, world: &World) -> Option<(TextureId, [u32; EXTENT_AXES])> {
         let (view, _) = self.view?;
         let render = world.resource::<RenderModule>().ok()?;
@@ -704,9 +705,9 @@ impl Running {
         });
     }
 
-    /// Asks the file of the image of `texture`, drawn at `size`: the texture is larger, the margin past
-    /// the image holds nothing of the scene. What is left to wait for; nothing when it is refused, which is
-    /// said.
+    /// Asks the file of the image of `texture`, drawn at `size`: the texture is larger, the margin
+    /// past the image holds nothing of the scene. What is left to wait for; nothing when it is
+    /// refused, which is said.
     fn write(&self, texture: TextureId, [width, height]: [u32; EXTENT_AXES]) -> Option<Capture> {
         let raw = texture.raw();
         let args = export_args(

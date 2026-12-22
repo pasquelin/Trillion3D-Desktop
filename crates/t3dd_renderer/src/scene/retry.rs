@@ -63,8 +63,8 @@ impl Retry {
 mod tests {
     use super::*;
 
-    /// The waits are those of the settings: the first one, doubled each time up to the longest, which
-    /// is never under the first. Fault to see failing: the longest wait taken as it is given.
+    /// The waits are those of the settings: the first one, doubled each time up to the longest,
+    /// which is never under the first. Fault to see failing: the longest wait taken as it is given.
     #[test]
     fn the_settings_say_the_waits() {
         let lasts = |waits: RetryWaits| {

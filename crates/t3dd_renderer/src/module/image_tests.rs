@@ -846,8 +846,8 @@ fn one_moved_instance_among_100k_sends_one_record() {
     });
 }
 
-/// An output without a window has its passes before its stage, for the graph of that stage is made of
-/// them: the stage added, they stay. Fault to see failing: the output taken for another one, its
+/// An output without a window has its passes before its stage, for the graph of that stage is made
+/// of them: the stage added, they stay. Fault to see failing: the output taken for another one, its
 /// passes given again.
 #[test]
 fn a_stage_added_after_the_passes_keeps_them() {
@@ -865,8 +865,8 @@ fn a_stage_added_after_the_passes_keeps_them() {
 }
 
 /// The room of the visible list is the setting when there is one, that of the scene otherwise, and
-/// each of them is declared to the graph. Fault to see failing: the setting read at the birth of the
-/// scene only.
+/// each of them is declared to the graph. Fault to see failing: the setting read at the birth of
+/// the scene only.
 #[test]
 fn the_visible_capacity_follows_its_setting() {
     within_limit(|| {

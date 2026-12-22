@@ -510,7 +510,8 @@ fn scene_memory_is_its_arrays() {
 }
 
 /// Once warm, the model allocates nothing: instances added, changed, removed and moved, in the
-/// margin. The whole image is counted by `image_allocates_nothing_once_warm`. Fault to see failing: the list of the leaving instances without its room.
+/// margin. The whole image is counted by `image_allocates_nothing_once_warm`. Fault to see failing:
+/// the list of the leaving instances without its room.
 #[test]
 fn the_model_allocates_nothing_once_warm() {
     let mut scene = scene_with(4_000, 16);

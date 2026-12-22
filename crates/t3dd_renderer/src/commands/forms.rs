@@ -495,8 +495,8 @@ mod tests {
         assert_eq!(extent_of(None), None);
     }
 
-    /// A view smaller than its output is drawn in textures of the size of the output, and says both.
-    /// Fault to see failing: the bytes of the size drawn.
+    /// A view smaller than its output is drawn in textures of the size of the output, and says
+    /// both. Fault to see failing: the bytes of the size drawn.
     #[test]
     fn a_view_says_what_it_draws_in() {
         let output = [64, 32];

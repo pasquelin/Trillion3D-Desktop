@@ -959,8 +959,8 @@ impl Rig {
         self.outputs[rank].drawn.place.outcome.gives_up()
     }
 
-    /// The stage of the output `rank`, drawn before the conductor added it, is added now. Whether it
-    /// was taken for another output.
+    /// The stage of the output `rank`, drawn before the conductor added it, is added now. Whether
+    /// it was taken for another output.
     pub(super) fn add_stage_late(&mut self, rank: usize) -> bool {
         let drawn = &mut self.outputs[rank].drawn;
         let added = drawn.place.clone();

@@ -289,8 +289,8 @@ fn mesh_bytes(built: &BuiltMesh) -> u64 {
 }
 
 /// What the card reads of `built`, its parts one after the other from the byte `first` of the
-/// buffer `buffer`, and its triangles. Its finest level: the choice of a level comes with the levels
-/// of detail.
+/// buffer `buffer`, and its triangles. Its finest level: the choice of a level comes with the
+/// levels of detail.
 fn mesh_on_card(built: &BuiltMesh, buffer: u32, first: u64) -> MeshOnCard {
     let sphere = built.bounding_sphere();
     let [headers, vertices, _] = mesh_parts(built).map(|part| t3dd_base::saturated_u64(part.len()));
