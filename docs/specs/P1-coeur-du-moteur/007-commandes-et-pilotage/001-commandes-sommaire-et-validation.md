@@ -519,6 +519,7 @@ la voie sûre, `crates/t3dd_cli/src/own_streams.rs`).
   2. `redirect_stdio` ferme le flux d'origine quand sa copie échoue. `t3dd` fait d'abord une copie par
      la bibliothèque standard. Si elle échoue, le flux reste en place et `t3dd` continue. Si le
      remplacement échoue ensuite, `t3dd` le dit sur sa sortie d'erreur et finit avec le statut 1.
+     Si le flux perdu est la sortie d'erreur, ce message peut se perdre ; le statut 1 reste.
   3. Pour fermer un original, la crate demande aux sockets du système s'il en est un. Avant le premier
      socket du programme, cette question échoue. Un tube que la crate ne reconnaît pas passe alors pour
      un socket et reste ouvert. `t3dd` ouvre donc d'abord un socket local, qu'il referme.
@@ -528,7 +529,8 @@ la voie sûre, `crates/t3dd_cli/src/own_streams.rs`).
   (`2>&1`) finit avec l'hôte, comme sous Unix. Un descripteur transmissible que `t3dd` a reçu en dehors
   de ses trois flux passe encore à l'hôte : `t3dd` ne le connaît pas.
 - **La crate.** Elle dépend de `libc`, de `winapi` 0.3 et de `thiserror` 1, déjà dans `Cargo.lock`. Sa
-  dernière version date de février 2025. Aucune crate-frontière n'est nécessaire.
+  dernière version date de février 2025. Aucune crate-frontière n'est nécessaire. Son temps de
+  compilation n'est pas mesuré.
 - **L'essai.** `a_host_launched_by_the_terminal_announces_itself_through_a_job` lit `t3dd launch` par un
   tuyau du système (`CreatePipe` sous Windows, comme un interpréteur de commandes).
 
