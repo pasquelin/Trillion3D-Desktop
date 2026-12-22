@@ -3089,9 +3089,10 @@ mod native {
     //! The files of the native platforms: `std::fs` in a blocking task, the synchronisation
     //! of `persist.sync` per platform (`File::sync_all` is a full flush on Apple systems).
 
+    use std::ffi::{OsStr, OsString};
     use std::fs::{self, File, OpenOptions};
     use std::io::{Read, Seek, SeekFrom, Write};
-    use std::path::{Component, Path, PathBuf};
+    use std::path::{Component, Path, PathBuf, Prefix, PrefixComponent};
     use std::sync::{Arc, Mutex, Weak};
 
     use super::{
@@ -3206,10 +3207,113 @@ mod native {
         }
     }
 
-    /// The path `real` resolved by the system: its links followed, and each name as the disk
-    /// holds it where the system says it; none when no file is there.
+    /// Fixed (standard): the most links Windows follows in one path, more than macOS (32) and
+    /// Linux (40) do. A path that asks more is one no system opens.
+    const MOST_LINKS: u32 = 63;
+
+    /// How a path is resolved: by the system ([`final_path`]), or by a system of a test.
+    type Resolve<'a> = dyn Fn(&Path) -> std::io::Result<PathBuf> + 'a;
+
+    /// The final path of the file at `path`, its links followed, each name as the disk holds it
+    /// where the system says it.
+    fn final_path(path: &Path) -> std::io::Result<PathBuf> {
+        final_path_by(path, &|path| fs::canonicalize(path))
+    }
+
+    /// [`final_path`], asked of `system` first. Windows opens the files of some volumes (a RAM
+    /// disk, a virtual disk, some network shares) without telling their final path: a file that is
+    /// there and whose path the system refuses to tell is resolved link by link ([`walked`]). Any
+    /// other refusal is given back.
+    pub(super) fn final_path_by(path: &Path, system: &Resolve<'_>) -> std::io::Result<PathBuf> {
+        system(path).or_else(|refusal| {
+            if fs::metadata(path).is_ok() {
+                walked(path)
+            } else {
+                Err(refusal)
+            }
+        })
+    }
+
+    /// The final path of the file at `path`, name after name from its root: each link read and
+    /// followed, each name as its folder lists it, the root in the form the system gives
+    /// ([`root_as_resolved`]). A short name of Windows (`PROGRA~1`) stays as asked: the standard
+    /// library tells no long one.
+    fn walked(path: &Path) -> std::io::Result<PathBuf> {
+        let parts_of = |path: &Path| -> Vec<OsString> {
+            let parts = path.components().rev();
+            parts.map(|part| part.as_os_str().to_owned()).collect()
+        };
+        let mut left = parts_of(&std::path::absolute(path)?);
+        let mut at = PathBuf::new();
+        let mut links = 0;
+        while let Some(part) = left.pop() {
+            match Path::new(&part).components().next() {
+                Some(Component::Normal(name)) => {
+                    let next = at.join(name);
+                    if !fs::symlink_metadata(&next)?.is_symlink() {
+                        at.push(name_on_disk(&at, name));
+                        continue;
+                    }
+                    links += 1;
+                    if links > MOST_LINKS {
+                        return Err(std::io::Error::other(format!(
+                            "{}: more than {MOST_LINKS} links to follow",
+                            path.display()
+                        )));
+                    }
+                    left.extend(parts_of(&fs::read_link(&next)?));
+                }
+                Some(Component::ParentDir) => {
+                    at.pop();
+                }
+                Some(Component::Prefix(prefix)) => at = root_as_resolved(prefix),
+                Some(Component::RootDir) => at.push(&part),
+                Some(Component::CurDir) | None => {}
+            }
+        }
+        Ok(at)
+    }
+
+    /// The start of a path of Windows in the form the system gives a final path, so that two
+    /// paths of one volume begin the same: `C:` is `\\?\C:`, `\\server\share` is
+    /// `\\?\UNC\server\share`; any other as it is.
+    fn root_as_resolved(prefix: PrefixComponent<'_>) -> PathBuf {
+        let mut root = OsString::new();
+        match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                root.push(format!(r"\\?\{}:", char::from(letter)));
+            }
+            Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                for part in [r"\\?\UNC\".as_ref(), server, r"\".as_ref(), share] {
+                    root.push(part);
+                }
+            }
+            _ => root.push(prefix.as_os_str()),
+        }
+        PathBuf::from(root)
+    }
+
+    /// The name of the entry `name` of `folder` as the disk holds it: itself when the folder lists
+    /// it, else the entry that differs from it by its case alone; itself when none does, or when
+    /// the folder cannot be listed.
+    fn name_on_disk(folder: &Path, name: &OsStr) -> OsString {
+        let lowered = name.to_string_lossy().to_lowercase();
+        let mut other_case = None;
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let listed = entry.file_name();
+            if listed == name {
+                return listed;
+            }
+            if listed.to_string_lossy().to_lowercase() == lowered {
+                other_case = Some(listed);
+            }
+        }
+        other_case.unwrap_or_else(|| name.to_owned())
+    }
+
+    /// The path `real` resolved ([`final_path`]); none when no file is there.
     fn resolved(real: &Path) -> Result<Option<PathBuf>, StorageError> {
-        match fs::canonicalize(real) {
+        match final_path(real) {
             Ok(resolved) => Ok(Some(resolved)),
             Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(failure) => Err(error(real, &failure)),
@@ -3254,8 +3358,17 @@ mod native {
     /// when it exists, else the nearest folder above it that exists, resolved, then the names
     /// below it. An error when `folder` itself cannot be resolved (absent, unreadable).
     pub fn landing_out_of(path: &Path, folder: &Path) -> std::io::Result<Option<PathBuf>> {
-        let root = fs::canonicalize(folder)?;
-        Ok(match resolved_place(path) {
+        landing_out_of_by(path, folder, &final_path)
+    }
+
+    /// [`landing_out_of`], each path resolved by `resolve`.
+    pub(super) fn landing_out_of_by(
+        path: &Path,
+        folder: &Path,
+        resolve: &Resolve<'_>,
+    ) -> std::io::Result<Option<PathBuf>> {
+        let root = resolve(folder)?;
+        Ok(match resolved_place(path, resolve) {
             Some(place) if place.starts_with(&root) => None,
             Some(place) => Some(place),
             None => Some(path.to_path_buf()),
@@ -3264,7 +3377,7 @@ mod native {
 
     /// The place `path` names once the system follows its links ([`landing_out_of`]); none when
     /// nothing above it resolves, or when a name below what exists goes up.
-    fn resolved_place(path: &Path) -> Option<PathBuf> {
+    fn resolved_place(path: &Path, resolve: &Resolve<'_>) -> Option<PathBuf> {
         for above in path.ancestors() {
             // A relative path of one name lies in the current folder.
             let asked = if above.as_os_str().is_empty() {
@@ -3272,7 +3385,7 @@ mod native {
             } else {
                 above
             };
-            let Ok(resolved) = fs::canonicalize(asked) else {
+            let Ok(resolved) = resolve(asked) else {
                 continue;
             };
             let below = path.strip_prefix(above).ok()?;
@@ -5172,6 +5285,68 @@ mod tests {
         std::fs::write(away.join("mine.toml"), b"mine")?;
         std::os::unix::fs::symlink(&away, project.join("profiles"))?;
         Ok((folder, project, away))
+    }
+
+    /// On a volume whose final paths the system does not tell (some RAM disks, virtual disks and
+    /// network shares under Windows), a path is still resolved as the system resolves it
+    /// elsewhere, a file of the project lies within it, and a link out of it is still seen; a file
+    /// that is not there keeps the refusal of the system. Fault (issue #54): every write of a
+    /// project on such a volume was refused.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_volume_that_tells_no_final_path_keeps_its_projects_written() -> Outcome {
+        use native::{final_path_by, landing_out_of_by};
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as link_to_folder;
+        // On Windows it asks the right to make links: the developer mode, or an administrator.
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_dir as link_to_folder;
+        let folder = TestFolder::new("t3dd-persist-no-final-path");
+        // The folder of the temporary files may be named by a short name of Windows, which only
+        // the system lengthens; asked in the form of a person, `C:\...`, not in the system's.
+        let root = std::fs::canonicalize(folder.path())?;
+        let root = std::path::PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
+        let (project, away) = (root.join("Project"), root.join("away"));
+        for made in [&project.join("Sub"), &away] {
+            std::fs::create_dir_all(made)?;
+        }
+        std::fs::write(project.join("Sub/file.toml"), b"one")?;
+        std::fs::write(away.join("mine.toml"), b"mine")?;
+        link_to_folder(&away, project.join("out"))?;
+        // A link written from its own folder.
+        link_to_folder("Sub", project.join("within"))?;
+        let resolve = |path: &std::path::Path| {
+            final_path_by(path, &|_| Err(std::io::Error::other("no final path")))
+        };
+        for asked in [
+            project.clone(),
+            project.join("Sub/file.toml"),
+            project.join("Sub").join("..").join("within/file.toml"),
+            project.join("out/mine.toml"),
+        ] {
+            assert_eq!(resolve(&asked)?, std::fs::canonicalize(&asked)?);
+        }
+        let landing = |name: &str| landing_out_of_by(&project.join(name), &project, &resolve);
+        for within in [
+            "Sub/file.toml",
+            "within/file.toml",
+            "within/new.toml",
+            "new",
+        ] {
+            assert_eq!(landing(within)?, None, "{within}");
+        }
+        let away = std::fs::canonicalize(&away)?;
+        for out in ["mine.toml", "new.toml"] {
+            assert_eq!(landing(&format!("out/{out}"))?, Some(away.join(out)));
+        }
+        let absent = resolve(&project.join("absent"));
+        assert!(absent.is_err_and(|refusal| refusal.to_string() == "no final path"));
+        // A folder that ignores the case, as the disks of Windows and macOS do: one file.
+        let other_case = project.join("sub/FILE.toml");
+        if other_case.exists() {
+            assert_eq!(resolve(&other_case)?, std::fs::canonicalize(&other_case)?);
+        }
+        Ok(())
     }
 
     /// A removal of a file of the project that lies in a folder that is a link out of the folder
