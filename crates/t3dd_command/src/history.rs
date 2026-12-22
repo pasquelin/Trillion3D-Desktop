@@ -837,7 +837,7 @@ pub struct HistoryStore {
     slicing: Vec<Slicing>,
     /// The batch all or nothing under way: no step leaves a document it edits before it ends, so
     /// that its rollback finds every one of them. A batch whose handler panicked leaves its own
-    /// here, which no later call shares: the next batch replaces it.
+    /// here, which no later call shares: the next batch, all or nothing or not, replaces it.
     batch: Option<StepGroup>,
 }
 
@@ -863,11 +863,12 @@ impl HistoryStore {
         }
     }
 
-    /// Opens the batch all or nothing `group`: its steps stay past the bounds until it ends, by
-    /// `close_batch` or by its rollback (`StepSink::rollback_scope`), and so do the steps before
-    /// them, which a batch put back leaves as they were.
-    pub(crate) fn open_batch(&mut self, group: StepGroup) {
-        self.batch = Some(group);
+    /// Opens a batch: `group` when it is all or nothing, `None` when it is not. The steps of
+    /// `group` stay past the bounds until it ends, by `close_batch` or by its rollback
+    /// (`StepSink::rollback_scope`), and so do the steps before them, which a batch put back
+    /// leaves as they were. Said by every batch, so that none is judged by one that panicked.
+    pub(crate) fn open_batch(&mut self, group: Option<StepGroup>) {
+        self.batch = group;
         for history in &mut self.documents {
             history.batch_bytes = 0;
         }

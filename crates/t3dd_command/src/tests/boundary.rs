@@ -1000,17 +1000,21 @@ fn objects_done(past: impl Fn() -> bool) -> i64 {
         .fold(0, |done, _| done + 1)
 }
 
+/// The document the arguments of an edit name.
+fn document_named(raw: &dyn t3dd_reflect::Reflect) -> Result<crate::ids::DocumentId, CommandError> {
+    let named = &value_as::<EditArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .document;
+    crate::ids::DocumentId::parse(named).map_err(|_| crate::history::unknown_document())
+}
+
 /// Writes `value` in the document the arguments `raw` name, a revision later.
 fn write_in_document(
     raw: &dyn t3dd_reflect::Reflect,
     ctx: &mut EditCtx<'_>,
     value: impl FnOnce(i64) -> i64,
 ) -> HandlerResult {
-    let named = &value_as::<EditArgs>(raw)
-        .ok_or_else(crate::gate::internal)?
-        .document;
-    let document =
-        crate::ids::DocumentId::parse(named).map_err(|_| crate::history::unknown_document())?;
+    let document = document_named(raw)?;
     ctx.with_module_state::<OpenDocuments, _>(|documents| {
         let written = test_document(
             documents
@@ -1112,6 +1116,10 @@ static STUCK_EDIT: CommandDecl =
 static WEIGHTED_EDIT: CommandDecl =
     edit_of_document("demo.weighted.set", weighted_edit).takes_several_boundaries(false);
 
+/// The same edit, whose handler panics once its step is recorded.
+static BROKEN_EDIT: CommandDecl =
+    edit_of_document("demo.broken.set", broken_edit).takes_several_boundaries(false);
+
 static LONG_SET_OF: CommandSet = CommandSet {
     module: Some(ModuleName("demo")),
     commands: &[
@@ -1121,6 +1129,7 @@ static LONG_SET_OF: CommandSet = CommandSet {
         &UNSAID_FOREVER_EDIT,
         &STUCK_EDIT,
         &WEIGHTED_EDIT,
+        &BROKEN_EDIT,
     ],
     topics: &[],
 };
@@ -1174,12 +1183,7 @@ fn stuck_edit(
     ctx: &mut EditCtx<'_>,
 ) -> HandlerResult {
     let applied = write_in_document(raw, ctx, |value| value + 1)?;
-    let named = &value_as::<EditArgs>(raw)
-        .ok_or_else(crate::gate::internal)?
-        .document;
-    let document =
-        crate::ids::DocumentId::parse(named).map_err(|_| crate::history::unknown_document())?;
-    ctx.record_step(document, Box::new(StuckStep))?;
+    ctx.record_step(document_named(raw)?, Box::new(StuckStep))?;
     Ok(applied)
 }
 
@@ -1297,12 +1301,20 @@ fn weighted_edit(
 ) -> HandlerResult {
     let applied = write_in_document(raw, ctx, |value| value + 1)?;
     let args = value_as::<EditArgs>(raw).ok_or_else(crate::gate::internal)?;
-    let document = crate::ids::DocumentId::parse(&args.document)
-        .map_err(|_| crate::history::unknown_document())?;
     let kib = usize::try_from(args.value).map_err(|_| crate::gate::internal())?;
     let bytes = kib * 1024;
-    ctx.record_step(document, Box::new(WeightedStep { bytes }))?;
+    ctx.record_step(document_named(raw)?, Box::new(WeightedStep { bytes }))?;
     Ok(applied)
+}
+
+/// Records its step as `weighted_edit` does, then panics.
+fn broken_edit(
+    raw: &dyn t3dd_reflect::Reflect,
+    out: &mut dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    weighted_edit(raw, out, ctx)?;
+    panic!("a handler of the test panics")
 }
 
 /// A step that added one to its document, `bytes` announced; it absorbs no other.
@@ -1492,6 +1504,49 @@ fn a_batch_past_the_bound_of_bytes_fails_and_is_put_back_whole() -> Outcome {
     assert_eq!(answer.status, Status::Done, "{answer:?}");
     assert_eq!(value, 3);
     assert_eq!(held, [3], "a step heavier than the bound is kept alone");
+    Ok(())
+}
+
+/// A batch all or nothing whose handler panicked past `history.max_bytes` leaves nothing to the
+/// next batch, not all or nothing: that one ends well, and the next step recorded brings the
+/// history back under its bound. Fault caught: the next batch judged by the bytes of the one that
+/// panicked, so refused though it edits nothing.
+#[test]
+fn a_batch_that_panicked_does_not_fail_the_next_one() -> Outcome {
+    let mut values = settings();
+    values.history_max_bytes = crate::settings::bounds::HISTORY_MAX_BYTES_LEAST;
+    let registry = registry_with(&values, host(true), |builder| {
+        builder.add_set(&LONG_SET_OF).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let document = open_document(&mut track)?;
+    let mut source = interface();
+    let half = values.history_max_bytes / 1024 / 2;
+    let set = |name: &str, kib: u64| {
+        format!(r#"{{"name":"{name}","args":{{"document":"{document}","value":{kib}}}}}"#)
+    };
+    let steps = [
+        set("demo.weighted.set", half),
+        set("demo.broken.set", half + 1),
+    ];
+    let batch = format!(r#"{{"atomic":true,"steps":[{}]}}"#, steps.join(","));
+    let played = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+        let request = CallRequest::json(crate::RUN_BATCH, &batch);
+        call_on_track(&registry, &mut track, &mut source, request)
+    }));
+    assert!(played.is_err(), "the handler panics");
+    let batch = r#"{"steps":[{"name":"command.list","args":{}}]}"#;
+    let request = CallRequest::json(crate::RUN_BATCH, batch);
+    let next = call_on_track(&registry, &mut track, &mut source, request)?;
+    assert_eq!(next.status, Status::Done, "{next:?}");
+    assert_eq!(next.result_text("status"), Some("done"), "{next:?}");
+    let args = format!(r#"{{"document":"{document}","value":1}}"#);
+    let request = CallRequest::json("demo.weighted.set", &args);
+    let done = call_on_track(&registry, &mut track, &mut source, request)?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    let (held, _) = track.history.steps(document).ok_or("a history")?;
+    let held: Vec<u64> = held.iter().map(|step| step.number.0).collect();
+    assert_eq!(held, [2, 3], "back under the bound");
     Ok(())
 }
 

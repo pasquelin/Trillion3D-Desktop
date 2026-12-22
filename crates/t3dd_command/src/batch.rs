@@ -500,10 +500,8 @@ pub(crate) fn run_batch(
     } else {
         StepPlace::Batch
     };
-    if args.atomic
-        && let Some(store) = ctx.steps.store()
-    {
-        store.open_batch(scope.group);
+    if let Some(store) = ctx.steps.store() {
+        store.open_batch(args.atomic.then_some(scope.group));
     }
     for (rank, step) in args.steps.iter().enumerate() {
         let number = t3dd_base::saturated_u32(rank);
