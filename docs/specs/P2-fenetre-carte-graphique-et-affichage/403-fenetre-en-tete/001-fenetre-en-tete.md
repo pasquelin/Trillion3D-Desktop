@@ -13,11 +13,58 @@ Source :
 - `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Lot** : `fenetre-en-tete`
-- **Contenu** : non dit dans le découpage. Ce que l'éditeur en attend : « l'éditeur passe au service `system_ui` des boutons de fenêtre (`presentation.md` 16.16 (c)) » ; son lot `editeur-boutons-systeme` « part dès que `fenetre-en-tete` est fusionné, quel que soit l'état des autres pas ».
-- **Fichiers** : non dit dans le découpage
-- **Dépend de** : non dit dans le découpage
-- **Critère de fin** : non dit dans le découpage
+- **Contenu** : non dit dans le découpage ; écrit ci-dessous. Ce que l'éditeur en attend : « l'éditeur passe au service `system_ui` des boutons de fenêtre (`presentation.md` 16.16 (c)) » ; son lot `editeur-boutons-systeme` « part dès que `fenetre-en-tete` est fusionné, quel que soit l'état des autres pas ».
+- **Fichiers** : non dit dans le découpage ; écrit ci-dessous
+- **Dépend de** : non dit dans le découpage ; écrit ci-dessous
+- **Critère de fin** : non dit dans le découpage ; écrit ci-dessous
 - **Débloque** : la spec 243 du plan (`editeur-boutons-systeme`), donc la spec 242 (fenêtre principale)
+
+## Contenu, tiré de la présentation validée (part macOS)
+
+Les renvois 14.x, 15.x et 16.x nomment des parties validées de la présentation (`011-affichage-a-l-ecran-et-latence`). Leur texte complet a été retiré par le commit `6e98e0341`. Lis-le par `git show 6e98e0341^:<dossier de la spec 011>/amendements/014-…`, `015-…` et `016-…`.
+
+| Partie | Ce que ce lot en fait sous macOS |
+|--------|----------------------------------|
+| 14.1 | Le module `system_ui`, crate `t3dd_system_ui`, couche 2, requiert `window`. Actif par défaut dans l'éditeur, absent par défaut d'un jeu. Éteint, il ne coûte rien. Les contrats vivent dans `t3dd_platform`. |
+| 14.2 | `window.create { header }` : `system` ou `own`. Un désaccord avec `decorations` est refusé. |
+| 14.3 | Barre du système transparente, titre caché, contenu dessous. L'interface publie la carte des zones. Un clic dans une zone `drag` déplace la fenêtre. Un double-clic suit le réglage du système. |
+| 14.8 | Commandes `system_ui.status` et `system_ui.header.get` ; réglages `system_ui.header.*`. |
+| 15.1 à 15.9 | Les vrais boutons du système, centrés sur la ligne que donne l'interface. Commandes `system_ui.buttons.set` et `.get` ; réglages `system_ui.buttons.*`. |
+| 16.2 à 16.10, 16.17 | En plein écran, l'en-tête reste entier, avec trois boutons du système et la bande de la barre de menus. Réglages `system_ui.full_screen.*`. |
+| 16.16 (c) | Le service passe à la frontière le plan de `t3dd_platform`, écrit une fois. |
+
+**Fichiers** : `crates/t3dd_system_ui/` (neuf) ; `crates/t3dd_platform/` (contrats, crochet du fil principal, `header` d'une fenêtre) ; `docs/help/en/gpu-and-display/window-header.md` (neuf) ; `tools/crates.tsv` et la carte des crates.
+
+**Dépend de** : `metal-pont-boutons` et `metal-pont-plein-ecran`, fusionnés.
+
+## Critère de fin
+
+1. Chaque essai nommé en 14.3, 15.9 et 16.10 pour `fenetre-en-tete` est vert, et sa faute a été vue rouge.
+2. La carte des zones et le mouvement du pointeur n'allouent rien en régime établi (14.3).
+3. Aucun `unsafe` neuf (15.6).
+4. Sous Windows et Linux, tout compile. Le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
+5. Une passe en fenêtre vraie sous macOS place les boutons, change la taille et ferme.
+
+## Précisions écrites par ce lot
+
+1. **Le crochet du fil principal.** Le lot `fenetre-systeme`, qui devait l'écrire (14.1), n'existe pas encore. Ce lot en écrit la seule part de l'en-tête : `HeaderLine`, inscrite par `WindowClient::serve_headers`. Une fenêtre au cadre du système ne coûte qu'un test.
+2. **La ligne est faite sur le fil principal**, par une fabrique que le module envoie. La place gardée d'AppKit ne change donc jamais de fil (15.5).
+3. **`header` absent vaut `system`**, dans tous les hôtes. Le rôle `role` d'une fenêtre (14.2) n'existe pas encore : l'éditeur demande `own` lui-même.
+4. **Zones** : `content` et `drag` seulement. Les zones des boutons, du menu et des bords servent Windows et Linux ; elles arrivent avec les questions 12 et 19. Là où deux zones se couvrent, la dernière publiée gagne. Hors de toute zone, c'est du contenu.
+5. **Double-clic.** Le compte des clics est celui du système (`NSEvent.clickCount`). La clé `AppleActionOnDoubleClick` vaut `Fill`, `Maximize`, `Minimize` ou `None`. `Fill` agrandit : AppKit n'a pas de fonction publique propre à « Remplir », et l'agrandissement « remplit presque l'écran » (source 2). Une clé absente agrandit. En plein écran, un double-clic ne fait rien.
+6. **Deux réglages de la prise d'effet**, `system_ui.header.zones_max` et `.map_slots`, valent à la publication suivante d'un écrivain neuf.
+7. **Les règles d'attente du plein écran** (`pointer_recalls`, `settle_looks`, `settle_every_ms`) sont des réglages de `system_ui.full_screen.*` : aucune valeur n'est en dur. L'éditeur les tient aujourd'hui sous `editor.system_buttons.*` ; la spec 357 les retire.
+8. **La sortie du plein écran demandée par une commande** passe par le service quand l'en-tête est à nous (16.17) : le message du menu du système, renvoyé à sa borne.
+9. **Un système non servi** : une fenêtre `own` est refusée par `window.header_unavailable`. `system_ui.buttons.set` répond `system_ui.unavailable`. `system_ui.status` dit `available: false`.
+
+## Sources (macOS, API publiques seulement ; lues le 2026-12-22)
+
+1. Déplacer : [`performDrag(with:)`](https://developer.apple.com/documentation/appkit/nswindow/performdrag(with:)). La vue passe l'appui au serveur de fenêtres, qui garde les espaces et l'ancrage. winit 0.30.13 l'appelle dans `drag_window`.
+2. Agrandir : [`zoom(_:)`](https://developer.apple.com/documentation/appkit/nswindow/zoom(_:)). « The default frame nearly fills the current screen ».
+3. Le réglage de la personne : [Réglages « Bureau et Dock »](https://support.apple.com/guide/mac-help/change-desktop-dock-settings-mchlp1119/mac), « Window title bar double-click action » (remplir, agrandir, réduire, rien).
+4. Barre transparente : [`titlebarAppearsTransparent`](https://developer.apple.com/documentation/appkit/nswindow/titlebarappearstransparent), à employer avec le contenu sur toute la hauteur.
+5. Droite à gauche : [`windowTitlebarLayoutDirection`](https://developer.apple.com/documentation/appkit/nswindow/windowtitlebarlayoutdirection). Le côté des boutons suit la langue du système ; le plan le lit sur leurs cadres.
+6. Les boutons : [`standardWindowButton(_:)`](https://developer.apple.com/documentation/appkit/nswindow/standardwindowbutton(_:)). Ce sont ceux de la fenêtre : le lecteur d'écran, le clair et le sombre restent au système.
 
 ## Attend
 
