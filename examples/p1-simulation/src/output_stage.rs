@@ -15,8 +15,7 @@
 //! 1. the root: the settings of the stage applied (`ImageInput::apply_settings`), the delays of the
 //!    steps taken measured (`OutputCadence::take_slot`), the case chosen again when the cadence of
 //!    the stage, the rate of the steps or a rule changed (`OutputCadence::choose`), the instant
-//!    shown placed (`OutputCadence::instant`, or `OutputCadence::newest_shown` when the steps do
-//!    not follow the real time), the steps taken queued (`CpuInterpolation::apply`)
+//!    shown placed (`OutputCadence::instant`), the steps taken queued (`CpuInterpolation::apply`)
 //!    and the movers sampled at that instant (`CpuInterpolation::sample`);
 //! 2. the fingerprint of the transforms shown, a hash of their bytes (`ContentHasher`), kept with
 //!    the number of its image in a ring reserved when the stage is added: the images of
@@ -431,15 +430,11 @@ impl ImageState {
     }
 
     /// Samples the movers at the instant the image that starts at `now` shows, and gives that
-    /// instant: placed by the cadence under the anchor of the newest step, the end of that step
-    /// when it has none. `None` before the first step.
+    /// instant, placed by the cadence. `None` before the first step.
     fn show(&mut self, now: Nanos) -> Option<DisplayInstant> {
         let (newest, real) = self.newest?;
         let starved = self.interpolation.starved() > self.starved_before;
-        let instant = match real {
-            Some(real) => self.cadence.instant(now, real, newest, starved),
-            None => self.cadence.newest_shown(now, newest),
-        };
+        let instant = self.cadence.instant(now, real, newest, starved);
         self.starved_before = self.interpolation.starved();
         self.interpolation
             .sample(instant, self.cadence.mode(), &mut self.shown);
@@ -1263,6 +1258,7 @@ mod tests {
     use super::*;
     use t3dd_base::{SimInstant, TickIndex};
     use t3dd_frame::clock::{RateAnchor, SimSpeed};
+    use t3dd_frame::interp::InterpolationMode;
 
     /// Fixed (test): a millisecond, in nanoseconds.
     const MS: u64 = 1_000_000;
@@ -1366,28 +1362,52 @@ mod tests {
         let sizes = sizes();
         let mut state = image_box(&sizes, sizes.reserve(0))?;
         let steps = RateAnchor::at_birth(sizes.steps);
-        let real = RealAnchor {
-            tick: TickIndex(0),
-            sim: SimInstant(0),
-            real: Nanos(0),
+        let clock_of = |tick| SimClock::of_tick(steps, TickIndex(tick));
+        let anchored = |tick, real| RealAnchor {
+            tick: TickIndex(tick),
+            sim: clock_of(tick).start,
+            real,
             speed: SimSpeed::NORMAL,
         };
-        let now = Nanos(100 * MS);
-        assert_eq!(state.show(now), None, "no step taken");
-        // Two steps in real time, two in lockstep, one back in real time.
-        for (tick, real) in (0..).zip([Some(real), Some(real), None, None, Some(real)]) {
-            let clock = SimClock::of_tick(steps, TickIndex(tick));
+        // The image of a step starts as the step is due, later than its simulated instant.
+        let at = |tick| Nanos(100 * MS + clock_of(tick).start.0);
+        // The mode placed by the delay, where an image could go back at the return.
+        let rules = StageRules {
+            mode: InterpolationMode::Interpolate,
+            ..state.rules
+        };
+        let inputs = cadence_inputs(sizes.steps, sizes.steps, &rules);
+        let choice = state.cadence.choose(&inputs, 0, at(0));
+        assert!(choice.is_ok_and(|choice| choice.mode == InterpolationMode::Interpolate));
+        assert_eq!(state.show(at(0)), None, "no step taken");
+        // Real time, then lockstep, then real time again, its anchor set anew at the return.
+        let (left, back, end) = (20, 40, 60);
+        let mut before = SimInstant(0);
+        for tick in 0..end {
+            let real = if tick < left {
+                Some(anchored(0, at(0)))
+            } else if tick < back {
+                None
+            } else {
+                Some(anchored(back, at(back)))
+            };
+            let clock = clock_of(tick);
             let mut slot = FrameSlot::new(TrackId::MAIN, 1);
             slot.restart(TickIndex(tick));
             let mut slot = slot.anchored(real);
             slot.close_tick(clock).map_err(|_| "a full slot")?;
-            state.take(&slot, now);
-            assert_eq!(state.newest, Some((clock, real)), "step {tick}");
-            let shown = state.show(now).ok_or("an instant")?;
+            state.take(&slot, at(tick));
+            let shown = state.show(at(tick)).ok_or("an instant")?.tau;
             if real.is_none() {
-                assert_eq!(shown.tau, clock.end, "step {tick}: its end is shown");
+                assert_eq!(shown, clock.end, "step {tick}: its end is shown");
             }
+            assert!(shown >= before, "step {tick}: the image goes back");
+            before = shown;
         }
+        assert!(
+            before > clock_of(back).end,
+            "the image goes on after the return"
+        );
         Ok(())
     }
 
