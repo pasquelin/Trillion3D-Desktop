@@ -30,7 +30,7 @@ use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 use crate::error::ScreenPassError;
 use crate::pass::{FINAL_PASS, ScreenPassPlan, ScreenSource, SourceExtent, SourceSpace, push_of};
 use crate::pipelines::{Supply, Unavailable, reason_of, recipe_for};
-use crate::reference::neutral_curve;
+use crate::reference::{neutral_curve, written};
 use crate::shaders::generated::FinalPassPush;
 use crate::shaders::{FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE};
 use crate::state::{ScreenPass, stretched_sampler};
@@ -43,6 +43,8 @@ const IMAGES: u32 = 1_000;
 const WARM: u32 = 8;
 /// Fixed (test): how far two parts of a colour computed two ways may be.
 const NEAR: f32 = 1.0e-5;
+/// Fixed (test): how far a signal may be from the value a standard publishes, given to four figures.
+const PUBLISHED: f32 = 1.0e-4;
 
 const RECORDED: Option<PassDecision> = Some(PassDecision::Record);
 const UNCHANGED: Option<PassDecision> = Some(PassDecision::Skip(SkipReason::Unchanged));
@@ -322,6 +324,92 @@ fn the_neutral_curve_keeps_a_painted_colour() {
     ));
     let bright = neutral_curve([16.0, 8.0, 4.0]);
     assert!(bright.iter().all(|part| *part > 0.0 && *part < 1.0));
+}
+
+/// The block of a source in linear sRGB of the size of the output, with `flags` and the light `white` of
+/// a white sheet.
+fn block(flags: u32, white: f32) -> FinalPassPush {
+    let space = SourceSpace::of(ColorSpace::LinearSrgb)
+        .unwrap_or_else(|error| panic!("a linear space: {error}"));
+    FinalPassPush {
+        paper_white: white,
+        ..push_of(&space, flags, SIZE, SIZE)
+    }
+}
+
+/// The reference the card is compared with gives, for each profile, the signals its standard publishes:
+/// half the signal of sRGB, 100 and 203 cd/m² under the perceptual quantiser, a twelfth of the light
+/// under hybrid log-gamma, the red of sRGB on the primaries of Rec. 2020. Faults to be seen: the light of
+/// the quantiser not over its peak; the primaries left as they are.
+#[test]
+fn the_reference_gives_the_signals_of_the_standards() {
+    let cases = [
+        (FinalProfile::Sdr, 1.0, [0.214_041; 3], [0.5; 3]),
+        (FinalProfile::Sdr, 1.0, [4.0, 1.0, 0.0], [1.0, 1.0, 0.0]),
+        (
+            FinalProfile::ExtendedLinear,
+            2.0,
+            [0.5, 0.25, 0.0],
+            [1.0, 0.5, 0.0],
+        ),
+        (FinalProfile::Hdr10Pq, 100.0, [1.0; 3], [0.508_078; 3]),
+        (FinalProfile::Hdr10Pq, 203.0, [1.0; 3], [0.580_689; 3]),
+        (FinalProfile::Hlg, 1.0, [1.0 / 12.0; 3], [0.5; 3]),
+        (
+            FinalProfile::Hlg,
+            1.0,
+            [1.0, 0.0, 0.0],
+            [0.914_037, 0.455_293, 0.221_753],
+        ),
+    ];
+    for (profile, white, source, wanted) in cases {
+        let seen = written(profile, &block(0, white), source, [0, 0]);
+        for (seen, wanted) in seen.iter().zip(wanted) {
+            assert!(
+                (seen - wanted).abs() <= PUBLISHED,
+                "{profile:?}, {source:?}: {seen} for {wanted}"
+            );
+        }
+    }
+}
+
+/// In the reference, a value that is no number is black, an infinite one white or black by its sign.
+/// Fault to be seen: the cleaning taken out.
+#[test]
+fn the_reference_cleans_a_value_not_finite() {
+    let source = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+    let seen = written(FinalProfile::Sdr, &block(0, 1.0), source, [0, 0]);
+    assert!(near(seen, [0.0, 1.0, 0.0]), "{seen:?}");
+}
+
+/// The dither of the reference moves a signal by half a step of its profile at most, differs from pixel
+/// to pixel, and leaves its mean over a block to a quarter of a step; exact black and exact white stay.
+/// Faults to be seen: a step of 8 bits given to the perceptual quantiser; white told by its signal.
+#[test]
+fn the_dither_of_the_reference_keeps_the_mean_and_the_ends() {
+    /// Fixed (test): the side of the block.
+    const BLOCK: u32 = 8;
+    let profiles = [
+        (FinalProfile::Sdr, 255.0),
+        (FinalProfile::Hdr10Pq, 1_023.0),
+        (FinalProfile::Hlg, 1_023.0),
+    ];
+    for (profile, steps) in profiles {
+        let at = |flags, light, pixel| written(profile, &block(flags, 1.0), [light; 3], pixel)[0];
+        let plain = at(0, 0.3, [0, 0]);
+        let moves: Vec<f32> = (0..BLOCK * BLOCK)
+            .map(|rank| (at(FLAG_DITHER, 0.3, [rank % BLOCK, rank / BLOCK]) - plain) * steps)
+            .collect();
+        assert!(moves.iter().all(|moved| moved.abs() <= 0.5 + 1.0e-3));
+        assert!(moves.iter().any(|moved| moved.abs() > 0.25), "{profile:?}");
+        let mean = moves.iter().sum::<f32>() / moves.len() as f32;
+        assert!(mean.abs() <= 0.25, "{profile:?}: {mean}");
+    }
+    for end in [0.0, 1.0] {
+        let [plain, dithered] = [0, FLAG_DITHER]
+            .map(|flags| written(FinalProfile::Sdr, &block(flags, 1.0), [end; 3], [0, 0]));
+        assert_eq!(plain.map(f32::to_bits), dithered.map(f32::to_bits));
+    }
 }
 
 /// Two producers draw the output of one window: the second is refused as the form is compiled, by the
