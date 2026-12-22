@@ -531,7 +531,7 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
   ```rust
   // t3dd_present
   pub enum ToneCurve { Neutral, None }                                    // present.final.tone_curve
-  pub const DRAWN_OUTPUT: NameKey;                                        // "present.output.drawn"
+  pub const DRAWN_OUTPUT: NameKey;                                        // "present_output_drawn"
   impl OutputShared {
       pub fn output_cell(&self) -> &TextureCell;                          // R5.1: the output, read once per image by the plan
       pub fn tone_curve(&self) -> ToneCurve;
@@ -544,12 +544,12 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
   }
   pub enum SourceExtent { Output, Published(OutputExtent) }               // the part of the source this image drew
   pub struct ScreenSource { pub texture: DeclaredTexture, pub color_space: ColorSpace, pub extent: SourceExtent }
-  impl ScreenPassPlan { pub fn declare(self, set: &mut PassSetBuilder, source: ScreenSource); }     // the pass "present.final"
+  impl ScreenPassPlan { pub fn declare(self, set: &mut PassSetBuilder, source: ScreenSource); }     // the pass "present_final"
   ```
 
-- (PF.5) **Qui l'appelle.** Celui qui produit l'image linéaire : le rendu, à son point de service. Il appelle `plan`, puis `declare` **dans sa propre contribution**, après les sections de ses vues. La raison : une contribution ne nomme pas les ressources d'une autre (spec 012, §3.6). `declare` importe l'image de sortie par sa cellule, sous le nom `present.output.drawn` : elle entre et sort en source de copie. La passe lit la source au fragment, écrit l'image entière en cible de couleur, et pose `optional` et `keeps_output`
+- (PF.5) **Qui l'appelle.** Celui qui produit l'image linéaire : le rendu, à son point de service. Il appelle `plan`, puis `declare` **dans sa propre contribution**, après les sections de ses vues. La raison : une contribution ne nomme pas les ressources d'une autre (spec 012, §3.6). `declare` importe l'image de sortie par sa cellule, sous le nom `present_output_drawn` : elle entre et sort en source de copie. La passe lit la source au fragment, écrit l'image entière en cible de couleur, et pose `optional` et `keeps_output`
 
-- (PF.6) **Un seul écrivain par image.** La forme elle-même dit qui remplit la fenêtre. Si elle porte `present.output.drawn`, `present.copy` n'est pas due et l'avis lit le contenu de cette importation. Sinon, rien ne change à P1. Le crochet de tête, fait pour chaque forme, écrit ce mot à chaque image ; `present.copy` le relit. Aucun basculement à demander : la fenêtre garde sa copie jusqu'à la première image de la forme neuve, et la retrouve quand le rendu part. Deux passes finales sur une fenêtre : la seconde est refusée à la compilation (`render_graph.name_taken`)
+- (PF.6) **Un seul écrivain par image.** La forme elle-même dit qui remplit la fenêtre. Si elle porte `present_output_drawn`, `present.copy` n'est pas due et l'avis lit le contenu de cette importation. Sinon, rien ne change à P1. Le crochet de tête, fait pour chaque forme, écrit ce mot à chaque image ; `present.copy` le relit. Aucun basculement à demander : la fenêtre garde sa copie jusqu'à la première image de la forme neuve, et la retrouve quand le rendu part. Deux passes finales sur une fenêtre : la seconde est refusée à la compilation (`render_graph.name_taken`)
 
 - (PF.7) **Ce que calcule le shader**, dans l'ordre :
 
@@ -588,7 +588,7 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
 
 - (PF.12) **Réglage.** `present.final.tone_curve` : choix `neutral`, `none` ; défaut `neutral` ; origine `standard:` Khronos PBR Neutral ; portée globale ; sources projet, utilisateur, session ; `writer = author` ; effet à l'image suivante, qu'il redemande. `none` sert au diagnostic. Second réglage, `present.final.dither` : oui ou non, défaut oui, mêmes sources et même effet ; origine `reasoning:` un dégradé sans bandes à 8 bits. Il est lu dans les données poussées, avec la courbe. Un module absent n'a aucun choix listé : L18 (`ombres-ciel-et-image`) ajoutera `peak_adaptive` par une ligne. L'éditeur le montre dans la fenêtre des réglages, par le module
 
-- (PF.13) **Commandes, état, événements, codes.** *Commande neuve* : `screen_pass.status`, une ligne par format et profil (prêt, en attente, bloqué, refusé, avec la raison). `setting.set present.final.tone_curve` change la courbe ; `render_graph.pass.disable present.final` éteint la passe ; `gpu.surface.export` montre l'image finale. *`present.output.list`* gagne `content` (`none`, `copied`, `drawn`), `profile` et `tone_curve`. *Événement neuf* : `screen_pass.unavailable {format, code}`. *Codes neufs* : `screen_pass.shader_absent`, `screen_pass.pipeline_refused`, `screen_pass.profile_blocked`, `screen_pass.not_ready`, `screen_pass.format_unserved`
+- (PF.13) **Commandes, état, événements, codes.** *Commande neuve* : `screen_pass.status`, une ligne par format et profil (prêt, en attente, bloqué, refusé, avec la raison). `setting.set present.final.tone_curve` change la courbe ; `render_graph.pass.disable present_final` éteint la passe ; `gpu.surface.export` montre l'image finale. *`present.output.list`* gagne `content` (`none`, `copied`, `drawn`), `profile` et `tone_curve`. *Événement neuf* : `screen_pass.unavailable {format, code}`. *Codes neufs* : `screen_pass.shader_absent`, `screen_pass.pipeline_refused`, `screen_pass.profile_blocked`, `screen_pass.not_ready`, `screen_pass.format_unserved`
 
 - (PF.14) **Les défauts.**
 
@@ -599,7 +599,7 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
   | D3, D15 | ni la carte ni une compilation n'arrêtent une image | `a_format_changed_is_deposited_again_never_drawn_wrong` |
   | D4 | zéro allocation | `the_final_pass_allocates_nothing` |
   | D5 | structure générée, vérifiée au chargement ; aucune réflexion à l'image | `shared_structs_match_their_slang_source` (spec 332) |
-  | D6 | deux pipelines, créés au chargement ; la courbe n'en crée aucun | `a_curve_changed_creates_no_pipeline` |
+  | D6 | deux pipelines demandés, créés au chargement ; la courbe n'en crée aucun (les quatre de trop : PF.23, « inventaire livré ») | `a_curve_changed_creates_no_pipeline` |
   | D7 | un triangle par fenêtre, quelle que soit la scène | revue |
   | D8 | les coupures viennent de la déclaration | `the_output_enters_its_first_image_without_content` |
   | D10 | un shader changé se recharge par la voie de la spec des shaders | lot `shader-rechargement` |
@@ -608,7 +608,7 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
   | D14 | aucun générique public ; `present` ne tire pas `shader` | `a_window_without_the_shader_module_still_copies` |
   | D16 | rien ne se redessine quand rien ne change | `a_still_view_records_no_final_pass` |
 
-- (PF.15) **Ce que ce lot fait mieux, et sa mesure.** C-11 : la courbe laisse les couleurs d'un objet telles que son auteur les a peintes, puis adoucit les hautes lumières. L'app de référence applique par défaut une courbe de film, qui les déplace. *Vérification* : `final_pass_on_copy_writes_the_final_image` et les captures côte à côte de P3. C-10 : une lecture et une écriture par pixel, aucun travail quand la vue ne bouge pas. *Mesure* : `render_graph.timing.read` sur `present.final`, puis `bench/hdr-sortie` (lot `bancs-L3`), qui fixe le seuil. Ce lot ne publie aucun chiffre
+- (PF.15) **Ce que ce lot fait mieux, et sa mesure.** C-11 : la courbe laisse les couleurs d'un objet telles que son auteur les a peintes, puis adoucit les hautes lumières. L'app de référence applique par défaut une courbe de film, qui les déplace. *Vérification* : `final_pass_on_copy_writes_the_final_image` et les captures côte à côte de P3. C-10 : une lecture et une écriture par pixel, aucun travail quand la vue ne bouge pas. *Mesure* : `render_graph.timing.read` sur `present_final`, puis `bench/hdr-sortie` (lot `bancs-L3`), qui fixe le seuil. Ce lot ne publie aucun chiffre
 
 - (PF.16) **État de l'art**, vérifié sur internet le 2026-12-21 (DEC-313).
 
@@ -663,3 +663,31 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
 - (PF.21) **Critère de fin.** Ces essais verts, chacun vu rouge ; les scellés joués sur la machine de mesure, jamais dits passés sans avoir tourné. `tools/check.sh` complet, forcé par `Cargo.lock`. Les manuels écrits. Relecture complète et conformité. L'image dans une vraie scène est le critère de `rendu-L1`
 
 - (PF.22) **Ce qui reste ouvert.** Le passage au chemin `compose`, la grande gamme et la crête sont à `presentation-L4`. Le lissage contre les bandes est à `R-OCI-10`. Aucune machine Vulkan ni Direct3D 12 n'exécute ce code. Une source tenue par le graphe demande l'empreinte G6 (`gpu-empreinte`) : les essais de ce lot emploient une importation, `rendu-L1` l'attend. Le manifeste du rendu doit requérir `present` et `screen_pass` : à écrire par `rendu-L1`
+
+- (PF.23) **Précisions du lot**, écrites par l'implémenteur le 2026-12-21, à relire par la conformité. Elles comblent un silence du texte ; aucune promesse ne change.
+
+  | Point | Précision |
+  |-------|-----------|
+  | noms dans le graphe (PF.4, PF.5, PF.13) | la grammaire des noms (`NameKey` : une minuscule, puis des minuscules, des chiffres et `_`) refuse les points. Le premier texte disait `present.output.drawn` et `present.final` ; le code et cette spec disent `present_output_drawn` et `present_final`. Les réglages, qui sont des chemins, gardent leur point (`present.final.tone_curve`) |
+  | source (PF.5) | une importation fixe ou une texture du graphe. Une importation courante n'a pas de vue, donc un shader ne la lit pas : le graphe la refuse à la compilation. La sortie, cible de couleur, reste courante |
+  | espace de la source (PF.4, PF.7) | `declare` rend un `Result`. Un espace codé, ou nommé par un projet, est refusé par un code de plus, `screen_pass.color_space_unserved` : rien n'est déposé |
+  | matrice de l'espace (PF.7) | `t3dd_math::color_space::linear_matrix`, calculée une fois à `declare`. Le blanc s'adapte par la matrice de Bradford |
+  | recettes (PF.8) | une recette par format : `screen_pass.final_bgra8`, `final_rgba8`, `final_rgba16f`. Seule la dernière porte l'axe `profile` à quatre valeurs. Les deux premières n'ont que `sdr` : la passe demande deux pipelines, pas plus ; ce que crée la porte est à la ligne « inventaire livré » |
+  | essai des profils à grande gamme (PF.8, PF.20) | hors écran, en `Rgba16Float` : le moteur n'a pas de format à 10 bits. Le tramage de PQ et de HLG suit le pas de 10 bits |
+  | courbe dans une grande gamme (PF.8) | elle finit à 1, comme en gamme standard, jusqu'à la crête de `presentation-L4` |
+  | blanc de papier (PF.9) | multiplie la lumière avant le transfert : 1 en gamme standard ; des cd/m² pour PQ ; la lumière de scène du blanc pour HLG |
+  | motif du tramage (PF.7) | bruit à gradient entrelacé, `fract(52,9829189 × fract(0,06711056 x + 0,00583715 y))`. Le noir et le blanc exacts se lisent sur la lumière, avant le transfert : en 32 bits, le signal du blanc tombe un arrondi sous 1 |
+  | nettoyage (PF.7) | lu sur les bits du nombre : une carte qui calcule en mode rapide ne peut pas le retirer |
+  | événement (PF.10, PF.13) | `screen_pass.unavailable` : une fois par format, et de nouveau après un retour à l'état prêt |
+  | surface de `present` (PF.4) | s'y ajoutent `OutputShared::dithers`, `FinalProfile`, `SDR_FORMATS` et `OutputContent`, que la passe et l'état lisent |
+  | éditeur (PF.3) | l'éditeur déclare `shader` et `screen_pass` à son hôte, avec les réglages, les commandes et les codes de ces modules (`engine_host.rs`), car un projet les prend par défaut. Il ne les fait pas encore tourner : sans paquet de shaders, il démarre comme avant |
+  | essais de plus (PF.7, PF.10, PF.13) | `the_reference_gives_the_signals_of_the_standards`, `the_reference_cleans_a_value_not_finite`, `the_dither_of_the_reference_keeps_the_mean_and_the_ends` : la référence du processeur, contre les valeurs publiées, sur toutes les plateformes ; `a_device_lost_has_its_pipelines_asked_again`, `a_module_off_is_told_and_comes_back`, `the_status_says_each_line_and_why` (`src/tests.rs` et `src/module_tests.rs`, dans un hôte de modules) ; `a_hidden_drawn_window_makes_no_image` (`t3dd_present`) |
+  | paquet chargé après coup (PF.10) | `ShaderState::follow_packages` (crate `t3dd_shader`) demande le service de la passe à chaque paquet chargé : par une commande, ou parce que `shader` revient. Sans ce rappel, la fenêtre garderait sa copie. Un hôte qui ne crée rien après le chargement garde la ligne refusée |
+  | inventaire livré (PF.8) | **reste à faire** : le jeu livré ne doit créer que deux pipelines, un par format de la gamme standard. Aujourd'hui le paquet marque aussi comme livrées les quatre variantes de `final_rgba16f`, bloquées : la porte de chargement en crée six. La suite de `shader-build-L1` (spec 332) apporte la clé de manifeste `development_only`. Dès sa fusion, la recette `final_rgba16f` la prend et `generated.rs` se régénère. Un hôte de développement crée encore les quatre autres. Suivi : issue #129 |
+  | échantillonneur sous Metal (PF.7, PF.20) | **reste à faire** : la frontière Metal ne sait pas encore en créer (`create_sampler` rend `gpu.path_blocked`). Dans une fenêtre sous Metal, la passe refuse donc de dessiner et `present` garde sa copie. `screen_pass.status` dit chaque format `refused`, avec `screen_pass.pipeline_refused: gpu.path_blocked` ; l'événement `screen_pass.unavailable` le dit une fois par format. L'essai est redemandé aux points de service, jamais à une image. Essai : `a_sampler_refused_is_said_once_by_each_line` |
+  | lecture étirée (PF.7, PF.20) | **reste à prouver** : aucun essai ne la joue sur la carte. Les essais scellés lisent une source de la taille de la sortie : cette lecture exacte ne demande aucun échantillonneur. L'essai de la lecture étirée se fait quand la frontière Metal crée un échantillonneur. Suivi : issue #130 |
+  | shaders scellés (PF.20) | le sceau fait un fichier par source : `tests/shaders/final_<profil>.slang`, une par profil, inclut `shaders/final_pass.slang` et fixe la valeur de l'axe |
+
+  Fichiers de plus que PF.18, temps 1 : dans `t3dd_screen_pass`, `src/error.rs`, `src/state.rs`, `src/pipelines.rs`, `src/shaders/mod.rs`, et `src/shaders/generated.rs`, écrit par `shader_build.bindings.generate` depuis le temps 2 ; `crates/t3dd_math/src/color_space.rs`, `color.rs`, `lib.rs` ; dans `t3dd_present`, `src/final_pass.rs`, `src/test_support.rs`, `src/commands/mod.rs`, `src/stage_tests/final_pass.rs` ; `examples/p2-fenetre/src/tests.rs`, nommé par PF.20 ; `crates/t3dd_editor/src/engine_host.rs`, `src/engine_settings.rs`, `Cargo.toml` et `tests/fixtures/engine-sets.txt` ; `docs/help/en/rendering/final-pass.md`, `engine-core/math.md`, `README.md`. Pour les essais seulement : `crates/t3dd_gpu/src/conformance/{mod,sealed,unrun}.rs`, `src/reference/seal.rs`, `src/reference/seal/unrun.rs` (un pipeline qui n'exécute rien) ; `crates/t3dd_render_graph/Cargo.toml`, `src/{nodes,test_support}.rs` (l'image d'une sortie jouée à la main, la seule aide de ce genre). Dans `crates/t3dd_shader` : `src/module.rs`, `src/module/tests.rs`, `src/sealed_tests/loading.rs` (le rappel des paquets). Temps 2 : `crates/t3dd_screen_pass/tests/shaders/`, et la ligne de ce dossier dans `dev.test_shaders.sources` ; `crates/t3dd_shader_build/src/bindings.rs` (le commentaire d'une recette générée)
+
+  Sources, vérifiées le 2026-12-21 : matrice de Bradford, http://www.brucelindbloom.com/Eqn_ChromAdapt.html ; bruit entrelacé, https://blog.demofox.org/2022/01/01/interleaved-gradient-noise-a-different-kind-of-low-discrepancy-sequence/ (Jimenez, SIGGRAPH 2014) ; passage de BT.709 à BT.2020, recommandation UIT-R BT.2087

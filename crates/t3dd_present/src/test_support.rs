@@ -1,11 +1,14 @@
-//! The aids of the tests of the programs of the crate (`tests/stale_layer_image.rs`), under the
-//! two barriers of the rule of the test aids (`docs/regles/07-conventions-rust.md`): a shipped
-//! build, without debug assertions, has none of them.
+//! The aids of the tests of the programs of the crate (`tests/stale_layer_image.rs`) and of the
+//! module that draws into its outputs (`t3dd_screen_pass`), under the two barriers of the rule of
+//! the test aids (`docs/regles/07-conventions-rust.md`): a shipped build, without debug assertions,
+//! has none of them.
 
 use t3dd_base::{FrameIndex, NanoDuration};
 use t3dd_gpu::{GpuDevice, GpuSurface, TextureFormat, TextureId};
 
 use crate::counters::{LostReason, OutputCounters};
+use crate::settings::{PresentFinalSettings, ToneCurve};
+use crate::stage::OutputShared;
 
 /// Fixed (structure): the format of the standard range an output prefers, which a test makes its
 /// surface and its output with.
@@ -40,4 +43,10 @@ impl OutputPresenter {
     pub fn lost_recreating(&self) -> u64 {
         self.counters.lost(LostReason::Recreating)
     }
+}
+
+/// Gives `output` the settings of its final pass, as the module gives them at its point of service:
+/// for the tests of the module that draws it.
+pub fn set_final(output: &OutputShared, tone_curve: ToneCurve, dither: bool) {
+    output.apply_final(&PresentFinalSettings { tone_curve, dither });
 }

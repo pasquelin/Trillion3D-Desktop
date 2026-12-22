@@ -28,6 +28,7 @@ use t3dd_platform::{
     DisplayInfo, PumpOutlets, PumpProducers, WindowClient, WindowId, WindowMode, WindowPump,
     WindowSettings, WindowSpec,
 };
+use t3dd_render_graph::test_support::{CURRENT, image_by_hand};
 use t3dd_render_graph::{OutputHooks, OutputImage};
 use t3dd_tasks::{NativeThreads, NodeSpec, Scheduler, SchedulerConfig};
 use t3dd_topology::test_support::one_level_machine;
@@ -434,7 +435,7 @@ impl Rig {
         let device = self.device.as_ref().unwrap_or_else(|| panic!("the device"));
         let contribution = crate::graph::output_contribution(shared)
             .unwrap_or_else(|error| panic!("the contribution: {error}"));
-        t3dd_render_graph::test_support::image_of_currents(device, contribution, SIZE)
+        image_by_hand(device, contribution, &[CURRENT; 2], SIZE)
     }
 
     /// The stage of the output `shared` on `entry`, whose images end as `outcome` says, at the
