@@ -201,6 +201,8 @@ impl SignalRoute {
         t3dd_base::say_error!(
             "error: the engine did not stop in time after a stop signal during its stop: it ends now"
         );
+        // The program may hold its stream of errors: written before the exit, which waits for none.
+        t3dd_base::settle_errors();
         let (done, drained) = std::sync::mpsc::channel::<()>();
         let spawned = std::thread::Builder::new()
             .name(LAST_DRAIN_THREAD.to_owned())

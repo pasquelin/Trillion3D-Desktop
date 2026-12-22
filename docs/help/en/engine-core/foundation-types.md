@@ -191,7 +191,9 @@ if let Some((held, writer)) = t3dd_base::hold_errors() {
 ```
 
 256 lines wait at most; past them, a line is lost, and the stream then says how many were. `close`
-waits for the lines to be written, no longer than the time given.
+waits for the lines to be written, no longer than the time given, and a quarter of a second even
+when that time is less. A panic waits as long before its message. Call `settle_errors()` before a
+`std::process::exit` that skips `close`.
 
 ## Names
 

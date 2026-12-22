@@ -20,9 +20,9 @@
 //! engine depends on this one, so it stays the shortest to rebuild. Nothing here draws
 //! randomness or starts a thread, and nothing allocates but an error message built off
 //! the frame and a line said to the person. The text forms are stable from one version to the
-//! next, written into the caller's buffer and read back strictly: each value has one text. Encoded arguments copy
-//! their values, texts included, and hold no reference: they turn into words and back
-//! without `unsafe`.
+//! next, written into the caller's buffer and read back strictly: each value has one text.
+//! Encoded arguments copy their values, texts included, and hold no reference: they turn into
+//! words and back without `unsafe`.
 
 mod anchor;
 mod args;
@@ -128,7 +128,7 @@ pub use module::{
 pub use panic_text::panic_text;
 pub use placement::Placement;
 pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
-pub use said::{ErrorsWriter, HeldErrors, hold_errors, say, say_error};
+pub use said::{ErrorsWriter, HeldErrors, hold_errors, say, say_error, settle_errors};
 pub use text::{
     DECIMAL_64_BYTES, DECIMAL_BASE, HEX_DIGITS_PER_BYTE, StackText, hex_digit_value, put_text,
     read_signed_decimal, read_unsigned_decimal, write_hex, write_signed_decimal,

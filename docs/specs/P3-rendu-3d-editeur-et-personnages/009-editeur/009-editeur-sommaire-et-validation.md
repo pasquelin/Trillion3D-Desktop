@@ -272,8 +272,8 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
 - **Le fil de la sortie d'erreur** (`errors-out`, `errors_out.rs`) écrit chaque ligne dite par l'éditeur
   pendant que sa boucle tourne (`t3dd_base::hold_errors`) : une image n'attend jamais celui qui lit la
   sortie. Une sortie fermée perd les lignes, l'éditeur continue. À la fermeture, l'éditeur attend ce fil
-  jusqu'à la limite de toute la fermeture, puis finit. Le journal des événements s'arrête un peu avant
-  (un quart de sa part) : la ligne qui dit ce journal incomplet a le temps de s'écrire.
+  jusqu'à la limite du journal des événements, et un quart de seconde au moins, puis finit : la ligne
+  qui dit ce journal incomplet a le temps de s'écrire, même quand l'attente du disque est à zéro.
 - **Un fil par lecture de dossier** (la boîte de choix d'un dossier, `editor_windows.rs`, fil nommé
   `READER_THREAD`) lit le disque hors de la boucle, un seul à la fois.
 - **Un fil par lancement d'une image d'essai** (`t3dd-test-image`, `child.rs`) fait le dossier du lancement, lance le programme `p2-image-d-essai`, attend sa fin par la fin de sa sortie standard, le récolte, puis lit, décode et met à l'échelle son image : la boucle ne lance jamais un processus et n'attend jamais un enfant. **Il reste un fil dédié au pas 8**, jamais une tâche de l'ordonnanceur : il passe sa vie dans l'attente d'un processus du système (une lecture bloquante jusqu'à la fin de l'enfant, puis `wait`), qu'une tâche ne doit jamais faire (elle prendrait un ouvrier de l'ordonnanceur pour toute la vie du programme) ; c'est la même raison que le fil du journal. Le décodage, lui, pourra passer en tâche au pas 8, une fois l'image lue.

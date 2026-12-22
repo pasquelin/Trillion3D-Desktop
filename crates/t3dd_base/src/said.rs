@@ -16,12 +16,21 @@ use std::io::Write;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Fixed (structure): the lines that wait for the thread that writes them, at most. A program says
 /// a few at a time, at its start and at its end: many times that, and a small queue. Not a setting:
 /// lines are said before the settings are read.
 const LINES_WAITING: usize = 256;
+
+/// Fixed (structure): how long the last lines of a program are waited for at least, whatever its
+/// close still has: far longer than a reader that reads needs, and an end no one sees held by one
+/// that does not. Not a setting: a panic and a stop by force have none to read.
+const LAST_LINES_WAIT: Duration = Duration::from_millis(250);
+
+/// Fixed (structure): the pause between two looks at the lines still to write, at the end of a
+/// program only.
+const LAST_LINES_PAUSE: Duration = Duration::from_millis(1);
 
 /// Fixed (format): a state of the way: the lines are written as they are said, no thread writes
 /// them, or it ended.
@@ -70,22 +79,39 @@ pub fn say_error(line: fmt::Arguments<'_>) {
     }
 }
 
+/// Waits, a quarter of a second at the longest, for the lines said so far to be written; at once
+/// when the stream of errors is not held. For a program about to end without the close of the
+/// stream (a panic, an exit by force): never during an image.
+pub fn settle_errors() {
+    if let Some(route) = ERRORS.get() {
+        route.settle(LAST_LINES_WAIT);
+    }
+}
+
 /// Says `line` on the standard output: what `say!` calls.
 pub fn say(line: fmt::Arguments<'_>) {
     write_line(&mut std::io::stdout(), line);
 }
 
-/// Writes `line` and its end in one write, so that the lines of two threads never mix. A stream
-/// that refuses it loses it.
+/// Writes `line` and its end on `out`.
 fn write_line(out: &mut dyn Write, line: fmt::Arguments<'_>) {
-    let _lost = out
-        .write_all(format!("{line}\n").as_bytes())
-        .and_then(|()| out.flush());
+    write_whole(out, &whole(line));
+}
+
+/// The text of `line`, its end included.
+fn whole(line: fmt::Arguments<'_>) -> String {
+    format!("{line}\n")
+}
+
+/// Writes `line`, its end included, in one write, so that the lines of two threads never mix. A
+/// stream that refuses it loses it.
+fn write_whole(out: &mut dyn Write, line: &str) {
+    let _lost = out.write_all(line.as_bytes()).and_then(|()| out.flush());
 }
 
 /// What goes to the thread that writes the lines.
 enum Message {
-    /// A line said.
+    /// A line said, its end included.
     Line(String),
     /// The program ends.
     End,
@@ -95,7 +121,7 @@ enum Message {
 struct Route {
     /// One place more than [`LINES_WAITING`]: that of the end, always free.
     lines: SyncSender<Message>,
-    /// The lines handed over and not taken yet.
+    /// The lines handed over and not written yet.
     waiting: AtomicUsize,
     /// The lines lost, not told yet.
     lost: AtomicU64,
@@ -128,12 +154,9 @@ impl Route {
     /// Hands `line` over without waiting; every place taken, it is lost, counted, and never made
     /// into a text.
     fn hand(&self, line: fmt::Arguments<'_>) {
-        // The count goes down once a line is taken: a place counted free is free.
+        // The count goes down once a line is written: a place counted free is free.
         if self.waiting.fetch_add(1, Ordering::AcqRel) < LINES_WAITING
-            && self
-                .lines
-                .try_send(Message::Line(fmt::format(line)))
-                .is_ok()
+            && self.lines.try_send(Message::Line(whole(line))).is_ok()
         {
             return;
         }
@@ -144,7 +167,7 @@ impl Route {
     /// Writes the lines of `taken` on `out` until the end is asked.
     fn write(&self, taken: &Receiver<Message>, out: &mut dyn Write) {
         while let Ok(Message::Line(line)) = taken.recv() {
-            write_line(out, format_args!("{line}"));
+            write_whole(out, &line);
             // Told once no line waits: the count of a whole burst in one line.
             if self.waiting.fetch_sub(1, Ordering::AcqRel) == 1 {
                 self.tell_lost(out);
@@ -172,10 +195,21 @@ impl Route {
                 .compare_exchange(HELD, DIRECT, Ordering::AcqRel, Ordering::Acquire);
         for message in taken.try_iter() {
             if let Message::Line(line) = message {
-                write_line(out, format_args!("{line}"));
+                write_whole(out, &line);
             }
         }
         self.tell_lost(out);
+    }
+
+    /// Waits for every line handed over to be written, `most` at the longest.
+    fn settle(&self, most: Duration) {
+        let until = Instant::now() + most;
+        while self.state.load(Ordering::Acquire) == HELD
+            && self.waiting.load(Ordering::Acquire) > 0
+            && Instant::now() < until
+        {
+            std::thread::sleep(LAST_LINES_PAUSE);
+        }
     }
 
     /// Asks the end, then waits for `ended`, `most` at the longest.
@@ -197,11 +231,11 @@ pub struct HeldErrors {
 }
 
 impl HeldErrors {
-    /// Has every line said so far written, waiting `most` at the longest, off the images; a line
-    /// said later is written at once. A stream that takes nothing in that time is given up: its
+    /// Has every line said so far written, waiting `most` at the longest, and a quarter of a second
+    /// even when `most` is less, off the images; a line said later is written at once. A stream that takes nothing in that time is given up: its
     /// lines, those said later too, are lost, and the program ends all the same.
     pub fn close(self, most: Duration) {
-        self.route.close(&self.ended, most);
+        self.route.close(&self.ended, most.max(LAST_LINES_WAIT));
     }
 }
 
@@ -229,11 +263,17 @@ impl Drop for ErrorsWriter {
 }
 
 /// Holds the stream of errors of the program: from now on a line said waits for nothing. Give
-/// [`ErrorsWriter::run`] a thread at once. `None` when it was held before: once in a program.
+/// [`ErrorsWriter::run`] a thread at once. The message of a panic, which the hook of the program
+/// writes, comes after the lines said before it ([`settle_errors`]). `None` when it was held before: once in a program.
 pub fn hold_errors() -> Option<(HeldErrors, ErrorsWriter)> {
     let (route, taken) = Route::held();
     ERRORS.set(route).ok()?;
     let route = ERRORS.get()?;
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        settle_errors();
+        before(panic);
+    }));
     let (ends, ended) = sync_channel(0);
     let writer = ErrorsWriter {
         route,
@@ -251,7 +291,7 @@ mod tests {
     use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
     use std::time::Duration;
 
-    use super::{LINES_WAITING, Message, Route, hold_errors};
+    use super::{LINES_WAITING, Message, Route, hold_errors, settle_errors};
     use crate::test_support::TEST_WAIT_LIMIT;
 
     /// A stream that takes nothing until its gate opens, and says when it is asked to write.
@@ -347,26 +387,57 @@ mod tests {
         assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
     }
 
+    /// The lines handed over are waited for while they are written, and no longer than the time given.
+    /// Faults seen failing: no wait; a wait without its limit, the test never ends.
+    #[test]
+    fn the_lines_that_wait_are_waited_for_and_no_longer_than_the_limit() {
+        let (way, taken) = Route::held();
+        let route = &way;
+        route.hand(format_args!("last"));
+        route.settle(Duration::ZERO);
+        assert_eq!(route.waiting.load(Ordering::Relaxed), 1, "given up");
+        let left = std::thread::scope(|threads| {
+            threads.spawn(move || {
+                std::thread::sleep(crate::test_support::TEST_PAUSE);
+                route.write(&taken, &mut io::sink());
+            });
+            route.settle(TEST_WAIT_LIMIT);
+            let left = route.waiting.load(Ordering::Relaxed);
+            let _ = route.lines.send(Message::End);
+            left
+        });
+        assert_eq!(left, 0);
+    }
+
     /// Fixed (test): what tells this program it is the child of a test, and how it says its lines.
     const CHILD: &str = "T3DD_TEST_SAID";
-    /// Fixed (test): the lines a child says: more bytes than the pipe of any system holds.
-    const CHILD_LINES: usize = 20_000;
+    /// Fixed (test): the lines a child says: more than the places.
+    const CHILD_LINES: usize = 1_000;
+    /// Fixed (test): the width of each, so that the lines that wait alone are more bytes than the pipe
+    /// of any system holds.
+    const CHILD_LINE_WIDTH: usize = 1_024;
     /// Fixed (test): what a child writes on its standard output once it said them all.
     const CHILD_DONE: &str = "all said";
+    /// Fixed (test): the lines a child says just before its end: fewer than the places.
+    const LAST_LINES: usize = 200;
 
-    /// This program run again as a child that says its lines, `held` or not, on `stderr`; what it
-    /// wrote on its standard output.
-    fn child_says(held: &str, stderr: io::PipeWriter) -> io::Result<String> {
-        let output = Command::new(std::env::current_exe()?)
+    /// This program to run again as the child `how`.
+    fn child(how: &str) -> io::Result<Command> {
+        let mut child = Command::new(std::env::current_exe()?);
+        child
             .args([
                 "said::tests::a_child_says_its_lines",
                 "--exact",
                 "--nocapture",
             ])
-            .env(CHILD, held)
-            .stdin(Stdio::null())
-            .stderr(stderr)
-            .output()?;
+            .env(CHILD, how)
+            .stdin(Stdio::null());
+        Ok(child)
+    }
+
+    /// A child that says its lines, `held` or not, on `stderr`; what it wrote on its standard output.
+    fn child_says(held: &str, stderr: io::PipeWriter) -> io::Result<String> {
+        let output = child(held)?.stderr(stderr).output()?;
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
@@ -376,6 +447,9 @@ mod tests {
         let Some(held) = std::env::var_os(CHILD) else {
             return;
         };
+        if held != "held" && held != "direct" {
+            return ends_after_its_lines(&held);
+        }
         let errors = (held == "held")
             .then(hold_errors)
             .flatten()
@@ -384,13 +458,50 @@ mod tests {
                 errors
             });
         for line in 0..CHILD_LINES {
-            crate::say_error!("line {line}");
+            crate::say_error!("line {line:0width$}", width = CHILD_LINE_WIDTH);
         }
         if let Some(errors) = errors {
             errors.close(Duration::ZERO);
             crate::say_error!("after a stream given up");
         }
         crate::say!("{CHILD_DONE}");
+    }
+
+    /// The end `how` of a child that holds the stream, its last lines said just before.
+    fn ends_after_its_lines(how: &std::ffi::OsStr) {
+        let Some((errors, writer)) = hold_errors() else {
+            panic!("held once");
+        };
+        let _ = std::thread::spawn(move || writer.run());
+        for line in 0..LAST_LINES {
+            crate::say_error!("line {line}");
+        }
+        match how.to_str() {
+            Some("closed") => errors.close(Duration::ZERO),
+            Some("settled") => settle_errors(),
+            _ => panic!("{CHILD_PANIC}"),
+        }
+        std::process::exit(0);
+    }
+
+    /// Fixed (test): what a child that panics says.
+    const CHILD_PANIC: &str = "the end of the child";
+
+    /// The lines said just before an end are written, whatever the end: a close with no time left, an
+    /// exit by force, a panic, whose message comes after them. Faults seen failing: the close given
+    /// no time of its own; no wait before the exit; no wait before the message of a panic.
+    #[test]
+    fn the_last_lines_of_a_program_are_written() {
+        for how in ["closed", "settled", "panics"] {
+            let output = child(how).and_then(|mut child| child.stderr(Stdio::piped()).output());
+            let said = output.map(|output| String::from_utf8_lossy(&output.stderr).into_owned());
+            let said = said.unwrap_or_default();
+            let last = said.find(&format!("line {}\n", LAST_LINES - 1));
+            assert!(last.is_some(), "{how}: {said}");
+            if how == "panics" {
+                assert!(said.find(CHILD_PANIC) > last, "{said}");
+            }
+        }
     }
 
     /// A stream whose reader left loses the lines and the program goes on, whether it holds the
@@ -407,7 +518,8 @@ mod tests {
     }
 
     /// A stream full, whose reader reads nothing, holds neither the lines nor the end of a program
-    /// that holds it. Fault seen failing: the lines written as they are said, the child never ends.
+    /// that holds it. Fault seen failing: the lines written as they are said, or the
+    /// close without a limit: the child never ends.
     #[test]
     fn a_stream_full_does_not_hold_the_program() {
         let said = io::pipe().and_then(|(reader, writer)| {

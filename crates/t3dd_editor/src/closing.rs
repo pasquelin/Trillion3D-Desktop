@@ -192,10 +192,6 @@ const LAST_SHARE: u32 = 2;
 /// it: half.
 const GRAPHICS_SHARE: u32 = 2;
 
-/// Fixed (structure): the share of the part of the journal kept for the stream of errors alone,
-/// which says that the journal is not whole: a quarter.
-const ERRORS_SHARE: u32 = 4;
-
 /// The last part of a close, in milliseconds, that leaves `stop_ms` to the stop of the engine host
 /// beside the share of the journal of the events ([`JOURNAL_SHARE`]), rounded up.
 pub(crate) fn last_needed_ms(stop_ms: u64) -> u64 {
@@ -254,11 +250,8 @@ pub(crate) struct CloseLimits {
     /// The threads of presentation and the device: half of the share of the journal kept for it, so
     /// that a graphics card that answers no more is still told there.
     pub(crate) graphics: Instant,
-    /// The journal of the events, before the last: a disk that answers no more is still told on the
-    /// stream of errors.
+    /// The journal of the events, the last.
     pub(crate) journal: Instant,
-    /// The stream of errors, the last: the limit of the whole close.
-    pub(crate) errors: Instant,
 }
 
 impl CloseLimits {
@@ -270,25 +263,17 @@ impl CloseLimits {
         unwaited: bool,
     ) -> Self {
         let (most, last) = spans(settings);
-        let end = if unwaited {
+        let journal = if unwaited {
             now + last
         } else {
             (began + most).max(now + last)
         };
         Self {
-            savings: (!unwaited).then(|| end - last),
-            files: end - last / JOURNAL_SHARE,
-            graphics: end - last / JOURNAL_SHARE / GRAPHICS_SHARE,
-            journal: end - last / JOURNAL_SHARE / ERRORS_SHARE,
-            errors: end,
+            savings: (!unwaited).then(|| journal - last),
+            files: journal - last / JOURNAL_SHARE,
+            graphics: journal - last / JOURNAL_SHARE / GRAPHICS_SHARE,
+            journal,
         }
-    }
-
-    /// Those of an end without a session, whose settings say them: the last part of a close, from
-    /// now, at the declared defaults.
-    pub(crate) fn declared() -> Self {
-        let now = Instant::now();
-        Self::of(&SceneFileSettings::default(), (now, now), true)
     }
 }
 
