@@ -8,7 +8,7 @@ use t3dd_base::{
     ErrorCode, ErrorMessage, HostSet, KnownModule, ModuleName, Nanos, TickIndex, TrackId,
 };
 use t3dd_collections::InlineVec;
-use t3dd_command::play::DateTarget;
+use t3dd_command::DateTarget;
 use t3dd_command::test_support::KeptAnswers;
 use t3dd_command::{
     CallRequest, CallSource, Envelope, Grants, InvocationId, NoArgs, Registry, Script, ScriptRun,
