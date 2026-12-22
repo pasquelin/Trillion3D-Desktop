@@ -29,7 +29,9 @@ use t3dd_math::Vec3;
 
 use crate::args::{self, Options, Parsed};
 use crate::asks::{self, Pending, Question};
-use crate::closing::{self, CallAnswer, CloseNext, CloseStep, Leaves, Leaving, Sent, of_saving};
+use crate::closing::{
+    self, CallAnswer, CloseLimits, CloseNext, CloseStep, Leaves, Leaving, Sent, of_saving,
+};
 use crate::command::{self, Action, Log, LogLevel, LogTopic, Source, control_key, mods_of};
 use crate::config::{Config, ConfigIntent};
 use crate::densities::Densities;
@@ -443,17 +445,10 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     if let Err(error) = event_loop.run_app(&mut app) {
         t3dd_base::say_error!("t3dd-editor: the loop of events: {error}");
         // Nothing when the end was written before.
-        app.errors.close(declared_end());
+        app.errors.close(CloseLimits::declared().errors);
         return ExitCode::FAILURE;
     }
     app.exit_code()
-}
-
-/// Until when the last lines are waited for without a session, whose settings say it: the declared
-/// default of the last part of a close.
-fn declared_end() -> Instant {
-    let most = crate::settings::SceneFileSettings::default().rescue_wait_most_ms;
-    Instant::now() + Duration::from_millis(most.into())
 }
 
 /// Starts the host of the engine on the project of the launch (`--project`, else the sample;
@@ -11783,9 +11778,9 @@ impl App {
         self.finished = true;
         let Some(mut running) = self.running.take() else {
             // Never opened: no settings of the session to read.
-            let until = declared_end();
-            self.events.close(until);
-            self.errors.close(until);
+            let limits = CloseLimits::declared();
+            self.events.close(limits.journal);
+            self.errors.close(limits.errors);
             return;
         };
         // The folder of a project being read is let go, never waited for: its answer finds no one
@@ -12066,7 +12061,7 @@ impl App {
             Err(message) => tell_end(&message, &mut events),
         }
         events.close(limits.journal);
-        self.errors.close(limits.journal);
+        self.errors.close(limits.errors);
         drop(gpu);
     }
 }

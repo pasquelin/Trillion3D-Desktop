@@ -396,6 +396,50 @@ mod tests {
         assert_eq!(event_words(said), [slot, generation, 2, 3, 0, 0]);
     }
 
+    /// The number of each code published never moves. Fault seen failing: two codes changed place.
+    #[test]
+    fn the_numbers_of_the_codes_do_not_move() {
+        t3dd_base::test_support::codes_keep_their_numbers(
+            &crate::codes::LIST,
+            &[
+                "render_graph.name_taken",
+                "render_graph.too_many",
+                "render_graph.pass_without_record",
+                "render_graph.wrong_resource_kind",
+                "render_graph.foreign_token",
+                "render_graph.unknown_resource",
+                "render_graph.not_exportable",
+                "render_graph.history_layers",
+                "render_graph.read_before_write",
+                "render_graph.conflicting_uses",
+                "render_graph.cycle",
+                "render_graph.unknown_anchor",
+                "render_graph.import_mismatch",
+                "render_graph.export_never_written",
+                "render_graph.optional_reaches_output",
+                "render_graph.aliased_read_uninitialized",
+                "render_graph.memory_over_budget",
+                "render_graph.over_limits",
+                "render_graph.alias_without_cut",
+                "render_graph.unknown_output",
+                "render_graph.contribution_queue_full",
+                "render_graph.undeclared_pipeline",
+                "render_graph.not_optional",
+                "render_graph.range_on_import",
+                "render_graph.current_import_use",
+                "render_graph.form_rejected",
+                "render_graph.compile_interrupted",
+                "render_graph.device_ended",
+                "render_graph.pass_over_declared",
+                "render_graph.pass_unbound",
+                "render_graph.kept_tape_missing",
+                "render_graph.pass_panicked",
+                "render_graph.node_panicked",
+                "render_graph.footprint_refused",
+            ],
+        );
+    }
+
     /// `render_graph.compile_failed` says the code of the refusal by its rank in the list plus one,
     /// 0 for a code of another domain. Fault seen failing: the rank said without the one more.
     #[test]

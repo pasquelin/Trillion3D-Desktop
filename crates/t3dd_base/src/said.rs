@@ -145,7 +145,7 @@ impl Route {
     fn write(&self, taken: &Receiver<Message>, out: &mut dyn Write) {
         while let Ok(Message::Line(line)) = taken.recv() {
             write_line(out, format_args!("{line}"));
-            // The lines lost came after every line that waited: told once those are written.
+            // Told once no line waits: the count of a whole burst in one line.
             if self.waiting.fetch_sub(1, Ordering::AcqRel) == 1 {
                 self.tell_lost(out);
             }

@@ -136,6 +136,8 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   `Copy` qui donnent leur `ErrorCode` sans allocation (`fn code(&self) -> ErrorCode`).
   **Le numéro d'un code dans un événement** (`CodeList::number_of`, écrit une seule fois) : son rang
   dans sa liste plus un, 0 pour un code d'une autre liste. Un code neuf va à la fin de sa liste.
+  Chaque liste dont un événement porte les numéros a un essai qui écrit ses codes dans l'ordre publié
+  (`codes_keep_their_numbers`) : un code déplacé, retiré ou inséré le rend rouge.
   **L'erreur du moteur** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](001-core-sommaire-et-validation.md), qui remplace la première forme : elle nommait un
   `FieldPath` que `t3dd_base` ne peut pas voir, un `ErrorDetails` défini nulle part, et logeait
   des textes statiques dans des valeurs de 8 octets). `EngineError` porte l'enveloppe de
@@ -249,7 +251,8 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   refuse dans l'éditeur, ses composants, la façade et l'outil `t3dd`. Une ligne qui ne peut pas
   s'écrire est perdue. Le journal du moteur (§3.5) reste à part : il se lit par `journal.read`.
   - **Un programme qui dessine tient sa sortie d'erreur** (`hold_errors`). Ses lignes attendent alors
-    dans une file de 256 places. Un fil que le programme crée les écrit (`ErrorsWriter::run`).
+    dans une file de 256 places (constante, pas un réglage : des lignes sont dites avant la lecture des
+    réglages). Un fil que le programme crée les écrit (`ErrorsWriter::run`).
   - Celui qui écrit n'attend jamais. File pleine, la ligne est perdue et comptée, et le compte est
     dit ensuite.
   - `HeldErrors::close` attend la fin de l'écriture, pendant un temps borné. Après ce temps, les

@@ -1758,6 +1758,22 @@ mod tests {
     use super::*;
     use crate::tests::test_name;
 
+    /// The number of each code published never moves. Fault seen failing: two codes changed place.
+    #[test]
+    fn the_numbers_of_the_codes_do_not_move() {
+        t3dd_base::test_support::codes_keep_their_numbers(
+            &crate::codes::LIST,
+            &[
+                "present.unknown_output",
+                "present.surface_refused",
+                "present.thread_panicked",
+                "present.node_panicked",
+                "present.format_not_carried",
+                "present.consumer_panicked",
+            ],
+        );
+    }
+
     /// The cause of a failure is said by the rank of its code in the list plus one; 0 without a
     /// failure, and for a code of another domain. Fault seen failing: the rank said without the
     /// one more.

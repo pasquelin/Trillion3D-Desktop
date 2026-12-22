@@ -510,15 +510,18 @@ fn the_waits_of_a_close_share_one_limit() {
     let failed = at(Duration::ZERO, false);
     assert_eq!(failed.savings, Some(began + secs(22)));
     assert_eq!(failed.files, began + secs(29));
-    assert_eq!(failed.journal, began + secs(30));
-    // The graphics card never past the limit, the journal still able to say it.
+    assert_eq!(failed.errors, began + secs(30));
+    // The graphics card never past the limit, the journal still able to say it; the journal never
+    // up to the limit, the stream of errors still able to say it is not whole. Fault seen failing:
+    // the two given the same limit, a line said at it lost.
     assert!(failed.files < failed.graphics && failed.graphics < failed.journal);
+    assert!(failed.journal < failed.errors);
     assert_eq!(at(secs(10), false), failed, "what the window waited counts");
     let unwaited = at(secs(3), true);
     assert_eq!(unwaited.savings, None);
-    assert_eq!(unwaited.journal, began + secs(11));
+    assert_eq!(unwaited.errors, began + secs(11));
     // The limit of the window passed: the end has its last part, and no more.
-    assert_eq!(at(secs(22), true).journal, began + secs(30));
+    assert_eq!(at(secs(22), true).errors, began + secs(30));
 }
 
 /// The last part of the close follows the stop of the engine: enough by default and for a longer

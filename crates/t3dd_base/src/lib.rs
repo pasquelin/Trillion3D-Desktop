@@ -19,8 +19,8 @@
 //! of every instant compared across threads, reads `std::time::Instant`. Every crate of the
 //! engine depends on this one, so it stays the shortest to rebuild. Nothing here draws
 //! randomness or starts a thread, and nothing allocates but an error message built off
-//! the frame and a line said to the person. The text forms are stable from one version to the next, written into the
-//! caller's buffer and read back strictly: each value has one text. Encoded arguments copy
+//! the frame and a line said to the person. The text forms are stable from one version to the
+//! next, written into the caller's buffer and read back strictly: each value has one text. Encoded arguments copy
 //! their values, texts included, and hold no reference: they turn into words and back
 //! without `unsafe`.
 
