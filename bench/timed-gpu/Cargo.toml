@@ -42,7 +42,7 @@ t3dd_base = { path = "../../crates/t3dd_base" }
 # features its crates declare.
 bench-runner = { path = "../shared", default-features = false }
 # The lot refused, as a path of the result writes it.
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 # The lints of the engine's workspace (root Cargo.toml), restated.
 [lints.rust]

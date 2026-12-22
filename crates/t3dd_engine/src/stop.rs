@@ -324,6 +324,9 @@ mod tests {
         let mut test = host(&[
             "--set=task.panic.on_system=stop",
             "--set=setting.user_save_delay_ms=60000",
+            // The worker that panics leaves under `stop`: a second one, on every machine, ends the
+            // write of the file.
+            "--set=task.service_workers=2",
             &stop_budget,
         ]);
         test.host.service_loop().lot();

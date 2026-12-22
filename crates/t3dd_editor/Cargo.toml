@@ -42,19 +42,18 @@ self-test = ["t3dd_controls/self-test"]
 name = "t3dd-editor"
 path = "src/main.rs"
 
-# The window library the design chose, and the handle of the window the bridge borrows.
-[dependencies]
+# The editor runs on macOS alone: its bridge exists only on the Apple systems that have Metal. On
+# another system the program says so and stops, and takes no dependency.
+[target.'cfg(target_os = "macos")'.dependencies]
 arc-swap = { workspace = true }
+# The window library the design chose, and the handle of the window the bridge borrows.
 winit = { workspace = true }
 raw-window-handle = { workspace = true }
-# The module `window`, on every system: its sets of settings, which the window of settings shows
-# (engine_settings.rs); on macOS, the plan of the place of the buttons of the system the bridge
+# The module `window`: its sets of settings, which the window of settings shows
+# (engine_settings.rs), and the plan of the place of the buttons of the system the bridge
 # follows, out of full screen and in it: the editor computes no place, it hands this plan to the
 # bridge (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.16 (c)).
 t3dd_platform = { path = "../t3dd_platform" }
-
-# The bridge exists only on the Apple systems that have Metal; the editor runs on macOS alone.
-[target.'cfg(target_os = "macos")'.dependencies]
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
 # The menus in the bar of menus of the system (Apache-2.0 or MIT; on macOS through `objc2`, which
 # `winit` already takes).
@@ -137,7 +136,8 @@ t3dd_profiling = { path = "../t3dd_profiling" }
 # workspace).
 png = { workspace = true }
 
-[dev-dependencies]
+# The tests of the editor run on macOS, as the editor does.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
 # For the tests only: the settings `project.*` of the tools of a project, which no host links,
 # pinned with every other public name of the engine (`engine_settings/declared_names_tests.rs`).
 t3dd_project_settings = { path = "../t3dd_project_settings" }
@@ -173,10 +173,8 @@ t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
 # point of the editor, so that the test of the link finds every command of the editor in it, as in
 # the list of the tools of MCP (T-PIL-3).
 t3dd_utcp = { path = "../t3dd_utcp" }
-
-# For the tests only, on macOS, where the tests of the editor run: the time of a processor of a
-# thread (`test_kit::thread_work_ms`), through the safe interface of `rustix`, a key of the workspace.
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+# For the tests only: the time of a processor of a thread (`test_kit::thread_work_ms`), through the
+# safe interface of `rustix`, a key of the workspace.
 rustix = { workspace = true }
 
 [lints]

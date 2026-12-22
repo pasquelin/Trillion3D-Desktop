@@ -23,7 +23,7 @@ bench-runner = { path = "../../shared" }
 # `float_roundtrip`: without it, serde_json may read a decimal number one unit in the last place
 # away from the value written (a `k1` or a `b` of 17 digits), and the fingerprint of the results
 # would refuse the run wrongly.
-serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
 # the root do not apply to a project outside the workspace. The bench's command gives it
