@@ -32,7 +32,8 @@
 //! The loop that plays the work of the service while it has no worker sleeps among its sleepers
 //! without the role of keeper: it reads the deadline once its bit is posed, and sleeps until it at
 //! most. A task posted, a deadline posed nearer, a participant told of a deadline that then works or
-//! leaves, each wakes it.
+//! leaves, each wakes it. Without a worker in either family, it sleeps among the sleepers of both
+//! by one sleep: its two bits, one barrier, a look at the work of each.
 //!
 //! The shelf of the indivisible steps without a worker of service has a scenario of its own
 //! (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, its first point): the post of a step and the close of the last run
@@ -889,6 +890,94 @@ fn wake_protocol_targeted_a_loop_misses_no_post_nor_deadline() {
             });
         });
     }
+}
+
+/// A loop asleep without a worker in either family (`LoopSleep`), a world each, the sleepers of one
+/// never those of the other: a task of the frame and one of the service posted as it falls asleep,
+/// each by its thread. Its last look sees a task or a post wakes it, never parked before one; awake,
+/// its counts of searcher are given back in both worlds. `among_the_frame` off
+/// reconstructs a loop among the sleepers of the service alone.
+fn loop_of_two_families_scenario(among_the_frame: bool) {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
+        let families = [
+            new_world(vec![Kind::Loop], 0, 0),
+            new_world(vec![Kind::Loop], 0, 0),
+        ];
+        let stands = Arc::new(AtomicU32::new(LOOKING));
+        let release = Arc::new(AtomicBool::new(false));
+        let asleep = {
+            let (families, stands, release) =
+                (families.clone(), Arc::clone(&stands), Arc::clone(&release));
+            thread::spawn(move || {
+                let served = &families[usize::from(!among_the_frame)..];
+                for world in served {
+                    world.sleepers.fetch_or(1, Ordering::SeqCst);
+                }
+                fence(Ordering::SeqCst);
+                if !served.iter().any(|world| world.has_work(Kind::Loop)) {
+                    stands.store(PARKED, Ordering::SeqCst);
+                    thread::park();
+                }
+                stands.store(AWAKE, Ordering::SeqCst);
+                for world in served {
+                    if world.sleepers.fetch_and(!1, Ordering::SeqCst) & 1 == 0 {
+                        world.stop_searching(0, Kind::Loop, Why::Leaving);
+                    }
+                }
+                while !release.load(Ordering::SeqCst) {
+                    thread::park();
+                }
+            })
+        };
+        for world in &families {
+            assert!(
+                world
+                    .threads
+                    .set(vec![Some(asleep.thread().clone())])
+                    .is_ok()
+            );
+        }
+        let [frame, service] = &families;
+        let poster = {
+            let frame = Arc::clone(frame);
+            thread::spawn(move || frame.post_band())
+        };
+        service.post_band();
+        assert!(poster.join().is_ok());
+        while stands.load(Ordering::SeqCst) == LOOKING {
+            thread::yield_now();
+        }
+        // Parked still, a count posed in a family says its wake is on its way.
+        let lost = stands.load(Ordering::SeqCst) == PARKED
+            && families
+                .iter()
+                .any(|world| world.searching.load(Ordering::SeqCst) == 0)
+            && stands.load(Ordering::SeqCst) == PARKED;
+        release.store(true, Ordering::SeqCst);
+        asleep.thread().unpark();
+        assert!(asleep.join().is_ok());
+        assert!(
+            !lost,
+            "a wake lost: the loop is parked before a task of a family"
+        );
+        for world in &families {
+            assert_eq!(world.searching.load(Ordering::SeqCst), 0, "a count kept");
+        }
+    });
+}
+
+/// The loop without a worker in either family misses no post of one (issue #166).
+#[test]
+fn wake_protocol_targeted_a_loop_of_two_families_misses_no_post() {
+    loop_of_two_families_scenario(true);
+}
+
+/// Fault planted: the loop among the sleepers of the service alone — a task of the frame posted in
+/// its sleep is left to nobody.
+#[test]
+#[should_panic(expected = "a wake lost: the loop is parked before a task of a family")]
+fn wake_protocol_targeted_a_loop_out_of_the_frame_is_found() {
+    loop_of_two_families_scenario(false);
 }
 
 /// A loop asleep until a deadline while another participant keeps time: a deadline posed nearer is
