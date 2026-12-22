@@ -2,11 +2,11 @@
 //! §3.5, §3.13, §12), each named by the fault it catches.
 
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use t3dd_base::ModuleName;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{allocations_of, handle_at, name_key};
+use t3dd_base::{HasErrorCode, ModuleName};
 use t3dd_gpu::conformance::{open_reference_with, service_point};
 use t3dd_gpu::test_support::watched_device;
 use t3dd_gpu::{
@@ -31,8 +31,8 @@ use crate::record::{
     ImageBlockAddress, ImageFacts, NeutralObjects, PassContext, PassRecord, RecordFault, Stamp,
 };
 use crate::test_kit::{
-    Flat, SWITCHES, ShownWindow, WITHOUT_KEPT, attach, clear_pass, copy_pass, declared, install,
-    test_account, test_name,
+    Flat, Owner, SWITCHES, ShownWindow, WITHOUT_KEPT, attach, clear_pass, copy_pass, declared,
+    install, test_account, test_name,
 };
 use crate::version::VersionCell;
 
@@ -205,12 +205,21 @@ pub(crate) fn run_once(me: &mut t3dd_tasks::AttachedThread, slot: t3dd_tasks::Gr
     }
 }
 
+/// What a [`Rig`] shares with its pass.
+struct RigWords<'a> {
+    log: &'a Log,
+    stamp: &'a Arc<AtomicU64>,
+    seen: &'a Arc<AtomicU64>,
+}
+
 /// One output on the reference device, its graph installed on a scheduler.
 struct Rig {
     image: Arc<OutputImage>,
     log: Log,
     stamp: Arc<AtomicU64>,
     seen: Arc<AtomicU64>,
+    /// The module of the graph, whose service each image with blocks asks.
+    owner: Owner,
     me: t3dd_tasks::AttachedThread,
     slot: t3dd_tasks::GraphSlot,
     // Dropped last.
@@ -225,6 +234,20 @@ impl Rig {
 
     /// The rig, its pass reading an image block when `block`.
     fn with(block: bool) -> Self {
+        Self::of(64, |rig, camera| {
+            Box::new(Clear {
+                log: Arc::clone(rig.log),
+                stamp: Arc::clone(rig.stamp),
+                block: block.then(|| (camera, Arc::clone(rig.seen))),
+            })
+        })
+    }
+
+    /// The rig, its image block of `block_bytes`, its one pass recorded by what `record` makes.
+    fn of(
+        block_bytes: u32,
+        record: impl FnOnce(&RigWords<'_>, ImageBlockId) -> Box<dyn PassRecord>,
+    ) -> Self {
         let (scheduler, device) = reference();
         let access = device
             .image_access()
@@ -233,18 +256,14 @@ impl Rig {
         let log: Log = Arc::default();
         let stamp = Arc::new(AtomicU64::new(1));
         let (mut builder, out) = fixed_window(texture, VersionCell::new());
-        let camera = builder.image_block(name_key("camera"), 64);
+        let camera = builder.image_block(name_key("camera"), block_bytes);
         let seen = Arc::new(AtomicU64::new(u64::MAX));
-        clear_pass(
-            &mut builder,
-            "clear",
-            out,
-            Box::new(Clear {
-                log: Arc::clone(&log),
-                stamp: Arc::clone(&stamp),
-                block: block.then(|| (camera, Arc::clone(&seen))),
-            }),
-        );
+        let words = RigWords {
+            log: &log,
+            stamp: &stamp,
+            seen: &seen,
+        };
+        clear_pass(&mut builder, "clear", out, record(&words, camera));
         let set = declared(builder);
         let form = compile(
             &[set],
@@ -259,6 +278,7 @@ impl Rig {
         .unwrap_or_else(|error| panic!("compiled: {error}"));
         let bound = bind(&form, &[vec![CardObject::Texture { texture, index }]])
             .unwrap_or_else(|error| panic!("bound: {error}"));
+        let owner = Owner::on(&scheduler);
         let outcome = OutputOutcome::new(LOST_IMAGES);
         let tapes = ImageTapesSlot::reporting(&access, form.kept_places(), outcome.tapes())
             .unwrap_or_else(|error| panic!("the case of the tapes: {error}"));
@@ -270,7 +290,7 @@ impl Rig {
             access,
             slot: tapes,
             claims: Arc::default(),
-            extent: OutputExtent::new([SIDE, SIDE]),
+            extent: OutputExtent::new([SIDE, SIDE], Arc::default()),
             images_in_flight: 1,
             neutral: NeutralObjects {
                 texture,
@@ -278,7 +298,7 @@ impl Rig {
                 ..NEUTRAL
             },
             switches: SWITCHES,
-            service: Arc::default(),
+            service: Arc::new(OnceLock::from(owner.service.clone())),
             switched_off: &[],
             timing: true,
             takes_over: false,
@@ -298,6 +318,7 @@ impl Rig {
             log,
             stamp,
             seen,
+            owner,
             me,
             slot,
             _device: device,
@@ -357,6 +378,97 @@ fn a_pass_reads_its_image_block_where_the_lock_writes_it() {
         .unwrap_or_else(|| panic!("the block has a slot"));
     let lock = rig.image.block_address(slot);
     assert_eq!(rig.seen.load(Ordering::Relaxed), lock.offset);
+}
+
+/// A pass that reads its image block and uploads `bytes` more, saying whether the ring took them.
+struct Sends {
+    log: Log,
+    block: ImageBlockId,
+    bytes: usize,
+    /// Whether an upload refused fails the pass, and loses its image.
+    fails: bool,
+}
+
+impl PassRecord for Sends {
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        let _ = ctx.image_block(self.block);
+        let sent = ctx.recorder().upload(self.bytes, &mut |_| {});
+        note(&self.log, if sent.is_ok() { "sent" } else { "refused" });
+        match sent {
+            Err(error) if self.fails => Err(RecordFault { code: error.code() }),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Fixed (test): the images a rig plays for its ring to grow: more than a change takes.
+const GROWING_IMAGES: usize = 8;
+
+/// The bytes of a region of the upload ring of the reference device at its opening.
+fn opening_region_bytes() -> u64 {
+    reference().1.upload_ring().region_bytes()
+}
+
+/// Plays [`GROWING_IMAGES`] images of `rig`, a service point of the device after each, as the
+/// module has them, and whether each said `word`.
+fn images_that_say(rig: &mut Rig, word: &str) -> Vec<bool> {
+    (0..GROWING_IMAGES)
+        .map(|_| {
+            let said = rig.image().contains(&word);
+            assert!(rig.owner.asked(), "an image lost asks the service too");
+            service_point(&rig._device).unwrap_or_else(|error| panic!("a service point: {error}"));
+            said
+        })
+        .collect()
+}
+
+/// Plays `rig`, whose images ask more than a region holds: the first image is refused, the ring
+/// grows once, and from then on every image says `word`.
+fn grows_once(rig: &mut Rig, word: &str) {
+    let set = rig._device.upload_ring().region_bytes();
+    assert!(rig._device.upload_ring().regions() > 1, "images in flight");
+    let said = images_that_say(rig, word);
+    assert_eq!((said.first(), said.last()), (Some(&false), Some(&true)));
+    assert!(said.is_sorted(), "once taken, always taken: {said:?}");
+    let ring = rig._device.upload_ring();
+    assert!(ring.region_bytes() > set);
+    assert_eq!(ring.switched(), 1, "one change of the ring for one demand");
+    assert_eq!(ring.switch_refused(), 0);
+}
+
+/// A graph with image blocks keeps every free region of the ring open for its next images; an
+/// upload a region refused grows the ring all the same, once, and passes after, whether its pass
+/// goes on without it or fails, its image lost after the recording. Faults seen failing: a region
+/// open and unused holds the change, the upload refused at every image; the region of the image lost
+/// kept as taken, every region held in turn.
+#[test]
+fn an_upload_refused_grows_the_ring_under_a_graph_with_blocks() {
+    let bytes = usize::try_from(opening_region_bytes() * 2).unwrap_or(usize::MAX);
+    for (fails, word) in [(false, "sent"), (true, "notice")] {
+        let mut rig = Rig::of(64, |rig, block| {
+            Box::new(Sends {
+                log: Arc::clone(rig.log),
+                block,
+                bytes,
+                fails,
+            })
+        });
+        grows_once(&mut rig, word);
+    }
+}
+
+/// The image blocks themselves larger than a region: the image is lost before it records, its
+/// region given back, and the ring grows for it. Fault seen failing: the region of the image lost
+/// kept as written, never sealed, its refusal never read.
+#[test]
+fn image_blocks_larger_than_a_region_grow_the_ring() {
+    let bytes = u32::try_from(opening_region_bytes() * 2).unwrap_or(u32::MAX);
+    let mut rig = Rig::of(bytes, |rig, _| Clear::of(rig.log));
+    grows_once(&mut rig, "notice");
 }
 
 /// A clear of the output that notes the address it was given of the image block `block`.
@@ -498,7 +610,7 @@ fn image_under(
         access,
         slot: tapes,
         claims,
-        extent: OutputExtent::new([SIDE, SIDE]),
+        extent: OutputExtent::new([SIDE, SIDE], Arc::default()),
         images_in_flight: 1,
         neutral: NEUTRAL,
         switches: SWITCHES,
