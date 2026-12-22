@@ -711,3 +711,16 @@ fn f(ok: bool) -> bool {
 === src/a.rs
 macro_rules! m { ($a:meta) => { #[$a] mod data; } }
 m!(cfg_attr(all(), path = "data.txt"));
+
+### case an-origin-that-names-a-document-that-is-missing | tool: 7 | change: the document an origin of a setting names is a file of the repository
+=== src/a.rs
+#[setting(default = 1, origin = "reasoning: the rule of docs/regles/absent.md §2")]
+pub struct A;
+
+### case an-origin-that-names-a-document-of-the-repository | tool: -
+=== src/a.rs
+// origin = "reasoning: docs/regles/absent.md"
+#[setting(default = 1, origin = "reasoning: the rule of docs/regles/present.md. It holds")]
+pub struct A;
+=== docs/regles/present.md
+# A rule
