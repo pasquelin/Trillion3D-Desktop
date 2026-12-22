@@ -1475,7 +1475,7 @@ mod rule_tests {
 
     use super::{FAR_AHEAD, Sleep, StopSearch, hand_over_time, stop_searching, wake_worker};
     use crate::fixed::{PooledTask, TaskKind, TaskPayload};
-    use crate::participant::test_waits::until;
+    use crate::participant::until;
     use crate::participant::{AttachedRole, Family, Scheduler, SchedulerConfig, Shared, TaskError};
     use crate::queue::{Band, Shelf, TaskRef};
     use crate::threads::CoreOccupancy;
@@ -1747,9 +1747,14 @@ mod rule_tests {
     /// nobody.
     #[test]
     fn a_wait_that_ends_as_a_deadline_wakes_it_passes_the_deadline_on() -> Result<(), TaskError> {
-        let scheduler = by_hand();
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        config.attached_participants_max = 2;
+        // The threads of the system, so that a wait may park.
+        let scheduler = Scheduler::start(
+            &config,
+            &one_level_machine(t3dd_topology::test_support::TEST_CORES),
+        )?;
         let shared = &*scheduler.shared;
-        shared.tunables.wanted[Family::Service.rank()].store(0, Ordering::Relaxed);
         let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
         // The bit of the loop, posed by hand at the last place, which nobody takes here.
         let of_loop = shared.slots.len() - 1;

@@ -10398,7 +10398,8 @@ mod tests {
                 }
                 conductor.status.waits
             };
-            let before = sleeps(2);
+            // Warmed first: a turn that plays a task left from the start makes no sleep.
+            let before = sleeps(COUNTED_SLEEPS);
             let mut after = 0;
             let counted =
                 t3dd_base::test_support::allocations_of!(|| after = sleeps(COUNTED_SLEEPS));

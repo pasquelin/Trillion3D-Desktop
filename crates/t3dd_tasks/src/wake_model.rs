@@ -898,7 +898,7 @@ fn wake_protocol_targeted_a_loop_misses_no_post_nor_deadline() {
 /// on, or handed over to a worker alone → the deadline left to nobody.
 #[test]
 fn wake_protocol_targeted_a_keeper_hands_the_time_to_the_loop() {
-    for last_worker in [false, true] {
+    for last_worker in [true, false] {
         crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
             // Place 0: the loop; place 1: the keeper, which wakes then works. No worker counts any
             // more.

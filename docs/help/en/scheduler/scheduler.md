@@ -273,8 +273,8 @@ not replaced, so that a fault every worker meets never makes threads without end
 also refuse the new thread. The family then has no worker, and its work waits. The journal says
 each of these cases, the last two as errors.
 
-Without a worker of the service, a task of the service posted by another thread, or a timer it
-arms, wakes the loop that sleeps: the loop plays it at once, and sleeps until the next timer at most.
+With `task.service_workers = 0`, a task of the service posted by another thread, or a timer it arms,
+wakes the loop that sleeps: the loop plays it at once, and sleeps until the next timer at most.
 
 With no worker in a family (`task.frame_workers = 0` or `task.service_workers = 0`), the loop that
 plays its work catches the panic of a task in the same way, and goes on. Under

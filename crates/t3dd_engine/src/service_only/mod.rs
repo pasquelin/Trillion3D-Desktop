@@ -157,8 +157,9 @@ impl LoopWaker {
 }
 
 /// The waker of the player of the loop: a task of the service another thread posts, or a timer it
-/// arms, while the service has no worker, or its last worker gone, unparks the loop, no mark
-/// raised, so that the loop runs no lot and counts no sleep: it decides its sleep again, and plays.
+/// arms, while the service has no worker, or a setting that takes its last worker away, unparks the
+/// loop, no mark raised, so that the loop runs no lot and counts no sleep: it decides its sleep
+/// again, and plays.
 pub(crate) struct PlayerWaker(pub(crate) Arc<LoopWaker>);
 
 impl Wake for PlayerWaker {
