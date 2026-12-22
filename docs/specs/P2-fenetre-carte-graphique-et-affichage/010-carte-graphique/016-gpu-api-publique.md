@@ -105,7 +105,7 @@ impl PassRecorder<'_> {
     pub fn build_accel(&mut self, build: &AccelBuild);
     pub fn begin_timing(&mut self, label: TimingLabel);  pub fn end_timing(&mut self);
     pub fn read_back(&mut self, ring: &ReadbackRing, from: ReadSource) -> Result<ReadTicket, GpuError>;
-    pub fn finish(self) -> Result<CommandTape, GpuError>;      // GpuError::TapeFull { dropped, chunks }: never half a pass
+    pub fn finish(self) -> Result<CommandTape, GpuError>;      // GpuError::TapeFull { dropped, chunks }: never half a pass; UsageMismatch: the tape names the upload ring without a region of it, or in an image off the main queue (issue #144)
 }
 impl CommandTape { pub fn keep(self) -> Result<KeptTape, GpuError>; }  // reused while unchanged (D16); refused if it writes a readback slot or if it names the upload ring (gpu.kept_tape_names_upload_ring); takes a part of the kept table by one atomic operation, none free: kept without a form (`002-boucle-d-image` A10 line 220, 2026-12-02); KeptTape::form is withdrawn
 pub struct IndirectBatch { pub args: BufferRange, pub count: BufferRange, pub max_count: u32, pub stride: u32 }
