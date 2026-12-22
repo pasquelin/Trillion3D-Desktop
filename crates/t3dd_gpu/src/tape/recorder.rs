@@ -337,6 +337,8 @@ pub struct PassRecorder<'d> {
     past_border: bool,
     /// The cuts recorded since that change what a texture holds.
     changes: u32,
+    /// The commands recorded before the cuts of its exit (`exit_cuts`), once those are recorded.
+    exit_at: Option<u32>,
     /// `gpu.timing.scopes` read once when the pass began: the same for all its ranges.
     timing: TimingScopes,
     /// The ranges of timing open in the tape, recorded or not.
@@ -418,6 +420,7 @@ impl<'d> PassRecorder<'d> {
             cuts_inside: RenderCuts::opened(false, false),
             past_border: false,
             changes: 0,
+            exit_at: None,
             timing: device.timing.scopes(),
             timing_depth: 0,
         };
@@ -538,6 +541,13 @@ impl<'d> PassRecorder<'d> {
                 self.cuts_inside.cut(cut);
             }
         }
+    }
+
+    /// Notes that what is recorded from now on is the exit of the pass: past its border, whether a
+    /// command of it did anything or not.
+    pub(crate) fn note_exit(&mut self) {
+        self.past_border = true;
+        self.exit_at.get_or_insert(self.commands);
     }
 
     /// The tape that starts at `first` is refused for the reservoir empty: refused as
@@ -1153,6 +1163,7 @@ impl<'d> PassRecorder<'d> {
                 owes: self.owes,
                 cuts_inside: self.cuts_inside,
                 changes: self.changes,
+                exit_at: self.exit_at,
             },
             owns_chunks: true,
             encoded: AtomicBool::new(false),
@@ -1278,6 +1289,8 @@ pub(crate) struct TapeShape {
     pub(crate) cuts_inside: RenderCuts,
     /// The cuts recorded past its border that change what a texture holds.
     pub(crate) changes: u32,
+    /// The commands before the cuts of its exit; `None` when its recorder said none.
+    pub(crate) exit_at: Option<u32>,
 }
 
 /// A finished tape: its chunks, its words and its pass. Thrown away, it gives its chunks back,
@@ -1409,6 +1422,12 @@ impl CommandTape {
     /// The cuts recorded past its border that change what a texture holds, counted.
     pub(crate) fn changes(&self) -> u32 {
         self.shape.changes
+    }
+
+    /// The commands before the cuts of its exit, every one when its recorder said none: the border
+    /// of its pass is read in them alone.
+    pub(crate) fn exit_at(&self) -> u32 {
+        self.shape.exit_at.unwrap_or(self.shape.commands)
     }
 
     /// The kind of its pass.

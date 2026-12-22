@@ -1254,7 +1254,7 @@ impl OutputImage {
             recorder.end_timing();
         }
         if last {
-            recorder.cuts(case.exit());
+            recorder.exit_cuts(case.exit());
         }
         let tape = recorder.finish().map_err(|error| error.code());
         recorded

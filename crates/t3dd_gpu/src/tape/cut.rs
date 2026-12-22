@@ -553,6 +553,15 @@ impl RenderCuts {
 }
 
 impl PassRecorder<'_> {
+    /// Records `cuts` as those of the exit of the pass, in their order: what the pass leaves its
+    /// resources in, its last commands. Said by whoever records them, never read from the commands
+    /// before: a pass that does nothing has its exit all the same, and what it leaves is not what it
+    /// enters with. No command of the pass comes after.
+    pub fn exit_cuts(&mut self, cuts: &[SyncCut]) {
+        self.note_exit();
+        self.cuts(cuts);
+    }
+
     /// Records `cuts`, in their order: one command per group that fits a chunk. Inside a render
     /// pass: before its first draw, they order the whole pass; after a draw, a cut that holds back
     /// the draws that follow may end the pass and open it again ([`RenderCuts`]), which costs the

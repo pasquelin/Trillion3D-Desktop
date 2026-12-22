@@ -150,11 +150,14 @@ pub(crate) fn fits(
 /// The cuts of the border of `tape`: those it holds before its first command that serves a
 /// sort of pass. The opening of a render pass is passed even when it clears: the cuts recorded
 /// between it and the first draw order the whole pass, its clears included ([`RenderCuts`]); one
-/// that holds back no render pass is there for the passes after, not for its border.
+/// that holds back no render pass is there for the passes after, not for its border. The cuts of the
+/// exit of the pass (`PassRecorder::exit_cuts`) are never of its border, even in a pass without a
+/// command.
 ///
 /// [`RenderCuts`]: crate::tape::cut::RenderCuts
 fn border_cuts(tape: &CommandTape) -> impl Iterator<Item = SyncCut> + '_ {
     tape.read()
+        .take(widen(tape.exit_at()))
         .scan(false, |inside, (opcode, words)| {
             *inside |= opcode == Opcode::BeginRender;
             (!ends_border(opcode, command_kinds(opcode, words).0))
@@ -175,10 +178,14 @@ fn border_cuts(tape: &CommandTape) -> impl Iterator<Item = SyncCut> + '_ {
 /// a texture in is the one its next image finds. Those of stages after the border order nothing of
 /// the pass, and are not declared.
 fn changes_of(tape: &CommandTape) -> impl Iterator<Item = SyncCut> + '_ {
-    tape.read()
-        .skip_while(|&(opcode, words)| !ends_border(opcode, command_kinds(opcode, words).0))
-        .filter(|&(opcode, _)| opcode == Opcode::Cuts)
-        .flat_map(|(_, words)| read_cuts(words))
+    let exit_at = tape.exit_at();
+    (0_u32..)
+        .zip(tape.read())
+        .skip_while(move |&(rank, (opcode, words))| {
+            rank < exit_at && !ends_border(opcode, command_kinds(opcode, words).0)
+        })
+        .filter(|&(_, (opcode, _))| opcode == Opcode::Cuts)
+        .flat_map(|(_, (_, words))| read_cuts(words))
         .filter(SyncCut::changes_texture)
 }
 
