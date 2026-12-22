@@ -2741,9 +2741,9 @@ fn the_images_in_flight_are_said_and_held_under_the_device() {
                 status.in_flight_reason,
             )
         };
-        // One, once nothing is late: a machine under load may have missed refreshes first.
+        // One, once nothing is late: a machine under load may have been late first.
         bench.change_setting(
-            crate::settings::PresentInFlightSettings::AUTO_LOST_REFRESHES_NAME,
+            crate::settings::PresentInFlightSettings::AUTO_LATE_IMAGES_NAME,
             SettingValue::Unsigned(1_000),
         );
         let one = ("auto".to_owned(), 1, "auto_one_the_work_holds".to_owned());

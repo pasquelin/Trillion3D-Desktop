@@ -158,11 +158,11 @@ pub struct OutputShared {
     /// What `auto` last said of the images in flight (`InFlightReason` by its number): written by
     /// the stage at a switch.
     auto_reason: AtomicU8,
-    /// `present.in_flight.auto_budget_permille`, `hysteresis_ms` and `auto_lost_refreshes`, as the
+    /// `present.in_flight.auto_budget_permille`, `hysteresis_ms` and `auto_late_images`, as the
     /// module last applied them: read at each refresh.
     auto_budget_permille: AtomicU32,
     auto_hysteresis_ms: AtomicU32,
-    auto_lost_refreshes: AtomicU32,
+    auto_late_images: AtomicU32,
     /// What wakes the conductor when an image in flight is over, set as its stage is added.
     conductor: OnceLock<WakeHandle>,
     /// The images in flight the rings of the device hold: `gpu.images_in_flight_capacity` less
@@ -314,7 +314,7 @@ impl OutputShared {
             auto_reason: AtomicU8::new(InFlightReason::AutoOne.byte()),
             auto_budget_permille: AtomicU32::new(0),
             auto_hysteresis_ms: AtomicU32::new(0),
-            auto_lost_refreshes: AtomicU32::new(0),
+            auto_late_images: AtomicU32::new(0),
             conductor: OnceLock::new(),
             device_cap: AtomicU32::new(0),
             mode_choice: AtomicU8::new(ModeChoice::Auto.byte()),
@@ -599,8 +599,8 @@ impl OutputShared {
             .store(settings.auto_budget_permille, Ordering::Relaxed);
         self.auto_hysteresis_ms
             .store(settings.hysteresis_ms, Ordering::Relaxed);
-        self.auto_lost_refreshes
-            .store(settings.auto_lost_refreshes, Ordering::Relaxed);
+        self.auto_late_images
+            .store(settings.auto_late_images, Ordering::Relaxed);
     }
 
     /// What the rule of `auto` reads at the period of the display now.
@@ -610,7 +610,7 @@ impl OutputShared {
         AutoRules {
             budget: NanoDuration(self.period().0.saturating_mul(permille) / t3dd_base::PERMILLE),
             hysteresis: NanoDuration::from_millis(hysteresis),
-            lost_refreshes: self.auto_lost_refreshes.load(Ordering::Relaxed),
+            late_images: self.auto_late_images.load(Ordering::Relaxed),
         }
     }
 
@@ -1080,7 +1080,6 @@ impl PresentStage {
         let switched = if shared.in_flight_asked() == InFlightChoice::Auto {
             let refresh = Refresh {
                 now,
-                missed: self.held,
                 in_flight,
                 work,
             };

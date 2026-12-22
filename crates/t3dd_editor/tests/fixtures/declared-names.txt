@@ -964,7 +964,7 @@ setting present.final.dither
 setting present.final.tone_curve
 setting present.images_in_flight
 setting present.in_flight.auto_budget_permille
-setting present.in_flight.auto_lost_refreshes
+setting present.in_flight.auto_late_images
 setting present.in_flight.hysteresis_ms
 setting present.layer_images
 setting present.mode

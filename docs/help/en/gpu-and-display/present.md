@@ -111,8 +111,8 @@ presents only where the module `window` runs and the host has a conductor; other
   (`in_flight_effective`) and why (`in_flight_reason`): as chosen, as `auto` decides, or held one
   under the images of the layer, or one under `gpu.images_in_flight_capacity`, the image recorded
   taking the last. `auto` keeps one image, the least latency, while the work of an image holds in a
-  refresh (`auto_one_the_work_holds`). It goes to two when refreshes are missed
-  (`auto_two_refreshes_missed`) or when the work passes its share of a refresh
+  refresh (`auto_one_the_work_holds`). It goes to two when images are late, still
+  in flight at the next refresh (`auto_two_images_late`) or when the work passes its share of a refresh
   (`auto_two_the_work_is_long`), and comes back to one after `present.in_flight.hysteresis_ms`
   without an image late. `present.in_flight_changed` says each change. A refresh that finds too many
   images in flight waits for the end of one, not for the next refresh.
@@ -178,7 +178,7 @@ a code of another domain; `present.status` names it.
 | `present.mode` | `auto`, `fifo_paced`, `mailbox`, `fifo` or `immediate`: how images are presented |
 | `present.images_in_flight` | `auto`, `one` or `two`: images allowed in flight; `auto` goes from one to two when the rate is not held |
 | `present.in_flight.auto_budget_permille` | the share of a refresh the work of an image must hold in for `auto` to keep one image |
-| `present.in_flight.auto_lost_refreshes` | the refreshes missed within the hysteresis that take `auto` to two images |
+| `present.in_flight.auto_late_images` | the images late within the hysteresis that take `auto` to two images |
 | `present.in_flight.hysteresis_ms` | the least time between two changes of `auto` |
 | `present.layer_images` | `auto`, `two` or `three`: images of the layer under Metal |
 | `present.thread_class` | the class of the threads of presentation |

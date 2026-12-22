@@ -192,7 +192,7 @@ impl GpuDevice {
             used_bytes: status.used_bytes,
             taken_bytes: status.taken_bytes,
             pressure: status.pressure,
-            blocks,
+            blocks: blocks.blocks,
             block_bytes: objects.blocks.block_bytes(),
             block_open_bytes: blocks.open_bytes,
             block_taken_bytes: blocks.taken_bytes,

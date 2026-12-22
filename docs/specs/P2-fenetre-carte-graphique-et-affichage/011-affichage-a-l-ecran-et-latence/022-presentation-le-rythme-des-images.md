@@ -117,13 +117,13 @@ amendement `001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4` lignes 11
 **La règle d'`auto`, en détail** (issue #179). Elle est lue une fois par synchronisation, sur le
 conducteur, sans horloge à elle.
 
-- **De une à deux.** Chaque synchronisation manquée (la précédente attendait encore une image en
-  vol) compte pour une. Chaque image dont le travail connu passe le budget compte pour une aussi.
-  À `present.in_flight.auto_lost_refreshes` dans `present.in_flight.hysteresis_ms`, k passe à deux.
+- **De une à deux.** Une image encore en vol à la synchronisation qui suit la sienne est en retard : elle
+  compte pour une. Une image dont le travail connu passe le budget compte pour une aussi.
+  À `present.in_flight.auto_late_images` dans `present.in_flight.hysteresis_ms`, k passe à deux.
 - **Le travail connu** est celui du processeur, plus celui de la carte quand elle le dit. Une carte
-  qui ne dit pas son temps est jugée par les synchronisations manquées seulement.
-- **De deux à une.** Il faut `present.in_flight.hysteresis_ms` entières sans une image encore en vol
-  à une synchronisation, ni un travail trop long.
+  qui ne dit pas son temps est jugée par les images en retard seulement.
+- **De deux à une.** Il faut `present.in_flight.hysteresis_ms` entières sans une image en retard,
+  ni un travail trop long.
 - Deux bascules ne sont jamais plus proches que cette durée.
 - **La couche** a, sous `auto`, les images qu'il faut pour deux en vol : une bascule ne refait
   jamais la surface.

@@ -21,18 +21,18 @@ pub struct PresentInFlightSettings {
     pub auto_budget_permille: u32,
 
     /// How long `auto` keeps the images in flight it has before it changes them again: the time the
-    /// refreshes missed are counted over at one image, the time without an image late at two.
+    /// images late are counted over at one image, the time without an image late at two.
     #[reflect(range(10..=60_000), unit = "ms")]
     #[setting(default = 500, machine = none,
               origin = "to_measure: bench/pacing, the slips of a switch; half a second is not seen as a hesitation",
               sources = "project, platform, user, session", writer = author)]
     pub hysteresis_ms: u32,
 
-    /// The refreshes missed, or the images past the share of the period, within
-    /// `present.in_flight.hysteresis_ms` that make `auto` go to two images in flight.
-    #[reflect(range(1..=1_000), unit = "count(refreshes)")]
+    /// The images late (still in flight at the next refresh), or past the share of the period,
+    /// within `present.in_flight.hysteresis_ms` that make `auto` go to two images in flight.
+    #[reflect(range(1..=1_000), unit = "count(images)")]
     #[setting(default = 3, machine = none,
               origin = "to_measure: bench/pacing; one or two images late are an incident, three in half a second a rate not held",
               sources = "project, platform, user, session", writer = author)]
-    pub auto_lost_refreshes: u32,
+    pub auto_late_images: u32,
 }

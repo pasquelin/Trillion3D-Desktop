@@ -1898,11 +1898,11 @@ fn a_refresh_held_by_an_image_in_flight_leaves_at_its_end() {
     );
 }
 
-/// `auto` goes to two images in flight once refreshes are missed again and again, on the stage: the
-/// image that waited leaves beside the one in flight. Fault seen failing: the refreshes missed not
+/// `auto` goes to two images in flight once images are late again and again, on the stage: the
+/// image that waited leaves beside the one in flight. Fault seen failing: the images in flight not
 /// given to the rule.
 #[test]
-fn refreshes_missed_again_and_again_take_two_images() {
+fn images_late_again_and_again_take_two_images() {
     use t3dd_frame::conductor::OutputStage;
 
     let rig = Rig::new();
@@ -1919,14 +1919,14 @@ fn refreshes_missed_again_and_again_take_two_images() {
         .by_ref()
         .take_while(|now| stage.image_due(*now).is_none())
         .count();
-    // The first refresh waits; each one after it is missed, until the count.
+    // Each refresh finds the image late; the one that completes the count is served.
     assert_eq!(
-        held,
-        usize::try_from(rules.auto_lost_refreshes).unwrap_or(0)
+        held + 1,
+        usize::try_from(rules.auto_late_images).unwrap_or(0)
     );
     assert_eq!(
         shared.in_flight_effective(),
-        (2, crate::settings::InFlightReason::AutoTwoMissed)
+        (2, crate::settings::InFlightReason::AutoTwoLate)
     );
 }
 

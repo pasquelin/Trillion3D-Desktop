@@ -70,8 +70,8 @@ pub enum InFlightReason {
     Chosen,
     /// `auto`: one, the work of an image holds in a refresh.
     AutoOne,
-    /// `auto`: two, refreshes were missed while an image was in flight.
-    AutoTwoMissed,
+    /// `auto`: two, images were still in flight at the refresh after theirs.
+    AutoTwoLate,
     /// `auto`: two, the known work of an image passes its share of a refresh.
     AutoTwoLong,
     /// Held one under the images of the layer its surface was made with, until it is made again.
@@ -84,7 +84,7 @@ pub enum InFlightReason {
 t3dd_base::define_choice_table!(pub(crate) InFlightReason {
     Chosen,
     AutoOne,
-    AutoTwoMissed,
+    AutoTwoLate,
     AutoTwoLong,
     LayerImages,
     DeviceCapacity
@@ -94,7 +94,7 @@ impl InFlightReason {
     /// The images in flight `auto` gives for this reason of its own.
     fn auto_images(self) -> u32 {
         match self {
-            Self::AutoTwoMissed | Self::AutoTwoLong => MOST_IN_FLIGHT,
+            Self::AutoTwoLate | Self::AutoTwoLong => MOST_IN_FLIGHT,
             Self::Chosen | Self::AutoOne | Self::LayerImages | Self::DeviceCapacity => 1,
         }
     }
@@ -104,7 +104,7 @@ impl InFlightReason {
         match self {
             Self::Chosen => "chosen",
             Self::AutoOne => "auto_one_the_work_holds",
-            Self::AutoTwoMissed => "auto_two_refreshes_missed",
+            Self::AutoTwoLate => "auto_two_images_late",
             Self::AutoTwoLong => "auto_two_the_work_is_long",
             Self::LayerImages => "held_under_the_images_of_the_layer",
             Self::DeviceCapacity => "held_under_gpu.images_in_flight_capacity",
@@ -348,8 +348,8 @@ mod tests {
             (1, InFlightReason::AutoOne)
         );
         assert_eq!(
-            images_in_flight(InFlightChoice::Auto, InFlightReason::AutoTwoMissed, 2, 2),
-            (2, InFlightReason::AutoTwoMissed)
+            images_in_flight(InFlightChoice::Auto, InFlightReason::AutoTwoLate, 2, 2),
+            (2, InFlightReason::AutoTwoLate)
         );
         assert_eq!(
             images_in_flight(InFlightChoice::Two, InFlightReason::AutoOne, 1, 0),
