@@ -4073,7 +4073,7 @@ impl Config {
         if session.settings.schema_pending() {
             return Some(name);
         }
-        eprintln!("t3dd-editor: --open: no line {name} shown whole on the page");
+        t3dd_base::say_error!("t3dd-editor: --open: no line {name} shown whole on the page");
         None
     }
 

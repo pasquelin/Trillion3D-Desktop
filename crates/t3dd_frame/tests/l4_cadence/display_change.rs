@@ -34,7 +34,7 @@ fn locked_phase_shows_the_step_just_published() {
                 cadence.take_slot(&slot_of_step(tick, &mut case), start);
             }
             let newest = step_clock(image * steps - 1);
-            let shown = cadence.instant(start, anchor(), newest, false);
+            let shown = cadence.instant(start, Some(anchor()), newest, false);
             assert_eq!(
                 (shown.tau, shown.fraction, cadence.delay_ns()),
                 (newest.end, 1.0, 0),

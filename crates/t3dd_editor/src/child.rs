@@ -100,12 +100,13 @@ fn lock_beside(folder: &Path) -> PathBuf {
 }
 
 /// The lock at `path`, made and taken, if no other program holds it; taken, it is still the file
-/// the path names, as a sweep removes a lock only while it holds it ([`remove_if_free`]). Never
-/// waits. A lock removed by a sweep between its making and its taking is made again at once, at
-/// most `tries_most` times in all (`editor.lock_tries_most`). None when another program holds it,
-/// or when it cannot be made. An error when the system cannot say whether the path still names
-/// it, or when it was removed under each of its `tries_most` takings: told, never tried without
-/// end. A file already there is never emptied: the path, known in advance, may name another's file
+/// the path names, as a sweep removes a lock only while it holds it ([`remove_if_free`]); on
+/// Windows, as nobody removes a lock while it is open (`t3dd_base::share_lock_file`). Never waits.
+/// A lock removed by a sweep between its making and its taking is made again at once, at most
+/// `tries_most` times in all (`editor.lock_tries_most`). None when another program holds it, or
+/// when it cannot be made. An error when the system cannot say whether the path still names it, or
+/// when it was removed under each of its `tries_most` takings: told, never tried without end. A
+/// file already there is never emptied: the path, known in advance, may name another's file
 /// through a link. On a disk that keeps no lock (some network shares), none too.
 pub(crate) fn take_lock(path: &Path, tries_most: u32) -> std::io::Result<Option<std::fs::File>> {
     match take_lock_where_kept(path, tries_most) {
@@ -157,6 +158,7 @@ fn take_lock_by(
     for _ in 0..tries_most {
         let mut opening = std::fs::OpenOptions::new();
         opening.read(true).write(true);
+        t3dd_base::share_lock_file(&mut opening);
         let opened = opening
             .clone()
             .create_new(true)
@@ -193,28 +195,40 @@ fn still_named(held: &std::fs::File, path: &Path) -> bool {
     matches!(t3dd_base::still_names(held, path), Ok(true))
 }
 
-/// Removes `folder` and its lock `lock` if no living program holds the lock, both removed while it
-/// is held: a program that made it again and holds it keeps its own ([`take_lock`]). A folder
-/// without its lock is no living program's, its lock being made before it: the lock is made and
-/// held here, so that no program takes the folder meanwhile. `folder` the lock itself, only the
-/// lock goes, if it is there. The standard library opens files sharing their removal, which
-/// Windows then allows. A lock not taken within `tries_most` takings ([`take_lock`]) is left alone.
+/// Lets go of the lock `held` at `path` ([`take_lock`]), its file removed
+/// (`t3dd_base::let_go_lock_file`).
+pub(crate) fn let_go(held: std::fs::File, path: &Path) {
+    t3dd_base::let_go_lock_file(held, &mut || {
+        // Left behind, it is an empty file that the next sweep takes.
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+/// Removes `folder` and its lock `lock` if no living program holds the lock, `folder` while it is
+/// held, the lock as it is let go ([`let_go`]): a program that made it again and holds it keeps its
+/// own ([`take_lock`]). A folder without its lock is no living program's, its lock being made
+/// before it: the lock is made and held here, so that no program takes the folder meanwhile.
+/// `folder` the lock itself, only the lock goes, if it is there. A lock not taken within
+/// `tries_most` takings ([`take_lock`]) is left alone.
 pub(crate) fn remove_if_free(folder: &Path, lock: &Path, tries_most: u32) {
     let held = if folder == lock {
-        std::fs::File::open(lock)
+        let mut opening = std::fs::OpenOptions::new();
+        opening.read(true);
+        t3dd_base::share_lock_file(&mut opening);
+        opening
+            .open(lock)
             .ok()
             .filter(|held| held.try_lock().is_ok() && still_named(held, lock))
     } else {
         take_lock(lock, tries_most).ok().flatten()
     };
-    if held.is_none() {
+    let Some(held) = held else {
         return;
-    }
+    };
     if folder != lock {
         let _removed = std::fs::remove_dir_all(folder);
     }
-    let _unlocked = std::fs::remove_file(lock);
-    drop(held);
+    let_go(held, lock);
 }
 
 /// Removes, beside `own` (the folder of images of this editor), the folders of images that editors
@@ -544,8 +558,7 @@ impl Children {
         let _started = std::thread::Builder::new()
             .name(FOLDER_THREAD.to_owned())
             .spawn(move || {
-                let _ = tell.send(remove_own(&folder));
-                drop(held);
+                let _ = tell.send(remove_own(&folder, &held));
             });
         FolderEnd {
             folder: self.setup.folder.clone(),
@@ -566,15 +579,22 @@ impl Drop for Children {
 /// Fixed (structure): the name of the thread that removes the folder of the images at the close.
 const FOLDER_THREAD: &str = "t3dd-test-image-folder";
 
-/// Removes `folder`, the images of this editor, and its lock: why not, if it stays.
-fn remove_own(folder: &Path) -> Result<(), String> {
+/// Removes `folder`, the images of this editor, and its lock `held`: why not, if it stays.
+fn remove_own(folder: &Path, held: &Mutex<Option<std::fs::File>>) -> Result<(), String> {
     let removed = std::fs::remove_dir_all(folder);
-    // Its lock, removed while held: let go with the last thread of a launch. A launch that takes
-    // it after this removes it at its end.
-    let _unlocked = std::fs::remove_file(lock_beside(folder));
+    // A launch that takes the lock after this lets it go at its end.
+    let_go_own(held, folder);
     match removed {
         Err(error) if folder.exists() => Err(error.to_string()),
         _ => Ok(()),
+    }
+}
+
+/// Lets go of the lock `held` of `folder`, the images of this editor, when it holds it.
+fn let_go_own(held: &Mutex<Option<std::fs::File>>, folder: &Path) {
+    let lock = held.locked().take();
+    if let Some(lock) = lock {
+        let_go(lock, &lock_beside(folder));
     }
 }
 
@@ -636,7 +656,7 @@ impl Waited {
             let _ = std::fs::remove_dir(images);
             // Its lock with it, which this launch may have taken after the editor closed.
             if !images.exists() {
-                let _unlocked = std::fs::remove_file(lock_beside(images));
+                let_go_own(&self.held, images);
             }
         }
         let Some(image) = image else {

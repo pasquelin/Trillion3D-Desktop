@@ -1710,15 +1710,7 @@ pub(crate) fn event_words(window: WindowId, first: u64, second: u64) -> t3dd_com
 /// The number of the cause `failure` in an event: the rank of its code among the codes of
 /// `present` plus one; 0 for none or for a code of another domain, which `present.status` says.
 fn cause_of(failure: Option<t3dd_base::ErrorCode>) -> u64 {
-    failure
-        .and_then(|code| {
-            crate::codes::LIST
-                .codes
-                .iter()
-                .position(|known| **known == code)
-        })
-        .and_then(|rank| u64::try_from(rank).ok())
-        .map_or(0, |rank| rank + 1)
+    failure.map_or(0, |code| crate::codes::LIST.number_of(code))
 }
 
 #[cfg(test)]
@@ -1765,6 +1757,34 @@ mod tests {
 
     use super::*;
     use crate::tests::test_name;
+
+    /// The number of each code published never moves. Fault seen failing: two codes changed place.
+    #[test]
+    fn the_numbers_of_the_codes_do_not_move() {
+        t3dd_base::test_support::codes_keep_their_numbers(
+            &crate::codes::LIST,
+            &[
+                "present.unknown_output",
+                "present.surface_refused",
+                "present.thread_panicked",
+                "present.node_panicked",
+                "present.format_not_carried",
+                "present.consumer_panicked",
+            ],
+        );
+    }
+
+    /// The cause of a failure is said by the rank of its code in the list plus one; 0 without a
+    /// failure, and for a code of another domain. Fault seen failing: the rank said without the
+    /// one more.
+    #[test]
+    fn a_cause_is_said_by_the_number_of_its_code() {
+        for (code, wanted) in crate::codes::LIST.codes.iter().zip(1_u64..) {
+            assert_eq!(cause_of(Some(**code)), wanted, "{code}");
+        }
+        assert_eq!(cause_of(Some(t3dd_base::codes::TEXT_INVALID)), 0);
+        assert_eq!(cause_of(None), 0);
+    }
 
     /// Fixed (test): the cores of the machine the scheduler runs on.
     const CORES: u16 = 4;

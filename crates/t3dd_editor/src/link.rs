@@ -62,7 +62,7 @@ impl LinkServing {
             }),
         );
         if !followed {
-            eprintln!(
+            t3dd_base::say_error!(
                 "t3dd-editor: the entry point does not follow the settings link.*: a change waits \
                  for its next opening"
             );
@@ -79,7 +79,9 @@ impl LinkServing {
                 Box::new(move || {
                     let _doorbell = kept;
                     if let Err(error) = endpoint.serve() {
-                        eprintln!("t3dd-editor: the entry point of the host stopped: {error}");
+                        t3dd_base::say_error!(
+                            "t3dd-editor: the entry point of the host stopped: {error}"
+                        );
                     }
                     told.set_link_open(false);
                 }),

@@ -997,7 +997,7 @@ impl App {
             Ok(()) => {
                 let (_, steps) = test.progress();
                 let busy = test.busy();
-                println!(
+                t3dd_base::say!(
                     "t3dd-editor: self-test passed: {steps} steps, {} sizes shown and checked \
                      image by image, minimized and restored, hidden and shown, the swarm made and \
                      undone, the panels opened and closed by their rails, a button held and \

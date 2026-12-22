@@ -287,6 +287,22 @@ impl Hosted {
     }
 }
 
+/// The number of each code published never moves. Fault seen failing: two codes changed place.
+#[test]
+fn the_numbers_of_the_codes_do_not_move() {
+    t3dd_base::test_support::codes_keep_their_numbers(
+        &crate::codes::LIST,
+        &[
+            "screen_pass.shader_absent",
+            "screen_pass.pipeline_refused",
+            "screen_pass.profile_blocked",
+            "screen_pass.not_ready",
+            "screen_pass.format_unserved",
+            "screen_pass.color_space_unserved",
+        ],
+    );
+}
+
 /// Without a package: one line per format of the standard range, refused once the loading ended,
 /// and one per closed profile, each with its reason; the event says each format once, by the
 /// numbers its manual gives. Fault to be seen: the reason of a line left out of its row; the words of
@@ -324,7 +340,7 @@ fn the_status_says_each_line_and_why() {
         .iter()
         .map(|(_, words)| [words[0], words[1]])
         .collect();
-    let code = crate::codes::number_of(ScreenPassError::ShaderAbsent.code());
+    let code = crate::codes::LIST.number_of(ScreenPassError::ShaderAbsent.code());
     let once =
         SDR_FORMATS.map(|format| [u64::from(t3dd_base::saturated_u32(format.rank())) + 1, code]);
     assert_eq!(said, once);
