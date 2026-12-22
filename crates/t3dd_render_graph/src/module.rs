@@ -11,7 +11,6 @@
 //! by the compiler the board of the outputs lends.
 
 use core::num::NonZeroUsize;
-use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, Nanos};
@@ -25,9 +24,8 @@ use t3dd_module::{
 use t3dd_reflect::Reflect;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 
-use crate::compile::FootprintSource;
 use crate::compile_work::{CompileEnd, CompilePoster, CompileWork};
-use crate::graphs::{NoFootprints, RenderGraphs, Said};
+use crate::graphs::{RenderGraphs, Said, device_footprints};
 use crate::loading::{GraphLoading, HostSide};
 use crate::settings::{RenderGraphSettings, SETTING_SETS};
 
@@ -77,14 +75,6 @@ pub static MODULE: RenderGraphModule = RenderGraphModule;
 #[derive(Debug)]
 pub struct RenderGraphModule;
 
-/// What reads the footprints of a device for the module, a frozen value shared by every
-/// compilation in flight: none yet (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` demand G6, in amendment 1 of `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md`); a
-/// form that holds a resource of its own is refused by its budget, and said, until the device
-/// gives them.
-fn device_footprints() -> Arc<dyn FootprintSource + Send + Sync> {
-    Arc::new(NoFootprints)
-}
-
 /// The poster of the compilations of the module: its opener.
 struct OpenerPoster<'a>(&'a ModuleOpener);
 
@@ -133,12 +123,19 @@ impl ModuleDefinition for RenderGraphModule {
         )
         .unwrap_or(NonZeroUsize::MIN);
         let clock = context.clock();
+        // Each compilation asks the device of its output (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/016-gpu-api-publique.md` G6).
+        let footprints = device_footprints(account).map_err(|error| {
+            EngineError::new(
+                error.code(),
+                t3dd_base::message!("the module render_graph has no name for its resources"),
+            )
+        })?;
         let mut graphs = RenderGraphs::new(
             MODULE_NAME,
             settings.graph_settings(),
             queue,
             account,
-            device_footprints(),
+            footprints,
             clock,
         );
         let opener = context.opener();
