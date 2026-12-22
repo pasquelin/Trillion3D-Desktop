@@ -34,9 +34,10 @@ const CLASS_TEXTURES: u8 = 2;
 
 /// The shape and the footprint of each resource of the graph sized here (graph textures and
 /// buffers, histories); `None` for an import, and no footprint for a transient the form does not
-/// make.
+/// make. The uses of the card of every resource, imports included.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Sizes {
+    pub(crate) usages: Vec<TextureUsage>,
     pub(crate) shapes: Vec<Option<ResourceShape>>,
     pub(crate) footprints: Vec<Option<Footprint>>,
 }
@@ -74,20 +75,31 @@ pub(crate) fn extent_at(
 
 /// The uses of the card each resource needs, from the uses its passes declare, the use it
 /// leaves with, and for a history the uses of both of its layers, which are the same objects
-/// turned from one image to the next: one pass over the uses.
-fn texture_usages(graph: &Graph) -> Vec<TextureUsage> {
+/// turned from one image to the next: one pass over the uses. An import, made by others for what
+/// is done to it, takes the uses of the passes alive only.
+fn card_usages(graph: &Graph) -> Vec<TextureUsage> {
     let mut usages: Vec<TextureUsage> = graph
         .resources
         .iter()
         .map(|resource| {
             resource
                 .leave
-                .map_or(TextureUsage::NONE, crate::declare::Use::texture_usage)
+                .map_or(TextureUsage::NONE, crate::declare::Use::card_usage)
         })
         .collect();
-    for used in &graph.uses {
-        if let Some(usage) = usages.get_mut(to_index(used.resource)) {
-            *usage = usage.with(used.kind.texture_usage());
+    for pass in &graph.passes {
+        for used in graph.uses.get(pass.uses.clone()).unwrap_or_default() {
+            let imported = graph.resource(used.resource).is_some_and(|resource| {
+                matches!(
+                    resource.origin,
+                    ResourceOrigin::ImportedTexture(_) | ResourceOrigin::ImportedBuffer(_)
+                )
+            });
+            if (pass.alive || !imported)
+                && let Some(usage) = usages.get_mut(to_index(used.resource))
+            {
+                *usage = usage.with(used.kind.card_usage());
+            }
         }
     }
     for resource in 0..graph.resources.len() {
@@ -146,7 +158,7 @@ pub(crate) fn footprints(
     source: &dyn FootprintSource,
 ) -> Result<Sizes, RenderGraphError> {
     let mut sizes = Sizes::default();
-    let usages = texture_usages(graph);
+    let usages = card_usages(graph);
     let touched = touched_alive(graph);
     for ((resource, &usage), touched) in graph.resources.iter().zip(&usages).zip(touched) {
         let texture = |desc: &DeclaredTextureDesc| ResourceShape::Texture {
@@ -174,6 +186,7 @@ pub(crate) fn footprints(
         sizes.footprints.push(footprint);
         sizes.shapes.push(shape);
     }
+    sizes.usages = usages;
     Ok(sizes)
 }
 
