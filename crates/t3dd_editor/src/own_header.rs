@@ -403,6 +403,15 @@ impl OwnHeader {
         }
         let buttons = self.buttons();
         if self.told != buttons {
+            let unplaced = |said: Option<SystemButtonsState>| {
+                said.is_some_and(|said| said.place == ButtonsPlace::Unplaced)
+            };
+            if unplaced(buttons) && !unplaced(self.told) {
+                t3dd_base::say_error!(
+                    "t3dd-editor: the system refuses the line of the header for the buttons of \
+                     the window: they stay where it puts them"
+                );
+            }
             self.told = buttons;
             events.fact(format_args!("system buttons: {buttons:?}"));
         }
