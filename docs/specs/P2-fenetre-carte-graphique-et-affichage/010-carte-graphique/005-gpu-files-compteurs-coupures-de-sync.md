@@ -237,6 +237,14 @@ Metal. Il juge les bandes **après** l'enregistrement parallèle, à la soumissi
 ne s'éteint jamais parce que l'enregistrement est parallèle (contre RDG-F13). **Ce qu'il ne
 voit pas** : un shader qui lit par indice une ressource que la passe n'a pas déclarée ; cela,
 seule la validation des shaders par le GPU le voit (étage 2 du diagnostic, §3.21).
+**La disposition qu'une passe laisse** *(précision du 2026-12-22, issue #119)*. Une passe rend une
+image dans la disposition que lit son possesseur, par une coupure posée après sa dernière commande.
+Le vérificateur rejoue aussi les coupures `Layout` et `Discard` posées après les commandes, une fois
+les accès de la passe jugés : l'image suivante part de la disposition laissée. Une coupure `Stages`
+posée là n'ordonne rien de la passe et n'est pas déclarée. L'entrée déclarée réserve deux coupures
+par accès (l'entrée et la sortie), et une par passe. La bande n'est relue au-delà de sa bordure que
+si elle porte une telle coupure et que le vérificateur est allumé. Essai
+`the_layout_a_pass_leaves_is_the_one_the_next_finds`.
 
 **Le contrôle des accès déclarés, gardé en production** (DEC-241, question 8 (b)). Une coupure
 `Stages` oubliée ou fausse entre deux accès **déclarés** de la même ressource ne mène plus l'API

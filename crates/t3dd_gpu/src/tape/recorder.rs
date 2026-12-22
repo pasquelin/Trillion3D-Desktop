@@ -36,8 +36,8 @@ use crate::settings::tape::WORD_BYTES;
 use crate::settings::timing::TimingScopes;
 use crate::tape::chunk_pool::ChunkPool;
 use crate::tape::cut::{
-    AccessMask, PassKinds, RenderCuts, StageMask, SyncCut, command_kinds, object_of, object_word,
-    raw_of,
+    AccessMask, PassKinds, RenderCuts, StageMask, SyncCut, command_kinds, ends_border, object_of,
+    object_word, raw_of,
 };
 use crate::tape::format::{
     ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CommandWords,
@@ -335,6 +335,11 @@ pub struct PassRecorder<'d> {
     cuts_inside: RenderCuts,
     /// Whether it goes on with the pass of the tape before it.
     continues: bool,
+    /// Whether a command that ends its border was recorded (`cut::ends_border`), or it goes on with
+    /// a pass, whose border is in another tape.
+    past_border: bool,
+    /// The cuts recorded since that change what a texture holds.
+    changes: u32,
     /// `gpu.timing.scopes` read once when the pass began: the same for all its ranges.
     timing: TimingScopes,
     /// The ranges of timing open in the tape, recorded or not.
@@ -415,6 +420,8 @@ impl<'d> PassRecorder<'d> {
             owes: PassKinds::NONE,
             cuts_inside: RenderCuts::opened(false, false),
             continues: false,
+            past_border: false,
+            changes: 0,
             timing: device.timing.scopes(),
             timing_depth: 0,
         };
@@ -509,6 +516,7 @@ impl<'d> PassRecorder<'d> {
         let (serves, owes) = command_kinds(opcode, CommandWords::new(written));
         self.owes = self.owes.followed_by(serves, owes);
         self.serves = self.serves.with(serves);
+        self.past_border |= ends_border(opcode, serves);
         // The rule of `cut::draws`, its sorts already read. `opcode` is a constant of each recorder:
         // the test costs nothing once compiled.
         if opcode.draws() && serves.contains(PassKinds::RENDER) {
@@ -526,10 +534,18 @@ impl<'d> PassRecorder<'d> {
     /// other.
     pub fn continues_pass(&mut self) {
         self.continues = true;
+        self.past_border = true;
     }
 
-    /// Notes `cuts` for its render pass, if it is one.
-    pub(crate) fn note_cuts_inside(&mut self, cuts: &[SyncCut]) {
+    /// Notes `cuts`: for its render pass, if it is one, and those past its border that change what
+    /// a texture holds.
+    pub(crate) fn note_cuts(&mut self, cuts: &[SyncCut]) {
+        if self.past_border {
+            let changes = cuts.iter().filter(|cut| cut.changes_texture()).count();
+            self.changes = self
+                .changes
+                .saturating_add(t3dd_base::saturated_u32(changes));
+        }
         if self.kind == PassKind::Render {
             for cut in cuts {
                 self.cuts_inside.cut(cut);
@@ -1150,6 +1166,7 @@ impl<'d> PassRecorder<'d> {
                 owes: self.owes,
                 cuts_inside: self.cuts_inside,
                 continues: self.continues,
+                changes: self.changes,
             },
             owns_chunks: true,
             encoded: AtomicBool::new(false),
@@ -1275,6 +1292,8 @@ pub(crate) struct TapeShape {
     pub(crate) cuts_inside: RenderCuts,
     /// Whether it goes on with the pass of the tape before it.
     pub(crate) continues: bool,
+    /// The cuts recorded past its border that change what a texture holds.
+    pub(crate) changes: u32,
 }
 
 /// A finished tape: its chunks, its words and its pass. Thrown away, it gives its chunks back,
@@ -1406,6 +1425,11 @@ impl CommandTape {
     /// Whether it goes on with the pass of the tape before it ([`PassRecorder::continues_pass`]).
     pub fn continues_pass(&self) -> bool {
         self.shape.continues
+    }
+
+    /// The cuts recorded past its border that change what a texture holds, counted.
+    pub(crate) fn changes(&self) -> u32 {
+        self.shape.changes
     }
 
     /// The kind of its pass.

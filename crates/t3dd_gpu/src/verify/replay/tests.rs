@@ -1,7 +1,7 @@
 use t3dd_base::HasErrorCode;
 
 use super::*;
-use crate::backend::submit::{BatchList, DeclaredWait, EntryPlaces};
+use crate::backend::submit::{BatchList, DeclaredWait, EntryFull, EntryPlaces};
 use crate::conformance::whole;
 use crate::device::GpuDevice;
 use crate::memory::kinds::BufferUsage;
@@ -87,6 +87,16 @@ fn written() -> (GpuDevice, BufferId, BufferId, CommandTape) {
     let (target, scratch) = (buffer(&device), buffer(&device));
     let write = write_of(&device, target, scratch);
     (device, target, scratch, write)
+}
+
+/// The change of the layout of the first level of `texture` from `from` to `to`.
+fn layout(texture: TextureId, from: Layout, to: Layout) -> SyncCut {
+    SyncCut::Layout {
+        texture,
+        range: SubresourceRange::FIRST_LEVEL,
+        from,
+        to,
+    }
 }
 
 /// A list on `device` declaring `tapes`, each with the mark of its head.
@@ -425,12 +435,6 @@ fn verifier_refuses_a_wrong_layout_on_metal() {
     let texture = device
         .create_texture(&texture_desc(4), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
-    let layout = |from, to| SyncCut::Layout {
-        texture,
-        range: SubresourceRange::FIRST_LEVEL,
-        from,
-        to,
-    };
     let access = DeclaredAccess {
         resource: DeviceObject::Texture(texture),
         stages: StageMask::FRAGMENT,
@@ -441,7 +445,7 @@ fn verifier_refuses_a_wrong_layout_on_metal() {
         &device,
         4,
         &[access],
-        &[layout(Layout::ColorTarget, Layout::ShaderRead)],
+        &[layout(texture, Layout::ColorTarget, Layout::ShaderRead)],
         scratch,
     );
     assert_eq!(
@@ -456,7 +460,7 @@ fn verifier_refuses_a_wrong_layout_on_metal() {
         &device,
         5,
         &[access],
-        &[layout(Layout::Undefined, Layout::ShaderRead)],
+        &[layout(texture, Layout::Undefined, Layout::ShaderRead)],
         scratch,
     );
     judge(
@@ -469,7 +473,7 @@ fn verifier_refuses_a_wrong_layout_on_metal() {
         &device,
         6,
         &[access],
-        &[layout(Layout::ShaderRead, Layout::CopySource)],
+        &[layout(texture, Layout::ShaderRead, Layout::CopySource)],
         scratch,
     );
     judge(
@@ -478,6 +482,165 @@ fn verifier_refuses_a_wrong_layout_on_metal() {
         Some(2),
     )
     .unwrap_or_else(|error| panic!("the layout a list sent left: {error}"));
+}
+
+/// A pass `pass` on `device` that copies into `scratch`, its texture `texture` entered from `from`
+/// by its border, then given back for a copy that reads it, by a cut after its command.
+fn given_back(
+    device: &GpuDevice,
+    (scratch, texture): (BufferId, TextureId),
+    pass: u32,
+    from: Layout,
+) -> CommandTape {
+    let access = DeclaredAccess {
+        resource: DeviceObject::Texture(texture),
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_WRITE,
+        writes: true,
+    };
+    let header = PassHeader {
+        accesses: &[access],
+        ..PassHeader::main(pass, PassRegion::image(0))
+    };
+    crate::encode::tests::copy_tape(device, &header, |recorder| {
+        recorder.cuts(&[COPY_CUT, layout(texture, from, Layout::CopyDestination)]);
+        recorder.fill_buffer(whole(scratch, 16), pass);
+        recorder.cuts(&[
+            COPY_CUT,
+            layout(texture, Layout::CopyDestination, Layout::CopySource),
+        ]);
+    })
+}
+
+/// `the_layout_a_pass_leaves_is_the_one_the_next_finds`: a pass that gives its texture back in the
+/// layout its owner reads, by a cut after its commands, sent again and again as the render graph
+/// does at each image: every list goes, and no fault is said; one that enters from another layout
+/// is refused still. The same from the entry of a kept form. Fault: the cuts after the commands of
+/// a pass left out of its declared entry (the second list refused, and every one after it).
+#[test]
+fn the_layout_a_pass_leaves_is_the_one_the_next_finds() {
+    let device = tracked_device();
+    let scratch = buffer(&device);
+    let texture = device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let copied = |pass, from| given_back(&device, (scratch, texture), pass, from);
+    let first = copied(1, Layout::Undefined);
+    let next = copied(2, Layout::CopySource);
+    assert_eq!(next.changes(), 1, "the layout it leaves, noted");
+    let sent = |tape: &CommandTape, value| {
+        judge(
+            &device,
+            &list_of(&device, &[(tape, PassKinds::NONE)]),
+            Some(value),
+        )
+    };
+    assert_eq!(sent(&first, 1), Ok(()));
+    assert_eq!(sent(&next, 2), Ok(()));
+    let mut kept = BatchList::with_places(1, 0).declaring(PLACES);
+    kept.declared_mut()
+        .append(&crate::verify::entry::declared_entry_of(&next, &device))
+        .unwrap_or_else(|_| panic!("an entry of room"));
+    assert_eq!(judge(&device, &kept, Some(3)), Ok(()));
+    assert_eq!(sent(&next, 4), Ok(()));
+    assert_eq!(faults(&device), Vec::new());
+    assert_eq!(
+        sent(&copied(3, Layout::CopyDestination), 5),
+        Err(GpuError::LayoutMismatch { pass: 3, texture })
+    );
+}
+
+/// A pass written by two tapes, the last of which gives its texture back, sent again and again on an
+/// API that keeps layouts: every list goes, whether that last tape holds a command before its cuts or
+/// its cuts alone (a part of the pass that has nothing to do); the same from the entries of their
+/// kept forms. Faults: the changes of a tape that goes on with a pass left out of its entry (the
+/// second list refused); those before its first command taken for a border (the second list refused,
+/// the last tape without a command); those of a kept entry left out as it joins its pass.
+#[test]
+fn the_last_tape_of_a_pass_says_the_layout_it_leaves() {
+    for (last_works, kept) in [(true, false), (false, false), (true, true), (false, true)] {
+        let device = tracked_device();
+        let scratch = buffer(&device);
+        let texture = device
+            .create_texture(&texture_desc(4), None)
+            .unwrap_or_else(|error| panic!("a texture: {error}"));
+        let access = DeclaredAccess {
+            resource: DeviceObject::Texture(texture),
+            stages: StageMask::COPY,
+            accesses: AccessMask::COPY_WRITE,
+            writes: true,
+        };
+        let sent = |pass: u32, from| {
+            let header = PassHeader {
+                accesses: &[access],
+                ..PassHeader::main(pass, PassRegion::image(0))
+            };
+            let first = crate::encode::tests::copy_tape(&device, &header, |recorder| {
+                recorder.cuts(&[COPY_CUT, layout(texture, from, Layout::CopyDestination)]);
+                recorder.fill_buffer(whole(scratch, 16), pass);
+            });
+            let last = crate::encode::tests::copy_tape(&device, &header, |recorder| {
+                recorder.continues_pass();
+                if last_works {
+                    recorder.fill_buffer(whole(scratch, 16), pass);
+                }
+                recorder.cuts(&[
+                    COPY_CUT,
+                    layout(texture, Layout::CopyDestination, Layout::CopySource),
+                ]);
+            });
+            assert_eq!(last.changes(), 1, "the layout it leaves, noted");
+            let mut list = BatchList::with_places(1, 0).declaring(PLACES);
+            for tape in [&first, &last] {
+                let entry = list.declared_mut();
+                let declared = if kept {
+                    entry.append(&crate::verify::entry::declared_entry_of(tape, &device))
+                } else {
+                    declare_tape(entry, tape, PassKinds::NONE, &device)
+                };
+                declared.unwrap_or_else(|_| panic!("an entry of room"));
+            }
+            judge(&device, &list, Some(u64::from(pass)))
+        };
+        assert_eq!(sent(1, Layout::Undefined), Ok(()), "{last_works} {kept}");
+        assert_eq!(sent(2, Layout::CopySource), Ok(()), "{last_works} {kept}");
+        assert_eq!(sent(3, Layout::CopySource), Ok(()), "{last_works} {kept}");
+        assert_eq!(
+            sent(4, Layout::CopyDestination),
+            Err(GpuError::LayoutMismatch { pass: 4, texture }),
+            "{last_works} {kept}"
+        );
+    }
+}
+
+/// The changes of textures after the commands of a pass: counted in what an entry must hold, and
+/// declared for the verifier alone. Faults: the changes left out of the count of `fits` (an entry
+/// one cut short said to hold); the changes declared with the verifier off.
+#[test]
+fn changes_after_the_commands_are_counted_and_declared_for_the_verifier_alone() {
+    let device = tracked_device();
+    let scratch = buffer(&device);
+    let texture = device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let tape = given_back(&device, (scratch, texture), 1, Layout::Undefined);
+    let held_in = |cuts| {
+        let places = EntryPlaces { cuts, ..PLACES };
+        crate::verify::entry::fits(places, &[&tape], |_| PassKinds::NONE)
+    };
+    assert_eq!(held_in(3), Ok(()), "two cuts of border, one change");
+    assert_eq!(held_in(2), Err(EntryFull::Cuts));
+    let declared = || {
+        let list = list_of(&device, &[(&tape, PassKinds::NONE)]);
+        let passes = list.declared().passes;
+        passes
+            .iter()
+            .map(|pass| (pass.cuts, pass.changes))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(declared(), [(2, 1)], "the verifier on");
+    device.verify.want_tracking(false);
+    assert_eq!(declared(), [(2, 0)], "the verifier off");
 }
 
 /// An entry whose accesses are full refuses: never a pass judged in part.
@@ -501,7 +664,7 @@ fn declared_entry_full_refuses_its_image() {
     assert!(declared.is_err());
     assert_eq!(
         crate::verify::entry::declared_entry_places(&DeviceOptions::default())
-            .map(|places| places.cuts == places.uses + places.passes),
+            .map(|places| places.cuts == 2 * places.uses + places.passes),
         Ok(true)
     );
     assert_eq!(GpuError::QueueBusy.code(), codes::QUEUE_BUSY);
@@ -1311,12 +1474,6 @@ fn tracking_turned_on_again_forgets_what_it_did_not_judge() {
     let texture = device
         .create_texture(&texture_desc(4), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
-    let layout = |from, to| SyncCut::Layout {
-        texture,
-        range: SubresourceRange::FIRST_LEVEL,
-        from,
-        to,
-    };
     let read_texture = DeclaredAccess {
         resource: DeviceObject::Texture(texture),
         stages: StageMask::COPY,
@@ -1327,7 +1484,7 @@ fn tracking_turned_on_again_forgets_what_it_did_not_judge() {
         &device,
         1,
         &[copy_access(target, true), read_texture],
-        &[layout(Layout::Undefined, Layout::ShaderRead)],
+        &[layout(texture, Layout::Undefined, Layout::ShaderRead)],
         scratch,
     );
     judge(
@@ -1341,7 +1498,10 @@ fn tracking_turned_on_again_forgets_what_it_did_not_judge() {
         &device,
         2,
         &[copy_access(target, false), read_texture],
-        &[COPY_CUT, layout(Layout::ShaderRead, Layout::CopySource)],
+        &[
+            COPY_CUT,
+            layout(texture, Layout::ShaderRead, Layout::CopySource),
+        ],
         scratch,
     );
     judge(
@@ -1362,7 +1522,7 @@ fn tracking_turned_on_again_forgets_what_it_did_not_judge() {
         &device,
         3,
         &[copy_access(target, false), read_texture],
-        &[layout(Layout::CopySource, Layout::ShaderRead)],
+        &[layout(texture, Layout::CopySource, Layout::ShaderRead)],
         scratch,
     );
     judge(
