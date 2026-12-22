@@ -1150,7 +1150,7 @@ mod set {
     }
 
     /// The part of the texture `args` asks.
-    fn export_part(args: &TextureExportArgs) -> ReadPart {
+    pub(super) fn export_part(args: &TextureExportArgs) -> ReadPart {
         let (mip, layer) = (args.mip, args.layer);
         match &args.region {
             Some(region) => ReadPart::Region {

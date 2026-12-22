@@ -1342,7 +1342,7 @@ impl OutputImage {
     /// anything of it was submitted: kept, a loss at each image would hold every region, and the ring
     /// would never grow for the upload a pass was refused. Asks the point of service, which opens it
     /// again.
-    fn give_region_back(&self) {
+    pub(crate) fn give_region_back(&self) {
         if let Some(device) = self.access.enter() {
             device.abandon_upload_region(self.region.load(Ordering::Acquire));
         }
