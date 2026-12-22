@@ -571,9 +571,13 @@ impl OutputImage {
         self.timing_images
     }
 
-    /// Says the image played by a test left, as the nodes of the card do.
+    /// Says the image played by a test left, as the nodes of the card do: its list emptied, its
+    /// kept tapes back at their places.
     #[cfg(test)]
     pub(crate) fn played_out(&self) {
+        if let Some(list) = self.slot.take_for_new_image() {
+            self.slot.put(list);
+        }
         self.outcome.tapes().taken_back_for_tests(None);
     }
 

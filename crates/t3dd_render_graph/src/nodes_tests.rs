@@ -1760,8 +1760,9 @@ impl PassRecord for DrawsItsStamp {
     }
 }
 
-/// The tape taken back is the last one recorded, never an older one that comes back to its place as
-/// the list of the image before is emptied. Fault seen failing: a pass that records leaves the tape
+/// The tape taken back is the last one recorded, never an older one: that of the image before, or
+/// that of an image lost once gathered, which comes back to its place only as the next image takes
+/// the list. Fault seen failing: a pass that records leaves the tape
 /// before at its place, the new one finds it taken and falls, and the next image submits the
 /// commands of the stamp before.
 #[test]
@@ -1774,7 +1775,18 @@ fn a_tape_taken_back_is_the_last_recorded() {
     let set = declared(builder);
     let image = output_image(&device, set, &[objects], Arc::default(), CutsMode::Precise);
     let _ = play(&image, &device, false);
-    for (draws, word) in [(2, 2), (3, 3)] {
+    for (draws, word, lost) in [(2, 2, None), (4, 4, Some(3)), (6, 6, Some(5))] {
+        if let Some(lost) = lost {
+            stamp.store(lost, Ordering::Relaxed);
+            open_upload_regions(&device);
+            assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+            let facts = image.facts();
+            for block in 0..image.unit_count() {
+                image.record(block, Some(&device), facts);
+            }
+            // Never played out: the image is lost with its list full.
+            assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+        }
         stamp.store(word, Ordering::Relaxed);
         let _ = play(&image, &device, false);
         for _ in 0..2 {
