@@ -92,8 +92,9 @@ Read `ImageTapesSlot::last_outcome()` when the image returns:
 A list left lent by a node that failed after the lend is taken back, through the gate, by the
 first node of the next image of the same output (`take_for_new_image`), or by its lend when no
 node records before it. A list put back full by a node that failed before the lend is emptied by
-that same first node. Both are counted in `image_tapes_recovered`; the kept tapes return to their
-ranks either way. A list left lent by an output whose graph is gone is let go by the next lend of
+that same first node. A node of the card that panics gives the lent list back itself, at once, so
+that the other outputs go on. All three are counted in `image_tapes_recovered`; the kept tapes
+return to their ranks each time. A list left lent by an output whose graph is gone is let go by the next lend of
 any output, so that it never blocks the card. A case takes back only its own list:
 `ImageTapesSlot::put` sends the list of another case back to its own case; only a list
 without a living case is let go.

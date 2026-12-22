@@ -1356,6 +1356,7 @@ fn a_panic_of_a_node_of_the_card_fails_its_image_alone() -> Outcome {
                 assert!(device.upload_ring().held_by_an_image(), "{step:?}");
                 device.panic_for_tests(step, 1);
                 give(100 + round * 10 + lost);
+                let recovered = access.gate().reading().image_tapes_recovered;
                 let outcome = images.run(image)?;
                 assert!(
                     matches!(outcome, RunOutcome::Failed { .. }),
@@ -1363,6 +1364,11 @@ fn a_panic_of_a_node_of_the_card_fails_its_image_alone() -> Outcome {
                 );
                 assert_eq!(device.panics_left_for_tests(step), 0, "{step:?}");
                 assert_eq!(slot.last_outcome(), ImageTapesOutcome::Lent, "{step:?}");
+                assert_eq!(
+                    access.gate().reading().image_tapes_recovered,
+                    recovered + 1,
+                    "{step:?}: the list given back is counted"
+                );
                 assert!(
                     !device.upload_ring().held_by_an_image(),
                     "{step:?}: its region"
