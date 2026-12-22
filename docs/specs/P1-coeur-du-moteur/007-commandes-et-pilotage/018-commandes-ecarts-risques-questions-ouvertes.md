@@ -110,7 +110,7 @@ design reste `SOUMIS`.
 
 | Écart ou décision | Où | Ce qui change | Test ou banc qui le tient |
 |-------------------|----|---------------|---------------------------|
-| DEC-154, T-PIL-4 : `rmcp` | §3.12.2, §8 | épinglé `=3.11.0` ; trait `McpHost` ; serveur minimal en plan B ; correction de la ligne « premier rang » ; conformité à la fin de L4 ; contexte de trace | `parity_mcp_schemas` (deux serveurs), `trace_context_reaches_profiler_zone` |
+| DEC-154, T-PIL-4 : `rmcp` | §3.12.2, §8 | épinglé `=3.12.0` ; trait `McpHost` ; serveur minimal en plan B ; correction de la ligne « premier rang » ; conformité à la fin de L4 ; contexte de trace | `parity_mcp_schemas` (deux serveurs), `trace_context_reaches_profiler_zone` |
 | DEC-152, T-PIL-5 : texte non fiable, outil nouveau | §3.9.4 (nouvelle), §8 | `x-t3dd-untrusted` sur tout texte de données ; aucun dans une description ; un outil apparu depuis la génération vue par la connexion demande une personne | `every_text_result_field_classified`, `untrusted_text_never_in_descriptions`, `new_tool_needs_approval`, `untrusted_marked_on_all_surfaces` |
 | T-PIL-6 : qualité de la recherche | §3.12.2, §9.4 | BM25 et table de synonymes réglable | `prep-commandes-recherche` |
 | T-PIL-7 : OpenAPI 3.1 et complétion | §3.12.1, §3.12.3, §9.1 | `catalog_to_openapi`, `http.get_openapi`, `http.export_openapi`, `GET /openapi.json` ; `cli.get_completions`, complétion dynamique | `openapi_covers_catalog`, `completions_cover_catalog` |
@@ -204,7 +204,7 @@ aucun `[à mesurer]` n'est levé ici.
 
 ### Risques
 
-- `rmcp` publie souvent (3.7 à 3.11 en quatre semaines) : version épinglée exactement (`=3.11.0`),
+- `rmcp` publie souvent (3.7 à 3.11 en quatre semaines) : version épinglée exactement (`=3.12.0`),
   montée de version dans un lot à part, conformité relancée.
 - La spécification UTCP est marquée brouillon et son écosystème est petit : le manuel
   reste généré, donc il suit une nouvelle version par un changement de la génération.

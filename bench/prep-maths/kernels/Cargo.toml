@@ -33,7 +33,7 @@ ultraviolet = "=0.10.0"
 wide-for-ultraviolet = { package = "wide", version = "=0.7.33" }
 # Read only. The library's code never enters this repository: see README.md of the bench.
 trillion3d-math = { path = "trillion3d-math" }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
 # the root do not apply to a project outside the workspace. Built without instrumentation

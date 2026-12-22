@@ -481,7 +481,10 @@ fn file_value_out_of_bounds_reported_with_its_range() {
 fn foundation_settings_take_effect_at_the_next_lot() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = project.launch(&[], &[]);
+    // Two workers of frame at the start, whatever the machine gives: the one written at the end is
+    // a change on a machine of few cores too.
+    let frame_workers = format!("{}=2", t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME);
+    let mut host = project.launch(&["--set", &frame_workers], &[]);
     // Memory: the retention of the arenas in force for the arenas made after.
     set_done(
         &mut host,

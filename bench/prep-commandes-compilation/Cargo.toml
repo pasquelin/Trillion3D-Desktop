@@ -19,7 +19,7 @@ exclude = ["leaves"]
 [dependencies]
 bench-runner = { path = "../shared" }
 prep-commandes-common = { path = "../prep-commandes-common" }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [dev-dependencies]
 # The pieces the tests of the benches share (`bench_runner::test_support`).

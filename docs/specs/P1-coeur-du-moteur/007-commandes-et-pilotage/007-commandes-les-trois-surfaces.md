@@ -255,7 +255,7 @@ de l'outillage. `grammar::domain_of` est une fonction constante.
   `Mcp-Name`, listes avec `ttlMs` et `cacheScope`, `subscriptions/listen`, requêtes à
   plusieurs allers-retours). `2025-11-25` reste acceptée pour les clients qui ne l'ont pas
   encore. `rmcp` passe les suites de conformité des deux versions, serveur et client, à 100 %
-  (feuille de route du SDK, lue le 2026-11-17, sur 3.10.0) ; la version retenue est **`=3.11.0`**
+  (feuille de route du SDK, lue le 2026-11-17, sur 3.10.0) ; la version retenue est **`=3.12.0`**
   (point suivant), et la suite officielle est rejouée sur elle à la fin de `commandes-L4`.
 - **`rmcp` épinglé derrière un trait à nous, avec un plan B prêt** (seconde passe, DEC-154,
   T-PIL-4). Correction : l'annonce officielle de la révision `2026-07-28` range le SDK Rust
@@ -263,7 +263,7 @@ de l'outillage. `grammar::domain_of` est une fonction constante.
   révision stable ; le rang actuel n'est pas lu (`etude-p1-commandes-reglages-scene.md` §2.1,
   non vérifié). Et `rmcp` publie une version mineure par semaine (3.6.0 le 2026-10-20 …
   **3.11.0 le 2026-11-17**, Apache-2.0, relu sur crates.io le 2026-11-18). D'où : `rmcp` est
-  épinglé à une version **exacte** (`=3.11.0`, recopiée par `core-L0` ; montée seulement par un
+  épinglé à une version **exacte** (`=3.12.0`, recopiée par `core-L0` ; montée seulement par un
   correctif de `core-L0` relu) ; aucun de ses types ne traverse notre code : `t3dd_mcp` définit le
   trait **`McpHost`** (lister les outils d'une page, décrire, appeler, notifier, suivre un travail)
   que la porte implémente, et un adaptateur mince le branche sur `rmcp` ; **le plan B**, un serveur
