@@ -1,6 +1,6 @@
 //! The module `screen_pass`: a module a project chooses, which requires `present`, `render_graph` and
 //! `shader` (PF.3). At rest it costs nothing: its point of service runs when a creation of a pipeline
-//! ends, or when the window of loading opens or closes, never by a period. It asks its pipelines
+//! ends, when a package is loaded, or when the window of loading opens or closes, never by a period. It asks its pipelines
 //! while the game loads, says once those that will not draw, and tells its followers when a plan may
 //! give something else.
 
@@ -110,6 +110,11 @@ impl PreparedModule for Prepared {
                 )
             })?;
         output.resource(HeldResource::of::<ScreenPassState>(STATE_RESOURCE));
+        // `shader`, which this module requires, is installed: a package it loads later, by a command
+        // or as it comes back, wakes the module.
+        if let Ok(mut shader) = ctx.world.resource_mut::<ShaderState>() {
+            shader.follow_packages(OWNER, self.opener.service_requester());
+        }
         // One first point of service: the creations of the device watched, the recipes asked.
         self.opener.request_service();
         Ok(Box::new(Running {
