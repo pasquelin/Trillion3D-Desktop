@@ -398,11 +398,16 @@ impl Region {
         if state_of(word) != DOUBTFUL {
             return;
         }
-        // Relaxed: published by the release of the store below.
+        // Relaxed: published by the release of the exchange below.
         self.after.store(value, Ordering::Relaxed);
         self.queue.store(ON_MAIN, Ordering::Relaxed);
-        self.state
-            .store(with_state(word, SEALED), Ordering::Release);
+        // Release: an opening that reads the seal (acquire) reads the value written above.
+        let _ = self.state.compare_exchange(
+            word,
+            with_state(word, SEALED),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 
     /// What its opening waits for: the value of its last seal, on its queue.
@@ -1078,6 +1083,12 @@ impl UploadRing {
         }
     }
 
+    /// Whether the end of the region `region` is still to prove.
+    pub(crate) fn is_in_doubt(&self, region: u32) -> bool {
+        self.region(region)
+            .is_ok_and(|held| state_of(held.state.load(Ordering::Acquire)) == DOUBTFUL)
+    }
+
     /// Holds the open image region `region` for the image that claims it, until its seal: what the
     /// image takes at its encoding, its pushed data, is never refused by a change of the ring, which
     /// would skip one command of an image submitted all the same. Nothing for a region not open.
@@ -1162,7 +1173,7 @@ impl UploadRing {
 impl GpuDevice {
     /// Seals the regions in doubt (`DOUBTFUL`) behind a submission of nothing, made after what may
     /// read them, on every native queue, the main one waiting for the others: once the card reached
-    /// it, nothing of them is read. The region of an image that still has a list deposited stays in
+    /// it, nothing of them is read. The region of an image that still has a list to send stays in
     /// doubt: that list leaves later. A queue that does not take it leaves them all in doubt, for a
     /// later service point. At the service point, by one thread: one load per region without a
     /// doubt.
@@ -1171,7 +1182,7 @@ impl GpuDevice {
         let proved = |(region, held): &(u32, &Region)| {
             // Acquire: the doubt read shows what its image submitted.
             state_of(held.state.load(Ordering::Acquire)) == DOUBTFUL
-                && (*region >= ring.images || !self.holds_a_deposit(*region))
+                && (*region >= ring.images || !self.has_lists_to_send(*region))
         };
         let doubtful = || (0_u32..).zip(&*ring.regions).filter(proved);
         if doubtful().next().is_none() {

@@ -87,7 +87,7 @@ jette. Les formes gardées déjà mises dans une liste ne sont jamais jetées de
 liste, ni à quelle valeur. La région n'est donc pas rendue : elle passe **en doute**. Le point de service
 envoie alors une liste vide sur chaque file native, la file principale en dernier, après les autres. Il
 scelle la région à la valeur de cet envoi : la carte l'atteint seulement une fois tout le reste fini. Une
-file occupée, ou un dépôt de l'image encore en attente, laisse la région en doute jusqu'au point suivant.
+file occupée, ou une liste de l'image encore à envoyer, laisse la région en doute jusqu'au point suivant.
 L'anneau ne change pas pendant ce temps. La même règle vaut pour la région d'un envoi de fond qui panique,
 et pour une image dont une file refuse la liste alors qu'une autre file a déjà reçu la sienne. Sans
 panique, une image ne paie rien. Écarté : tenir la carte pour perdue, qui fermerait tout pour une seule

@@ -790,6 +790,9 @@ pub(crate) struct ImageWork {
     /// Whether the encoding of the image in progress panicked: written by its plan and its parts,
     /// said by the submission (`CardNode::lost_before`), which the graph orders after.
     pub(crate) panicked: AtomicBool,
+    /// The region of the image whose lists leave now, `NO_REGION` for none: nothing proves its end
+    /// meanwhile (`GpuDevice::prove_doubtful_regions`).
+    pub(crate) leaving: AtomicU32,
     /// The panics the tests ask of the nodes of the card.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) asked_panics: AskedPanics,
@@ -917,6 +920,7 @@ impl ImageWork {
             owed_out: core::array::from_fn(|_| AtomicU8::new(0)),
             tape_owed: (0..tape_places).map(|_| AtomicU8::new(0)).collect(),
             panicked: AtomicBool::new(false),
+            leaving: AtomicU32::new(crate::submit::NO_REGION),
             #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
             asked_panics: AskedPanics::default(),
             #[cfg(test)]
@@ -2146,6 +2150,12 @@ impl GpuDevice {
     /// them back. Never waits, never allocates.
     pub(crate) fn take_back_orphan_image_tapes(&self) -> Option<ImageTapes> {
         self.take_back_image_tapes_if(|home| home.case().is_none())
+    }
+
+    /// Takes back the tapes lent by the case of an output, whichever, the image that lent them lost;
+    /// a list lent by hand stays its owner's. Never waits, never allocates.
+    pub(crate) fn take_back_image_tapes_of_a_case(&self) -> Option<ImageTapes> {
+        self.take_back_image_tapes_if(|_| true)
     }
 
     /// Takes back the tapes lent when `home_says` holds of their way back.

@@ -3467,7 +3467,8 @@ fn a_panic_of_the_card_loses_one_image_and_fails_at_the_bound() {
         assert_eq!(bench.listed(window).restarts, 0);
         drop(device);
         drop(bench);
-        // The images sent all the same: the proof of the end of each panics too.
+        // Not at each image: every submission that panics, the empty ones that prove the end of a
+        // region included, opens no region again. The images are then skipped, never failed.
         if step == CardStep::Submitted {
             continue;
         }

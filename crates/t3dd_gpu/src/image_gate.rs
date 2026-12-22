@@ -1041,10 +1041,11 @@ impl CardNode {
     fn lose(&self) -> TaskFault {
         if let Some(device) = self.access.enter() {
             device.abandon_image_region();
-            if let Some(tapes) = device.take_back_image_tapes()
+            if let Some(tapes) = device.take_back_image_tapes_of_a_case()
                 && let Some(case) = tapes.home().and_then(TapesHome::case)
             {
                 case.give_back(tapes);
+                case.count_recovered();
             }
         }
         TaskFault {

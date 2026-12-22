@@ -151,14 +151,34 @@ impl Drop for SubmittedNotes<'_> {
     }
 }
 
-/// The region of the image whose lists leave: a panic that goes on past this puts it in doubt, a list
-/// having perhaps reached the card at a value no one read.
+/// Fixed (format): no image sends its lists.
+pub(crate) const NO_REGION: u32 = u32::MAX;
+
+/// The region of the image whose lists leave: nothing proves its end meanwhile, a list of it being
+/// still to come. A panic that goes on past this puts it in doubt, a list having perhaps reached the
+/// card at a value no one read.
 struct RegionThatLeaves<'a>(&'a GpuDevice, u32);
+
+impl<'a> RegionThatLeaves<'a> {
+    /// The lists of the image of `region` leave from here on.
+    fn new(device: &'a GpuDevice, region: u32) -> Self {
+        // Relaxed: whoever reads the region in doubt by a deposit of this image reads this before.
+        device.image.leaving.store(region, Ordering::Relaxed);
+        Self(device, region)
+    }
+}
 
 impl Drop for RegionThatLeaves<'_> {
     fn drop(&mut self) {
+        let ring = self.0.upload_ring();
         if std::thread::panicking() {
-            self.0.upload_ring().doubt(self.1);
+            ring.doubt(self.1);
+        }
+        // Release: a service point that reads the image over submits after its last list.
+        self.0.image.leaving.store(NO_REGION, Ordering::Release);
+        if ring.is_in_doubt(self.1) {
+            // The service point that came meanwhile left it in doubt.
+            self.0.objects.ask_service();
         }
     }
 }
@@ -617,7 +637,7 @@ impl GpuDevice {
         let mut values = [None; QueueRole::COUNT];
         // One bit per native queue whose list is deposited.
         let (mut on_main, mut deposited) = (false, 0_u32);
-        let _leaves = RegionThatLeaves(self, region);
+        let _leaves = RegionThatLeaves::new(self, region);
         // In the order of the waits of this image, which the plan made: a queue after those it
         // waits for.
         for rank in work.native_order() {
@@ -1086,19 +1106,22 @@ impl GpuDevice {
     fn close_thrown_region(&self, region: u32, left: bool) {
         if left {
             self.upload_ring().doubt(region);
-            self.objects.ask_service();
         } else {
             self.seal_thrown_region(region);
         }
     }
 
-    /// Whether a list of the image of `region` waits in its case of a native queue.
-    pub(crate) fn holds_a_deposit(&self, region: u32) -> bool {
-        self.background.queues.iter().any(|deposits| {
-            let case = deposits.images.get(widen(region));
-            // Acquire: as a claim reads it.
-            case.is_some_and(|case| case.word.load(Ordering::Acquire) == PENDING)
-        })
+    /// Whether a list of the image of `region` is still to leave: its submission runs, or a list of it
+    /// waits in its case of a native queue.
+    pub(crate) fn has_lists_to_send(&self, region: u32) -> bool {
+        // Acquire: the image read over submitted its last list before.
+        let leaves = self.image.leaving.load(Ordering::Acquire) == region;
+        leaves
+            || self.background.queues.iter().any(|deposits| {
+                let case = deposits.images.get(widen(region));
+                // Acquire: as a claim reads it.
+                case.is_some_and(|case| case.word.load(Ordering::Acquire) == PENDING)
+            })
     }
 
     /// Submits nothing on every native queue, the main one last, after the others: its value on the
@@ -3018,11 +3041,6 @@ pub(crate) mod tests {
         let (device, mut images) = opened();
         let main = main_of(&device);
         let buffers = (buffer(&device, 1), buffer(&device, 2));
-        let caught = |act: &mut dyn FnMut()| {
-            device.panic_for_tests(CardStep::Submitted, 1);
-            let act = core::panic::AssertUnwindSafe(act);
-            assert!(std::panic::catch_unwind(act).is_err(), "it goes on");
-        };
         for deposited in [false, true] {
             assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
             assert_eq!(device.claim_image_cases(1), Ok(()));
@@ -3033,11 +3051,15 @@ pub(crate) mod tests {
                 reference(&device).hold_token(main, true);
                 images.run();
                 reference(&device).hold_token(main, false);
-                caught(&mut || device.drain_every_queue());
+                device.panic_for_tests(CardStep::Submitted, 1);
+                let drain = core::panic::AssertUnwindSafe(|| device.drain_every_queue());
+                assert!(std::panic::catch_unwind(drain).is_err(), "it goes on");
             } else {
-                caught(&mut || images.run());
-                device.abandon_image_region();
+                // Its node stops the panic, and gives back what the image held.
+                device.panic_for_tests(CardStep::Submitted, 1);
+                images.run();
             }
+            assert_eq!(device.panics_left_for_tests(CardStep::Submitted), 0);
             assert!(device.take_back_image_tapes().is_some());
             assert_eq!(words(&device, buffers.1), [1, 2], "the card took it");
             let opens = |outcome| assert_eq!(device.begin_upload_region(1), Ok(outcome));
@@ -3056,6 +3078,25 @@ pub(crate) mod tests {
             run_image(&device, &mut images, 1, 2, buffers);
             assert_eq!(refused_images(&device), u64::from(deposited));
         }
+    }
+
+    /// A region put in doubt by a deposit while its image still sends its other lists is proved only
+    /// after the last of them. Fault seen failing: the proof submitted between two lists, the region
+    /// open again while the card reads it for the second.
+    #[test]
+    fn a_region_whose_image_still_leaves_is_not_proved() {
+        let (device, _images) = opened();
+        let main = main_of(&device);
+        assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
+        assert_eq!(device.claim_image_cases(1), Ok(()));
+        let leaves = RegionThatLeaves::new(&device, 1);
+        device.upload_ring().doubt(1);
+        let before = device.last_submitted(main);
+        assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::NotYet));
+        assert_eq!(device.last_submitted(main), before, "nothing proves it yet");
+        drop(leaves);
+        assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
+        assert!(device.last_submitted(main) > before, "proved");
     }
 
     #[test]
