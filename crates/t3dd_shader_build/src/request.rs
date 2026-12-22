@@ -159,6 +159,9 @@ pub struct BuildRequest {
     pub manifests: Vec<ManifestFile>,
     /// The APIs, one package each.
     pub apis: Vec<PackageApi>,
+    /// Whether an API whose compilers do not answer is left out and said blocked, the others built;
+    /// `false` refuses the whole build.
+    pub leaves_apis: bool,
     /// The profile.
     pub profile: BuildProfile,
     /// The sources whose programs are compiled before the others, said with the folder of their
@@ -198,6 +201,8 @@ pub struct BuildReport {
     pub axes: Vec<AxisCost>,
     /// The jobs that failed. With one, no package is made.
     pub failures: Vec<JobFailure>,
+    /// The APIs left out ([`BuildRequest::leaves_apis`]).
+    pub blocked: Vec<BlockedApi>,
     /// The packages, one per API, none when a job failed or when the goal makes none.
     pub packages: Vec<BuiltPackage>,
     /// The generated texts of the manifests that declare a structure or a recipe.
@@ -213,6 +218,15 @@ impl BuildReport {
             .iter()
             .filter(|failure| failure.error.code() == codes::JOB_TIMED_OUT)
     }
+}
+
+/// An API whose chain does not run here, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockedApi {
+    /// The API.
+    pub api: PackageApi,
+    /// Why.
+    pub why: String,
 }
 
 /// What a build did of one source.

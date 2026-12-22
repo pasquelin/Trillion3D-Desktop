@@ -39,6 +39,7 @@ mod sealed;
 mod service;
 pub(crate) mod surface;
 mod timelines;
+mod unrun;
 
 pub use card::{COPY_TO_COMPUTE, ServedCard};
 pub use no_adapter::NO_ADAPTER_AT_THE_FLOOR;
@@ -48,6 +49,7 @@ pub use sealed::{
     TEST_SHADERS_VARIABLE, TRIANGLE_PUSH_BYTES, WRITE_ID_PUSH_BYTES,
 };
 pub use service::service_point;
+pub use unrun::unrun_pipeline;
 
 use core::cell::Cell;
 use core::time::Duration;

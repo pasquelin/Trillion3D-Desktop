@@ -2,11 +2,13 @@
 //! and when it takes effect (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/026-presentation-surface-de-commande.md` §9; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` §3.3).
 
 mod base;
+mod final_pass;
 
 pub use base::{
     FailurePolicy, InFlightChoice, LayerImagesChoice, MOST_IN_FLIGHT, ModeChoice, OccludedPolicy,
     PresentBaseSettings, PresentOutputSettings,
 };
+pub use final_pass::{PresentFinalSettings, ToneCurve};
 
 use t3dd_gpu::PresentMode;
 use t3dd_settings::{SettingType, SettingValue};

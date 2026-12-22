@@ -8,11 +8,13 @@ use t3dd_command::{CommandError, JobCtx};
 use t3dd_process_transport::{
     RunDeadline, RunOutputs, ToolLaunch, ToolRunEnd, ToolRunId, ToolRuns,
 };
+use t3dd_shader_package::format::PackageApi;
 
-use super::host::{JobWaker, refusal, serving};
+use super::host::{JobWaker, Serving, refusal, serving};
 use super::views::ToolRow;
 use crate::job::{DEADLINE_SETTING, stream_files, text_of};
-use crate::tools::{Tool, version_said};
+use crate::request::BlockedApi;
+use crate::tools::{Tool, past_deadline, version_said, without_version};
 
 /// The programs asked, and those that did not answer yet.
 struct Asking {
@@ -116,7 +118,7 @@ pub(super) fn step(ctx: &mut JobCtx<'_>) -> Result<Option<Vec<ToolRow>>, Command
                 row.problem = format!("{status}: {}", said.unwrap_or("nothing said"));
             }
             (ToolRunEnd::TimedOut { waited_ms, setting }, _) => {
-                row.problem = format!("stopped after {waited_ms} ms, the deadline of `{setting}`");
+                row.problem = past_deadline(waited_ms, setting);
             }
             (ToolRunEnd::NotLaunched { reason }, _) => row.problem = reason,
             (ToolRunEnd::Cancelled, _) => "stopped".clone_into(&mut row.problem),
@@ -129,4 +131,28 @@ pub(super) fn step(ctx: &mut JobCtx<'_>) -> Result<Option<Vec<ToolRow>>, Command
     // An end that came since the reading above takes the job again at once.
     ctx.sleep();
     Ok(None)
+}
+
+/// The APIs whose chain takes a program of `rows` that is found and does not answer. The compiler
+/// every API takes is not among them: its own row says it.
+pub(super) fn silent_apis(
+    serving: &Serving,
+    rows: &[ToolRow],
+) -> Result<Vec<BlockedApi>, CommandError> {
+    let options = serving.options().map_err(|error| refusal(&error))?;
+    let metal_tools = options.metal_route.tools();
+    Ok(Tool::ALL
+        .into_iter()
+        .zip(rows)
+        // One not found is said with its API already.
+        .filter(|(_, row)| !row.path.is_empty() && !row.problem.is_empty())
+        .filter_map(|(tool, row)| {
+            let api = tool.api()?;
+            let taken = api != PackageApi::Metal || metal_tools.contains(&tool);
+            taken.then(|| BlockedApi {
+                api,
+                why: without_version(&row.name, &row.problem),
+            })
+        })
+        .collect())
 }

@@ -14,6 +14,8 @@ use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+mod final_pass;
+
 use crate::settings::PresentBaseSettings;
 
 use t3dd_base::NO_MODULES;

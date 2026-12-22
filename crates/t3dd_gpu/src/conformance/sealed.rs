@@ -260,7 +260,7 @@ impl SealedShaders {
             SealedKernel::ReadTexels => (&self.read_texels, self.names.read_texels),
             SealedKernel::ReadSpan => (&self.read_span, self.names.read_span),
         };
-        Self::desc(
+        desc(
             PipelineKind::Compute {
                 kernel: StageEntry {
                     artifact: self.artifact(artifact),
@@ -282,60 +282,12 @@ impl SealedShaders {
         depth: Option<DepthState>,
         (push_bytes, name, account): (u32, NameId, MemoryAccount),
     ) -> PipelineDesc<'a> {
-        let artifact = self.artifact(artifact);
-        let mut colors = [None; TARGET_SHAPE_COLORS];
-        colors[0] = Some(color);
-        Self::desc(
-            PipelineKind::Render {
-                vertex: StageEntry {
-                    artifact,
-                    entry: vertex,
-                },
-                fragment: Some(StageEntry {
-                    artifact,
-                    entry: fragment,
-                }),
-            },
-            (
-                TargetShape::Fixed {
-                    colors,
-                    depth: depth_format,
-                },
-                depth,
-            ),
+        render_desc(
+            (self.artifact(artifact), vertex, fragment),
+            (color, depth_format),
+            depth,
             (push_bytes, name, account),
         )
-    }
-
-    /// The pipeline of `kind`, for `targets`: no constant, every channel written, no fallback.
-    fn desc<'a>(
-        kind: PipelineKind<'a>,
-        (targets, depth): (TargetShape, Option<DepthState>),
-        (push_bytes, name, account): (u32, NameId, MemoryAccount),
-    ) -> PipelineDesc<'a> {
-        PipelineDesc {
-            name,
-            kind,
-            constants: &[],
-            fixed: FixedState {
-                raster: RasterState::default(),
-                depth,
-                stencil: None,
-                blend: [TargetBlend {
-                    blend: None,
-                    write_mask: WRITE_ALL,
-                }; TARGET_SHAPE_COLORS],
-                topology: PrimitiveKind::Triangles,
-                samples: 1,
-                alpha_to_coverage: false,
-            },
-            targets,
-            push_bytes,
-            reads: PipelineReads::default(),
-            pieces: PieceUse::Whole,
-            fallbacks: PipelineFallbacks::default(),
-            account,
-        }
     }
 
     /// `artifact`, sealed by the package.
@@ -345,6 +297,69 @@ impl SealedShaders {
             package: &self.package,
             index: *index,
         }
+    }
+}
+
+/// A render pipeline of the functions `vertex` and `fragment` of `artifact`, for a target of colour
+/// and one of depth, tested by `depth`.
+pub(super) fn render_desc<'a>(
+    (artifact, vertex, fragment): (SealedArtifact<'a>, NameId, NameId),
+    (color, depth_format): (TextureFormat, Option<TextureFormat>),
+    depth: Option<DepthState>,
+    (push_bytes, name, account): (u32, NameId, MemoryAccount),
+) -> PipelineDesc<'a> {
+    let mut colors = [None; TARGET_SHAPE_COLORS];
+    colors[0] = Some(color);
+    desc(
+        PipelineKind::Render {
+            vertex: StageEntry {
+                artifact,
+                entry: vertex,
+            },
+            fragment: Some(StageEntry {
+                artifact,
+                entry: fragment,
+            }),
+        },
+        (
+            TargetShape::Fixed {
+                colors,
+                depth: depth_format,
+            },
+            depth,
+        ),
+        (push_bytes, name, account),
+    )
+}
+
+/// The pipeline of `kind`, for `targets`: no constant, every channel written, no fallback.
+fn desc<'a>(
+    kind: PipelineKind<'a>,
+    (targets, depth): (TargetShape, Option<DepthState>),
+    (push_bytes, name, account): (u32, NameId, MemoryAccount),
+) -> PipelineDesc<'a> {
+    PipelineDesc {
+        name,
+        kind,
+        constants: &[],
+        fixed: FixedState {
+            raster: RasterState::default(),
+            depth,
+            stencil: None,
+            blend: [TargetBlend {
+                blend: None,
+                write_mask: WRITE_ALL,
+            }; TARGET_SHAPE_COLORS],
+            topology: PrimitiveKind::Triangles,
+            samples: 1,
+            alpha_to_coverage: false,
+        },
+        targets,
+        push_bytes,
+        reads: PipelineReads::default(),
+        pieces: PieceUse::Whole,
+        fallbacks: PipelineFallbacks::default(),
+        account,
     }
 }
 
