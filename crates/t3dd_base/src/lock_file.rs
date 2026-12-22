@@ -1,7 +1,8 @@
 //! A lock file held open, written once for every crate that holds one: how it is opened so that
-//! its name can be trusted, and whether its path still names it. A lock taken on a file that
-//! another holder removed, or made again, since its opening is the lock of no place. And whether a
-//! lock refused says that the disk keeps none, for every crate that locks a file.
+//! its name can be trusted, whether its path still names it, and in which order it is let go and
+//! removed. A lock taken on a file that another holder removed, or made again, since its opening is
+//! the lock of no place. And whether a lock refused says that the disk keeps none, for every crate
+//! that locks a file.
 
 use std::fs::{File, OpenOptions};
 use std::path::Path;
@@ -63,7 +64,8 @@ pub fn still_names(_held: &File, _path: &Path) -> std::io::Result<bool> {
 /// Lets go of the lock file `held`, opened by [`share_lock_file`], whose file `remove` removes.
 /// Outside Windows it is removed first, while still held: who opens its path next meets a new
 /// file, never a lock about to go. On Windows it is closed first, as no handle lets it be removed
-/// while it is open; the removal is then refused while another holder has it open, and it is theirs.
+/// while it is open; the removal is then refused while another holder has it open, and it is
+/// theirs.
 pub fn let_go_lock_file(held: File, remove: &mut dyn FnMut()) {
     if cfg!(windows) {
         drop(held);

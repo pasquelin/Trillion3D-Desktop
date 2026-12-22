@@ -3278,19 +3278,19 @@ mod native {
     /// paths of one volume begin the same: `C:` is `\\?\C:`, `\\server\share` is
     /// `\\?\UNC\server\share`; any other as it is.
     fn root_as_resolved(prefix: PrefixComponent<'_>) -> PathBuf {
-        let mut root = OsString::new();
         match prefix.kind() {
             Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
-                root.push(format!(r"\\?\{}:", char::from(letter)));
+                PathBuf::from(format!(r"\\?\{}:", char::from(letter)))
             }
             Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
-                for part in [r"\\?\UNC\".as_ref(), server, r"\".as_ref(), share] {
-                    root.push(part);
-                }
+                let mut root = OsString::from(r"\\?\UNC\");
+                root.push(server);
+                root.push(r"\");
+                root.push(share);
+                PathBuf::from(root)
             }
-            _ => root.push(prefix.as_os_str()),
+            _ => PathBuf::from(prefix.as_os_str()),
         }
-        PathBuf::from(root)
     }
 
     /// The name of the entry `name` of `folder` as the disk holds it: itself when the folder lists
@@ -3342,10 +3342,15 @@ mod native {
         Ok(false)
     }
 
+    /// Whether a symbolic link is at `path`, whatever it names.
+    fn is_link(path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|found| found.is_symlink())
+    }
+
     /// The file the symbolic link `real` names; none when `real` is no link, or when its target is
     /// not there: the link is then replaced as a file is.
     fn target_of_link(real: &Path) -> Result<Option<PathBuf>, StorageError> {
-        if fs::symlink_metadata(real).is_ok_and(|found| found.is_symlink()) {
+        if is_link(real) {
             resolved(real)
         } else {
             Ok(None)
@@ -3354,9 +3359,10 @@ mod native {
 
     /// Where `path` lands out of `folder` once the system follows every link, those of the folders
     /// above it too: none when it lies within `folder`; else that place, or `path` itself when no
-    /// place can be told (a name that goes up, `..`, below what exists). The place is the file
-    /// when it exists, else the nearest folder above it that exists, resolved, then the names
-    /// below it. An error when `folder` itself cannot be resolved (absent, unreadable).
+    /// place can be told (a name that goes up, `..`, below what exists; something that is there and
+    /// does not resolve). The place is the file when it exists, else the nearest folder above it
+    /// that exists, resolved, then the names below it. An error when `folder` itself cannot be
+    /// resolved (absent, unreadable).
     pub fn landing_out_of(path: &Path, folder: &Path) -> std::io::Result<Option<PathBuf>> {
         landing_out_of_by(path, folder, &final_path)
     }
@@ -3376,7 +3382,9 @@ mod native {
     }
 
     /// The place `path` names once the system follows its links ([`landing_out_of`]); none when
-    /// nothing above it resolves, or when a name below what exists goes up.
+    /// nothing above it resolves, when a name below what exists goes up, or when something that is
+    /// there does not resolve: it may be a link that leads anywhere, never passed over. A link whose
+    /// target is not there is passed over: a write replaces it.
     fn resolved_place(path: &Path, resolve: &Resolve<'_>) -> Option<PathBuf> {
         for above in path.ancestors() {
             // A relative path of one name lies in the current folder.
@@ -3386,7 +3394,11 @@ mod native {
                 above
             };
             let Ok(resolved) = resolve(asked) else {
-                continue;
+                match fs::metadata(asked) {
+                    Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) if !is_link(asked) => continue,
+                    _ => return None,
+                }
             };
             let below = path.strip_prefix(above).ok()?;
             return below
@@ -3878,8 +3890,7 @@ mod native {
             make_parent(&to, sync)?;
             // The link of a symbolic link is one too: it would say the file its target names at
             // each reading, or nothing when the target is relative. Its text is copied.
-            let symbolic = fs::symlink_metadata(&from).is_ok_and(|found| found.is_symlink());
-            if !symbolic && fs::hard_link(&from, &to).is_ok() {
+            if !is_link(&from) && fs::hard_link(&from, &to).is_ok() {
                 return Ok(());
             }
             fs::copy(&from, &to).map_err(|failure| error(&from, &failure))?;
@@ -5291,8 +5302,8 @@ mod tests {
     /// network shares under Windows), a path is still resolved as the system resolves it
     /// elsewhere, a file of the project lies within it, and a link out of it is still seen; a file
     /// that is not there keeps the refusal of the system. Fault (issue #54): on such a volume every
-    /// write of a project was refused or, where the system says that the path is not found, left the
-    /// project by a link.
+    /// write of a project was refused or, where the system says that the path is not found, left
+    /// the project by a link.
     #[cfg(any(unix, windows))]
     #[test]
     fn a_volume_that_tells_no_final_path_keeps_its_projects_written() -> Outcome {
@@ -5340,6 +5351,24 @@ mod tests {
         for out in ["mine.toml", "new.toml"] {
             assert_eq!(landing(&format!("out/{out}"))?, Some(away.join(out)));
         }
+        // A link that is there and that nothing resolves is said to lead out, not passed over: the
+        // folder above it, the project, would answer for it.
+        let link = project.join("out");
+        let unread = |path: &std::path::Path| {
+            if path.starts_with(&link) {
+                Err(std::io::Error::other("no final path"))
+            } else {
+                std::fs::canonicalize(path)
+            }
+        };
+        for asked in [link.join("mine.toml"), link.join("new.toml")] {
+            let place = landing_out_of_by(&asked, &project, &unread)?;
+            assert_eq!(place, Some(asked));
+        }
+        // A link that leads to itself, as the system resolves: it says no place either.
+        link_to_folder("round", project.join("round"))?;
+        let round = project.join("round").join("new.toml");
+        assert_eq!(native::landing_out_of(&round, &project)?, Some(round));
         let absent = resolve(&project.join("absent"));
         assert!(absent.is_err_and(|refusal| refusal.to_string() == "no final path"));
         // A folder that ignores the case, as the disks of Windows and macOS do: one file.

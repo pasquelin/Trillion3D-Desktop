@@ -682,15 +682,11 @@ format = "t3dd.settings.v1"
 
     /// The kept copies of `settings/project.toml` in the reserve of `trial`.
     fn copies(trial: &Trial) -> Vec<PathBuf> {
+        // Its name with the separator of the system.
+        let named = PROJECT_FILE.replace('/', std::path::MAIN_SEPARATOR_STR);
         files_under(&trial.reserve())
             .into_iter()
-            .filter(|path| {
-                // The separator of Windows is told as the name writes it.
-                let shown = path
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/");
-                shown.contains(PROJECT_FILE)
-            })
+            .filter(|path| path.to_string_lossy().contains(&named))
             .collect()
     }
 

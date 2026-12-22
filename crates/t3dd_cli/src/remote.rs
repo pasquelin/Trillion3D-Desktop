@@ -335,13 +335,6 @@ mod tests {
         false
     }
 
-    /// How a private file is renamed: known to be private where the system has rights to say it.
-    const RENAMED_PRIVATE: &str = if cfg!(unix) {
-        "renamed, private"
-    } else {
-        "renamed"
-    };
-
     impl StorageBackend for Asked {
         fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
             let named = match op {
@@ -349,7 +342,7 @@ mod tests {
                 StorageOp::Rename { from, .. } => {
                     // A private file is the user's alone before it takes its name.
                     Some(if of_the_user_alone(&self.folder.join(from.file_name())) {
-                        RENAMED_PRIVATE
+                        "renamed, private"
                     } else {
                         "renamed"
                     })
@@ -422,9 +415,15 @@ mod tests {
         assert_eq!(std::fs::read(&path)?, b"catalogue");
         // Over the file that was readable by all.
         write_on(&files, folder.path(), &path, b"token", true)?;
+        // Known to be private where the system has rights to say it.
+        let renamed = if cfg!(unix) {
+            "renamed, private"
+        } else {
+            "renamed"
+        };
         assert_eq!(
             std::mem::take(&mut *files.asked.locked()),
-            [RENAMED_PRIVATE, "folder synced"]
+            [renamed, "folder synced"]
         );
         assert_eq!(std::fs::read(&path)?, b"token");
         assert_eq!(of_the_user_alone(&path), cfg!(unix));

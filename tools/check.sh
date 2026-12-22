@@ -349,6 +349,7 @@ settings_no_default() {
 # cargo-nextest, each test in a process of its own, the tests of all the selected crates at once
 # (.config/nextest.toml says which are slow); then the documentation tests by `cargo test --doc`,
 # which cargo-nextest does not run. Both build what `cargo test` builds, so neither compiles twice.
+# These run after a failure of the others too, so that one failure hides no other.
 # A selection with no library has no documentation test (`with_library` false, which
 # `tests_on_crates` sets): the second command is left out, and said. `played_tests`, set by a step,
 # is the filter of cargo-nextest that plays some of the tests built: a narrower selection would
@@ -357,12 +358,14 @@ with_library=true
 played_tests=""
 run_tests() {
     require_cargo_nextest || return 1
-    cargo nextest run --no-tests=warn "$@" ${played_tests:+-E "$played_tests"} || return 1
+    local result=0
+    cargo nextest run --no-tests=warn "$@" ${played_tests:+-E "$played_tests"} || result=1
     if [ "$with_library" = false ]; then
         printf 'no crate tested has a library: no documentation test to run\n'
-        return 0
+        return "$result"
     fi
-    cargo test --doc "$@"
+    cargo test --doc "$@" || result=1
+    return "$result"
 }
 
 # The crates a step that builds or tests the workspace takes: `--workspace`, or, in the check of a

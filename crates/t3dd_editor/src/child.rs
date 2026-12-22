@@ -101,11 +101,12 @@ fn lock_beside(folder: &Path) -> PathBuf {
 
 /// The lock at `path`, made and taken, if no other program holds it; taken, it is still the file
 /// the path names, as a sweep removes a lock only while it holds it ([`remove_if_free`]); on
-/// Windows, as nobody removes a lock while it is open (`t3dd_base::share_lock_file`). Never waits. A lock removed by a sweep between its making and its taking is made again at once, at
-/// most `tries_most` times in all (`editor.lock_tries_most`). None when another program holds it,
-/// or when it cannot be made. An error when the system cannot say whether the path still names
-/// it, or when it was removed under each of its `tries_most` takings: told, never tried without
-/// end. A file already there is never emptied: the path, known in advance, may name another's file
+/// Windows, as nobody removes a lock while it is open (`t3dd_base::share_lock_file`). Never waits.
+/// A lock removed by a sweep between its making and its taking is made again at once, at most
+/// `tries_most` times in all (`editor.lock_tries_most`). None when another program holds it, or
+/// when it cannot be made. An error when the system cannot say whether the path still names it, or
+/// when it was removed under each of its `tries_most` takings: told, never tried without end. A
+/// file already there is never emptied: the path, known in advance, may name another's file
 /// through a link. On a disk that keeps no lock (some network shares), none too.
 pub(crate) fn take_lock(path: &Path, tries_most: u32) -> std::io::Result<Option<std::fs::File>> {
     match take_lock_where_kept(path, tries_most) {
@@ -204,11 +205,11 @@ pub(crate) fn let_go(held: std::fs::File, path: &Path) {
 }
 
 /// Removes `folder` and its lock `lock` if no living program holds the lock, `folder` while it is
-/// held, the lock as it is let go ([`let_go`]): a program that made it again and holds it keeps its own ([`take_lock`]). A folder
-/// without its lock is no living program's, its lock being made before it: the lock is made and
-/// held here, so that no program takes the folder meanwhile. `folder` the lock itself, only the
-/// lock goes, if it is there. A lock not taken within `tries_most` takings ([`take_lock`]) is left
-/// alone.
+/// held, the lock as it is let go ([`let_go`]): a program that made it again and holds it keeps its
+/// own ([`take_lock`]). A folder without its lock is no living program's, its lock being made
+/// before it: the lock is made and held here, so that no program takes the folder meanwhile.
+/// `folder` the lock itself, only the lock goes, if it is there. A lock not taken within
+/// `tries_most` takings ([`take_lock`]) is left alone.
 pub(crate) fn remove_if_free(folder: &Path, lock: &Path, tries_most: u32) {
     let held = if folder == lock {
         let mut opening = std::fs::OpenOptions::new();

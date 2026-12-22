@@ -316,10 +316,11 @@ fn open_lock_file(lock_path: &Path) -> Result<Opening, ClaimError> {
     }
 }
 
-/// What a lock file asks of each system, isolated here by system: the errors of its opening and how
-/// it is let go. How it is shared, whether a path still names it and whether a lock refused says
-/// that the disk keeps none are the foundation's (`t3dd_base::share_lock_file`,
-/// `t3dd_base::still_names`, `t3dd_base::keeps_no_lock`), written once for every lock file.
+/// What a lock file asks of each system, isolated here by system: the errors of its opening and
+/// whether its removal is tried again. How it is shared, whether a path still names it, in which
+/// order it is let go and removed, and whether a lock refused says that the disk keeps none are the
+/// foundation's (`t3dd_base::share_lock_file`, `t3dd_base::still_names`,
+/// `t3dd_base::let_go_lock_file`, `t3dd_base::keeps_no_lock`), written once for every lock file.
 mod lock_system {
     /// A lock file on Windows: opened without letting it be removed, so that it is never
     /// removed while a creation holds it open.
