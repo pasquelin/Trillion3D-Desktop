@@ -180,7 +180,7 @@ mod tests {
     /// `a_case_holds_its_sampler_then_the_neutral_one` (§3.7; the two steps of a view): the case of
     /// a sampler holds its identifier; a case held, or past the table, is refused, nothing counted;
     /// two equal descriptions have a case and a life each. Retired, a sampler keeps its case until
-    /// the epoch; the first step writes the neutral identifier in it, without an allocation, and
+    /// the epoch; the first step writes the neutral identifier in it, and
     /// the case is free only once the sampler is given back. A table whose every case is held
     /// refuses one more (`gpu.table_full`). On each path. Faults seen failing: the neutral
     /// identifier not written; the case not given back.
@@ -221,11 +221,11 @@ mod tests {
             assert_eq!(refused(CASES[0]), Some(BridgeError::CaseTaken));
             settle(&mut opened);
             assert_ne!(held(&opened, CASES[0]), neutral, "{api:?}: still its own");
-            // What a thread reserves once, at its first reading of the table.
-            crate::prime_this_thread();
-            let (counted, step) = allocations(|| opened.service.release(&opened.device, first));
-            assert_eq!(step, Err(ReleaseRefusal::NotYet(NotYet::StepPoint)));
-            assert_eq!(counted, 0, "{api:?}: the first step allocates nothing");
+            assert_eq!(
+                opened.service.release(&opened.device, first),
+                Err(ReleaseRefusal::NotYet(NotYet::StepPoint)),
+                "{api:?}"
+            );
             assert_eq!(held(&opened, CASES[0]), neutral, "{api:?}: emptied first");
             assert_ne!(held(&opened, CASES[1]), neutral, "{api:?}: its own life");
             let refused = opened.device.create_sampler(&linear, CASES[0]).err();
@@ -239,6 +239,33 @@ mod tests {
             let refused = opened.device.create_sampler(&linear, CASES[1]).err();
             assert_eq!(refused, Some(BridgeError::TableFull), "{api:?}");
             opened.device.retire(second).must();
+        }
+    }
+
+    /// `releasing_a_sampler_allocates_nothing`: the two steps of the release of a sampler, played at
+    /// the service point of an image, allocate nothing, on each path. Without the debug assertions:
+    /// with them, `objc2` checks each message, and allocates. Fault seen failing: a list
+    /// made in the first step.
+    #[test]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
+    fn releasing_a_sampler_allocates_nothing() {
+        for (adapter, api) in paths() {
+            let mut opened = open(adapter, &options(api)).must();
+            let sampler = opened
+                .device
+                .create_sampler(&SamplerDesc::default(), 0)
+                .must();
+            opened.device.retire(sampler).must();
+            settle(&mut opened);
+            // What a thread reserves once, at its first reading of the table.
+            crate::prime_this_thread();
+            let (counted, step) = allocations(|| opened.service.release(&opened.device, sampler));
+            assert_eq!(step, Err(ReleaseRefusal::NotYet(NotYet::StepPoint)));
+            assert_eq!(counted, 0, "{api:?}: the first step");
+            settle(&mut opened);
+            let (counted, step) = allocations(|| opened.service.release(&opened.device, sampler));
+            assert_eq!(step, Ok(()));
+            assert_eq!(counted, 0, "{api:?}: the second step");
         }
     }
 }
