@@ -177,7 +177,8 @@ parcours lit le changement dans la dernière vérification de son sommeil, aprè
 placement en font partie. Coût : deux lectures par sommeil, rien par tâche. Un bit déjà pris par un autre rend le compte
 des chercheurs par la règle de celui qui part, donc un réveil laissé à ce compte est transmis. Essais :
 `a_change_of_class_or_placement_wakes_each_worker_once`,
-`a_worker_about_to_sleep_takes_the_class_changed_meanwhile`, `wake_protocol_targeted_wake_all_passes_a_wake_on`.
+`a_worker_about_to_sleep_takes_the_class_changed_meanwhile`, `wake_protocol_targeted_wake_all_passes_a_wake_on`,
+`wake_protocol_targeted_wake_all_leaves_no_change_unseen`.
 
 **Réveil d'avance.** Le conducteur peut appeler `prewake(n)` un peu avant le début d'une frame
 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` connaît l'échéance) : n workers sortent du sommeil et tournent pendant leur

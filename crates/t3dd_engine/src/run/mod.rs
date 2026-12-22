@@ -866,6 +866,14 @@ mod tests {
         )
     }
 
+    /// The count `field` of the conductor, as `frame.status` answers it.
+    fn conductor_count(commands: &t3dd_command::Registry, field: &str) -> Option<u64> {
+        answer(commands, "frame.status", "{}")?["result"]["conductor"][field]
+            .as_str()?
+            .parse()
+            .ok()
+    }
+
     /// `name` called with the arguments `args` by a person granted every class: its ticket.
     fn called(
         commands: &t3dd_command::Registry,
@@ -932,15 +940,7 @@ mod tests {
                 .recv_timeout(BOUND)
                 .unwrap_or_else(|_| panic!("{arguments:?}: the engine did not start"));
             crate::engine_commands::wait_until(
-                || {
-                    answer(&commands, "frame.status", "{}")
-                        .and_then(|status| {
-                            status["result"]["conductor"]["cycles"]
-                                .as_str()
-                                .and_then(|cycles| cycles.parse::<u64>().ok())
-                        })
-                        .is_some_and(|cycles| cycles >= CYCLES)
-                },
+                || conductor_count(&commands, "cycles").is_some_and(|cycles| cycles >= CYCLES),
                 &format!("{arguments:?}: {CYCLES} cycles played"),
                 BOUND,
             );
@@ -1002,15 +1002,8 @@ mod tests {
         let (commands, scheduler) = held
             .recv_timeout(BOUND)
             .unwrap_or_else(|_| panic!("the engine did not start"));
-        let conductor = |field: &str| {
-            answer(&commands, "frame.status", "{}").and_then(|status| {
-                status["result"]["conductor"][field]
-                    .as_str()
-                    .and_then(|count| count.parse::<u64>().ok())
-            })
-        };
         crate::engine_commands::wait_until(
-            || conductor("cycles").is_some_and(|cycles| cycles >= CYCLES),
+            || conductor_count(&commands, "cycles").is_some_and(|cycles| cycles >= CYCLES),
             "the conductor plays",
             BOUND,
         );
@@ -1037,7 +1030,7 @@ mod tests {
             BOUND,
         );
         crate::engine_commands::wait_until(
-            || conductor("in_flight").is_some_and(|lots| lots > 0),
+            || conductor_count(&commands, "in_flight").is_some_and(|lots| lots > 0),
             "a lot of the conductor is in flight",
             BOUND,
         );

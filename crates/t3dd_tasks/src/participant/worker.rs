@@ -837,7 +837,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         let Err(payload) = turned else {
             break;
         };
-        if let Err(payload) = frontier.caught(shared, place, Some(family), start.role(), payload) {
+        if let Err((_, payload)) =
+            frontier.caught(shared, place, Some(family), start.role(), payload)
+        {
             // Not taken up: it leaves by its own way, its count of search, its role of keeper and
             // its place given back — the stop no longer waits for it —, then the panic goes on.
             // Its cache is said clean, and the retirement posted, as on its ordinary way out: the
@@ -1024,8 +1026,14 @@ fn gives_back_and_leaves(
     leave(shared, place, start.thread_place, life);
 }
 
-/// The frontier of a worker (§3.24 « 1 bis »), and of the thread of the timekeeper: what it
-/// keeps from one panic it caught to the next.
+/// A panic a frontier caught and did not take up: where it came from, and its payload.
+pub(crate) type NotTakenUp = (
+    crate::diagnostics::PanicSource,
+    Box<dyn core::any::Any + Send>,
+);
+
+/// The frontier of a worker (§3.24 « 1 bis »), of the player of a loop (`LoopPlayer`), and of the
+/// thread of the timekeeper: what it keeps from one panic it caught to the next.
 pub(crate) struct Frontier {
     /// The count of the panics of the thread at its last catch; at the birth of the worker,
     /// before its first.
@@ -1056,8 +1064,8 @@ impl Frontier {
     /// A panic caught on the worker of `place`: written to the journal, at most one line per
     /// interval `task.overflow_report_interval_ms` for those taken up, with the stack the hook
     /// captured. `Ok` when taken up — its payload kept, to be let go at the next turn —, its
-    /// payload back otherwise: a panic of the engine or of a site no guard covers, or any panic
-    /// under `task.panic.on_system = stop`. `role` names the worker in the journal: its family,
+    /// source and its payload back otherwise: a panic of the engine or of a site no guard covers,
+    /// or any panic under `task.panic.on_system = stop`. `role` names the worker in the journal: its family,
     /// or `waited` for a waited worker of the service family. After a panic only.
     #[cold]
     #[inline(never)]
@@ -1068,7 +1076,7 @@ impl Frontier {
         family: Option<Family>,
         role: &str,
         payload: Box<dyn core::any::Any + Send>,
-    ) -> Result<(), Box<dyn core::any::Any + Send>> {
+    ) -> Result<(), NotTakenUp> {
         // Its stack first: nothing that runs after can put another in its place.
         let stack = crate::diagnostics::take_panic_stack();
         let source = crate::diagnostics::caught_panic_source(&mut self.counted);
@@ -1132,7 +1140,7 @@ impl Frontier {
             self.kept = Some(payload);
             Ok(())
         } else {
-            Err(payload)
+            Err((source, payload))
         }
     }
 }
@@ -2454,7 +2462,11 @@ pub(super) mod tests {
             .slots
             .iter()
             .filter(|slot| slot.occupant() == Occupant::FrameWorker)
-            .filter_map(|slot| Some(slot.thread.try_borrow().ok()?.as_ref()?.id()))
+            .filter_map(|slot| {
+                crate::participant::read_cell(&slot.thread, |thread| {
+                    thread.as_ref().map(std::thread::Thread::id)
+                })
+            })
             .collect()
     }
 
@@ -5271,12 +5283,12 @@ mod waited_tests {
         config.pin_workers = Some(Placement::Off);
         let scheduler = Scheduler::start(&config, &topology)?;
         let held = &scheduler.shared.waited_test.families_asleep_again_waits;
-        for change in ["the classes", "the placement"] {
-            if change == "the classes" {
-                config.service_class = Some(ThreadClass::Standard);
-            } else {
-                config.pin_workers = Some(Placement::LevelSoft);
-            }
+        for (change, class, placement) in [
+            ("the classes", ThreadClass::Standard, Placement::Off),
+            ("the placement", ThreadClass::Standard, Placement::LevelSoft),
+        ] {
+            config.service_class = Some(class);
+            config.pin_workers = Some(placement);
             assert!(stays_asleep(&scheduler, asleep));
             let before = families.map(|family| wakes_of(&scheduler, family));
             held.store(LOOKS_HELD, Ordering::Release);
@@ -5304,14 +5316,10 @@ mod waited_tests {
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
         assert!(until(|| service_asleep(&scheduler)));
-        let slot = shared
-            .slots
-            .iter()
-            .find(|slot| slot.occupant() == Occupant::ServiceWorker)
-            .ok_or(TaskError::Stopping)?;
         let place = (0..shared.worker_places)
             .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
             .ok_or(TaskError::Stopping)?;
+        let slot = &shared.slots[place];
         let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
         let last_look = Lift::holding(&slot.state.hold_before_last_look);
         let _task =

@@ -273,6 +273,10 @@ not replaced, so that a fault every worker meets never makes threads without end
 also refuse the new thread. The family then has no worker, and its work waits. The journal says
 each of these cases, the last two as errors.
 
+With no worker in a family (`task.frame_workers = 0` or `task.service_workers = 0`), the loop that
+plays its work catches the panic of a task in the same way, and goes on. Under
+`task.panic.on_system = "stop"`, the engine then stops in order, and the player's file is written.
+
 Each panic caught is counted, always, in `worker_panics` — `application` and `engine`
 — per worker in `task.worker.list` and summed in `task.status`, and told by the topic
 `task.worker_panicked` (its place, family, origin, the head of its message, and the count so

@@ -488,7 +488,7 @@ impl AttachedThread {
             let Err(payload) = turned else {
                 break;
             };
-            if let Err(payload) = frontier.caught(
+            if let Err((_, payload)) = frontier.caught(
                 &shared,
                 place,
                 Some(Family::Service),
@@ -497,6 +497,22 @@ impl AttachedThread {
             ) {
                 std::panic::resume_unwind(payload);
             }
+        }
+    }
+
+    /// A panic of what this thread ran, caught by `frontier` on the thread of a loop
+    /// (`LoopPlayer`): told as one of `family`, under `role`. `Ok` when taken up.
+    pub(super) fn caught(
+        &self,
+        frontier: &mut super::worker::Frontier,
+        family: Family,
+        role: &str,
+        payload: Box<dyn core::any::Any + Send>,
+    ) -> Result<(), super::worker::NotTakenUp> {
+        match self.place {
+            Some(place) => frontier.caught(&self.shared, place, Some(family), role, payload),
+            // Without a place it runs no task: nothing of the application to take up.
+            None => Err((crate::diagnostics::PanicSource::Engine, payload)),
         }
     }
 

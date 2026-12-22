@@ -267,7 +267,8 @@ fin d'une tâche de la réserve est un garde : quelle que soit sa sortie (retour
 traverse), sa place revient dans sa liste libre, qui l'attend est réveillé et reçoit `task.task_panicked`, sa
 place bloquante est rendue, sa marque `running` remise ; sans allocation, sans verrou, et sans une instruction
 de plus pour une tâche qui ne panique pas. Sur un fil attaché, la panique continue vers l'appelant de `pump`,
-`wait_task`, `wait` ou `run_here`, le fil sain (ses comptes de recherche rendus). Sur un worker, **le worker
+`wait_task`, `wait` ou `run_here`, le fil sain (ses comptes de recherche rendus). Le joueur d'une boucle (`LoopPlayer`)
+est un tel appelant : il a la frontière d'un worker (`002-architecture-conducteur-et-lots.md` §3.5). Sur un worker, **le worker
 survit** : une frontière par worker, autour de sa boucle de tours, écrit la panique au journal (`error`, avec
 la pile selon `task.panic.capture_backtrace`) et reprend au début d'un tour ; rien n'est payé par tâche.
 Elle ne reprend que la panique d'un appel au code de l'application qu'un garde a rendu ; une panique du code de
