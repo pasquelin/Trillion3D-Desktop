@@ -1827,7 +1827,8 @@ fn the_blocks_open_follow_the_need() {
     }
     let taken = device.memory_report().block_taken_bytes;
     assert!(taken > 2 * first, "the scene passes the first block");
-    let doublings = (taken / first).ilog2() + 1;
+    // n blocks, each twice the one before, hold first x (2^n - 1).
+    let doublings = (taken / first + 1).ilog2() + 1;
     assert!(device.memory_report().blocks <= doublings);
 }
 

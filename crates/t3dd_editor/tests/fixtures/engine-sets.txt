@@ -150,6 +150,7 @@ carried name.settings
 carried persist.settings
 carried present.base_settings
 carried present.final_settings
+carried present.in_flight_settings
 carried present.output_settings
 carried profiling.settings
 carried reflect.pattern_settings

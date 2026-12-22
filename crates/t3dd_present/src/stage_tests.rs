@@ -1660,17 +1660,17 @@ fn present_reload_recreates_surfaces_in_kept_windows() {
 /// rule looks at the image waiting only, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/041-presentation-suite-le-premier-resultat-visible-un.md` line 12 (g));
 /// only once the surface is made again does the module say the surfaces reloaded, the value
 /// running from the next lot. At each lot, the card held or free: the value that runs runs on a
-/// surface of three images; the value that waits waits on a surface of two or three. The value
+/// surface of two images; the value that waits waits on a surface of three or two. The value
 /// runs in the end. Fault seen failing: the module that says the surfaces reloaded as soon as it
-/// learns the value (it runs on the surface made with two).
+/// learns the value (it runs on the surface made with three).
 #[test]
 fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
-    let three = t3dd_settings::SettingType::to_value(&crate::settings::LayerImagesChoice::Three);
+    let two = t3dd_settings::SettingType::to_value(&crate::settings::LayerImagesChoice::Two);
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let before = bench.made_images(window);
-    assert_eq!(before, 2, "auto: one image in flight, plus one");
+    assert_eq!(before, 3, "auto: two images in flight at most, plus one");
     let shared = bench.shared_of(window);
     bench.hold_the_card(true);
     assert!(
@@ -1681,10 +1681,10 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     let mut at = 1;
     let report = bench.settings_lot(
         at,
-        Some((PresentBaseSettings::LAYER_IMAGES_NAME, three.clone())),
+        Some((PresentBaseSettings::LAYER_IMAGES_NAME, two.clone())),
     );
     assert_eq!(report.waits_told, 1, "{report:?}");
-    assert_ne!(running_before.as_ref(), Some(&three), "the value waits");
+    assert_ne!(running_before.as_ref(), Some(&two), "the value waits");
     for _ in 0..HELD_CYCLES {
         at += 1;
         bench.settings_lot(at, None);
@@ -1696,9 +1696,9 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
         if bench
             .running(PresentBaseSettings::LAYER_IMAGES_NAME)
             .as_ref()
-            == Some(&three)
+            == Some(&two)
         {
-            assert_eq!(made, 3, "lot {at}: the value runs on a surface of three");
+            assert_eq!(made, 2, "lot {at}: the value runs on a surface of two");
         } else {
             assert_eq!(
                 bench.running(PresentBaseSettings::LAYER_IMAGES_NAME),
@@ -1706,8 +1706,8 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
                 "lot {at}: still waits"
             );
             assert!(
-                made == before || made == 3,
-                "lot {at}: the value waits on a surface of two or three, not {made}"
+                made == before || made == 2,
+                "lot {at}: the value waits on a surface of three or two, not {made}"
             );
         }
     }
@@ -1716,10 +1716,10 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     let ran = bench.lots_until_running(
         &mut at,
         PresentBaseSettings::LAYER_IMAGES_NAME,
-        &three,
+        &two,
         &mut |bench, runs| {
             let made = bench.made_images(window);
-            if runs && made != 3 {
+            if runs && made != 2 {
                 held_other = Some(made);
             }
         },
@@ -1733,7 +1733,7 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
         held_other, None,
         "the value ran on a surface of other images"
     );
-    assert_eq!(bench.made_images(window), 3);
+    assert_eq!(bench.made_images(window), 2);
     assert!(
         bench.presents_more(window, &shared, 1),
         "the output presents on its new surface"

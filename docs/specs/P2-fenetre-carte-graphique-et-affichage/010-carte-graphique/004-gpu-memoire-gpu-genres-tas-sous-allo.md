@@ -53,7 +53,8 @@ tranche, le temps du rappel, sans plus rien partager. La région revient quand l
 **La taille d'une région suit le besoin** (issue #178). `gpu.upload.bytes_per_image_ceiling` borne
 la région de départ que donne le budget. L'anneau grandit au point de service, comme après un refus,
 dès qu'une image prend plus de `gpu.upload.grow_permille` de sa région : il demande le double, et
-une scène qui grossit ne perd pas d'image. Un envoi qui saute d'un coup au-delà de la région est
+une scène qui grossit ne perd pas d'image. Une demande déjà servie, ou retenue par le budget, ne
+redemande rien. Un envoi qui saute d'un coup au-delà de la région est
 refusé une fois, compté, puis tient après l'agrandissement. `gpu.upload.bytes_per_image` écrit par
 la personne passe outre le plafond.
 

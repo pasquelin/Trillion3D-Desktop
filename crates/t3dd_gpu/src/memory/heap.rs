@@ -102,6 +102,10 @@ pub struct TrimReport {
     pub refused_blocks: u32,
 }
 
+/// Fixed (structure): what a block, or a region of the upload ring, is multiplied by as it grows: a
+/// doubling keeps what is open under twice what is needed, by a few growths.
+pub(crate) const GROWTH: u64 = 2;
+
 /// What the lock of the blocks holds.
 struct BlockSet {
     ranges: SubAllocator,
@@ -185,9 +189,9 @@ pub(crate) struct BlockUsage {
 /// `first` when none is open, else twice the largest, at most `most`; doubled again until it holds
 /// `asked` bytes. A function without state.
 fn next_block_bytes(largest: Option<u64>, (first, most): (u64, u64), asked: u64) -> u64 {
-    let mut bytes = largest.map_or(first, |largest| largest.saturating_mul(2));
+    let mut bytes = largest.map_or(first, |largest| largest.saturating_mul(GROWTH));
     while bytes < asked && bytes < most {
-        bytes = bytes.saturating_mul(2);
+        bytes = bytes.saturating_mul(GROWTH);
     }
     bytes.min(most)
 }

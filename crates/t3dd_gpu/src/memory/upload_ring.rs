@@ -511,6 +511,9 @@ pub struct UploadRing {
     /// The bytes of a region the refusals read since the last change want, raised before the
     /// refusals of a region are forgotten, consumed by the change.
     wanted: AtomicU64,
+    /// The largest demand of a turn a growth answered, or was held for: one no larger asks nothing
+    /// before a refusal. Back to zero as the ring goes back to its setting.
+    answered: AtomicU64,
     /// The times the ring changed its buffer since the opening.
     switched: AtomicU64,
     /// The service points where a change waited for a background region leased.
@@ -562,7 +565,9 @@ pub(crate) fn wanted_region_bytes(
 /// 0 under that share, nothing asked. A function without state.
 pub(crate) fn wanted_ahead(taken: u64, current: u64, permille: u32, bound: u64) -> u64 {
     if taken.saturating_mul(PERMILLE) > current.saturating_mul(u64::from(permille)) {
-        current.saturating_mul(2).min(bound)
+        current
+            .saturating_mul(crate::memory::heap::GROWTH)
+            .min(bound)
     } else {
         0
     }
@@ -723,6 +728,7 @@ impl UploadRing {
             refused: AtomicU64::new(0),
             high: AtomicU64::new(0),
             wanted: AtomicU64::new(0),
+            answered: AtomicU64::new(0),
             switched: AtomicU64::new(0),
             switch_waiting: AtomicU64::new(0),
             switch_refused: AtomicU64::new(0),
@@ -882,7 +888,8 @@ impl UploadRing {
     /// refused slices raises the size the ring wants, once, its refusals taken out: what would
     /// have held its turn, on steps of `align`, kept until the ring changes or a growth held
     /// consumes it. One that refused nothing but took a large share raises it too
-    /// ([`wanted_ahead`]), so that a demand that rises finds its room before a refusal.
+    /// ([`wanted_ahead`]), so that a demand that rises finds its room before a refusal; a demand
+    /// already answered, by a growth or by a growth held, asks nothing again.
     fn note_turn(
         &self,
         backend: &dyn DeviceBackend,
@@ -899,7 +906,11 @@ impl UploadRing {
         // consumed (a growth held) comes back only with a new refusal, never from a region
         // still sealed. Nothing counts a refusal into a sealed region.
         let slices = held.refused_slices.swap(0, Ordering::Relaxed);
+        // Relaxed: written by the openings and the service, a demand answered twice at worst.
         let wanted = if slices == 0 {
+            if taken <= self.answered.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             wanted_ahead(
                 taken,
                 self.region_bytes(),
@@ -916,6 +927,8 @@ impl UploadRing {
             )
         };
         if wanted != 0 {
+            self.answered
+                .fetch_max(if slices == 0 { taken } else { wanted }, Ordering::Relaxed);
             // Relaxed: read and consumed by the service point.
             self.wanted.fetch_max(wanted, Ordering::Relaxed);
         }
@@ -1395,6 +1408,8 @@ impl GpuDevice {
                 )
             }
             (Some(_), None) if shrinking => {
+                // The demands start again from the setting.
+                ring.answered.store(0, Ordering::Relaxed);
                 self.make_upload_buffer(ring.set_bytes, None);
                 (true, 0)
             }
@@ -2359,7 +2374,7 @@ mod tests {
         let device = device(&DeviceOptions::default());
         let ring = device.upload_ring();
         let set = ring.region_bytes();
-        let share = set / PERMILLE * u64::from(GpuUploadSettings::default().grow_permille);
+        let share = set * u64::from(GpuUploadSettings::default().grow_permille) / PERMILLE;
         let align = device.upload_align();
         // One image takes `bytes` of its region, is over on the card, and the next one opens it.
         let turn = |bytes: u64| {
