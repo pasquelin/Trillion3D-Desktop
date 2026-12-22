@@ -639,7 +639,8 @@ fn a_module_code_taken_by_the_foundation_is_refused() {
 /// out of the tests.
 fn declared_codes() -> Vec<String> {
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manifest = read_source(&crates.join("Cargo.toml"));
+    let manifest = std::fs::read_to_string(crates.join("Cargo.toml"))
+        .unwrap_or_else(|error| panic!("the manifest of the facade is read: {error}"));
     let dependencies = manifest
         .split("[dependencies]")
         .nth(1)
@@ -665,12 +666,6 @@ fn declared_codes() -> Vec<String> {
     codes.sort();
     codes.dedup();
     codes
-}
-
-/// The text of the file at `path`.
-fn read_source(path: &std::path::Path) -> String {
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("{} is read: {error}", path.display()))
 }
 
 /// The texts of the codes `code`, a source without its comments, declares out of the items kept

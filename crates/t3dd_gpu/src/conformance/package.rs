@@ -7,7 +7,7 @@
 //! Off the frame: reading the package reads files and allocates.
 
 use core::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use t3dd_collections::ContentHash;
 use t3dd_gpu_words::SealTable;
@@ -33,7 +33,7 @@ const ARTIFACT_ENDING: &str = ".metallib";
 /// What is wrong in a package that was asked for.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PackageFault {
-    /// A file of the folder is not there, or has not its length: its name.
+    /// A file of the folder is not there, or has not its length: its path, and why.
     Unreadable(String),
     /// The table is not one, or an artifact is not in it: its name.
     Unlisted(String),
@@ -50,6 +50,16 @@ impl fmt::Display for PackageFault {
             "{TEST_SHADERS_VARIABLE} names a package whose {file} {fault}"
         )
     }
+}
+
+/// The fault of the file `name` of `folder`, unreadable for `why`.
+fn unreadable(folder: &Path, name: &str, why: &dyn fmt::Display) -> PackageFault {
+    PackageFault::Unreadable(format!("{} ({why})", folder.join(name).display()))
+}
+
+/// The bytes of the file `name` of `folder`.
+fn file_of(folder: &Path, name: &str) -> Result<Vec<u8>, PackageFault> {
+    std::fs::read(folder.join(name)).map_err(|error| unreadable(folder, name, &error))
 }
 
 /// The package of the sealed test shaders: its folder, its signed table, read, and its signature.
@@ -88,12 +98,9 @@ impl SealedPackage {
 
     /// The package of `folder`.
     fn open_in(folder: PathBuf) -> Result<Self, PackageFault> {
-        let read = |name: &str| {
-            std::fs::read(folder.join(name)).map_err(|_| PackageFault::Unreadable(name.to_owned()))
-        };
-        let table = read(TABLE_FILE)?;
-        let signature = <[u8; SIGNATURE_BYTES]>::try_from(read(SIGNATURE_FILE)?)
-            .map_err(|_| PackageFault::Unreadable(SIGNATURE_FILE.to_owned()))?;
+        let table = file_of(&folder, TABLE_FILE)?;
+        let signature = <[u8; SIGNATURE_BYTES]>::try_from(file_of(&folder, SIGNATURE_FILE)?)
+            .map_err(|_| unreadable(&folder, SIGNATURE_FILE, &"not the length of a signature"))?;
         let mut hashes = Vec::new();
         SealTable::open(&table)
             .and_then(|head| head.read(&mut |entry| hashes.push(entry.hash)))
@@ -123,9 +130,7 @@ impl SealedPackage {
     /// Its file cannot be read, or the table does not list it.
     pub fn artifact(&self, name: &str) -> Result<(Vec<u8>, u32), PackageFault> {
         let file = format!("{name}{ARTIFACT_ENDING}");
-        let Ok(bytes) = std::fs::read(self.folder.join(&file)) else {
-            return Err(PackageFault::Unreadable(file));
-        };
+        let bytes = file_of(&self.folder, &file)?;
         let hash = ContentHash::of(&bytes);
         match self.hashes.iter().position(|listed| *listed == hash) {
             Some(rank) => Ok((bytes, t3dd_base::saturated_u32(rank))),

@@ -1,7 +1,7 @@
 //! A device served by hand, outside any image: what a test or a bench needs to give words to a
-//! computation or texels to a pass, run it and read back what it wrote. Written once for the crates whose shaders run on
-//! the card (the kernels, the final pass, the build of the shaders, its bench); a refusal is told
-//! as text.
+//! computation or texels to a pass, run it and read back what it wrote. Written once for the crates
+//! whose shaders run on the card (the kernels, the final pass, the build of the shaders, its
+//! bench); a refusal is told as text.
 
 use core::time::Duration;
 use std::time::Instant;
@@ -34,6 +34,14 @@ const COMPUTE_TO_COPY: SyncCut = SyncCut::Stages {
 /// The text of a refusal.
 fn said(error: impl core::fmt::Debug) -> String {
     format!("{error:?}")
+}
+
+/// The range of the upload ring `bytes` lie in, written by the pass `pass`.
+fn uploaded(pass: &mut PassRecorder<'_>, bytes: &[u8]) -> Result<BufferRange, GpuError> {
+    pass.upload(bytes.len(), &mut |slice| {
+        // The slice holds exactly the bytes asked: the write is never refused.
+        let _written = slice.write(0, bytes);
+    })
 }
 
 /// A device, its rings made, whose every wait is served and bounded: the buffers made go with it.
@@ -272,10 +280,7 @@ impl ServedCard {
         let mut to_offset = 0;
         for chunk in bytes.chunks(self.chunk.max(1)) {
             self.copy(&mut |pass| {
-                let from = pass.upload(chunk.len(), &mut |slice| {
-                    // The slice holds exactly the bytes asked: the write is never refused.
-                    let _written = slice.write(0, chunk);
-                })?;
+                let from = uploaded(pass, chunk)?;
                 pass.copy_buffer(&BufferCopy {
                     from,
                     to: buffer,
@@ -330,10 +335,7 @@ impl ServedCard {
     ) -> Result<(), String> {
         let row_bytes = t3dd_base::saturated_u32(texels.len()) / size[1].max(1);
         self.copy(&mut |pass| {
-            let range = pass.upload(texels.len(), &mut |slice| {
-                // The slice holds exactly the bytes asked: the write is never refused.
-                let _written = slice.write(0, texels);
-            })?;
+            let range = uploaded(pass, texels)?;
             pass.copy_texture(&TextureCopy::BufferToTexture {
                 from: BufferTexels { range, row_bytes },
                 to: TextureRegion::corner(texture),

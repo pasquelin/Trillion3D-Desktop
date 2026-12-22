@@ -156,15 +156,16 @@ impl SealedShaders {
             Ok(None) => return SealedRead::Absent,
             Err(fault) => return fault.into(),
         };
-        Self::read_from(&package, device).unwrap_or_else(|fault| fault)
+        Self::read_from(&package, device)
+            .map_or_else(|fault| fault, |shaders| SealedRead::Read(Box::new(shaders)))
     }
 
     /// The shaders of `package`, verified by `device`; what else was found, as the refusal.
-    fn read_from(package: &SealedPackage, device: &GpuDevice) -> Result<SealedRead, SealedRead> {
+    fn read_from(package: &SealedPackage, device: &GpuDevice) -> Result<Self, SealedRead> {
         let names = Names::interned().ok_or_else(|| SealedRead::Unreadable {
             what: "the name of a function".to_owned(),
         })?;
-        Ok(SealedRead::Read(Box::new(Self {
+        Ok(Self {
             triangle: package.artifact(TRIANGLE)?,
             depth_pair: package.artifact(DEPTH_PAIR)?,
             kernels: package.artifact(KERNELS)?,
@@ -174,7 +175,7 @@ impl SealedShaders {
             write_id: package.artifact(WRITE_ID)?,
             package: package.verified(device).map_err(|_| SealedRead::OtherKey)?,
             names,
-        })))
+        })
     }
 
     /// The render pipeline of the triangle, which covers its whole target of `color` in the colour

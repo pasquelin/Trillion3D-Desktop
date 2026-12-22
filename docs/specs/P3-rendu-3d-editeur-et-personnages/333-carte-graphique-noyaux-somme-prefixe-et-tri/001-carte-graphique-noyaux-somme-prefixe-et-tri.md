@@ -99,6 +99,7 @@ seule fois, dans `t3dd_gpu::conformance`. Elles restent derrière l'option `conf
 - `for_a_test` ouvre chacune pour un essai : elle dit « skipped » sans paquet ou sans carte.
 - La suite de conformité, les noyaux, la passe finale et le module des shaders s'en servent.
 - Un essai scellé neuf les prend. Il n'écrit jamais sa propre lecture du paquet.
+- Seule exception : les essais de `t3dd_metal_bridge`. Cette crate est sous `t3dd_gpu` et ne la voit pas.
 - Les tirages viennent de `t3dd_base::test_support::Draws`.
 
 ## État de l'art vérifié sur internet (DEC-313, lu le 2026-12-21)

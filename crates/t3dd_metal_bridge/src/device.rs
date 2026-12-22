@@ -2389,12 +2389,15 @@ pub(crate) mod tests {
     /// Fault seen failing: the variable read, and the layer not put in force.
     #[test]
     fn the_validation_is_in_force_when_it_is_asked() {
-        let asked = std::env::var_os("MTL_DEBUG_LAYER").is_some_and(|value| value == "1");
+        if std::env::var_os("MTL_DEBUG_LAYER").is_none_or(|value| value != "1") {
+            eprintln!("the validation of Metal is not asked: nothing to check");
+            return;
+        }
         for (_, api) in paths() {
             let opened = open_on(api);
             let device: &objc2::runtime::AnyObject = (*opened.device.native).as_ref();
             let class = device.class().name().to_string_lossy();
-            assert!(!asked || class.contains("Debug"), "{api:?}: {class}");
+            assert!(class.contains("Debug"), "{api:?}: {class}");
         }
     }
 
