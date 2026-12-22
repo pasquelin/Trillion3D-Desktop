@@ -35,7 +35,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        # A branch `lot/<name>-faute` holds a fault on purpose, to see its test fail: Linux alone,
+        # which has no queue. Such a branch is never merged, and it is deleted once read.
+        os: ${{ endsWith(github.ref_name, '-faute') && fromJSON('["ubuntu-latest"]') || fromJSON('["macos-latest", "ubuntu-latest"]') }}
     steps:
       # The whole history: the check compares the lot with the commit of develop it left from.
       - uses: actions/checkout@v7
