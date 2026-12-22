@@ -214,8 +214,8 @@ fn a_texture_export_writes_its_rows_tight() {
 }
 
 /// A region alone is written, its rows tight: the image a view shows, without the margin of its
-/// texture; a region past the texture is refused by its name. Fault to see failing: the region left
-/// out, the whole level written.
+/// texture; a region past the texture is refused by its name. Fault to see failing: the region of
+/// the arguments left out, the whole level asked.
 #[test]
 fn a_region_of_a_texture_is_exported_alone() {
     let device = device(&DeviceOptions::default());
@@ -227,6 +227,16 @@ fn a_region_of_a_texture_is_exported_alone() {
         corner: [0, 0],
         extent,
     };
+    let asked = set::TextureExportArgs {
+        region: Some(set::ExportRegion {
+            width: 2,
+            height: 2,
+            ..set::ExportRegion::default()
+        }),
+        ..set::TextureExportArgs::default()
+    };
+    assert_eq!(set::export_part(&asked), region([2, 2]));
+    assert_eq!(set::export_part(&set::TextureExportArgs::default()), WHOLE);
     let (file, extent, _) = texture_png(&device, texture, region([2, 2]), later())
         .unwrap_or_else(|error| panic!("an export: {error:?}"));
     assert_eq!(extent, [2, 2]);

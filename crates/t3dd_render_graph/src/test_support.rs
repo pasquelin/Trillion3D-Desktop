@@ -167,7 +167,8 @@ pub fn compiled_by_hand(mut work: Box<CompileWork>) -> CompileEnd {
 }
 
 /// One image of `image` played on the calling thread: the plan, each unit recorded, the gathering.
-/// The nodes of the card are played by nobody: an image gathered left. Whether it was. Nothing of it
+/// The nodes of the card are played by nobody: an image gathered left, and its region of the upload
+/// ring is given back, which no submission seals. Whether it was. Nothing of it
 /// allocates once warm, so that a test counts what its passes allocate.
 pub fn play_by_hand(image: &OutputImage, device: &GpuDevice) -> bool {
     open_upload_regions(device);
@@ -181,6 +182,8 @@ pub fn play_by_hand(image: &OutputImage, device: &GpuDevice) -> bool {
     let left = image.gather() == ExclusiveOutcome::Continue;
     if left {
         image.played_out();
+        // Kept, the region would hold the uploads of every image played so, until one is refused.
+        image.give_region_back();
     }
     left
 }
