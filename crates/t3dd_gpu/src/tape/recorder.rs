@@ -46,6 +46,7 @@ use crate::tape::format::{
     ReadKind, RenderCounts, RenderPassDesc, TEXELS_WORDS, TextureCopy, TextureRegion, TimingLabel,
     WIDE_WORDS, WordSink, accel_word, header, pipeline_word, read_header,
 };
+use crate::timing::TimestampMark;
 
 /// The kinds of pass a tape records.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -1497,7 +1498,7 @@ impl Drop for CommandTape {
 }
 
 /// The commands of a tape, read in order: each its code and its words.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TapeReader<'t> {
     tape: &'t CommandTape,
     chunk: Option<u32>,
@@ -1507,20 +1508,23 @@ pub struct TapeReader<'t> {
 }
 
 impl TapeReader<'_> {
-    /// The labels of the ranges of timing the commands left open before their first draw and before
-    /// the first end of a range, read without moving this reader: once a render pass begins, the
-    /// ranges that time it whole.
-    pub fn ranges_ahead(&self) -> impl Iterator<Item = TimingLabel> {
-        let ahead = Self {
-            tape: self.tape,
-            chunk: self.chunk,
-            words: self.words,
-            at: self.at,
-        };
-        ahead
-            .take_while(|(opcode, words)| *opcode != Opcode::EndTiming && !draws(*opcode, *words))
-            .filter(|(opcode, _)| *opcode == Opcode::BeginTiming)
-            .filter_map(|(_, mut words)| TimingLabel::from_word(words.word()))
+    /// The marks of timing among the commands left before their first draw, in their order, read
+    /// without moving this reader: written before a render pass opens, they time its draws, and
+    /// whole the pass of a range that holds them. Without a draw, those before the first end of a
+    /// range: the range still times what the pass does, its clears.
+    pub fn marks_ahead(&self) -> impl Iterator<Item = TimestampMark> {
+        let drawn = self.clone().any(|(opcode, words)| draws(opcode, words));
+        self.clone()
+            .take_while(move |(opcode, words)| {
+                !draws(*opcode, *words) && (drawn || *opcode != Opcode::EndTiming)
+            })
+            .filter_map(|(opcode, mut words)| match opcode {
+                Opcode::BeginTiming => {
+                    TimingLabel::from_word(words.word()).map(TimestampMark::Begin)
+                }
+                Opcode::EndTiming => Some(TimestampMark::End),
+                _ => None,
+            })
     }
 }
 
@@ -1764,10 +1768,13 @@ mod tests {
         assert!(device.destroy(DeviceObject::Buffer(buffer)).is_ok());
     }
 
-    /// The ranges that time a render pass whole are those opened before its first draw, whatever is
-    /// recorded between; the end of a range stops them, so that no mark passes another.
+    /// The marks written before a render pass are those before its first draw, whatever is recorded
+    /// between: a range ended before the draws does not take their time. In a pass without a draw,
+    /// the end of a range stops them: the range times the clears.
     #[test]
-    fn the_ranges_before_the_first_draw_are_read_ahead() {
+    fn the_marks_before_the_first_draw_are_read_ahead() {
+        use TimestampMark::{Begin, End};
+
         use crate::tape::format::{ColorAttachment, LoadAction, StoreAction, TextureRegion};
         let device = device_of(CHUNKS_LOWEST);
         // The nested ranges recorded too.
@@ -1806,13 +1813,13 @@ mod tests {
                 .unwrap_or_else(|error| panic!("the tape: {error}"));
             let mut read = tape.read();
             assert!(matches!(read.next(), Some((Opcode::BeginRender, _))));
-            let labels: Vec<_> = read.ranges_ahead().collect();
+            let marks: Vec<_> = read.marks_ahead().collect();
             assert_eq!(
                 read.count() + 1,
                 usize::try_from(tape.commands()).unwrap_or(usize::MAX),
                 "the reader did not move"
             );
-            labels
+            marks
         };
         let draw = DrawArgs {
             vertex_count: 3,
@@ -1827,14 +1834,20 @@ mod tests {
             pass.draw(&draw);
             pass.begin_timing(outer);
         });
-        assert_eq!(posed, [outer, inner]);
+        assert_eq!(posed, [Begin(outer), Begin(inner)]);
         let ended = ahead(&|pass| {
             pass.begin_timing(outer);
             pass.end_timing();
             pass.begin_timing(inner);
             pass.draw(&draw);
+            pass.end_timing();
         });
-        assert_eq!(ended, [outer]);
+        assert_eq!(ended, [Begin(outer), End, Begin(inner)]);
+        let undrawn = ahead(&|pass| {
+            pass.begin_timing(outer);
+            pass.end_timing();
+        });
+        assert_eq!(undrawn, [Begin(outer)]);
     }
 
     #[test]

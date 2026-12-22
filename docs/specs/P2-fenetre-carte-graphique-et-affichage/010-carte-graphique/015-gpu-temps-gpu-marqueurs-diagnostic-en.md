@@ -23,10 +23,11 @@ lecture sous Metal :
 - **Passe de copies ou de calcul.** L'encodeur ouvert se ferme pour l'horodatage ; la commande
   suivante en ouvre un autre. Une coupure écrite dans l'encodeur fermé retient encore les commandes
   placées après l'horodatage.
-- **Passe de rendu.** Elle n'est jamais coupée pour un horodatage. Les débuts posés avant le premier
-  dessin, et avant toute fin de portée, s'écrivent avant l'ouverture de la passe. Les autres marques
-  s'écrivent à la fin de son encodeur. Une portée mesure donc la passe de rendu entière, et une
-  portée ouverte après un dessin est vide.
+- **Passe de rendu.** Elle n'est jamais coupée pour un horodatage. Les marques posées avant le premier
+  dessin s'écrivent avant l'ouverture de la passe ; sans dessin, celles posées avant la première fin
+  de portée. Les autres marques s'écrivent à la fin de son encodeur. Une portée qui contient
+  le premier dessin mesure donc la passe de rendu entière. Une portée fermée avant lui, ou ouverte
+  après un dessin, est vide.
 - **Les places.** Le tas a `gpu.readback.slots` × images en vol places par file native, réservées à
   l'ouverture. Un lot jeté rend ses places.
 - **La lecture.** Le processeur lit les places au point de service, une fois la valeur de l'envoi

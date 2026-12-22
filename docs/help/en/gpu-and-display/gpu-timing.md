@@ -70,9 +70,9 @@ Two counts say what could not be followed:
 With a build of the engine instrumented for the profiler, every range kept also shows in the
 profiler as a zone on a timeline of its queue (`gpu native queue N`), under its label.
 
-Under Metal 4, the card writes its clock between two encoders, never inside one. A range inside a
-render pass therefore measures the whole pass, and a range opened after a draw of that pass is
-empty.
+Under Metal 4, the card writes its clock between two encoders, never inside one. A range that
+holds the first draw of a render pass therefore measures the whole pass. A range that ends before
+that draw, or opens after a draw, is empty.
 
 A timestamp the realization cannot keep is lost with the rest of its submission, and counted:
 a lost end never closes an outer range.

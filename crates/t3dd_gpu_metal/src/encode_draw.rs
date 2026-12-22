@@ -154,9 +154,9 @@ pub(crate) struct TapeEncoding<'r> {
     pub(crate) marks: BatchMarks,
     /// Its ranges of timing whose beginning is marked, not their end.
     ranges_open: u32,
-    /// The beginnings before the first draw of its render pass, marked before it opened, not
+    /// The marks recorded before the first draw of its render pass, written before it opened, not
     /// reached yet.
-    ranges_ahead: u32,
+    marks_ahead: u32,
     /// The marks recorded inside its open render pass, written once its encoder ends: the first
     /// place of their chain, and how many.
     marks_kept: Option<(u32, u32)>,
@@ -399,7 +399,7 @@ impl MetalDevice {
             begin: None,
             marks: BatchMarks::default(),
             ranges_open: 0,
-            ranges_ahead: 0,
+            marks_ahead: 0,
             marks_kept: None,
         }
     }
@@ -449,21 +449,21 @@ impl MetalDevice {
         }
     }
 
-    /// Marks the beginnings `labels` of the render pass about to open, those recorded before its
-    /// first draw (`TapeReader::ranges_ahead`): written before the pass, they time it whole. The
-    /// commands before that draw are read once more per render pass.
-    pub(crate) fn mark_ranges_ahead(
+    /// Writes the marks `marks` of the render pass about to open, those recorded before its first
+    /// draw (`TapeReader::marks_ahead`): written before the pass, a range that holds the draws times
+    /// it whole. The commands before that draw are read again per render pass.
+    pub(crate) fn write_marks_ahead(
         &self,
-        labels: impl Iterator<Item = TimingLabel>,
+        marks: impl Iterator<Item = TimestampMark>,
         batch: &mut bridge::NativeBatch,
         state: &mut TapeEncoding<'_>,
     ) {
         if self.timing.is_err() || state.refused.is_some() {
             return;
         }
-        for label in labels {
-            self.mark(batch, state, TimestampMark::Begin(label));
-            state.ranges_ahead += 1;
+        for mark in marks {
+            self.mark(batch, state, mark);
+            state.marks_ahead += 1;
         }
     }
 
@@ -566,9 +566,9 @@ impl MetalDevice {
                     .dispatch_indirect(self.bridge(), buffer, offset)
                     .map_err(|error| skip_naming(word, error))
             }
-            // Marked before the render pass opened.
-            Opcode::BeginTiming if state.ranges_ahead > 0 => {
-                state.ranges_ahead -= 1;
+            // Written before the render pass opened.
+            Opcode::BeginTiming | Opcode::EndTiming if state.marks_ahead > 0 => {
+                state.marks_ahead -= 1;
                 Ok(())
             }
             Opcode::BeginTiming => {

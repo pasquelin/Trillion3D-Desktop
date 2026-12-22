@@ -5,10 +5,11 @@
 //! **Where a mark is written.** Always between two encoders, by the command buffer: inside one, a
 //! card by tiles gives no true time of a command (see the boundary, `counters.rs`). In a pass of
 //! copies or of compute, the open encoder ends and the next command opens another. A render pass is
-//! never cut for a mark, which would store and load its targets again: the beginnings recorded
-//! before its first draw, and before any end, are written before it opens; every other mark of it is
-//! kept, in its order, and written once its encoder ends. A range inside a render pass is so as long as the part
-//! of the pass it closes with, and one opened after a draw is empty.
+//! never cut for a mark, which would store and load its targets again: the marks recorded before
+//! its first draw are written before it opens (without a draw, those before the first end of a
+//! range); every other mark of it is kept, in its order, and written once its encoder ends. A range
+//! that holds the first draw is so as long as the part of the pass it closes with; one ended before
+//! that draw, or opened after a draw, is empty.
 //!
 //! **The places.** The heap has `gpu.readback.slots` × the images in flight places per native queue,
 //! reserved at the opening and shared by the queues. A batch takes one per mark, without a lock, and
