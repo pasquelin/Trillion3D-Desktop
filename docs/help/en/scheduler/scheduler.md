@@ -263,7 +263,9 @@ is not: the worker gives its place back and leaves, and the scheduler counts one
 Under `task.panic.on_system = "stop"`, no panic is taken up: every worker that catches one
 leaves. When the worker that leaves so was the last one of the service, a new worker takes its
 place at once: the work of the service that waits still ends, such as the player's file the stop
-writes, even with `task.service_workers = 1`. The journal says it. Each panic caught is counted, always, in `worker_panics` — `application` and `engine`
+writes, even with `task.service_workers = 1`. A worker that panics before it played anything is
+not replaced, so that a fault every worker meets never makes threads without end. The journal says
+both. Each panic caught is counted, always, in `worker_panics` — `application` and `engine`
 — per worker in `task.worker.list` and summed in `task.status`, and told by the topic
 `task.worker_panicked` (its place, family, origin, the head of its message, and the count so
 far).
