@@ -59,6 +59,12 @@ impl Scheduler {
     pub fn stop(self) -> StopReport;                                     // also the drop of the last Arc; from a task or a worker it waits for no worker (`002-boucle-d-image` A34)
     pub fn stop_here(&self) -> StopReport;                               // the host's stop, whatever other handles live; waits as stop does (amendment 34 point 20)
 }
+pub struct LoopPlayer; // the attachment by which the thread of a loop plays what has no worker, behind the frontier of a worker (§3.24)
+impl LoopPlayer {
+    pub const fn new(name: &'static str, family: Family) -> Self; // attached at its first slice; poses no class
+    pub fn pump(&mut self, scheduler: &Scheduler, budget: NanoDuration) -> Result<PumpReport, TaskError>;
+    pub fn pump_service(&mut self, scheduler: &Scheduler, budget: NanoDuration) -> Result<PumpReport, TaskError>; // the bands of the service too, whatever its workers
+}
 pub struct AttachedThread; // !Send: belongs to the thread that attached
 impl AttachedThread {
     /// frame.md's lots (step or service): the input is moved in, without allocation, and comes back
