@@ -330,7 +330,8 @@ pub(crate) const LIST_LIMIT_HIGHEST: u32 = 1_000;
 #[reflect(name = "shader.commands_settings", version = 1, default)]
 #[settings(domain = "shader.commands", group = none)]
 pub(crate) struct ShaderCommandsSettings {
-    /// The entries of a page of `shader.pipeline.list` when the call names none.
+    /// The entries of a page of `shader.pipeline.list` when the call names none, and the most
+    /// packages refused kept for `shader.package.list`.
     #[reflect(range(LIST_LIMIT_LOWEST..=LIST_LIMIT_HIGHEST), unit = "count(entries)")]
     #[setting(default = 100, machine = none,
               origin = "reasoning: the page of command.list_limit, which a crate of a module does not read; an entry of shader.pipeline.list holds under 200 bytes in JSON, a page under 20 KiB",
