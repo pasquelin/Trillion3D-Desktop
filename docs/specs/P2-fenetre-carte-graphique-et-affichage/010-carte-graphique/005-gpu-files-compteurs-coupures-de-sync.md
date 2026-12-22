@@ -338,6 +338,10 @@ natif respecte une règle de l'API.
   *(précision du 2026-12-22)* : une passe longue peut tenir en plusieurs bandes. Chaque bande après la
   première le dit (`PassRecorder::continues_pass`). La passe est jugée une fois, contre les coupures de
   sa première bande. Rien n'ordonne deux bandes d'une même passe : elles ne dépendent pas l'une de l'autre.
+  *(précision du 2026-12-22, trouvée par la première image)* : sous Metal, la barrière de file d'une
+  coupure `Alias` fait attendre la passe qui prend la plage. Elle attend tout ce qui précède, car les usages d'avant
+  sont inconnus. Le contrôle des accès déclarés la compte comme telle. Plusieurs coupures `Alias` d'une même
+  passe donnent une seule barrière.
 - **Son refus** : `gpu.cut_missing { pass, resource, last, declared }`. Le lot est refusé avant
   tout appel natif, comme pour `gpu.layout_mismatch`.
 - **Ce qu'il ne voit pas**, limite connue du mainteneur à la validation :

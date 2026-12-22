@@ -3022,7 +3022,8 @@ fn submitted_on_main(device: &GpuDevice) -> u64 {
 /// `default_metal_device_refuses_a_missing_cut` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 16 (a),
 /// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7): a device opened with the defaults, Metal 4 and Metal 3, refuses an image
 /// whose second pass reads on the main queue a buffer the first wrote without the cut of the
-/// copies at its border: nothing submitted. The same image with the cut is submitted. The refusal
+/// copies at its border: nothing submitted. The same image with the cut is submitted, as with the
+/// cut of a range of a heap that changes of resource, which waits for everything before. The refusal
 /// comes from the boundary, through `submit_declared` and the translation of the entry. Fault
 /// seen failing: the entry not translated, the image without its cut is submitted.
 #[test]
@@ -3067,7 +3068,7 @@ fn default_metal_device_refuses_a_missing_cut() {
             },
             writes,
         };
-        let pass = |rank: u32, accesses: &[t3dd_gpu::DeclaredAccess], cut: bool, copy: bool| {
+        let pass = |rank: u32, accesses: &[t3dd_gpu::DeclaredAccess], cut: Option<SyncCut>, copy: bool| {
             let header = PassHeader {
                 accesses,
                 ..PassHeader::main(rank, PassRegion::without())
@@ -3075,8 +3076,8 @@ fn default_metal_device_refuses_a_missing_cut() {
             let mut recorder = device
                 .begin_copy(&header)
                 .unwrap_or_else(|error| panic!("a pass: {error:?}"));
-            if cut {
-                recorder.cuts(&[AFTER_COPY]);
+            if let Some(cut) = cut {
+                recorder.cuts(&[cut]);
             }
             if copy {
                 recorder.copy_buffer(&BufferCopy {
@@ -3092,8 +3093,8 @@ fn default_metal_device_refuses_a_missing_cut() {
                 .unwrap_or_else(|error| panic!("a tape: {error:?}"))
         };
         let mut images = images(&device);
-        let mut run = |cut: bool| {
-            let fill = pass(1, &[access(written, true)], false, false);
+        let mut run = |cut: Option<SyncCut>| {
+            let fill = pass(1, &[access(written, true)], cut, false);
             let read = pass(
                 2,
                 &[access(written, false), access(copied, true)],
@@ -3111,8 +3112,14 @@ fn default_metal_device_refuses_a_missing_cut() {
             let _ = device.serve_objects();
             submitted_on_main(&device) > before
         };
-        assert!(!run(false), "{api:?}: the image without its cut is refused");
-        assert!(run(true), "{api:?}: the image with its cut is submitted");
+        assert!(!run(None), "{api:?}: the image without its cut is refused");
+        let taken = SyncCut::Alias {
+            before: None,
+            after: DeviceObject::Buffer(written),
+        };
+        for cut in [AFTER_COPY, taken, taken] {
+            assert!(run(Some(cut)), "{api:?}: the image with {cut:?} is submitted");
+        }
     }
 }
 
