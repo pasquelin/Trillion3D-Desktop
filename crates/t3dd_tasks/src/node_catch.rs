@@ -102,7 +102,8 @@ impl NodeCatch {
                 error,
                 crate::CHANNEL,
                 "{} panicked, its run failed: {}",
-                what,
+                // Formatted here alone: a run without a panic formats nothing.
+                what.to_string(),
                 t3dd_base::panic_text(panic.as_ref())
             );
         }

@@ -1069,10 +1069,14 @@ pub enum CardStep {
     TakeBack,
 }
 
+/// Fixed (structure): the steps of `CardStep`.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+const CARD_STEPS: usize = 4;
+
 /// The panics the tests ask of the nodes of the card, one count per `CardStep`.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 #[derive(Debug, Default)]
-pub(crate) struct AskedPanics([AtomicU32; 4]);
+pub(crate) struct AskedPanics([AtomicU32; CARD_STEPS]);
 
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 impl AskedPanics {
