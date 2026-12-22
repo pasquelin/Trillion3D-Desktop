@@ -21,8 +21,9 @@ pub struct OutputPresenter {
 }
 
 impl OutputPresenter {
-    /// Presents `output`, last written by a copy into it, on `surface` of `device` for the image `frame`, an acquisition bounded
-    /// by `timeout`: the value of the main queue its presentation signals, or `None`, counted.
+    /// Presents `output`, last written by a copy into it, on `surface` of `device` for the image
+    /// `frame`, an acquisition bounded by `timeout`: the value of the main queue its presentation
+    /// signals, or `None`, counted.
     pub fn present(
         &self,
         surface: &mut GpuSurface,

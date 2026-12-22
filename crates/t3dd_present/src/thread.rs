@@ -1051,13 +1051,15 @@ pub(crate) fn present_one(
 }
 
 /// Presents `output` on `surface` of `device` for the image `frame`, by a copy at the last
-/// moment that starts from what its graph left it in, an acquisition bounded by `timeout`: the value of the main queue its presentation
-/// signals, or `None` when it was not presented, counted in `counters`
-/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md` §3.7, `stale_layer_image_is_replaced_once`). An image of the
-/// layer that no longer fits it (held from before a change of the layer, or made before it and
-/// delivered after it) is let go by the card, counted `stale_images`, and replaced once in the
-/// same turn, by one bounded acquisition: never twice; a replacement that does not fit either is
-/// the image lost `Recreating`, the turn after the surface made again presenting. No allocation.
+/// moment that starts from what its graph left it in, an acquisition bounded by `timeout`: the
+/// value of the main queue its presentation signals, or `None` when it was not presented, counted
+/// in `counters`
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/018-presentation-la-fenetre.md`
+/// §3.7, `stale_layer_image_is_replaced_once`). An image of the layer that no longer fits it (held
+/// from before a change of the layer, or made before it and delivered after it) is let go by the
+/// card, counted `stale_images`, and replaced once in the same turn, by one bounded acquisition:
+/// never twice; a replacement that does not fit either is the image lost `Recreating`, the turn
+/// after the surface made again presenting. No allocation.
 pub fn present_output(
     surface: &mut GpuSurface,
     device: &GpuDevice,

@@ -223,7 +223,7 @@ pub trait OutputHooks: Send + Sync {
     fn after_submit(&self, image: &Arc<OutputImage>) -> Vec<NodeSpec>;
 }
 impl OutputImage { pub fn content_slot(&self, import: NameKey) -> Option<ContentSlot>; pub fn holds_content(&self, slot: ContentSlot) -> bool; }
-impl ContentSlot { pub const fn left(self) -> OutputLastWrite; }   // what the form leaves the import in: layout, stages, accesses of its declared leaving use (issue #133)
+impl ContentSlot { pub const fn left(self) -> OutputLastWrite; }   // what the form leaves the import in: layout of its declared leaving use, stages and accesses of that use and of its writers (issue #133)
 pub struct OutputDesc { /* unchanged, and */ pub owner: ServiceRequester }
 #[derive(Clone)] pub struct OutputOutcome { /* shared by every form of one output */ }
 pub struct ImageEnd { pub form: u64, pub lost: Option<ImageLoss> }

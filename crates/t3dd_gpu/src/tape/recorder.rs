@@ -167,7 +167,8 @@ impl PassRegion {
     }
 
     /// No region: a pass that uploads nothing. Its index lies outside every ring, so the
-    /// bounds check of an upload refuses it (`gpu.usage_mismatch`).
+    /// bounds check of an upload refuses it (`gpu.usage_mismatch`), and its tape is refused at
+    /// `finish` when a command names the upload ring: a range another pass took.
     pub const fn without() -> Self {
         Self {
             index: u32::MAX,
@@ -207,6 +208,12 @@ impl PassRegion {
     /// Whether it is the region of an image named off the main queue.
     const fn is_image_off_main(self) -> bool {
         self.index == IMAGE_OFF_MAIN && self.expected == NO_REGION as u64
+    }
+
+    /// Whether its pass reads no region: said so, or an image named off the main queue. Nothing
+    /// would hold back the region its tape read.
+    const fn is_none(self) -> bool {
+        self.expected == NO_REGION as u64
     }
 
     /// Whether its pass belongs to an image: the region of an image, on the main queue or off
@@ -1126,12 +1133,17 @@ impl<'d> PassRecorder<'d> {
     ///
     /// # Errors
     ///
-    /// `gpu.tape_full`.
+    /// `gpu.tape_full`; `gpu.usage_mismatch` for a tape that names the upload ring without a region
+    /// of it, or in an image off the main queue.
     pub fn finish(mut self) -> Result<CommandTape, GpuError> {
-        if self.names_upload_ring && self.header.region.is_image_off_main() {
+        if self.names_upload_ring && self.header.region.is_none() {
             // Its chunks given back as it drops.
             return Err(GpuError::UsageMismatch {
-                what: "a tape of an image on a queue other than the main one that names the upload ring",
+                what: if self.header.region.is_image_off_main() {
+                    "a tape of an image on a queue other than the main one that names the upload ring"
+                } else {
+                    "a tape without a region that names the upload ring"
+                },
             });
         }
         let Some(writing) = self.writing.take() else {
@@ -1594,6 +1606,18 @@ mod tests {
             compute.finish(),
             Err(GpuError::UsageMismatch { .. })
         ));
+        // The same under a header that says no region, on any queue: a range another pass took, which
+        // the end of that pass alone holds back.
+        for queue in [QueueRole::Main, QueueRole::Compute] {
+            let mut without = device
+                .begin_compute(&PassHeader::on(7, queue, PassRegion::without()))
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            without.dispatch_indirect(ring);
+            assert!(matches!(
+                without.finish(),
+                Err(GpuError::UsageMismatch { .. })
+            ));
+        }
         // Where a shader reads a slice the main queue took: refused in a pass of the compute queue.
         assert_eq!(
             crate::conformance::service_point(&device).map(drop),

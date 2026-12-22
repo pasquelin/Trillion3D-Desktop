@@ -435,9 +435,9 @@ pub struct ChainImage {
 }
 
 /// What the last work on the output of an image leaves it in: its layout, and the stages and the
-/// accesses to wait for. The last write itself, or the use a graph ordered after it as it left the
-/// output. Said by whoever did that work, never supposed. On `copy`, the realization orders its copy
-/// after it, and gives the output back in that layout.
+/// accesses to wait for, those of its last writes always among them: a card whose barriers order
+/// work, not other barriers, waits for nothing else. Said by whoever did that work, never supposed. On `copy`, the realization orders its
+/// copy after it, and gives the output back in that layout.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct OutputLastWrite {
     /// The layout the last write leaves the output in.

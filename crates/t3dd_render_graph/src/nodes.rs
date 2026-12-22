@@ -193,10 +193,12 @@ pub struct ContentSlot {
 
 impl ContentSlot {
     /// What the graph leaves the import in at the end of each image: the layout its contribution
-    /// declared for the use after the graph, with the stages and the accesses of that use, which the
-    /// exit of its last pass made wait for its last write. Whoever uses it after the graph (the copy
-    /// of a presentation) starts from there, and gives it back there: an image that skips the import
-    /// finds it so.
+    /// declared for the use after the graph, with the stages and the accesses of that use and those
+    /// of every pass that writes it. The writers are named too: the cut at the exit of the last pass
+    /// orders that use on an API that chains its barriers, and nothing on Metal 4, whose barriers
+    /// order work alone. Whoever uses the import after the graph (the copy of a presentation) waits
+    /// for them, starts from that layout and gives the import back in it: an image that skips the
+    /// import finds it so.
     pub const fn left(self) -> OutputLastWrite {
         self.left
     }
@@ -710,19 +712,29 @@ impl OutputImage {
     /// The import `import`, resolved once, off the image: what `holds_content` reads at each
     /// image. `None` when the form has no import of that name.
     pub fn content_slot(&self, import: NameKey) -> Option<ContentSlot> {
-        let (import, written) = (0..)
-            .zip(&self.writers.imports)
+        let (import, written) = self
+            .writers
+            .imports
+            .iter()
+            .enumerate()
             .find(|(_, written)| written.name == import)?;
         // Every import declares the use it leaves for.
-        let left = self.form.resource(written.resource)?.leave?.access();
-        Some(ContentSlot {
-            import,
-            left: OutputLastWrite {
-                layout: left.layout,
-                stages: left.stages,
-                accesses: left.accesses,
-            },
-        })
+        let leave = self.form.resource(written.resource)?.leave?.access();
+        let mut left = OutputLastWrite {
+            layout: leave.layout,
+            stages: leave.stages,
+            accesses: leave.accesses,
+        };
+        let writers = self.writers.positions.get(written.writers.clone())?;
+        for used in writers
+            .iter()
+            .flat_map(|&position| self.form.uses_at(position))
+            .filter(|used| used.resource == written.resource && used.access.writes)
+        {
+            left.stages = left.stages.with(used.access.stages);
+            left.accesses = left.accesses.with(used.access.accesses);
+        }
+        Some(ContentSlot { import, left })
     }
 
     /// Whether the import `slot` holds its content once the image being made ran: its last

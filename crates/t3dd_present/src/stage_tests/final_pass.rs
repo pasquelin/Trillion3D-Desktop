@@ -2,7 +2,9 @@
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/024-presentation-api-publique.md`
 //! PF.6): one writer per image, said by the form itself.
 
-use t3dd_gpu::{DeviceObject, Layout, LoadAction, StoreAction};
+use t3dd_gpu::{
+    AccessMask, DeviceObject, Layout, LoadAction, OutputLastWrite, StageMask, StoreAction,
+};
 use t3dd_render_graph::{DeclaredTextureDesc, Extent, PassDecision, ReadStage, SkipReason};
 
 use super::*;
@@ -103,8 +105,9 @@ impl Bench {
 /// the image left it in, and gives it back there: a window that copies the image shown, then one
 /// another module draws. The pass of that module records no command and is the last to read a
 /// texture of the graph: no fault of the strict verifier is said. Faults: the presentation that
-/// supposes its output left as the destination of a copy; the exit of a pass without a command
-/// taken for its entry (`gpu.read_before_written`).
+/// supposes its output left as the destination of a copy; the stages of the pass that wrote the
+/// output left out of what the copy waits for (nothing orders them on Metal 4); the exit of a pass
+/// without a command taken for its entry (`gpu.read_before_written`).
 #[test]
 fn a_present_starts_from_what_the_graph_leaves() {
     let mut bench = Bench::of(&Setup {
@@ -126,9 +129,26 @@ fn a_present_starts_from_what_the_graph_leaves() {
         let (output, _) = shared.output().unwrap_or_else(|| panic!("an output"));
         let left = device.layout_left_for_tests(output);
         assert_eq!(left, Some(Layout::CopySource), "as its contribution says");
+        // The copy waits for the pass that wrote the output, not for its exit alone.
+        let writes = if drawn {
+            OutputLastWrite::COLOR_WRITE
+        } else {
+            OutputLastWrite::COPY_WRITE
+        };
+        let (taken, given_back) = Bench::reference(&device)
+            .last_present_state()
+            .unwrap_or_else(|| panic!("a present"));
         assert_eq!(
-            Bench::reference(&device).last_present_layouts(),
-            left.map(|left| [left; 2]),
+            (Some(taken.layout), Some(given_back)),
+            (left, left),
+            "drawn by another module: {drawn}"
+        );
+        assert_eq!(
+            (taken.stages, taken.accesses),
+            (
+                StageMask::COPY.with(writes.stages),
+                AccessMask::COPY_READ.with(writes.accesses)
+            ),
             "drawn by another module: {drawn}"
         );
         // The image shown of the bench is made without content, and its copy says so rightly.

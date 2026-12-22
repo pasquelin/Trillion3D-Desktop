@@ -1576,16 +1576,29 @@ impl ReferenceDevice {
         *self.execution.last_copy.locked()
     }
 
-    /// For the tests: the layouts the last present submitted took its output from and gave it back in;
-    /// `None` before any.
+    /// For the tests: the state the last present submitted took its output from, and the layout it
+    /// gave it back in; `None` before any.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    pub fn last_present_layouts(&self) -> Option<[crate::Layout; 2]> {
+    pub fn last_present_state(&self) -> Option<(crate::OutputLastWrite, crate::Layout)> {
         let steps = (*self.execution.last_copy.locked())?;
+        let (stages, accesses) = steps.iter().find_map(|step| match step {
+            CopyStep::Stages {
+                before,
+                before_access,
+                ..
+            } => Some((*before, *before_access)),
+            CopyStep::Layout { .. } | CopyStep::Copy => None,
+        })?;
         let mut layouts = steps.iter().filter_map(|step| match step {
             CopyStep::Layout { from, to, .. } => Some((*from, *to)),
             CopyStep::Stages { .. } | CopyStep::Copy => None,
         });
-        Some([layouts.next()?.0, layouts.next()?.1])
+        let taken = crate::OutputLastWrite {
+            layout: layouts.next()?.0,
+            stages,
+            accesses,
+        };
+        Some((taken, layouts.next()?.1))
     }
 
     /// For the tests: where the case `slot` of the ring `ring` starts in its native object.

@@ -503,8 +503,8 @@ fn the_layout_a_pass_leaves_is_the_one_the_next_finds() {
 
 /// `a_pass_without_a_command_reads_what_was_written`: the last pass that reads a texture written
 /// before records no command, and its exit forgets the texture, as the render graph does on an API
-/// that keeps layouts: the read is judged before the exit, no fault is said. The same from the entry
-/// of a kept form; the next pass that reads the texture is said to read nothing, the content
+/// that keeps layouts: the read is judged before the exit, no fault is said. The same from the
+/// entry of a kept form; the next pass that reads the texture is said to read nothing, the content
 /// forgotten. Fault: the cuts of the exit taken for those of the border, no command between them
 /// (`gpu.read_before_written` said of a texture written).
 #[test]

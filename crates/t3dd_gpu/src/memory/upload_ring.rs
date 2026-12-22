@@ -161,8 +161,9 @@ pub struct UploadChunk {
 
 /// Where a shader reads bytes of the upload ring: the case of the view of one region in the
 /// resource table, and the offset of the bytes in that region, never in the ring. Valid for the
-/// submission of the pass that took it, on its queue: a pass of another queue that is given it reads
-/// a region that may be open again, and copies what it needs from a buffer of the card instead.
+/// submission of the pass that took it, on its queue: a pass of another queue that is given it
+/// reads a region that may be open again, and copies what it needs from a buffer of the card
+/// instead.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct UploadSpan {
     /// The case of the view of the region: what a shader indexes.
