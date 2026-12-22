@@ -23,33 +23,32 @@
 //!   otherwise left as it is, nothing run. It is made in a folder of its own beside it, then put
 //!   in its place whole: the old one set aside, the new one renamed, the old one removed.
 //!
-//! This file is the one writing of the signed table and the one aid of signing of the repository
-//! (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, amendment 62, line 13 (b)): its one reader is the boundary of each API
+//! The key, the signature, the reading of the needs of a source and the search of `slangc` are
+//! those of the build of the engine, `t3dd_shader_build::signing`; the form of the signed table is
+//! that of `t3dd_gpu_words` (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, amendment 62, line 13 (b)): its one reader is the boundary of each API
 //! (`verify_package`).
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ed25519_compact::{KeyPair, PublicKey, Seed, Signature};
 use t3dd_collections::ContentHash;
 use t3dd_gpu_words::{SealWritten, write_seal_table};
+use t3dd_shader_build::closure::{BINDING_FOLDER, Closure};
+use t3dd_shader_build::math::MathMode;
+use t3dd_shader_build::signing::{
+    self, KeyPair, PublicKey, Signature, SigningError, public_key_text, sign,
+};
+#[cfg(test)]
+use t3dd_shader_build::signing::{KEY_FOLDER, SEED_FILE};
 
 use crate::error::{Error, Result};
 use crate::process;
 use crate::settings::TestShadersSettings;
-
-/// Fixed (structure): the folder of the key of development, under the folder of data of the
-/// person (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 3).
-const KEY_FOLDER: &str =
-    t3dd_base::joined_text!(t3dd_user_folders::ENGINE_USER_FOLDER, "/dev-shader-key");
-
-/// Fixed (structure): the file of the seed of the key, in [`KEY_FOLDER`].
-const SEED_FILE: &str = "seed";
 
 /// The variable of the build setting `gpu.shader.trust_key`, which the readers of the seal read
 /// at compile time: the public key they trust, in lowercase hexadecimal (written once, in
@@ -59,13 +58,10 @@ pub use t3dd_gpu_words::TRUST_KEY_VARIABLE;
 /// Fixed (format): the variable that gives the tests the folder of the sealed package.
 const PACKAGE_VARIABLE: &str = "T3DD_TEST_SHADERS";
 
-/// Fixed (format): the variable that names `slangc` when the setting `dev.test_shaders.slangc`
-/// is empty.
-pub const SLANGC_VARIABLE: &str = "T3DD_SLANGC";
-
-/// Fixed (format): the name of the compiler of the shaders, looked for in the `PATH`, the
-/// extension of the system's programs added.
-const SLANGC_PROGRAM: &str = "slangc";
+/// The variable that names `slangc` when the setting `dev.test_shaders.slangc` is empty, and the
+/// numbers of a version of it: written once with the key, the signature and the search of the
+/// compiler, in `t3dd_shader_build` (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/004-chaine-de-compilation-et-rechargement.md §3.11).
+pub use t3dd_shader_build::signing::{SLANGC_VARIABLE, VERSION_NUMBERS, version_numbers};
 
 /// Fixed (format): the option of `slangc` that writes its version.
 const SLANGC_VERSION_OPTION: &str = "-v";
@@ -75,6 +71,9 @@ const SLANGC_TARGET: [&str; 2] = ["-target", "metallib"];
 
 /// Fixed (format): the option of `slangc` that names the file it writes.
 const SLANGC_OUTPUT_OPTION: &str = "-o";
+
+/// Fixed (format): the option of `slangc` that names a folder its inclusions are looked for in.
+const SLANGC_INCLUDE_OPTION: &str = "-I";
 
 /// Fixed (format): the extension of a source of a shader.
 const SOURCE_EXTENSION: &str = conformity_check::layout::SLANG_EXTENSION;
@@ -103,35 +102,9 @@ const MADE_SUFFIX: &str = "new";
 /// put in its place.
 const OLD_SUFFIX: &str = "old";
 
-/// Fixed (format): what starts a line of the head of a source that names the capabilities it
-/// needs of the device, separated by commas (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 50, point 6).
-const NEEDS_MARK: &str =
-    t3dd_base::joined_text!(crate::rust_text::LINE_COMMENT, " ", NEEDS_WORD, ":");
-
-/// Fixed (format): the word of [`NEEDS_MARK`]: a line that holds it and cannot be read as one,
-/// or that lies past the head of its source, is refused.
-const NEEDS_WORD: &str = "t3dd-needs";
-
 /// Fixed (structure): what is added to the name of the package for the file whose lock a seal
 /// holds while it reads, sweeps, makes and puts the package in place.
 const LOCK_SUFFIX: &str = "lock";
-
-/// Fixed (format): what separates two capabilities on a line [`NEEDS_MARK`] starts.
-const NEEDS_SEPARATOR: char = ',';
-
-/// Fixed (structure): the rights of the folder of the key: its owner alone reads, writes and
-/// enters it.
-#[cfg(unix)]
-const KEY_FOLDER_MODE: u32 = 0o700;
-
-/// Fixed (structure): the rights of the file of the seed: its owner alone reads and writes it.
-#[cfg(unix)]
-const SEED_FILE_MODE: u32 = 0o600;
-
-/// Fixed (structure): the bits of the rights of the group and of the others, none of which the
-/// folder of the key nor the file of the seed may hold.
-#[cfg(unix)]
-const SHARED_RIGHTS: u32 = 0o077;
 
 /// The count of the folders and files this process makes beside their place, so that two of its
 /// threads never draw one name.
@@ -268,6 +241,8 @@ struct Source {
     hash: ContentHash,
     /// The capabilities its head says it needs.
     needs: Vec<String>,
+    /// How its real numbers are reckoned, as the manifest beside it asks.
+    math: MathMode,
 }
 
 /// One entry of the signed table: the hash of an artifact and the capabilities it needs.
@@ -284,14 +259,8 @@ pub const fn host_has_metal() -> bool {
     cfg!(target_vendor = "apple")
 }
 
-/// The text of the public key `key`, the one text of a key of the build
-/// (`t3dd_gpu_words::trust_key_text`, docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 72 line 1).
-fn key_text(key: &PublicKey) -> String {
-    t3dd_gpu_words::trust_key_text(**key).to_string()
-}
-
 /// `bytes` in lowercase hexadecimal, for the tests of the shipped build
-/// (`xtask/src/shipped_build.rs`), which take it until they take [`key_text`].
+/// (`xtask/src/shipped_build.rs`), which take it for the text of a public key.
 #[cfg(test)]
 pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut digits = vec![0; bytes.len() * t3dd_base::HEX_DIGITS_PER_BYTE];
@@ -304,101 +273,30 @@ fn failed(message: String) -> Error {
     Error::Failed { message }
 }
 
-/// The file of the seed of the key under the folder of data `data`.
-fn seed_path(data: Option<&Path>) -> Result<PathBuf> {
-    data.map(|data| data.join(KEY_FOLDER).join(SEED_FILE))
-        .ok_or_else(|| {
-            failed(
-            "the system gives no folder of data of the person, where the key of development of \
-             the machine is kept"
-                .to_owned(),
-        )
-        })
-}
-
-/// The key read from the file of the seed `path`: `None` when there is none. With `rights`, a
-/// file whose rights are wider than its owner's is refused, with the command that narrows them.
-fn read_seed(path: &Path, rights: bool) -> Result<Option<KeyPair>> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Error::io("read", path)(error)),
-    };
-    if !metadata.is_file() {
-        return Err(failed(format!(
-            "{} is not a plain file: the seed of the key of development is refused",
-            path.display()
-        )));
-    }
-    if rights {
-        refuse_wide_key(path, &metadata)?;
-    }
-    let bytes = fs::read(path).map_err(Error::io("read", path))?;
-    let damaged = || {
-        failed(format!(
-            "{} is damaged: it holds {} bytes, not the {} of a seed of Ed25519; it is never \
-             replaced by the tool: remove it to draw a new key, which refuses every package made \
-             before",
+/// The refusal `error` of the shared writing, as the tooling says it: the command that narrows the
+/// rights of the key is written whole, its path quoted for a shell.
+fn refused(error: SigningError) -> Error {
+    match error {
+        SigningError::File {
+            action,
+            path,
+            source,
+        } => Error::Io {
+            action,
+            path,
+            source,
+        },
+        SigningError::WideRights {
+            path,
+            mode,
+            narrowed,
+        } => failed(format!(
+            "{} lets others than its owner in (rights {mode:o}): the key of development is \
+             refused; narrow them with `chmod {narrowed:o} {}`",
             path.display(),
-            bytes.len(),
-            Seed::BYTES
-        ))
-    };
-    let seed = Seed::from_slice(&bytes).map_err(|_| damaged())?;
-    KeyPair::try_from_seed(seed)
-        .map(Some)
-        .map_err(|_| damaged())
-}
-
-/// Refuses the key whose seed is `path`, of `metadata`, when the rights of its folder or of its
-/// file let the group or the others in.
-#[cfg(unix)]
-fn refuse_wide_key(path: &Path, metadata: &fs::Metadata) -> Result<()> {
-    if let Some(folder) = path.parent() {
-        let folder_metadata = fs::metadata(folder).map_err(Error::io("read", folder))?;
-        refuse_wide_rights(folder, &folder_metadata, KEY_FOLDER_MODE)?;
-    }
-    refuse_wide_rights(path, metadata, SEED_FILE_MODE)
-}
-
-/// Refuses the folder of the key or the file of the seed, `path`, whose rights let the group or
-/// the others in, saying the `chmod` that narrows them to `narrowed`.
-#[cfg(unix)]
-fn refuse_wide_rights(path: &Path, metadata: &fs::Metadata, narrowed: u32) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = metadata.permissions().mode();
-    if mode & SHARED_RIGHTS != 0 {
-        return Err(failed(format!(
-            "{} lets others than its owner in (rights {:o}): the key of development is refused; \
-             narrow them with `chmod {narrowed:o} {}`",
-            path.display(),
-            mode & (KEY_FOLDER_MODE | SHARED_RIGHTS),
             bench_runner::quote(&path.to_string_lossy())
-        )));
-    }
-    Ok(())
-}
-
-/// Windows: the folder of data of the person is hers alone by default, which the tool does not
-/// change.
-#[cfg(not(unix))]
-fn refuse_wide_key(_path: &Path, _metadata: &fs::Metadata) -> Result<()> {
-    Ok(())
-}
-
-/// Makes the folder of the key, `0700` on the systems of the Unix family; one already there is
-/// kept.
-fn make_key_folder(folder: &Path) -> Result<()> {
-    if let Some(parent) = folder.parent() {
-        fs::create_dir_all(parent).map_err(Error::io("create directory", parent))?;
-    }
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, KEY_FOLDER_MODE);
-    match builder.create(folder) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(Error::io("create directory", folder)(error)),
+        )),
+        other => failed(other.to_string()),
     }
 }
 
@@ -411,7 +309,7 @@ fn marked_name(path: &Path, suffix: &str) -> OsString {
 }
 
 /// The start of the name of what is made beside `path`, marked by `suffix`, which [`beside`]
-/// draws and [`sweep_fresh_seeds`] looks for.
+/// draws.
 fn beside_prefix(path: &Path, suffix: &str) -> OsString {
     let mut prefix = marked_name(path, suffix);
     prefix.push("-");
@@ -431,119 +329,34 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(made)
 }
 
-/// Removes the files a stopped call left beside the seed `path`, once a seed is there: a call
-/// that still writes one finds the seed when its link fails, and reads it.
-fn sweep_fresh_seeds(path: &Path) {
-    let Some(folder) = path.parent() else {
-        return;
-    };
-    let Ok(entries) = fs::read_dir(folder) else {
-        return;
-    };
-    let prefix = beside_prefix(path, MADE_SUFFIX);
-    let prefix = prefix.as_encoded_bytes();
-    for entry in entries.flatten() {
-        if entry.file_name().as_encoded_bytes().starts_with(prefix) {
-            // One that cannot be removed now is tried again by the next call.
-            let _removed = fs::remove_file(entry.path()).is_ok();
-        }
-    }
-}
-
-/// Writes `seed` at `path`, whole, unless a seed is there already: the bytes go to a new file of
-/// their own beside it (`create_new`, `0600`), written and synced, then linked to `path`, which
-/// fails when a file is there and never replaces it. A reader therefore never sees a seed half
-/// written, and of two calls at once, one seed stays.
-fn publish_seed(path: &Path, seed: &Seed) -> Result<()> {
-    let fresh = beside(path, MADE_SUFFIX);
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, SEED_FILE_MODE);
-    let written = options
-        .open(&fresh)
-        .and_then(|mut file| {
-            file.write_all(seed.as_ref())?;
-            file.sync_all()
-        })
-        .map_err(Error::io("write", &fresh))
-        .and_then(|()| match fs::hard_link(&fresh, path) {
-            Ok(()) => Ok(()),
-            // A seed is there: another call linked its own first (or swept this file, which it
-            // does only once its seed is there).
-            Err(_) if path.is_file() => Ok(()),
-            Err(error) => Err(Error::io("link", path)(error)),
-        });
-    // The new file is only the way in: removed whatever happened; one a stopped call left is
-    // swept by the next call that finds a seed ([`sweep_fresh_seeds`]).
-    let _removed = fs::remove_file(&fresh).is_ok();
-    written
-}
-
-/// The key of development of the machine, drawn once, at the first call, by `getrandom`, and kept
-/// in the folder of data `data` (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 3).
+/// The key of development of the machine, drawn once, at the first call, and kept in the folder of
+/// data `data` (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 3).
 pub fn machine_key(data: Option<&Path>) -> Result<KeyPair> {
-    let path = seed_path(data)?;
-    let key = match read_seed(&path, true)? {
-        Some(key) => key,
-        None => {
-            make_key_folder(path.parent().unwrap_or(&path))?;
-            publish_seed(&path, &Seed::generate())?;
-            read_seed(&path, true)?.ok_or_else(|| {
-                failed(format!(
-                    "{} was written and is not there: the key of development is not kept",
-                    path.display()
-                ))
-            })?
-        }
-    };
-    sweep_fresh_seeds(&path);
-    Ok(key)
+    signing::machine_key(data).map_err(refused)
 }
 
 /// The public key of development of the machine, in hexadecimal, read from the folder of data
 /// `data` without ever drawing it: `None` when there is no seed, or none that reads.
 pub fn development_public_key(data: Option<&Path>) -> Option<String> {
-    let path = seed_path(data).ok()?;
-    read_seed(&path, false)
-        .ok()
-        .flatten()
-        .map(|key| key_text(&key.pk))
+    signing::development_public_key(data)
 }
 
-/// The compiler of the shaders: the path the setting `setting` names; when it is empty, the one
-/// the variable `T3DD_SLANGC` names (`variable`), either read from the root of the repository
-/// `root` when it is relative, as the sources are; when neither names one, the first `slangc` of
-/// the folders of `path`. A path named that is not a file is an error: only when nothing is named
-/// is a missing `slangc` a reason to compile nothing (`None`).
+/// The compiler of the shaders: the path the setting `dev.test_shaders.slangc` names (`setting`),
+/// then the variable `T3DD_SLANGC` (`variable`), then the first `slangc` of the folders of `path`,
+/// by the one order of the repository.
 fn find_slangc(
     root: &Path,
     setting: &str,
     variable: Option<&OsStr>,
     path: Option<&OsStr>,
 ) -> Result<Option<PathBuf>> {
-    let named = if setting.is_empty() {
-        variable
-            .filter(|named| !named.is_empty())
-            .map(|named| (root.join(named), SLANGC_VARIABLE))
-    } else {
-        Some((root.join(setting), TestShadersSettings::SLANGC.name()))
-    };
-    match named {
-        Some((program, _)) if program.is_file() => Ok(Some(program)),
-        Some((program, by)) => Err(failed(format!(
-            "`{by}` names {}, which is not a file: install slangc there, or name the one that is",
-            program.display()
-        ))),
-        None => Ok(path.and_then(|path| {
-            crate::commands::check::programs_on_path(
-                path,
-                &format!("{SLANGC_PROGRAM}{}", std::env::consts::EXE_SUFFIX),
-            )
-            .into_iter()
-            .next()
-        })),
-    }
+    signing::find_slangc(
+        root,
+        (setting, TestShadersSettings::SLANGC.name()),
+        variable,
+        path,
+    )
+    .map_err(refused)
 }
 
 /// The version of `slangc`, as `-v` writes it, on either stream: its first line that is not
@@ -554,11 +367,7 @@ fn slangc_version(slangc: &Path) -> Result<String> {
     let output = command.output().map_err(process::spawn_error(&command))?;
     let out = String::from_utf8_lossy(&output.stdout);
     let err = String::from_utf8_lossy(&output.stderr);
-    let version = out
-        .lines()
-        .chain(err.lines())
-        .map(str::trim)
-        .find(|line| !line.is_empty());
+    let version = signing::slangc_version_of(&out).or_else(|| signing::slangc_version_of(&err));
     match version {
         Some(version) if output.status.success() => Ok(version.to_owned()),
         _ => Err(failed(format!(
@@ -570,62 +379,10 @@ fn slangc_version(slangc: &Path) -> Result<String> {
     }
 }
 
-/// Fixed (format): the numbers of a version of `slangc` its event carries: the year, the
-/// release, the patch.
-pub const VERSION_NUMBERS: usize = 3;
-
-/// The numbers of a version of `slangc`, its first runs of digits, 0 for those it lacks:
-/// `2026.24` gives 2026, 24, 0. What an event, of whole numbers, carries of it.
-pub fn version_numbers(version: &str) -> [u64; VERSION_NUMBERS] {
-    let mut numbers = [0; VERSION_NUMBERS];
-    let runs = version
-        .split(|character: char| !character.is_ascii_digit())
-        .filter(|run| !run.is_empty())
-        .map(|run| run.parse().unwrap_or(u64::MAX));
-    for (number, run) in numbers.iter_mut().zip(runs) {
-        *number = run;
-    }
-    numbers
-}
-
-/// The capabilities the head of `text`, a source, says it needs: each line [`NEEDS_MARK`] starts
-/// among its first lines of comment (a mark of the order of the bytes and the empty lines
-/// skipped), its names separated by commas. A name that is not one segment of a name of the
-/// engine (`[a-z][a-z0-9_]*`, [`t3dd_base::is_name_segment`]) is refused; a name said twice is
-/// kept once. A line that holds [`NEEDS_WORD`] and is not read as one, in the head or past it, is
-/// refused: a need never goes unseen. Whether the engine knows each name is the boundary's to
-/// judge: its list lives in `t3dd_gpu`, which the tooling does not take
-/// (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 50, point 14).
+/// The capabilities the head of `text`, the source `shown`, says it needs, by the one reading of
+/// the repository. Whether the engine knows each name is the boundary's to judge.
 fn needs_of(shown: &str, text: &str) -> Result<Vec<String>> {
-    let text = text
-        .strip_prefix(bench_runner::BYTE_ORDER_MARK)
-        .unwrap_or(text);
-    let mut needs: Vec<String> = Vec::new();
-    let mut in_head = true;
-    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        in_head = in_head && line.starts_with(crate::rust_text::LINE_COMMENT);
-        if !line.contains(NEEDS_WORD) {
-            continue;
-        }
-        let names = line.strip_prefix(NEEDS_MARK).filter(|_| in_head).ok_or_else(|| {
-            failed(format!(
-                "{shown}: `{line}` names `{NEEDS_WORD}` but is not read as `{NEEDS_MARK} <name>, \
-                 <name>` among the first lines of comment of the source: write it so, at the head"
-            ))
-        })?;
-        for name in names.split(NEEDS_SEPARATOR).map(str::trim) {
-            if !t3dd_base::is_name_segment(name) {
-                return Err(failed(format!(
-                    "{shown}: `{line}` names `{name}`, which is not a capability: a lowercase \
-                     letter, then lowercase letters, digits and `_`; separated by commas"
-                )));
-            }
-            if !needs.iter().any(|need| need == name) {
-                needs.push(name.to_owned());
-            }
-        }
-    }
-    Ok(needs)
+    signing::needs_of(shown, text).map_err(refused)
 }
 
 /// The sources the setting `entries` names under `root`, in their order, each folder read in the
@@ -670,7 +427,7 @@ pub fn listed_sources(root: &Path, entries: &[String]) -> Result<Vec<(String, Pa
     Ok(listed)
 }
 
-/// The sources [`listed_sources`] gives, each read once: the hash of its bytes, the capabilities
+/// The sources [`listed_sources`] gives: the hash of its text and of what it takes in, the capabilities
 /// its head needs.
 fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
     listed_sources(root, entries)?
@@ -679,10 +436,11 @@ fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
             let bytes = fs::read(&path).map_err(Error::io("read", &path))?;
             let needs = needs_of(&shown, &String::from_utf8_lossy(&bytes))?;
             Ok(Source {
+                hash: source_hash(root, &shown)?,
+                math: math_of(&path)?,
                 shown,
                 path,
                 stem,
-                hash: ContentHash::of(&bytes),
                 needs,
             })
         })
@@ -710,19 +468,13 @@ fn table_bytes(entries: &[TableEntry]) -> Result<Vec<u8>> {
     Ok(table)
 }
 
-/// The signature of `table` by `key`: the one aid of signing of the repository. Deterministic
-/// (RFC 8032, no noise): the same table and key give the same signature, so that a package made
-/// again from the same sources is the same.
-fn sign(key: &KeyPair, table: &[u8]) -> Signature {
-    key.sk.sign(table, None)
-}
-
 /// The record of what makes the package: the version of `slangc`, the public key, each source
-/// and the BLAKE3 hash of its bytes.
+/// with the BLAKE3 hash of its text and the options its mode asks.
 fn record_of(version: &str, trust_key: &str, sources: &[Source]) -> String {
     let mut record = format!("{RECORD_FORMAT}\nslangc {version}\ntrust_key {trust_key}\n");
     for source in sources {
-        record.push_str(&format!("source {} {}\n", source.shown, source.hash));
+        let math = source.math.slangc_args().join(" ");
+        record.push_str(&format!("source {} {} {math}\n", source.shown, source.hash));
     }
     record
 }
@@ -797,14 +549,23 @@ impl Drop for MadeFolder {
     }
 }
 
-/// Compiles `source` into `artifact` by `slangc`.
-fn compile(slangc: &Path, source: &Source, artifact: &Path) -> std::result::Result<(), SealError> {
+/// Compiles `source` into `artifact` by `slangc`, the file of the bindings of the engine, that of the
+/// repository `root`, on the path of its inclusions.
+fn compile(
+    root: &Path,
+    slangc: &Path,
+    source: &Source,
+    artifact: &Path,
+) -> std::result::Result<(), SealError> {
     let mut command = Command::new(slangc);
     command
         .arg(&source.path)
+        .args(source.math.slangc_args())
         .args(SLANGC_TARGET)
         .arg(SLANGC_OUTPUT_OPTION)
-        .arg(artifact);
+        .arg(artifact)
+        .arg(SLANGC_INCLUDE_OPTION)
+        .arg(root.join(BINDING_FOLDER));
     process::capture(&mut command).map_err(|error| {
         SealError::Compile(failed(format!(
             "slangc refused the source {}: {error}",
@@ -854,15 +615,27 @@ fn refuse_shared_artifacts(made: &Path, sources: &[Source]) -> std::result::Resu
     Ok(())
 }
 
-/// Refuses a source whose text changed since `sources` was read: what `slangc` compiled may be
-/// another text than the one whose hash and needs the package would say, and the next seal would
-/// take that package for the old text.
-fn refuse_changed_sources(sources: &[Source]) -> std::result::Result<(), SealError> {
+/// The hash of the source `shown` of the repository `root` and of every file it takes in: a file
+/// included that changes makes another package.
+fn source_hash(root: &Path, shown: &str) -> Result<ContentHash> {
+    Closure::read(root, ".", [shown])
+        .map(|closure| closure.hash())
+        .map_err(|error| failed(error.to_string()))
+}
+
+/// How the real numbers of the source `path` are reckoned, as the manifest beside it asks.
+fn math_of(path: &Path) -> Result<MathMode> {
+    MathMode::asked_beside(path).map_err(|error| failed(error.to_string()))
+}
+
+/// Refuses a source whose text, that of a file it takes in or whose mode changed since `sources`
+/// was read: what `slangc` compiled may be another text than the one whose hash and needs the
+/// package would say, and the next seal would take that package for the old text.
+fn refuse_changed_sources(root: &Path, sources: &[Source]) -> std::result::Result<(), SealError> {
     for source in sources {
-        let bytes = fs::read(&source.path)
-            .map_err(Error::io("read", &source.path))
-            .map_err(SealError::Sources)?;
-        if ContentHash::of(&bytes) != source.hash {
+        let changed = source_hash(root, &source.shown).map_err(SealError::Sources)? != source.hash
+            || math_of(&source.path).map_err(SealError::Sources)? != source.math;
+        if changed {
             return Err(SealError::Sources(failed(format!(
                 "{} changed while it was compiled: seal again",
                 source.shown
@@ -876,6 +649,7 @@ fn refuse_changed_sources(sources: &[Source]) -> std::result::Result<(), SealErr
 /// `slangc`, one process per source, all at once, the signed table, its signature, the record
 /// last.
 fn make_package(
+    root: &Path,
     folder: &Path,
     slangc: &Path,
     key: &KeyPair,
@@ -899,7 +673,7 @@ fn make_package(
             .iter()
             .map(|source| {
                 let artifact = artifact_path(&made, &source.stem);
-                scope.spawn(move || compile(slangc, source, &artifact))
+                scope.spawn(move || compile(root, slangc, source, &artifact))
             })
             .collect();
         compiling
@@ -911,7 +685,7 @@ fn make_package(
             })
             .collect::<std::result::Result<Vec<()>, SealError>>()
     })?;
-    refuse_changed_sources(sources)?;
+    refuse_changed_sources(root, sources)?;
     let (entries, artifacts) = artifacts_in(&made, sources).map_err(SealError::Write)?;
     let table = table_bytes(&entries).map_err(SealError::Write)?;
     let signature = sign(key, &table);
@@ -1037,12 +811,12 @@ pub fn seal(request: &SealRequest<'_>) -> std::result::Result<Sealed, SealError>
     // (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 50, point 10).
     if !request.metal {
         return Ok(match machine_key(request.data_folder) {
-            Ok(key) => skipped(Skipped::NotApple, key_text(&key.pk), None),
+            Ok(key) => skipped(Skipped::NotApple, public_key_text(&key), None),
             Err(error) => skipped(Skipped::NotApple, String::new(), Some(error.to_string())),
         });
     }
     let key = machine_key(request.data_folder).map_err(SealError::Key)?;
-    let trust_key = key_text(&key.pk);
+    let trust_key = public_key_text(&key);
     let found = find_slangc(
         request.root,
         &request.settings.slangc,
@@ -1065,7 +839,7 @@ pub fn seal(request: &SealRequest<'_>) -> std::result::Result<Sealed, SealError>
     let (artifacts, resealed) = match kept {
         Some(artifacts) => (artifacts, false),
         None => (
-            make_package(&package_dir, &slangc, &key, &sources, &record)?,
+            make_package(request.root, &package_dir, &slangc, &key, &sources, &record)?,
             true,
         ),
     };
@@ -1567,6 +1341,121 @@ mod tests {
                 "round {round}: one file, the seed"
             );
         }
+        Ok(())
+    }
+
+    /// The tool that seals the packages and the tooling that seals the test shaders sign by one key:
+    /// the same folder of data gives both the same public key. Fault: a second seed.
+    #[test]
+    fn machine_key_is_the_one_of_the_tooling() -> Outcome {
+        let folder = TestFolder::new("seal-one-key");
+        let data = folder.path().join("data");
+        let tooling = machine_key(Some(&data))?.pk;
+        let tool = t3dd_shader_build::signing::machine_key(Some(&data))?.pk;
+        assert_eq!(tool, tooling);
+        assert_eq!(names(&data.join(KEY_FOLDER))?, [SEED_FILE]);
+        Ok(())
+    }
+
+    /// A file a source includes, and not only the source, makes the package again; the file of the
+    /// bindings of the engine is found by the compiler. Faults: the hash of the source alone, the
+    /// second seal compiles nothing; no `-I`, the compiler is not given the folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_included_makes_the_package_again() -> Outcome {
+        let folder = TestFolder::new("seal-included");
+        let root = folder.path().join("repository");
+        let included = root.join("one/shaders/pass.slang");
+        write_file(&included, "before");
+        write_file(
+            &root.join("one/tests/shaders/pass_sdr.slang"),
+            "#include \"../../shaders/pass.slang\"\n#include \"t3dd_binding.slang\"\n",
+        );
+        let tools = TemporaryDirectory::create("seal-included-tools");
+        tools.write("version", "2026.24");
+        let program = crate::test_support::executable_script(
+            &tools,
+            "slangc",
+            &format!(
+                "if [ \"$1\" = -v ]; then cat '{dir}/version' >&2; exit 0; fi\n\
+                 echo \"$6 $7\" >> '{dir}/runs'\ncp \"$1\" \"$5\"\n",
+                dir = tools.path().display()
+            ),
+        )?;
+        let settings = settings_of(&["one/tests/shaders"], &program.to_string_lossy());
+        let data = folder.path().join("data");
+        assert!(passed(sealed(&root, &settings, &data, false), "the first").resealed);
+        assert!(!passed(sealed(&root, &settings, &data, false), "the second").resealed);
+        write_file(&included, "after");
+        assert!(passed(sealed(&root, &settings, &data, false), "the third").resealed);
+        let said = std::fs::read_to_string(tools.path().join("runs"))?;
+        let folder_given = format!("-I {}", root.join(super::BINDING_FOLDER).display());
+        assert_eq!(said.lines().collect::<Vec<_>>(), [&*folder_given; 2]);
+        Ok(())
+    }
+
+    /// The manifest beside a source asks how its real numbers are reckoned: the compiler is told,
+    /// and a manifest that changes makes the package again; the sources it does not ask it of stay
+    /// in the fast mode. Faults: the tests of a precise shader run on another program than the one
+    /// the engine ships; a package of the fast mode kept once the manifest asks the precise one.
+    #[cfg(unix)]
+    #[test]
+    fn the_mode_a_manifest_asks_reaches_the_compiler() -> Outcome {
+        let folder = TestFolder::new("seal-math");
+        let root = folder.path().join("repository");
+        let shaders = root.join("one/shaders");
+        for name in ["cull", "show"] {
+            write_file(&shaders.join(format!("{name}.slang")), "// A source.\n");
+        }
+        let manifest = |math: &str| {
+            format!(
+                "[[recipe]]\nname = \"one\"\nentries = [\n    \
+                 {{ stage = \"compute\", source = \"cull.slang\", name = \"cull\"{math} }},\n    \
+                 {{ stage = \"compute\", source = \"show.slang\", name = \"show\" }},\n]\n"
+            )
+        };
+        write_file(&shaders.join("manifest.toml"), &manifest(""));
+        let tools = TemporaryDirectory::create("seal-math-tools");
+        let program = crate::test_support::executable_script(
+            &tools,
+            "slangc",
+            &format!(
+                "if [ \"$1\" = -v ]; then echo 2026.24 >&2; exit 0; fi\n\
+                 echo \"$(basename \"$1\") $2 $3\" >> '{dir}/runs'\n\
+                 source=\"$1\"\nwhile [ \"$1\" != -o ]; do shift; done\ncp \"$source\" \"$2\"\n",
+                dir = tools.path().display()
+            ),
+        )?;
+        let settings = settings_of(&["one/shaders"], &program.to_string_lossy());
+        let data = folder.path().join("data");
+        let told = || -> std::io::Result<Vec<String>> {
+            let runs = tools.path().join("runs");
+            let said = std::fs::read_to_string(&runs)?;
+            std::fs::remove_file(&runs)?;
+            let mut told: Vec<String> = said.lines().map(str::to_owned).collect();
+            told.sort();
+            Ok(told)
+        };
+        assert!(passed(sealed(&root, &settings, &data, false), "the first").resealed);
+        assert_eq!(
+            told()?,
+            ["cull.slang -target metallib", "show.slang -target metallib"]
+        );
+        write_file(
+            &shaders.join("manifest.toml"),
+            &manifest(", math = \"precise\""),
+        );
+        assert!(passed(sealed(&root, &settings, &data, false), "the second").resealed);
+        assert_eq!(
+            told()?,
+            ["cull.slang -fp-mode precise", "show.slang -target metallib"]
+        );
+        assert!(!passed(sealed(&root, &settings, &data, false), "the third").resealed);
+        write_file(
+            &shaders.join("manifest.toml"),
+            &manifest(", math = \"exact\""),
+        );
+        assert!(sealed(&root, &settings, &data, false).is_err());
         Ok(())
     }
 

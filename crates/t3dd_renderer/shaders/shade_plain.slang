@@ -28,7 +28,6 @@ struct ShadePush
 #include "view.slang"
 #include "mesh.slang"
 #include "surface.slang"
-#include "texels.slang"
 
 // Fixed (format): the side of a group, in pixels.
 static const uint GROUP_SIDE = 8;

@@ -437,10 +437,17 @@ static OWN_SETS: &[&SettingSetDecl] = &[
 
 /// Every set the tool inscribes besides those of the facade: its own ([`OWN_SETS`]), then the
 /// sets `project.*` of the tools of a project, taken as `t3dd_project_settings::SETTING_SETS`
-/// lists them, never written twice. Made once per process.
+/// lists them, never written twice, and those of the build of the shaders. Made once per process.
 pub(crate) fn tool_sets() -> &'static [&'static SettingSetDecl] {
     static SETS: std::sync::OnceLock<Vec<&'static SettingSetDecl>> = std::sync::OnceLock::new();
-    SETS.get_or_init(|| [OWN_SETS, t3dd_project_settings::SETTING_SETS].concat())
+    SETS.get_or_init(|| {
+        [
+            OWN_SETS,
+            t3dd_project_settings::SETTING_SETS,
+            t3dd_shader_build::settings::SETTING_SETS,
+        ]
+        .concat()
+    })
 }
 
 #[cfg(test)]

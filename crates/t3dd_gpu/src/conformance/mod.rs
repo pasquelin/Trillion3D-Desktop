@@ -26,6 +26,7 @@
 //! under the option `conformance`, which the tests of the realizations alone turn on, and for
 //! the tests of this crate.
 
+mod card;
 pub(crate) mod copies;
 mod cuts;
 mod indirect;
@@ -40,6 +41,7 @@ pub(crate) mod surface;
 mod timelines;
 mod unrun;
 
+pub use card::{COPY_TO_COMPUTE, ServedCard};
 pub use no_adapter::NO_ADAPTER_AT_THE_FLOOR;
 pub use opening::{auto_adapter, open_auto_device};
 pub use sealed::{
