@@ -21,8 +21,9 @@
 //! and the rest of its submission: a lost end never closes an outer range. That rest is read all the
 //! same, so that each place knows what it held.
 //!
-//! Nothing here waits, locks or allocates once the device is open. Without a range recorded
-//! (`gpu.timing.scopes` `off`), nothing is written and nothing is read.
+//! Nothing here waits or locks, and no mark allocates once the device is open. The reading, off the
+//! image, takes the bytes Metal gives for each run of places that follow each other, released at
+//! once. Without a range recorded (`gpu.timing.scopes` `off`), nothing is written and nothing is read.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -484,6 +485,7 @@ mod tests {
         assert_eq!(alone(&times, 0, 7), Some(TimestampMark::End));
         assert_eq!(alone(&times, 0, 7), None);
         assert_eq!(alone(&times, 0, 8), Some(TimestampMark::End));
+        assert_eq!(alone(&times, 0, 0), None, "a zero after a time");
     }
 
     /// After a timestamp lost, the rest of the submission marks nothing, yet each place notes what

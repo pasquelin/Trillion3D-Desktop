@@ -220,7 +220,8 @@ impl NativeBatch {
     /// Has the card write its clock in the place `place` of the heap of the device, once the
     /// commands of the batch written so far are done (F16k): the open pass of copy or of compute
     /// ends first, and opens again at its next command. One message, and the end of the pass if one
-    /// is open; no allocation. A cut not yet written keeps waiting for its next command.
+    /// is open; no allocation. A cut not yet written keeps waiting for its next command; one written
+    /// inside the pass ended still holds back the commands after the mark, by one barrier more.
     ///
     /// Refused without a heap (`gpu.path_blocked`), past its places (`gpu.out_of_bounds`), or
     /// inside a pass of drawing (`gpu.invalid_description`): the caller ends it first.
@@ -238,7 +239,7 @@ impl NativeBatch {
         if matches!(native.work, OpenWork::Render(_)) {
             return Err(BridgeError::InvalidDescription);
         }
-        native.end_pass();
+        native.end_pass_for_mark();
         let Parts::Metal4 { buffer, .. } = &native.parts else {
             return Err(BridgeError::PathBlocked);
         };
@@ -255,6 +256,7 @@ impl NativeBatch {
 mod tests {
     use super::*;
     use crate::common::paths;
+    use crate::cut::{Cut, PassKinds};
     use crate::device::tests::{send, wait_done};
     use crate::encode::BufferFill;
     use crate::encode::tests::Stage;
@@ -272,6 +274,50 @@ mod tests {
         assert_eq!(ticks_of(125, clock), 3);
         // Past what a word holds in the middle of the sum: no overflow.
         assert_eq!(ticks_of(u64::MAX, clock), 442_721_857_769_029_238);
+    }
+
+    /// A mark between copies ends their encoder, whose barrier held back that encoder alone: the cut
+    /// written in it is written again before the first copy after the mark, once.
+    #[test]
+    fn a_mark_keeps_the_cut_written_in_its_pass() {
+        for (_, api) in paths() {
+            if api == ApiPath::Metal3 {
+                continue;
+            }
+            let mut stage = Stage::new(api);
+            stage.device().reserve_timestamps(PLACES).must();
+            let buffer = stage.buffer(FILLED);
+            stage.ready();
+            let mut batch = stage.batch();
+            let device = stage.device();
+            let fill = BufferFill {
+                buffer,
+                offset: 0,
+                bytes: FILLED,
+                byte: 1,
+            };
+            let copies = Cut {
+                before: PassKinds::COPY,
+                after: PassKinds::COPY,
+            };
+            batch.fill_buffer(device, &fill).must();
+            batch.cut(device, &copies).must();
+            batch.fill_buffer(device, &fill).must();
+            let in_pass = batch.cut_messages();
+            for place in 0..2 {
+                batch.write_timestamp(device, place).must();
+            }
+            batch.fill_buffer(device, &fill).must();
+            assert_eq!(batch.cut_messages(), in_pass + 1, "ordered after the mark");
+            batch.write_timestamp(device, 2).must();
+            batch.fill_buffer(device, &fill).must();
+            assert_eq!(
+                batch.cut_messages(),
+                in_pass + 1,
+                "a barrier of the queue lasts"
+            );
+            stage.run(batch);
+        }
     }
 
     /// `timestamp_heap_returns_values` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/033-gpu-suite-essai-ce-qu-il-prouve.md`):
