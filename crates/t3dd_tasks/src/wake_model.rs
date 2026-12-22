@@ -781,8 +781,7 @@ type Actor = Box<dyn FnOnce(&World) + Send>;
 
 /// Runs a targeted scenario: the sleeper of place `sleeper` on its own thread, `others` on
 /// theirs, then `main` on the main thread. Once all have played, a wake is lost when the
-/// sleeper is parked, its bit still set (nobody took it to wake it), and work it takes waits
-/// while nobody searches who would find it — or a deadline is left that nobody keeps. Then
+/// sleeper is parked, not woken, and work it takes waits while nobody searches who would find it — or a deadline is left that nobody keeps. Then
 /// the sleeper is let go. Whether it stayed asleep: parked, its bit still set.
 fn targeted(
     world: &Arc<World>,
@@ -830,10 +829,11 @@ fn targeted_after(
         thread::yield_now();
     }
     let bit = 1 << sleeper;
-    let lost = stands.load(Ordering::SeqCst) == PARKED
-        && world.sleepers.load(Ordering::SeqCst) & bit != 0
-        && world.has_work(world.kinds[sleeper as usize])
-        && world.searching.load(Ordering::SeqCst) == 0;
+    // Whoever takes its bit counts it as searching first, and it says it is awake before it gives the
+    // count back: nobody searching, then parked still, nobody wakes it — its bit never posed as well.
+    let lost = world.has_work(world.kinds[sleeper as usize])
+        && world.searching.load(Ordering::SeqCst) == 0
+        && stands.load(Ordering::SeqCst) == PARKED;
     assert!(
         !lost,
         "a wake lost: the sleeper is parked before work it takes"
