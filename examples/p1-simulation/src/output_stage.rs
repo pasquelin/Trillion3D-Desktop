@@ -395,8 +395,10 @@ struct ImageState {
     /// The newest step taken, and the anchor of its lot, none when the steps do not follow the
     /// real time (`as_fast_as_possible`, `lockstep`, `external`).
     newest: Option<(SimClock, Option<RealAnchor>)>,
-    /// The images starved, as counted after the image before.
-    starved_before: u64,
+    /// The image before was the first to pass the newest step: this one raises the delay.
+    raise_due: bool,
+    /// The newest step taken had its raise.
+    raised: bool,
     /// The distance that cuts the interpolation, as given it last.
     snap_distance_m: f64,
     /// What the box was reserved for.
@@ -415,7 +417,8 @@ impl ImageState {
         self.chosen_for = before.chosen_for;
         self.newest = before.newest;
         self.interpolation.carry_on_from(&mut before.interpolation);
-        self.starved_before = before.starved_before;
+        self.raise_due = before.raise_due;
+        self.raised = before.raised;
         self.snap_distance_m = before.snap_distance_m;
     }
 
@@ -426,16 +429,35 @@ impl ImageState {
         self.interpolation.apply(slot);
         if let Some(step) = slot.step_index().last() {
             self.newest = Some((step.clock, step.real));
+            self.raised = false;
         }
     }
 
+    /// Takes `rules`, the case to be chosen again; a rule out of its range keeps those before.
+    fn follow_rules(&mut self, rules: StageRules) {
+        if self.cadence.meter_mut().set_rules(rules.delay).is_err() {
+            return;
+        }
+        self.rules = rules;
+        self.chosen_for = None;
+        self.cadence
+            .set_extrapolate_max_ticks(rules.extrapolate_max_ticks);
+    }
+
     /// Samples the movers at the instant the image that starts at `now` shows, and gives that
-    /// instant, placed by the cadence. `None` before the first step.
+    /// instant, placed by the cadence. An image past the newest step raises the delay at the next
+    /// one, once per step taken: a pause, or a step long missing, never raises it without end.
+    /// `None` before the first step.
     fn show(&mut self, now: Nanos) -> Option<DisplayInstant> {
         let (newest, real) = self.newest?;
-        let starved = self.interpolation.starved() > self.starved_before;
+        let starved = core::mem::take(&mut self.raise_due);
         let instant = self.cadence.instant(now, real, newest, starved);
-        self.starved_before = self.interpolation.starved();
+        if instant.tau > newest.end && !self.raised {
+            self.raised = true;
+            self.raise_due = true;
+        }
+        self.interpolation
+            .set_extrapolate_max_ticks(self.cadence.drawn_ahead_ticks());
         self.interpolation
             .sample(instant, self.cadence.mode(), &mut self.shown);
         Some(instant)
@@ -859,17 +881,8 @@ impl RootNode {
                 &cadence.cloned().unwrap_or_default(),
             ))
         };
-        if let Some(rules) = rules
-            && state.cadence.meter_mut().set_rules(rules.delay).is_ok()
-        {
-            state.rules = rules;
-            state.chosen_for = None;
-            state
-                .interpolation
-                .set_extrapolate_max_ticks(rules.extrapolate_max_ticks);
-            state
-                .cadence
-                .set_extrapolate_max_ticks(rules.extrapolate_max_ticks);
+        if let Some(rules) = rules {
+            state.follow_rules(rules);
         }
         changed
     }
@@ -1203,8 +1216,9 @@ fn image_state(
     let rules = StageRules::default();
     let first = cadence_inputs(sizes.steps, sizes.steps, &rules);
     let choice = choose_cadence(&first).map_err(|error| error.code)?;
-    let cadence = OutputCadence::new(choice, rules.delay, period_ns(sizes.steps))
+    let mut cadence = OutputCadence::new(choice, rules.delay, period_ns(sizes.steps))
         .map_err(|error| error.code)?;
+    cadence.set_extrapolate_max_ticks(rules.extrapolate_max_ticks);
     let mut interpolation = CpuInterpolation::with_records(
         TrackId::MAIN,
         account,
@@ -1221,7 +1235,8 @@ fn image_state(
         shown: FrameBuffer::new(account, reserve.movers),
         print_bytes: FrameBuffer::new(account, reserve.movers),
         newest: None,
-        starved_before: 0,
+        raise_due: false,
+        raised: false,
         snap_distance_m: sizes.snap_distance_m,
         reserve,
     })
@@ -1411,6 +1426,70 @@ mod tests {
             before > clock_of(back).end,
             "the image goes on after the return"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_pause_neither_takes_the_image_back_nor_holds_it_long() -> Result<(), String> {
+        let sizes = sizes();
+        let steps = RateAnchor::at_birth(sizes.steps);
+        let clock_of = |tick| SimClock::of_tick(steps, TickIndex(tick));
+        // An image per step; steps, then two seconds without any, then steps again.
+        let (left, pause) = (20, 240);
+        let resumed = left + pause;
+        let at = |image| Nanos(100 * MS + clock_of(image).start.0);
+        let anchored = |tick, image| RealAnchor {
+            tick: TickIndex(tick),
+            sim: clock_of(tick).start,
+            real: at(image),
+            speed: SimSpeed::NORMAL,
+        };
+        let take = |state: &mut ImageState, tick, real, image| {
+            let mut slot = FrameSlot::new(TrackId::MAIN, 1);
+            slot.restart(TickIndex(tick));
+            let mut slot = slot.anchored(real);
+            slot.close_tick(clock_of(tick)).map_err(|_| "a full slot")?;
+            state.take(&slot, at(image));
+            Ok::<_, String>(())
+        };
+        // The first step after the pause follows the real time, or does not (`lockstep`).
+        for first in [Some(anchored(left, resumed)), None] {
+            let mut state = image_box(&sizes, sizes.reserve(0))?;
+            // Two steps extrapolated, given as the copies of the settings give them.
+            let ahead = 2;
+            state.follow_rules(StageRules {
+                mode: InterpolationMode::Extrapolate,
+                extrapolate_max_ticks: ahead,
+                ..state.rules
+            });
+            let inputs = cadence_inputs(sizes.steps, sizes.steps, &state.rules);
+            let choice = state.cadence.choose(&inputs, 0, Nanos(0));
+            assert!(choice.is_ok_and(|choice| choice.mode == InterpolationMode::Extrapolate));
+            for tick in 0..left {
+                take(&mut state, tick, Some(anchored(0, 0)), tick)?;
+                state.show(at(tick)).ok_or("an instant")?;
+            }
+            for image in left..resumed {
+                state.show(at(image)).ok_or("an instant")?;
+            }
+            // Where the image was extrapolated to, held until the steps reach it.
+            let last = clock_of(left - 1);
+            let step_ns = last.end.0 - last.start.0;
+            let held = SimInstant(last.end.0 + u64::from(ahead) * step_ns);
+            take(&mut state, left, first, resumed)?;
+            let shown = state.show(at(resumed)).ok_or("an instant")?.tau;
+            assert_eq!(shown, held, "the image goes back, or on");
+            assert_eq!(state.cadence.mode(), InterpolationMode::Extrapolate);
+            // The delay is still under a step: the image moves again a few steps after.
+            let few = 6;
+            for step in 1..=few {
+                let (tick, image) = (left + step, resumed + step);
+                take(&mut state, tick, Some(anchored(left, resumed)), image)?;
+                let shown = state.show(at(image)).ok_or("an instant")?.tau;
+                assert!(shown >= held, "step {tick}: the image goes back");
+                assert!(step < few || shown > held, "the image stays held");
+            }
+        }
         Ok(())
     }
 

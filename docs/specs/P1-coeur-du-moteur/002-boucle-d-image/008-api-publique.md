@@ -174,7 +174,7 @@ impl OutputCadence { pub fn choice(&self) -> CadenceChoice; }
 impl OutputCadence { pub fn mode(&self) -> InterpolationMode; }   // what the image is drawn in: interpolate during a blend towards a case that shows the last step
 impl OutputCadence { pub fn take_slot(&mut self, slot: &FrameSlot, taken: Nanos); }
 impl OutputCadence { pub fn instant(&mut self, start: Nanos, real: Option<RealAnchor>, newest: SimClock, starved: bool) -> DisplayInstant; }   // real: the anchor of the newest step; none (as_fast_as_possible, lockstep, external): the end of that step, without delay
-impl OutputCadence { pub fn set_extrapolate_max_ticks(&mut self, ticks: u32); }   // what the interpolation of the stage is given too; 0 at first: nothing is shown past the newest step
+impl OutputCadence { pub fn set_extrapolate_max_ticks(&mut self, ticks: u32); pub fn drawn_ahead_ticks(&self) -> u32; }   // 0 at first: nothing is shown past the newest step; the second, after each image, is what the interpolation of the stage is given
 impl OutputCadence { pub fn meter(&self) -> &DelayMeter; pub fn meter_mut(&mut self) -> &mut DelayMeter; pub fn changes(&self) -> u64; }
 impl DelayMeter { pub fn rules(&self) -> DelayRules; pub fn step_ns(&self) -> u64; pub fn set_step(&mut self, step_ns: u64); pub fn record(&mut self, delay_ns: u64); pub fn measured(&self) -> usize; pub fn centile(&self) -> Option<u64>; pub fn target(&self) -> Option<u64>; pub fn image(&mut self, starved: bool) -> Option<u64>; }
 pub struct StageRules { pub delay: DelayRules, pub mode: InterpolationMode, pub lock: CadenceLock, pub tolerance_ppm: u32, pub extrapolate_max_ticks: u32 }

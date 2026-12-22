@@ -21,6 +21,13 @@ const IMAGES_HZ: f64 = 144.0;
 /// Fixed (test): the steps published before one is missing.
 const STEPS: u64 = 16;
 
+/// Fixed (test): the steps past `STEPS` that only an image no longer held shows, more than those
+/// extrapolated when the mode changes.
+const PAST_HELD: u64 = 6;
+
+/// Fixed (test): how many of the shorter steps last as long as one of the others.
+const SHORTER: u64 = 4;
+
 /// Fixed (test): what the computation of a position rounds, in metres.
 const ROUNDING_M: f64 = 1.0e-6;
 
@@ -51,7 +58,6 @@ impl Extrapolating {
             before: (SimInstant(0), 0.0),
         };
         stage.cadence.set_extrapolate_max_ticks(ticks);
-        stage.interpolation.set_extrapolate_max_ticks(ticks);
         let mut start = 0;
         for tick in 0..STEPS {
             start = tick * STEP_NS + TAKEN_NS;
@@ -67,15 +73,33 @@ impl Extrapolating {
 
     /// Takes the step `tick`, played under `real`, in the image that starts at `start`.
     fn step(&mut self, tick: u64, real: Option<RealAnchor>, start: u64) {
+        self.take(step_clock(tick), (tick + 1) as f64, real, start);
+    }
+
+    /// Takes the step of `clock`, played under `real`, whose member is at `at`, in the image that
+    /// starts at `start`.
+    fn take(&mut self, clock: SimClock, at: f64, real: Option<RealAnchor>, start: u64) {
         let mut slot = FrameSlot::new(TrackId::MAIN, 1);
-        slot.restart(TickIndex(tick));
+        slot.restart(clock.tick);
         slot.publication_mut().set_real_anchor(real);
-        (self.newest, self.real) = (step_clock(tick), real);
-        let at = [(tick + 1) as f64, 0.0, 0.0];
-        let record = member_record(0, 0, at, Quat::IDENTITY);
+        (self.newest, self.real) = (clock, real);
+        let record = member_record(0, 0, [at, 0.0, 0.0], Quat::IDENTITY);
         close_step(&mut slot, &mut self.case, self.newest, [record]);
         self.cadence.take_slot(&slot, Nanos(start));
         self.interpolation.apply(&slot);
+    }
+
+    /// Takes the step after the newest one, `length_ns` long and without a real anchor, whose member
+    /// is at `at`, and shows it in the image that starts at `start`.
+    fn follow(&mut self, length_ns: u64, at: f64, start: u64) {
+        let from = self.newest.end;
+        let clock = SimClock {
+            tick: TickIndex(self.newest.tick.0 + 1),
+            start: from,
+            end: SimInstant(from.0 + length_ns),
+        };
+        self.take(clock, at, None, start);
+        self.image(start);
     }
 
     /// Shows the image that starts at `start`: the instant, and where the member is.
@@ -83,6 +107,8 @@ impl Extrapolating {
         let shown = self
             .cadence
             .instant(Nanos(start), self.real, self.newest, false);
+        self.interpolation
+            .set_extrapolate_max_ticks(self.cadence.drawn_ahead_ticks());
         self.interpolation
             .sample(shown, self.cadence.mode(), &mut self.out);
         let member = self.out.iter().next();
@@ -131,7 +157,8 @@ fn an_extrapolated_image_never_goes_back_in_lockstep() {
     }
 }
 
-/// The mode changed while a step is missing: the image is held too, whatever the blend.
+/// The mode changed while a step is missing: the image is held too, whatever the blend, then goes
+/// on with the steps.
 #[test]
 fn an_extrapolated_image_never_goes_back_at_a_change_of_mode() {
     for mode in [InterpolationMode::Latest, InterpolationMode::Interpolate] {
@@ -146,7 +173,41 @@ fn an_extrapolated_image_never_goes_back_at_a_change_of_mode() {
                 stage.image(start);
                 start += STEP_NS;
             }
+            assert!(
+                stage.before.1 > (STEPS + PAST_HELD) as f64,
+                "{mode:?}, blend of {blend}: the image stays held at {:?}",
+                stage.before
+            );
         }
+    }
+}
+
+/// The steps that come while an image is held are shorter than those before (their rate raised, or
+/// steps of a fixed length after longer ones): the image is held where it was all the same, however
+/// many of them that takes, then shows the newest one.
+#[test]
+fn an_extrapolated_image_never_goes_back_when_the_steps_get_shorter() {
+    for ticks in 1..=4 {
+        let (mut stage, mut start) = Extrapolating::starved(ticks, 5);
+        for at in 1..=SHORTER * u64::from(ticks) {
+            let member = STEPS as f64 + at as f64 / SHORTER as f64;
+            stage.follow(STEP_NS / SHORTER, member, start);
+            start += period(IMAGES_HZ);
+        }
+        // Rounded down, the shorter steps end just before the instant held: one more passes it.
+        stage.follow(STEP_NS, STEPS as f64 + f64::from(ticks) + 1.0, start);
+        assert_eq!(stage.before.0, stage.newest.end);
+    }
+}
+
+/// The steps extrapolated lowered while a step is missing: the image stays where it was shown.
+#[test]
+fn an_extrapolated_image_never_goes_back_when_its_bound_is_lowered() {
+    let (mut stage, mut start) = Extrapolating::starved(3, 5);
+    stage.cadence.set_extrapolate_max_ticks(0);
+    for _ in 0..4 {
+        stage.image(start);
+        start += period(IMAGES_HZ);
     }
 }
 

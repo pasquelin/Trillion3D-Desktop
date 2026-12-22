@@ -106,10 +106,10 @@ pub(crate) fn run_pooled(
 }
 
 /// Runs `run` as a task named `name` (`None`: a boxed task): under a zone `task.run` whose
-/// text is the name (§3.17), nothing without instrumentation, and in a window of the probe
-/// of allocation named after it (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 11), closed as it falls, a panic of the
-/// task included. What the zone allocates is the scheduler's, outside every window of the
-/// probe. Inlined: no call through a pointer, and `run` stays on the stack.
+/// text is the name (§3.17), nothing without instrumentation, and in a measure of the probe
+/// of allocation named after it (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 11), ended on a panic of the task too.
+/// What the zone allocates is the scheduler's, outside every measure of the probe.
+/// Inlined: no call through a pointer, and `run` stays on the stack.
 #[inline]
 pub(crate) fn in_task_zone<R>(name: Option<&'static str>, run: impl FnOnce() -> R) -> R {
     let zone = crate::probe::outside(|| {

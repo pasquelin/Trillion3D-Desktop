@@ -31,7 +31,8 @@ static SEEN: Mutex<Vec<ProbedTask>> = Mutex::new(Vec::new());
 /// Gives the probe the measure of the program: `allocation_counter::measure`, whose
 /// `bytes_total` it answers. Whether it was the first: a second is refused, the first stays.
 ///
-/// The measure must run the work it is given: a task it does not run panics.
+/// The measure must run the work it is given: a task it does not run panics. That of
+/// `allocation-counter` nests less than 64 deep on a thread: a task run inside another adds one.
 pub fn install_allocation_probe(measure: ThreadMeasure) -> bool {
     MEASURE.set(measure).is_ok()
 }

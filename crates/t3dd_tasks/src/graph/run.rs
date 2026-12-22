@@ -1404,7 +1404,7 @@ impl<'a> Exec<'a> {
     /// Runs one batch of a parallel node, under the catch of a panic (§3.24), timed when the
     /// run is (`task.node_timing` as the run read it at its start), or one batch in
     /// `task.cost_sample_period`; the time covers the batch alone, not its zone of the
-    /// profiler nor the windows of the probe.
+    /// profiler nor the measures of the probe.
     fn run_batch(&mut self, node: u32, task: &dyn super::spec::FrameTask, start: u32, end: u32) {
         let (Some(place), Some(scratch)) = (self.place, self.scratch) else {
             return;

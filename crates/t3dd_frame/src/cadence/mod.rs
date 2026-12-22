@@ -146,6 +146,7 @@ pub struct OutputCadence {
     steps: TakenSteps,
     shown: Option<Shown>,
     extrapolate_max_ticks: u32,
+    drawn_ahead_ticks: u32,
 }
 
 impl OutputCadence {
@@ -167,14 +168,23 @@ impl OutputCadence {
             steps: TakenSteps::default(),
             shown: None,
             extrapolate_max_ticks: 0,
+            drawn_ahead_ticks: 0,
         })
     }
 
     /// Sets the steps the stage shows past the newest one in `extrapolate`
-    /// (`frame.interpolation.extrapolate_max_ticks`), what its interpolation is given too. None at
-    /// first: a stage whose consumers hold the newest state shows nothing past it.
+    /// (`frame.interpolation.extrapolate_max_ticks`). None at first: a stage whose consumers hold
+    /// the newest state shows nothing past it.
     pub fn set_extrapolate_max_ticks(&mut self, ticks: u32) {
         self.extrapolate_max_ticks = ticks;
+    }
+
+    /// The steps past the newest one the image placed last may be drawn at, what the interpolation
+    /// is given with `mode`: the steps extrapolated, or as many of the length of the newest step as
+    /// reach the instant held, when that step is shorter than those before it or the setting was
+    /// lowered meanwhile.
+    pub fn drawn_ahead_ticks(&self) -> u32 {
+        self.drawn_ahead_ticks
     }
 
     /// The measure of D.
@@ -290,8 +300,9 @@ impl OutputCadence {
         tau: SimInstant,
         drawn: InterpolationMode,
     ) -> (SimInstant, InterpolationMode) {
+        let step_ns = length_ns(newest);
+        self.drawn_ahead_ticks = self.extrapolate_max_ticks;
         let ahead_ns = if drawn == InterpolationMode::Extrapolate {
-            let step_ns = newest.end.0.saturating_sub(newest.start.0);
             step_ns.saturating_mul(u64::from(self.extrapolate_max_ticks))
         } else {
             0
@@ -306,7 +317,12 @@ impl OutputCadence {
             published_to: newest.end,
         });
         match held {
-            Some(before) if before > newest.end => (before, InterpolationMode::Extrapolate),
+            Some(before) if before > newest.end => {
+                let ticks = (before.0 - newest.end.0).div_ceil(step_ns);
+                let ticks = u32::try_from(ticks).unwrap_or(u32::MAX);
+                self.drawn_ahead_ticks = ticks.max(self.extrapolate_max_ticks);
+                (before, InterpolationMode::Extrapolate)
+            }
             Some(before) => (before, drawn),
             None => (tau, drawn),
         }
@@ -433,17 +449,19 @@ const fn interpolating(mode: InterpolationMode) -> InterpolationMode {
     }
 }
 
+/// The length of `step`, in nanoseconds, never 0: what the cadence divides by.
+#[inline]
+fn length_ns(step: SimClock) -> u64 {
+    step.end.0.saturating_sub(step.start.0).max(LEAST_STEP_NS)
+}
+
 /// Where `tau` falls in the steps that end with `newest`, from 0 at the start of the step
 /// that holds it to just under 1 at its end, every step taken of the length of `newest`: the
 /// fraction between the two states that bound the step holding `tau`. 1 at or past the end of
 /// `newest`.
 #[inline]
 fn fraction_in(newest: SimClock, tau: SimInstant) -> f32 {
-    let span = newest
-        .end
-        .0
-        .saturating_sub(newest.start.0)
-        .max(LEAST_STEP_NS);
+    let span = length_ns(newest);
     if tau >= newest.end {
         return 1.0;
     }

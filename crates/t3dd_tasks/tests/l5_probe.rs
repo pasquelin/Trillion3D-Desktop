@@ -14,13 +14,13 @@ use std::sync::Arc;
 
 use t3dd_tasks::{
     Band, Count, FrameTask, GraphSpec, NodeKind, NodeSpec, OrderConstraint, PlanInput, ProbeStatus,
-    Scheduler, SchedulerConfig, TaskContext, TaskFault, TaskKind, TaskPayload, TaskSettings,
-    WorkPlan, install_allocation_probe,
+    RunOutcome, Scheduler, SchedulerConfig, TaskContext, TaskFault, TaskKind, TaskPayload,
+    TaskSettings, WorkPlan, install_allocation_probe,
 };
 
 use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
-use l5_graphs::{install, participant, run_once, slot};
+use l5_graphs::{install, participant, run_once, run_to_end, slot};
 use t3dd_base::test_support::TEST_MODULE;
 use t3dd_command::test_support::result_at_once;
 use t3dd_tasks::TaskProbeStatusCommand;
@@ -124,6 +124,23 @@ impl FrameTask for Overlapped {
     }
 }
 
+/// A system that allocates, then panics.
+struct Panicking;
+
+impl FrameTask for Panicking {
+    fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: 1,
+            rows: None,
+        }
+    }
+
+    fn run(&self, _ctx: &TaskContext<'_>, _blocks: Range<u32>) -> Result<(), TaskFault> {
+        drop(std::hint::black_box(vec![1_u8; ASKED]));
+        panic!("the system of the test panics")
+    }
+}
+
 /// A scheduler of `config` without any worker: the calling thread, attached, is the one
 /// participant; the probe counts.
 fn alone(config: SchedulerConfig) -> Arc<Scheduler> {
@@ -171,6 +188,7 @@ fn the_probe_names_the_tasks_that_allocate() {
         a_task_that_allocates_is_named();
         a_task_run_inside_another_is_counted_for_itself();
         an_allocation_of_another_thread_is_not_the_task_s();
+        a_task_that_panics_is_counted_and_ends_its_measure();
     });
 }
 
@@ -276,4 +294,33 @@ fn an_allocation_of_another_thread_is_not_the_task_s() {
         "the allocation of another thread is counted for the task: {:?}",
         status.tasks
     );
+}
+
+/// The measure of a task that panics ends with it: the task is named, and the one run after it on
+/// the same thread is not.
+fn a_task_that_panics_is_counted_and_ends_its_measure() {
+    let scheduler = alone(test_config());
+    let system =
+        |name, task: Box<dyn FrameTask>| NodeSpec::new(name, TEST_MODULE, NodeKind::Parallel(task));
+    let mut me = participant(&scheduler);
+    let slot = slot(&scheduler);
+    let panicking = system("test.panics", Box::new(Panicking));
+    install(
+        &scheduler,
+        slot,
+        GraphSpec::new("test.panic", vec![panicking]),
+    );
+    assert_ne!(run_to_end(&mut me, slot), RunOutcome::Done);
+    let quiet = system("test.after_panic", Box::new(System { allocates: false }));
+    install(&scheduler, slot, GraphSpec::new("test.after", vec![quiet]));
+    run_once(&mut me, slot);
+    drop(me);
+    let status = probe_status(&scheduler);
+    let bytes_of = |name: &str| {
+        let mut tasks = status.tasks.iter();
+        tasks.find(|task| task.task == name).map(|task| task.bytes)
+    };
+    let asked = u64::try_from(ASKED).unwrap_or(u64::MAX);
+    assert!(bytes_of("test.panics").is_some_and(|bytes| bytes >= asked));
+    assert_eq!(bytes_of("test.after_panic"), None);
 }
