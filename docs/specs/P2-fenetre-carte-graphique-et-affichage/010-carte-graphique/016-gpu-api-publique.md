@@ -458,8 +458,9 @@ s'enregistrait quand même, la carte sautait ses commandes, et la fenêtre montr
 
 - **L'appel.** `GpuDevice::hold_image_region(region) -> bool`, sur le fil de l'image, juste après `claim_image_cases`.
   Il ouvre la région si la carte a atteint son sceau, puis la marque prise. Il n'attend pas et n'alloue pas.
-- **Le refus.** `false` : la carte lit encore la région, sa fin n'est pas prouvée, ou l'anneau change à cet instant.
-  L'appel demande le service. L'appelant n'enregistre rien et perd l'image.
+- **Le refus.** `false` : la carte lit encore la région, sa fin n'est pas prouvée, le point de service l'ouvre ou
+  l'anneau change à cet instant, ou la réalisation refuse de l'ouvrir. L'appel demande le service. L'appelant
+  n'enregistre rien et perd l'image. Une région qui n'est pas d'une image rend `false` sans demander le service.
 - **Une seule ouverture.** L'image et le point de service peuvent venir ensemble. Un échange atomique donne la région à
   un seul (état « en ouverture »). Sans lui, le second remettrait à zéro la position d'une région déjà écrite.
 - **La course perdue.** Une image qui arrive pendant l'ouverture par le point de service est refusée. Le point de
@@ -482,10 +483,10 @@ passait, mais dans la région d'une autre image.
   la barrière de cette image est atteinte (<https://learn.microsoft.com/en-us/windows/win32/direct3d12/fence-based-resource-management>).
   L'anneau fait de même : une région par image, rendue par la fin prouvée sur la carte.
 - **Écarté : récrire l'en-tête** de la bande à chaque emploi. La bande gardée est partagée et ne change plus.
-- **La forme native.** Une bande gardée qui pousse des données n'a pas de forme native : la couche refuse sa tranche
-  (`HandleTable::of_native_form`), et la bande s'encode à chaque image. Sa tranche serait dans une région qui rouvre pour
-  une autre image, alors que la forme part encore. Une réalisation qui garde ces formes demandera d'abord une plage durable
-  pour ces données (§3.10). Metal n'en fait aucune aujourd'hui.
+- **La forme native.** Le §3.10 la promet à toute bande gardée, ses données poussées copiées une fois dans une plage
+  durable. Cette promesse reste due : la copie manque encore (issue 214). D'ici là, la couche refuse la tranche d'une
+  forme native (`HandleTable::of_native_form`), et une bande gardée qui pousse des données s'encode à chaque image. Sa
+  tranche serait dans une région qui rouvre pour une autre image, alors que la forme part encore.
 
 #### G6 : l'empreinte mémoire d'une ressource
 

@@ -941,7 +941,8 @@ impl UploadRing {
             }
         }
         // Relaxed: one raised by an image that opens its region at this moment is read here, at the
-        // next service point, or consumed with a growth held; the next refusal asks again.
+        // next service point, or consumed with a growth held or a change of the ring; the next
+        // refusal asks again.
         Some(self.wanted.load(Ordering::Relaxed))
     }
 
@@ -1259,8 +1260,10 @@ impl GpuDevice {
     /// uploads and its pushed data are taken from it: the region open already, else opened here, once
     /// the card reached the end of the image that held it before. An image never depends on a service
     /// point that ran between that end and its recording. `false`, and the service of the module asked:
-    /// the card still reads the region, its end is not proved, or the ring changes at this very moment;
-    /// the image is not to be recorded, its commands that take from the region would all be skipped.
+    /// the card still reads the region, its end is not proved, the service point opens it or the ring
+    /// changes at this very moment, or the realization refused to open it; the image is not to be
+    /// recorded, its commands that take from the region would all be skipped. `false` too for a region
+    /// that is not one of an image, the service not asked.
     /// By the thread of the image, once its cases are claimed: two loads for a region it holds already;
     /// else what [`GpuDevice::begin_upload_region`] costs; no wait, no allocation, no lock.
     pub fn hold_image_region(&self, region: u32) -> bool {

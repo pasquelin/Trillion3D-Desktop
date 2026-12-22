@@ -159,7 +159,7 @@ in flight, then the background regions. `gpu.memory.status` says its state under
 
 A tape kept from an earlier image is encoded again by the images after it. Its pushed data go in the
 region of the image that encodes it, never in the one that recorded it. Such a tape has no native form:
-it is encoded at each image.
+it is encoded at each image, until its data have a lasting copy.
 
 One view names one region. So a region never passes `upload.view_bytes`: a larger one asked by
 `gpu.upload.bytes_per_image`, or wanted by a growth, is brought to that bound, and the journal
@@ -180,7 +180,8 @@ can be refused whole, before it records (`gpu.usage_mismatch`); the next one goe
 
 An image opens its own region when no service point did it since the card ended the image that held it:
 call `hold_image_region(region)` after `claim_image_cases(region)`, before you record. It never waits.
-When it gives `false`, the card still reads the region: do not record the image, keep the last one shown.
+When it gives `false`, the region is not open for the image, most often because the card still reads it:
+do not record the image, keep the last one shown.
 
 A node of the card that panics, at the encoding or at the submission, loses its image alone. The run
 of the image fails with `gpu.node_panicked`, the journal gives the text of the panic, the region of the

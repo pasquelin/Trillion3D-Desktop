@@ -176,9 +176,9 @@ impl PassRegion {
         }
     }
 
-    /// The index of its region: the one the encoding of pushed data takes its slice from (spec
-    /// `331-carte-graphique-metal-dessin-et-calcul` point 9); outside every ring for a pass without
-    /// one.
+    /// The index of its region; outside every ring for a pass without one. The encoding of pushed data
+    /// takes its slice there for a tape of a lease, and in the region of the image that encodes it for
+    /// a tape of an image (spec `331-carte-graphique-metal-dessin-et-calcul` point 9).
     pub const fn index(self) -> u32 {
         self.index
     }
