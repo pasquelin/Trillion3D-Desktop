@@ -1547,7 +1547,7 @@ impl MetalDevice {
         let too_many = GpuError::InvalidDescription {
             reason: "a declared entry beyond the places of its queue",
         };
-        for (pass, uses, cuts) in declared.each_pass() {
+        for (pass, uses, cuts, _) in declared.each_pass() {
             if out.passes.len() == out.passes.capacity()
                 || out.accesses.len() + uses.len() > out.accesses.capacity()
                 || out.cuts.len() + cuts.len() > out.cuts.capacity()
