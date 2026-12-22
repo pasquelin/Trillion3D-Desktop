@@ -63,6 +63,14 @@ pub struct DepthStencilDesc {
 }
 
 impl DepthStencilDesc {
+    /// Fixed (format): the state an encoder of Metal has before any is posed, that of the defaults
+    /// of `MTLDepthStencilDescriptor`: every fragment passes, nothing is written.
+    pub(crate) const NO_DEPTH: Self = Self {
+        compare: CompareOp::Always,
+        write: false,
+        stencil: None,
+    };
+
     /// Whether the state reads or writes a target of depth: a pass without one refuses it.
     pub(crate) fn uses_depth(&self) -> bool {
         self.write || self.compare != CompareOp::Always
@@ -78,7 +86,7 @@ pub(crate) struct DepthStencilObject {
 }
 
 /// Makes the native state of `desc`. Off the image.
-fn new_state(
+pub(crate) fn new_state(
     device: &ProtocolObject<dyn MTLDevice>,
     desc: &DepthStencilDesc,
 ) -> Result<Retained<ProtocolObject<dyn MTLDepthStencilState>>, BridgeError> {

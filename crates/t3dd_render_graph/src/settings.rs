@@ -1,4 +1,5 @@
-//! The settings `render_graph.*` of the lots `graphe-L1` and `graphe-compilation-de-fond`
+//! The settings `render_graph.*` of the lots `graphe-L1`, `graphe-compilation-de-fond` and
+//! `graphe-sortie`
 //! (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/006-surface-de-commande.md` §9, amendment 3 point 9): each declared once with its default,
 //! its bounds, its sources and when it takes effect.
 
@@ -238,8 +239,8 @@ pub struct RenderGraphStatsSettings {
               sources = "project, platform, user, session", writer = author)]
     pub history_ms: u32,
 
-    /// The images whose times of the processor each output keeps, a ring made with the image of
-    /// its form.
+    /// The fewest images whose times of the processor each output keeps, a ring made with the
+    /// image of its form: more when `history_ms` covers more at the period of the fastest output.
     #[reflect(range(1..=4_096), unit = "count(images)")]
     #[setting(default = 256, machine = none,
               origin = "reasoning: two seconds of images at 120 Hz, the window of history_ms at its default",
@@ -310,6 +311,20 @@ pub struct RenderGraphCompileSettings {
     pub retry_after_ms: u32,
 }
 
+/// The settings `render_graph.trial.*` (R5.6).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "render_graph.trial_settings", version = 1, default)]
+#[settings(domain = "render_graph.trial", group = none)]
+pub struct RenderGraphTrialSettings {
+    /// The images a new graph loses in a row, by a fault of its passes, before the graph proved
+    /// before it draws again; a graph proved that loses as many fails its output.
+    #[reflect(range(1..=60), unit = "count(images)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: one loss may come from a list full once, two in a row come from the graph; at 60 Hz the window stays still for two periods",
+              sources = "project, platform, user, session", writer = author)]
+    pub lost_images: u32,
+}
+
 /// Declares, from one list of the sets of the module, each written once: the list of their
 /// declarations, the values the module holds (one field per set), the reading of them at the
 /// preparation, and the writing of one changed.
@@ -375,6 +390,8 @@ setting_sets! {
     neutral: RenderGraphNeutralSettings,
     /// `render_graph.compile.*`.
     compile: RenderGraphCompileSettings,
+    /// `render_graph.trial.*`.
+    trial: RenderGraphTrialSettings,
 }
 
 impl RenderGraphSettings {
@@ -420,6 +437,8 @@ impl RenderGraphSettings {
             .0,
             neutral_buffer_bytes: u64::from(self.neutral.buffer_bytes),
             timing_images: self.stats.history_images,
+            history_ns: t3dd_base::NanoDuration::from_millis(u64::from(self.stats.history_ms)).0,
+            trial_lost_images: self.trial.lost_images,
             retry_after_ns: t3dd_base::NanoDuration::from_millis(u64::from(
                 self.compile.retry_after_ms,
             ))

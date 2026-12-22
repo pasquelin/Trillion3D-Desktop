@@ -313,6 +313,9 @@ mod set {
         pub(crate) bytes: u64,
         /// The hash of the content of the file.
         pub(crate) hash: String,
+        /// The pixels of an output of half floats a channel of which was bounded between 0 and 1,
+        /// as `gpu.texture.export` counts them; 0 for the other formats.
+        pub(crate) clamped: u64,
     }
 
     /// Write the last image a surface presented into a PNG file: the capture of an image.
@@ -347,6 +350,7 @@ mod set {
             height,
             bytes,
             hash,
+            clamped,
         } = export_png(device, output, (0, 0), &path, ctx)?;
         *result = SurfaceExported {
             path,
@@ -354,6 +358,7 @@ mod set {
             height,
             bytes,
             hash,
+            clamped,
         };
         Ok(JobStep::Done)
     }
@@ -463,7 +468,7 @@ mod tests {
         let read = last_output(&device, &first_handle);
         assert_eq!(read.as_ref().ok(), Some(&one));
         let file = texture_png(&device, one, (0, 0), deadline_of(&device));
-        assert!(file.is_ok_and(|(bytes, extent)| !bytes.is_empty() && extent == [4, 4]));
+        assert!(file.is_ok_and(|(bytes, extent, _)| !bytes.is_empty() && extent == [4, 4]));
         // A surface given back, then its record taken again by a surface that presented: the
         // old handle is refused, never read as the new one.
         drop(first);

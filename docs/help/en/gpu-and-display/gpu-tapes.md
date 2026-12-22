@@ -74,6 +74,32 @@ native queues, while the logical queues have none (for example `compute` folded 
 way, counted apart by `encode.folded_wait_cycles`, and said once in the journal. Waiting on the
 other queue instead (`copy` waiting for `compute`) passes on every machine.
 
+## A block a shader reads in place
+
+`PassRecorder::upload` sends a block through the upload ring and gives its range. A copy names that
+range. A shader reads the block in place, with no copy, by its **span**:
+
+1. Call `upload_span(&range)` in a pass of the same region. It gives an `UploadSpan`: `index`, the
+   case of a view in the resource table, and `offset`, in bytes, in that view.
+2. Push both numbers to the shader with `push_data`.
+3. In the shader, read the resource of the case `index`, `offset` bytes after its start.
+
+No cut is needed: the processor writes before the submission, and the card only reads. A block written
+again before the submission is read with its last value. Use a span for a small block, such as a
+camera. Copy a large block to memory of the card when that memory is separate: a shader reads the ring
+through the bus there.
+
+| Refusal | When |
+|---------|------|
+| `gpu.not_resident_yet` | no service point wrote the views of the ring yet, just after the opening |
+| `gpu.usage_mismatch` | the range is not one of the ring, or the pass has no region |
+| `gpu.out_of_bounds` | the range is in another region than the one of the pass |
+
+Nothing is recorded then. Give the error back from the code of the pass.
+
+A tape that took a span is never kept (`gpu.kept_tape_names_upload_ring`): its region holds other bytes
+at the next image.
+
 ## Settings of the kept tapes
 
 A tape kept from one image to the next gets a native form, made at a service point of the module,

@@ -167,6 +167,15 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   terminal.
 - Les bancs vivent dans `bench/`, chacun avec sa fiche (`docs/regles/gabarits/banc.md`).
 - Un correctif de bug arrive avec le test qui l'aurait attrapé.
+- **Choix du mainteneur (2026-12-20) : la qualité des essais, pas leur nombre.** Un essai mort, en
+  double ou qui ne prouve rien est retiré ; un essai lent est rendu plus rapide à preuve égale.
+  - Une crate a un seul programme d'essais d'intégration (`tests/main.rs` et ses modules). Seul
+    reste à part un essai qui a besoin de son propre processus : compteur d'allocations global,
+    horloge posée une fois, signaux. Son commentaire dit pourquoi.
+  - Les essais de concurrence `loom` se compilent optimisés, par un réglage de profil de la crate.
+  - Une mesure de durée n'est pas un essai : elle vit dans `bench/`, avec sa fiche.
+  - Un essai qui joue du temps l'avance par une horloge simulée, jamais par une attente réelle,
+    sauf quand le temps réel est ce qu'il prouve.
 - **Les aides d'essai partagées entre crates** (décision du conducteur du 2026-12-06, versée par
   `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` [`010-commandes-api-publique.md` §4](../specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md), `ordonnanceur.md` amendement `040-l-audit-du-code-de-t3dd-tasks-et-de-t3dd-topology`, `001-socle-du-moteur-et-reglages/208-reglages-decision-029-validation.md` et
   `workspace.md` amendement [`032-audit-des-macros-et-des-aides-d-outillage`](../specs/P1-coeur-du-moteur/008-modules-et-compilation/amendements/032-audit-des-macros-et-des-aides-d-outillage.md)). Une aide d'essai qu'emploient les essais d'autres crates (ce qui

@@ -8,10 +8,7 @@
 | 233 | [Boucle d'image : réveil à l'instant juste](P1-coeur-du-moteur/381-boucle-d-image-reveil-precis) |
 | 234 | [Shaders : banc chaîne vers Metal](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) |
 | 235 | [Shaders : Slang compilés pour Metal](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) |
-| 402 | [Boucle d'image : remplacement du graphe de sortie](P3-rendu-3d-editeur-et-personnages/400-boucle-d-image-remplacement-du-graphe-de-sortie) |
 | 236 | [Graphe de rendu : sortie](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) |
-| 412 | [Carte graphique : besoins du rendu 3D](P2-fenetre-carte-graphique-et-affichage/410-carte-graphique-besoins-du-rendu-3d) |
-| 413 | [Carte graphique : empreinte mémoire](P2-fenetre-carte-graphique-et-affichage/411-carte-graphique-empreinte-memoire) |
 | 403 | [Affichage : consommateurs à la tête de l'image](P3-rendu-3d-editeur-et-personnages/401-affichage-consommateurs-a-la-tete-de-l-image) |
 | 237 | [Affichage : passe finale en SDR](P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr) |
 | 238 | [Rendu : première image 3D](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) |

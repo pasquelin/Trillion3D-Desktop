@@ -650,6 +650,10 @@ pub(crate) struct UploadResult {
     pub(crate) background_ready: u32,
     /// The leases refused since the opening because no background region was ready.
     pub(crate) background_refused: u64,
+    /// Whether a shader may read it: the views of its regions are written.
+    pub(crate) readable: bool,
+    /// The most bytes one view of the card names, which bounds a region.
+    pub(crate) view_bytes: u64,
 }
 
 /// The rings of reading back, as `gpu.memory.status` says them.
@@ -977,6 +981,8 @@ pub(crate) fn memory_status_of(
             growth_held: ring.growth_held(),
             background_ready: ring.background_ready(),
             background_refused: ring.background_refused(),
+            readable: ring.is_readable(),
+            view_bytes: ring.view_bytes(),
         },
         readback: ReadbackResult {
             rings_releasing: t3dd_base::saturated_u32(device.rings_releasing()),

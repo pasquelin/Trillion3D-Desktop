@@ -55,6 +55,55 @@ range of a buffer read (the bytes of the neutral buffer, `render_graph.neutral.b
 256 by default). A pass that writes it, or copies
 from it, is skipped: a copy is never given a neutral object. No image is lost for it.
 
+### An image its owner changes at any time
+
+The image of a window is made again when the window changes size; the image shown in it may be
+another one at each frame. Import such an image as *current*: its owner keeps a `TextureCell`, the
+contribution declares a clone of it, and each frame reads the cell once.
+
+```rust
+let output = TextureCell::new(FirstEntry::WithoutContent);
+let import = ImportedTexture::Current(output.clone());
+let window = builder.import_texture(name("window"), import, Use::CopySource, Use::CopySource);
+// Later, from any thread, one writer at a time:
+output.publish(Some(CurrentTexture { texture, extent, format }));
+```
+
+- Publishing another image compiles nothing and replaces no graph; the next frame uses it.
+  Publishing the same image again says that its content changed: the passes that touch it record
+  again.
+- A pass copies a current image, or draws into it as a colour target. A shader cannot read it: the
+  compilation is refused with `render_graph.current_import_use`.
+- `FirstEntry::WithoutContent` is for an image its owner has just made; `FirstEntry::AsDeclared`
+  for one already in the state the import enters with.
+- In the code of a pass, `ctx.texture(token)` gives the image and `ctx.current(token)` its size
+  and its format too.
+- An empty cell (`publish(None)`) skips the passes that touch it. An *optional* pass can say it
+  itself: `PassRecord::due` receives the current images of the frame and answers whether there is
+  something to do.
+
+### An image block a shader reads
+
+An image block is a small block of data of one image, the camera for one, declared with
+`image_block(name, bytes)`. In the code of a pass, `ctx.image_block(id)` gives its address:
+
+- `shader`, an `UploadSpan`: push its `index` and its `offset` to the shader, which reads the block in
+  place, with no copy;
+- `region` and `offset`: the place of the block in the upload ring, for the node that writes it before
+  the submission.
+
+A pass that reads a block is recorded at each image: its tape is not kept. When no shader can read the
+upload ring yet, just after the opening of the device, the image is lost, and the next one goes. When
+the card refuses the block of one pass, `ctx.image_block` gives nothing, and the pass is skipped with its
+group and counted, whatever its code gives back.
+
+### The nodes of the owner of an output
+
+The owner of an output (the module `present` for a window) places its own nodes around the graph
+with `OutputHooks`. Each hook receives the `OutputImage` of the graph: `block_slot` and
+`block_address` give the camera block to rewrite before the submission; `content_slot` and
+`holds_content` say whether an imported image holds its content once the frame ran.
+
 A pass that works on many items (`splittable(items)`) is cut into units recorded in parallel:
 as many as its recorded weight asks, at most as many as its items and the cores of the machine.
 `render_graph.record.split = false` keeps every pass in one unit.
@@ -66,8 +115,21 @@ runs.
 ## Memory over time
 
 A window made smaller keeps the capacity of its graph for `render_graph.extent.shrink_after_ms`,
-then a smaller graph gives the memory back. The working memory of a graphics card that no window
+then a smaller graph gives the memory back. A graph whose images and buffers do not follow the
+size of the window is never compiled again for a size; its capacity is shown as the largest
+number. The working memory of a graphics card that no window
 needs any more is given back after `render_graph.memory.release_after_ms`.
+
+The size of each working image and buffer is read from the graphics card of the window, when the
+graph is compiled: each API adds its own bytes and alignment to the texels. `render_graph.status`
+shows the result in `arena_bytes`. When the sum passes the budget of the card, the compilation is
+refused with `render_graph.memory_over_budget`. When the card refuses the description of a resource
+(a side of zero, too large, a format it does not take), it is refused with
+`render_graph.footprint_refused`, which names the resource and gives the code of the card. When the
+card is ending, the code is `render_graph.device_ended`. The graph in place stays in every case.
+
+A working image that no shader reads or writes (a depth that is only tested) has no index of its
+own: its token gives the index of the neutral image.
 
 ## Compiling in the background
 
@@ -114,6 +176,36 @@ their graph, posted again), and the time of the last one (`last_compile_us`). Th
 `render_graph.compile` in `module.background.list`; to stop it, give its ticket to
 `module.background.cancel`: the graph in place stays until the shape changes again.
 
+## A new graph is tried first
+
+A new graph replaces the one in place between two frames, and is *on trial* until its first frame
+leaves. The graph before it keeps its memory until then.
+
+- When the new graph loses `render_graph.trial.lost_images` frames in a row (2 by default) by a
+  fault of its passes, the graph before draws again. The window keeps its last image meanwhile.
+  The event `render_graph.form_rejected` says it, and `render_graph.status` shows the code
+  `render_graph.form_rejected`.
+- A rejected graph is not compiled again by itself: deposit a contribution, or change the shape
+  of the output.
+- A frame lost for a passing reason (the card had no room for it, an image replaced during the
+  frame) does not count.
+- A frame the card did not run whole (an image or a buffer destroyed after the frame was recorded)
+  neither proves the new graph nor counts against it. The window shows it without the skipped
+  commands, and the next frame records everything again.
+- `render_graph.memory.trim` gives back the graph kept behind the one on trial: should the new
+  one fail, the output fails.
+
+`render_graph.status` says, for each output, its `trial` (`none`, `waiting`, `on_trial`, `proved`),
+`lost_images` and `forms_held`: one graph at rest, four at most. `render_graph.stats.read` counts
+the graphs rejected (`forms_rejected`).
+
+The owner of the output drives the exchange: `take_ready_graph` gives it the new graph,
+`graph_in_force` or `graph_refused` says what became of it, `form_proved` that a frame of it left,
+and `graph_before` asks for the graph before: it gives that graph, or says that there is none
+(`NoFormBefore`: the output fails), that the new graph was rejected already (`AlreadyRejected`), or
+that the number is not the one of the graph on trial (`NotOnTrial`). `outcome_handle` gives how the last frame ended and
+`gives_up` whether to go back.
+
 ## During a loading
 
 The module holds the window of loading of the engine (see *Holding the window of loading* in
@@ -149,6 +241,7 @@ names the pass. Raise `gpu.validate.declared_per_pass`, or declare fewer resourc
 |-------|------|
 | `render_graph.compiled` | a new graph of an output is ready |
 | `render_graph.compile_failed` | a compilation was refused; the graph in place stays |
+| `render_graph.form_rejected` | a new graph lost its frames and was given up: the frames lost, and 1 when the graph before draws again |
 | `render_graph.pass_skipped` | passes were skipped, or at fault, since the last service: two counts |
 | `render_graph.import_lost` | an imported image or buffer lost its producer; a neutral image or buffer, all zeros, is read instead, and a pass that writes it or copies from it is skipped |
 | `render_graph.pass_state_changed` | an optional pass was switched on or off |
@@ -158,7 +251,7 @@ names the pass. Raise `gpu.validate.declared_per_pass`, or declare fewer resourc
 
 | Command | What it does |
 |---------|--------------|
-| `render_graph.status` | each graphics card and its working memory; each output with its `shape_key`, extent, capacity, last refused compilation (its code, pass and resource), counts and compilation in the background; what is blocked, and what it waits for |
+| `render_graph.status` | each graphics card and its working memory; each output with its `shape_key`, extent, capacity, last refused compilation (its code, pass and resource), trial of a new graph, counts and compilation in the background; what is blocked, and what it waits for |
 | `render_graph.output.list` | the outputs: identifier, name, graphics card, contributions, passes, capacity, `shape_key` (what shapes the graph, which changes only when the graph is compiled again) |
 | `render_graph.graph.get` | the compiled graph of an output; `detail` says how much: `summary` (its counts and memory, the default), `passes` (its passes in order, their units), `full` (their uses, the synchronizations of each boundary, the resources) |
 | `render_graph.graph.check` | replays the graph against the strictest model of the graphics APIs |
@@ -177,6 +270,9 @@ A setting that changes the shape of the graphs (`order`, `alias.mode`, `cuts.mod
 `arena.scope`, `memory.warn_permille`, `limits.*`, `timing.per_pass`) compiles them again; the
 others (`kept.enabled`, `skip_unchanged`, `record.split`) are read by the next image, without a
 compilation.
+
+The times `render_graph.timing.read` gives cover `render_graph.stats.history_ms` at the refresh
+period of the fastest output, and never fewer images than `render_graph.stats.history_images`.
 
 The settings `render_graph.*` are listed with their defaults by `setting.list`. They enter the
 Settings window of the editor once the editor's engine runs the render graph (with the output of

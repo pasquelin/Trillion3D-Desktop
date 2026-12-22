@@ -112,6 +112,9 @@ pub struct FrameSettings {
     pub hidden_after_periods: u32,
     /// `frame.output.names_limit`: the new names of stages put in the table of names at most.
     pub output_names_limit: u32,
+    /// `frame.output.graph_retry_ms`: how long after a graph of a stage put off its exchange is
+    /// tried again at the latest.
+    pub output_graph_retry_ms: u32,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,
     /// `frame.wait.precision_window`: the wakes over which the
@@ -389,6 +392,7 @@ impl FrameSettings {
             hidden_after_ms: sets.output.hidden_after_ms,
             hidden_after_periods: sets.output.hidden_after_periods,
             output_names_limit: sets.output.names_limit,
+            output_graph_retry_ms: sets.output.graph_retry_ms,
             pacing_markers: sets.pacing.markers,
             wait_precision_window: wide_count(sets.wait.precision_window),
             wait_helper_slice_ms: sets.wait.helper_slice_ms,
@@ -508,6 +512,11 @@ impl FrameSettings {
             self.output_names_limit,
             &FrameOutputSettings::NAMES_LIMIT_RANGE,
         )?;
+        within(
+            FrameOutputSettings::GRAPH_RETRY_MS,
+            self.output_graph_retry_ms,
+            &FrameOutputSettings::GRAPH_RETRY_MS_RANGE,
+        )?;
         count_within(
             FrameWaitSettings::PRECISION_WINDOW,
             self.wait_precision_window,
@@ -529,6 +538,12 @@ impl FrameSettings {
     /// `frame.wait.play_slice_us`.
     pub fn play_slice(&self) -> t3dd_base::NanoDuration {
         t3dd_base::NanoDuration(u64::from(self.wait_play_slice_us) * t3dd_base::NS_PER_US)
+    }
+
+    /// How long after a graph of a stage put off its exchange is tried again at the latest, from
+    /// `frame.output.graph_retry_ms`.
+    pub(crate) fn output_graph_retry(&self) -> t3dd_base::NanoDuration {
+        t3dd_base::NanoDuration::from_millis(u64::from(self.output_graph_retry_ms))
     }
 
     /// The longest sleep of a helper of the wait, from `frame.wait.helper_slice_ms`.

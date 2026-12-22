@@ -1,9 +1,10 @@
 //! The compilation of a form in a work of the background (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/002-architecture.md` §3.7,
 //! amendment 3): the module posts it at its point of service with a copy of the declarations of
-//! the output and what the compilation reads (`CompileInput`, the frozen source of the footprints),
+//! the output and what the compilation reads (`CompileInput`, the source of the footprints on the device of the output),
 //! the scheduler plays it off every image and off the service lot, and its end comes back at node
 //! S3, where the module makes the objects of the form, binds it and makes the graph of its image.
-//! The work is a pure function of what it holds: it touches neither the world nor the card.
+//! The work touches neither the world nor an object of the card: it asks the device the size of
+//! each resource, its gate held for the time of a question only, never of the compilation.
 
 use std::sync::Arc;
 
@@ -46,7 +47,8 @@ impl core::fmt::Debug for CompileWork {
 /// What the module gives a compilation at its post, read at its point of service.
 pub(crate) struct CompileOrder {
     pub(crate) input: CompileInput,
-    pub(crate) footprints: Arc<dyn FootprintSource + Send + Sync>,
+    /// Its own source, on the device of its output.
+    pub(crate) footprints: Box<dyn FootprintSource + Send + Sync>,
     pub(crate) words: [u64; SHAPE_WORDS],
     pub(crate) capacity: [u32; t3dd_gpu::EXTENT_AXES],
     pub(crate) scope: ArenaScope,
@@ -339,6 +341,7 @@ mod tests {
 
     use super::{CompileEnd, CompileOrder, CompileWork};
     use crate::compile::{CompileInput, Footprint, FootprintSource};
+    use crate::error::RenderGraphError;
     use crate::graphs::SHAPE_WORDS;
     use crate::policy::ArenaScope;
 
@@ -346,9 +349,12 @@ mod tests {
     struct Counted(Arc<AtomicU32>);
 
     impl FootprintSource for Counted {
-        fn footprint(&self, _shape: &crate::compile::ResourceShape) -> Footprint {
+        fn footprint(
+            &self,
+            _shape: &crate::compile::ResourceShape,
+        ) -> Result<Footprint, RenderGraphError> {
             self.0.fetch_add(1, Ordering::AcqRel);
-            Footprint { bytes: 1, align: 1 }
+            Ok(Footprint { bytes: 1, align: 1 })
         }
     }
 
@@ -394,7 +400,7 @@ mod tests {
                     capacity: [16, 16],
                     ..crate::image_tests::small_input(t3dd_gpu::ApiFamily::Vulkan)
                 },
-                footprints: Arc::new(Counted(Arc::clone(calls))),
+                footprints: Box::new(Counted(Arc::clone(calls))),
                 words: [0; SHAPE_WORDS],
                 capacity: [16, 16],
                 scope: ArenaScope::Device,

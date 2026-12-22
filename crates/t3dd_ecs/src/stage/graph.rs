@@ -356,6 +356,22 @@ impl GraphSystems {
         })
     }
 
+    /// The system `name` is switched off (`on` false) or on again: off, none of its deadlines is
+    /// one the world waits for (`World::next_deadline`, `World::next_deadlines`); on again, the
+    /// deadline it asked before counts as it was, due at once when its step has passed. It does
+    /// not stop the system: its node does, in the scheduler. Every pass of the system; nothing for
+    /// a name the graph does not place, or a system that asks no deadline. Out of a step, or at
+    /// its first node. One walk of the systems; nothing allocated.
+    pub fn switch_deadline(&self, name: &str, on: bool) {
+        for entry in &self.entries {
+            if let Some(cell) = &entry.deadline
+                && entry.name() == name
+            {
+                cell.set_off(!on);
+            }
+        }
+    }
+
     /// The readers of events of every node.
     fn readers(&self) -> impl Iterator<Item = &ReaderRequest> {
         self.entries.iter().flat_map(|entry| entry.readers.iter())

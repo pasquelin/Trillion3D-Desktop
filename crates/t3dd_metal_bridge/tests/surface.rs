@@ -181,7 +181,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 55] = [
+    const TESTS: [Test<Body>; 56] = [
         Test {
             name: "a_child_run_again_ends_with_its_parent",
             allocation: false,
@@ -261,6 +261,11 @@ mod apple {
             name: "layer_resize_closes_its_transaction",
             allocation: false,
             body: layer_resize_closes_its_transaction,
+        },
+        Test {
+            name: "a_layer_never_presents_in_a_transaction",
+            allocation: false,
+            body: a_layer_never_presents_in_a_transaction,
         },
         Test {
             name: "layer_scale_follows_its_pixels",
@@ -2991,6 +2996,29 @@ mod apple {
             "no animation on the layer resized"
         )?;
         transaction_closed("the transaction of the resize is closed")?;
+        Ok(None)
+    }
+
+    /// `a_layer_never_presents_in_a_transaction` (§3.20): a layer made, then set by `configure`,
+    /// then resized, presents apart from the transactions of Core Animation
+    /// (`presentsWithTransaction` off, the default of the system): an image never waits for the
+    /// commit of one. What it does not hold: what the compositor does with an image on a screen.
+    /// Fault seen failing: the property set by the settings of the layer. On each path.
+    fn a_layer_never_presents_in_a_transaction(main: MainThreadMarker) -> Ran {
+        each_path(main, presents_apart_on)
+    }
+
+    fn presents_apart_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
+        };
+        let layer = layer_of(&made.parent)?;
+        check!(!layer.presentsWithTransaction(), "apart once made")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        must(surface.configure(&WIDE_LAYER), "another format")?;
+        check!(!layer.presentsWithTransaction(), "apart once set")?;
+        must(surface.resize_layer(LARGER, main), "the layer resized")?;
+        check!(!layer.presentsWithTransaction(), "apart once resized")?;
         Ok(None)
     }
 
