@@ -133,17 +133,18 @@ float3 wide(float3 color)
         float3(0.0));
 }
 
-// `signal` moved by half a step of `steps` at most, by a pattern of the pixel alone: interleaved
-// gradient noise (Jimenez, « Next Generation Post Processing in Call of Duty: Advanced Warfare »,
-// 2014). Exact black and exact white stay.
-float3 dithered(float3 signal, float2 at, float steps)
+// `signal`, the encoding of `light`, moved by half a step of `steps` at most, by a pattern of the pixel
+// alone: interleaved gradient noise (Jimenez, « Next Generation Post Processing in Call of Duty:
+// Advanced Warfare », 2014). Exact black and exact white stay, told by the light: the signal of white
+// comes a rounding under 1.
+float3 dithered(float3 signal, float3 light, float2 at, float steps)
 {
     if ((push.flags & FLAG_DITHER) == 0)
         return signal;
     float2 pixel = floor(at);
     float pattern = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
     float3 moved = signal + (pattern - 0.5) / steps;
-    return select(signal > float3(0.0) && signal < float3(1.0), moved, signal);
+    return select(light > float3(0.0) && light < float3(1.0), moved, signal);
 }
 
 [shader("vertex")]
@@ -168,13 +169,15 @@ float4 final_fragment(float4 position : SV_Position) : SV_Target
     bool neutral = (push.flags & FLAG_NEUTRAL_CURVE) != 0;
     float3 light = (neutral ? neutral_curve(color) : min(color, float3(1.0))) * push.paper_white;
 #if T3DD_AXIS_PROFILE == PROFILE_SDR
-    float3 signal = dithered(srgb_signal(light), position.xy, 255.0);
+    float3 signal = dithered(srgb_signal(light), light, position.xy, 255.0);
 #elif T3DD_AXIS_PROFILE == PROFILE_EXTENDED_LINEAR
     float3 signal = light;
 #elif T3DD_AXIS_PROFILE == PROFILE_HDR10_PQ
-    float3 signal = dithered(pq_signal(wide(light) / 10000.0), position.xy, 1023.0);
+    float3 over_peak = wide(light) / 10000.0;
+    float3 signal = dithered(pq_signal(over_peak), over_peak, position.xy, 1023.0);
 #elif T3DD_AXIS_PROFILE == PROFILE_HLG
-    float3 signal = dithered(hlg_signal(wide(light)), position.xy, 1023.0);
+    float3 scene = wide(light);
+    float3 signal = dithered(hlg_signal(scene), scene, position.xy, 1023.0);
 #else
 #error "T3DD_AXIS_PROFILE is not the rank of a profile"
 #endif
