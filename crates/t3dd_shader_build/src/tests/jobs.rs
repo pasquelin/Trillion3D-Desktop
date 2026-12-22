@@ -651,13 +651,32 @@ impl Served {
         Ok(envelope.job.map_or(0, |job| job.raw().to_word()))
     }
 
+    /// Steps the jobs once, then runs a service lot, which applies the ends of those that ended.
+    fn turn(&mut self) {
+        self.jobs.run_once(&self.registry);
+        self.gate.run_lot(&mut OneResource(()));
+    }
+
     /// Steps the jobs until `done`.
-    fn until(&self, done: &dyn Fn() -> bool) {
+    fn until(&mut self, done: &dyn Fn(&Self) -> bool) {
         let came = until_within(TEST_WAIT_LIMIT, PAUSE, &mut || {
-            self.jobs.run_once(&self.registry);
-            done()
+            self.turn();
+            done(self)
         });
         assert!(came, "the jobs of the commands move");
+    }
+
+    /// Steps the jobs until each ended.
+    fn until_ended(&mut self) {
+        self.until(&|served| served.jobs.held() == 0);
+    }
+
+    /// Cancels the job `job` by its number.
+    fn cancel_job(&mut self, job: u64) -> Outcome {
+        let id = RawHandle::from_word(job).map(JobId::from_raw);
+        let id = id.ok_or("the build has a job")?;
+        self.call(JOB_CANCEL, &format!(r#"{{"id": "{id}"}}"#))?;
+        Ok(())
     }
 
     /// The events heard since the last reading: the rank of the topic, the number of the job.
@@ -673,7 +692,8 @@ impl Served {
 /// Every build of packages that ends without them says it by one event, one refused before its start
 /// too; a check says none, however it ends, stopped by the command of the build or by that of any
 /// job. A build of every API leaves out the one whose tool is silent. Faults: the refusal of a
-/// request left unsaid; the command that stops emitting for whatever runs, and it alone.
+/// request left unsaid; the command that stops emitting for whatever runs, and it alone; a build
+/// cancelled before its first step, its end said by nothing (#132).
 #[test]
 fn a_build_says_its_failure_and_a_check_none() -> Outcome {
     let (root, folder, kept) = place("failure-said", &["hang"])?;
@@ -683,8 +703,16 @@ fn a_build_says_its_failure_and_a_check_none() -> Outcome {
     settings.tools.metal = script(&folder, "no-metal", NO_METAL);
     let mut served = Served::new(root.path(), &kept, settings)?;
     let refused = served.call("shader_build.run", r#"{"apis": ["none"]}"#)?;
-    served.until(&|| served.jobs.held() == 0);
+    served.until_ended();
     assert_eq!(served.events(), [(0, refused)], "refused before its start");
+    for (name, said) in [("shader_build.check", false), ("shader_build.run", true)] {
+        let job = served.call(name, "{}")?;
+        served.cancel_job(job)?;
+        served.until_ended();
+        let expected: &[(usize, u64)] = if said { &[(0, job)] } else { &[] };
+        assert_eq!(served.events(), expected, "`{name}` never stepped");
+    }
+    assert!(lines(&folder, "processes.log").is_empty(), "none compiled");
     let mut hung = 0;
     for (name, said, by_number) in [
         ("shader_build.check", false, false),
@@ -693,20 +721,18 @@ fn a_build_says_its_failure_and_a_check_none() -> Outcome {
         ("shader_build.run", true, true),
     ] {
         let job = served.call(name, "{}")?;
-        served.until(&|| lines(&folder, "processes.log").len() > hung);
+        served.until(&|_| lines(&folder, "processes.log").len() > hung);
         hung = lines(&folder, "processes.log").len();
         // A second one is refused while the first runs, and says it of itself.
         let second = served.call("shader_build.run", "{}")?;
-        served.until(&|| served.jobs.held() == 0);
+        served.until_ended();
         assert_eq!(served.events(), [(0, second)], "refused beside `{name}`");
         if by_number {
-            let id = RawHandle::from_word(job).map(JobId::from_raw);
-            let id = id.ok_or("the build has a job")?;
-            served.call(JOB_CANCEL, &format!(r#"{{"id": "{id}"}}"#))?;
+            served.cancel_job(job)?;
         } else {
             served.call("shader_build.cancel", "{}")?;
         }
-        served.until(&|| served.jobs.held() == 0);
+        served.until_ended();
         let expected: &[(usize, u64)] = if said { &[(0, job)] } else { &[] };
         assert_eq!(served.events(), expected, "`{name}` stopped, {by_number}");
     }
@@ -716,7 +742,7 @@ fn a_build_says_its_failure_and_a_check_none() -> Outcome {
     let job = served.call("shader_build.run", "{}")?;
     let mut said = Vec::new();
     let came = until_within(TEST_WAIT_LIMIT, PAUSE, &mut || {
-        served.jobs.run_once(&served.registry);
+        served.turn();
         said = served.events();
         !said.is_empty()
     });
