@@ -40,6 +40,7 @@ use t3dd_base::{
     MonotonicClock, NO_MODULES, NameKey, NanoDuration, Nanos, TrackId,
 };
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, InvocationId, Registry, Status};
+use t3dd_ecs::query::With;
 use t3dd_ecs::spatial::Placement;
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EntityHandle, Query, ReflectedValues, Resource,
@@ -252,15 +253,12 @@ fn take_path(world: &mut World) -> Result<(), EcsError> {
 /// and no image is drawn for it.
 #[system(module = "first_scene", predicted, after = "first_scene.take_path")]
 fn turn_camera(
-    mut cameras: Query<'_, (&mut Placement, &OnOrbit)>,
+    mut cameras: Query<'_, &mut Placement, With<OnOrbit>>,
     path: ResourceRead<'_, CameraPath>,
     clock: ResourceRead<'_, SimClock>,
 ) -> Result<(), EcsError> {
     let place = path.placement(t3dd_base::seconds_from_nanoseconds(clock.end.0));
-    cameras.for_each_chunk(|view| {
-        let (mut placements, marks) = view.split();
-        placements.write_tracked_with(marks, |_, _| place);
-    })
+    cameras.for_each_chunk(|view| view.split().write_tracked(|_| place))
 }
 
 /// Creates the scene and its camera in `world`: the shapes, then the camera.
@@ -770,13 +768,13 @@ mod tests {
         let anchor = RateAnchor::at_birth(Rate::whole(RATE));
         world.insert_resource(SimClock::of_tick(anchor, TickIndex(tick)))?;
         let _report = world.run(&TURN_CAMERA)?;
-        let mut state = t3dd_ecs::query::QueryState::<(&Placement, &OnOrbit)>::new(world.types())?;
+        let mut state =
+            t3dd_ecs::query::QueryState::<&Placement, With<OnOrbit>>::new(world.types())?;
         let mut found = Placement::default();
         world
             .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
             .for_each_chunk(|view| {
-                let (placements, _) = view.split();
-                if let Some(first) = placements.first() {
+                if let Some(first) = view.split().first() {
                     found = *first;
                 }
             })?;
