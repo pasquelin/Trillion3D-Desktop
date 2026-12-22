@@ -1,11 +1,12 @@
 //! Section 3, documentation: no C, C++ or shader code block, no marker of the studied engine's
-//! code and no path of its source in `docs/`; no code block in a spec; an identifier of the
+//! code and no path of its source in `docs/`; no code block in a spec; no relative link of
+//! `docs/specs/` to what the repository does not hold; an identifier of the
 //! studied engine's form in a spec or a design is a warning. And in every file the repository
 //! lists, no local path of a machine: those live in `.ue-ref/`, never in the repository.
 
-use super::{DOCS, Found};
+use super::{DOCS, Found, beside};
 use crate::layout::spec_doc;
-use crate::repository::File;
+use crate::repository::{File, Repository};
 use crate::text::{fence_language, is_fence, is_word_byte, numbered_lines};
 use crate::vocabulary_patterns::{
     ENGINE_CODE, ENGINE_CODE_MARKERS, ENGINE_IDENTIFIER_PREFIXES, ENGINE_IDENTIFIERS_ALLOWED,
@@ -53,9 +54,18 @@ const QUOTES: &[(char, char)] = &[
 /// after the scheme of an address (`https://`) are no next path.
 const NEXT_OF_A_LIST: &str = ":/";
 
+/// What stands between the text of a link of Markdown and its target.
+const LINK_TARGET: &str = "](";
+
 /// Refuses what `text`, the text of `file`, holds: the section reads every file. A name is read
 /// as a C header after `header_stem_chars` characters (`dev.conformity.header_stem_chars`).
-pub fn file(file: &File, text: Option<&str>, header_stem_chars: usize, found: &mut Found) {
+pub fn file(
+    repository: &Repository,
+    file: &File,
+    text: Option<&str>,
+    header_stem_chars: usize,
+    found: &mut Found,
+) {
     let in_docs = file.under(DOCS);
     let doc = spec_doc(&file.path);
     let in_specs = doc.is_some_and(|doc| doc.is_spec_text());
@@ -84,6 +94,20 @@ pub fn file(file: &File, text: Option<&str>, header_stem_chars: usize, found: &m
                     .to_owned(),
             );
         }
+        if doc.is_some() && !in_block {
+            for target in relative_links(line) {
+                if !beside(&file.path, target).is_some_and(|path| repository.holds(&path)) {
+                    found.error(
+                        "dead-link",
+                        &file.path,
+                        number,
+                        format!(
+                            "a link to a file or a folder the repository does not hold ({target})"
+                        ),
+                    );
+                }
+            }
+        }
         if identifiers_warned {
             for identifier in engine_like_identifiers(line) {
                 found.warning(
@@ -95,6 +119,27 @@ pub fn file(file: &File, text: Option<&str>, header_stem_chars: usize, found: &m
             }
         }
     }
+}
+
+/// The targets of the relative links `line` writes (`[text](target)`), without the part of the
+/// file they aim at (`#…`). An address (`https:`), a path from the root of a site (`/…`), a part of
+/// the same file (`#…`) and what a code span holds are none.
+fn relative_links(line: &str) -> impl Iterator<Item = &str> {
+    line.match_indices(LINK_TARGET).filter_map(|(at, _)| {
+        let (before, after) = line.split_at_checked(at)?;
+        let in_code_span = before.matches('`').fold(false, |inside, _| !inside);
+        if in_code_span {
+            return None;
+        }
+        let target = after.strip_prefix(LINK_TARGET)?.trim_start();
+        let target = match target.strip_prefix('<') {
+            Some(target) => target.split('>').next(),
+            None => target.split([')', ' ', '\t']).next(),
+        }?;
+        let path = target.split('#').next()?;
+        let first = path.split('/').next()?;
+        (!first.is_empty() && !first.contains(':')).then_some(path)
+    })
 }
 
 /// What one line of the documentation holds that the documentation refuses.
@@ -376,6 +421,25 @@ mod tests {
             engine_like_identifiers(&format!("a FAbcd, {allowed} and xTAbcd, `SAbcd`.")),
             ["FAbcd", "SAbcd"]
         );
+    }
+
+    #[test]
+    fn the_relative_links_of_a_line_are_found() {
+        let links = |line: &str| relative_links(line).map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(
+            links("[a](b.md), [`c`](../d.md#part), [e](<f g.md>), [h](i/ \"a title\")"),
+            ["b.md", "../d.md", "f g.md", "i/"]
+        );
+        for none in [
+            "[a](https://example.org/b.md)",
+            "[a](mailto:b)",
+            "[a](#part)",
+            "[a](/b.md)",
+            "write `[a](b.md)` so",
+            "a call f(b.md)",
+        ] {
+            assert!(links(none).is_empty(), "{none}");
+        }
     }
 
     #[test]

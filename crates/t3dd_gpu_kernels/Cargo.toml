@@ -12,7 +12,7 @@ publish.workspace = true
 chantier = "P3"
 couche = 2
 design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md"
-# A library without a module, and no key `kind` (gpu.md §3.15; spec
+# A library without a module, and no key `kind` (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/009-gpu-lectures-gpu-vers-processeur-ex.md §3.15; spec
 # 333-carte-graphique-noyaux-somme-prefixe-et-tri): no command, no setting, no state; whoever
 # records a kernel (the renderer, the effects, the lights) gives its buffers and its counts, with
 # their settings at home. Shown by the interface: the pipelines, the passes, the cases and the
