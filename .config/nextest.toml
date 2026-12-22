@@ -24,3 +24,10 @@ windows = { max-threads = 1 }
 # Named with their crate: `t3dd_mcp` has a program `surface` of its own, without a window.
 filter = 'binary_id(/^(t3dd_gpu_metal::(surface_on_main|presents_alone)|t3dd_metal_bridge::(surface|window_buttons)|t3dd_platform::winit_wait|t3dd_present::(winit_child_view|stale_layer_image))$/)'
 test-group = "windows"
+
+[[profile.default.overrides]]
+# Under Windows a test may wait for ever on a program that outlives it: it is stopped after five
+# minutes and said failed, so that the run ends and says every other test.
+platform = 'cfg(windows)'
+filter = 'all()'
+slow-timeout = { period = "30s", terminate-after = 10 }
