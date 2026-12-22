@@ -106,6 +106,7 @@ pub(crate) fn window_spec() -> WindowSpec {
         size_px: Some(SIZE),
         mode: WindowMode::Windowed,
         decorations: true,
+        header: t3dd_platform::WindowHeader::System,
         ime: false,
     }
 }

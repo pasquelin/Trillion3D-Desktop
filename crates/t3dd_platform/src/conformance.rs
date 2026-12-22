@@ -96,6 +96,8 @@ pub enum NativeOp {
     Changed(NativeWindowId, WindowChange),
     /// Destroyed.
     Destroyed(NativeWindowId),
+    /// Dragged by the pointer.
+    Dragged(NativeWindowId),
     /// The holders of the window as it was destroyed: the realisation's alone when every surface
     /// gave its hold back first.
     HeldAtDestruction(NativeWindowId, u32),
@@ -161,6 +163,31 @@ struct Place {
     hold: WindowKeepAlive,
     position_px: [i32; PAIR_PARTS],
     size_px: [u32; PAIR_PARTS],
+    maximized: bool,
+    full_screen: bool,
+}
+
+/// The window as the service of the headers reads it: no handle, at the scale of one.
+impl crate::header::HeaderWindow for Place {
+    fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
+        None
+    }
+
+    fn scale(&self) -> f64 {
+        1.0
+    }
+
+    fn full_screen(&self) -> bool {
+        self.full_screen
+    }
+
+    fn maximized(&self) -> bool {
+        self.maximized
+    }
+
+    fn display(&self) -> Option<DisplayKey> {
+        None
+    }
 }
 
 impl ReferenceNatives {
@@ -202,6 +229,8 @@ impl NativeWindows for ReferenceNatives {
             hold: WindowKeepAlive::new(Arc::new(NoHandles)),
             position_px: [0, 0],
             size_px: spec.size_px.unwrap_or_default(),
+            maximized: false,
+            full_screen: spec.mode != crate::client::WindowMode::Windowed,
         });
         Ok(NativeCreated {
             id,
@@ -223,6 +252,10 @@ impl NativeWindows for ReferenceNatives {
             match change {
                 WindowChange::Position(position_px) => place.position_px = *position_px,
                 WindowChange::Size(size_px) => place.size_px = *size_px,
+                WindowChange::Maximized(on) => place.maximized = *on,
+                WindowChange::Mode(mode) => {
+                    place.full_screen = *mode != crate::client::WindowMode::Windowed;
+                }
                 _ => {}
             }
         }
@@ -256,6 +289,18 @@ impl NativeWindows for ReferenceNatives {
             .iter()
             .find(|display| crate::window::DisplayBounds::of(display).holds(centre))
             .map(|display| display.key)
+    }
+
+    fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn crate::header::HeaderWindow> {
+        self.places
+            .iter()
+            .find(|place| place.id == id)
+            .map(|place| place as &dyn crate::header::HeaderWindow)
+    }
+
+    fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
+        self.log.write(NativeOp::Dragged(id));
+        Ok(())
     }
 
     fn displays(&mut self) -> &mut dyn DisplaySource {
@@ -543,6 +588,9 @@ mod tests {
     use crate::client::{PumpShared, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec};
     use crate::cursor::CursorMode;
     use crate::display::{DisplayInfo, DisplayKey};
+    use crate::header::{
+        HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, WindowHeader,
+    };
     use crate::line::{LineWindows, SurfaceLine, SurfaceState, WindowNotice};
     use crate::pump::{
         LifeState, PumpCore, PumpOutlets, PumpProducers, RunningHost, WindowPump, WindowSettings,
@@ -798,6 +846,196 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// What the line of the headers of the tests was told, and what it answers to a press.
+    #[derive(Default)]
+    struct Told {
+        moments: Vec<(WindowId, HeaderMoment)>,
+        pointer: Option<[f64; 2]>,
+        press: Option<HeaderPress>,
+        served: u32,
+        leaves: bool,
+        due: Option<Nanos>,
+        ends: bool,
+    }
+
+    /// The line of the headers of the tests: writes what it is told.
+    struct TellingLine(Arc<Mutex<Told>>);
+
+    impl HeaderLine for TellingLine {
+        fn moment(&mut self, id: WindowId, moment: HeaderMoment, _: &dyn HeaderWindow, _: Nanos) {
+            self.0.locked().moments.push((id, moment));
+        }
+        fn pointer(&mut self, _: WindowId, at_px: Option<[f64; 2]>, _: &dyn HeaderWindow) {
+            self.0.locked().pointer = at_px;
+        }
+        fn pressed(&mut self, _: WindowId, _: &dyn HeaderWindow) -> HeaderPress {
+            self.0.locked().press.unwrap_or(HeaderPress::Passed)
+        }
+        fn leave_full_screen(&mut self, _: WindowId, _: &dyn HeaderWindow, _: Nanos) -> bool {
+            self.0.locked().leaves
+        }
+        fn serve(&mut self, _: &mut dyn HeaderWindows, _: Nanos) {
+            self.0.locked().served += 1;
+        }
+        fn due(&self) -> Option<Nanos> {
+            self.0.locked().due
+        }
+        fn ended(&self) -> bool {
+            self.0.locked().ends
+        }
+    }
+
+    /// A loop with a window of the system's header, then one of ours, the headers served.
+    fn with_headers() -> (Driven, WindowId, Arc<Mutex<Told>>) {
+        let mut driven = Driven::new(1);
+        let told = Arc::new(Mutex::new(Told::default()));
+        let line = Arc::clone(&told);
+        let served = driven
+            .client
+            .serve_headers(Box::new(move || Box::new(TellingLine(line))));
+        assert!(served.is_ok());
+        let Ok(own) = driven.client.request_create(&WindowSpec {
+            header: WindowHeader::Own,
+            decorations: false,
+            ..spec()
+        }) else {
+            panic!("a window whose header is ours is asked");
+        };
+        driven.turn();
+        (driven, own, told)
+    }
+
+    /// The moments told since the last look.
+    fn moments(told: &Mutex<Told>) -> Vec<(WindowId, HeaderMoment)> {
+        core::mem::take(&mut told.locked().moments)
+    }
+
+    #[test]
+    fn a_header_of_ours_is_refused_until_it_is_served() {
+        let driven = Driven::new(0);
+        let own = WindowSpec {
+            header: WindowHeader::Own,
+            ..spec()
+        };
+        let code = || {
+            driven
+                .client
+                .request_create(&own)
+                .map_err(|error| error.code())
+        };
+        assert_eq!(code(), Err(crate::codes::HEADER_NEEDS_SYSTEM_UI));
+        driven.client.headers_unavailable();
+        assert_eq!(code(), Err(crate::codes::HEADER_UNAVAILABLE));
+        driven.client.headers_absent();
+        assert_eq!(code(), Err(crate::codes::HEADER_NEEDS_SYSTEM_UI));
+        assert!(driven.client.request_create(&spec()).is_ok());
+    }
+
+    #[test]
+    fn the_line_of_the_headers_is_told_the_windows_of_ours_alone() {
+        let (mut driven, own, told) = with_headers();
+        assert_eq!(moments(&told), [(own, HeaderMoment::Opened)]);
+        let view = driven.client.window(own).map(|view| view.header);
+        assert_eq!(view, Ok(WindowHeader::Own));
+        let mut host = RunningHost {
+            core: &mut driven.core,
+            end: &driven.end,
+        };
+        // The window 0 has the header of the system: nothing of it is told.
+        for window in [Driven::native(0), Driven::native(1)] {
+            host.header_moment(&mut driven.natives, window, HeaderMoment::Changed);
+        }
+        host.header_pointer(&mut driven.natives, Driven::native(0), Some([1.0, 2.0]));
+        assert_eq!(told.locked().pointer, None);
+        host.header_pointer(&mut driven.natives, Driven::native(1), Some([1.0, 2.0]));
+        assert_eq!(told.locked().pointer, Some([1.0, 2.0]));
+        assert_eq!(moments(&told), [(own, HeaderMoment::Changed)]);
+        assert!(driven.client.request_destroy(own).is_ok());
+        driven.turn();
+        assert_eq!(moments(&told), [(own, HeaderMoment::Closing)]);
+    }
+
+    #[test]
+    fn a_press_a_header_takes_drags_maximises_or_minimises() {
+        let (mut driven, own, told) = with_headers();
+        let press = |driven: &mut Driven, asked| {
+            told.locked().press = Some(asked);
+            let mut host = RunningHost {
+                core: &mut driven.core,
+                end: &driven.end,
+            };
+            host.header_pressed(&mut driven.natives, Driven::native(1))
+        };
+        assert!(!press(&mut driven, HeaderPress::Passed));
+        assert!(press(&mut driven, HeaderPress::Taken));
+        assert!(press(&mut driven, HeaderPress::Drag));
+        let dragged = NativeOp::Dragged(Driven::native(1));
+        assert!(driven.log.ops().iter().any(|(op, _)| *op == dragged));
+        let maximized = |driven: &Driven| driven.client.window(own).map(|view| view.maximized).ok();
+        assert!(press(&mut driven, HeaderPress::ToggleMaximized));
+        assert_eq!(maximized(&driven), Some(true));
+        assert!(press(&mut driven, HeaderPress::ToggleMaximized));
+        assert_eq!(maximized(&driven), Some(false));
+        assert!(press(&mut driven, HeaderPress::Minimize));
+        let minimized = driven.client.window(own).map(|view| view.minimized);
+        assert_eq!(minimized, Ok(true));
+    }
+
+    #[test]
+    fn the_line_of_the_headers_leaves_the_full_screen_itself() {
+        let (mut driven, own, told) = with_headers();
+        let mut ask = |mode| {
+            assert!(
+                driven
+                    .client
+                    .request_changes(own, &[WindowChange::Mode(mode)])
+                    .is_ok()
+            );
+            driven.turn();
+            let change = NativeOp::Changed(Driven::native(1), WindowChange::Mode(mode));
+            driven
+                .log
+                .ops()
+                .iter()
+                .filter(|(op, _)| *op == change)
+                .count()
+        };
+        let _ = moments(&told);
+        assert_eq!(ask(WindowMode::Borderless { display: None }), 1);
+        assert_eq!(
+            moments(&told),
+            [
+                (own, HeaderMoment::FullScreenAsked),
+                (own, HeaderMoment::Changed)
+            ]
+        );
+        told.locked().leaves = true;
+        assert_eq!(ask(WindowMode::Windowed), 0);
+        told.locked().leaves = false;
+        assert_eq!(ask(WindowMode::Windowed), 1);
+    }
+
+    #[test]
+    fn the_line_of_the_headers_wakes_the_loop_and_is_let_go_once_ended() {
+        let (mut driven, _, told) = with_headers();
+        let due = |driven: &mut Driven| {
+            RunningHost {
+                core: &mut driven.core,
+                end: &driven.end,
+            }
+            .next_turn_due()
+        };
+        assert_eq!(due(&mut driven), None);
+        told.locked().due = Some(Nanos(7));
+        assert_eq!(due(&mut driven), Some(Nanos(7)));
+        told.locked().ends = true;
+        driven.turn();
+        assert_eq!(due(&mut driven), None);
+        let served = told.locked().served;
+        driven.turn();
+        assert_eq!(told.locked().served, served);
     }
 
     #[test]

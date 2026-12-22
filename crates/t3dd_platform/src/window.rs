@@ -21,6 +21,7 @@ use crate::backend::NativeWindowId;
 use crate::client::{WindowId, WindowMode, WindowView};
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayInfo, DisplayKey};
+use crate::header::WindowHeader;
 use crate::line::SurfaceState;
 use crate::settings::WindowModeKind;
 
@@ -71,6 +72,8 @@ pub(crate) mod flag {
     pub(crate) const NAMES_DISPLAY: u32 = 1 << 7;
     /// Fixed (format): the system gives it a display of the list.
     pub(crate) const ON_DISPLAY: u32 = 1 << 8;
+    /// Fixed (format): its header is the interface's.
+    pub(crate) const OWN_HEADER: u32 = 1 << 9;
 }
 
 /// Fixed (math): the generation a slot starts at, and the one after the last.
@@ -505,6 +508,11 @@ impl WindowBoard {
                 .unwrap_or_default()
                 .on(display),
             decorations: flags & flag::DECORATED != 0,
+            header: if flags & flag::OWN_HEADER != 0 {
+                WindowHeader::Own
+            } else {
+                WindowHeader::System
+            },
             holders: raw.holders,
             surface: SurfaceState::from_byte(raw.surface).unwrap_or_default(),
         })

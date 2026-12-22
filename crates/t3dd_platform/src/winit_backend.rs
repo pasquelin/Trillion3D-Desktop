@@ -43,6 +43,9 @@ use crate::cursor::{CursorGrab, CursorIcon, CursorMode, CursorPlan, cursor_plan}
 use crate::display::{
     DisplayInfo, DisplayKey, DisplayReadOutcome, DisplayReads, DisplaySource, DisplayTable, HdrCaps,
 };
+#[cfg(target_os = "macos")]
+use crate::header::WindowHeader;
+use crate::header::{HeaderMoment, HeaderWindow};
 use crate::keepalive::{HeldWindow, WindowKeepAlive};
 
 /// Fixed (math): the millihertz of a hertz.
@@ -257,6 +260,34 @@ struct Entry {
     last_inside: Option<PhysicalPosition<f64>>,
     /// Whether it is minimised, as last read.
     minimized: bool,
+    /// Whether the header of the window took the press of the main button now down: its release
+    /// goes to no one either.
+    press_taken: bool,
+}
+
+impl HeaderWindow for Entry {
+    fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
+        use raw_window_handle::HasWindowHandle as _;
+        self.window.window_handle().ok()
+    }
+
+    fn scale(&self) -> f64 {
+        self.window.scale_factor()
+    }
+
+    fn full_screen(&self) -> bool {
+        self.window.fullscreen().is_some()
+    }
+
+    fn maximized(&self) -> bool {
+        self.window.is_maximized()
+    }
+
+    fn display(&self) -> Option<DisplayKey> {
+        self.window
+            .current_monitor()
+            .map(|monitor| key_of(&monitor))
+    }
 }
 
 /// The windows of winit, by their identity.
@@ -299,6 +330,62 @@ impl App<'_> {
         let now = self.host.now();
         self.host.on_event(event, now);
     }
+
+    /// Tells the header of `window` the moment `moment`.
+    fn header(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window: NativeWindowId,
+        moment: HeaderMoment,
+    ) {
+        self.host.header_moment(
+            &mut Natives {
+                event_loop,
+                windows: &mut self.windows,
+            },
+            window,
+            moment,
+        );
+    }
+
+    /// Tells the header of `window` where the pointer is, or that it left.
+    fn header_pointer(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window: NativeWindowId,
+        at: Option<PhysicalPosition<f64>>,
+    ) {
+        self.host.header_pointer(
+            &mut Natives {
+                event_loop,
+                windows: &mut self.windows,
+            },
+            window,
+            at.map(|at| [at.x, at.y]),
+        );
+    }
+
+    /// Whether the header of `window` keeps this press or release of the main button: a press it
+    /// takes, and the release of that press.
+    fn header_keeps(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window: NativeWindowId,
+        down: bool,
+    ) -> bool {
+        let taken = down
+            && self.host.header_pressed(
+                &mut Natives {
+                    event_loop,
+                    windows: &mut self.windows,
+                },
+                window,
+            );
+        self.windows
+            .get_mut(&winit_id(window))
+            .is_some_and(|entry| core::mem::replace(&mut entry.press_taken, taken) && !down)
+            || taken
+    }
 }
 
 impl ApplicationHandler for App<'_> {
@@ -321,7 +408,7 @@ impl ApplicationHandler for App<'_> {
 
     fn window_event(
         &mut self,
-        _event_loop: &ActiveEventLoop,
+        event_loop: &ActiveEventLoop,
         id: winit::window::WindowId,
         event: WindowEvent,
     ) {
@@ -358,6 +445,11 @@ impl ApplicationHandler for App<'_> {
                 });
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if button == MouseButton::Left
+                    && self.header_keeps(event_loop, window, state == ElementState::Pressed)
+                {
+                    return;
+                }
                 self.hand(&PlatformEvent::MouseButton {
                     window,
                     button: button_of(button, self.buttons),
@@ -405,6 +497,7 @@ impl ApplicationHandler for App<'_> {
                         let _refused = entry.window.set_cursor_position(target);
                     }
                 }
+                self.header_pointer(event_loop, window, Some(position));
             }
             WindowEvent::CursorLeft { .. } => {
                 // Under macOS the moves outside the window are never told: the cursor that left
@@ -415,6 +508,7 @@ impl ApplicationHandler for App<'_> {
                 {
                     let _refused = entry.window.set_cursor_position(target);
                 }
+                self.header_pointer(event_loop, window, None);
             }
             WindowEvent::Focused(focused) => {
                 if let Some(entry) = self.windows.get_mut(&id) {
@@ -427,6 +521,12 @@ impl ApplicationHandler for App<'_> {
                     }
                 }
                 self.hand(&PlatformEvent::Focus { window, focused });
+                let moment = if focused {
+                    HeaderMoment::Changed
+                } else {
+                    HeaderMoment::FocusLost
+                };
+                self.header(event_loop, window, moment);
             }
             WindowEvent::Resized(size) => {
                 let minimized = self.windows.get_mut(&id).map(|entry| {
@@ -442,12 +542,17 @@ impl ApplicationHandler for App<'_> {
                     size_px: [size.width, size.height],
                     minimized,
                 });
+                self.header(event_loop, window, HeaderMoment::Changed);
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.hand(&PlatformEvent::ScaleChanged {
                     window,
                     scale: scale_factor,
                 });
+                self.header(event_loop, window, HeaderMoment::Changed);
+            }
+            WindowEvent::ThemeChanged(_) => {
+                self.header(event_loop, window, HeaderMoment::Changed);
             }
             WindowEvent::Moved(position) => self.hand(&PlatformEvent::Moved {
                 window,
@@ -694,6 +799,11 @@ impl NativeWindows for Natives<'_> {
             attributes = attributes.with_inner_size(PhysicalSize::new(width, height));
         }
         attributes = attributes.with_fullscreen(self.fullscreen(spec.mode, None)?);
+        // The other systems refuse this header before any window is asked.
+        #[cfg(target_os = "macos")]
+        if spec.header == WindowHeader::Own {
+            attributes = system::under_own_header(attributes);
+        }
         let window = self
             .event_loop
             .create_window(attributes)
@@ -721,6 +831,7 @@ impl NativeWindows for Natives<'_> {
                 size,
                 last_inside: None,
                 minimized,
+                press_taken: false,
             },
         );
         Ok(created)
@@ -790,6 +901,23 @@ impl NativeWindows for Natives<'_> {
             .window
             .current_monitor()
             .map(|monitor| key_of(&monitor))
+    }
+
+    fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn HeaderWindow> {
+        self.windows
+            .get(&winit_id(id))
+            .map(|entry| entry as &dyn HeaderWindow)
+    }
+
+    fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
+        let entry = self
+            .windows
+            .get(&winit_id(id))
+            .ok_or_else(|| system_refused(&"the window is no longer open"))?;
+        entry
+            .window
+            .drag_window()
+            .map_err(|error| system_refused(&error))
     }
 
     fn displays(&mut self) -> &mut dyn DisplaySource {

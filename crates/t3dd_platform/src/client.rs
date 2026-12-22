@@ -22,6 +22,7 @@ use crate::backend::{LoopWaker, WindowError};
 use crate::codes;
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
+use crate::header::{HeaderLineMaker, HeaderService, WindowHeader};
 use crate::line::{SurfaceLine, SurfaceState};
 use crate::pump::LifeState;
 use crate::settings::{ClosePolicy, WindowBaseSettings};
@@ -100,6 +101,8 @@ pub struct WindowSpec {
     pub mode: WindowMode,
     /// Whether the system draws its frame.
     pub decorations: bool,
+    /// Who draws its header.
+    pub header: WindowHeader,
     /// Whether the method of input of the system is open for it.
     pub ime: bool,
 }
@@ -114,6 +117,7 @@ impl WindowSpec {
             size_px,
             mode: WindowMode::Windowed,
             decorations: true,
+            header: WindowHeader::System,
             ime: false,
         }
     }
@@ -303,6 +307,10 @@ pub(crate) struct LoopLink {
     /// (`WindowClient::register_line`): the line of a life of the module that presents ending,
     /// and the one of its next life.
     pub(crate) lines: BoundedQueue<Box<dyn SurfaceLine>>,
+    /// Whether the headers of the interface are served (`HeaderService`).
+    header_service: AtomicU8,
+    /// What makes the line of the headers, registered and not taken by the loop yet.
+    pub(crate) header_makers: BoundedQueue<HeaderLineMaker>,
 }
 
 /// Fixed (structure): the lines the loop takes at once: the one of a life of the module that
@@ -325,6 +333,29 @@ impl LoopLink {
             main_class: AtomicU8::new(0),
             main_class_read: AtomicU8::new(0),
             lines: BoundedQueue::new(LINES_AT_ONCE),
+            header_service: AtomicU8::new(HeaderService::Absent.byte()),
+            header_makers: BoundedQueue::new(NonZeroUsize::MIN),
+        }
+    }
+
+    /// Whether a window may ask `header`.
+    pub(crate) fn takes_header(&self, header: WindowHeader) -> Result<(), WindowError> {
+        if header == WindowHeader::System {
+            return Ok(());
+        }
+        let service = HeaderService::from_byte(self.header_service.load(Ordering::Acquire));
+        match service.unwrap_or(HeaderService::Absent) {
+            HeaderService::Served => Ok(()),
+            HeaderService::Absent => Err(WindowError::new(
+                codes::HEADER_NEEDS_SYSTEM_UI,
+                t3dd_base::message!("no module serves a header drawn by the interface";
+                    hint = "switch the module system_ui on, or ask the header system"),
+            )),
+            HeaderService::Unavailable => Err(WindowError::new(
+                codes::HEADER_UNAVAILABLE,
+                t3dd_base::message!("a header drawn by the interface is not available on this system yet";
+                    hint = "ask the header system"),
+            )),
         }
     }
 
@@ -748,6 +779,8 @@ pub struct WindowView {
     pub mode: WindowMode,
     /// Whether the system draws its frame.
     pub decorations: bool,
+    /// Who draws its header.
+    pub header: WindowHeader,
     /// The holders of its native window: the main thread, and its surface.
     pub holders: u32,
     /// The state of its surface.
@@ -777,6 +810,7 @@ impl WindowClient {
     /// `window.busy` (`retryable`); `window.loop_failed`.
     pub fn request_create(&self, spec: &WindowSpec) -> Result<WindowId, WindowError> {
         self.shared.takes_windows()?;
+        self.shared.link.takes_header(spec.header)?;
         let id = self.shared.board.claim().ok_or_else(table_full)?;
         let request = Request::Create {
             id,
@@ -806,6 +840,53 @@ impl WindowClient {
         }
         self.shared.wake();
         Ok(())
+    }
+
+    /// Serves the headers drawn by the interface from now on, by the line `maker` makes on the main
+    /// thread at the next batch of requests; the windows open whose header is ours are told to it
+    /// first (`HeaderMoment::Opened`). One line at a time: a newer maker replaces one not taken yet,
+    /// and the line of an earlier life is served once more, then let go.
+    ///
+    /// # Errors
+    ///
+    /// `window.loop_failed`.
+    pub fn serve_headers(&self, maker: HeaderLineMaker) -> Result<(), WindowError> {
+        self.shared.serving()?;
+        let link = &self.shared.link;
+        let mut maker = maker;
+        while let Err(back) = link.header_makers.push(maker) {
+            drop(link.header_makers.pop());
+            maker = back;
+        }
+        self.note_headers(HeaderService::Served);
+        self.shared.wake();
+        Ok(())
+    }
+
+    /// Says that no line serves the headers drawn by the interface on this system: a window that
+    /// asks one is refused by its name (`window.header_unavailable`).
+    pub fn headers_unavailable(&self) {
+        self.note_headers(HeaderService::Unavailable);
+    }
+
+    /// Says that nothing serves the headers drawn by the interface any more: the module that did
+    /// stops.
+    pub fn headers_absent(&self) {
+        self.note_headers(HeaderService::Absent);
+    }
+
+    /// Writes whether the headers are served.
+    fn note_headers(&self, service: HeaderService) {
+        self.shared
+            .link
+            .header_service
+            .store(service.byte(), Ordering::Release);
+    }
+
+    /// The slots of the table of the windows (`window.max`): the place of a window in it is the
+    /// index of its handle.
+    pub fn slots(&self) -> usize {
+        self.shared.board.len()
     }
 
     /// Wakes the loop, which serves its lines at its next batch: a surface lent or given up waits

@@ -28,10 +28,14 @@ use crate::backend::{
     NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
 };
 use crate::client::{
-    LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowSpec,
+    LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowMode,
+    WindowSpec,
 };
 use crate::display::{DisplayChanges, DisplayKeeper, DisplayKey};
 use crate::facts;
+use crate::header::{
+    HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, WindowHeader,
+};
 use crate::keepalive::WindowKeepAlive;
 use crate::line::{LineWindows, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
 use crate::settings::ClosePolicy;
@@ -320,6 +324,9 @@ pub(crate) struct PumpCore {
     /// The lines of the main thread registered (`SurfaceLine`), kept from one life to the next;
     /// reserved at `LINES_HELD` places.
     lines: Vec<Box<dyn SurfaceLine>>,
+    /// The line that serves the headers the interface draws, kept from one life to the next; none,
+    /// and a window costs a test.
+    header: Option<Box<dyn HeaderLine>>,
     /// Whether the system took back the surface of the window of each slot and has not given it
     /// back: the loop's own word, which no state a line writes ever clears. One place per slot,
     /// reserved with the table.
@@ -365,6 +372,7 @@ impl PumpCore {
             attached: None,
             fault: None,
             lines: Vec::with_capacity(LINES_HELD),
+            header: None,
             taken_back: vec![false; settings.max.get()],
             suspended: false,
             closing: vec![None; settings.max.get()],
@@ -434,8 +442,10 @@ impl PumpCore {
         #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
         let writer = self.turn_writer.take();
         let lines = core::mem::take(&mut self.lines);
+        let header = self.header.take();
         *self = Self::new(*next, self.clock);
         self.lines = lines;
+        self.header = header;
         self.attached = attached;
         #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
         {
@@ -517,6 +527,109 @@ impl PumpCore {
     /// Gives `notice` to each line.
     fn notify_lines(&mut self, notice: WindowNotice) {
         self.with_lines(None, |line, view| line.notice(notice, view));
+    }
+
+    /// The window `native` when its header is the interface's and a line serves it: its handle.
+    /// Without a line, one test.
+    fn header_of(&mut self, native: NativeWindowId) -> Option<WindowId> {
+        self.header.as_ref()?;
+        let (slot, id) = self.table.find(native)?;
+        let own = self.table.described(slot)?.flags & flag::OWN_HEADER != 0;
+        own.then_some(id)
+    }
+
+    /// The moment `moment` of the window `native`, told to the line of the headers when it serves
+    /// that window.
+    fn header_moment(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        native: NativeWindowId,
+        moment: HeaderMoment,
+    ) {
+        if let Some(id) = self.header_of(native)
+            && let Some(line) = self.header.as_mut()
+            && let Some(window) = out.header_window(native)
+        {
+            line.moment(id, moment, window, self.clock.now());
+        }
+    }
+
+    /// The pointer of the window `native`, told to the line of the headers when it serves that
+    /// window. Nothing allocated.
+    fn header_pointer(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        native: NativeWindowId,
+        at_px: Option<[f64; PAIR_PARTS]>,
+    ) {
+        if let Some(id) = self.header_of(native)
+            && let Some(line) = self.header.as_mut()
+            && let Some(window) = out.header_window(native)
+        {
+            line.pointer(id, at_px, window);
+        }
+    }
+
+    /// The press of the main button in the window `native`: what its header asks, done; whether
+    /// the header took it.
+    fn header_pressed(&mut self, out: &mut dyn NativeWindows, native: NativeWindowId) -> bool {
+        let Some(id) = self.header_of(native) else {
+            return false;
+        };
+        let Some(line) = self.header.as_mut() else {
+            return false;
+        };
+        let Some(window) = out.header_window(native) else {
+            return false;
+        };
+        let change = match line.pressed(id, window) {
+            HeaderPress::Passed => return false,
+            HeaderPress::Taken => return true,
+            HeaderPress::Drag => {
+                // A system that refuses leaves the window where it is: the press stays the
+                // header's.
+                let _refused = out.drag(native);
+                return true;
+            }
+            HeaderPress::ToggleMaximized => WindowChange::Maximized(!window.maximized()),
+            HeaderPress::Minimize => WindowChange::Minimized(true),
+        };
+        self.change(id, &[change], out);
+        true
+    }
+
+    /// Takes the line of the headers registered since the last batch, if one: the one before
+    /// served once more, so that it gives back what it holds, then let go; the windows open whose
+    /// header is the interface's told to the new one.
+    fn take_header_line(&mut self, out: &mut dyn NativeWindows) {
+        let Some(maker) = self.shared.link.header_makers.pop() else {
+            return;
+        };
+        self.serve_header(out);
+        self.header = Some(maker());
+        for slot in 0..self.table.len() {
+            if let Some((native, _)) = self.table.open_at(slot) {
+                self.header_moment(out, native, HeaderMoment::Opened);
+            }
+        }
+    }
+
+    /// The line of the headers served, then let go once it ended.
+    fn serve_header(&mut self, out: &mut dyn NativeWindows) {
+        let Some(line) = self.header.as_mut() else {
+            return;
+        };
+        let now = self.clock.now();
+        line.serve(
+            &mut HeaderView {
+                table: &self.table,
+                out,
+            },
+            now,
+        );
+        if line.ended() {
+            self.header = None;
+        }
     }
 
     /// The description of the window `native` changed by `change`, written for the commands, and
@@ -840,6 +953,8 @@ impl PumpCore {
         if self.displays_dirty {
             self.reread_displays(out);
         }
+        self.take_header_line(out);
+        self.serve_header(out);
         // (a): the clock read only when a turn is kept.
         if self.table.nearest().is_some() {
             let now = self.clock.now();
@@ -902,6 +1017,7 @@ impl PumpCore {
         let display = on_display.unwrap_or(DisplayKey(0));
         self.tell(facts::Topic::WindowDisplayChanged, id, display.0);
         self.notify_lines(WindowNotice::DisplayChanged { id, display });
+        self.header_moment(out, native, HeaderMoment::Changed);
     }
 
     /// (b) of the order of a passage, by the writer of the tests.
@@ -983,6 +1099,11 @@ impl PumpCore {
                 let mut flags = flag::VISIBLE;
                 set_flag(&mut flags, flag::IME, spec.ime);
                 set_flag(&mut flags, flag::DECORATED, spec.decorations);
+                set_flag(
+                    &mut flags,
+                    flag::OWN_HEADER,
+                    spec.header == WindowHeader::Own,
+                );
                 let mut described = Described {
                     size_px: created.size_px,
                     position_px: created.position_px,
@@ -1008,6 +1129,7 @@ impl PumpCore {
                 }
                 self.tell(facts::Topic::Created, id, 0);
                 self.notify_lines(WindowNotice::Created { id });
+                self.header_moment(out, created.id, HeaderMoment::Opened);
                 // Created while the system holds the surfaces back: its surface is held back
                 // too, as those of the windows open at `Suspended`, and given back at `Resumed`.
                 if self.suspended
@@ -1039,6 +1161,7 @@ impl PumpCore {
         };
         // Every change applied to one description, written to the board once when the system
         // took one, then told.
+        let own_header = described.flags & flag::OWN_HEADER != 0;
         let mut applied = false;
         let mut title = None;
         let mut visible = None;
@@ -1050,7 +1173,22 @@ impl PumpCore {
             {
                 continue;
             }
-            if out.change(native, change).is_err() {
+            // The full screen of a window whose header is the interface's: left by the line that
+            // holds its head, when it sees to it.
+            let mut left_by_line = false;
+            if own_header
+                && let WindowChange::Mode(mode) = change
+                && let Some(line) = self.header.as_mut()
+                && let Some(window) = out.header_window(native)
+            {
+                let now = self.clock.now();
+                if *mode == WindowMode::Windowed {
+                    left_by_line = line.leave_full_screen(id, window, now);
+                } else {
+                    line.moment(id, HeaderMoment::FullScreenAsked, window, now);
+                }
+            }
+            if !left_by_line && out.change(native, change).is_err() {
                 continue;
             }
             applied = true;
@@ -1084,6 +1222,10 @@ impl PumpCore {
         }
         if applied {
             self.shared.board.describe(slot, described, title);
+        }
+        // The system may lay its title bar out again; a size it changes comes by its event.
+        if title.is_some() || mode_changed {
+            self.header_moment(out, native, HeaderMoment::Changed);
         }
         if let Some(on) = visible {
             self.tell(facts::Topic::VisibilityChanged, id, u64::from(on));
@@ -1211,6 +1353,9 @@ impl PumpCore {
     /// freed under a new generation; said.
     fn destroy_window(&mut self, id: WindowId, out: &mut dyn NativeWindows) {
         let was_focused = self.table.is_focused(id);
+        if let Some((_, native)) = self.table.native_of(id) {
+            self.header_moment(out, native, HeaderMoment::Closing);
+        }
         if let Some(native) = self.table.close(id) {
             out.destroy(native);
         }
@@ -1277,6 +1422,19 @@ struct LineView<'a, 'w> {
     /// The windows of the system, lent at a batch of requests and at a closing; absent at an
     /// event.
     out: Option<&'a mut (dyn NativeWindows + 'w)>,
+}
+
+/// The windows whose header is the interface's, lent to the line of the headers.
+struct HeaderView<'a, 'w> {
+    table: &'a WindowTable,
+    out: &'a mut (dyn NativeWindows + 'w),
+}
+
+impl HeaderWindows for HeaderView<'_, '_> {
+    fn window(&mut self, id: WindowId) -> Option<&dyn HeaderWindow> {
+        let (_, native) = self.table.native_of(id)?;
+        self.out.header_window(native)
+    }
 }
 
 impl LineWindows for LineView<'_, '_> {
@@ -1409,16 +1567,38 @@ impl PumpHost for RunningHost<'_> {
         self.core.requests(out);
     }
 
+    fn header_moment(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        moment: HeaderMoment,
+    ) {
+        self.core.header_moment(out, window, moment);
+    }
+
+    fn header_pointer(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        at_px: Option<[f64; PAIR_PARTS]>,
+    ) {
+        self.core.header_pointer(out, window, at_px);
+    }
+
+    fn header_pressed(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId) -> bool {
+        self.core.header_pressed(out, window)
+    }
+
     fn displays_notified(&mut self) {
         self.core.displays_dirty = true;
     }
 
     fn next_turn_due(&self) -> Option<Nanos> {
-        let turn = self.core.table.nearest();
-        match (turn, self.core.closing_due()) {
-            (Some(turn), Some(closing)) => Some(turn.min(closing)),
-            (turn, closing) => turn.or(closing),
-        }
+        let header = self.core.header.as_ref().and_then(|line| line.due());
+        [self.core.table.nearest(), self.core.closing_due(), header]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn now(&self) -> Nanos {

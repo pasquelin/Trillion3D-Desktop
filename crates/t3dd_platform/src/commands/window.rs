@@ -16,6 +16,7 @@ use crate::client::{
 };
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::DisplayKey;
+use crate::header::WindowHeader;
 use crate::settings::{TITLE_MAX_BYTES_MOST, WindowBaseSettings, WindowModeKind};
 
 /// The name of the state of the module, as its installation registers it: its stable name.
@@ -78,6 +79,15 @@ pub(crate) fn refused(error: WindowError) -> CommandError {
     CommandError(error.0)
 }
 
+/// The refusal of a frame of the system given to a window whose header is the interface's.
+fn header_conflict() -> CommandError {
+    CommandError::new(
+        crate::codes::HEADER_CONFLICT,
+        t3dd_base::message!("a window whose header is own has no frame drawn by the system";
+            hint = "give header own without decorations, or header system"),
+    )
+}
+
 /// The refusal of an argument the commands read themselves.
 pub(crate) fn bad_argument(what: &'static str) -> CommandError {
     CommandError::new(
@@ -133,6 +143,9 @@ pub(crate) struct WindowEntry {
     pub on_display: Option<u64>,
     /// Whether the system draws its frame.
     pub decorations: bool,
+    /// Who draws its header: `system`, or `own` for the interface.
+    #[reflect(trusted)]
+    pub header: String,
     /// Whether it has the focus.
     pub focused: bool,
     /// Whether it is hidden from sight.
@@ -182,6 +195,7 @@ impl WindowEntry {
             mode: view.mode.name().to_owned(),
             display: view.mode.display().map(|key| key.0),
             decorations: view.decorations,
+            header: view.header.name().to_owned(),
             focused: view.focused,
             occluded: view.occluded,
             minimized: view.minimized,
@@ -534,6 +548,11 @@ impl WindowState {
     ) -> Result<WindowSpec, CommandError> {
         self.client.shared.takes_windows().map_err(refused)?;
         let spec = spec(self)?;
+        self.client
+            .shared
+            .link
+            .takes_header(spec.header)
+            .map_err(refused)?;
         self.known_display(spec.mode)?;
         Ok(spec)
     }
@@ -562,6 +581,13 @@ impl WindowState {
             if let WindowChange::Mode(mode) = change {
                 self.known_display(*mode)?;
             }
+        }
+        if view.header == WindowHeader::Own
+            && changes
+                .iter()
+                .any(|change| matches!(change, WindowChange::Decorations(_)))
+        {
+            return Err(header_conflict());
         }
         if !view.created {
             return Ok(SetValues::default());
@@ -638,13 +664,23 @@ pub(crate) fn spec_of(
     size_px: Option<&[u32]>,
     mode: Option<WindowMode>,
     decorations: Option<bool>,
+    header: Option<&str>,
     ime: Option<bool>,
 ) -> Result<WindowSpec, CommandError> {
+    let header = match header {
+        Some(name) => WindowHeader::of_name(name).ok_or_else(|| bad_argument("header"))?,
+        None => WindowHeader::System,
+    };
+    let own = header == WindowHeader::Own;
+    if own && decorations == Some(true) {
+        return Err(header_conflict());
+    }
     Ok(WindowSpec {
         title: state.title(title.unwrap_or_default())?,
         size_px: size_px.map(|size| pair_of(size, "size_px")).transpose()?,
         mode: mode.unwrap_or_else(|| state.initial_mode()),
-        decorations: decorations.unwrap_or(state.decorations_default),
+        decorations: !own && decorations.unwrap_or(state.decorations_default),
+        header,
         ime: ime.unwrap_or(state.ime_default),
     })
 }
@@ -759,6 +795,7 @@ mod tests {
     use crate::client::{WindowChange, WindowId, WindowMode, WindowView};
     use crate::cursor::{CursorIcon, CursorMode};
     use crate::display::DisplayKey;
+    use crate::header::WindowHeader;
     use crate::line::SurfaceState;
     use crate::settings::WindowBaseSettings;
 
@@ -792,6 +829,7 @@ mod tests {
             ime: false,
             mode: WindowMode::Windowed,
             decorations: true,
+            header: WindowHeader::System,
             holders: 1,
             surface: SurfaceState::None,
         }
@@ -1021,8 +1059,37 @@ mod tests {
     #[test]
     fn a_title_past_its_bound_is_refused_and_nothing_is_interned() {
         let state = state();
-        assert!(spec_of(&state, Some("123456789"), None, None, None, None).is_err());
-        assert!(spec_of(&state, Some("12345678"), None, None, None, None).is_ok());
+        assert!(spec_of(&state, Some("123456789"), None, None, None, None, None).is_err());
+        assert!(spec_of(&state, Some("12345678"), None, None, None, None, None).is_ok());
+    }
+
+    #[test]
+    fn a_header_and_a_frame_that_disagree_are_refused() {
+        let state = state();
+        let code = |decorations, header: &str| {
+            spec_of(&state, None, None, None, decorations, Some(header), None)
+                .map(|spec| (spec.header, spec.decorations))
+                .map_err(|error| error.0.code)
+        };
+        assert_eq!(code(None, "own"), Ok((WindowHeader::Own, false)));
+        assert_eq!(code(Some(false), "own"), Ok((WindowHeader::Own, false)));
+        assert_eq!(code(Some(true), "own"), Err(crate::codes::HEADER_CONFLICT));
+        assert_eq!(code(Some(true), "system"), Ok((WindowHeader::System, true)));
+        let own = WindowView {
+            header: WindowHeader::Own,
+            decorations: false,
+            ..view()
+        };
+        let set = |change| {
+            state
+                .checked_set(&own, false, &[change])
+                .map_err(|error| error.0.code)
+        };
+        assert_eq!(
+            set(WindowChange::Decorations(true)),
+            Err(crate::codes::HEADER_CONFLICT)
+        );
+        assert!(set(WindowChange::Visible(true)).is_ok());
     }
 
     #[test]
@@ -1050,6 +1117,7 @@ mod tests {
                 display: Some(DisplayKey(7)),
             },
             decorations: false,
+            header: WindowHeader::System,
             holders: 1,
             surface: SurfaceState::None,
         };
@@ -1061,6 +1129,7 @@ mod tests {
             Some(&entry.size_px),
             mode,
             Some(entry.decorations),
+            Some(&entry.header),
             Some(entry.ime),
         ) else {
             panic!("the entry makes a spec");
