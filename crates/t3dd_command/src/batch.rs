@@ -22,7 +22,7 @@ use crate::endpoint::{CallSource, Grants};
 use crate::envelope::{Envelope, Warnings};
 use crate::error::{CommandError, built};
 use crate::gate::{CallRequest, CallTicket};
-use crate::history::{HistoryStore, OpenDocuments, StepPlace};
+use crate::history::{BatchMoment, HistoryStore, OpenDocuments, StepPlace};
 use crate::ids::{BatchId, DocumentId, StepGroup, StepScope};
 use crate::registry::Registry;
 use crate::settings::{LiveSettings, names};
@@ -503,6 +503,9 @@ pub(crate) fn run_batch(
     if let Some(store) = ctx.steps.store() {
         store.open_batch(args.atomic.then_some(scope.group));
     }
+    if args.atomic {
+        tell_documents(ctx, BatchMoment::Opens);
+    }
     for (rank, step) in args.steps.iter().enumerate() {
         let number = t3dd_base::saturated_u32(rank);
         let wanted = args.returned.is_empty() || args.returned.contains(&number);
@@ -567,8 +570,19 @@ pub(crate) fn run_batch(
             registry.history_trimmed(ctx.site.track, ctx.site.tick, scope.invocation, &trimmed);
         }
     }
+    if args.atomic {
+        tell_documents(ctx, BatchMoment::Ends);
+    }
     *out = report;
     Ok(Applied::Done)
+}
+
+/// Tells the documents open on the track of `ctx` where its batch all or nothing is.
+fn tell_documents(ctx: &mut EditCtx<'_>, moment: BatchMoment) {
+    // A track without documents has none to tell.
+    let _told = with_resource_mut::<OpenDocuments, _>(&mut *ctx.world, |documents| {
+        documents.follow_batch(moment);
+    });
 }
 
 /// Runs one step of a batch on the world of the batch, under the scope of the batch; `place` says
@@ -632,7 +646,11 @@ fn run_step(
             args.as_ref(),
             result.as_mut(),
             &mut ObserveCtx {
-                site,
+                // A read answers in a batch what it answers alone, the histories included.
+                site: CallSite {
+                    steps: Some(&mut *ctx.steps),
+                    ..site
+                },
                 world: Some(&*ctx.world),
             },
         ),

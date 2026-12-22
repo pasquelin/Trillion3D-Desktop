@@ -81,6 +81,93 @@ fn atomic_batch_rolls_back() -> Outcome {
     Ok(())
 }
 
+/// `history.list` and `history.get` read the history as steps of a batch, all or nothing or not:
+/// the step the batch recorded before them included.
+#[test]
+fn a_batch_reads_the_history_of_its_document() -> Outcome {
+    for atomic in [false, true] {
+        let registry = registry()?;
+        let mut track = Track::open(&registry, TrackId::MAIN)?;
+        open_doc(&mut track, 1)?;
+        let mut source = interface();
+        let steps = format!(
+            r#"{{"atomic":{atomic},"steps":[
+            {{"name":"demo.set_value","args":{{"document":"0v1","value":5}}}},
+            {{"name":"history.list","args":{{"document":"0v1"}}}},
+            {{"name":"history.get","args":{{"document":"0v1","step":1}}}}]}}"#
+        );
+        let envelope = call_on_track(
+            &registry,
+            &mut track,
+            &mut source,
+            CallRequest::json(RUN_BATCH, &steps),
+        )?;
+        assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+        let result = envelope
+            .result_as::<crate::batch::BatchResult>()
+            .ok_or("a result")?;
+        for read in &result.steps[1..] {
+            assert_eq!(read.status, "done", "{atomic}: {read:?}");
+            let page: serde_json::Value = serde_json::from_str(&read.result)?;
+            let listed: Vec<_> = page["steps"]
+                .as_array()
+                .ok_or("the steps")?
+                .iter()
+                .map(|step| (step["step"].as_u64(), step["applied"].as_bool()))
+                .collect();
+            assert_eq!(listed, [(Some(1), Some(true))], "{atomic}: {read:?}");
+        }
+        assert_eq!(doc_value(&mut track), Some(5));
+    }
+    Ok(())
+}
+
+/// A batch all or nothing put back leaves what could be redone, and the state saved there; one
+/// that ends well drops it, as any new edit does.
+#[test]
+fn a_batch_put_back_keeps_what_could_be_redone() -> Outcome {
+    for fails in [true, false] {
+        let registry = registry()?;
+        let mut track = Track::open(&registry, TrackId::MAIN)?;
+        open_doc(&mut track, 1)?;
+        let mut source = interface();
+        let mut play = |track: &mut Track, name: &str, args: &str| {
+            call_on_track(&registry, track, &mut source, CallRequest::json(name, args))
+        };
+        for value in [5, 7] {
+            // Each the end of its own gesture: two steps, not one that goes on.
+            let args = format!(r#"{{"document":"0v1","value":{value},"phase":"end"}}"#);
+            play(&mut track, "demo.set_value", &args)?;
+        }
+        track.history.mark_saved(doc());
+        play(&mut track, "history.undo", r#"{"document":"0v1"}"#)?;
+        assert_eq!(doc_value(&mut track), Some(5));
+        let bytes = track.history.bytes(doc());
+        // The last step names a document that is not open, when the batch must fail.
+        let last = if fails { "9v9" } else { "0v1" };
+        let batch = format!(
+            r#"{{"atomic":true,"steps":[
+            {{"name":"demo.set_value","args":{{"document":"0v1","value":8}}}},
+            {{"name":"demo.set_value","args":{{"document":"0v1","value":9}}}},
+            {{"name":"demo.set_value","args":{{"document":"{last}","value":10}}}}]}}"#
+        );
+        let answer = play(&mut track, RUN_BATCH, &batch)?;
+        let redone = play(&mut track, "history.redo", r#"{"document":"0v1"}"#)?;
+        if fails {
+            assert_eq!(answer.status, Status::Failed, "{answer:?}");
+            assert_eq!(redone.status, Status::Done, "{redone:?}");
+            assert_eq!(doc_value(&mut track), Some(7), "the step undone is redone");
+            assert_eq!(track.history.bytes(doc()), bytes, "the same steps held");
+            assert!(track.history.is_clean(doc()), "back at the state saved");
+        } else {
+            assert_eq!(answer.status, Status::Done, "{answer:?}");
+            assert_eq!(redone.status, Status::Unchanged, "{redone:?}");
+            assert_eq!(doc_value(&mut track), Some(10));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn batch_cites_earlier_step_and_returns_only_requested() -> Outcome {
     let registry = registry()?;
