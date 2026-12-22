@@ -8205,7 +8205,7 @@ impl FrameConductor {
                 return StepsLaunch::Nothing;
             };
             (lot_rejoin, lot_waits) = (rejoin, wait);
-            Some(slot.anchored(sim.clock.real_anchor()))
+            Some(slot.anchored(sim.clock.real_pace()))
         } else {
             if due && pending >= sim.clock.limits().max_pending_ticks {
                 if entry.blocked != Blocked::Room {
@@ -8265,8 +8265,10 @@ impl FrameConductor {
             entry.ring.ready_joins(plan.end(), &mut lot.reserves);
         }
         if let Some(history) = lot.history.as_mut() {
-            let due = (sim.clock.mode() == ClockMode::Realtime)
-                .then(|| (sim.clock.real_anchor(), sim.clock.anchor()));
+            let due = sim
+                .clock
+                .real_pace()
+                .map(|real| (real, sim.clock.anchor()));
             history.begin_lot(plan.ticks, sim.steps_slept(), due);
         }
         // A resume from a pause goes with the first lot that plays a step, where node 10 ends

@@ -4,8 +4,10 @@
 //! owned input of the stage, made off the image at the first inscription of a consumer: it
 //! survives an exchange of the graph of the image, and needs no lock.
 //!
-//! The delay is always measured: the cadence of the display is not known here, and locking the
-//! phase of the steps on the images asks the conductor's part.
+//! The delay is always measured where the steps follow the real time; elsewhere
+//! (`as_fast_as_possible`, `lockstep`, `external`) the images show the newest step. The cadence
+//! of the display is not known here, and locking the phase of the steps on the images asks the
+//! conductor's part.
 
 use t3dd_base::{Nanos, Rate, SimInstant, TrackId};
 use t3dd_reflect::Reflect;
@@ -51,7 +53,8 @@ pub struct ImagePlacing {
     rules: StageRules,
     steps: Rate,
     track: Option<TrackId>,
-    newest: Option<(SimClock, RealAnchor)>,
+    /// The newest step received and its anchor, none when it does not follow the real time.
+    newest: Option<(SimClock, Option<RealAnchor>)>,
     /// The image before was ahead of the newest step: this one raises the delay.
     raise_due: bool,
     /// The newest step received had its raise.
@@ -138,9 +141,11 @@ impl ImagePlacing {
     /// Places the image that starts at the real instant `at`: the rules its buffers changed
     /// taken, the delay of each step of the main track in `taken` measured, then the instant, and
     /// what the history says of it. `main` is the main track and the rate of its steps. `None`
-    /// before the first step. An image ahead of the newest step raises the delay at the next one,
-    /// once per step received: a scene at rest never raises it without end. No allocation: one
-    /// record per step, and the cadence's own work.
+    /// before the first step. When the newest step does not follow the real time (no anchor), the
+    /// instant is its end: the real time says nothing of where the steps are. An image ahead of
+    /// the newest step raises the delay at the next one, once per step received: a scene at rest
+    /// never raises it without end. No allocation: one record per step, and the cadence's own
+    /// work.
     pub(crate) fn place(
         &mut self,
         (track, steps): (TrackId, Rate),
@@ -165,15 +170,16 @@ impl ImagePlacing {
         let starved = core::mem::take(&mut self.raise_due);
         for slot in taken.iter().filter(|slot| slot.track() == track) {
             self.cadence.take_slot(slot, at);
-            if let Some(step) = slot.step_index().last()
-                && let Some(real) = step.real
-            {
-                self.newest = Some((step.clock, real));
+            if let Some(step) = slot.step_index().last() {
+                self.newest = Some((step.clock, step.real));
                 self.raised = false;
             }
         }
         let (newest, real) = self.newest?;
-        let instant = self.cadence.instant(at, real, newest, starved);
+        let instant = match real {
+            Some(real) => self.cadence.instant(at, real, newest, starved),
+            None => self.cadence.newest_shown(at, newest),
+        };
         if instant.tau > newest.end && !self.raised {
             self.raised = true;
             self.raise_due = true;
@@ -269,7 +275,11 @@ mod tests {
     use super::*;
     use crate::clock::{RateAnchor, SimSpeed};
     use crate::conductor::ImageInput;
+    use crate::step::tests::settings::TrialSettings;
+    use t3dd_base::test_support::{allocations_of, name_key};
     use t3dd_base::{TickIndex, tick_at};
+    use t3dd_settings::test_support::project_swap;
+    use t3dd_settings::{PublishTarget, SettingValue};
 
     /// The rate of the steps.
     const STEPS: Rate = Rate::whole(120);
@@ -296,6 +306,8 @@ mod tests {
         /// The steps before the last change of their rate.
         before: RateAnchor,
         real: RealAnchor,
+        /// Whether its steps follow the real time: their slots say their anchor.
+        follows: bool,
         next: u64,
     }
 
@@ -310,6 +322,7 @@ mod tests {
                     real: START,
                     speed: SimSpeed::NORMAL,
                 },
+                follows: true,
                 next: 0,
             }
         }
@@ -318,7 +331,7 @@ mod tests {
         fn slot(&mut self, now: Nanos, until: u64) -> Option<FrameSlot> {
             let mut slot = FrameSlot::new(TrackId::MAIN, SLOT_STEPS);
             slot.restart(TickIndex(self.next));
-            let mut slot = slot.anchored(self.real);
+            let mut slot = slot.anchored(self.follows.then_some(self.real));
             while self.next < until {
                 let clock = SimClock::of_tick(self.steps, TickIndex(self.next));
                 if self.real.real_at(clock.start).0 + PUBLISHED_AFTER_NS > now.0 {
@@ -551,6 +564,106 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The steps of the tests an image of a run as fast as possible receives.
+    const FAST_STEPS: u64 = 3;
+
+    /// A track that leaves the real time, its steps played as fast as they can, then follows it
+    /// again: meanwhile each image shows the end of the newest step, whatever the real time says,
+    /// and no image goes back, neither when the steps leave the real time nor when they come back.
+    #[test]
+    fn steps_off_the_real_time_show_the_newest() {
+        let copies = PublishedCopies::default();
+        let (mut track, mut placing) = (Track::new(), placing());
+        let images = Rate::whole(60);
+        let (left, back) = (IMAGES / 4, IMAGES / 2);
+        let mut shown = SimInstant(0);
+        for image in 0..IMAGES {
+            let at = start_of(image, images);
+            if image == back {
+                track.resume(at);
+            }
+            track.follows = !(left..back).contains(&image);
+            let slot = if track.follows {
+                track.slot(at, u64::MAX)
+            } else {
+                // Every step asked is due long before.
+                track.slot(Nanos(u64::MAX), track.next + FAST_STEPS)
+            };
+            let placed = placing.place((TrackId::MAIN, STEPS), at, slot.as_slice(), &copies);
+            let Some((instant, said)) = placed else {
+                continue;
+            };
+            if !track.follows {
+                assert_eq!(
+                    (instant.tau, instant.fraction, said.delay_ns),
+                    (track.published_to(), 1.0, 0),
+                    "image {image}: the newest step"
+                );
+            }
+            let now = instant.tau.min(track.published_to());
+            assert!(now >= shown, "image {image}: {} after {}", now.0, shown.0);
+            shown = now;
+        }
+        let end = track.published_to().0;
+        assert!(
+            shown.0 + SLOT_STEPS as u64 * step_ns(STEPS) > end,
+            "the images follow the real time again"
+        );
+    }
+
+    /// The copies of a stage whose mode the project just wrote to `mode`, the change said.
+    fn copies_written(settings: &mut TrialSettings, mode: InterpolationMode) -> PublishedCopies {
+        let stage = "wall";
+        let mut copies = settings.output_born(stage);
+        copies.clear_changed();
+        let written = (
+            FrameInterpolationSettings::MODE_NAME,
+            SettingValue::Choice(mode as u16),
+        );
+        let mut version = settings.applied(|index, made| project_swap(index, &[written], made));
+        let mut delta = version
+            .take_delta(PublishTarget::Output(name_key(stage)))
+            .unwrap_or_else(|| panic!("the version holds the stage"));
+        copies.apply_delta(&mut delta);
+        copies
+    }
+
+    /// What the image does of the cadence — its rules read again, its mode chosen again and
+    /// blended to, the steps taken measured, its instant — allocates nothing once warm, the steps
+    /// off the real time included.
+    #[test]
+    fn cadence_wiring_allocates_nothing_once_warm() {
+        let mut settings = TrialSettings::of(&[
+            ("frame", FrameInterpolationSettings::DECL),
+            ("frame", FrameCadenceSettings::DECL),
+        ]);
+        let latest = copies_written(&mut settings, InterpolationMode::Latest);
+        let measured = copies_written(&mut settings, InterpolationMode::Interpolate);
+        let still = PublishedCopies::default();
+        let (mut track, mut placing) = (Track::new(), placing());
+        let mut allocations = 0;
+        for image in 0..IMAGES {
+            let at = start_of(image, STEPS);
+            // A mode written now and then, each a blend; the steps off the real time for a while.
+            let copies = match image % 40 {
+                10 => &latest,
+                30 => &measured,
+                _ => &still,
+            };
+            track.follows = image % 100 < 80;
+            let slot = track.slot(at, u64::MAX);
+            let counted = allocations_of!(|| {
+                let _ = placing.place((TrackId::MAIN, STEPS), at, slot.as_slice(), copies);
+            });
+            if image > SLOT_STEPS as u64 {
+                allocations += counted;
+            }
+        }
+        assert_eq!(allocations, 0);
+        assert!(placing.cadence.changes() > 0, "the modes were taken");
+        assert!(placing.cadence.meter().measured() > 0, "steps were taken");
     }
 
     /// The window written: the ring of the delays is reserved anew only when told off the image,

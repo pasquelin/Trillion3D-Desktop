@@ -6,10 +6,12 @@ use core::num::NonZeroUsize;
 use core::ops::ControlFlow;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
+use std::sync::Arc;
 use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
 use t3dd_base::{ModuleName, NameKey, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_collections::{FixedRecord, SequencedRing};
+use t3dd_command::test_support::test_registry;
 use t3dd_tasks::test_support::FinishingNode;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler,
@@ -26,7 +28,7 @@ use super::{
     ViewRecord, ViewRunState, ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
-use crate::commands::{Words, WordsIn, WordsOut};
+use crate::commands::{FRAME_SET, Words, WordsIn, WordsOut};
 use crate::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, NoServices, ParkWaiter, TrackGraphs, TrackLot,
 };
@@ -218,6 +220,40 @@ fn status_board_reads_only_touched_tracks() -> Outcome {
         .track(playing)
         .ok_or("the playing track is written")?;
     assert_eq!(records.counts.steps_played, STEPS + 1);
+    Ok(())
+}
+
+/// The topics of the loop, nobody reading them: the board looks once at the topic of what
+/// changed, at no topic when nothing did, and writes no event.
+#[test]
+fn topics_cost_one_read_without_subscriber() -> Outcome {
+    let mut rig = Rig::new()?;
+    let registry = Arc::new(test_registry(&[&FRAME_SET], Vec::new())?);
+    let (mut board, _reader) = StatusBoard::new();
+    board.with_topics(Arc::clone(&registry));
+    let looks = Arc::clone(&board.topics.as_ref().ok_or("the topics")?.looks);
+    let looks = || looks.load(Ordering::Relaxed);
+    rig.conductor.set_status_board(Some(Box::new(board)));
+    let track = rig.add_track("board_test.unread", false)?;
+    let mut now = rig.step()?;
+    for _ in 0..20 {
+        // The lot that leaves changes nothing a topic says; its step played, one topic.
+        let before = looks();
+        rig.cycle(now)?;
+        assert_eq!(looks(), before, "nothing to say as the lot leaves");
+        rig.finish(now)?;
+        assert_eq!(looks(), before + 1, "a step played: one look, at `frame.ticked`");
+        now = now.saturating_add(NanoDuration(STEP_120));
+    }
+    let before = looks();
+    let paused = rig.conductor.track_mut(track).ok_or("the track")?.pause(now);
+    drop(paused);
+    for _ in 0..20 {
+        rig.cycle(now)?;
+        now = now.saturating_add(NanoDuration(STEP_120));
+    }
+    assert_eq!(looks(), before + 1, "a pause: one look, at `frame.paused`");
+    assert!(!registry.events_pending(), "no event written");
     Ok(())
 }
 

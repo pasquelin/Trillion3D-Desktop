@@ -4,18 +4,24 @@
 //! takes its steps per image and the order of the stages again as when a stage is added.
 //! `frame.status` says the name asked beside the stage in effect.
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
+use t3dd_base::{NameKey, Nanos};
 use t3dd_command::Registry;
 use t3dd_command::test_support::result_at_once;
 use t3dd_frame::commands::{FrameStatus, FrameStatusCommand};
 use t3dd_frame::conductor::MAIN_OUTPUT;
 use t3dd_frame::settings::FrameOutputSettings;
 use t3dd_settings::SettingType;
+use t3dd_tasks::ExclusiveOutcome;
 
 use super::home_settings::home_settings;
-use super::service::{served, status_registry, two_tracks_of};
+use super::service::{pause, served, status_registry, two_tracks_of};
 use crate::l2_common::facts::named_session_write;
-use crate::l2_common::{Rig, within};
+use crate::l2_common::{Rig, TestStage, graph_of, image, within};
 
 /// Fixed (test): the steps played after each write, enough for a lot of service and a lot of
 /// steps of the main track to come back.
@@ -82,6 +88,69 @@ fn the_phase_master_follows_its_setting_in_play() {
                 "no_such_stage".to_owned()
             ),
             "the name asked is said beside the stage in effect"
+        );
+    });
+}
+
+/// Fixed (test): the images a second of the stages that show every step, one a step.
+const IMAGES_HZ: u32 = 120;
+
+/// Adds a stage `name` that shows every step, whose images write in `first_seen` the stage that
+/// first took each step.
+fn add_witness(
+    rig: &mut Rig,
+    name: NameKey,
+    start: Nanos,
+    first_seen: &Arc<Mutex<BTreeMap<u64, NameKey>>>,
+) {
+    let seen = Arc::clone(first_seen);
+    let graph = graph_of(&rig.scheduler, "test.witness", move |_, input| {
+        let image = image(input);
+        image.apply_settings();
+        let mut seen = seen.locked();
+        for slot in &image.taken {
+            for step in slot.first().0..slot.end().0 {
+                seen.entry(step).or_insert(name);
+            }
+        }
+        Ok(ExclusiveOutcome::Finish)
+    });
+    let mut stage = TestStage::new(graph, IMAGES_HZ, start);
+    stage.every_step = true;
+    rig.add_stage(name, stage);
+}
+
+/// Two stages that show every step: a slot goes to the phase master first, then to the other. The
+/// master named anew in play, the slots go to the new one first.
+#[test]
+fn master_change_reorders_the_rings() {
+    within(|| {
+        // One track plays: the steps of the two would mix in what the stages see.
+        let (mut rig, main, other) =
+            two_tracks_of(&[("frame", FrameOutputSettings::DECL)], |_| {}, None);
+        pause(&mut rig, other);
+        let start = rig.conductor.time();
+        let side = name_key("side_stage");
+        let first_seen = Arc::new(Mutex::new(BTreeMap::new()));
+        for name in [MAIN_OUTPUT, side] {
+            add_witness(&mut rig, name, start, &first_seen);
+        }
+        served(&mut rig, &[main], start, 0..STEPS);
+        let before = core::mem::take(&mut *first_seen.locked());
+        assert!(before.len() > 1, "steps shown under the first master");
+        assert!(
+            before.values().all(|&name| name == MAIN_OUTPUT),
+            "the master takes each slot first: {before:?}"
+        );
+        name_master(&mut rig, "side_stage");
+        served(&mut rig, &[main], start, STEPS..2 * STEPS);
+        first_seen.locked().clear();
+        served(&mut rig, &[main], start, 2 * STEPS..3 * STEPS);
+        let after = first_seen.locked();
+        assert!(after.len() > 1, "steps shown under the new master");
+        assert!(
+            after.values().all(|&name| name == side),
+            "the new master takes each slot first: {after:?}"
         );
     });
 }

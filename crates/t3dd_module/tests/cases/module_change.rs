@@ -1,0 +1,332 @@
+//! A module switched while a conductor plays the steps of its world
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/011-plan-de-tests-et-mesures.md`): nothing
+//! moves until its graphs are compiled; at a service point, node S6 binds them and node S3 installs
+//! the module once they are in force, and from there every step plays its node; stopped, no step
+//! plays it any more, even when the graphs without it are refused at their binding.
+
+use core::num::NonZeroUsize;
+use core::time::Duration;
+use std::sync::{Arc, Mutex};
+
+use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::{EngineError, NanoDuration, Rate, TrackId};
+use t3dd_command::Registry;
+use t3dd_ecs::{EcsError, ResourceRead, TypeRegistry, World, system};
+use t3dd_frame::clock::{SimClock, StepMode};
+use t3dd_frame::conductor::{
+    ConductorDrive, FrameConductor, FrameSettings, ParkWaiter, ServiceBundle, ServiceDemand,
+    ServiceSource, TrackGraphs,
+};
+use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
+use t3dd_frame::step::{STEP_RESOURCES, StepTarget, StepTemplate};
+use t3dd_frame::track::{TrackRole, TrackSpec};
+use t3dd_module::{
+    GraphRecipe, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
+    PreparedModule, PresentModule,
+};
+use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
+
+use super::common::{
+    Inert, ask, closed, commands, launch_target, prepared_host, present, scheduler, until,
+};
+
+/// The steps the system of the module played, in their order.
+static PLAYED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// Writes the step it plays.
+#[system(module = "switched", always)]
+fn witness_steps(clock: ResourceRead<'_, SimClock>) -> Result<(), EcsError> {
+    PLAYED.locked().push(clock.tick.0);
+    Ok(())
+}
+
+/// A module of the tests of one system, played at every step it is there for.
+struct Switched;
+
+impl ModuleDefinition for Switched {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.system(&WITNESS_STEPS);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(Inert))
+    }
+}
+
+static SWITCHED: PresentModule = present("switched", &[], &Switched);
+
+/// Fixed (structure): the steps a second of the track.
+const STEPS_HZ: u32 = 120;
+
+/// Fixed (structure): the simulated nanoseconds between two turns: one step.
+const TURN: NanoDuration = NanoDuration(8_333_334);
+
+/// Fixed (structure): the turns played where nothing may move, or where the module plays.
+const TURNS: u64 = 12;
+
+/// The facade of the tests: it lends the host to each lot of service of the main track, with the
+/// graphs it is given, and keeps those a binding refused.
+struct Facade {
+    host: Option<ModuleHost>,
+    graphs: Option<Box<CompiledTrackGraphs>>,
+    asked: bool,
+    /// The graphs the last lot gave back unbound.
+    unbound: Option<Box<CompiledTrackGraphs>>,
+}
+
+impl ServiceSource for Facade {
+    fn pending(&self, _track: TrackId) -> ServiceDemand {
+        if self.asked {
+            ServiceDemand::MODULES.with(ServiceDemand::GRAPHS)
+        } else {
+            ServiceDemand::NONE
+        }
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        self.asked = false;
+        let mut bundle = ServiceBundle::new(track, demand);
+        bundle.graphs = self.graphs.take();
+        bundle.load = self
+            .host
+            .take()
+            .map(|host| Box::new(host) as Box<dyn core::any::Any + Send>);
+        bundle
+    }
+
+    fn give_back(&mut self, bundle: ServiceBundle) {
+        self.host = bundle
+            .load
+            .and_then(|load| load.downcast::<ModuleHost>().ok())
+            .map(|host| *host);
+        self.unbound = bundle.graphs.filter(|graphs| !graphs.is_empty());
+    }
+}
+
+/// A conductor whose one track, at play, lends the host of its module to its lots of service.
+struct Loop {
+    conductor: FrameConductor,
+    scheduler: Scheduler,
+    commands: Arc<Registry>,
+    facade: Facade,
+    track: TrackId,
+    now: t3dd_base::Nanos,
+}
+
+impl Loop {
+    /// The loop of a host launched without the module, the graphs of the launch in force.
+    fn new() -> Outcome<Self> {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let mut host = prepared_host(&[&SWITCHED], false, &scheduler, &commands)?;
+        let mut world = step_world()?;
+        let recipe = host.launch_recipe(launch_target(&world)?, 0)?;
+        let compiled = compile(&recipe, &scheduler, &commands)?;
+        host.graphs_in_force(recipe.generation());
+        host.board().give_recipe_back(recipe);
+        let step = compiled.step.ok_or("the graph of steps")?;
+        let service = compiled.service.ok_or("the graph of service")?;
+        let graphs = TrackGraphs {
+            step: step.bind(&mut world).map_err(|refused| refused.error)?,
+            service: service.bind(&mut world).map_err(|refused| refused.error)?,
+            more: Vec::new(),
+        };
+        let settings = FrameSettings::default();
+        let window = NonZeroUsize::new(settings.wait_precision_window).ok_or("a window")?;
+        let attached =
+            scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
+        let waiter = Box::new(ParkWaiter::new(scheduler.clock(), NanoDuration(0), window));
+        let mut conductor = FrameConductor::new(
+            &settings,
+            waiter,
+            attached,
+            &scheduler,
+            ConductorDrive::Owned,
+        )?;
+        let spec = TrackSpec {
+            name: t3dd_collections::intern("test.switched")?,
+            rate: Rate::whole(STEPS_HZ),
+            step_mode: StepMode::Fixed,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let track = conductor.add_track(&scheduler, spec, world, graphs)?;
+        let now = conductor.time();
+        Ok(Self {
+            conductor,
+            scheduler,
+            commands,
+            facade: Facade {
+                host: Some(host),
+                graphs: None,
+                asked: false,
+                unbound: None,
+            },
+            track,
+            now,
+        })
+    }
+
+    /// The host, home between two turns.
+    fn host(&mut self) -> Outcome<&mut ModuleHost> {
+        Ok(self.facade.host.as_mut().ok_or("the host is home")?)
+    }
+
+    /// The state of the module.
+    fn state(&mut self) -> Outcome<Option<ModuleState>> {
+        Ok(self.host()?.board().state_of("switched"))
+    }
+
+    /// The steps the track played.
+    fn steps(&self) -> u64 {
+        self.conductor.track_steps(self.track).unwrap_or_default()
+    }
+
+    /// One turn: the steps due, and a lot of service lent the host; every lot back. The steps
+    /// played before it and after it.
+    fn turn(&mut self) -> Outcome<(u64, u64)> {
+        let before = self.steps();
+        self.facade.asked = true;
+        let mut failed = None;
+        let back = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            let cycled = self
+                .conductor
+                .cycle(&self.scheduler, &mut self.facade, self.now);
+            failed = cycled.err();
+            failed.is_some() || (!self.facade.asked && self.conductor.in_flight() == 0)
+        });
+        if let Some(error) = failed {
+            return Err(error.into());
+        }
+        if !back {
+            return Err("the lots never came back".into());
+        }
+        self.now = self.now.saturating_add(TURN);
+        Ok((before, self.steps()))
+    }
+
+    /// Turns until the host posts a recipe, which it gives.
+    fn recipe(&mut self) -> Outcome<GraphRecipe> {
+        let mut posted = None;
+        let mut failed = None;
+        let came = until(|| {
+            failed = self.turn().err();
+            posted = self
+                .facade
+                .host
+                .as_ref()
+                .and_then(|host| host.board().take_recipe());
+            posted.is_some() || failed.is_some()
+        });
+        match (failed, posted) {
+            (Some(error), _) => Err(error),
+            (None, Some(recipe)) if came => Ok(recipe),
+            _ => Err("no recipe was posted".into()),
+        }
+    }
+
+    /// A turn whose lot carries `graphs`.
+    fn turn_with(&mut self, graphs: CompiledTrackGraphs) -> Outcome<(u64, u64)> {
+        self.facade.graphs = Some(Box::new(graphs));
+        self.turn()
+    }
+}
+
+/// An empty world that declares the resources of the step.
+fn step_world() -> Outcome<World> {
+    let mut types = TypeRegistry::new();
+    types.declare_resources(&STEP_RESOURCES);
+    Ok(t3dd_ecs::test_support::test_world(types)?)
+}
+
+/// The graphs `recipe` compiles.
+fn compile(
+    recipe: &GraphRecipe,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+) -> Outcome<CompiledTrackGraphs> {
+    Ok(recipe.compile(
+        &scheduler.graph_compiler(),
+        StepTemplate::ordinary(),
+        ServiceTemplate::main(Arc::clone(commands)),
+        None,
+    )?)
+}
+
+#[test]
+fn module_change_waits_for_graphs() -> Outcome {
+    let mut play = Loop::new()?;
+    for _ in 0..TURNS {
+        play.turn()?;
+    }
+    // Switched on: prepared, its graphs asked, and nothing else while they compile.
+    ask(play.host()?, "switched", true, 1)?;
+    let recipe = play.recipe()?;
+    let in_force = play.host()?.board().generation_in_force();
+    for _ in 0..TURNS {
+        play.turn()?;
+        assert_eq!(play.state()?, Some(ModuleState::Starting));
+    }
+    assert_eq!(play.host()?.board().generation_in_force(), in_force);
+    assert!(PLAYED.locked().is_empty(), "its node played before its graphs");
+    // Compiled: a lot carries them to node S6, and the module is installed by node S3.
+    let graphs = compile(&recipe, &play.scheduler, &play.commands)?;
+    play.turn_with(graphs)?;
+    assert!(play.facade.unbound.is_none(), "node S6 bound the graphs");
+    let generation = recipe.generation();
+    play.host()?.graphs_in_force(generation);
+    play.host()?.board().give_recipe_back(recipe);
+    let from = play.steps();
+    assert!(PLAYED.locked().is_empty(), "its node played uninstalled");
+    let (_, installed_by) = play.turn()?;
+    assert_eq!(play.state()?, Some(ModuleState::On));
+    for _ in 0..TURNS {
+        play.turn()?;
+    }
+    // Switched off, the graphs without it refused at their binding: compiled for another world.
+    ask(play.host()?, "switched", false, 2)?;
+    let (stopped_from, stopped_by) = play.turn()?;
+    assert_eq!(play.state()?, Some(ModuleState::Off));
+    let other = step_world()?;
+    let refused = StepTemplate::ordinary()
+        .assemble(&StepTarget::of(&other), &[])?
+        .compile(&play.scheduler, None)?;
+    play.turn_with(CompiledTrackGraphs {
+        step: Some(refused),
+        service: None,
+        authority: None,
+    })?;
+    assert!(play.facade.unbound.take().is_some(), "node S6 refused them");
+    for _ in 0..TURNS {
+        play.turn()?;
+    }
+    assert!(play.steps() > stopped_by, "the track plays on");
+    // From its installation to its stop, every step and no other.
+    let played = core::mem::take(&mut *PLAYED.locked());
+    let (Some(&first), Some(&last)) = (played.first(), played.last()) else {
+        return Err("its node never played".into());
+    };
+    assert!((from..=installed_by).contains(&first), "from the step {first}");
+    assert!(
+        (stopped_from..=stopped_by).contains(&(last + 1)),
+        "to the step {last}, stopped in {stopped_from}..={stopped_by}"
+    );
+    assert_eq!(played, (first..=last).collect::<Vec<_>>(), "no step forgotten");
+    let Loop {
+        conductor,
+        scheduler,
+        mut facade,
+        ..
+    } = play;
+    let host = facade.host.take().ok_or("the host is home")?;
+    drop(conductor);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
