@@ -87,6 +87,11 @@ impl Closure {
         hasher.finish()
     }
 
+    /// The name of each of its files.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.files.keys().map(String::as_str)
+    }
+
     /// The text of each of its files.
     pub fn texts(&self) -> impl Iterator<Item = &str> {
         self.files.values().map(String::as_str)
