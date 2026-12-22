@@ -845,6 +845,7 @@ impl OutputImage {
                 let shader = recorder.upload_span(&range)?;
                 Ok((range, shader, recorder.finish()?))
             });
+            let leaves = taken.is_ok();
             match taken {
                 Ok((range, shader, tape)) => {
                     self.block_base.store(range.offset, Ordering::Release);
@@ -852,11 +853,16 @@ impl OutputImage {
                     self.block_start.store(shader.offset, Ordering::Release);
                     state.head = Some(tape);
                 }
-                Err(_) => return unclaim(),
+                // Nothing of the image leaves: its region is given back with its claim, and the
+                // ring grows for the blocks it refused.
+                Err(_) => device.abandon_upload_region(region),
             }
-            // The region this image seals opens again at the point of service.
+            // The region this image seals, or just gave back, opens again at the point of service.
             if let Some(service) = self.service.get() {
                 service.request();
+            }
+            if !leaves {
+                return unclaim();
             }
         }
         drop(device);
