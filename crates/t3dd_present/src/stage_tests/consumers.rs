@@ -174,6 +174,8 @@ struct CallSeen {
     taken: Vec<(u64, bool)>,
     /// The steps the key had taken already.
     already: Vec<u64>,
+    /// Whether one of its steps, taken here or already, is a complete publication.
+    whole: bool,
     /// The end of the newest step received so far.
     newest_end: u64,
 }
@@ -284,6 +286,7 @@ impl SlotConsumer for Watching {
             for slot in feed.taken() {
                 for step in slot.steps() {
                     call.newest_end = step.clock.end.0;
+                    call.whole |= step.complete;
                     if slot.already_taken() {
                         call.already.push(step.clock.tick.0);
                     } else {
@@ -699,14 +702,15 @@ fn a_consumer_panic_fails_its_image_alone() {
     assert_eq!(consumer_faults(&bench, window), 1);
 }
 
-/// The image a consumer panics at took its steps away from every consumer: the one at fault, and the
-/// one after it, never called. Both receive a complete publication after it. Fault: the image lost
-/// said to its stage alone (what moved at that step stays where it was for both).
+/// The image a consumer panics at took its steps away from every consumer: the one at fault, and
+/// the one after it, of the same key, never called. Both receive a complete publication after it.
+/// Fault: the image lost said to its stage alone (what moved at that step stays where it was for
+/// both).
 #[test]
 fn a_consumer_panic_costs_no_consumer_its_scene() {
     let (mut bench, window, _) = paced(&Setup::new(true), STEPS_HZ);
     let (_at_fault, first) = bench.inscribe(window, "scene");
-    let (_after, second) = bench.inscribe(window, "other");
+    let (_after, second) = bench.inscribe(window, "scene");
     // Past the complete publications of the inscriptions.
     for _ in 0..SETTLING_IMAGES {
         bench.next_call(&first);
@@ -718,9 +722,7 @@ fn a_consumer_panic_costs_no_consumer_its_scene() {
     let before = [&first, &second].map(|watched| watched.seen.locked().len());
     let whole = |watched: &Watched, from: usize| {
         let seen = watched.seen.locked();
-        seen.iter()
-            .skip(from)
-            .any(|call| call.taken.iter().any(|(_, complete)| *complete))
+        seen.iter().skip(from).any(|call| call.whole)
     };
     for _ in 0..SETTLING_IMAGES {
         bench.next_call(&first);
