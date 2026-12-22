@@ -946,19 +946,29 @@ impl OutputImage {
         // turn; only when no other claim came between (one image of the device at a time keeps
         // it so; should another have come, nothing is undone, the turn moves on). The reserves a
         // claim took stay with their region, free for its next image (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` §3.10).
-        let unclaim = || {
+        let unclaim = |loss| {
             let _ = self.claims.compare_exchange(
                 claim.wrapping_add(1),
                 claim,
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             );
-            self.lose(ImageLoss::NoReserve)
+            self.lose(loss)
         };
+        if device.claim_image_cases(region).is_err() {
+            return unclaim(ImageLoss::NoReserve);
+        }
         // The region held before anything is recorded, whatever the form takes from it: recorded in a
         // region not open, every command that takes from it would be skipped, and the image shown black.
-        if device.claim_image_cases(region).is_err() || !device.hold_image_region(region) {
-            return unclaim();
+        if !device.hold_image_region(region) {
+            // A region whose end no one could prove is the fault of a node of the card, not a reserve
+            // taken: a card that fails each submission fails its output at the bound, and says it.
+            let in_doubt = device.upload_ring().is_in_doubt(region);
+            return unclaim(if in_doubt {
+                ImageLoss::Interrupted
+            } else {
+                ImageLoss::NoReserve
+            });
         }
         self.region.store(region, Ordering::Release);
         let _held = RegionOfAPanic(self);
@@ -994,7 +1004,7 @@ impl OutputImage {
                 service.request();
             }
             if !leaves {
-                return unclaim();
+                return unclaim(ImageLoss::NoReserve);
             }
         }
         drop(device);
