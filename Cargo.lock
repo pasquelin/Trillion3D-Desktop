@@ -3542,6 +3542,7 @@ dependencies = [
  "t3dd_project_settings",
  "t3dd_reflect",
  "t3dd_render_graph",
+ "t3dd_renderer",
  "t3dd_scene",
  "t3dd_screen_pass",
  "t3dd_settings",

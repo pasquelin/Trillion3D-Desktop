@@ -5722,6 +5722,7 @@ mod tests {
             "t3dd_present",
             "t3dd_shader",
             "t3dd_screen_pass",
+            "t3dd_renderer",
             "t3dd_link",
         ];
         assert_eq!(folders.len(), crate::engine_host::MODULES.len());

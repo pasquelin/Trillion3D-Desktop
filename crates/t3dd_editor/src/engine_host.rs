@@ -138,6 +138,17 @@ static SCREEN_PASS: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_screen_pass::MODULE,
 );
+static RENDER: PresentModule = PresentModule::new(
+    t3dd_renderer::MODULE_NAME,
+    &[
+        t3dd_present::MODULE_NAME.0,
+        t3dd_render_graph::MODULE_NAME.0,
+        t3dd_screen_pass::MODULE_NAME.0,
+        t3dd_shader::MODULE_NAME.0,
+    ],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &t3dd_renderer::MODULE,
+);
 static LINK: PresentModule = PresentModule {
     switch_needs_admin: true,
     initial_state: InitialState {
@@ -157,7 +168,7 @@ static LINK: PresentModule = PresentModule {
 /// channels of their journal, their codes. The editor opens the entry point of `link` itself
 /// ([`crate::link`]), on the values of its set and its switch as the host resolved them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
-pub(crate) static MODULES: [&PresentModule; 8] = [
+pub(crate) static MODULES: [&PresentModule; 9] = [
     &GPU,
     &INPUT,
     &WINDOW,
@@ -165,6 +176,7 @@ pub(crate) static MODULES: [&PresentModule; 8] = [
     &PRESENT,
     &SHADER,
     &SCREEN_PASS,
+    &RENDER,
     &LINK,
 ];
 

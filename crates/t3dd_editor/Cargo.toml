@@ -107,6 +107,9 @@ t3dd_input = { path = "../t3dd_input" }
 t3dd_link = { path = "../t3dd_link" }
 # The sets of settings of the render graph, which the window of settings shows (engine_settings.rs).
 t3dd_render_graph = { path = "../t3dd_render_graph" }
+# The rendering of the scene, declared to the host: its settings (`render.*`) in the window of
+# settings.
+t3dd_renderer = { path = "../t3dd_renderer" }
 # The final pass, declared to the host of the editor with the modules it draws by.
 t3dd_screen_pass = { path = "../t3dd_screen_pass" }
 # The module of the shaders, declared to the host: its settings (`shader.*`) in the window of

@@ -766,9 +766,9 @@ mod tests {
 
     /// The camera of `world` after the step `tick`, along the path `path`.
     fn placed(world: &mut TestWorld, path: CameraPath, tick: u64) -> Result<Placement, EcsError> {
-        *world.resource_mut::<CameraPath>()? = path;
+        world.insert_resource(path)?;
         let anchor = RateAnchor::at_birth(Rate::whole(RATE));
-        *world.resource_mut::<SimClock>()? = SimClock::of_tick(anchor, TickIndex(tick));
+        world.insert_resource(SimClock::of_tick(anchor, TickIndex(tick)))?;
         let _report = world.run(&TURN_CAMERA)?;
         let mut state = t3dd_ecs::query::QueryState::<(&Placement, &OnOrbit)>::new(world.types())?;
         let mut found = Placement::default();
