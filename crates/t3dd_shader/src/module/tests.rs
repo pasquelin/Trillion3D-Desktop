@@ -9,7 +9,7 @@ use t3dd_gpu::conformance::open_reference;
 use t3dd_module::ModuleDefinition;
 
 use super::*;
-use crate::recipe::{AxisValues, RecipeId};
+use crate::recipe::{AxisValues, RecipeId, owner_key};
 use crate::system::tests::{package, package_sized, system};
 use crate::variants::Candidate;
 
@@ -548,8 +548,8 @@ pub(crate) struct PackageFollower {
     pub(crate) served: &'static AtomicU32,
 }
 
-/// Fixed (test): the owner of the follower, under the prefix of no module.
-const FOLLOWER: OwnerKey = OwnerKey(0xfe << 56);
+/// Fixed (test): the owner of the follower, numbered as no other of its tests.
+const FOLLOWER: OwnerKey = owner_key(0xfe);
 
 impl ModuleDefinition for PackageFollower {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {

@@ -35,16 +35,16 @@ const GIVEN_BACK_AFTER_ITS_LAST_USE: &str =
 /// Descriptions of samplers, each different from the others: what fills a table of samplers, whose
 /// equal descriptions share one case. The default one first.
 pub fn distinct_samplers() -> impl Iterator<Item = SamplerDesc> {
-    const FILTERS: [SamplerFilter; 2] = [SamplerFilter::Nearest, SamplerFilter::Linear];
-    const ADDRESSES: [SamplerAddress; 3] = [
+    let filters = [SamplerFilter::Nearest, SamplerFilter::Linear];
+    let addresses = [
         SamplerAddress::Clamp,
         SamplerAddress::Repeat,
         SamplerAddress::Mirror,
     ];
-    FILTERS.into_iter().flat_map(|magnify| {
-        ADDRESSES.into_iter().flat_map(move |address_u| {
-            ADDRESSES.into_iter().flat_map(move |address_v| {
-                ADDRESSES.into_iter().map(move |address_w| SamplerDesc {
+    filters.into_iter().flat_map(move |magnify| {
+        addresses.into_iter().flat_map(move |address_u| {
+            addresses.into_iter().flat_map(move |address_v| {
+                addresses.into_iter().map(move |address_w| SamplerDesc {
                     magnify,
                     address_u,
                     address_v,

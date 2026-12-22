@@ -33,7 +33,7 @@ use crate::pass::{
     FINAL_PASS, ScreenPassPlan, ScreenSource, SourceExtent, SourceSpace, push_of, stamp_of,
 };
 use crate::pipelines::{Supply, Unavailable, reason_of, recipe_for};
-use crate::reference::{neutral_curve, written};
+use crate::reference::{neutral_curve, read, written};
 use crate::shaders::generated::FinalPassPush;
 use crate::shaders::{FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE};
 use crate::state::{ScreenPass, stretched_sampler};
@@ -50,6 +50,8 @@ const NEAR: f32 = 1.0e-5;
 const PUBLISHED: f32 = 1.0e-4;
 
 const RECORDED: Option<PassDecision> = Some(PassDecision::Record);
+/// Drawn again, with the commands it kept: its source has a new content, its commands are the same.
+const REUSED: Option<PassDecision> = Some(PassDecision::Reuse);
 const UNCHANGED: Option<PassDecision> = Some(PassDecision::Skip(SkipReason::Unchanged));
 const NOT_DUE: Option<PassDecision> = Some(PassDecision::Skip(SkipReason::NotDue));
 
@@ -439,7 +441,7 @@ fn two_final_passes_on_one_window_are_refused() {
         Ok(_) => panic!("two writers of one output"),
     }
     rig.version.publish(1);
-    assert_eq!(shown.play(), RECORDED, "the form in place goes on");
+    assert_eq!(shown.play(), REUSED, "the form in place goes on");
 
     let (mut set, source) = rig.producer(1, "scene", SourceExtent::Output);
     for _ in 0..2 {
@@ -541,6 +543,23 @@ fn a_source_smaller_than_the_window_fills_it() {
     assert_eq!([shown.play(), shown.play()], [RECORDED, UNCHANGED]);
 }
 
+/// The reading the card is compared with: two texels stretched over four pixels give their mix at the
+/// weights of the filter, never past the centres of the edges; as many pixels as texels, each its own.
+/// Fault to be seen: the read not kept half a texel inside the source.
+#[test]
+fn the_reference_mixes_the_texels_of_a_stretched_source() {
+    let space = SourceSpace::of(ColorSpace::LinearSrgb)
+        .unwrap_or_else(|error| panic!("a linear space: {error}"));
+    let texels = [[0.0; 3], [1.0; 3]];
+    let source = [2, 1];
+    for (output, wanted) in [([4, 1], &[0.0, 0.25, 0.75, 1.0][..]), (source, &[0.0, 1.0])] {
+        let push = push_of(&space, 0, source, output);
+        for (x, light) in (0..).zip(wanted) {
+            assert_eq!(read(&push, (source, &texels), [x, 0]), [*light; 3], "{x}");
+        }
+    }
+}
+
 /// The stamp follows everything the commands name besides the graph, the case of the sampler
 /// included: a kept tape never reads a case given to another description. Fault to be seen: the case
 /// left out of the stamp.
@@ -559,8 +578,9 @@ fn the_stamp_follows_the_case_of_the_sampler() {
     }
 }
 
-/// Nothing new: the pass is skipped, image after image; the source drawn again, it records. Fault to be
-/// seen: a stamp that always differs.
+/// Nothing new: the pass is skipped, image after image; the source drawn again, it draws with the
+/// commands it kept. Faults to be seen: a stamp that always differs; the content in the key of the
+/// encoding.
 #[test]
 fn a_still_view_records_no_final_pass() {
     let rig = Rig::new();
@@ -570,7 +590,7 @@ fn a_still_view_records_no_final_pass() {
         assert_eq!(shown.play(), UNCHANGED);
     }
     rig.version.publish(1);
-    assert_eq!(shown.play(), RECORDED);
+    assert_eq!(shown.play(), REUSED);
 }
 
 /// A thousand images, the pass recorded at each, allocate nothing. Fault to be seen: the lines of the

@@ -2834,7 +2834,9 @@ impl FrameConductor {
     /// lockstep that does not play (paused, asleep without a deadline) paces nothing: with none
     /// playing, the phase master follows its own cadence, and its next image bounds the sleep.
     /// One asleep until a deadline paces as if it played: only the turns, or the images, wake it.
-    fn paced(&self) -> Paced {
+    /// One awake whose systems suspended changed since its last step wants the next image: a system
+    /// resumed runs at the step played there, which decides again.
+    fn paced(&mut self, scheduler: &Scheduler) -> Paced {
         let mut paced = Paced {
             lockstep: false,
             turns: false,
@@ -2859,13 +2861,21 @@ impl FrameConductor {
             // A deadline in simulated time is reached at an instant only in real time; under a
             // source, each variable step lasts the nominal step: each image plays one of the
             // steps before it.
-            match self.entry(id).map(|entry| entry.images_wanted) {
-                Some(ImagesWanted::At(sim)) if track.clock.mode() == ClockMode::Realtime => {
+            let Some(entry) = entry_in(&mut self.entries, id) else {
+                continue;
+            };
+            match entry.images_wanted {
+                ImagesWanted::At(sim) if track.clock.mode() == ClockMode::Realtime => {
                     paced.images_at = earlier(paced.images_at, track.clock.variable_reach(sim));
                 }
-                Some(ImagesWanted::Each | ImagesWanted::At(_)) => paced.images = true,
-                Some(ImagesWanted::None) | None => {}
+                ImagesWanted::Each | ImagesWanted::At(_) => paced.images = true,
+                ImagesWanted::None => {}
             }
+            paced.images = paced.images
+                || (track.state == TrackState::Awake
+                    && track_lot(&mut entry.carrier)
+                        .and_then(|lot| lot.suspensions)
+                        .is_some_and(|seen| scheduler.suspensions_moved(seen)));
         }
         let beating = self
             .source
@@ -5186,7 +5196,7 @@ impl FrameConductor {
         }
         self.follow_source(now);
         // Read after the beats: a source lost at this cycle no longer paces the images.
-        let paced = self.paced();
+        let paced = self.paced(scheduler);
         if paced.turns != self.master_kept {
             // The first track in lockstep, or the last one out of it: the phase master stops
             // skipping steps, or may skip them again.

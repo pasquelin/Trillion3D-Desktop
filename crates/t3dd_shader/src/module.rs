@@ -24,7 +24,7 @@ use std::sync::{Arc, Weak};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NS_PER_MS, Nanos};
 use t3dd_ecs::{Resource, ResourceSet, RoomToFree};
-use t3dd_gpu::{DeviceId, GpuDevice, PipelineEnds, PipelineId};
+use t3dd_gpu::{DeviceId, GpuDevice, OwnerKey, PipelineEnds, PipelineId};
 use t3dd_module::{
     BackgroundContext, BackgroundDone, BackgroundEnd, BackgroundStep, BackgroundTicket,
     BackgroundWork, HeldResource, JobPriority, JobTraits, ModuleDeclarations, ModuleDefinition,
@@ -38,7 +38,7 @@ use t3dd_shader_package::{HashPart, HashedPart, PACKAGE_EXTENSION, PackageBytes,
 use crate::error::ShaderError;
 use crate::known::Drained;
 use crate::loading::ShaderLoading;
-use crate::recipe::{OwnerKey, PackageId};
+use crate::recipe::PackageId;
 use crate::settings::{HostRules, SETTING_SETS, ShaderSettings};
 use crate::system::{
     PreparedPackage, RereadPackage, ShaderSystem, prepare_package, reread_package,

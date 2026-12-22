@@ -10,6 +10,7 @@
 )]
 mod l2_common;
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -156,15 +157,19 @@ fn stagger(level: ResourceRead<'_, FeedLevel>) {
     assert!(level.value != PANIC_LEVEL, "the panic of the test");
 }
 
-/// Called back at a deadline, asks the next, and panics at the level of `PANIC_LEVEL`.
+/// Whether `toll` panics at its next call. Not a value of its world: a value written would call
+/// it back by itself, and hide a deadline lost.
+static TOLL_PANICS: AtomicBool = AtomicBool::new(false);
+
+/// Called back at a deadline, by nothing else, and asks the next; panics before it asks when
+/// `TOLL_PANICS`.
 #[system(module = "switches")]
-fn toll(
-    level: ResourceRead<'_, FeedLevel>,
-    mut wake: WakeAt<'_>,
-    mut rung: ResourceWrite<'_, Rung>,
-) {
+fn toll(mut wake: WakeAt<'_>, mut rung: ResourceWrite<'_, Rung>) {
+    assert!(
+        !TOLL_PANICS.swap(false, Ordering::AcqRel),
+        "the panic of the test"
+    );
     wake.after(RING_AFTER);
-    assert!(level.value != PANIC_LEVEL, "the panic of the test");
     rung.times += 1;
 }
 
@@ -1079,12 +1084,11 @@ fn the_deadline_of_a_system_suspended_wakes_nothing() {
         bench.play(LONG_AFTER);
         let rung = bench.rung(track);
         assert!(rung > 1, "called back {rung} times");
-        bench.set_level(track, PANIC_LEVEL);
+        TOLL_PANICS.store(true, Ordering::Release);
         bench.play(2 * u64::from(RING_AFTER));
         assert_eq!(bench.suspended().name, "switches.toll");
         let rung = bench.rung(track);
         bench.sleeps_for_good(track);
-        bench.set_level(track, 0);
         bench.resume();
         bench.play(1);
         assert_eq!(bench.rung(track), rung + 1, "due at once");

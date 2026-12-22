@@ -357,7 +357,7 @@ impl SleepRule {
     /// their deadlines keep it awake while they are suspended. What was read goes with `lot`, for
     /// the conductor, which wakes the track asleep when it changed since
     /// (`Scheduler::suspensions_moved`). A change ends the steps `frame.idle.verify` watches: it
-    /// would have woken the track. Two atomic loads per step while nothing changes; no allocation.
+    /// would have woken the track. Four atomic loads per step while nothing changes; no allocation.
     pub(crate) fn follow_suspensions(
         &self,
         ctx: &TaskContext<'_>,
