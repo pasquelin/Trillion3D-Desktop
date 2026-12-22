@@ -63,8 +63,7 @@ réduire pour l'instant ») et listée par `editor.unbuilt.list` (aujourd'hui `p
 | `editor.navigation` | `fly_speed`, `speed_choices`, `boost_factor`, `boost_key` (`shift` ou `alt`), `orbit_turn_per_height`, `look_turn_per_point`, `walk_seconds_per_point`, `dolly_points_per_step`, `fly_step_most_ms` | immédiat (la vitesse de départ va aussitôt à la caméra) |
 | `editor.camera` | `travel_most_m` | immédiat ; une commande appelée par son nom au-delà est refusée (`preview.too_far`, au pas 2 `editor.too_far`) ; le pas d'un geste de la fenêtre y est coupé, jamais refusé |
 | `editor.look` | `theme`, `density`, `reduce_motion` | immédiat |
-| `system_ui.full_screen` | `hold_head`, `reserve_menu_band`, `hover_signs`, `band_fill`, `exit_answer_wait_ms`, `exit_resend_span_ms` (`presentation.md` 16.7 et 16.17) | immédiat (les boutons replacés) |
-| `editor.system_buttons` (neuf) | `pointer_recalls` (2), `settle_looks` (15), `settle_every_ms` (100) : les règles de l'éditeur pour suivre ses boutons et son plein écran ; **ni dans `system_ui`**, que `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` déclare | immédiat |
+| `system_ui.buttons`, `system_ui.header`, `system_ui.full_screen` | déclarés par le module `system_ui` (spec 403), que l'éditeur suit (spec 357) ; `pointer_recalls`, `settle_looks` et `settle_every_ms`, avant `editor.system_buttons.*`, sont lus sous leur ancien nom aussi | immédiat (les boutons replacés) |
 | `editor.chart` (neuf) | 152 réglages : couleurs, mesures, parts et listes du cadre de l'éditeur, chacun avec son origine (la charte quand elle donne le chiffre ; sinon la valeur de l'aperçu, dite comme telle) ; les bornes appariées rangées, les fondus gardant un écart, la direction de la lumière non nulle et le départ de la caméra dans ses bornes, en un seul endroit (`theme::Chart::of`) | immédiat : la charte est remplacée hors des images et lue sans verrou |
 | `editor.chart_light` (neuf) | 20 couleurs du thème clair | immédiat |
 | `editor.chart_compact` (neuf) | `rail`, `tab` | immédiat |
@@ -110,8 +109,7 @@ du socle, restent à la crate) ; `numbers.rs` de
 l'éditeur ne garde que ce que ni l'un ni l'autre ne nomme.
 
 **Point 6 — demandes aux autres designs (§13.5).** À `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` : rien à déclarer pour l'éditeur ; les
-trois règles de suivi des boutons restent à l'éditeur (`editor.system_buttons.*`). Si le service de
-l'interface du système veut les reprendre, il les déclare sous ses noms et l'éditeur les lit, un nom chacune.
+trois règles de suivi des boutons sont celles du module `system_ui`, sous ses noms (spec 357).
 
 **Ce qui reste au pas 5**, comme le §2 le disait déjà : `editor.region` (EX-40) et `editor.layout.save_delay_ms`
 (EX-22).

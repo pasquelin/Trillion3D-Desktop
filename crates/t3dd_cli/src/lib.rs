@@ -29,6 +29,8 @@ mod entry;
 mod hosts;
 mod http;
 mod local_gate;
+#[cfg(windows)]
+mod own_streams;
 mod relay;
 mod remote;
 mod settings;
