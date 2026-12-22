@@ -153,9 +153,25 @@ impl Language {
 /// « 1,5 »): read once, at the opening; else the sign of the language of the system.
 pub(crate) fn decimal_sign() -> char {
     static SIGN: std::sync::OnceLock<char> = std::sync::OnceLock::new();
-    *SIGN.get_or_init(|| {
-        regional_decimal_sign().unwrap_or_else(|| Language::of_system().decimal_sign())
-    })
+    *SIGN.get_or_init(first_decimal_sign)
+}
+
+/// The sign `decimal_sign` keeps: the one of the system.
+#[cfg(not(test))]
+fn first_decimal_sign() -> char {
+    decimal_sign_of_system()
+}
+
+/// The sign `decimal_sign` keeps in the tests: a comma, whatever the regional formats of the
+/// machine that runs them, so that the words a test expects are the same on each.
+#[cfg(test)]
+fn first_decimal_sign() -> char {
+    ','
+}
+
+/// The sign of the regional formats of the system, else the one of its language.
+fn decimal_sign_of_system() -> char {
+    regional_decimal_sign().unwrap_or_else(|| Language::of_system().decimal_sign())
 }
 
 /// What parts the items of a list where `decimal` parts the whole of a number from its decimals.
@@ -6178,10 +6194,12 @@ mod tests {
         assert_eq!(single("٫"), Some('٫'));
         assert_eq!(single(""), None);
         assert_eq!(single(", "), None);
-        // Read once: the same sign each time, never a digit.
-        let sign = decimal_sign();
-        assert_eq!(decimal_sign(), sign);
-        assert!(!sign.is_ascii_digit());
+    }
+
+    /// The machine that runs the test chooses the sign: only its shape is known here.
+    #[test]
+    fn the_system_gives_a_decimal_sign_that_is_no_digit() {
+        assert!(!decimal_sign_of_system().is_alphanumeric());
     }
 
     #[test]

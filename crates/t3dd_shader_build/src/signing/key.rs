@@ -120,16 +120,27 @@ fn refuse_wide_key(_path: &Path, _metadata: &fs::Metadata) -> Result<(), Signing
     Ok(())
 }
 
+/// What makes the folder of the key: `0700` on the systems of the Unix family.
+#[cfg(unix)]
+fn key_folder_builder() -> fs::DirBuilder {
+    let mut builder = fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, KEY_FOLDER_MODE);
+    builder
+}
+
+/// What makes the folder of the key: outside the Unix family, the rights of its parent.
+#[cfg(not(unix))]
+fn key_folder_builder() -> fs::DirBuilder {
+    fs::DirBuilder::new()
+}
+
 /// Makes the folder of the key, `0700` on the systems of the Unix family; one already there is
 /// kept.
 fn make_key_folder(folder: &Path) -> Result<(), SigningError> {
     if let Some(parent) = folder.parent() {
         fs::create_dir_all(parent).map_err(SigningError::file("create directory", parent))?;
     }
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, KEY_FOLDER_MODE);
-    match builder.create(folder) {
+    match key_folder_builder().create(folder) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(SigningError::file("create directory", folder)(error)),

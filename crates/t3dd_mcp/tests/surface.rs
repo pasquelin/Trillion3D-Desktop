@@ -1580,7 +1580,7 @@ fn a_text_called_through_command_call_is_bounded() -> Outcome {
 fn a_wait_written_just_before_the_end_is_answered() -> Outcome {
     for served in BOTH {
         // Under `rmcp`, longer than its drain after the end of its input (5 s in `rmcp`
-        // 3.11.0); the plan B has no drain, any wait shows it.
+        // 3.12.0); the plan B has no drain, any wait shows it.
         let wait_ms: u64 = match served {
             #[cfg(feature = "rmcp")]
             Served::Rmcp => 6_000,

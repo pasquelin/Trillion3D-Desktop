@@ -74,7 +74,10 @@
 #                           usable. The tests take as many threads (RUST_TEST_THREADS,
 #                           NEXTEST_TEST_THREADS), unless those are set
 #   T3DD_CHECK_JOBS_DIVISOR 2; 1 takes every core (the CI)
-#   T3DD_CHECK_NICE         10, the niceness the script and what it starts run at; 0 leaves it
+#   T3DD_CHECK_NICE         10, the niceness the script and what it starts run at; 0 leaves it.
+#                           0 under Linux: a class of thread is a niceness there, and a program
+#                           without the right to raise it never leaves the one it inherits, so
+#                           that the scheduler would lose its waited workers and its tests fail
 #   T3DD_CHECK_SCCACHE      0; 1: when `sccache` is on the PATH and RUSTC_WRAPPER is unset, it
 #                           wraps the compiler, a cache of compiled objects. Off by default: tried
 #                           on 2026-12-21, it shares nothing between two working trees, whose paths
@@ -103,7 +106,10 @@ export CARGO_BUILD_WARNINGS=deny
 # the script and every program it starts, and, unless the caller chose them, half the logical
 # cores for the jobs of Cargo and for the threads of the tests. The cores are read here, never
 # supposed (DEC-142).
-check_nice="${T3DD_CHECK_NICE:-10}"
+case "$(uname -s)" in
+    Linux) check_nice="${T3DD_CHECK_NICE:-0}" ;;
+    *) check_nice="${T3DD_CHECK_NICE:-10}" ;;
+esac
 if [ "$check_nice" != 0 ] && command -v renice >/dev/null 2>&1; then
     renice -n "$check_nice" -p "$$" >/dev/null 2>&1 || true
 fi
@@ -605,7 +611,9 @@ bridge_alloc() {
             --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests:: \
             ${without_package[@]+"${without_package[@]}"} 2>&1 | tee /dev/stderr
     )" || return 1
-    if printf '%s\n' "$output" | grep 'skipped:' | grep -vqxF "$no_card_skip"; then
+    # A test program with its own harness writes the reason after `test <name> ... `.
+    if printf '%s\n' "$output" | grep 'skipped:' \
+        | sed 's/^test [^ ]* *\.\.\. *//' | grep -vqxF "$no_card_skip"; then
         printf 'bridge-alloc: a test was skipped for another reason than no card at the floor\n' >&2
         return 1
     fi
@@ -648,13 +656,17 @@ seal_test_shaders() {
     fi
     # Its output is captured through the descriptor 3; its error stream goes through `tee`, shown
     # and kept; `pipefail` gives the status of the call, not that of `tee`, which ends before the
-    # capture does, so that the file is whole when it is read.
+    # capture does, so that the file is whole when it is read. `tee` writes through the descriptor 4,
+    # opened here: given the name, a `tee` that starts after a signal ended the script would make
+    # again the file its end just removed.
+    exec 4>"$seal_said"
     exports="$(
         set -o pipefail
         { cargo xtask call dev.test_shaders.generate --result-text shell_exports 2>&1 1>&3 \
-            | tee "$seal_said" >&2; } 3>&1
+            | tee /dev/fd/4 >&2; } 3>&1
     )"
     status=$?
+    exec 4>&-
     if [ "$status" -ne 0 ]; then
         # The code of the error, the one member `code` of the envelope, wherever it lies in it.
         seal_failure="$(sed -nE 's/.*"code":"([a-z_.]+)".*/\1/p' "$seal_said" | head -n 1)"
@@ -693,26 +705,36 @@ sealed_for_steps() {
     [ "$seal_state" = passed ]
 }
 
+# Says that the step `$1` does not run, for `skip_reason`.
+say_skipped() {
+    printf '%s: not run, %s\n' "$1" "$skip_reason"
+    printf '== %s: skipped\n' "$1"
+    add_duration "$1" skipped "$SECONDS"
+}
+
+# Whether the step `$1` finds the package it reads: `sealed-draw` alone cannot run without the test
+# shaders compiled; `skip_reason` then says why none were.
+sealed_package_there() {
+    [ "$1" = sealed-draw ] || return 0
+    case "$seal_skipped" in
+        '') return 0 ;;
+        not_apple) skip_reason="no test shader is compiled off Apple's systems" ;;
+        no_slangc)
+            skip_reason="slangc is missing on this host (install it, or set dev.test_shaders.slangc)" ;;
+        *) skip_reason="no test shader is compiled ($seal_skipped)" ;;
+    esac
+    return 1
+}
+
 # The sealed tests of drawing, ignored by default, under the profile `test` with its debug
 # assertions: for each crate of `sealed_crates`, the count N of its tests under `sealed_tests::`,
 # listed with `--ignored`, then their run, one at a time, under the validation of Metal
 # (`MTL_DEBUG_LAYER=1`), which must say "N passed" and no line `skipped:`. N is never written
 # here: a lot that adds a sealed test does not touch this script.
-# Off Apple's systems nothing runs, and the step says so and passes. On a host of Apple
-# where the seal found no `slangc`, nothing runs, and the step says so and passes: it never claims
-# that the tests ran (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6).
+# Where the seal compiled nothing, off Apple's systems or without `slangc`, the step is said skipped,
+# with its reason (`sealed_package_there`): it never claims that the tests ran (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6).
 sealed_draw() {
     local crate listed count output status features
-    if [ "$seal_skipped" = no_slangc ]; then
-        printf '%s %s\n' 'sealed-draw: not run, slangc is missing on this Apple host' \
-            '(install it, or set dev.test_shaders.slangc)'
-        return 0
-    fi
-    # Metal has no realization off Apple's systems, and the seal compiled nothing for these tests.
-    if [ "$seal_skipped" = not_apple ]; then
-        printf '%s\n' "sealed-draw: not run, this host is not one of Apple's"
-        return 0
-    fi
     for crate in $sealed_crates; do
         # The build of the shaders draws only with its packages signed, an option of its own.
         features=""
@@ -720,12 +742,8 @@ sealed_draw() {
         listed="$(cargo test -p "$crate" $features --lib -- --ignored --list sealed_tests::)" || return 1
         count="$(printf '%s\n' "$listed" | grep -c ': test$')"
         if [ "$count" -eq 0 ]; then
-            if [ -z "$seal_skipped" ]; then
-                printf 'sealed-draw: %s must have sealed tests, and has none\n' "$crate" >&2
-                return 1
-            fi
-            printf 'sealed-draw: %s has no sealed test yet\n' "$crate"
-            continue
+            printf 'sealed-draw: %s must have sealed tests, and has none\n' "$crate" >&2
+            return 1
         fi
         output="$(env MTL_DEBUG_LAYER=1 cargo test -p "$crate" $features --lib -- --ignored \
             --test-threads=1 --show-output sealed_tests:: 2>&1)"
@@ -839,7 +857,7 @@ step() {
             shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests::, which must say no line skipped: but the one of no adapter at the floor; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
             set -- bridge_alloc ;;
         sealed-draw)
-            description="the sealed tests of drawing of each crate of the list sealed_crates, which read the package of the test shaders, under the validation of Metal (MTL_DEBUG_LAYER=1, set by the step): their count N listed for each crate, then their run one at a time, which must say N passed and no line skipped:; none off Apple's systems; not run, and said, on a host of Apple without slangc"
+            description="the sealed tests of drawing of each crate of the list sealed_crates, which read the package of the test shaders, under the validation of Metal (MTL_DEBUG_LAYER=1, set by the step): their count N listed for each crate, then their run one at a time, which must say N passed and no line skipped:; skipped, with its reason, where the seal compiled nothing (off Apple's systems, or without slangc)"
             shown="for each of $sealed_crates: cargo test -p <crate> --lib -- --ignored --list sealed_tests:: (N), then MTL_DEBUG_LAYER=1 cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::, which must say \"N passed\" and no line skipped:"
             set -- sealed_draw ;;
         gpu-metal)
@@ -1098,9 +1116,7 @@ for step_name in $requested; do
     left_out=""
     played_tests=""
     if ! step_concerned "$step_name"; then
-        printf '%s: not run, %s\n' "$step_name" "$skip_reason"
-        printf '== %s: skipped\n' "$step_name"
-        add_duration "$step_name" skipped "$SECONDS"
+        say_skipped "$step_name"
         continue
     fi
     if needs_seal "$step_name" && ! sealed_for_steps; then
@@ -1108,6 +1124,10 @@ for step_name in $requested; do
         printf '== %s: FAILED\n' "$step_name"
         failed="$failed $step_name"
         add_duration "$step_name" FAILED "$SECONDS"
+        continue
+    fi
+    if ! sealed_package_there "$step_name"; then
+        say_skipped "$step_name"
         continue
     fi
     started="$SECONDS"

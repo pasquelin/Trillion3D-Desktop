@@ -386,12 +386,13 @@ fn one_thread_and_many_say_the_same_on_many_batches() -> Result<(), String> {
     };
     let one = check_with(&root, &[], &threads(1)).map_err(|error| error.to_string())?;
     assert!(one.files > 40, "{} files", one.files);
-    // A number of threads asked, so that the comparison holds on a machine of one core: the
-    // files make more batches than that.
+    // The files make more batches than the threads asked, which the pass keeps within the cores
+    // of the machine.
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let four = check_with(&root, &[], &threads(4)).map_err(|error| error.to_string())?;
     let per_core = check_with(&root, &[], &threads(0)).map_err(|error| error.to_string())?;
     assert_eq!(one.threads, 1);
-    assert_eq!(four.threads, 4);
+    assert_eq!(four.threads, cores.min(4));
     let kinds: BTreeSet<&str> = one.errors().map(|finding| finding.kind).collect();
     assert_eq!(
         kinds,

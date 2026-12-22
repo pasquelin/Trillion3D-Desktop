@@ -96,7 +96,7 @@ partage donc jamais la ligne du champ qu'un autre lecteur lit encore, chronomét
 | `arc-swap` | 1.9.5 | MIT OR Apache-2.0 | programme mesuré | `R4`, la rivale que la demande nomme ; **dans ce banc seulement**, jamais dans le workspace |
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 | programme mesuré | tiré par `arc-swap` |
 | `allocation-counter` | 0.8.1 | MIT/Apache-2.0 | programme mesuré | les allocations de chaque passe, comptées sur le thread qui les fait (la version que `core.md` retient pour le compte par thread, Q-E2) ; il pose son propre allocateur global, sans `unsafe` chez nous |
-| `serde_json` | 1.0.154 | MIT OR Apache-2.0 | les deux | paramètres et résultats |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | les deux | paramètres et résultats |
 | `gdt-cpus` | 0.2606.1, sans options par défaut | MIT OR Apache-2.0 | commande | les niveaux de cœurs, lus au départ (la version de DEC-108 et des autres bancs de P1) |
 | `bench-runner` | `bench/shared` | — | les deux | la partie « machine » (commande) ; le pas de l'horloge (programme mesuré) |
 
