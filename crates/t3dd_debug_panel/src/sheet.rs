@@ -87,7 +87,9 @@ pub(crate) struct Slot {
     /// Which images sent a picture, one bit each: the lowest is that of `sent_by`, each next one the
     /// image before.
     senders: AtomicU64,
-    /// Whether an image that sent a picture left: the buffer holds a picture from then on.
+    /// Whether an image that sent a picture is known to have left: no image records a blank from then
+    /// on. One recorded before may still blank the buffer; its refusal makes the thread put another
+    /// picture.
     settled: AtomicBool,
     /// Whether the upload ring had no room for a picture since the thread last looked.
     refused: AtomicBool,
@@ -133,23 +135,25 @@ impl Slot {
         self.sent_by.store(after(image), Ordering::Relaxed);
     }
 
-    /// Reads whether the last image out of the window, `last`, sent a picture. One lost is never
-    /// read here, one whose pass was switched off or refused sent nothing.
-    pub(crate) fn settle(&self, last: Option<u64>) {
+    /// Looks for an image that sent a picture among those that left, as `left` says of a number. An
+    /// image lost never left; one whose pass was switched off or refused sent nothing. One look per
+    /// sending not known to have left, none once one is.
+    pub(crate) fn settle(&self, left: impl Fn(u64) -> bool) {
         if self.settled() {
             return;
         }
-        let sent = last
-            .and_then(|last| {
-                self.sent_by
-                    .load(Ordering::Relaxed)
-                    .checked_sub(after(last))
-            })
-            .and_then(|back| u32::try_from(back).ok())
-            .and_then(|back| self.senders.load(Ordering::Relaxed).checked_shr(back))
-            .is_some_and(|senders| senders & 1 == 1);
-        if sent {
-            self.settled.store(true, Ordering::Relaxed);
+        let Some(newest) = self.sent_by.load(Ordering::Relaxed).checked_sub(1) else {
+            return;
+        };
+        let mut senders = self.senders.load(Ordering::Relaxed);
+        while senders != 0 {
+            let back = u64::from(senders.trailing_zeros());
+            if newest.checked_sub(back).is_some_and(&left) {
+                self.settled.store(true, Ordering::Relaxed);
+                return;
+            }
+            // The lowest bit let go.
+            senders &= senders - 1;
         }
     }
 

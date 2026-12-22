@@ -47,17 +47,29 @@ const HIDDEN: u8 = 2;
 /// What the module, its thread and its commands share.
 #[derive(Debug)]
 pub(crate) struct PanelShared {
-    /// `debug_panel.visible`, then what the command asked since it last changed.
-    setting: AtomicU8,
-    asked: AtomicU8,
+    visibility: Visibility,
     /// The desk of the thread that draws, while one does.
     desk: Mutex<Option<Arc<Desk>>>,
     service: ServiceRequester,
 }
 
-impl PanelShared {
-    /// Whether the panel is shown.
-    pub(crate) fn visible(&self) -> bool {
+/// Whether the panel is shown: `debug_panel.visible`, then what the command asked since it last
+/// changed.
+#[derive(Debug)]
+struct Visibility {
+    setting: AtomicU8,
+    asked: AtomicU8,
+}
+
+impl Visibility {
+    fn new(setting: bool) -> Self {
+        Self {
+            setting: AtomicU8::new(word(setting)),
+            asked: AtomicU8::new(AS_SET),
+        }
+    }
+
+    fn visible(&self) -> bool {
         let said = match self.asked.load(Ordering::Relaxed) {
             AS_SET => self.setting.load(Ordering::Relaxed),
             asked => asked,
@@ -65,10 +77,9 @@ impl PanelShared {
         said == SHOWN
     }
 
-    /// Shows or hides the panel, until its setting changes: at the next point of service.
-    pub(crate) fn show(&self, visible: bool) {
+    /// Takes what the command asks: it holds until the setting changes.
+    fn ask(&self, visible: bool) {
         self.asked.store(word(visible), Ordering::Relaxed);
-        self.service.request();
     }
 
     /// Takes `debug_panel.visible`: changed, it decides again.
@@ -76,6 +87,19 @@ impl PanelShared {
         if self.setting.swap(word(visible), Ordering::Relaxed) != word(visible) {
             self.asked.store(AS_SET, Ordering::Relaxed);
         }
+    }
+}
+
+impl PanelShared {
+    /// Whether the panel is shown.
+    pub(crate) fn visible(&self) -> bool {
+        self.visibility.visible()
+    }
+
+    /// Shows or hides the panel, until its setting changes: at the next point of service.
+    pub(crate) fn show(&self, visible: bool) {
+        self.visibility.ask(visible);
+        self.service.request();
     }
 
     /// Reads the figures last drawn: none while no thread draws.
@@ -142,8 +166,7 @@ impl ModuleDefinition for DebugPanelModule {
         let opener = context.opener().clone();
         Ok(Box::new(Running {
             shared: Arc::new(PanelShared {
-                setting: AtomicU8::new(word(settings.visible)),
-                asked: AtomicU8::new(AS_SET),
+                visibility: Visibility::new(settings.visible),
                 desk: Mutex::default(),
                 service: opener.service_requester(),
             }),
@@ -153,6 +176,7 @@ impl ModuleDefinition for DebugPanelModule {
             following: None,
             panels: Vec::new(),
             withdrawing: Vec::new(),
+            undrawn: Vec::new(),
             drawing: None,
         }))
     }
@@ -195,6 +219,8 @@ struct Running {
     panels: Vec<Panel>,
     /// The windows whose pass is still to be withdrawn, the queue of the graph having been full.
     withdrawing: Vec<RenderOutputId>,
+    /// The windows without a panel, their output in a format it is not drawn in: each said once.
+    undrawn: Vec<(RenderOutputId, TextureFormat)>,
     drawing: Option<Drawing>,
 }
 
@@ -218,6 +244,11 @@ impl PreparedModule for Running {
         self.opener.request_service();
         Ok(self)
     }
+}
+
+/// Those of `now` that `said` does not hold.
+fn newly<'a, T: PartialEq>(said: &'a [T], now: &'a [T]) -> impl Iterator<Item = &'a T> {
+    now.iter().filter(|one| !said.contains(one))
 }
 
 /// Where contributions are deposited in `world`.
@@ -300,19 +331,30 @@ impl Running {
                 .map_or(1.0, |view| view.scale)
         };
         // Those that have an output: before it, neither their format nor their scale is known.
-        let wanted: Vec<Wanted> = present
+        let (drawn, undrawn): (Vec<_>, Vec<_>) = present
             .outputs()
             .iter()
             .filter(|record| record.shared.output().is_some())
-            .filter_map(|record| Some((record.graph?, Arc::clone(&record.shared))))
-            .filter_map(|(output, shared)| {
-                let format = shared.output_format().filter(|format| draws_in(*format))?;
+            .filter_map(|record| {
+                let format = record.shared.output_format()?;
+                Some((record.graph?, Arc::clone(&record.shared), format))
+            })
+            .partition(|(_, _, format)| draws_in(*format));
+        self.say_undrawn(
+            undrawn
+                .iter()
+                .map(|(output, _, format)| (*output, *format))
+                .collect(),
+        );
+        let wanted: Vec<Wanted> = drawn
+            .into_iter()
+            .map(|(output, shared, format)| {
                 let dot = dot_of(self.settings.dot_px, scale(&shared));
                 let place = Place {
                     dot,
                     margin: dot.saturating_mul(self.settings.margin_dots),
                 };
-                Some((output, shared, place, format))
+                (output, shared, place, format)
             })
             .collect();
         let withdrawing = &mut self.withdrawing;
@@ -339,6 +381,21 @@ impl Running {
                 self.place(sink, &device, wanted);
             }
         }
+    }
+
+    /// Says the windows `undrawn`, whose output is in a format the panel is not drawn in: each once,
+    /// again only when its format changes.
+    fn say_undrawn(&mut self, undrawn: Vec<(RenderOutputId, TextureFormat)>) {
+        for (output, format) in newly(&self.undrawn, &undrawn) {
+            t3dd_journal::journal!(
+                warn,
+                CHANNEL,
+                "no panel of measures on the output {}: it is in {}, a format the panel is not drawn in",
+                format!("{output:?}"),
+                format!("{format:?}")
+            );
+        }
+        self.undrawn = undrawn;
     }
 
     /// Places the panel of the window `shared` at `place`: its passes deposited.
@@ -453,7 +510,7 @@ impl RunningModule for Running {
     ) {
         if let Some(settings) = value_as::<DebugPanelSettings>(values) {
             self.settings = settings.clone();
-            self.shared.set(settings.visible);
+            self.shared.visibility.set(settings.visible);
             self.opener.request_service();
         }
     }
@@ -481,5 +538,42 @@ impl RunningModule for Running {
         let sink = sink_of(context.world());
         self.withdraw(sink.as_ref());
         context.remove_resource(STATE_RESOURCE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the command asks holds until the setting changes, one written again with the same value
+    /// changing nothing. Fault seen failing: the setting never decides again.
+    #[test]
+    fn the_command_holds_until_the_setting_changes() {
+        let visibility = Visibility::new(true);
+        assert!(visibility.visible());
+        visibility.ask(false);
+        assert!(!visibility.visible(), "the command decides");
+        visibility.set(true);
+        assert!(!visibility.visible(), "the setting did not change");
+        visibility.set(false);
+        visibility.set(true);
+        assert!(visibility.visible(), "the setting decides again");
+        visibility.set(false);
+        visibility.ask(true);
+        assert!(visibility.visible(), "the command decides again");
+    }
+
+    /// A window without a panel is said once, and again when its format changes.
+    #[test]
+    fn a_window_without_a_panel_is_said_once() {
+        let float = (1, TextureFormat::Rgba16Float);
+        let other = (2, TextureFormat::Rgba16Float);
+        let changed = (1, TextureFormat::Rgba32Float);
+        let said = |said: &[_], now: &[_]| newly(said, now).copied().collect::<Vec<_>>();
+        assert_eq!(said(&[], &[float]), [float]);
+        assert_eq!(said(&[float], &[float]), []);
+        assert_eq!(said(&[float], &[float, other]), [other]);
+        assert_eq!(said(&[float], &[changed]), [changed]);
+        assert!(!draws_in(float.1) && !draws_in(changed.1));
     }
 }

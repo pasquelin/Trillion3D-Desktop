@@ -1,4 +1,4 @@
-# mires — 3. Architecture … 3.13 Table des chemins (DEC-142, DEC-148) (partie 2/2)
+# mires — 3. Architecture … 3.15 Le panneau de mesures sur l'image (partie 2/2)
 Index : [mires.md](001-mires-sommaire-et-validation.md)
 
 ### 3.7 Les familles de l'image : le cadre, le tableau complet
@@ -154,7 +154,9 @@ moins. Il ne va pas dans `present`, qu'un jeu livré garde. Marque par défaut `
 « test » ou « production ». `examples/p2-fenetre` et `examples/p3-premiere-scene` le prennent avec l'option `t3dd-development`.
 `examples/p2-image-d-essai` ne le prend pas : cet exemple n'emploie pas le module `present`, il présente par son propre fil.
 
-**Ce qu'il montre**, en haut à gauche de chaque fenêtre, lettres claires sur fond sombre opaque :
+**Ce qu'il montre**, en haut à gauche de chaque fenêtre, lettres claires sur fond sombre opaque. Aujourd'hui, le panneau se
+dessine seulement sur une sortie en `Bgra8Unorm` ou `Rgba8Unorm`. Une sortie d'un autre format, comme celle à grande plage de
+lumière, n'a pas encore de panneau : le module le dit une fois dans son canal du journal, avec le format. Les lignes :
 
 | Ligne | Sens | Source |
 |-------|------|--------|
@@ -184,10 +186,14 @@ Le panneau montre la pire image, pas un centile : sur une seconde, un centile de
 par seconde.
 
 **Les deux sources du temps.** Le panneau compte les heures d'affichage quand le système les dit. Sinon, il compte les heures où
-chaque image est remise au système et acceptée. `debug_panel.status` dit laquelle sert (`by_display`). Le 2026-12-22, sous
-Metal, avec une surface de deux images, aucune heure d'affichage n'arrive : la seconde source sert. Elle ne voit pas une image
-acceptée puis remplacée avant son affichage. Sans elle, le fil du panneau dormait sans fin, tous les chiffres à `--`.
-Essai `images_without_a_display_time_give_a_rate`.
+chaque image est remise au système et acceptée. `debug_panel.status` dit laquelle sert (`by_display`). Un système peut ne donner
+aucune heure d'affichage ; c'est arrivé sous Metal. La seconde source sert alors. Elle ne voit pas une image acceptée puis
+remplacée avant son affichage. Sans elle, le fil du panneau dormait sans fin, tous les chiffres à `--`.
+Essai `images_without_a_display_time_give_a_rate`. Deux constantes bornent ce calcul :
+
+- `UNTOLD_MOST` (`meter.rs`) : après 16 images remises sans heure d'affichage, les heures d'affichage d'avant ne servent plus ;
+- `NOTES` (`t3dd_present`, `events.rs`) : la sortie garde 4 096 notes pour le panneau. Au-delà, il apprend qu'il en manque, et le
+  temps qui passe par ce trou ne compte pas.
 
 **Le repos.** Une fenêtre sans nouveauté ne dessine pas. Le temps qui la sépare de l'image suivante n'est pas une lenteur. Il sort
 du calcul si deux conditions tiennent : la boucle a refusé une image faute de nouveauté (ou la fenêtre était cachée), et ce temps
@@ -201,13 +207,15 @@ L'image paie la copie d'un petit tampon de la carte vers la fenêtre, sans shade
 y envoient d'abord les pixels, par leur propre région de l'anneau d'envoi : une image perdue n'a rien envoyé, donc l'envoi se
 refait jusqu'à une image présentée. Si la région n'a plus de place, l'image part sans les pixels neufs, jamais perdue : le fil les
 donne de nouveau à la mise à jour suivante, et l'anneau grandit.
-Un rectangle vide se voit avant le premier envoi réussi : tant qu'aucune image qui a envoyé des pixels n'est présentée, chaque
-envoi refusé remplit le tampon de zéros. La copie ne montre donc jamais un tampon jamais écrit. Au repos, le fil dort sans délai ; l'heure de l'image suivante le réveille. Le panneau demande
-une image quand il apparaît, quand la sortie est refaite et après un envoi refusé, jamais pour un chiffre. Caché : ni fil, ni passe, ni tampon, ni note.
+Un rectangle vide peut se voir tant que le panneau n'a pas lu qu'une image qui a envoyé des pixels est présentée. Jusque-là,
+chaque envoi refusé remplit le tampon de zéros, même si une image d'avant l'avait rempli. Il s'efface au prochain envoi réussi.
+La copie ne montre donc jamais un tampon jamais écrit. Au repos, le fil dort sans délai ; l'heure de l'image suivante le réveille. Le panneau demande
+une image quand il apparaît, quand la sortie est refaite et après un envoi refusé, jamais pour un chiffre.
+Il en demande une aussi quand un réglage du panneau change, ou quand la liste des fenêtres change. Caché : ni fil, ni passe, ni tampon, ni note.
 
-**Le fil ne soumet rien à la carte.** Il l'a fait d'abord, sur la file principale. Mesuré le 2026-12-22 sur une machine chargée :
-le système interrompait ce fil au milieu de son envoi, et la file restait tenue de 6 à 80 ms. Trois présentations de suite
-étaient refusées par `gpu.queue_busy`, puis la sortie redémarrait.
+**Le fil ne soumet rien à la carte.** Il l'a fait d'abord, sur la file principale. Constat, sans chiffre publié : sur une machine
+chargée, le système interrompait ce fil au milieu de son envoi, et la file restait tenue. Des présentations de suite étaient
+refusées par `gpu.queue_busy`, puis la sortie redémarrait.
 
 **Ce qui reste sans panneau** : la texture d'une vue, donc `gpu.texture.export` d'une vue et les essais scellés. Le panneau est
 posé sur la sortie de la fenêtre seulement.

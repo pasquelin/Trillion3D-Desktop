@@ -60,6 +60,8 @@ allocation-counter = { workspace = true }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 # The reference device, on which the pass of the panel runs without a graphics card.
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
+# The images of a window told by a test, and the images its panel asks.
+t3dd_present = { path = "../t3dd_present", features = ["test-support"] }
 t3dd_render_graph = { path = "../t3dd_render_graph", features = ["test-support"] }
 # The scheduler the watcher of that device runs on, and the machine it is started for.
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }

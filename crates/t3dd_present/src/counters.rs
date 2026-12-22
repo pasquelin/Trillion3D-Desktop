@@ -66,6 +66,10 @@ impl LostReason {
     }
 }
 
+/// Fixed (structure): the numbers of images, the last ones, of which an output says whether each was
+/// presented: well past the images in flight at once.
+const PRESENTED_KEPT: usize = 32;
+
 /// The counts of one output.
 #[derive(Debug, Default)]
 pub struct OutputCounters {
@@ -73,8 +77,9 @@ pub struct OutputCounters {
     pub rendered: AtomicU64,
     /// The images presented.
     pub presented: AtomicU64,
-    /// The number of the last image presented, plus one; 0 before the first.
-    after_last: AtomicU64,
+    /// The last images presented, each by its number plus one at the place its number gives; 0 in a
+    /// place that saw none.
+    last: [AtomicU64; PRESENTED_KEPT],
     /// The images that showed nothing new: no image was given the output to show.
     pub empty: AtomicU64,
     /// The images presented late by a loan of the surface to the main thread.
@@ -95,16 +100,25 @@ pub struct OutputCounters {
 }
 
 impl OutputCounters {
-    /// Notes the image `image` presented, by its number. By the thread of presentation.
-    pub fn note_last_presented(&self, image: u64) {
-        self.after_last
-            .store(image.saturating_add(1), Ordering::Relaxed);
+    /// Notes the image `image` presented, by its number: one store. By the thread of presentation.
+    pub fn note_presented(&self, image: u64) {
+        if let Some(place) = self.place_of(image) {
+            place.store(image.saturating_add(1), Ordering::Relaxed);
+        }
     }
 
-    /// The number of the last image presented; `None` before the first. For who writes a buffer by
-    /// its images and must know that one of them left: one load.
-    pub fn last_presented(&self) -> Option<u64> {
-        self.after_last.load(Ordering::Relaxed).checked_sub(1)
+    /// Whether the image `image` was presented, as far as the last numbers kept say:
+    /// `false` for one lost, one still out, or one too old. For who writes a buffer by its images and
+    /// must know that one of them left: one load.
+    pub fn was_presented(&self, image: u64) -> bool {
+        self.place_of(image)
+            .is_some_and(|place| place.load(Ordering::Relaxed) == image.saturating_add(1))
+    }
+
+    /// The place of the image `image` among the last presented.
+    fn place_of(&self, image: u64) -> Option<&AtomicU64> {
+        let at = image % (PRESENTED_KEPT as u64);
+        self.last.get(usize::try_from(at).ok()?)
     }
 
     /// Counts an image lost for `reason`.

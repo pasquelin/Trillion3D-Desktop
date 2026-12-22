@@ -471,6 +471,8 @@ Aucune.
 | `flicker_share_sees_a_slow_blink_that_one_gap_misses` | la piste des écarts d'un, deux et trois pas (§3.4.3) | `mires-L2` |
 | `gpu_memory_every_byte_has_a_category`, `gpu_memory_proof`, `gpu_memory_red_under_leak_on_unload`, `gpu_memory_red_under_churn_at_rest` | la mémoire de la carte par catégorie, ses quatre lois et ses deux mutants | `mires-L8` |
 | essais de la part éditeur du calibreur (`the_debug_menu_lists_every_test_scene_of_the_catalogue_by_family` et les suivants, §3.14) | le menu, l'onglet, les volets, les enfants, la fenêtre Réglages | lots du calibreur de la spec de l'éditeur, et `calibreur-temps-0b` (§14) |
+| essais du panneau de mesures (§3.15), dans `t3dd_debug_panel` : `images_without_a_display_time_give_a_rate`, `a_freeze_longer_than_the_window_is_told`, `the_thread_asks_no_image_for_a_figure_and_one_after_a_refusal`, `the_command_holds_until_the_setting_changes`, `a_window_without_a_panel_is_said_once`, `a_picture_the_ring_refuses_loses_no_image`, `a_picture_lost_then_refused_is_copied_blank`, `a_sending_that_left_before_an_image_without_one_is_known`, `the_passes_allocate_nothing`, `a_refusal_allocates_nothing` | les chiffres, le repos, la demande d'image, l'envoi des pixels, le coût | `panneau-L1` |
+| `an_image_presented_is_known_and_told_one_lost_is_not`, `no_wake_of_a_follower_is_lost`, dans `t3dd_present` | ce que la présentation dit au panneau | `panneau-L1` |
 
 **Le module au choix** : `test_scenes_off_costs_nothing` (éteint, rien) ; ce qu'il pèse dans un jeu livré :
 rien, il n'y entre pas (`test_scenes_absent_from_a_production_output`, par `project.module.check_presence`
@@ -507,6 +509,7 @@ qu'il attend, quand il est fini.
 | `mires-L7` | `latency` et son défaut volontaire | `mires-L5`, `bancs-L1` ; **E-PRS-1** |
 | `mires-L8` | `gpu-memory`, la mémoire de la carte par catégorie | `mires-L3` ; **E-GPU-4** |
 | `calibreur-temps-0b` | la fenêtre Réglages qui applique aussitôt (lot de l'éditeur) | `calibreur-apercu` (fusionné) |
+| `panneau-L1` | le panneau de mesures sur l'image, module `debug_panel` (§3.15) | la présentation et le graphe de rendu (fusionnés) ; la première image de `render` (spec 336) |
 
 ---
 

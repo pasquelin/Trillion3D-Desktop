@@ -8,11 +8,11 @@
 //! rests: the thread of presentation wakes it at the next instant read, never a node of the image.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
-use t3dd_base::sync::MutexThroughPoison;
+use arc_swap::ArcSwapOption;
 use t3dd_base::{MonotonicClock, Nanos};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::{PresentedKind, PresentedTime};
@@ -74,9 +74,12 @@ pub struct ImageEvents {
     /// taken by the notice of the first that leaves. An image lost before its notice ends no rest.
     after_rest: AtomicBool,
     asleep: AtomicBool,
-    /// The thread of the follower: a lock taken as it falls asleep, and once by the thread of
+    /// The thread of the last follower that slept, swapped without a lock: read by the thread of
     /// presentation as it wakes it.
-    follower: Mutex<Option<Thread>>,
+    follower: ArcSwapOption<Thread>,
+    /// The last image of the instants the thread of presentation gave, plus one, for the tests.
+    #[cfg(test)]
+    given: AtomicU64,
 }
 
 impl ImageEvents {
@@ -90,10 +93,10 @@ impl ImageEvents {
         self.followers.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Stops noting them, the notes left let go, unless another follower came meanwhile.
+    /// Stops noting them, the notes left let go, unless another follower came meanwhile. The thread
+    /// that slept is kept: taken away here, it could be that of a follower that just came.
     pub fn unfollow(&self) {
         if self.followers.fetch_sub(1, Ordering::AcqRel) == 1 {
-            *self.follower.locked() = None;
             while self.next().is_some() {}
         }
     }
@@ -112,8 +115,26 @@ impl ImageEvents {
     /// Asks `thread` woken at the next image handed over or shown. Look for notes once more before
     /// the sleep: one written meanwhile wakes nobody.
     pub fn wake_at_next(&self, thread: Thread) {
-        *self.follower.locked() = Some(thread);
+        // Swapped only for another thread: its memory is of its follower, never of an image.
+        if self
+            .follower
+            .load()
+            .as_ref()
+            .is_none_or(|held| held.id() != thread.id())
+        {
+            self.follower.store(Some(Arc::new(thread)));
+        }
         self.asleep.store(true, Ordering::SeqCst);
+        // With that of `wake`: either the look for notes that follows sees the note, or the thread
+        // that wrote it sees the sleep.
+        fence(Ordering::SeqCst);
+    }
+
+    /// Whether the thread of presentation gave the instant of the image `image`, the last, for the
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn was_given(&self, image: u64) -> bool {
+        self.given.load(Ordering::Relaxed) == image + 1
     }
 
     /// Whether somebody follows: one load.
@@ -171,11 +192,13 @@ impl ImageEvents {
 
     /// Wakes the follower, if it sleeps.
     fn wake(&self) {
-        if self.asleep.load(Ordering::SeqCst) && self.asleep.swap(false, Ordering::SeqCst) {
-            // A lock nobody holds for long, once per rest.
-            if let Some(thread) = self.follower.locked().as_ref() {
-                thread.unpark();
-            }
+        // The note first, then the look: see `wake_at_next`.
+        fence(Ordering::SeqCst);
+        if self.asleep.load(Ordering::SeqCst)
+            && self.asleep.swap(false, Ordering::SeqCst)
+            && let Some(thread) = self.follower.load().as_ref()
+        {
+            thread.unpark();
         }
     }
 
@@ -183,6 +206,10 @@ impl ImageEvents {
     /// An image replaced before it showed is no image shown, an instant estimated is no measure. On
     /// the thread of presentation, which wakes the follower asleep when there is a new one.
     pub(crate) fn note_shown(&self, times: &[PresentedTime]) {
+        #[cfg(test)]
+        if let Some(time) = times.last() {
+            self.given.store(time.frame.0 + 1, Ordering::Relaxed);
+        }
         if !self.on() {
             return;
         }
@@ -285,6 +312,50 @@ mod tests {
         events.note_shown(&[times[3], times[4], shown(6, 40, Displayed)]);
         assert!(!events.asleep.load(Ordering::SeqCst), "woken");
         assert_eq!(taken(&events), [at(6, 40)]);
+    }
+
+    /// A follower asleep wakes for each note of another thread, whenever it comes: before its sleep,
+    /// after it, or between its last look and it. Fault seen failing: the follower never woken.
+    #[test]
+    fn no_wake_of_a_follower_is_lost() {
+        use t3dd_base::test_support::TEST_INNER_WAIT_LIMIT;
+        const NOTED: u64 = 2_000;
+        let events = ImageEvents::default();
+        events.follow();
+        let took = AtomicU64::new(0);
+        let overslept = std::thread::scope(|scope| {
+            let follower = scope.spawn(|| {
+                let mut taken = 0;
+                while taken < NOTED {
+                    if events.next().is_none() {
+                        events.wake_at_next(std::thread::current());
+                        if events.next().is_none() {
+                            let start = std::time::Instant::now();
+                            std::thread::park_timeout(TEST_INNER_WAIT_LIMIT);
+                            if start.elapsed() >= TEST_INNER_WAIT_LIMIT {
+                                took.store(NOTED, Ordering::Release);
+                                return true;
+                            }
+                            continue;
+                        }
+                    }
+                    taken += 1;
+                    took.store(taken, Ordering::Release);
+                }
+                false
+            });
+            let clock = MonotonicClock::start();
+            for image in 0..NOTED {
+                events.note_presented(image, &clock);
+                while took.load(Ordering::Acquire) <= image {
+                    std::thread::yield_now();
+                }
+            }
+            follower
+                .join()
+                .unwrap_or_else(|_| panic!("the follower ends"))
+        });
+        assert!(!overslept, "a wake lost");
     }
 
     /// The image after a refusal says so, the next one not.

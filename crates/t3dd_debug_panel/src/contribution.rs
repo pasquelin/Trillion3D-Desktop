@@ -58,7 +58,7 @@ struct PanelSend {
 impl PassRecord for PanelSend {
     fn due(&self, image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
         let counters = &self.shared.counters;
-        self.slot.settle(counters.last_presented());
+        self.slot.settle(|image| counters.was_presented(image));
         let due = self.slot.unsent(OutputCounters::read(&counters.presented));
         if due {
             self.slot.note_written(image.image());
@@ -154,7 +154,8 @@ impl PassRecord for PanelCopy {
 
     fn due(&self, image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
         // Read here too: the pass that sends may be switched off.
-        self.slot.settle(self.shared.counters.last_presented());
+        let counters = &self.shared.counters;
+        self.slot.settle(|image| counters.was_presented(image));
         self.slot.written_for(image.image())
             && current
                 .get(self.window.0)
@@ -242,10 +243,11 @@ pub(crate) fn contribution(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use core::cell::Cell;
 
     use super::*;
+    use crate::drawer::{Place, Target};
     use crate::sheet::Replaced;
     use t3dd_base::test_support::{allocations_of, handle_at};
     use t3dd_gpu::conformance::{ServedCard, open_reference};
@@ -321,10 +323,10 @@ mod tests {
     }
 
     /// A panel on a window of the reference device, its images played by hand.
-    struct Rig {
-        device: Arc<GpuDevice>,
-        shared: Arc<OutputShared>,
-        slot: Arc<Slot>,
+    pub(crate) struct Rig {
+        pub(crate) device: Arc<GpuDevice>,
+        pub(crate) shared: Arc<OutputShared>,
+        pub(crate) slot: Arc<Slot>,
         layout: Layout,
         image: Arc<OutputImage>,
         buffer: BufferId,
@@ -355,7 +357,7 @@ mod tests {
         }
 
         /// A rig whose panel has the size `panel` gives on its device.
-        fn with(panel: impl Fn(&GpuDevice) -> [u32; EXTENT_AXES]) -> Self {
+        pub(crate) fn with(panel: impl Fn(&GpuDevice) -> [u32; EXTENT_AXES]) -> Self {
             let Ok(Some((scheduler, device))) = watched_device(
                 &SchedulerConfig::for_tests(1, 1),
                 &one_level_machine(TEST_CORES),
@@ -424,11 +426,27 @@ mod tests {
             let image = self.played.get() + 1;
             self.played.set(image);
             if out {
-                OutputCounters::count(&self.shared.counters.presented);
-                self.shared.counters.note_last_presented(image);
+                self.leave(image);
             }
             // The pass of the scene comes first.
             [self.image.decision(SEND), self.image.decision(COPY)]
+        }
+
+        /// The image `image` leaves its window.
+        fn leave(&self, image: u64) {
+            OutputCounters::count(&self.shared.counters.presented);
+            self.shared.counters.note_presented(image);
+        }
+
+        /// The panel as its thread draws it.
+        pub(crate) fn target(&self) -> Arc<Target> {
+            Arc::new(Target {
+                shared: Arc::clone(&self.shared),
+                slot: Arc::clone(&self.slot),
+                buffer: self.buffer,
+                layout: self.layout,
+                place: Place { dot: 1, margin: 2 },
+            })
         }
 
         /// Takes all the regions of the images hold: the ring refuses the next picture.
@@ -563,6 +581,21 @@ mod tests {
     /// What the card served by hand gives.
     fn served<T>(result: Result<T, String>) -> T {
         result.unwrap_or_else(|error| panic!("the card served by hand: {error}"))
+    }
+
+    /// Two images that left between two looks: the one that sent the picture is known to have left,
+    /// though the last one sent nothing. Fault seen failing: the last image that left known alone.
+    #[test]
+    fn a_sending_that_left_before_an_image_without_one_is_known() {
+        let mut rig = Rig::new();
+        rig.put();
+        assert!(shown(rig.play(false)), "sent, still out");
+        rig.switch_send(true);
+        assert_eq!(rig.play(false)[1], NOT_DUE, "sent nothing, still out");
+        for image in 1..=rig.played.get() {
+            rig.leave(image);
+        }
+        assert!(copied(rig.play(true)[1]), "the picture sent stays");
     }
 
     /// A refusal writes zeros over all the buffer held, run on the device of the reference.

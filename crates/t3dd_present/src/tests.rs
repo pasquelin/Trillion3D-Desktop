@@ -862,6 +862,59 @@ fn output_made_at(
     crate::thread::make_output_for_tests(&rig.parts(entry, shared), &device, size, &mut None);
 }
 
+/// What the thread of presentation says of each image: one presented is known by its number and told
+/// to who follows, and its instants are given; one lost is neither known nor told. Fault seen
+/// failing: the number not noted as the image is presented.
+#[test]
+fn an_image_presented_is_known_and_told_one_lost_is_not() {
+    const SHOWN: u64 = 7;
+    const LOST: u64 = 8;
+    let rig = Rig::new();
+    let (_, _, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let told = |of: u64| {
+        core::iter::from_fn(|| shared.events.next())
+            .any(|event| matches!(event, crate::ImageEvent::Presented { image, .. } if image == of))
+    };
+    shared.events.follow();
+    assert!(!shared.counters.was_presented(SHOWN));
+    shared.push_notice_for_tests(image_submitted(shared, SHOWN));
+    shared.wake();
+    assert!(rig.until(|| shared.in_flight.waiting() == 0), "it went");
+    assert_eq!(presented_and_lost(&shared.counters), (1, 0));
+    assert!(shared.counters.was_presented(SHOWN), "known");
+    assert!(told(SHOWN), "told");
+    assert!(
+        rig.until(|| {
+            shared.wake();
+            shared.events.was_given(SHOWN)
+        }),
+        "its instant given"
+    );
+    // Drawn into an output that is not there any more.
+    let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
+    let texture = device
+        .create_texture(&test_texture_desc(SIZE), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    drop(device);
+    let mut lost = image_submitted(shared, LOST);
+    if let Some(drawn) = &mut lost.shown {
+        drawn.texture = texture;
+    }
+    shared.push_notice_for_tests(lost);
+    shared.wake();
+    assert!(
+        rig.until(
+            || presented_and_lost(&shared.counters) == (1, 1) && shared.in_flight.waiting() == 0
+        ),
+        "the image lost"
+    );
+    assert!(!shared.counters.was_presented(LOST));
+    assert!(shared.counters.was_presented(SHOWN), "the one before stays");
+    assert!(!told(LOST));
+    let _ = presenting.stopped();
+}
+
 /// A resize lends the surface to the main thread, which sets its layer, and takes it back: the
 /// image submitted meanwhile waits in its ring and is presented at the return, counted late,
 /// never lost. Fault seen failing: the notices drained while the surface is lent (the image lost

@@ -573,6 +573,19 @@ impl OutputShared {
         self.shown_new.load(Ordering::Acquire)
     }
 
+    /// Takes whether an image is asked, as the stage does, for the tests of who asks it.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn take_image_asked_for_tests(&self) -> bool {
+        self.shown_new.swap(false, Ordering::AcqRel)
+    }
+
+    /// Tells the image `image` handed to the system, as the thread of presentation does, for the
+    /// tests of who follows the images.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn tell_presented_for_tests(&self, image: u64, clock: &t3dd_base::MonotonicClock) {
+        self.events.note_presented(image, clock);
+    }
+
     /// Applies the settings `base` the output reads while it runs: what a hidden window does,
     /// the images in flight, the bound of an acquisition, the longest sleep of its thread. Each
     /// is read at its next use: an image due, a turn of the thread.

@@ -5,8 +5,9 @@
 //!
 //! It lives while the panel is shown. A window that draws has its figures changed every
 //! `debug_panel.refresh_ms`; once a whole period passed without an image, the thread sleeps until the
-//! next one shows. It asks an image of a window only as its panel appears or as its output is made
-//! again: never for a figure that changed, so that a still window stays at rest.
+//! next one shows. It asks an image of a window as its panel appears, as its output is made again, as a
+//! setting of the panel or the list of the windows changes, and after a sending refused: never for a
+//! figure that changed, so that a still window stays at rest.
 
 use core::time::Duration;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -217,6 +218,7 @@ impl Drawer<'_> {
     /// Draws the figures of every window, and keeps them for the commands. `false` while one of them
     /// could not be drawn yet.
     fn draw_all(&self, followed: &mut [Followed], pace: &Pace, appears: bool) -> bool {
+        let _zone = t3dd_profiling::cpu_zone!("debug_panel.draw");
         let mut drawn = true;
         let mut readings = Vec::with_capacity(followed.len());
         if let Some(device) = self.device.upgrade() {
@@ -296,5 +298,93 @@ fn figures_of(window: &Followed, device: &GpuDevice) -> Figures {
         // What the system says the program uses; where it says nothing, what the engine took.
         gpu_bytes: Some(memory.used_bytes.unwrap_or(memory.taken_bytes)),
         image: shared.output().map(|(_, extent)| extent),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+    use t3dd_tasks::{DedicatedSpec, NativeThreads, Scheduler, SchedulerConfig};
+    use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
+
+    use super::*;
+    use crate::contribution::tests::Rig;
+    use crate::picture::extent_of;
+    use crate::settings::DebugPanelSettings;
+
+    /// The thread asks an image as the panel appears, none for a figure, and one again after the
+    /// upload ring refused a picture. Fault seen failing: an image asked at each drawing.
+    #[test]
+    fn the_thread_asks_no_image_for_a_figure_and_one_after_a_refusal() {
+        const DRAWINGS: u32 = 3;
+        let rig = Rig::with(|_| extent_of(1));
+        let pace = Pace {
+            refresh: NanoDuration::from_millis(1),
+            meter: MeterRules {
+                window: NanoDuration::from_millis(1_000),
+                rest_gap: NanoDuration::from_millis(250),
+            },
+            colours: Colours::of(&DebugPanelSettings::default()),
+        };
+        let desk = Arc::new(Desk::new(pace));
+        desk.give(vec![rig.target()], pace);
+        let clock = MonotonicClock::start();
+        let (given, device) = (Arc::clone(&desk), Arc::downgrade(&rig.device));
+        // Its own: that of the device holds places for its watcher alone.
+        let scheduler = Scheduler::start_with(
+            &SchedulerConfig::for_tests(1, 1),
+            &one_level_machine(TEST_CORES),
+            Box::new(NativeThreads),
+        )
+        .unwrap_or_else(|error| panic!("a scheduler: {error}"));
+        let thread = scheduler
+            .spawn_dedicated(
+                DedicatedSpec::sleeping_service("debug_panel.tests"),
+                Box::new(move |context| {
+                    Drawer {
+                        context,
+                        desk: &given,
+                        device: &device,
+                        clock,
+                    }
+                    .run();
+                }),
+            )
+            .unwrap_or_else(|error| panic!("the thread of the panel: {error}"));
+        let mut image = 0;
+        // Images leave the window at each look.
+        let mut until = |done: &mut dyn FnMut() -> bool| {
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                image += 1;
+                rig.shared.tell_presented_for_tests(image, &clock);
+                done()
+            })
+        };
+        assert!(
+            until(&mut || rig.shared.take_image_asked_for_tests()),
+            "the panel appears"
+        );
+        let (mut drawings, mut last) = (0, None);
+        let mut another_figure = || {
+            let fps = desk.with_readings(|all| all.first().and_then(|one| one.figures.rates.fps));
+            if fps.is_some() && fps != last {
+                last = fps;
+                drawings += 1;
+            }
+            drawings > DRAWINGS
+        };
+        assert!(until(&mut another_figure), "the figures are drawn");
+        assert!(!rig.shared.take_image_asked_for_tests(), "for a figure");
+        rig.slot.note_refused();
+        assert!(
+            until(&mut || rig.shared.take_image_asked_for_tests()),
+            "after a refusal"
+        );
+        thread.request_stop();
+        desk.wake();
+        assert!(
+            until(&mut || thread.is_finished()),
+            "the thread of the panel ends"
+        );
     }
 }

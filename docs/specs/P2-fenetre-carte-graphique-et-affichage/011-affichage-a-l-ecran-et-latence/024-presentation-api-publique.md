@@ -712,5 +712,5 @@ Précision du 2026-12-22, pour le panneau de mesures ([004](004-mires-les-famill
 - **PM.5** `OutputShared::screen_period` et `OutputShared::ask_image` sont publics : la cadence de l'écran, absente quand aucun
   écran ne la dit ; une image demandée quand
   ce qui remplit la sortie change.
-- **PM.6** `OutputCounters::last_presented` rend le numéro de la dernière image présentée, absent avant la première : celui qui écrit
-  un tampon par ses images sait ainsi laquelle est réellement partie.
+- **PM.6** `OutputCounters::was_presented` dit si une image, par son numéro, est présentée : jamais vrai pour une image perdue. La
+  sortie garde les 32 derniers numéros. Celui qui écrit un tampon par ses images sait ainsi laquelle est réellement partie.

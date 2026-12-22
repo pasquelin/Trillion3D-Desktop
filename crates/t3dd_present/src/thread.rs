@@ -1056,7 +1056,7 @@ pub(crate) fn present_one(
         counters,
     );
     if presented.is_some() {
-        counters.note_last_presented(notice.image.0);
+        counters.note_presented(notice.image.0);
     }
     presented
 }
