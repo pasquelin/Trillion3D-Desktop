@@ -3881,13 +3881,18 @@ pub fn unmaskable(c: char) -> bool {
 /// Fixed (format): the variables that hold the user's name, that of Unix, then that of Windows.
 const USER_VARIABLES: [&str; 2] = ["USER", "USERNAME"];
 
-/// The user's name, from the first of [`USER_VARIABLES`] that `variable` reads and that is not
-/// empty: the one reading of the name a result hides.
-fn user_name(variable: impl Fn(&str) -> Result<String, env::VarError>) -> Option<String> {
-    USER_VARIABLES
+/// The names of the user a result hides, those of [`USER_VARIABLES`] that `variable` reads and that
+/// are not empty: each once, since the two variables may hold two names, and the longest first,
+/// since one may hold the other (`ann` in `ann-mac`).
+fn user_names(variable: impl Fn(&str) -> Result<String, env::VarError>) -> Vec<String> {
+    let mut names: Vec<String> = USER_VARIABLES
         .into_iter()
         .filter_map(|name| variable(name).ok())
-        .find(|user| !user.is_empty())
+        .filter(|user| !user.is_empty())
+        .collect();
+    names.sort_by_key(|user| std::cmp::Reverse(user.len()));
+    names.dedup();
+    names
 }
 
 /// Refuses (2) a home directory or a user's name that cannot be hidden in a result: not text,
@@ -3949,15 +3954,23 @@ pub fn write_hidden_json(path: &Path, value: &Value) -> Result<(), String> {
 
 /// `text` with the system's temporary folder written `<temp>` (under both of its names: as the
 /// system gives it and in its canonical form, `/var/folders/…` and `/private/var/folders/…` on
-/// macOS), the home directory `<home>` and the user's name, where it stands as a whole word,
-/// `<user>`.
+/// macOS), the home directory `<home>` and each name of the user (`user_names`), where it stands as
+/// a whole word, `<user>`.
 pub fn hide_personal(text: &str) -> String {
-    let hidden = hide_folders(text);
-    let user = user_name(|name| env::var(name)).unwrap_or_default();
-    match mask_where(&hidden, &user, "<user>", whole_word) {
-        Cow::Owned(masked) => masked,
-        Cow::Borrowed(_) => hidden,
+    hide_users(hide_folders(text), &user_names(|name| env::var(name)))
+}
+
+/// `text` with each of `users` written `<user>` where it stands as a whole word, the word of a mask
+/// already written left as it is (a user named `user`).
+fn hide_users(text: String, users: &[String]) -> String {
+    let whole = |text: &str, at, end| whole_word(text, at, end) && !in_a_mask(text, at, end);
+    let mut hidden = text;
+    for user in users {
+        if let Cow::Owned(masked) = mask_where(&hidden, user, "<user>", whole) {
+            hidden = masked;
+        }
     }
+    hidden
 }
 
 /// `text` with the system's temporary folder and the home directory hidden, as [`hide_personal`]
@@ -4024,6 +4037,13 @@ fn whole_word(text: &str, at: usize, end: usize) -> bool {
     let part_of_a_word = |c: char| c.is_alphanumeric() || c == '_';
     starts_after(&text[..at], part_of_a_word)
         && !text[end..].chars().next().is_some_and(part_of_a_word)
+}
+
+/// Whether `text[at..end]` is the word of a mask [`hide_personal`] writes, between its `<` and `>`.
+fn in_a_mask(text: &str, at: usize, end: usize) -> bool {
+    matches!(&text[at..end], "temp" | "home" | "user")
+        && text[..at].ends_with('<')
+        && text[end..].starts_with('>')
 }
 
 /// Whether a name starts right after `before`: after nothing, a character that is not `part` of
@@ -5407,11 +5427,10 @@ mod tests {
             "\u{1b}[1;32m<user>\u{1b}[0m"
         );
         // A name that is also the word of a field keeps the format readable.
-        let Some(user) = user_name(|name| env::var(name)) else {
-            return;
-        };
-        let hidden = hidden_value(&json!({ user.as_str(): [user.as_str()] }));
-        assert_eq!(hidden, json!({ user.as_str(): ["<user>"] }));
+        for user in user_names(|name| env::var(name)) {
+            let hidden = hidden_value(&json!({ user.as_str(): [user.as_str()] }));
+            assert_eq!(hidden, json!({ user.as_str(): ["<user>"] }));
+        }
     }
 
     /// The variables of an environment that holds only `given`, as `env::var` reads them.
@@ -5427,21 +5446,39 @@ mod tests {
         }
     }
 
-    /// The user's name is read from the variable of Windows where that of Unix is absent or empty,
-    /// and a name no result can hide is refused from either variable.
+    /// The user's name is read from both variables, an absent or empty one left out: two names are
+    /// both hidden, and a name no result can hide is refused from either variable.
     #[test]
-    fn the_user_is_read_and_checked_under_both_its_variables() {
-        assert_eq!(user_name(only(&[])), None);
-        let named: [&'static [(&'static str, &'static str)]; 4] = [
-            &[("USER", "ann")],
-            &[("USERNAME", "ann")],
-            &[("USER", ""), ("USERNAME", "ann")],
-            &[("USER", "ann"), ("USERNAME", "bob")],
+    fn the_user_is_read_hidden_and_checked_under_both_its_variables() {
+        assert!(user_names(only(&[])).is_empty());
+        let named: [(&'static [(&'static str, &'static str)], &str); 6] = [
+            (&[("USER", "ann")], "<user> bob ann_mac"),
+            (&[("USERNAME", "ann")], "<user> bob ann_mac"),
+            (&[("USER", ""), ("USERNAME", "ann")], "<user> bob ann_mac"),
+            (
+                &[("USER", "ann"), ("USERNAME", "ann")],
+                "<user> bob ann_mac",
+            ),
+            (
+                &[("USER", "ann"), ("USERNAME", "bob")],
+                "<user> <user> ann_mac",
+            ),
+            (
+                &[("USER", "ann"), ("USERNAME", "ann bob")],
+                "<user> ann_mac",
+            ),
         ];
-        for given in named {
-            assert_eq!(user_name(only(given)).as_deref(), Some("ann"), "{given:?}");
+        for (given, expected) in named {
+            let hidden = hide_users("ann bob ann_mac".to_owned(), &user_names(only(given)));
+            assert_eq!(hidden, expected, "{given:?}");
             assert!(maskable_in(only(given)).is_ok(), "{given:?}");
         }
+        // The second name is the word of the mask the first one left.
+        let both = user_names(only(&[("USER", "jsmith"), ("USERNAME", "user")]));
+        assert_eq!(
+            hide_users("/x/jsmith/y user <jsmith>".to_owned(), &both),
+            "/x/<user>/y <user> <<user>>"
+        );
         let refused: [&'static [(&'static str, &'static str)]; 2] =
             [&[("USER", "a\"b")], &[("USERNAME", "a\"b")]];
         for given in refused {
