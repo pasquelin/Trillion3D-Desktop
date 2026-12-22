@@ -42,8 +42,8 @@ vaut pas pour une autre.
 Le code d'un tir de minuteur de la tête d'un lot est-il plus lent que celui de sa référence,
 au-delà du bruit, au p50 ou au p99, sur l'un des trois chemins que la lecture du code machine
 a comptés ? Pour `tasks-fin-sans-blocage`, la lecture (aarch64, `game-release`) a compté par
-tir 81, 66 et 92 instructions contre 82, 67 et 101 pour la base — comptées, pas mesurées
-(`.claude/worktrees/comptes-rendus/tasks-fin-sans-blocage-relais-3-compte-rendu-2026-12-01.md`).
+tir 81, 66 et 92 instructions contre 82, 67 et 101 pour la base — comptées, pas mesurées ;
+le compte rendu de cette lecture (2026-12-01) n'est pas dans le dépôt.
 Le banc mesure ; la règle (point 30 (e)) décide.
 
 ## Ce que le banc mesure
