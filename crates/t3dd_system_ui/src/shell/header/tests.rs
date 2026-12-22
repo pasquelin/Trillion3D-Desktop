@@ -929,3 +929,23 @@ fn the_sole_header_stopped_refuses_what_it_gave_and_starts_afresh() {
         "this program has one window"
     );
 }
+
+/// The settings changed serve from the next turn on: the buttons no longer asked in the header go
+/// back to the system, and come back with them.
+#[test]
+fn the_sole_header_follows_the_settings_changed() {
+    let mut system = Double::new();
+    let first = Values::default();
+    let mut header = sole(&system, &first);
+    let window = header.window();
+    assert_eq!(header.ui().set_row(window, Some(ROW)), Ok(None));
+    header.line().serve(&mut system, Nanos(1));
+    assert_eq!(system.taken(), [Call::Place(ROW.top_pt)]);
+    let off = values(|values| values.buttons.follow_header = false);
+    header.follow((&off.buttons, &off.header, &off.full_screen));
+    header.line().serve(&mut system, Nanos(2));
+    assert_eq!(system.taken(), [Call::Restore]);
+    header.follow((&first.buttons, &first.header, &first.full_screen));
+    header.line().serve(&mut system, Nanos(3));
+    assert_eq!(system.taken(), [Call::Place(ROW.top_pt)]);
+}
