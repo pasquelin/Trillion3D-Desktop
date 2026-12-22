@@ -56,13 +56,13 @@ Arrête-toi et dis-le si une condition manque :
 
 ## Avant de rendre
 
-- `tools/check.sh --lot` passe dans ton arbre.
+- `tools/check.sh --lot` passe sur GitHub : pousse ta branche `lot/…`, jamais une autre, puis lis le résultat.
 - Tout est committé sur la branche du lot.
 - Aucun code mort, aucun `todo!`.
 
 ## Après ta livraison
 
-La relecture complète pose ses corrections dans ton arbre, sans commit. Relis chacune. Retire celle qui casse le design ou le brief, et dis pourquoi. Repasse `tools/check.sh --lot`, puis committe sur ta branche.
+La relecture complète pose ses corrections dans ton arbre, sans commit. Relis chacune. Retire celle qui casse le design ou le brief, et dis pourquoi. Committe sur ta branche, pousse-la, puis lis le contrôle de GitHub.
 
 ## Tu rends
 

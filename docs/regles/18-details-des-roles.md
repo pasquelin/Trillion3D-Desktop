@@ -101,7 +101,7 @@ Les règles communes à tous les rôles sont dans `AGENTS.md` : on ne les répè
 **Relire du code** (écart si…).
 - Le code précède la validation du design.
 - La livraison n'a pas son compte rendu de relecture complète ; des corrections ne sont pas committées sur la branche du lot ; l'auteur a fait lui-même la relecture (DEC-078).
-- Un commit ou une fusion de l'implémenteur sur `develop` ou `main` ; une fusion avant relecture complète, conformité ou contrôles (DEC-079, DEC-089) ; un push par un autre que celui qui conduit, d'autre chose que `develop` (ou de `main` hors fin de chantier), d'une branche de lot, ou en force (DEC-085, DEC-089) ; `docs/specs/A-FAIRE-DANS-L-ORDRE.md` modifié dans un arbre de lot (DEC-062).
+- Un commit ou une fusion de l'implémenteur sur `develop` ou `main` ; une fusion avant relecture complète, conformité ou contrôles (DEC-079, DEC-089) ; un push de `develop` par un autre que celui qui conduit, de `main` hors fin de chantier, d'une branche qui n'est pas celle de son lot, ou en force (DEC-085, DEC-089) ; `docs/specs/A-FAIRE-DANS-L-ORDRE.md` modifié dans un arbre de lot (DEC-062).
 - Types publics, frontières ou dépendances diffèrent du design sans précision écrite dans le texte du design ; des fichiers d'un autre lot sont modifiés.
 - Une crate autre que `t3dd_math` dépend d'une bibliothèque de maths ; un outil du socle est réécrit ailleurs (DEC-072).
 - Référence comptée dans les données de jeu, mutex sur le chemin d'une frame, allocation ou attente bloquante dans un système chaud, générique dans une API publique entre crates ; un système chaud sans test d'allocation.
