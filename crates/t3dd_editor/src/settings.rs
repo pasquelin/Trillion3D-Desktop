@@ -6,7 +6,7 @@
 //!
 //! Their sources are the file of the user and the session (`editor.*` never takes the project,
 //! the platform nor a scene, T-EDI-6); the source Global joins them with the demand A of
-//! `editeur-reglages.md`.
+//! `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/004-editeur-reglages-ecarts-risques-et-questions.md` §13.5.
 
 use t3dd_engine::settings::foundation::{DEFAULT_STOP_USER_FILES_BUDGET_MS, StopSettings};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
