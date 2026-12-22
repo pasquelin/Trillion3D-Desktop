@@ -19,8 +19,7 @@ use t3dd_platform::{
     ReservedBand, SystemButtonsRow, WindowId, WindowPart, WindowPartWriter, WindowPartZone,
 };
 use t3dd_system_ui::{
-    BandFill, ButtonsPlace, ButtonsSettings, FullScreenSettings, HeaderSettings, SoleHeader,
-    SystemButtonsState,
+    BandFill, ButtonsPlace, ButtonsSettings, SoleHeader, SoleSettings, SystemButtonsState,
 };
 use winit::event::WindowEvent;
 use winit::platform::macos::MonitorHandleExtMacOS;
@@ -28,13 +27,6 @@ use winit::window::Window;
 
 use crate::events_log::EventsLog;
 use crate::theme;
-
-/// The settings of the module, as the editor follows them.
-pub(crate) type Settings<'s> = (
-    &'s ButtonsSettings,
-    &'s HeaderSettings,
-    &'s FullScreenSettings,
-);
 
 /// Fixed (structure): the room of the parts of the header, reserved once.
 const PARTS_ROOM: usize = 32;
@@ -210,7 +202,7 @@ impl OwnHeader {
     /// a new room for the parts takes a new writer.
     pub(crate) fn follow(
         &mut self,
-        (on, settings): (bool, Settings<'_>),
+        (on, settings): (bool, SoleSettings<'_>),
         window: &dyn HeaderWindow,
         now: Instant,
         events: &mut EventsLog,
@@ -459,6 +451,7 @@ impl OwnHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_system_ui::{FullScreenSettings, HeaderSettings};
 
     /// A window no system holds: its scale, and whether it is in full screen. The calls to the
     /// system find no handle and do nothing; what the editor asks of the module is read back.
@@ -563,14 +556,6 @@ mod tests {
         h: 56,
     };
 
-    fn parts_at(parts: &[WindowPartZone], at: [f64; 2]) -> WindowPart {
-        parts
-            .iter()
-            .rev()
-            .find(|zone| zone.rect_px.contains(at))
-            .map_or(WindowPart::Content, |zone| zone.part)
-    }
-
     /// The module on holds the line of the header and drags the window by the header, but by what
     /// is drawn in it. Fault caught: the row or the parts not given, a control that drags.
     #[test]
@@ -578,12 +563,14 @@ mod tests {
         let mut tried = Tried::new();
         tried.lay(&[CONTROL]);
         assert_eq!(tried.row_held(), Some(row(SCALE, None)));
-        let Some(parts) = tried.parts_held() else {
+        let served = tried.header.served.as_ref();
+        let Some(writer) = served.and_then(|served| served.writer.as_ref()) else {
             panic!("the parts are given");
         };
-        assert_eq!(parts_at(&parts, [1000.0, 40.0]), WindowPart::Drag);
-        assert_eq!(parts_at(&parts, [2710.0, 40.0]), WindowPart::Content);
-        assert_eq!(parts_at(&parts, [1000.0, 200.0]), WindowPart::Content);
+        let part_at = |at| writer.cell().part_at(at);
+        assert_eq!(part_at([1000.0, 40.0]), WindowPart::Drag);
+        assert_eq!(part_at([2710.0, 40.0]), WindowPart::Content);
+        assert_eq!(part_at([1000.0, 200.0]), WindowPart::Content);
     }
 
     /// The module switched off then on again: the service, the line and the parts are asked again,

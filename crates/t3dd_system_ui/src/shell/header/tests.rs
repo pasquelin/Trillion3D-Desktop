@@ -908,9 +908,8 @@ fn the_sole_window_has_its_row_its_parts_and_its_exit() {
 #[test]
 fn the_sole_header_stopped_refuses_what_it_gave_and_starts_afresh() {
     let mut system = Double::new();
-    let header = sole(&system, &Values::default());
+    let mut header = sole(&system, &Values::default());
     let (window, kept) = (header.window(), header.ui().clone());
-    let mut header = header;
     assert_eq!(kept.set_row(window, Some(ROW)), Ok(None));
     header.line().serve(&mut system, Nanos(1));
     system.taken();

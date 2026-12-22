@@ -106,6 +106,9 @@ mod numbers;
 // What the first image needs, made at the opening on a thread of its own.
 #[cfg(target_os = "macos")]
 mod opening;
+// The header of the main window, with the buttons of the system on its line.
+#[cfg(target_os = "macos")]
+mod own_header;
 #[cfg(target_os = "macos")]
 mod panel_menu;
 #[cfg(target_os = "macos")]
@@ -113,9 +116,6 @@ mod panels;
 // The windows of the system the editor opens over its main window.
 #[cfg(target_os = "macos")]
 mod panes;
-// The header of the main window, with the buttons of the system on its line.
-#[cfg(target_os = "macos")]
-mod own_header;
 // The picker of a colour, in a window of the editor of its own.
 #[cfg(target_os = "macos")]
 mod picker;

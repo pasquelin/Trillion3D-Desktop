@@ -33,7 +33,7 @@ pub use settings::{
     BandFill, ButtonsSettings, FullScreenSettings, HeaderDoubleClick, HeaderSettings,
 };
 #[cfg(target_os = "macos")]
-pub use sole::SoleHeader;
+pub use sole::{SoleHeader, SoleSettings};
 pub use state::{ButtonsPlace, FullScreenBar, SystemButtonsState, SystemUi};
 
 /// The error codes of the domain `system_ui`.

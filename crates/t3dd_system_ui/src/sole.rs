@@ -22,6 +22,13 @@ const SOLE_WINDOW: WindowId = WindowId::from_raw(RawHandle::new(0, NonZeroU32::M
 /// Fixed (structure): the slots of the windows: one.
 const SOLE_SLOTS: usize = 1;
 
+/// The settings of the module, lent by the program that follows them.
+pub type SoleSettings<'s> = (
+    &'s ButtonsSettings,
+    &'s HeaderSettings,
+    &'s FullScreenSettings,
+);
+
 /// The header of the one window of a program that turns its loop itself, on the main thread.
 pub struct SoleHeader {
     ui: SystemUi,
@@ -42,11 +49,7 @@ impl SoleHeader {
     /// The header of `window`, open now, under the settings of the module; it follows them by
     /// [`Self::follow`].
     #[cfg(target_os = "macos")]
-    pub fn new(
-        settings: (&ButtonsSettings, &HeaderSettings, &FullScreenSettings),
-        window: &dyn HeaderWindow,
-        now: Nanos,
-    ) -> Self {
+    pub fn new(settings: SoleSettings<'_>, window: &dyn HeaderWindow, now: Nanos) -> Self {
         Self::over(
             Box::new(crate::shell::header::appkit::boxed),
             settings,
@@ -58,7 +61,7 @@ impl SoleHeader {
     /// As [`Self::new`], over the calls to the system `make` gives.
     pub(crate) fn over(
         make: BridgeMaker,
-        settings: (&ButtonsSettings, &HeaderSettings, &FullScreenSettings),
+        settings: SoleSettings<'_>,
         window: &dyn HeaderWindow,
         now: Nanos,
     ) -> Self {
@@ -102,7 +105,7 @@ impl SoleHeader {
     }
 
     /// Follows `settings` from the next turn on.
-    pub fn follow(&self, settings: (&ButtonsSettings, &HeaderSettings, &FullScreenSettings)) {
+    pub fn follow(&self, settings: SoleSettings<'_>) {
         self.ui.shared.values.store(Arc::new(values_of(settings)));
     }
 
@@ -120,9 +123,7 @@ impl SoleHeader {
 }
 
 /// The values the line reads.
-fn values_of(
-    (buttons, header, full_screen): (&ButtonsSettings, &HeaderSettings, &FullScreenSettings),
-) -> Values {
+fn values_of((buttons, header, full_screen): SoleSettings<'_>) -> Values {
     Values {
         buttons: buttons.clone(),
         header: header.clone(),
