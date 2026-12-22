@@ -3878,7 +3878,7 @@ pub fn unmaskable(c: char) -> bool {
     c.is_control() || c == '"' || c == '\\'
 }
 
-/// The variables that hold the user's name: that of Unix, then that of Windows.
+/// Fixed (format): the variables that hold the user's name, that of Unix, then that of Windows.
 const USER_VARIABLES: [&str; 2] = ["USER", "USERNAME"];
 
 /// The user's name, from the first of [`USER_VARIABLES`] that `variable` reads and that is not
