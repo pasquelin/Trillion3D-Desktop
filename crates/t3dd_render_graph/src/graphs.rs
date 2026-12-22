@@ -38,6 +38,7 @@ use t3dd_collections::{BoundedQueue, NameId};
 use t3dd_gpu::{
     AccessMask, BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId,
     ImageAccess, Layout, MemoryKind, PassHeader, PassRegion, Placement, QueueRole, ResourceDesc,
+    ResourceState,
     StageMask, SyncCut, TextureDesc, TextureFormat, TextureUsage, ViewDesc, ViewResource,
 };
 use t3dd_module::{BackgroundTicket, JobPriority, ServiceRequester};
@@ -2940,7 +2941,7 @@ impl RenderGraphs {
         let mut history: Option<Vec<CardObject>> = None;
         let import = |texture, usage, made: &mut Made| {
             let named = ViewResource::Texture(texture);
-            index_for_shaders(device, named, usage, neutral.texture_index, made)
+            index_of_import(device, named, usage, neutral.texture_index, made)
                 .map(|index| CardObject::Texture { texture, index })
                 .map_err(refused)
         };
@@ -2948,7 +2949,7 @@ impl RenderGraphs {
         // as the card reads it.
         let import_buffer = |buffer, usage, made: &mut Made| {
             let named = ViewResource::Buffer(buffer);
-            index_for_shaders(device, named, usage, neutral.buffer_index, made)
+            index_of_import(device, named, usage, neutral.buffer_index, made)
                 .map(|index| CardObject::Buffer {
                     buffer,
                     index,
@@ -3507,6 +3508,48 @@ fn index_for_shaders(
         noted_view(device, resource, writable, made)
     } else {
         Ok(unread)
+    }
+}
+
+/// The index of `index_for_shaders` for an import, which others made: the card is asked first what
+/// that index alone would not ask. A view that writes asks the use of a write only: an import read
+/// too is asked by a view that reads. An import without a view is asked whether it is there.
+fn index_of_import(
+    device: &GpuDevice,
+    resource: ViewResource,
+    usage: TextureUsage,
+    unread: BindIndex,
+    made: &mut Made,
+) -> Result<BindIndex, t3dd_gpu::GpuError> {
+    let reads = usage.contains(TextureUsage::SHADER_READ);
+    let writes = usage.contains(TextureUsage::SHADER_WRITE);
+    if reads && writes {
+        noted_view(device, resource, false, made)?;
+    } else if !reads && !writes {
+        nameable(device, resource)?;
+    }
+    index_for_shaders(device, resource, usage, unread, made)
+}
+
+/// Whether the card holds `resource`, not retiring, and a buffer resident: the refusals of a view
+/// of it, without the view.
+fn nameable(device: &GpuDevice, resource: ViewResource) -> Result<(), t3dd_gpu::GpuError> {
+    let (named, object) = match resource {
+        ViewResource::Buffer(buffer) => (DeviceObject::Buffer(buffer), "buffer"),
+        ViewResource::Texture(texture) => (DeviceObject::Texture(texture), "texture"),
+    };
+    match device.resource(named) {
+        None => return Err(t3dd_gpu::GpuError::StaleHandle { object }),
+        Some(entry) if entry.retiring => {
+            return Err(t3dd_gpu::GpuError::UseAfterDestroy { object });
+        }
+        Some(_) => {}
+    }
+    match resource {
+        ViewResource::Buffer(buffer) if device.buffer_state(buffer) != ResourceState::Ready => {
+            Err(t3dd_gpu::GpuError::NotResidentYet)
+        }
+        _ => Ok(()),
     }
 }
 

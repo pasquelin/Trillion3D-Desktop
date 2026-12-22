@@ -244,9 +244,10 @@ impl Use {
         }
     }
 
-    /// What a texture must be made for to serve the use. A buffer is read in the same words, for
-    /// what the shaders do to it alone: they fetch its vertices or its indices.
-    pub(crate) const fn texture_usage(self) -> TextureUsage {
+    /// What a resource must be made for to serve the use, in the words of a texture. For a buffer,
+    /// only the uses of the shaders are read from it (`index_for_shaders`): they fetch its vertices
+    /// and its indices, never the arguments of indirect commands.
+    pub(crate) const fn card_usage(self) -> TextureUsage {
         match self {
             Self::Sampled(_) | Self::StorageRead(_) | Self::VertexIndex => {
                 TextureUsage::SHADER_READ
@@ -407,11 +408,11 @@ impl UseKind {
         }
     }
 
-    /// What a texture must be made for to serve the use.
-    pub(crate) const fn texture_usage(self) -> TextureUsage {
+    /// What a resource must be made for to serve the use (`Use::card_usage`).
+    pub(crate) const fn card_usage(self) -> TextureUsage {
         match self {
             Self::LocalRead => TextureUsage::SHADER_READ,
-            other => other.as_use().texture_usage(),
+            other => other.as_use().card_usage(),
         }
     }
 

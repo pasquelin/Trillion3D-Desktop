@@ -76,19 +76,19 @@ pub(crate) fn extent_at(
 /// The uses of the card each resource needs, from the uses its passes declare, the use it
 /// leaves with, and for a history the uses of both of its layers, which are the same objects
 /// turned from one image to the next: one pass over the uses.
-fn texture_usages(graph: &Graph) -> Vec<TextureUsage> {
+fn card_usages(graph: &Graph) -> Vec<TextureUsage> {
     let mut usages: Vec<TextureUsage> = graph
         .resources
         .iter()
         .map(|resource| {
             resource
                 .leave
-                .map_or(TextureUsage::NONE, crate::declare::Use::texture_usage)
+                .map_or(TextureUsage::NONE, crate::declare::Use::card_usage)
         })
         .collect();
     for used in &graph.uses {
         if let Some(usage) = usages.get_mut(to_index(used.resource)) {
-            *usage = usage.with(used.kind.texture_usage());
+            *usage = usage.with(used.kind.card_usage());
         }
     }
     for resource in 0..graph.resources.len() {
@@ -147,7 +147,7 @@ pub(crate) fn footprints(
     source: &dyn FootprintSource,
 ) -> Result<Sizes, RenderGraphError> {
     let mut sizes = Sizes::default();
-    let usages = texture_usages(graph);
+    let usages = card_usages(graph);
     let touched = touched_alive(graph);
     for ((resource, &usage), touched) in graph.resources.iter().zip(&usages).zip(touched) {
         let texture = |desc: &DeclaredTextureDesc| ResourceShape::Texture {

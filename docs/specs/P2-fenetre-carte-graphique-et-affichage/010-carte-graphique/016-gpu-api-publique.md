@@ -533,7 +533,7 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
    chaque réalisation le jouent. Sa faute se voit sur la carte seulement : la référence garde chaque ressource dans des
    octets à elle.
 9. **Une texture importée suit la règle du point 1** (issue #97), fixe ou une par image en vol. Ses usages sont ceux
-   que ses passes déclarent, avec l'usage de sortie, comme pour une texture du graphe (`texture_usages`). Sans lecture
+   que ses passes déclarent, avec l'usage de sortie, comme pour une texture du graphe (`card_usages`). Sans lecture
    ni écriture par un shader : pas de vue, l'indice de la texture neutre. Écrite par un shader : une vue qui écrit. La
    règle est une seule fonction, `index_for_shaders` (`graphs.rs`). Une passe qui lit une texture créée sans usage de
    lecture reste refusée par la carte : la faute se voit, elle ne lit pas la texture neutre en silence. Une importation
@@ -542,5 +542,13 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
 10. **Un tampon importé suit la même règle** (issue #104), par la même fonction. Lu par un shader, ou déclaré comme
     sommets ou indices (un shader les lit) : une vue. Écrit par un shader : une vue qui écrit. Seulement copié, ou lu
     comme arguments indirects : pas de vue, l'indice du tampon neutre. Les usages d'un tampon se lisent dans les mots de
-    ceux d'une texture (`Use::texture_usage`). Essai : `an_imported_buffer_no_shader_touches_has_no_view`, sur la
-    référence et sur Metal. Fichier ajouté : `declare.rs`.
+    ceux d'une texture (`Use::card_usage`). Essai : `an_imported_buffer_no_shader_touches_has_no_view`, sur la
+    référence et sur Metal. Une passe qui demande quand même l'indice d'une ressource sans vue reçoit celui
+    de l'objet neutre, et ce refus est compté (`tokens_refused`), comme un jeton étranger. Essai :
+    `an_index_asked_without_a_use_of_the_shaders_is_counted`.
+11. **La carte refuse toujours une importation fausse**, avec ou sans vue (`index_of_import`). Lue et écrite par des
+    shaders : la vue qui écrit ne vérifie que l'écriture, une vue qui lit est donc demandée aussi. Sans vue : une
+    ressource détruite, ou un tampon pas encore résident, est refusé avec le même code qu'une vue. Essais :
+    `an_import_gone_is_refused_without_a_view` et, sur Metal, `an_import_read_without_its_use_is_refused_on_metal`.
+    Fichiers ajoutés : `declare.rs`, `bind.rs`, `record.rs`, et
+    `docs/help/en/rendering/render-graph.md`.

@@ -144,8 +144,8 @@ pub(crate) struct FormResource {
     pub(crate) placed: Option<Placed>,
     /// Its shape on the card, for a resource the graph makes.
     pub(crate) shape: Option<ResourceShape>,
-    /// What its passes, and its use as it leaves, ask of it, imported or not; a buffer in the words
-    /// of a texture (`Use::texture_usage`).
+    /// What its passes, and its use as it leaves, ask of it on the card, imported or not
+    /// (`Use::card_usage`).
     pub(crate) usage: TextureUsage,
     /// Its first and last position, for a transient touched.
     pub(crate) life: Option<[u32; BOUNDS]>,
