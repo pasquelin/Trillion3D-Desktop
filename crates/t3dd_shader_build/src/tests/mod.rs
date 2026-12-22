@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 
 use t3dd_base::test_support::{TestFolder, write_file};
 
+use crate::closure::Closure;
 use crate::codes::{
     BINDING_OUTSIDE_CONVENTION, BUDGET_EXCEEDED, MANIFEST_INVALID, PUSH_BLOCK_SHAPE,
-    UNKNOWN_CAPABILITY,
+    SOURCE_MISSING, UNKNOWN_CAPABILITY,
 };
 use crate::manifest::{MANIFEST_FILE, Manifest, MathMode, SHADERS_FOLDER};
 use crate::metal_chain::{self, Argument, MetalRoute};
@@ -139,6 +140,11 @@ fn a_manifest_refuses_what_it_does_not_know() {
             2,
             "../a.slang",
         ),
+        (
+            "\n[[structure]]\nname = \"A\"\nsource = \"-o.slang\"\n",
+            2,
+            "-o.slang",
+        ),
         ("[[recipe]\n", 1, ""),
     ] {
         let Err(error) = manifest(text) else {
@@ -194,6 +200,35 @@ fn the_precise_mode_reaches_the_compiler_of_metal() -> Outcome {
             let by_metal = asked && route != MetalRoute::Direct;
             assert_eq!(gives("-fno-fast-math"), by_metal, "{route:?} {math:?}");
         }
+    }
+    Ok(())
+}
+
+/// A source compiled outside its recipes takes the mode its manifest asks, however the entry points
+/// are written. Fault: the lists of tables in line read alone, a `[[recipe.entries]]` compiled fast.
+#[cfg(feature = "signing")]
+#[test]
+fn a_source_alone_takes_the_mode_of_its_manifest() -> Outcome {
+    let folder = TestFolder::new("asked-beside");
+    let source = folder.path().join("fill.slang");
+    assert_eq!(MathMode::asked_beside(&source)?, MathMode::Fast);
+    for (entries, asked) in [
+        (
+            "entries = [{ source = \"fill.slang\", math = \"precise\" }]",
+            MathMode::Precise,
+        ),
+        (
+            "[[recipe.entries]]\nsource = \"fill.slang\"\nmath = \"precise\"",
+            MathMode::Precise,
+        ),
+        (
+            "entries = [{ source = \"other.slang\", math = \"precise\" }]",
+            MathMode::Fast,
+        ),
+    ] {
+        let text = format!("[[recipe]]\nname = \"one.fill\"\n{entries}\n");
+        write_file(&folder.path().join(MANIFEST_FILE), &text);
+        assert_eq!(MathMode::asked_beside(&source)?, asked, "{entries}");
     }
     Ok(())
 }
@@ -315,6 +350,55 @@ fn generated_files_follow_the_hash_of_their_sources() -> Outcome {
         read += 1;
     }
     assert!(read > 0, "the repository has generated texts");
+    Ok(())
+}
+
+/// The files a source takes in are found however its lines are written, and a form this reading does
+/// not follow is refused with its line, as is a file out of the folder of the shaders. Faults: a line
+/// read alone, an `import` cut in two left out of the hash; a macro passed in silence, its file
+/// changed and nothing compiled again; the `..` followed out of the folder.
+#[test]
+fn every_file_a_source_takes_in_is_in_its_closure() -> Outcome {
+    let folder = TestFolder::new("closure");
+    let shaders = folder.path().join("shaders");
+    write_file(&folder.path().join("out.slang"), "// Out of the folder.\n");
+    write_file(&shaders.join("sub/part-one.slang"), "// A part.\n");
+    let closure = |text: &str| {
+        write_file(&shaders.join("a.slang"), text);
+        Closure::read(&shaders, "shaders", ["a.slang"])
+    };
+    for text in [
+        "#include \"sub/part-one.slang\"\n",
+        "#/**/ include \\\n  \"sub/part-one.slang\"\n",
+        "__exported import sub.part_one;\n",
+        "import\n    sub.part_one\n;\n",
+        "namespace N { import \"sub/part-one.slang\"; }\n",
+        "#define TAKE import sub.part_one;\nTAKE\n",
+    ] {
+        assert!(
+            closure(text)?.texts().any(|held| held == "// A part.\n"),
+            "{text}"
+        );
+    }
+    for text in [
+        "// import sub.part_two;\n/* #include \"none.slang\" */\n",
+        "static const uint important = 1; // \"import\"\n",
+    ] {
+        assert_eq!(closure(text)?.texts().count(), 1, "{text}");
+    }
+    for text in [
+        "\n#define FILE \"sub/part-one.slang\"\n#include FILE\n",
+        "\n\n#include <sub/part-one.slang>\n",
+        "\n\n#include \"../out.slang\"\n",
+        "\n\nimport absent;\n",
+    ] {
+        let Err(error) = closure(text) else {
+            panic!("{text} is taken");
+        };
+        assert_eq!(error.code(), SOURCE_MISSING, "{text}");
+        let said = error.to_string();
+        assert!(said.starts_with("shaders/a.slang:3: "), "{said}");
+    }
     Ok(())
 }
 
