@@ -213,7 +213,8 @@ values a build was made with, or `None` without `instrumentation`.
   records in memory until a profiler reads it: left running with no profiler connected,
   its memory keeps growing, unless it records on demand.
 - **The start of an instrumented program is slower.** Tracy calibrates its clock before
-  `main` runs.
+  `main` runs. On Apple systems it does so at the first call of `t3dd_profiling` instead:
+  call `name_current_thread` first thing in `main`, so that no frame pays for it.
 - **On macOS, call `let_last_events_leave()` before the program ends.** Tracy cannot
   flush what it still holds when a program exits on Apple systems; without that call,
   the end of the last frame may be missing from the capture. The example does it.

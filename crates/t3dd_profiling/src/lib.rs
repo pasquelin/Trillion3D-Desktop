@@ -12,12 +12,13 @@
 //!   Tracy client is not even built. `tests/zero_cost.rs` proves it: a program that calls
 //!   the whole interface builds to the same executable, byte for byte, as the same program
 //!   with the calls removed.
-//! - **On**: events go to the Tracy client compiled into the executable. The client starts
-//!   by itself when the program is loaded, before `main`, on every system: nothing has to
-//!   be called to start it, and no call of this crate pays for its threads or its socket.
-//!   The program pays at its start instead: wherever the client reads a hardware counter
-//!   for its clock, as it does on the reference machine, it holds the program there for
-//!   200 ms, the time it takes to calibrate that counter. What the client records is kept
+//! - **On**: events go to the Tracy client compiled into the executable. Nothing has to be
+//!   called to start it. On Apple systems the first call of this crate starts it, whatever
+//!   the thread, and the calls made meanwhile wait for it; everywhere else it starts by
+//!   itself when the program is loaded, before `main`. The start pays for its threads and
+//!   its socket, and, wherever the client reads a hardware counter for its clock, for the
+//!   200 ms it takes to calibrate that counter: on Apple systems, name the main thread first
+//!   thing in `main`, so that no image pays them. What the client records is kept
 //!   in memory until a profiler connects and reads it. An instrumented build is a
 //!   profiling build: left running with no profiler, its capture keeps growing. And on
 //!   Apple systems the client is never stopped: what a program emits just before it ends

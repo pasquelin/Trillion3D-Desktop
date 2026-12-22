@@ -1,9 +1,10 @@
 //! Sink of an instrumented build: every event goes to the Tracy client.
 //!
-//! The client library starts its client by itself when the program is loaded, before
-//! `main`. `Client::start()` only returns a handle to it: calling it on every event costs
-//! nothing and cannot fail.
+//! Every event goes through `client`, the one place that starts the client of the process.
+//! Under Apple's systems the first call makes it, and pays for its start; everywhere else the
+//! client library made it when the program was loaded, before `main` (the manifest says why).
 
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
@@ -13,6 +14,16 @@ use tracy_client::{
 
 use crate::gpu::{GpuApi, GpuClock, GpuTimelineError};
 use crate::timestamp_ring::TimestampRing;
+
+/// The client of the process, once started.
+static CLIENT: OnceLock<Client> = OnceLock::new();
+
+/// The client of the process, started by the first call: the calls made meanwhile wait for it,
+/// and see all it wrote. Past it, one atomic load.
+#[inline]
+fn client() -> &'static Client {
+    CLIENT.get_or_init(Client::start)
+}
 
 /// True on the systems where the client library never stops its client: Apple's. There
 /// the client lives on the heap and is never destroyed, so nothing sends what it still
@@ -53,7 +64,7 @@ impl CpuZone {
     #[inline]
     pub fn enter(site: ZoneSite) -> Self {
         Self {
-            _span: Client::start().span(site.location, crate::ZONE_CALL_STACK_DEPTH),
+            _span: client().span(site.location, crate::ZONE_CALL_STACK_DEPTH),
         }
     }
 
@@ -71,7 +82,7 @@ fn kept_zone_text(text: &str) -> &str {
 
 #[inline]
 pub fn mark_frame() {
-    Client::start().frame_mark();
+    client().frame_mark();
 }
 
 pub fn name_current_thread(name: &str) {
@@ -81,11 +92,13 @@ pub fn name_current_thread(name: &str) {
     let visible = name
         .split_once('\0')
         .map_or(name, |(before_nul, _)| before_nul);
-    Client::start().set_thread_name(visible);
+    client().set_thread_name(visible);
 }
 
 #[inline]
 pub fn is_profiler_connected() -> bool {
+    // A program may wait here for a profiler before it records: the client listens from then.
+    client();
     Client::is_connected()
 }
 
@@ -95,7 +108,9 @@ pub fn let_last_events_leave() {
     // Nor does it cover the names first seen at the very end, which the profiler asks the
     // living client for (zone locations, thread and plot names), and which a client that
     // is gone no longer answers.
-    if let Some(wait) = last_events_wait(CLIENT_IS_NEVER_STOPPED, Client::is_connected) {
+    // A client not started yet holds nothing to send: it is not started for that.
+    let connected = || CLIENT.get().is_some() && Client::is_connected();
+    if let Some(wait) = last_events_wait(CLIENT_IS_NEVER_STOPPED, connected) {
         thread::sleep(wait);
     }
 }
@@ -123,7 +138,7 @@ pub struct GpuTimeline {
 
 impl GpuTimeline {
     pub fn new(name: &str, api: GpuApi, clock: GpuClock) -> Result<Self, GpuTimelineError> {
-        let created = Client::start().new_gpu_context(
+        let created = client().new_gpu_context(
             Some(name),
             context_type(api),
             clock.now_ticks,
@@ -204,7 +219,7 @@ pub mod macro_support {
     /// else of it: the client is reached through this crate only.
     pub use tracy_client::{plot_name, span_location};
 
-    use super::{Client, ZoneSite};
+    use super::{ZoneSite, client};
 
     /// Wraps the static location the client library built for a call site.
     #[inline]
@@ -218,7 +233,7 @@ pub mod macro_support {
     /// Adds a point to `plot`.
     #[inline]
     pub fn record_plot(plot: tracy_client::PlotName, value: f64) {
-        Client::start().plot(plot, value);
+        client().plot(plot, value);
     }
 }
 
@@ -246,7 +261,8 @@ mod tests {
     use std::time::Instant;
 
     use super::{
-        Client, LAST_EVENTS_WAIT, kept_zone_text, last_events_wait, let_last_events_leave,
+        LAST_EVENTS_WAIT, client, is_profiler_connected, kept_zone_text, last_events_wait,
+        let_last_events_leave,
     };
 
     /// A zone keeps the length of text its build setting says, cut at a character
@@ -272,7 +288,7 @@ mod tests {
             panic!("the upper bound of the length of a text does not fit a length");
         };
         let text = "a".repeat(most);
-        let span = Client::start().span(
+        let span = client().span(
             tracy_client::span_location!("test text at the upper bound"),
             crate::ZONE_CALL_STACK_DEPTH,
         );
@@ -326,7 +342,7 @@ mod tests {
         // A profiler left waiting for the first port of the client connects to this very
         // test when it starts. The waits are then due, and nothing can be concluded: the
         // test returns before them, or after them if the profiler came during the calls.
-        if Client::is_connected() {
+        if is_profiler_connected() {
             return;
         }
         let start = Instant::now();
@@ -335,7 +351,7 @@ mod tests {
         }
         let elapsed = start.elapsed();
 
-        if Client::is_connected() {
+        if is_profiler_connected() {
             return;
         }
         assert!(

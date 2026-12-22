@@ -31,7 +31,8 @@ Ce qui n'est pas encore exposé, et remonte à P1 :
 - **L'état de l'instrumentation** (compilée ou non, profileur connecté, port d'écoute) :
   pas encore exposé. Il ne se lit que dans le code et dans la première ligne de l'exemple.
   Il deviendra une requête du registre.
-- Le démarrage du client Tracy n'est pas une action : il démarre de lui-même.
+- Le démarrage du client Tracy n'est pas une action : il démarre de lui-même, ou, sous Apple,
+  au premier appel de `t3dd_profiling`.
 - Rattachement en P1 (PIL-1 à PIL-7) : chaque commande ci-dessus devient une commande du
   registre, décrite par schéma. Reportés à ce moment : un identifiant stable par erreur,
   émis en JSON ; des champs structurés dans chaque violation ; un délai maximal sur un
@@ -46,7 +47,7 @@ comportement est une option avec son défaut, ou une valeur de configuration du 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
 | feature `instrumentation` | booléen | coupée : coût nul par défaut (brief) | — | — | build | build | — |
-| options du client Tracy | liste | `enable`, `only-localhost` : le protocole de capture n'a pas d'authentification | options de `tracy-client` | — | build | build | — |
+| options du client Tracy | liste | `enable`, `only-localhost` : le protocole de capture n'a pas d'authentification ; sous Apple, `manual-lifetime` en plus (§5) | options de `tracy-client` | — | build | build | — |
 | `TRACY_PORT` | entier | premier port libre à partir de 8086 : défaut du client | port TCP | — | session | démarrage | — |
 | `--trials` | entier | 5 : C-1 se définit sur la médiane de 5 essais | ≥ 1 | essais | session | immédiat | — |
 | `--profile` | texte | `dev` : C-1 se mesure en profil dev | profils du workspace | — | session | immédiat | — |
