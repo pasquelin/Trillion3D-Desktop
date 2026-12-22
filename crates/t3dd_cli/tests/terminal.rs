@@ -25,6 +25,7 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
 
 // The exit statuses of the terminal (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.1).
 use t3dd_base::exit_status;
+#[cfg(unix)]
 use t3dd_command::{CALL_BY_NAME, JOB_WAIT};
 use t3dd_settings::commands::commands::UserSetCommand;
 

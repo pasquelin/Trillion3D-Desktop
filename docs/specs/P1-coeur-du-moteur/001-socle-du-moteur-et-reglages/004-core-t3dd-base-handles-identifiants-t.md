@@ -230,6 +230,15 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   Ailleurs, il répond oui : sous Windows, un verrou ouvert ainsi ne peut pas être supprimé. Un
   chemin qui ne nomme rien répond non ; une autre erreur du système revient à l'appelant. La
   création d'un projet et le verrou du dossier d'images de l'éditeur l'emploient.
+  L'éditeur l'emploie aussi pour le verrou d'une copie de secours et pour le reste de l'ancienne
+  écriture des préférences (précision du lot `windows-essais-et-fichiers`, issue #77).
+  `let_go_lock_file` rend un verrou, et dit une seule fois dans quel ordre son fichier part. Hors de
+  Windows, le fichier est supprimé d'abord, encore tenu : le suivant trouve un fichier neuf. Sous
+  Windows, le fichier est fermé d'abord, car aucun descripteur ne laisse supprimer un verrou ouvert.
+  Si un autre le tient à ce moment, le système refuse la suppression et le fichier lui reste. Choix
+  fait d'après l'app de référence : elle ne partage pas non plus la suppression d'un fichier qu'elle
+  tient ouvert pour écrire. Comparer deux numéros de fichier sous Windows demanderait un appel au
+  système sans voie stable dans la bibliothèque standard.
   Sur le web, le module `lock_file` et ses fonctions sont absents (précision du lot
   `issues-controle-github`, issue #116). Une page n'a pas de fichier : elle passe par le stockage
   des commandes, dont l'écriture sur fichier est absente du web elle aussi.

@@ -38,8 +38,8 @@ pub mod action {
     pub const RESOLVE: &str = "resolve";
     /// Taking the lock of a file.
     pub const LOCK: &str = "lock";
-    /// Giving the lock of a file back: only the tests give one back by hand.
-    #[cfg(test)]
+    /// Giving the lock of a file back: only tests that run on Unix give one back by hand.
+    #[cfg(all(test, unix))]
     pub const UNLOCK: &str = "unlock";
     /// Waiting for a program to end.
     pub const WAIT_FOR: &str = "wait for";
