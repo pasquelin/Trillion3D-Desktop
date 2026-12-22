@@ -47,7 +47,7 @@ pub use sealed::{
     TEST_SHADERS_VARIABLE, TRIANGLE_PUSH_BYTES, WRITE_ID_PUSH_BYTES,
 };
 pub use service::service_point;
-pub use unrun::unrun_pipeline;
+pub use unrun::{unrun_kernel, unrun_pipeline};
 
 use core::cell::Cell;
 use core::time::Duration;

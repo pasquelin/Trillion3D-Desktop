@@ -557,6 +557,41 @@ fn undeclared_direct_access_is_skipped() {
     }
 }
 
+/// A pass that declares its target alone copies what it uploaded there, on each path, as on the
+/// reference: the upload ring is never declared. Fault to see failing: the ring tested as the other
+/// resources, the copy skipped.
+#[test]
+fn a_pass_reads_its_own_uploads_undeclared() {
+    for api in paths() {
+        let Some(mut card) = Card::with(&DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        }) else {
+            continue;
+        };
+        let target = card.buffer(BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION));
+        card.settle();
+        let lease = lease_of(&card.device);
+        let [_, written] = copy_declared(target, target);
+        let accesses = [written];
+        let header = PassHeader {
+            accesses: &accesses,
+            ..PassHeader::main(2, lease.pass_region())
+        };
+        let mut pass = card
+            .device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        upload_into(&mut pass, target, 0, &[7; 16]);
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        run_tapes(&card.device, &[&tape], Some(lease));
+        let words = card.buffer_words(AFTER_COPY, target, 4);
+        assert_eq!(words, [0x0707_0707; 4], "{api:?}");
+    }
+}
+
 /// `a_draw_without_a_pipeline_is_skipped` on Metal (spec
 /// `331-carte-graphique-metal-dessin-et-calcul` point 12), as on the reference: every draw in a
 /// render pass with no pipeline posed, and every draw outside a render pass, is skipped and

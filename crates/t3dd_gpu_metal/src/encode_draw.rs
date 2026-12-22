@@ -207,15 +207,17 @@ impl<'r> TapeEncoding<'r> {
     /// `Ok` when a command may make `wanted` of the resource its tape names `word`, which the
     /// boundary names `slot`: always in a pass that declared nothing; written, the resource
     /// declared written; read, declared read, or written by a pass that also reads it. The command
-    /// skipped otherwise, by `gpu.access_undeclared` naming the resource. One pass over the
-    /// accesses the pass declares.
+    /// skipped otherwise, by `gpu.access_undeclared` naming the resource. The upload ring is never
+    /// declared: a pass reads there what it wrote itself, in the region its header names, before its
+    /// batch leaves. One pass over the accesses the pass declares.
     pub(crate) fn check(
         &self,
         word: HandleWord,
         slot: bridge::NativeSlot,
         wanted: Wanted,
     ) -> Result<(), SkippedCommand> {
-        if !self.tested {
+        let own_uploads = word.kind == HandleKind::Upload && matches!(wanted, Wanted::Read);
+        if !self.tested || own_uploads {
             return Ok(());
         }
         let allowed = self

@@ -333,7 +333,7 @@ pub(super) fn render_desc<'a>(
 }
 
 /// The pipeline of `kind`, for `targets`: no constant, every channel written, no fallback.
-fn desc<'a>(
+pub(super) fn desc<'a>(
     kind: PipelineKind<'a>,
     (targets, depth): (TargetShape, Option<DepthState>),
     (push_bytes, name, account): (u32, NameId, MemoryAccount),

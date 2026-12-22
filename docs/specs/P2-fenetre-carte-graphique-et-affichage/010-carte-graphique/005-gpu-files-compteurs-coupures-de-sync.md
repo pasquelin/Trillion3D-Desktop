@@ -331,7 +331,10 @@ natif respecte une règle de l'API.
   `NativeBatch::declare_pass` arme la déclaration de la passe suivante ; deux bits par rang de la
   table des objets natifs, dans deux ensembles faits avec les pièces de chaque lot et effacés par
   la liste des mots posés ; l'usage de la ressource est vérifié avant ; la frontière refuse la
-  commande, la réalisation la saute et la dit.
+  commande, la réalisation la saute et la dit. *(précision du 2026-12-22, trouvée par la première image,
+  spec `014-rendu-de-la-scene`)* : la lecture de l'**anneau d'envoi** ne se déclare pas et n'est pas
+  refusée. Une passe n'y lit que ce qu'elle a écrit, dans la région que nomme son en-tête, avant le
+  départ de son lot.
 - **Son refus** : `gpu.cut_missing { pass, resource, last, declared }`. Le lot est refusé avant
   tout appel natif, comme pour `gpu.layout_mismatch`.
 - **Ce qu'il ne voit pas**, limite connue du mainteneur à la validation :
