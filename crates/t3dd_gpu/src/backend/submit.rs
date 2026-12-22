@@ -298,7 +298,7 @@ impl DeclaredEntry {
 
     /// The entry of a kept tape, said to go on with the pass of the tape before it when `part`:
     /// `append` then joins it to that pass.
-    pub(crate) fn as_part(mut self, part: bool) -> Self {
+    pub(crate) fn with_part(mut self, part: bool) -> Self {
         self.part = part;
         self
     }
