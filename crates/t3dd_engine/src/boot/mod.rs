@@ -1,6 +1,6 @@
 //! The start of a host (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md §3.7), in this order: the hold of the waker of the
 //! journal, before anything of the process is touched (one host runs at a time in a process);
-//! the clocks before any thread, the seed of the tables, the facts of the machine read
+//! the profiler client of an instrumented build; the clocks before any thread of the engine, the seed of the tables, the facts of the machine read
 //! once and replaced by the facts given; the registry of settings built with every set; the
 //! files read through the storage, then the command line; the registry frozen; its catalogue
 //! and its search; the values of layer 0 (memory, journal, names), so that the arenas of the
@@ -1187,6 +1187,8 @@ fn common_start(
     // Before anything of the process is touched: a second host while one runs is refused here.
     let journal_wake = hold_idle_waker(holder_name(launch.kind, launch.profile))
         .map_err(|refused| error::host_already_running(&refused))?;
+    // Before the first thread and the first event of the host: none pays for the start.
+    t3dd_profiling::start_client();
     let mut steps = Vec::new();
     let Frozen {
         clock,

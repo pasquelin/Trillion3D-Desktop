@@ -16,7 +16,7 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::{ErrorCode, HasErrorCode, MonotonicClock, NS_PER_US};
 use t3dd_collections::{ContentHash, FastMap, FastSet, NameId};
 use t3dd_gpu::{
-    ConstantValue, DeviceId, FixedState, GpuDevice, GpuError, PieceUse, PipelineDesc,
+    ConstantValue, DeviceId, FixedState, GpuDevice, GpuError, OwnerKey, PieceUse, PipelineDesc,
     PipelineFallbacks, PipelineId, PipelineKey, PipelineKind, PipelineReads, PipelineSort,
     PipelineState, SealedArtifact, StageEntry, TargetShape, VerifiedPackage,
 };
@@ -32,7 +32,7 @@ use crate::gate::LoadGate;
 use crate::known::{Drained, KnownCases};
 use crate::order::{PrepareItem, PrepareOrder, PrepareQueue};
 use crate::recipe::{
-    AxisKind, AxisValues, Need, OwnerKey, PackageId, PipelineQuality, RecipeId, Resolved, axis_kind,
+    AxisKind, AxisValues, Need, PackageId, PipelineQuality, RecipeId, Resolved, axis_kind,
 };
 use crate::variants::{Candidate, UnforeseenFallback, UnforeseenQueue, VariantTableBuilder};
 
@@ -1095,7 +1095,7 @@ impl ShaderSystem {
             .filter(|(_, held)| held.iter().any(|pipeline| theirs.contains(pipeline)))
             .map(|(owner, _)| *owner)
             .collect();
-        owners.sort_unstable_by_key(|owner| owner.0);
+        owners.sort_unstable();
         // The slots whose every neutral matter goes: no other takes over.
         let held_neutrals: FastSet<Slot> = self
             .neutrals
@@ -2597,7 +2597,9 @@ impl ShaderSystem {
             .iter()
             .map(|pipeline| self.by_pipeline.get(pipeline).copied())
             .collect::<Option<Vec<usize>>>()
-            .ok_or(ShaderError::UnknownPipeline { owner: owner.0 })?;
+            .ok_or(ShaderError::UnknownPipeline {
+                owner: owner.word(),
+            })?;
         for rank in ranks {
             // During the loading, by the one rule: waited for while pending, its failure counted.
             if self.enters_gate(Need::ForLoad) {
