@@ -946,7 +946,7 @@ fn freeze(
     for refused in &refused_files {
         // The standard output belongs to the server: what the start says goes to the standard
         // error, and to the journal, which an agent reads.
-        eprintln!("warning: {}: {}", refused.path, refused.why);
+        t3dd_base::say_error!("warning: {}: {}", refused.path, refused.why);
         if refused.whole {
             t3dd_journal::journal!(
                 warn,
