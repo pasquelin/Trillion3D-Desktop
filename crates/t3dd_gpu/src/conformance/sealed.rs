@@ -165,14 +165,31 @@ impl SealedShaders {
         let names = Names::interned().ok_or_else(|| SealedRead::Unreadable {
             what: "the name of a function".to_owned(),
         })?;
+        let [
+            triangle,
+            depth_pair,
+            kernels,
+            read_texels,
+            read_span,
+            sample_case,
+            write_id,
+        ] = package.artifacts([
+            TRIANGLE,
+            DEPTH_PAIR,
+            KERNELS,
+            READ_TEXELS,
+            READ_SPAN,
+            SAMPLE_CASE,
+            WRITE_ID,
+        ])?;
         Ok(Self {
-            triangle: package.artifact(TRIANGLE)?,
-            depth_pair: package.artifact(DEPTH_PAIR)?,
-            kernels: package.artifact(KERNELS)?,
-            read_texels: package.artifact(READ_TEXELS)?,
-            read_span: package.artifact(READ_SPAN)?,
-            sample_case: package.artifact(SAMPLE_CASE)?,
-            write_id: package.artifact(WRITE_ID)?,
+            triangle,
+            depth_pair,
+            kernels,
+            read_texels,
+            read_span,
+            sample_case,
+            write_id,
             package: package.verified(device).map_err(|_| SealedRead::OtherKey)?,
             names,
         })

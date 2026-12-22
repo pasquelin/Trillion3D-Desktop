@@ -143,6 +143,28 @@ impl SealedPackage {
         }
     }
 
+    /// The artifacts `names`, in that order, each as [`SealedPackage::artifact`] gives it.
+    ///
+    /// # Errors
+    ///
+    /// A file that cannot be read, wherever it stands among them; else an artifact the table does
+    /// not list.
+    pub(super) fn artifacts<const COUNT: usize>(
+        &self,
+        names: [&str; COUNT],
+    ) -> Result<[(Vec<u8>, u32); COUNT], PackageFault> {
+        let mut refused = None;
+        let read = names.map(|name| {
+            self.artifact(name).unwrap_or_else(|fault| {
+                if !matches!(refused, Some(PackageFault::Unreadable(_))) {
+                    refused = Some(fault);
+                }
+                (Vec::new(), 0)
+            })
+        });
+        refused.map_or(Ok(read), Err)
+    }
+
     /// The package verified by `device`, under the key of the build.
     ///
     /// # Errors
@@ -209,6 +231,23 @@ mod tests {
             package.artifact("other"),
             Err(PackageFault::Unlisted(path("other.metallib")))
         );
+        assert_eq!(
+            package.artifacts(["second", "first"]),
+            Ok([(artifacts[1].to_vec(), 1), (artifacts[0].to_vec(), 0)])
+        );
+        assert_eq!(
+            package.artifacts(["first", "other"]),
+            Err(PackageFault::Unlisted(path("other.metallib")))
+        );
+        for names in [["other", "missing"], ["missing", "other"]] {
+            assert!(
+                matches!(
+                    package.artifacts(names),
+                    Err(PackageFault::Unreadable(why)) if why.starts_with(&path("missing.metallib"))
+                ),
+                "a file that is not there is said before an artifact out of the table: {names:?}"
+            );
+        }
 
         write(&folder, TABLE_FILE, &table[..table.len() - 1]);
         let fault = format!("{} (not a signed table)", path(TABLE_FILE));
