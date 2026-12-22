@@ -56,6 +56,12 @@ Les renvois 14.x, 15.x et 16.x nomment des parties validées de la présentation
 7. **Les règles d'attente du plein écran** (`pointer_recalls`, `settle_looks`, `settle_every_ms`) sont des réglages de `system_ui.full_screen.*` : aucune valeur n'est en dur. L'éditeur les tient aujourd'hui sous `editor.system_buttons.*` ; la spec 357 les retire.
 8. **La sortie du plein écran demandée par une commande** passe par le service quand l'en-tête est à nous (16.17) : le message du menu du système, renvoyé à sa borne.
 9. **Un système non servi** : une fenêtre `own` est refusée par `window.header_unavailable`. `system_ui.buttons.set` répond `system_ui.unavailable`. `system_ui.status` dit `available: false`.
+10. **Un appui pris par une zone `drag`** ne va ni au jeu ni à l'interface. Son relâcher non plus : le système peut garder ce relâcher pendant le déplacement.
+11. **La ligne des boutons, par commande** : trois nombres, `top_pt`, `height_pt` et `left_pt`, donnés ensemble ou absents ensemble. `system_ui.buttons.set` rend la ligne d'avant ; la même commande la remet. C'est la forme de `window.set`.
+12. **Un compteur de plus** : `full_screen_exits_given_up` compte les sorties du plein écran que le système n'a jamais prises. `window.get` peut alors dire un mode que la fenêtre n'a pas.
+13. **L'essai de la ligne en plein écran** : un refus pendant que le plein écran se pose est essayé de nouveau. Il est compté une fois, à la fin des regards.
+14. **Le module dans l'éditeur.** Le manifeste dit « absent par défaut ». La spec 357 l'ajoute à l'éditeur, qui le prend alors actif.
+15. **L'événement `system_ui.buttons.changed`** porte la fenêtre seule ; `system_ui.buttons.get` dit le reste.
 
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-22)
 

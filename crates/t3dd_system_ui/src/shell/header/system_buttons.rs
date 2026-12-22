@@ -1,0 +1,566 @@
+//! The three buttons of the system of one window, kept on the row its header asks, in and out of
+//! the full screen.
+//!
+//! The system lays its title bar out again when it wants to: at each moment it may have, the
+//! buttons are asked on their row again; a call that finds them there only reads. In the full screen
+//! of the system, the header is held whole: the band of the menu bar kept free above it, the title
+//! bar of the system hidden, three buttons made by AppKit on the row, close and zoom showing their
+//! signs under the pointer. The computing of the places is the plan of `t3dd_platform`; the calls are
+//! those of [`ButtonsBridge`].
+//!
+//! While the window enters or leaves the full screen (the library of windows says the full screen,
+//! the style of the window does not), nothing is written: the style is read again until it settles.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use t3dd_base::{NanoDuration, Nanos};
+use t3dd_math::Rect;
+use t3dd_platform::{
+    BandSource, DisplayKey, HeaderPress, HeaderWindow, MenuBandReading, ReservedBand,
+    SystemButtonsRow, reserved_menu_band,
+};
+
+use crate::settings::{FullScreenSettings, HeaderDoubleClick, Values};
+use crate::state::{ButtonsPlace, FullScreenBar, Shared, SystemButtonsState};
+
+/// Fixed (format): the action of a double click the system names for minimising.
+const SYSTEM_MINIMIZE: &str = "Minimize";
+/// Fixed (format): the action of a double click the system names for doing nothing.
+const SYSTEM_NOTHING: &str = "None";
+
+/// The style of a window and the menu bar of its screen, read together.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct WindowReading {
+    /// The menu bar shown, points; 0 when hidden.
+    pub(crate) menu_shown_pt: f64,
+    /// What the band is computed from; its `full_screen` is the style of the window.
+    pub(crate) band: MenuBandReading,
+}
+
+/// What a placement out of the full screen came to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Placement {
+    /// On the row: the rectangle of the three.
+    OnRow(Rect),
+    /// Left where the system put them (its full screen).
+    BySystem,
+    /// No buttons.
+    NoButtons,
+    /// Refused, or moved off the row by the system.
+    Unplaced,
+}
+
+/// What holding the header in full screen came to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Holding {
+    /// Held: the rectangle of the three, and what became of the title bar of the system.
+    Held(Rect, FullScreenBar),
+    /// Nothing to hold yet.
+    NotYet,
+    /// Refused, or the buttons off the row.
+    Unheld,
+}
+
+/// The calls to the system for one window; it keeps what must be given back.
+pub(crate) trait ButtonsBridge {
+    /// The style of the window and the menu bar; `None` when they cannot be read.
+    fn read(&mut self, window: &dyn HeaderWindow) -> Option<WindowReading>;
+    /// The buttons placed on `row`, a frame within `tolerance_pt` of its place counting as on it.
+    fn place(
+        &mut self,
+        window: &dyn HeaderWindow,
+        row: &SystemButtonsRow,
+        tolerance_pt: f64,
+    ) -> Placement;
+    /// The place of the system given back: whether nothing is left to give back.
+    fn restore(&mut self, window: &dyn HeaderWindow, tolerance_pt: f64) -> bool;
+    /// The header held in full screen, its buttons on `row`.
+    fn hold(
+        &mut self,
+        window: &dyn HeaderWindow,
+        row: &SystemButtonsRow,
+        tolerance_pt: f64,
+    ) -> Holding;
+    /// The header held given back, the exit from the full screen finished or not.
+    fn release(&mut self, exit_finished: bool);
+    /// The signs of close and zoom shown in full screen, or not.
+    fn signs(&mut self, shown: bool);
+    /// The exit from the full screen sent: whether the window still had it; `None` when refused.
+    fn leave(&mut self, window: &dyn HeaderWindow) -> Option<bool>;
+    /// The clicks in a row the press being received makes: 1 for a simple one.
+    fn clicks(&self) -> usize;
+    /// What the person chose in the system for a double click on a title bar, by its name there.
+    fn double_click_choice(&self) -> Option<String>;
+}
+
+/// Where an exit from the full screen asked by a request stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exit {
+    /// None asked, or the one asked ended.
+    Idle,
+    /// Asked while the entry starts: sent once the window is in full screen.
+    Kept,
+    /// Sent: looked at again at `due`, sent again `resends_left` times at most.
+    Sent { due: Nanos, resends_left: u64 },
+}
+
+/// The buttons of one window, followed.
+pub(crate) struct Follow {
+    bridge: Box<dyn ButtonsBridge>,
+    shared: Arc<Shared>,
+    /// The row the header asks.
+    row: Option<SystemButtonsRow>,
+    /// The row was refused, or the buttons moved off it: nothing is written before a new row.
+    refused: bool,
+    /// The bottom of the row the buttons were moved to, while the place of the system is still to
+    /// give back.
+    moved_to_pt: Option<f64>,
+    said: SystemButtonsState,
+    /// The style of the window has the full screen, as last read out of a transition.
+    full_screen: bool,
+    transition: bool,
+    /// The header is held in full screen; the pointer is over its buttons.
+    held: bool,
+    inside: bool,
+    /// The full screen refused the row: the system's own until it is left, or a new row.
+    held_out: bool,
+    /// The menu bar seen out of full screen, by display; the last height found.
+    seen: Vec<(DisplayKey, f64)>,
+    last_bar_pt: Option<f64>,
+    /// The band the header was last asked under; whether the pointer is above it; the calls it made.
+    asked_band_pt: f64,
+    above: bool,
+    recalls: u8,
+    /// The full screen as the library of windows last said it, and the looks left to see it settle.
+    window_full: bool,
+    looks_left: u8,
+    look_due: Option<Nanos>,
+    exit: Exit,
+}
+
+impl Follow {
+    /// Nothing asked yet.
+    pub(crate) fn new(bridge: Box<dyn ButtonsBridge>, shared: Arc<Shared>) -> Self {
+        Self {
+            bridge,
+            shared,
+            row: None,
+            refused: false,
+            moved_to_pt: None,
+            said: SystemButtonsState::default(),
+            full_screen: false,
+            transition: false,
+            held: false,
+            inside: false,
+            held_out: false,
+            seen: Vec::new(),
+            last_bar_pt: None,
+            asked_band_pt: 0.0,
+            above: false,
+            recalls: 0,
+            window_full: false,
+            looks_left: 0,
+            look_due: None,
+            exit: Exit::Idle,
+        }
+    }
+
+    /// Where the buttons are now.
+    pub(crate) fn state(&self) -> SystemButtonsState {
+        self.said
+    }
+
+    /// Whether close and zoom show their signs.
+    pub(crate) fn signs_shown(&self) -> bool {
+        self.inside
+    }
+
+    fn count(&self, one: impl Fn(&crate::state::Counts) -> &AtomicU64) {
+        one(&self.shared.counts).fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The row asked is `row` now: whether it changed. A new row, or new settings (`again`), are
+    /// tried whatever was refused before.
+    pub(crate) fn ask(&mut self, row: Option<SystemButtonsRow>, again: bool) -> bool {
+        let changed = self.row != row || again;
+        if changed {
+            self.row = row;
+            (self.refused, self.held_out, self.recalls) = (false, false, 0);
+        }
+        changed
+    }
+
+    /// A moment the system may have moved the buttons: they are asked on their row again.
+    pub(crate) fn moment(&mut self, window: &dyn HeaderWindow, values: &Values) {
+        self.said.scale = window.scale();
+        let reading = self.read_style(window);
+        if self.transition {
+            return;
+        }
+        let full_screen = reading.band.full_screen;
+        if !full_screen {
+            if reading.menu_shown_pt > 0.0 {
+                self.keep_seen(window.display(), reading.menu_shown_pt);
+            }
+            // The next full screen starts afresh.
+            (self.held_out, self.recalls, self.above) = (false, 0, false);
+        }
+        self.full_screen = full_screen;
+        let row = self.row.filter(|_| values.buttons.follow_header);
+        match row {
+            Some(row) if full_screen && values.full_screen.hold_head => {
+                if !self.held_out {
+                    self.hold(window, values, row, &reading.band);
+                }
+            }
+            _ => {
+                self.give_back(!full_screen);
+                self.place(window, values, row);
+            }
+        }
+    }
+
+    /// The buttons out of the full screen, or in one left to the system: on `row`, or back at the
+    /// place of the system.
+    fn place(&mut self, window: &dyn HeaderWindow, values: &Values, row: Option<SystemButtonsRow>) {
+        let tolerance_pt = values.buttons.tolerance_pt;
+        let by_system = ButtonsPlace::System;
+        let Some(row) = row.filter(|_| !self.refused) else {
+            self.restore(window, tolerance_pt);
+            let place = if self.refused {
+                ButtonsPlace::Unplaced
+            } else {
+                by_system
+            };
+            self.said_at(place, None);
+            return;
+        };
+        let bottom_pt = row.top_pt + row.height_pt;
+        // The bar of the system was made higher for a lower row: it shrinks back first.
+        if self.moved_to_pt.is_some_and(|before| bottom_pt < before) {
+            self.restore(window, tolerance_pt);
+        }
+        match self.bridge.place(window, &row, tolerance_pt) {
+            Placement::OnRow(rect) => {
+                self.moved_to_pt = Some(bottom_pt);
+                self.said_at(ButtonsPlace::Placed, Some(rect));
+            }
+            Placement::BySystem => self.said_at(by_system, None),
+            Placement::NoButtons => self.said_at(ButtonsPlace::NoButtons, None),
+            Placement::Unplaced => {
+                self.refused = true;
+                self.said.unplaced = self.said.unplaced.saturating_add(1);
+                self.count(|counts| &counts.unplaced);
+                self.restore(window, tolerance_pt);
+                self.said_at(ButtonsPlace::Unplaced, None);
+            }
+        }
+    }
+
+    /// The place of the system given back, if the buttons were moved; tried again at the next
+    /// moment while it cannot be (the full screen).
+    fn restore(&mut self, window: &dyn HeaderWindow, tolerance_pt: f64) {
+        if self.moved_to_pt.is_some() && self.bridge.restore(window, tolerance_pt) {
+            self.moved_to_pt = None;
+        }
+    }
+
+    /// The header held in full screen, its buttons on `row` moved down by the band kept free.
+    fn hold(
+        &mut self,
+        window: &dyn HeaderWindow,
+        values: &Values,
+        row: SystemButtonsRow,
+        reading: &MenuBandReading,
+    ) {
+        let display = window.display();
+        let seen = self
+            .seen
+            .iter()
+            .find(|(one, _)| Some(*one) == display)
+            .map(|(_, height)| *height);
+        let band = values
+            .full_screen
+            .reserve_menu_band
+            .then(|| reserved_menu_band(reading, seen, self.last_bar_pt));
+        self.last_bar_pt = band.and_then(|band| band.bar_pt).or(self.last_bar_pt);
+        self.asked_band_pt = band.map_or(0.0, |band| band.pt);
+        let lowered = SystemButtonsRow {
+            top_pt: row.top_pt + self.asked_band_pt,
+            ..row
+        };
+        match self
+            .bridge
+            .hold(window, &lowered, values.buttons.tolerance_pt)
+        {
+            Holding::Held(rect, bar) => {
+                self.held = true;
+                self.said_at(ButtonsPlace::FullScreen, Some(rect));
+                (self.said.bar, self.said.top_band) = (Some(bar), Some(band.unwrap_or(NO_BAND)));
+            }
+            Holding::NotYet => {
+                self.give_back(false);
+                self.said_at(ButtonsPlace::System, None);
+            }
+            Holding::Unheld => {
+                self.held_out = true;
+                // Refused while the full screen still settles, it is tried again: not counted.
+                if self.looks_left == 0 {
+                    self.count(|counts| &counts.unheld);
+                }
+                self.give_back(false);
+                self.said_at(ButtonsPlace::System, None);
+            }
+        }
+    }
+
+    /// Notes where the buttons are, out of a full screen held.
+    fn said_at(&mut self, place: ButtonsPlace, rect_pt: Option<Rect>) {
+        (self.said.place, self.said.rect_pt) = (place, rect_pt);
+        (self.said.bar, self.said.top_band) = (None, None);
+    }
+
+    /// The header held in full screen given back, if one.
+    fn give_back(&mut self, exit_finished: bool) {
+        if core::mem::take(&mut self.held) {
+            self.bridge.release(exit_finished);
+            self.inside = false;
+        }
+    }
+
+    /// The menu bar `height` seen on `display` out of full screen.
+    fn keep_seen(&mut self, display: Option<DisplayKey>, height: f64) {
+        self.last_bar_pt = Some(height);
+        let Some(display) = display else {
+            return;
+        };
+        match self.seen.iter_mut().find(|(one, _)| *one == display) {
+            Some(kept) => kept.1 = height,
+            None => self.seen.push((display, height)),
+        }
+    }
+
+    /// The style read, nothing written: whether the window is between the two states. A style that
+    /// lost the full screen says the exit sent was taken.
+    fn read_style(&mut self, window: &dyn HeaderWindow) -> WindowReading {
+        let reading = self.bridge.read(window).unwrap_or_default();
+        self.transition = window.full_screen() && !reading.band.full_screen;
+        if self.transition && self.full_screen && matches!(self.exit, Exit::Sent { .. }) {
+            self.exit = Exit::Idle;
+        }
+        reading
+    }
+
+    /// The pointer is at `at_px`, or left the window: the signs of close and zoom follow it, called
+    /// only as it crosses the edge of the three buttons; crossing the top of the header while the
+    /// title bar of the system is not hidden, the header is asked again, a bounded count of times.
+    pub(crate) fn pointer(
+        &mut self,
+        at_px: Option<[f64; 2]>,
+        window: &dyn HeaderWindow,
+        values: &Values,
+    ) {
+        if !self.held {
+            return;
+        }
+        let at = at_px.map(|at| at.map(|px| px / self.said.scale));
+        let over = values.full_screen.hover_signs
+            && at.is_some_and(|at| self.said.rect_pt.is_some_and(|rect| rect.contains(at)));
+        self.show_signs(over);
+        let recalls = values.full_screen.pointer_recalls;
+        if self.said.bar == Some(FullScreenBar::Hidden) || self.recalls >= recalls {
+            return;
+        }
+        let above = at.is_none_or(|[_, y]| y < self.asked_band_pt);
+        if above != self.above {
+            self.above = above;
+            self.recalls += 1;
+            self.moment(window, values);
+            if self.recalls == recalls && self.said.bar != Some(FullScreenBar::Hidden) {
+                self.count(|counts| &counts.bar_not_hidden);
+            }
+        }
+    }
+
+    /// The signs shown or put out, called only when they change.
+    pub(crate) fn show_signs(&mut self, shown: bool) {
+        if self.held && self.inside != shown {
+            self.bridge.signs(shown);
+            self.inside = shown;
+        }
+    }
+
+    /// The press of the main button on a part that drags the window: what it asks. A window in full
+    /// screen is neither dragged nor resized.
+    pub(crate) fn pressed(
+        &self,
+        window: &dyn HeaderWindow,
+        choice: HeaderDoubleClick,
+    ) -> HeaderPress {
+        /// Fixed (structure): the clicks in a row of a double click.
+        const DOUBLE: usize = 2;
+        if window.full_screen() {
+            return HeaderPress::Taken;
+        }
+        match self.bridge.clicks() {
+            0 | 1 => HeaderPress::Drag,
+            DOUBLE => double_click(choice, || self.bridge.double_click_choice()),
+            _ => HeaderPress::Taken,
+        }
+    }
+
+    /// A batch of the loop at `now`: a change of the full screen followed until the style says the
+    /// same and the buttons are on the row, the looks bounded; then the exit asked, if one.
+    pub(crate) fn settle(&mut self, window: &dyn HeaderWindow, values: &Values, now: Nanos) {
+        let window_full = window.full_screen();
+        let changed = self.window_full != window_full;
+        let looked = self.look_due.is_some_and(|due| now >= due);
+        if changed {
+            self.window_full = window_full;
+            self.looks_left = values.full_screen.settle_looks;
+            if !window_full {
+                self.exit = Exit::Idle;
+            }
+        }
+        if changed || looked || self.transition {
+            self.held_out = false;
+            if changed || looked {
+                self.looks_left = self.looks_left.saturating_sub(1);
+            }
+            self.moment(window, values);
+            let settled = !self.transition
+                && self.full_screen == window_full
+                && (!window_full || self.held || !self.holds(values));
+            if settled {
+                (self.look_due, self.looks_left) = (None, 0);
+            } else if changed || looked {
+                let every = NanoDuration::from_millis(values.full_screen.settle_every_ms);
+                self.look_due = (self.looks_left > 0).then(|| now.saturating_add(every));
+            }
+        }
+        self.exit_turn(window, &values.full_screen, now);
+    }
+
+    /// Whether a full screen is to be held.
+    fn holds(&self, values: &Values) -> bool {
+        self.row.is_some() && values.buttons.follow_header && values.full_screen.hold_head
+    }
+
+    /// The exit from the full screen asked by a request: sent, kept until the entry ends, or under
+    /// way already; `false` when the window has no full screen to leave, or the system refused.
+    pub(crate) fn leave_asked(
+        &mut self,
+        window: &dyn HeaderWindow,
+        settings: &FullScreenSettings,
+        now: Nanos,
+    ) -> bool {
+        if !window.full_screen() {
+            return false;
+        }
+        let reading = self.read_style(window);
+        if self.transition {
+            // Entering: kept for the end of the entry. Leaving: under way.
+            if !self.full_screen {
+                self.exit = Exit::Kept;
+            }
+            return true;
+        }
+        self.full_screen = reading.band.full_screen;
+        if matches!(self.exit, Exit::Sent { .. }) {
+            return true;
+        }
+        let resends = settings
+            .exit_resend_span_ms
+            .checked_div(settings.exit_answer_wait_ms)
+            .unwrap_or(0);
+        self.send_exit(window, settings, now, resends)
+    }
+
+    /// The exit sent, `resends_left` more allowed: whether it was not refused.
+    fn send_exit(
+        &mut self,
+        window: &dyn HeaderWindow,
+        settings: &FullScreenSettings,
+        now: Nanos,
+        resends_left: u64,
+    ) -> bool {
+        let sent = self.bridge.leave(window);
+        self.exit = if sent == Some(true) {
+            let wait = NanoDuration::from_millis(settings.exit_answer_wait_ms);
+            Exit::Sent {
+                due: now.saturating_add(wait),
+                resends_left,
+            }
+        } else {
+            Exit::Idle
+        };
+        sent.is_some()
+    }
+
+    /// The exit kept sent once the entry ended; the exit sent and not taken at its time sent again,
+    /// then given up.
+    fn exit_turn(&mut self, window: &dyn HeaderWindow, settings: &FullScreenSettings, now: Nanos) {
+        match self.exit {
+            Exit::Kept if !self.transition && self.full_screen => {
+                self.exit = Exit::Idle;
+                let _sent = self.leave_asked(window, settings, now);
+            }
+            Exit::Sent { due, resends_left } if now >= due => {
+                if let Some(left) = resends_left.checked_sub(1) {
+                    let _sent = self.send_exit(window, settings, now, left);
+                } else {
+                    self.exit = Exit::Idle;
+                    self.count(|counts| &counts.exits_given_up);
+                }
+            }
+            Exit::Idle | Exit::Kept | Exit::Sent { .. } => {}
+        }
+    }
+
+    /// The full screen is asked by a request: an exit asked before never undoes it.
+    pub(crate) fn full_screen_asked(&mut self) {
+        self.exit = Exit::Idle;
+    }
+
+    /// When the loop must come back for this window.
+    pub(crate) fn due(&self) -> Option<Nanos> {
+        let exit = match self.exit {
+            Exit::Sent { due, .. } => Some(due),
+            Exit::Idle | Exit::Kept => None,
+        };
+        self.look_due.into_iter().chain(exit).min()
+    }
+
+    /// The window closes, or the module stops: everything given back to the system.
+    pub(crate) fn end(&mut self, window: &dyn HeaderWindow, values: &Values) {
+        self.give_back(false);
+        self.restore(window, values.buttons.tolerance_pt);
+        (self.exit, self.look_due) = (Exit::Idle, None);
+    }
+}
+
+/// No band kept: the setting is off.
+const NO_BAND: ReservedBand = ReservedBand {
+    pt: 0.0,
+    source: BandSource::NotFullScreen,
+    bar_pt: None,
+};
+
+/// What a double click asks: `choice`, or what the person chose in the system, `system` giving its
+/// name. The system fills or zooms by default: both maximise, AppKit having one public way.
+pub(crate) fn double_click(
+    choice: HeaderDoubleClick,
+    system: impl FnOnce() -> Option<String>,
+) -> HeaderPress {
+    match choice {
+        HeaderDoubleClick::Maximize => HeaderPress::ToggleMaximized,
+        HeaderDoubleClick::Minimize => HeaderPress::Minimize,
+        HeaderDoubleClick::None => HeaderPress::Taken,
+        HeaderDoubleClick::System => match system().as_deref() {
+            Some(SYSTEM_MINIMIZE) => HeaderPress::Minimize,
+            Some(SYSTEM_NOTHING) => HeaderPress::Taken,
+            _ => HeaderPress::ToggleMaximized,
+        },
+    }
+}

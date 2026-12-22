@@ -4202,6 +4202,31 @@ name = "t3dd_streaming"
 version = "0.0.0"
 
 [[package]]
+name = "t3dd_system_ui"
+version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "arc-swap",
+ "libtest-mimic",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "t3dd_base",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_frame",
+ "t3dd_math",
+ "t3dd_metal_bridge",
+ "t3dd_module",
+ "t3dd_platform",
+ "t3dd_profiling",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_tasks",
+ "t3dd_topology",
+]
+
+[[package]]
 name = "t3dd_tasks"
 version = "0.0.0"
 dependencies = [
