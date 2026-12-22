@@ -231,6 +231,12 @@ pub struct OutputShared {
     /// The runs of a node of the module seen on another thread than `nodes_on`, for the tests.
     #[cfg(test)]
     pub(crate) nodes_elsewhere: AtomicU64,
+    /// Whether the allocations of the head of each image are counted, for the tests.
+    #[cfg(test)]
+    pub(crate) head_measured: AtomicBool,
+    /// Those counted, for the tests.
+    #[cfg(test)]
+    pub(crate) head_allocations: AtomicU64,
 }
 
 /// What goes wrong in a read of the capabilities, for the tests.
@@ -331,6 +337,10 @@ impl OutputShared {
             nodes_on: OnceLock::new(),
             #[cfg(test)]
             nodes_elsewhere: AtomicU64::new(0),
+            #[cfg(test)]
+            head_measured: AtomicBool::new(false),
+            #[cfg(test)]
+            head_allocations: AtomicU64::new(0),
             #[cfg(test)]
             form_image: Mutex::new(None),
         };
@@ -765,23 +775,24 @@ impl OutputShared {
         )
     }
 
+    /// What `head`, the work of the head of an image, gives, its allocations counted while
+    /// `head_measured`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn measuring<R>(&self, head: impl FnOnce() -> R) -> R {
+        if !self.head_measured.load(Ordering::Acquire) {
+            return head();
+        }
+        let mut given = None;
+        let counted = t3dd_base::test_support::allocations_of!(|| given = Some(head()));
+        self.head_allocations.fetch_add(counted, Ordering::AcqRel);
+        given.unwrap_or_else(|| panic!("the head ran"))
+    }
+
     /// Its shared state, the service of the module asked through `service` when the output must
     /// be built again.
     pub fn with_service(self, service: t3dd_module::ServiceRequester) -> Self {
         let _ = self.service.set(service);
         self
-    }
-}
-
-/// What asks the service of the producer of the images the outputs show (amendment 25 line 1):
-/// the last one given, under a lock taken only where a producer subscribes and at the point of
-/// service of the module, never on the thread of presentation nor on an image.
-pub(crate) type ProducerSlot = std::sync::Mutex<Option<t3dd_module::ServiceRequester>>;
-
-/// Asks the service of the producer of `slot`, when one is given.
-pub(crate) fn ask_producer(slot: &ProducerSlot) {
-    if let Some(producer) = slot.locked().as_ref() {
-        producer.request();
     }
 }
 
@@ -832,6 +843,12 @@ pub struct PresentStage {
     failed_runs: u32,
     /// The images asked for that form on trial, the card having skipped some of its commands.
     asked_again: u32,
+    /// Its images in a row a consumer of the simulation lost by its panic: never charged to the
+    /// form.
+    consumer_row: u32,
+    /// Whether that row reached the bound, for the point of service of the module: a word of this
+    /// stage alone, so that an image of it that returns late never fails the stage after it.
+    consumers_failed: Arc<AtomicBool>,
     timer: TimerSource,
     /// A request of the system held for the next image due.
     asked: bool,
@@ -870,9 +887,34 @@ impl PresentStage {
             form: NO_FORM,
             failed_runs: 0,
             asked_again: 0,
+            consumer_row: 0,
+            consumers_failed: Arc::new(AtomicBool::new(false)),
             timer: TimerSource::default(),
             asked,
             retired: false,
+        }
+    }
+
+    /// The word that says its consumers failed the output, read by the point of service of the
+    /// module.
+    pub(crate) fn consumers_failed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.consumers_failed)
+    }
+
+    /// An image a consumer lost by its panic: counted, and another asked, unless it is the last the
+    /// bound of the images lost allows in a row, after which the output fails and no image more is
+    /// asked. The form drew nothing: neither proved nor given up for it.
+    fn lost_by_a_consumer(&mut self) {
+        let shared = &self.shared;
+        OutputCounters::count(&shared.counters.consumer_faults);
+        shared.counters.lose(LostReason::ImageAborted);
+        self.consumer_row = self.consumer_row.saturating_add(1);
+        if self.consumer_row >= self.outcome.bound() {
+            self.retired = true;
+            self.consumers_failed.store(true, Ordering::Release);
+            shared.ask_service();
+        } else {
+            self.asked = true;
         }
     }
 
@@ -982,9 +1024,15 @@ impl OutputStage for PresentStage {
     }
 
     fn image_done(&mut self, report: &ImageReport, _copies: &PublishedCopies) {
+        OutputCounters::count(&self.shared.counters.rendered);
+        // Its plan never began: no end of the graph is read for it, no row of its form moves.
+        if report.consumer_fault {
+            self.lost_by_a_consumer();
+            return;
+        }
+        self.consumer_row = 0;
         let (end, failed) = self.end_of(report);
         let shared = &self.shared;
-        OutputCounters::count(&shared.counters.rendered);
         // An image whose notice never left is lost here; one whose notice left is the thread's.
         let lost = match end.lost {
             Some(ImageLoss::DeviceEnded) => {

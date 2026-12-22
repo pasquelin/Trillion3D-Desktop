@@ -12,6 +12,7 @@ use super::post::{Placed, Poster, post};
 use super::worker::run_inline;
 use super::{ParticipantIndex, Shared, TaskError};
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
+use crate::graph::SuspensionMark;
 use crate::queue::Band;
 use crate::timer::{TimerHandle, TimerSpec};
 
@@ -68,6 +69,22 @@ impl<'t> TaskContext<'t> {
     #[inline]
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// What the slot of the graph the task runs for says of its systems suspended after a panic,
+    /// read before `is_suspended`: a change that crosses the two is found by the next reading,
+    /// and by `Scheduler::suspensions_moved`. None outside a graph. Two atomic loads.
+    #[inline]
+    pub fn suspensions(&self) -> Option<SuspensionMark> {
+        self.node.map(|of| of.state.suspension_mark(of.slot))
+    }
+
+    /// Whether the node `node` of the graph the task runs for is suspended after a panic. One
+    /// atomic load.
+    pub fn is_suspended(&self, node: NodeRank) -> bool {
+        self.node
+            .and_then(|of| of.body.state.get(node.0 as usize))
+            .is_some_and(|state| state.is_suspended())
     }
 
     /// Whether the task was cancelled by its handle: one relaxed read; a task reads it

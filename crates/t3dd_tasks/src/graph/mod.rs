@@ -36,7 +36,7 @@ pub use spec::{
     GpuVariantId, GraphSpec, ModulePresence, NodeKind, NodeOrigin, NodeSpec, OrderConstraint,
     PlanInput, RunInput, TaskFault, WorkPlan,
 };
-pub use table::{GraphSlot, PortId};
+pub use table::{GraphSlot, PortId, SuspensionMark};
 
 pub(crate) use api::{NodeOfTask, spawn_child};
 pub(crate) use body::{NodeState, mark_as_range, mark_of_range};
