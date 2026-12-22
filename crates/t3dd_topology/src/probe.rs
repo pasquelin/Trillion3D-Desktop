@@ -195,8 +195,8 @@ impl ProbeBlocked {
 /// lasts at least `min_resolution_multiple` times `resolution` and the best of them is no longer
 /// read as nothing by the clock, whatever step it was said to have: a reference of nothing would
 /// make every later run slower than any factor, and the room of a measure without bound. The
-/// ceiling reached without it, the probe is blocked. Off the frame, at start: it allocates the durations of one
-/// length once.
+/// ceiling reached without it, the probe is blocked. Off the frame, at start: it allocates the
+/// durations of one length once.
 ///
 /// # Errors
 ///

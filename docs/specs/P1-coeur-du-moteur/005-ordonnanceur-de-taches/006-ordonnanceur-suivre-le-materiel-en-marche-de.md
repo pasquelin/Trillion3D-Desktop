@@ -198,8 +198,9 @@ seul à découper, qui décide).
   par ses lignes. Avec `task.node_timing` allumé, chaque lot est relevé ; coupé (jeu livré),
   un lot sur `task.cost_sample_period` (défaut 64) l'est, soit deux lectures d'horloge pour
   64 lots. Un lot plus court qu'un pas de l'horloge peut se lire comme nul : il apprend alors
-  le plus petit coût possible, jamais « pas encore de coût appris ». Le coût appris se lit par `task.graph.get`. Il suit la machine où l'on tourne,
-  par construction : aucun seuil n'y est supposé (DEC-105).
+  le plus petit coût possible, jamais « pas encore de coût appris ». Le coût appris
+  se lit par `task.graph.get`. Il suit la machine où l'on tourne, par construction : aucun
+  seuil n'y est supposé (DEC-105).
 - **Décider.** Quand une fin de nœud rend prêts des nœuds qui ont du travail (étape 2 de
   §3.7), le worker en garde le premier dans son emplacement de suite ; pour les suivants, il
   calcule leur coût estimé (lignes × coût par ligne appris). Si la somme reste sous

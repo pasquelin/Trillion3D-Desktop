@@ -120,8 +120,8 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
     let config = SchedulerConfig {
         frame_workers: Count::Set(1),
         service_workers: Count::Set(SERVICE_WORKERS),
-        // A waited worker at rest is not waited for either: it would be counted among those left
-        // or not, as the system gives it a core before the stop returns.
+        // No waited worker: the stop does not wait for one at rest either, so `workers_left`
+        // would count it or not, by whether it got a core before the stop returned.
         waited_workers: 0,
         ..quiet_config()
     };

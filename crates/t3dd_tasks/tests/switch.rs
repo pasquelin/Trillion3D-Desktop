@@ -644,11 +644,15 @@ fn skips_never_read_below_zero() {
                     readings.fetch_add(1, Ordering::AcqRel);
                 }
             });
-            // Past its runs, the test plays on until the reader read, at most the bound of a wait:
-            // workers of a high class may keep it off the cores of a loaded machine meanwhile.
+            // Past its runs, the test plays on until the reader read or fell, at most the bound of
+            // a wait: workers of a high class may keep it off the cores of a loaded machine
+            // meanwhile.
             let begun = Instant::now();
-            let unread =
-                || readings.load(Ordering::Acquire) == 0 && begun.elapsed() < TEST_WAIT_LIMIT;
+            let unread = || {
+                readings.load(Ordering::Acquire) == 0
+                    && !reader.is_finished()
+                    && begun.elapsed() < TEST_WAIT_LIMIT
+            };
             for run in (0_u32..).take_while(|run| *run < READ_RUNS || unread()) {
                 assert!(scheduler.switch_system(slot, node, run % 3 != 0).is_ok());
                 started.fetch_add(1, Ordering::AcqRel);
