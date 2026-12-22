@@ -29,6 +29,7 @@ use t3dd_metal_bridge as bridge;
 use crate::device::{MetalDevice, blocked, refusal};
 use crate::encode_draw::{TapeEncoding, Wanted, is_drawing};
 use crate::table::{BufferShape, Found, Native, widen};
+use crate::timing::BatchMarks;
 
 /// Where the parts of a batch come from, and go back to once it is spent.
 #[derive(Debug)]
@@ -53,6 +54,8 @@ struct OpenBatch {
     batch: bridge::NativeBatch,
     /// The queue of the layer it is for.
     queue: NativeQueue,
+    /// Its marks of timing, noted by its submission.
+    marks: BatchMarks,
 }
 
 /// A texture a handle names, as the table holds it.
@@ -87,6 +90,8 @@ struct Scratch {
     spent: Vec<bridge::SpentBatch>,
     waits: Vec<bridge::NativeWait>,
     cases: Vec<u32>,
+    /// The marks of timing of each batch.
+    marks: Vec<BatchMarks>,
     /// The declared entry of the list, translated for the boundary (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
     /// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 7 (b)): reserved at the opening to the places of the entry of a list,
     /// none when the boundary does not check.
@@ -112,6 +117,8 @@ impl Drop for HeldScratch<'_> {
         scratch.batches.clear();
         scratch.pools.clear();
         scratch.spent.clear();
+        // The card may still write their places: they stay taken.
+        scratch.marks.clear();
         for case in scratch.cases.drain(..) {
             self.batches.end(case);
         }
@@ -213,6 +220,7 @@ impl Batches {
                         spent: Vec::with_capacity(per_queue),
                         waits: Vec::with_capacity(waits),
                         cases: Vec::with_capacity(per_queue),
+                        marks: Vec::with_capacity(per_queue),
                         declared: DeclaredScratch::with_places(entry),
                     });
                     cell
@@ -1044,8 +1052,13 @@ impl MetalDevice {
         // no room, which declares nothing.
         let mut room = held.and_then(|held| held.room.pop()).unwrap_or_default();
         let mut state = self.begin_tape(tape, handles, &mut room);
+        state.marks = core::mem::take(&mut open.marks);
         let mut skipping = false;
-        for (opcode, words) in tape.read() {
+        let mut commands = tape.read();
+        while let Some((opcode, words)) = commands.next() {
+            if opcode == Opcode::BeginRender {
+                self.mark_ranges_ahead(commands.clone(), &mut open.batch, &mut state);
+            }
             let encoded = if skipping {
                 Err(faulty_command(PASS_COMMAND_REFUSED))
             } else {
@@ -1065,9 +1078,10 @@ impl MetalDevice {
         if state.refused().is_none() && !skipping && tape.cuts_inside().left_to_next_tape() {
             report.count_skip(t3dd_gpu::SKIPPED_CUT_BEFORE_NEXT_TAPE);
         }
-        if let Err(skipped) = self.end_tape(&mut open.batch, &state) {
+        if let Err(skipped) = self.end_tape(&mut open.batch, &mut state) {
             report.count_skip(skipped);
         }
+        open.marks = core::mem::take(&mut state.marks);
         if let Some(held) = held {
             // Its place is empty: the push never fails.
             let _ = held.room.push(room);
@@ -1136,6 +1150,7 @@ impl MetalDevice {
                         pool: BatchPool::Background(pool),
                         batch,
                         queue,
+                        marks: BatchMarks::default(),
                     })
                     .map_err(|error| self.pool_refusal(queue, error))
             });
@@ -1202,6 +1217,7 @@ impl MetalDevice {
                     },
                     batch,
                     queue,
+                    marks: BatchMarks::default(),
                 },
             )),
             Err(error) => {
@@ -1210,6 +1226,26 @@ impl MetalDevice {
                 Err(self.pool_refusal(queue, error))
             }
         }
+    }
+
+    /// Gives back the places of the marks of a batch thrown away.
+    fn give_marks_back(&self, marks: &BatchMarks) {
+        if let Ok(times) = &self.timing {
+            times.give_back(marks);
+        }
+    }
+
+    /// Notes the marks of the batches submitted by `value` on `queue`, in the order of the batches.
+    fn note_marks(&self, queue: NativeQueue, value: u64, batches: &mut Vec<BatchMarks>) {
+        let Ok(times) = &self.timing else {
+            batches.clear();
+            return;
+        };
+        let mut whole = BatchMarks::default();
+        for marks in batches.drain(..) {
+            times.join(&mut whole, &marks);
+        }
+        times.note_submitted(queue.0, value, &whole);
     }
 
     /// Throws `batch` away in `pool`, its own: the parts go back to the pool.
@@ -1260,6 +1296,9 @@ impl MetalDevice {
     fn throw_away(&self, scratch: &mut Scratch) {
         for (batch, mut pool) in scratch.batches.drain(..).zip(scratch.pools.drain(..)) {
             self.discard_in(&mut pool, batch);
+        }
+        for marks in scratch.marks.drain(..) {
+            self.give_marks_back(&marks);
         }
         for case in scratch.cases.drain(..) {
             self.batches().end(case);
@@ -1325,6 +1364,7 @@ impl MetalDevice {
             self.encode_tape(tape, handles, (case, &mut open), &mut report);
         }
         held();
+        self.give_marks_back(&open.marks);
         self.discard_in(&mut open.pool, open.batch);
         self.batches().end(case);
         report
@@ -1405,6 +1445,7 @@ impl SubmitBackend for MetalDevice {
             match self.batches().case(case, generation, device) {
                 Ok(held) => {
                     if let Some(mut open) = held.open.pop() {
+                        self.give_marks_back(&open.marks);
                         self.discard_in(&mut open.pool, open.batch);
                     }
                     self.batches().end(case);
@@ -1698,6 +1739,7 @@ impl MetalDevice {
             if let Some(open) = open {
                 scratch.batches.push(open.batch);
                 scratch.pools.push(open.pool);
+                scratch.marks.push(open.marks);
                 scratch.cases.push(case);
             }
         }
@@ -1712,6 +1754,7 @@ impl MetalDevice {
             let (case, open) = self.open_background(queue)?;
             scratch.batches.push(open.batch);
             scratch.pools.push(open.pool);
+            scratch.marks.push(open.marks);
             scratch.cases.push(case);
         }
         scratch.waits.clear();
@@ -1737,6 +1780,7 @@ impl MetalDevice {
             &mut scratch.spent,
         ) {
             Ok(value) => {
+                self.note_marks(queue, value, &mut scratch.marks);
                 for (spent, mut pool) in scratch.spent.drain(..).zip(scratch.pools.drain(..)) {
                     self.recycle_in(&mut pool, spent);
                 }
@@ -1753,14 +1797,20 @@ impl MetalDevice {
             }
             Err(bridge::BridgeError::QueueBusy) => {
                 // Nothing native was done: each batch goes back to its case, the list as it was.
-                for ((batch, pool), case) in scratch
+                for (((batch, pool), marks), case) in scratch
                     .batches
                     .drain(..)
                     .zip(scratch.pools.drain(..))
+                    .zip(scratch.marks.drain(..))
                     .zip(scratch.cases.drain(..))
                 {
                     if let Some(held) = self.batches().cases.get(widen(case)) {
-                        let _ = held.open.push(OpenBatch { pool, batch, queue });
+                        let _ = held.open.push(OpenBatch {
+                            pool,
+                            batch,
+                            queue,
+                            marks,
+                        });
                     }
                 }
                 Err(GpuError::QueueBusy)

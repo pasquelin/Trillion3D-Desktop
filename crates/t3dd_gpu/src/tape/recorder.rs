@@ -1497,7 +1497,7 @@ impl Drop for CommandTape {
 }
 
 /// The commands of a tape, read in order: each its code and its words.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TapeReader<'t> {
     tape: &'t CommandTape,
     chunk: Option<u32>,

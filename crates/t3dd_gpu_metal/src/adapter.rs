@@ -166,7 +166,8 @@ fn family_name(family: Option<bridge::AppleFamily>) -> &'static str {
 /// lacks: the 64-bit atomics, whole from Apple9 on (§3.5, table of paths); the session of a
 /// headset, whose option the realization does not take; the copies into and out of a texture of
 /// depth, which the boundary does not carry before its states of depth (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
-/// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 6), until `metal-L2` opens them.
+/// `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 6), until `metal-L2` opens them;
+/// and the samples of the times of the card at the borders of the stages, the path of Metal 3.
 fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
     Technique::ALL.map(|technique| {
         let lacks = match technique {
@@ -187,6 +188,8 @@ fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
             .iter()
             .enumerate()
             .filter(|(_, link)| read.metal4 || !link.metal4_only)
+            // The samples at the borders of the stages, the path of Metal 3, are not carried yet.
+            .filter(|(_, link)| technique != Technique::Timing || link.metal4_only)
             .fold(LinkSet::NONE, |links, (rank, _)| links.with(rank))
     })
 }
@@ -376,6 +379,13 @@ mod tests {
             assert!(metal4[binding].carries(rank));
             assert_eq!(metal3[binding].carries(rank), !link.metal4_only);
         }
+        let timing = Technique::Timing.rank();
+        assert_ne!(metal4[timing], LinkSet::NONE);
+        assert_eq!(
+            metal3[timing],
+            LinkSet::NONE,
+            "no time of the card under Metal 3"
+        );
         let atomic = Technique::Atomic64.rank();
         assert_eq!(
             metal4[atomic],

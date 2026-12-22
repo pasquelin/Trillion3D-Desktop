@@ -21,7 +21,8 @@
 //! also kept for the end of the pass, for the passes after. The
 //! pushed data of a command is a slice of the upload ring, taken as every upload is, in the region
 //! of the tape: its bytes written once, never copied again on the processor, its address posed by
-//! the boundary in the table of its pass. Nothing here waits, locks or allocates.
+//! the boundary in the table of its pass. The ranges of timing are marked between two encoders
+//! (`crate::timing`). Nothing here waits, locks or allocates.
 
 use core::num::NonZeroU32;
 
@@ -34,7 +35,8 @@ use t3dd_gpu::{
     INDIRECT_ALIGN, LoadAction, Opcode, PIPELINE_ON_ANOTHER_OBJECT, PLACE_FIELDS, PassKind,
     PassKinds, PassRegion, RENDER_PIPELINE_OUTSIDE_ITS_PASS, RenderCounts, RenderCuts,
     SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SyncCut, TextureId, TextureUsage,
-    UploadBytes, check_clear, check_inside, faulty_command, misused_command,
+    TimestampMark, TimingLabel, UploadBytes, check_clear, check_inside, faulty_command,
+    misused_command,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -43,6 +45,7 @@ use crate::encode_base::{encoded_kinds, later, skip};
 use crate::memory::NO_RING;
 use crate::pipeline::{PipelinePose, RenderPose};
 use crate::table::{Native, widen};
+use crate::timing::BatchMarks;
 
 // For the tests, by the encodings of this thread: the cut given to the boundary at each split of a
 // render pass; the one given before each render pass a tape opens, none when nothing holds it back;
@@ -146,6 +149,16 @@ pub(crate) struct TapeEncoding<'r> {
     cuts: RenderCuts,
     /// The words of its `BeginRender`, read again when a cut splits its render pass.
     begin: Option<CommandWords<'r>>,
+    /// The marks of timing of its batch, its own after those of the tapes before; its batch holds
+    /// them again once the tape ends.
+    pub(crate) marks: BatchMarks,
+    /// Its ranges of timing whose beginning is marked, not their end.
+    ranges_open: u32,
+    /// The beginnings at the head of its render pass, marked before it opened, not reached yet.
+    ranges_ahead: u32,
+    /// The marks recorded inside its open render pass, written once its encoder ends: the first
+    /// place of their chain, and how many.
+    marks_kept: Option<(u32, u32)>,
 }
 
 impl<'r> TapeEncoding<'r> {
@@ -154,8 +167,8 @@ impl<'r> TapeEncoding<'r> {
         self.refused
     }
 
-    /// A command of copy was encoded, or refused, in the tape: the boundary ends an open pass of
-    /// compute for it, so the next command of compute opens it again.
+    /// A command of copy was encoded, or refused, in the tape, or a mark of timing written: the
+    /// boundary ends an open pass of compute for it, so the next command of compute opens it again.
     pub(crate) fn copy_ends_compute(&mut self) {
         if self.pass == OpenPass::Compute {
             self.pass = OpenPass::None;
@@ -383,6 +396,82 @@ impl MetalDevice {
             recorded_cuts: tape.cuts_inside(),
             cuts: RenderCuts::opened(false, false),
             begin: None,
+            marks: BatchMarks::default(),
+            ranges_open: 0,
+            ranges_ahead: 0,
+            marks_kept: None,
+        }
+    }
+
+    /// Marks `mark` in the batch of the tape: written now, between two encoders, or, inside the
+    /// open render pass, kept for its end. Nothing on a device that gives no time of the card. A
+    /// mark without a free place is counted, never a command skipped: the drawing is whole.
+    fn mark(
+        &self,
+        batch: &mut bridge::NativeBatch,
+        state: &mut TapeEncoding<'_>,
+        mark: TimestampMark,
+    ) {
+        let Ok(times) = &self.timing else {
+            return;
+        };
+        state.ranges_open = match mark {
+            TimestampMark::Begin(_) => state.ranges_open.saturating_add(1),
+            TimestampMark::End => state.ranges_open.saturating_sub(1),
+        };
+        let Some(place) = times.take_place(&mut state.marks, mark) else {
+            return;
+        };
+        if state.in_render_pass() {
+            let (first, count) = state.marks_kept.unwrap_or((place, 0));
+            state.marks_kept = Some((first, count + 1));
+            return;
+        }
+        state.copy_ends_compute();
+        self.write_mark(batch, place);
+    }
+
+    /// Has the card write its clock in `place`. Refused by the boundary, which never happens for a
+    /// place of its heap between two encoders, the place is read unwritten, and counted lost.
+    fn write_mark(&self, batch: &mut bridge::NativeBatch, place: u32) {
+        let _ = batch.write_timestamp(self.bridge(), place);
+    }
+
+    /// Writes the marks kept from inside the render pass, its encoder just ended.
+    fn write_marks_kept(&self, batch: &mut bridge::NativeBatch, state: &mut TapeEncoding<'_>) {
+        let (Ok(times), Some((mut place, count))) = (&self.timing, state.marks_kept.take()) else {
+            return;
+        };
+        for _ in 0..count {
+            self.write_mark(batch, place);
+            place = times.next_of(place);
+        }
+    }
+
+    /// Marks the beginnings at the head of the render pass about to open, those `after` its
+    /// `BeginRender` gives before any other command than a cut: written before the pass, they time
+    /// it whole. A few words read per render pass.
+    pub(crate) fn mark_ranges_ahead<'r>(
+        &self,
+        after: impl Iterator<Item = (Opcode, CommandWords<'r>)>,
+        batch: &mut bridge::NativeBatch,
+        state: &mut TapeEncoding<'_>,
+    ) {
+        if self.timing.is_err() || state.refused.is_some() {
+            return;
+        }
+        for (opcode, mut words) in after {
+            match opcode {
+                Opcode::Cuts => {}
+                Opcode::BeginTiming => {
+                    let Some(label) = TimingLabel::from_word(words.word()) else {
+                        return;
+                    };
+                    self.mark(batch, state, TimestampMark::Begin(label));
+                    state.ranges_ahead += 1;
+                }
+                _ => return,
+            }
         }
     }
 
@@ -406,17 +495,24 @@ impl MetalDevice {
             })
     }
 
-    /// Ends the pass the tape opened, if any; then writes the cut kept from inside its render
-    /// pass: refused by the boundary, its skip.
+    /// Ends the pass the tape opened, if any; writes the marks of timing kept from inside its
+    /// render pass, and the ends its commands skipped left out, so that no range of it stays open
+    /// over the next tape; then writes the cut kept from inside its render pass: refused by the
+    /// boundary, its skip.
     pub(crate) fn end_tape(
         &self,
         batch: &mut bridge::NativeBatch,
-        state: &TapeEncoding<'_>,
+        state: &mut TapeEncoding<'_>,
     ) -> Result<(), SkippedCommand> {
         match state.pass {
             OpenPass::Render { .. } => batch.end_render(),
             OpenPass::Compute => batch.end_compute(),
             OpenPass::None => {}
+        }
+        state.pass = OpenPass::None;
+        self.write_marks_kept(batch, state);
+        for _ in 0..state.ranges_open {
+            self.mark(batch, state, TimestampMark::End);
         }
         state
             .held_cut
@@ -478,10 +574,21 @@ impl MetalDevice {
                     .dispatch_indirect(self.bridge(), buffer, offset)
                     .map_err(|error| skip_naming(word, error))
             }
-            // The ranges of timing are carried by the tape since `gpu-L7`; their native encoding
-            // is `metal-L2`'s: until then they are passed, counted, and the image has no time of
-            // the card (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 8 (e)).
-            Opcode::BeginTiming | Opcode::EndTiming => Ok(()),
+            // Marked before the render pass opened.
+            Opcode::BeginTiming if state.ranges_ahead > 0 => {
+                state.ranges_ahead -= 1;
+                Ok(())
+            }
+            Opcode::BeginTiming => {
+                let label =
+                    TimingLabel::from_word(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+                self.mark(batch, state, TimestampMark::Begin(label));
+                Ok(())
+            }
+            Opcode::EndTiming => {
+                self.mark(batch, state, TimestampMark::End);
+                Ok(())
+            }
             // The draws this lot does not encode (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 9):
             // their pipeline first, as the reference checks it, then their path.
             Opcode::DrawIndirect | Opcode::DrawMesh | Opcode::DrawMeshIndirect => {
@@ -544,6 +651,7 @@ impl MetalDevice {
     ) -> Result<(), SkippedCommand> {
         batch.end_render();
         state.pass = OpenPass::None;
+        self.write_marks_kept(batch, state);
         let recorded = state.held_cut.map_or(PassKinds::NONE, |held| held.before);
         let cut = bridge::Cut {
             before: recorded.with(PassKinds::RENDER),
