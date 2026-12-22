@@ -59,6 +59,11 @@ machine de mesure n'a pas de casque.
    le quart.
 7. **`render.views.max_per_image` vide** applique la règle : l'état des vues tient sous 1 % de
    `memory.budget_bytes`, une vue au moins.
+8. **Une caméra détruite laisse la vue en place.** La vue garde la dernière position de cette caméra.
+9. **Une vue s'ouvre aussi quand la carte n'est pas encore là.** La table a alors son nombre de places par
+   défaut. La mémoire de la carte le corrige ensuite.
+10. **Le tramage divise par la capacité des textures**, pas par l'étendue de l'image. La capacité a une marge
+    (`render_graph.extent.headroom_permille`).
 
 ### 3.9 L'assemblage d'une sortie : la scène une fois, puis les sections de chaque vue (EX-1 du shading, Q-10)
 

@@ -16,7 +16,6 @@ use t3dd_present::OutputShared;
 use t3dd_render_graph::{ContributionSink, OutputExtent, OutputOutcome, RenderOutputId};
 use t3dd_screen_pass::ScreenPass;
 
-use crate::error::RenderError;
 use crate::module::scene::WorldScene;
 use crate::pipelines::Pipelines;
 use crate::scene::card::Generation;
@@ -130,6 +129,15 @@ impl OutputWorld {
             service: service.clone(),
         }
     }
+
+    /// Takes out the images and the readers of the passes given: they end on their own.
+    fn leave(&mut self) -> LeavingWorld {
+        LeavingWorld {
+            world: self.world,
+            images: core::mem::take(&mut self.images),
+            readers: core::mem::take(&mut self.readers),
+        }
+    }
 }
 
 /// The arrays a contribution names, compared by what they are: two scenes number theirs alike. Held
@@ -215,11 +223,7 @@ impl DrawnOutput {
             world.lease = None;
             world.refused = None;
             world.reader = None;
-            leaving.push(LeavingWorld {
-                world: world.world,
-                images: core::mem::take(&mut world.images),
-                readers: core::mem::take(&mut world.readers),
-            });
+            leaving.push(world.leave());
         }
         self.place = place;
         self.given = None;
@@ -282,12 +286,8 @@ impl DrawnOutput {
             }
             next.push(world);
         }
-        for gone in before {
-            leaving.push(LeavingWorld {
-                world: gone.world,
-                images: gone.images,
-                readers: gone.readers,
-            });
+        for mut gone in before {
+            leaving.push(gone.leave());
         }
         self.worlds = next;
     }
@@ -301,11 +301,11 @@ impl DrawnOutput {
         }
     }
 
-    /// Writes what the head of the next images reads: `head_of` gives the views of a world. Whether
+    /// Writes what the head of the next images reads: `head_of` gives each view. Whether
     /// a head held one at this instant, asked again then.
     pub(super) fn write_heads(
         &self,
-        head_of: &mut dyn FnMut(TrackId, ViewOutputId, HeadParts) -> Option<HeadView>,
+        head_of: &mut dyn FnMut(ViewOutputId, HeadParts) -> Option<HeadView>,
         light: &PlainLight,
     ) -> bool {
         let mut missed = false;
@@ -318,7 +318,7 @@ impl DrawnOutput {
                         values: Arc::clone(&held.values),
                         extent: held.extent.clone(),
                     };
-                    head_of(world.world, held.view, parts)
+                    head_of(held.view, parts)
                 })
                 .collect();
             let taken = world.head.with(|head| {
@@ -458,8 +458,9 @@ impl DrawnOutput {
         let worlds = match shown_worlds(&mut self.worlds, shapes, scenes, making) {
             Ok(worlds) => worlds,
             Err(error) => {
+                // The memory of a moment: asked again, nothing given being noted.
                 self.drawing = OutputDrawing::Refused(error.code());
-                self.given = Some(given);
+                made.again = true;
                 return made;
             }
         };
@@ -471,11 +472,7 @@ impl DrawnOutput {
         let (set, left_out) = match contribution.build(&mut plan) {
             Ok(built) => built,
             Err(error) => {
-                let code = match error {
-                    RenderError::PassesRefused { cause } => cause,
-                    error => error.code(),
-                };
-                self.drawing = OutputDrawing::Refused(code);
+                self.drawing = OutputDrawing::Refused(super::refusal_code(error));
                 // Not made again until something it is made of changes.
                 self.given = Some(given);
                 return made;

@@ -5,7 +5,7 @@ use core::num::NonZeroUsize;
 use std::sync::Arc;
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{NameKey, TrackId};
+use t3dd_base::{NameKey, Nanos, TrackId};
 use t3dd_collections::{NameError, NameId, intern};
 use t3dd_gpu::{DeviceId, GpuDevice};
 
@@ -72,7 +72,7 @@ pub(super) struct WorldScene {
     /// The room of the list of the visible meshlets.
     visible: u32,
     /// The version of the scene `meshes` and `meshlets` were read at.
-    seen: Option<u64>,
+    seen: Option<(u64, u64)>,
     meshlets: u64,
     meshes: Vec<MeshReport>,
     report: Option<SceneReport>,
@@ -118,9 +118,7 @@ impl WorldScene {
             waiting_capacity: settings.waiting_capacity,
             headroom_permille: settings.headroom_permille,
         });
-        let link = SceneLink::new(making.readers);
-        // Just made: nobody reads it.
-        let _ = link.lots.change(|lot| lot.serial = making.images);
+        let link = SceneLink::new(making.readers, making.images);
         Self {
             world,
             key: scene_key(world),
@@ -139,20 +137,20 @@ impl WorldScene {
         }
     }
 
-    /// The point of service, the card done with the images up to `done`; `before` changes the scene
+    /// The point of service, at `now`, the card done with the images up to `done`; `before` changes the scene
     /// first. Off the image.
     pub(super) fn serve(
         &mut self,
         device: &GpuDevice,
-        done: u64,
+        (done, now): (u64, Nanos),
         before: &mut dyn FnMut(&mut DeviceScene),
     ) -> WorldServed {
         let shared = Arc::clone(&self.shared);
         let lost = self.report.map_or(0, |report| report.placements_lost);
         let served = shared.scene.with(|scene| {
             before(scene);
-            let served = scene.serve(device, &shared.link, done);
-            self.note(device.id(), scene, !served.ready.is_empty());
+            let served = scene.serve(device, &shared.link, done, now);
+            self.note(device.id(), scene);
             served
         });
         WorldServed {
@@ -165,9 +163,9 @@ impl WorldScene {
     }
 
     /// Notes what the contributions and the commands read of the scene; its meshes when it changed.
-    fn note(&mut self, device: DeviceId, scene: &DeviceScene, meshes_moved: bool) {
-        let version = scene.model.facts().scene_version;
-        if self.seen != Some(version) || meshes_moved {
+    fn note(&mut self, device: DeviceId, scene: &DeviceScene) {
+        let version = (scene.model.revision(), scene.model.meshes().revision());
+        if self.seen != Some(version) {
             self.seen = Some(version);
             let meshes = scene.model.meshes();
             self.meshes.clear();
@@ -227,7 +225,7 @@ impl WorldScene {
 
     /// The number of its last image.
     pub(super) fn images(&self) -> u64 {
-        self.shared.link.lots.read(|lot| lot.serial).unwrap_or(0)
+        self.shared.link.images()
     }
 
     pub(super) fn report(&self) -> Option<SceneReport> {

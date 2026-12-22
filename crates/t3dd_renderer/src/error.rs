@@ -12,10 +12,6 @@ use crate::codes;
 pub enum RenderError {
     /// `render.unknown_view`.
     UnknownView,
-    /// `render.unknown_output`.
-    UnknownOutput,
-    /// `render.unknown_entity`.
-    UnknownEntity,
     /// `render.unknown_hook`.
     UnknownHook,
     /// `render.views_full`, with the most views there may be.
@@ -43,8 +39,6 @@ impl HasErrorCode for RenderError {
     fn code(&self) -> ErrorCode {
         match self {
             Self::UnknownView => codes::UNKNOWN_VIEW,
-            Self::UnknownOutput => codes::UNKNOWN_OUTPUT,
-            Self::UnknownEntity => codes::UNKNOWN_ENTITY,
             Self::UnknownHook => codes::UNKNOWN_HOOK,
             Self::ViewsFull { .. } => codes::VIEWS_FULL,
             Self::ViewOverCapacity => codes::VIEW_OVER_CAPACITY,
@@ -59,10 +53,6 @@ impl fmt::Display for RenderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownView => f.write_str("no view has this identifier, or it is closed"),
-            Self::UnknownOutput => f.write_str("no output of a window has this identifier"),
-            Self::UnknownEntity => {
-                f.write_str("the world the view shows has no such entity with a placement")
-            }
             Self::UnknownHook => f.write_str("no hook has this identifier, or it left"),
             Self::ViewsFull { most } => write!(f, "{most} views are open, the most there may be"),
             Self::ViewOverCapacity => f.write_str("the view is larger than its output"),

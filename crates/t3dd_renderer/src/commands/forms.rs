@@ -17,7 +17,7 @@ use crate::view::table::ViewImage;
 
 /// Fixed (format): the longest identifier a command takes, in bytes: that of a stable identity is
 /// under it.
-const ID_BYTES: u32 = 64;
+pub(crate) const ID_BYTES: u32 = 64;
 
 /// The arguments of `render.status`.
 #[t3dd_command::command_args]

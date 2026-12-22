@@ -81,14 +81,9 @@ impl Builds {
         self.waiting.len() + under_way
     }
 
-    /// Posts what waits. Those no work took, none being under way to come back for them, are given
-    /// to `refused` with their code.
-    pub(super) fn post(
-        &mut self,
-        opener: &ModuleOpener,
-        params: &BuildParams,
-        refused: &mut dyn FnMut(Built),
-    ) {
+    /// Posts what waits. Whether some still do, no work under way being there to come back for them:
+    /// the table of the works was full, and each is a mesh to build all the same.
+    pub(super) fn post(&mut self, opener: &ModuleOpener, params: &BuildParams) -> bool {
         while !self.waiting.is_empty() {
             let free = WORKS.saturating_sub(self.under_way.len());
             let taken: Vec<Asked> = self
@@ -96,7 +91,7 @@ impl Builds {
                 .drain(..share(self.waiting.len(), free))
                 .collect();
             if taken.is_empty() {
-                return;
+                break;
             }
             let work = BuildWork {
                 params: *params,
@@ -111,18 +106,13 @@ impl Builds {
             };
             match opener.spawn_background(Box::new(work), traits) {
                 Ok(ticket) => self.under_way.push((ticket, taken)),
-                Err(_) if !self.under_way.is_empty() => {
-                    // Asked again when one of them ends.
+                Err(_) => {
                     self.waiting.extend(taken);
-                    return;
-                }
-                Err(error) => {
-                    for asked in taken {
-                        refused((asked, Err(error.code)));
-                    }
+                    break;
                 }
             }
         }
+        !self.waiting.is_empty() && self.under_way.is_empty()
     }
 
     /// The meshes a work built. What it left, cancelled or interrupted, waits again.

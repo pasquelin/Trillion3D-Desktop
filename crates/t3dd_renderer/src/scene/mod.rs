@@ -13,6 +13,7 @@ pub mod lot;
 pub mod meshes;
 pub mod model;
 pub mod passes;
+pub mod retry;
 pub mod slots;
 pub mod step_records;
 pub mod table;
@@ -21,4 +22,9 @@ pub mod table;
 #[inline]
 pub(crate) const fn at(place: u32) -> usize {
     place as usize
+}
+
+/// The margin of `permille` thousandths kept over `needed`.
+pub(crate) fn headroom(needed: u64, permille: u32) -> u64 {
+    needed * u64::from(permille) / t3dd_base::PERMILLE
 }

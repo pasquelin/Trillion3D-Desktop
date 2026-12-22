@@ -3,7 +3,7 @@
 //! read may be given to another. The last pass of the views of a world, it says too which texture
 //! their image is in.
 
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use t3dd_base::saturated_u64;
@@ -95,9 +95,9 @@ impl CountsReader {
                 Ok(ReadOutcome::Unwritten | ReadOutcome::Lost) => done(&[]),
                 Ok(ReadOutcome::NotYet(ticket)) => {
                     // The place it left: an image adds one at most meanwhile, and the ring has a
-                    // case less than the queue then.
+                    // case less than the queue then. Those after it are put back too: the queue
+                    // keeps the order of the images.
                     let _ = self.asked.push(Asked { image, ticket });
-                    return true;
                 }
                 Err(refused) => {
                     let _ = self.ring.abandon(device, refused.ticket);
@@ -128,7 +128,7 @@ struct ReadPass {
     reader: Arc<CountsReader>,
     counts: UseToken,
     kept: UseToken,
-    images: Box<[(UseToken, Arc<ShownView>)]>,
+    images: Box<[(UseToken, NonZeroU32, Arc<ShownView>)]>,
 }
 
 impl PassRecord for ReadPass {
@@ -154,9 +154,9 @@ impl PassRecord for ReadPass {
             to: kept,
             to_offset: 0,
         });
-        for (color, shown) in &self.images {
+        for (color, generation, shown) in &self.images {
             if let Some(texture) = ctx.texture(*color) {
-                shown.note(texture, image);
+                shown.note(*generation, texture, image);
             }
         }
         let read = ctx
@@ -185,7 +185,10 @@ impl PassRecord for ReadPass {
 pub(crate) fn declare_reading(
     set: &mut PassSetBuilder,
     world: u32,
-    (counts, images): (DeclaredBuffer, &[(DeclaredTexture, Arc<ShownView>)]),
+    (counts, images): (
+        DeclaredBuffer,
+        &[(DeclaredTexture, NonZeroU32, Arc<ShownView>)],
+    ),
     link: &Arc<SceneLink>,
     reader: &Arc<CountsReader>,
 ) -> Result<(), RenderGraphError> {
@@ -205,9 +208,9 @@ pub(crate) fn declare_reading(
     // writes the image, whichever module wrote it.
     let images = images
         .iter()
-        .map(|(color, shown)| {
+        .map(|(color, generation, shown)| {
             let token = pass.copy_from(DeclaredResource::Texture(*color)).token();
-            (token, Arc::clone(shown))
+            (token, *generation, Arc::clone(shown))
         })
         .collect();
     pass.record(Box::new(ReadPass {

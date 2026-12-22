@@ -50,8 +50,13 @@ pub struct ShownView {
 }
 
 impl ShownView {
-    /// The image `image` writes `texture`. In an image: three words.
-    pub fn note(&self, texture: TextureId, image: u64) {
+    /// The image `image` writes `texture` for the view of `generation`; nothing when the place is
+    /// that of another one, the passes of a view closed drawing until the graph drops them. In an
+    /// image: three words.
+    pub fn note(&self, generation: NonZeroU32, texture: TextureId, image: u64) {
+        if self.generation.load(Ordering::Acquire) != generation.get() {
+            return;
+        }
         self.texture
             .store(texture.raw().to_word(), Ordering::Relaxed);
         self.image.store(image, Ordering::Release);
@@ -59,11 +64,9 @@ impl ShownView {
 
     /// The texture written last that has no place among the bindings yet. Off the image.
     pub fn unbound(&self) -> Option<TextureId> {
-        let texture = self.texture.load(Ordering::Relaxed);
-        if texture == self.bound.load(Ordering::Relaxed) {
-            return None;
-        }
-        RawHandle::from_word(texture).map(TextureId::from_raw)
+        let bound = self.bound.load(Ordering::Relaxed);
+        self.texture()
+            .filter(|texture| texture.raw().to_word() != bound)
     }
 
     /// The texture written last.
@@ -95,6 +98,15 @@ impl ShownView {
             bind: BindIndex(self.bind.load(Ordering::Relaxed)),
             timeline,
         })
+    }
+
+    /// What `read` finds here for `view`: nothing once it is closed, even meanwhile, so that what
+    /// another view shows is never given.
+    fn of_view<R>(&self, view: ViewOutputId, read: impl FnOnce(&Self) -> Option<R>) -> Option<R> {
+        let generation = view.raw().generation().get();
+        let same = || self.generation.load(Ordering::Acquire) == generation;
+        let found = same().then(|| read(self)).flatten();
+        found.filter(|_| same())
     }
 
     /// The place holds the view of `generation`, or none with zero: nothing shown yet.
@@ -130,7 +142,8 @@ impl ViewTable {
     fn new() -> Self {
         Self {
             places: Vec::new(),
-            most: 1,
+            // Without a card, no budget bounds them.
+            most: VIEW_PLACES,
             version: 0,
             outputs: Vec::new(),
         }
@@ -145,6 +158,11 @@ impl ViewTable {
     /// open yet waits for it.
     fn check(&self, desc: &ViewDesc) -> Result<(), RenderError> {
         desc.check()?;
+        self.check_extent(desc)
+    }
+
+    /// Whether the size asked by `desc` is within its output.
+    fn check_extent(&self, desc: &ViewDesc) -> Result<(), RenderError> {
         let ViewExtent::Pixels(asked) = desc.extent else {
             return Ok(());
         };
@@ -230,7 +248,11 @@ impl ViewTable {
 
     fn set(&mut self, view: ViewOutputId, change: &ViewChange) -> Result<ViewDesc, RenderError> {
         let desc = self.get(view)?.with(change);
-        self.check(&desc)?;
+        desc.check()?;
+        // An output made smaller since draws the view within it: the size kept is not at fault.
+        if change.extent.is_some() {
+            self.check_extent(&desc)?;
+        }
         self.places[at(view.raw().index())].desc = Some(desc);
         self.version += 1;
         Ok(desc)
@@ -287,6 +309,17 @@ impl ViewBoard {
         })
     }
 
+    /// The card left with the images of the views: none is shown until another one draws them.
+    pub(crate) fn forget_images(&self) {
+        self.with(|table| {
+            for (view, _) in table.iter() {
+                if let Some(shown) = self.shown(view) {
+                    shown.begin(view.raw().generation().get());
+                }
+            }
+        });
+    }
+
     /// Closes the views of `output`, whose window is gone.
     pub(crate) fn close_all(&self, output: RenderOutputId) {
         let views: Vec<ViewOutputId> = self.with(|table| {
@@ -309,12 +342,7 @@ impl ViewBoard {
 
     /// The image of `view`: no lock.
     pub(crate) fn image(&self, view: ViewOutputId) -> Option<ViewImage> {
-        let shown = self.shown(view)?;
-        let generation = view.raw().generation().get();
-        let same = || shown.generation.load(Ordering::Acquire) == generation;
-        let image = same().then(|| shown.image()).flatten();
-        // Closed meanwhile: the image of another view is never given.
-        image.filter(|_| same())
+        self.shown(view)?.of_view(view, ShownView::image)
     }
 }
 
@@ -385,11 +413,7 @@ impl RenderViews {
     /// (`gpu.texture.export`): in the linear colours of the render. `None` before its first image,
     /// and once it is closed.
     pub fn texture(&self, view: ViewOutputId) -> Option<TextureId> {
-        let shown = self.board.shown(view)?;
-        let generation = view.raw().generation().get();
-        let same = || shown.generation.load(Ordering::Acquire) == generation;
-        let texture = same().then(|| shown.texture()).flatten();
-        texture.filter(|_| same())
+        self.board.shown(view)?.of_view(view, ShownView::texture)
     }
 }
 
@@ -404,7 +428,7 @@ mod tests {
     use crate::view::desc::{ALL_LAYERS, CameraSource, ViewKind, ViewRules};
 
     /// A view of the main world on an output that need not be open.
-    pub(crate) fn desc() -> ViewDesc {
+    fn desc() -> ViewDesc {
         ViewDesc {
             name: name_key("main"),
             output: t3dd_render_graph::test_support::output_id(0),
@@ -427,6 +451,7 @@ mod tests {
     #[test]
     fn stale_view_id_is_refused() -> Outcome {
         let board = ViewBoard::new();
+        board.set_most(1);
         let first = board.open(desc())?;
         assert_eq!(board.open(desc()), Err(RenderError::ViewsFull { most: 1 }));
         board.close(first)?;
@@ -450,11 +475,12 @@ mod tests {
         let view = board.open(desc())?;
         assert_eq!(board.image(view), None);
         let shown = Arc::clone(board.shown(view).ok_or("a place")?);
-        shown.note(texture(4), 1);
+        let its = view.raw().generation();
+        shown.note(its, texture(4), 1);
         assert_eq!(board.image(view), None);
         assert_eq!(shown.unbound(), Some(texture(4)));
         shown.bind(texture(4), BindIndex(9));
-        shown.note(texture(4), 2);
+        shown.note(its, texture(4), 2);
         let image = |bind, timeline| {
             Some(ViewImage {
                 bind: BindIndex(bind),
@@ -463,12 +489,33 @@ mod tests {
         };
         assert_eq!(shown.unbound(), None);
         assert_eq!(board.image(view), image(9, 2));
-        shown.note(texture(5), 3);
+        shown.note(its, texture(5), 3);
         assert_eq!(board.image(view), image(9, 1));
         shown.bind(texture(5), BindIndex(7));
         assert_eq!(board.image(view), image(7, 3));
+        // The device left with its textures: the view waits for the next one.
+        board.forget_images();
+        assert_eq!((board.image(view), shown.unbound()), (None, None));
+        shown.note(its, texture(6), 4);
+        assert_eq!(shown.unbound(), Some(texture(6)));
         board.close(view)?;
         assert_eq!(board.image(view), None);
+        Ok(())
+    }
+
+    /// The passes of a view closed draw until the graph drops them: what they write is never the
+    /// image of the view that took its place. Fault to see failing: the generation not compared.
+    #[test]
+    fn passes_of_a_closed_view_say_nothing_of_the_next() -> Outcome {
+        let board = ViewBoard::new();
+        let first = board.open(desc())?;
+        board.close(first)?;
+        let second = board.open(desc())?;
+        let shown = board.shown(second).ok_or("a place")?;
+        shown.note(first.raw().generation(), texture(4), 1);
+        assert_eq!(shown.unbound(), None);
+        shown.note(second.raw().generation(), texture(5), 2);
+        assert_eq!(shown.unbound(), Some(texture(5)));
         Ok(())
     }
 
@@ -500,9 +547,9 @@ mod tests {
     }
 
     /// A view larger than its output is refused; as large, it is not. Fault to see failing: one side
-    /// alone compared.
+    /// alone compared; the size kept compared at each change.
     #[test]
-    fn a_view_larger_than_its_output_is_refused() {
+    fn a_view_larger_than_its_output_is_refused() -> Outcome {
         let board = ViewBoard::new();
         let output = (desc().output, OutputExtent::new([64, 32], Arc::default()));
         board.with(|table| table.set_outputs(vec![output]));
@@ -514,7 +561,21 @@ mod tests {
             board.open(sized([64, 33])),
             Err(RenderError::ViewOverCapacity)
         );
-        assert!(board.open(sized([64, 32])).is_ok());
+        let view = board.open(sized([64, 32]))?;
+        // The output made smaller: a change that says nothing of the size is taken all the same.
+        let smaller = (desc().output, OutputExtent::new([32, 32], Arc::default()));
+        board.with(|table| table.set_outputs(vec![smaller]));
+        let change = ViewChange {
+            layers: Some(2),
+            ..ViewChange::default()
+        };
+        assert_eq!(board.set(view, &change)?.layers, 2);
+        let size = ViewChange {
+            extent: Some(ViewExtent::Pixels([64, 32])),
+            ..ViewChange::default()
+        };
+        assert_eq!(board.set(view, &size), Err(RenderError::ViewOverCapacity));
+        Ok(())
     }
 
     /// The views of an output made again follow it, and those of a window gone are closed, no other.

@@ -3,7 +3,7 @@
 //! §9): each declared once with its default, its bounds, its sources and when it takes effect. A
 //! later part of the render adds its own file here, by a line `mod`.
 
-use t3dd_geometry::{BuildParams, MAX_MESHLET_VERTICES, MeshletLimits};
+use t3dd_geometry::{BuildParams, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, MeshletLimits};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingList, SettingSetDecl, Settings};
 
@@ -178,7 +178,7 @@ pub fn build_params(meshlet: &RenderMeshletSettings, mesh: &RenderMeshSettings) 
     BuildParams {
         limits: MeshletLimits {
             max_vertices: within(meshlet.max_vertices, MAX_MESHLET_VERTICES),
-            max_triangles: within(meshlet.max_triangles, t3dd_geometry::MAX_MESHLET_TRIANGLES),
+            max_triangles: within(meshlet.max_triangles, MAX_MESHLET_TRIANGLES),
         },
         position_precision_m: mesh.position_precision_m,
         cone_weight: meshlet.cone_weight,

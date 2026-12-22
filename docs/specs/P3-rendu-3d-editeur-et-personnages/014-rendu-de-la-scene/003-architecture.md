@@ -743,3 +743,13 @@ chemin. Une mémoire de la carte écrite directement par le processeur existe qu
     revient refait la scène depuis une publication complète.
 17. **Les liaisons des shaders** viennent de `t3dd_binding.slang` (spec des shaders, §3.7). `words.slang` ajoute
     seulement la lecture par mots.
+18. **Une croissance refusée se redemande de plus en plus tard.** L'attente double à chaque refus, avec un
+    plafond. Elle se compte en temps : une scène immobile redemande aussi. La scène prend entre-temps la place
+    que la carte tient déjà, et la place des placements suit celle de la scène.
+19. **Un lot d'image plus grand se prépare au point de service**, jamais pendant l'image. Une image dont le
+    lot dépasse le tampon déclaré garde l'image d'avant ; sa contribution se redonne.
+20. **Une image qui n'a pas pu lire la scène** (tenue par un autre travail) le note. La scène demande alors
+    une publication complète. Un pas refusé par l'anneau d'envoi fait la même demande : dès que
+    l'anneau a grandi, sinon de plus en plus tard.
+21. **La numérotation des changements vient du modèle.** Un maillage construit pendant une image change cette
+    numérotation : l'image suivante le porte.

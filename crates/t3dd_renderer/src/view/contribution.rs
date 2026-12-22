@@ -6,9 +6,8 @@
 
 use std::sync::Arc;
 
-use t3dd_base::ColorSpace;
-use t3dd_base::HasErrorCode as _;
-use t3dd_render_graph::{ContributionId, OutputExtent, PassSet, PassSetBuilder, RenderGraphError};
+use t3dd_base::{ColorSpace, HasErrorCode};
+use t3dd_render_graph::{ContributionId, OutputExtent, PassSet, PassSetBuilder};
 use t3dd_screen_pass::{ScreenPassPlan, ScreenSource, SourceExtent};
 
 use crate::error::RenderError;
@@ -74,15 +73,15 @@ pub(crate) struct Contribution<'c> {
 /// One hook for one view.
 type Pair = (ViewOutputId, HookId);
 
-/// A refusal of the graph, as one of the render.
-fn refused(error: RenderGraphError) -> RenderError {
+/// A refusal of the graph or of the final pass, as one of the render.
+fn refused(error: impl HasErrorCode) -> RenderError {
     RenderError::PassesRefused {
         cause: error.code(),
     }
 }
 
 /// The view the window shows: its main view, else the first one of the editor.
-pub(crate) fn shown_in_window(worlds: &[ShownWorld]) -> Option<ViewOutputId> {
+fn shown_in_window(worlds: &[ShownWorld]) -> Option<ViewOutputId> {
     let views = || worlds.iter().flat_map(|world| &world.views);
     views()
         .find(|part| part.kind == ViewKind::Main)
@@ -92,8 +91,10 @@ pub(crate) fn shown_in_window(worlds: &[ShownWorld]) -> Option<ViewOutputId> {
 
 impl Contribution<'_> {
     /// The contribution, and the hooks left out of it: a hook that fails, or whose passes the graph
-    /// refuses, never takes the image of a view with it. `screen` plans the final pass of the window
-    /// at each trial; without a plan the window keeps its image. Off the image.
+    /// refuses as they are declared, never takes the image of a view with it. What the graph refuses
+    /// later, as it orders the passes, it says itself: the image before stays. `screen` plans the
+    /// final pass of the window at each trial; without a plan the window keeps its image. Off the
+    /// image.
     ///
     /// # Errors
     ///
@@ -178,7 +179,8 @@ impl Contribution<'_> {
                     source = Some((resources.color, part.extent.clone()));
                 }
                 self.view(&mut set, part, &shape, &resources, active)?;
-                images.push((resources.color, Arc::clone(&part.shown)));
+                let generation = part.view.raw().generation();
+                images.push((resources.color, generation, Arc::clone(&part.shown)));
             }
             declare_reading(
                 &mut set,
@@ -195,10 +197,7 @@ impl Contribution<'_> {
                 color_space: WORKING_COLOR_SPACE,
                 extent: SourceExtent::Published(extent),
             };
-            plan.declare(&mut set, source)
-                .map_err(|error| RenderError::PassesRefused {
-                    cause: error.code(),
-                })?;
+            plan.declare(&mut set, source).map_err(refused)?;
         }
         set.finish().map_err(refused)
     }

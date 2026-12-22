@@ -2,7 +2,7 @@
 //! (`docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/003-architecture.md` §3.4),
 //! authored, reflected, written by the commands of the world like any other.
 
-use t3dd_base::{AssetId, NameKey};
+use t3dd_base::NameKey;
 use t3dd_ecs::{AssetRef, Component, ComponentSet, SameBits, component_set};
 use t3dd_geometry::ShapeDesc;
 use t3dd_reflect::Reflect;
@@ -156,13 +156,6 @@ pub enum MeshSource {
 impl Default for MeshSource {
     fn default() -> Self {
         Self::Shape(MeshShape::default())
-    }
-}
-
-impl MeshSource {
-    /// The source that names the mesh asset `id`.
-    pub const fn asset(id: AssetId) -> Self {
-        Self::Asset(AssetRef(id))
     }
 }
 
