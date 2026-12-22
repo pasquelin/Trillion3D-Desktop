@@ -3389,7 +3389,7 @@ fn a_full_table_of_samplers_names_its_setting() {
         };
         let descriptions: Vec<_> = distinct_samplers().collect();
         let (held, left) = descriptions.split_at(SAMPLER_SLOTS_LOWEST as usize);
-        let make = || device.create_sampler(&left[0]);
+        let make = |rank: usize| device.create_sampler(&left[rank]);
         let full = Err(GpuError::TableFull {
             table: "samplers",
             capacity: SAMPLER_SLOTS_LOWEST,
@@ -3402,7 +3402,7 @@ fn a_full_table_of_samplers_names_its_setting() {
                 .collect()
         };
         let made = every();
-        assert_eq!(make(), full, "{api:?}");
+        assert_eq!(make(0), full, "{api:?}");
         assert_eq!(every(), made, "{api:?}: the same samplers, in a full table");
         assert_eq!(
             device.destroy(DeviceObject::Sampler(made[0])),
@@ -3414,18 +3414,18 @@ fn a_full_table_of_samplers_names_its_setting() {
             Ok(()),
             "{api:?}"
         );
-        let mut again = make();
+        let mut again = make(0);
         served_until(
             || device.serve_objects(),
             "the case of a sampler destroyed is given back",
             || {
                 if again.is_err() {
-                    again = make();
+                    again = make(0);
                 }
                 again.is_ok()
             },
         );
         assert_eq!(again.map(|sampler| sampler.index()), Ok(made[0].index()));
-        assert_eq!(make(), full, "{api:?}: one case was given back");
+        assert_eq!(make(1), full, "{api:?}: one case was given back");
     }
 }

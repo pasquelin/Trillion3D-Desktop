@@ -118,8 +118,13 @@ fn a_stretched_source_fills_the_output_on_the_card() {
         assert_eq!(push.flags & FLAG_EXACT_READ, 0, "a stretched read");
         let drawn = (FinalProfile::Sdr, TextureFormat::Bgra8Unorm);
         let seen = colors_of_bgra8(&card.drawn(drawn, push, &picture, output));
+        // The stretch the picture must have, not the one the pass gave the card.
+        let stretched = FinalPassPush {
+            source_scale: core::array::from_fn(|axis| part[axis] as f32 / output[axis] as f32),
+            ..push
+        };
         let wanted = Picture::of(output, |pixel| {
-            read(&push, (picture.size, &picture.colors), pixel)
+            read(&stretched, (picture.size, &picture.colors), pixel)
         });
         same_as_the_processor(FinalProfile::Sdr, &push, &wanted, &seen, STEP + ROUNDING);
     }

@@ -3110,17 +3110,21 @@ pub(crate) mod tests {
         for _ in 0..2 {
             assert_eq!(device.destroy(DeviceObject::Sampler(sampler)), Ok(()));
         }
-        let held = || device.objects.samplers.held_count();
-        for _ in 0..3 {
-            let _ = device.serve_objects();
-            assert_eq!(held(), 1, "the card may still read the case");
-        }
-        reference(&device).hold_queue(main, false);
-        for _ in 0..3 {
-            reference(&device).simulate_progress(main, device.last_submitted(main));
-            let _ = device.serve_objects();
-        }
-        assert_eq!(held(), 0);
+        let held_at = |value| {
+            reference(&device).simulate_progress(main, value);
+            for _ in 0..3 {
+                let _ = device.serve_objects();
+            }
+            device.objects.samplers.held_count()
+        };
+        // The last value read is the one before the list lost.
+        let read = device.last_submitted(main);
+        assert_eq!(held_at(read), 1, "the card may still read the case");
+        // The submission of nothing that proves the end of the list, made after it.
+        assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::NotYet));
+        let proof = device.last_submitted(main);
+        assert!(proof > read + 1, "the list lost has its value");
+        assert_eq!(held_at(proof), 0);
     }
 
     /// A region put in doubt by a deposit while its image still sends its other lists is proved only
