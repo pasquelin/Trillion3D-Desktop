@@ -39,8 +39,20 @@ mod integer;
 mod json_file;
 mod label;
 // A lock file held open: how it is opened, and whether its path still names it, written once.
-// Absent from the web: a page has no file, and its storage goes through the storage backend.
+// Absent from the web: a page has no file, and its storage goes through the storage backend. Under
+// the analysis for the web, which judges the host side too when a crate of macros depends on this
+// one, that side states that it expects the files of the system refused there.
 #[cfg(not(target_family = "wasm"))]
+#[cfg_attr(
+    all(
+        t3dd_web_analysis,
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ),
+    expect(
+        clippy::disallowed_types,
+        reason = "the lock files of the host side: never compiled for the browser"
+    )
+)]
 mod lock_file;
 mod message;
 pub mod mix;
