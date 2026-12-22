@@ -6931,6 +6931,7 @@ impl FrameConductor {
             return;
         };
         self.touched.stage(usize::from(output.0));
+        let took = !input.taken.is_empty();
         // On through the rings in their order now: a stage added since it left reads them too.
         for slot in input.taken.drain(..) {
             if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
@@ -6992,6 +6993,9 @@ impl FrameConductor {
         let thrown = input.feed.take_thrown();
         let panicked = input.feed.take_panicked();
         let consumer_fault = panicked.is_some();
+        // The steps it took never come back, and a consumer the image left before its call cannot
+        // know it missed them.
+        let steps_lost = took && (failed || consumer_fault) && input.left_unfed();
         if let Some(panicked) = panicked {
             let desk = self.board.consumers();
             desk.count_thrown(thrown);
@@ -7144,6 +7148,10 @@ impl FrameConductor {
         if redraw_changed {
             // Another rule of drawing from its settings: the rings told, no allocation.
             self.tell_news_only();
+        }
+        if steps_lost {
+            // On the path of an image lost only: a complete publication, as at an inscription.
+            self.resume_for_a_consumer(ConsumerTracks::All);
         }
     }
 
@@ -7471,7 +7479,7 @@ impl FrameConductor {
             // the steps due go first, and what remains is served after them. The steps wait
             // at most the budget of one lot of service, whatever asks for the next.
             if wanted && home.served_last {
-                match self.launch_steps(track, now, master_image, home, report) {
+                match self.launch_steps(scheduler, track, now, master_image, home, report) {
                     // Left, or refused for a full queue (a lot of service would be too): the
                     // track is done for this cycle.
                     StepsLaunch::Left | StepsLaunch::QueueFull => continue,
@@ -7482,7 +7490,7 @@ impl FrameConductor {
             if wanted {
                 self.launch_service(scheduler, services, track, demand, reasons, report);
             } else {
-                self.launch_steps(track, now, master_image, home, report);
+                self.launch_steps(scheduler, track, now, master_image, home, report);
             }
         }
     }
@@ -7937,6 +7945,7 @@ impl FrameConductor {
     /// at home in this cycle, nothing having moved it since.
     fn launch_steps(
         &mut self,
+        scheduler: &Scheduler,
         track: TrackId,
         now: Nanos,
         master_image: Option<u64>,
@@ -8011,11 +8020,16 @@ impl FrameConductor {
                 let reached = wake.is_some_and(|(_, at)| at <= now)
                     || source_wakes(&sim.clock, until, image_left);
                 // Buffers left in its mailbox wake it too: they apply at its next step; so do
-                // calls in its table, played at its next boundary. Read for a track asleep only.
+                // calls in its table, played at its next boundary, and a system resumed after
+                // its last step, which runs again from the next. Read for a track asleep only.
                 let steps_wait = wakes_with_images(&sim.clock) && !image_left;
                 if !mail && (!reached || steps_wait) {
-                    calls = track_lot(&mut entry.carrier)
-                        .is_some_and(|lot| lot.boundary.calls_waiting(track));
+                    calls = track_lot(&mut entry.carrier).is_some_and(|lot| {
+                        lot.boundary.calls_waiting(track)
+                            || lot
+                                .suspensions
+                                .is_some_and(|seen| scheduler.suspensions_moved(seen))
+                    });
                 }
                 if !reached && !mail && !calls {
                     return StepsLaunch::Nothing;

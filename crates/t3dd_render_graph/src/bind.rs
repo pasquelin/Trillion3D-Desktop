@@ -41,7 +41,7 @@ pub enum CardObject {
     Buffer {
         /// The buffer.
         buffer: BufferId,
-        /// The index of its view.
+        /// The index of its view; that of the neutral buffer when no shader reads or writes it.
         index: BindIndex,
         /// Its bytes.
         bytes: u64,

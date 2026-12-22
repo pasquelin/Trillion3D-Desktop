@@ -44,7 +44,7 @@ use t3dd_reflect::Reflect;
 use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, NodeRank, NodeSpec, Scheduler,
-    SchedulerHandle,
+    SchedulerHandle, SuspendedSystem,
 };
 
 use l2_common::facts::test_rules;
@@ -148,6 +148,24 @@ const RING_AFTER: u32 = 4;
 fn ring(mut wake: WakeAt<'_>, mut rung: ResourceWrite<'_, Rung>) {
     rung.times += 1;
     wake.after(RING_AFTER);
+}
+
+/// Runs at each step, and panics at the level of `PANIC_LEVEL`.
+#[system(module = "switches", always, phase = "publish")]
+fn stagger(level: ResourceRead<'_, FeedLevel>) {
+    assert!(level.value != PANIC_LEVEL, "the panic of the test");
+}
+
+/// Called back at a deadline, asks the next, and panics at the level of `PANIC_LEVEL`.
+#[system(module = "switches")]
+fn toll(
+    level: ResourceRead<'_, FeedLevel>,
+    mut wake: WakeAt<'_>,
+    mut rung: ResourceWrite<'_, Rung>,
+) {
+    wake.after(RING_AFTER);
+    assert!(level.value != PANIC_LEVEL, "the panic of the test");
+    rung.times += 1;
 }
 
 /// The systems of the tests.
@@ -284,6 +302,37 @@ impl Bench {
         }
     }
 
+    /// How many times the closing node of the steps of `track` ran.
+    fn closed(&self, track: TrackId) -> u64 {
+        let Some(slots) = self.conductor.track_slots(track) else {
+            panic!("the slots of the track");
+        };
+        let nodes = self
+            .scheduler
+            .graph_nodes(slots.step)
+            .unwrap_or_else(|error| panic!("the nodes: {error}"));
+        match nodes.iter().find(|node| node.name == "frame.step.close") {
+            Some(node) => node.activity.runs,
+            None => panic!("the closing node"),
+        }
+    }
+
+    /// Launches the step `track` owes and waits for its end, its lot not taken back.
+    fn launch_and_close(&mut self, track: TrackId) {
+        let before = self.closed(track);
+        cycle_with(
+            &mut self.conductor,
+            &self.scheduler,
+            &mut NoServices,
+            Nanos(self.now),
+        );
+        assert_eq!(self.conductor.in_flight(), 1, "the step left");
+        let closed = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            self.closed(track) > before
+        });
+        assert!(closed, "the step never ended");
+    }
+
     /// Queues `name` with `args` for the next boundary of `track`.
     fn queue(&mut self, track: TrackId, name: &str, args: &str) -> t3dd_command::InvocationId {
         let request = CallRequest {
@@ -365,6 +414,38 @@ impl Bench {
             Some(sim) => sim.state,
             None => panic!("no track {track}"),
         }
+    }
+
+    /// Writes `value` in the level of `track`, at home.
+    fn set_level(&mut self, track: TrackId, value: u64) {
+        match self.world(track).resource_mut::<FeedLevel>() {
+            Ok(mut level) => level.value = value,
+            Err(error) => panic!("the level: {error}"),
+        }
+    }
+
+    /// The one system the scheduler holds suspended after a panic.
+    fn suspended(&self) -> SuspendedSystem {
+        match self.scheduler.suspended_systems().as_slice() {
+            [system] => *system,
+            systems => panic!("one system is suspended: {systems:?}"),
+        }
+    }
+
+    /// Resumes the one system suspended, as `task.system.resume` does, from out of the track.
+    fn resume(&self) {
+        let system = self.suspended();
+        if let Err(error) = self.scheduler.resume_system(system.slot, system.node) {
+            panic!("the system is resumed: {error}");
+        }
+    }
+
+    /// `track` stays awake and plays every step.
+    fn plays_every_step(&mut self, track: TrackId) {
+        let played = self.conductor.track_steps(track).unwrap_or(0);
+        self.play(LONG_AFTER);
+        assert_eq!(self.state(track), TrackState::Awake);
+        assert_eq!(self.conductor.track_steps(track), Some(played + LONG_AFTER));
     }
 
     /// `track` sleeps with nothing to wake it, and plays no step however long.
@@ -919,10 +1000,7 @@ fn a_system_suspended_after_a_panic_is_not_resumed_by_a_switch() {
         let mut bench = Bench::new();
         let track = bench.track("systems.suspended");
         bench.play(1);
-        match bench.world(track).resource_mut::<FeedLevel>() {
-            Ok(mut level) => level.value = PANIC_LEVEL,
-            Err(error) => panic!("the level: {error}"),
-        }
+        bench.set_level(track, PANIC_LEVEL);
         bench.play(1);
         assert_eq!(bench.row(track, "switches.stumble").state, "suspended");
         assert_eq!(bench.switch(track, "switches.stumble", false).state, "off");
@@ -930,6 +1008,106 @@ fn a_system_suspended_after_a_panic_is_not_resumed_by_a_switch() {
         let on = bench.switch(track, "switches.stumble", true);
         assert_eq!((on.state.as_str(), on.changed), ("suspended", true));
         assert_eq!(bench.row(track, "switches.feed").state, "on");
+    });
+}
+
+/// A system suspended after a panic keeps nothing awake; resumed, with no call on its track, it
+/// wakes the track and keeps it awake again. Faults caught: the sleep that never reads the
+/// suspensions, and the resume that leaves its track asleep.
+#[test]
+fn a_system_suspended_never_keeps_its_track_awake() {
+    within(|| {
+        let mut bench = Bench::of([&STAGGER].map(StepSystem::core).into());
+        let track = bench.track("systems.suspended_sleep");
+        bench.play(WATCHED);
+        assert_eq!(bench.state(track), TrackState::Awake);
+        bench.set_level(track, PANIC_LEVEL);
+        bench.sleeps_for_good(track);
+        assert_eq!(bench.suspended().name, "switches.stagger");
+        bench.set_level(track, 0);
+        bench.resume();
+        bench.plays_every_step(track);
+        // Suspended again, then switched off and on: still suspended, it keeps nothing awake.
+        bench.set_level(track, PANIC_LEVEL);
+        bench.play(1);
+        bench.switch(track, "switches.stagger", false);
+        bench.sleeps_for_good(track);
+        assert_eq!(
+            bench.switch(track, "switches.stagger", true).state,
+            "suspended"
+        );
+        bench.sleeps_for_good(track);
+        // Resumed while it is off: its track wakes to look, and sleeps again.
+        bench.switch(track, "switches.stagger", false);
+        bench.set_level(track, 0);
+        bench.resume();
+        bench.sleeps_for_good(track);
+        bench.switch(track, "switches.stagger", true);
+        bench.plays_every_step(track);
+    });
+}
+
+/// A resume that comes once node 10 decided the sleep of its track, before the conductor takes the
+/// lot back: the track plays the step it owes. The level still panics, so each step suspends the
+/// system again and writes nothing. Fault caught: what is suspended read again when the lot is
+/// back, which loses the resume.
+#[test]
+fn a_resume_that_crosses_the_decision_to_sleep_is_not_lost() {
+    within(|| {
+        let mut bench = Bench::of([&STAGGER].map(StepSystem::core).into());
+        let track = bench.track("systems.suspended_crossed");
+        bench.play(1);
+        bench.set_level(track, PANIC_LEVEL);
+        bench.sleeps_for_good(track);
+        let played = bench.conductor.track_steps(track).unwrap_or(0);
+        bench.resume();
+        bench.launch_and_close(track);
+        bench.resume();
+        bench.sleeps_for_good(track);
+        assert_eq!(bench.conductor.track_steps(track), Some(played + 2));
+        assert_eq!(bench.suspended().name, "switches.stagger");
+    });
+}
+
+/// The deadline of a system suspended wakes nothing, nor keeps the track awake once its step has
+/// passed; resumed, the system is called back at once, then at its deadlines.
+#[test]
+fn the_deadline_of_a_system_suspended_wakes_nothing() {
+    within(|| {
+        let mut bench = Bench::of([&TOLL].map(StepSystem::core).into());
+        let track = bench.track("systems.suspended_deadline");
+        bench.play(LONG_AFTER);
+        let rung = bench.rung(track);
+        assert!(rung > 1, "called back {rung} times");
+        bench.set_level(track, PANIC_LEVEL);
+        bench.play(2 * u64::from(RING_AFTER));
+        assert_eq!(bench.suspended().name, "switches.toll");
+        let rung = bench.rung(track);
+        bench.sleeps_for_good(track);
+        bench.set_level(track, 0);
+        bench.resume();
+        bench.play(1);
+        assert_eq!(bench.rung(track), rung + 1, "due at once");
+        bench.play(u64::from(RING_AFTER));
+        assert_eq!(bench.rung(track), rung + 2, "then at its next deadline");
+    });
+}
+
+/// A graph compiled again runs the system suspended in the one before: it wakes its track, asleep
+/// since, and keeps it awake.
+#[test]
+fn a_new_graph_wakes_the_track_of_a_system_suspended() {
+    within(|| {
+        let mut bench = Bench::of([&STAGGER].map(StepSystem::core).into());
+        let track = bench.track("systems.suspended_again");
+        bench.play(1);
+        bench.set_level(track, PANIC_LEVEL);
+        bench.sleeps_for_good(track);
+        bench.set_level(track, 0);
+        bench.compile_again(track);
+        // The lot of service that installs the graph.
+        bench.play(WATCHED);
+        bench.plays_every_step(track);
     });
 }
 
