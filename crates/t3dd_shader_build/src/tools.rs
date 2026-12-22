@@ -26,7 +26,7 @@ pub(crate) enum Tool {
 }
 
 impl Tool {
-    /// Every tool.
+    /// Fixed (structure): every tool.
     pub(crate) const ALL: [Self; 4] = [Self::Slangc, Self::SpirvVal, Self::SpirvCross, Self::Metal];
 
     /// Its program in the path of the system.

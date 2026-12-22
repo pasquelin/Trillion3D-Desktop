@@ -28,6 +28,9 @@ struct Way {
     values: Vec<Vec<f32>>,
 }
 
+/// Fixed (math): the nanoseconds of a second.
+const NANOS_PER_SECOND: f64 = 1e9;
+
 /// The largest gap between two series of values: relative above one, as it is under one; `None`
 /// when a value is not a number, or when they are not as many.
 fn largest_gap(one: &[f32], other: &[f32]) -> Option<f32> {
@@ -127,13 +130,13 @@ pub fn run(reader: &ParamsReader<'_>) -> Result<Value, String> {
             };
             let time = card.compute(pipeline, push, elements, dispatches)?;
             if round >= warmup {
-                way.times[case].push(time.as_secs_f64() * 1e9 / f64::from(dispatches));
+                way.times[case].push(time.as_secs_f64() * NANOS_PER_SECOND / f64::from(dispatches));
             }
         }
         // One group filled: what a submission costs whatever it computes.
         let time = card.compute(fill, [GROUP, 0, target.rank, 0, 0, 0], GROUP, 1)?;
         if round >= warmup {
-            empty.push(time.as_secs_f64() * 1e9);
+            empty.push(time.as_secs_f64() * NANOS_PER_SECOND);
         }
     }
 

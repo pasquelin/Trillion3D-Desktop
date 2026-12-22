@@ -21,6 +21,9 @@ use crate::BuildError;
 use crate::codes::{BUDGET_EXCEEDED, MANIFEST_INVALID};
 use crate::manifest::{AxisDecl, Manifest, RecipeSource};
 
+/// Fixed (math): the values of an axis at the least, those of a yes or no.
+pub(crate) const LEAST_VALUES: u32 = 2;
+
 /// Fixed (format): the name of the axis the build adds to a recipe that has a variant with
 /// branches beside specialized ones.
 pub const BRANCHING_AXIS: &str = "with_branches";
@@ -101,7 +104,7 @@ pub fn pipeline_count(axes: &[AxisDecl]) -> u64 {
 pub fn plan(recipe: &RecipeSource, shown: &str) -> Result<RecipePlan, BuildError> {
     let branching_axis = has_branching(&recipe.axes).then(|| AxisDecl {
         name: BRANCHING_AXIS.to_owned(),
-        values: 2,
+        values: LEAST_VALUES,
         kind: AxisKindRecord::Program,
         changes_interface: false,
     });

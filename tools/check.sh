@@ -697,7 +697,7 @@ sealed_for_steps() {
 # listed with `--ignored`, then their run, one at a time, under the validation of Metal
 # (`MTL_DEBUG_LAYER=1`), which must say "N passed" and no line `skipped:`. N is never written
 # here: a lot that adds a sealed test does not touch this script.
-# Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple
+# Off Apple's systems nothing runs, and the step says so and passes. On a host of Apple
 # where the seal found no `slangc`, nothing runs, and the step says so and passes: it never claims
 # that the tests ran (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6).
 sealed_draw() {
@@ -705,6 +705,11 @@ sealed_draw() {
     if [ "$seal_skipped" = no_slangc ]; then
         printf '%s %s\n' 'sealed-draw: not run, slangc is missing on this Apple host' \
             '(install it, or set dev.test_shaders.slangc)'
+        return 0
+    fi
+    # Metal has no realization off Apple's systems, and the seal compiled nothing for these tests.
+    if [ "$seal_skipped" = not_apple ]; then
+        printf '%s\n' "sealed-draw: not run, this host is not one of Apple's"
         return 0
     fi
     for crate in $sealed_crates; do

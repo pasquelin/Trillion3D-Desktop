@@ -195,13 +195,8 @@ targets = { colors = ["bgra8_unorm"] }
 reorder them; `precise` keeps each operation as it is written.
 
 A source declares its block of pushed data, then includes the module of the engine, which holds every
-binding: a source never writes one.
-
-```hlsl
-struct CoverPush { uint texture; uint sampler; uint2 size; };
-#define T3DD_PUSH_BLOCK CoverPush
-#include "t3dd_binding.slang"
-```
+binding: a source never writes one. It writes the structure of its block (its indices, then its
+sizes), defines `T3DD_PUSH_BLOCK` as the name of that structure, then includes `t3dd_binding.slang`.
 
 The module gives `push`, `read_element`, `write_element`, `sample_texture`, `read_texel`,
 `read_uint_texel` (integers), `read_depth_texel` (a depth target), `write_texel` (from a

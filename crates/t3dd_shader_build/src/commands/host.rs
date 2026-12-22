@@ -114,7 +114,7 @@ pub(super) struct Blocked {
     pub(super) why: String,
 }
 
-/// The APIs a build of this repository gives.
+/// Fixed (structure): the APIs a build of this repository gives.
 const APIS: [PackageApi; 3] = [
     PackageApi::Metal,
     PackageApi::Vulkan,

@@ -11,9 +11,11 @@ use crate::BuildError;
 use crate::closure::hash_text;
 use crate::codes::{BINDING_OUTSIDE_CONVENTION, COMPILE_FAILED, PUSH_BLOCK_SHAPE, STRUCTURE_SHAPE};
 
-/// Fixed (structure): the bindings of every shader: the resources, the samplers, the pushed data.
+/// Fixed (structure): the binding of the resources in every shader.
 const RESOURCES: u64 = 0;
+/// Fixed (structure): the binding of the samplers.
 const SAMPLERS: u64 = 1;
+/// Fixed (structure): the binding of the pushed data.
 const PUSHED: u64 = 2;
 
 /// Fixed (format): the bytes a block of pushed data is a multiple of.

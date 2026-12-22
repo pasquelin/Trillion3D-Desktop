@@ -741,7 +741,7 @@ fn read_axis(row: &Row<'_>) -> Result<AxisDecl, BuildError> {
         return Err(row.refuse(format!("the axis `{name}` is the one the build adds")));
     }
     let values = row.whole("values", 0_u32)?;
-    if values < 2 {
+    if values < crate::variants::LEAST_VALUES {
         return Err(row.refuse(format!("the axis `{name}` has two values at least")));
     }
     let changes_interface = row.flag("changes_interface")?;

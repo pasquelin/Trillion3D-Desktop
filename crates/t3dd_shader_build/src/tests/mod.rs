@@ -1,5 +1,5 @@
 //! The ordinary tests of the build: the manifests, the counts and the keys without a compiler; the
-//! jobs with a compiler of the tests (`fake_compiler.sh`), which writes what it finds. What only the
+//! jobs with a compiler of the tests (`jobs::COMPILER`), which writes what it finds. What only the
 //! compilers of the machine can say is in `sealed_tests`.
 
 #[cfg(all(unix, feature = "signing"))]

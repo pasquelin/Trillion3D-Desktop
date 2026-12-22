@@ -12,42 +12,45 @@ pub const TRUST_KEY: &str = "T3DD_GPU_SHADER_TRUST_KEY";
 
 /// Setting default (bench.shader_chains.elements): the elements a computation writes, 2^18: a
 /// buffer of 4 MiB, past the caches nearest a core of the card.
-const DEFAULT_ELEMENTS: u64 = 1 << 18;
+pub const DEFAULT_ELEMENTS: u64 = 1 << 18;
 /// Setting bound (bench.shader_chains.elements): one group of threads at least.
-const LEAST_ELEMENTS: u64 = 64;
+pub const LEAST_ELEMENTS: u64 = 64;
 /// Setting bound (bench.shader_chains.elements): 2^22, 65536 groups of 64 threads.
-const MOST_ELEMENTS: u64 = 1 << 22;
+pub const MOST_ELEMENTS: u64 = 1 << 22;
 /// Setting default (bench.shader_chains.rounds): the turns of the loops of `alu` and `memory`,
 /// 64: the count the bench without the card reads the instructions of.
-const DEFAULT_ROUNDS: u64 = 64;
+pub const DEFAULT_ROUNDS: u64 = 64;
 /// Setting default (bench.shader_chains.lights): the lights a material reads, 32.
-const DEFAULT_LIGHTS: u64 = 32;
+pub const DEFAULT_LIGHTS: u64 = 32;
 /// Setting default (bench.shader_chains.dispatches): the computations of a sample, 16: enough for
 /// the cost of a submission to weigh little; the result gives that cost beside.
-const DEFAULT_DISPATCHES: u64 = 16;
-/// Setting bound (bench.shader_chains.rounds, lights, dispatches): 4096, past which one sample
-/// lasts seconds.
-const MOST_TURNS: u64 = 4096;
+pub const DEFAULT_DISPATCHES: u64 = 16;
+/// Setting bound (bench.shader_chains.rounds): 4096, past which one sample lasts seconds; that of
+/// the lights and of the computations too.
+pub const MOST_TURNS: u64 = 4096;
 /// Setting default (bench.shader_chains.samples): the samples kept, 101.
-const DEFAULT_SAMPLES: u64 = 101;
+pub const DEFAULT_SAMPLES: u64 = 101;
 /// Setting default (bench.shader_chains.samples): 3 in a trial.
-const TRIAL_SAMPLES: u64 = 3;
+pub const TRIAL_SAMPLES: u64 = 3;
 /// Setting default (bench.shader_chains.warmup): the rounds set aside, 10: the clock of the card
 /// rises during the first ones.
-const DEFAULT_WARMUP: u64 = 10;
+pub const DEFAULT_WARMUP: u64 = 10;
 /// Setting default (bench.shader_chains.warmup): 1 in a trial.
-const TRIAL_WARMUP: u64 = 1;
+pub const TRIAL_WARMUP: u64 = 1;
 /// Setting default (bench.shader_chains.wait_limit_ms): the most a wait lasts, two minutes, the
 /// deadline of a compiler of the engine.
-const DEFAULT_WAIT_LIMIT_MS: u64 = 120_000;
+pub const DEFAULT_WAIT_LIMIT_MS: u64 = 120_000;
 /// Setting default (bench.shader_chains.seed): the day the bench was written.
-const DEFAULT_SEED: u64 = 20_261_221;
+pub const DEFAULT_SEED: u64 = 20_261_221;
 /// Setting default (bench.shader_chains.gap_permille): the largest gap between the values of two
 /// ways, in thousandths, 10: the ways reckon in the fast mode, whose last bits differ and add up
 /// in a loop.
-const DEFAULT_GAP_PERMILLE: u64 = 10;
+pub const DEFAULT_GAP_PERMILLE: u64 = 10;
 /// Setting bound (bench.shader_chains.gap_permille): 1000, a gap as large as the value.
-const MOST_GAP_PERMILLE: u64 = 1000;
+pub const MOST_GAP_PERMILLE: u64 = 1000;
+
+/// Fixed (structure): the elements a light takes, its place and its colour.
+const ELEMENTS_PER_LIGHT: u64 = 2;
 
 /// The name of the setting of the gap, which the rule reads.
 pub const GAP_PERMILLE: &str = "gap_permille";
@@ -77,7 +80,7 @@ pub fn read(lookup: Lookup<'_>, trial: bool) -> Result<Value, Stop> {
         fields::ELEMENTS: elements,
         fields::ROUNDS: turns("T3DD_SHADER_CHAINS_ROUNDS", DEFAULT_ROUNDS)?,
         fields::LIGHTS: bounded_whole_setting(
-            "T3DD_SHADER_CHAINS_LIGHTS", DEFAULT_LIGHTS, 1, MOST_TURNS.min(elements / 2),
+            "T3DD_SHADER_CHAINS_LIGHTS", DEFAULT_LIGHTS, 1, MOST_TURNS.min(elements / ELEMENTS_PER_LIGHT),
         )?,
         fields::DISPATCHES: turns("T3DD_SHADER_CHAINS_DISPATCHES", DEFAULT_DISPATCHES)?,
         fields::SAMPLES: mode_setting(

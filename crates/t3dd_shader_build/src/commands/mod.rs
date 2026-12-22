@@ -35,6 +35,9 @@ use crate::job_cache::JobCache;
 use crate::request::{BuildGoal, BuildProfile, BuildProgress, BuildReport, BuildRequest};
 use crate::variants::{axis_costs, check_budgets, plan};
 
+/// Fixed (format): the whole of a job, in thousandths, as its progress is said.
+const WHOLE: u32 = 1_000;
+
 /// The sets of commands of the build, for the program that hosts it.
 #[cfg(feature = "signing")]
 pub const COMMAND_SETS: &[&t3dd_command::CommandSet] = &[&shader_build::SET, &key::shader_key::SET];
@@ -117,8 +120,8 @@ fn step(
     running.serving.progressed(counts);
     match progress {
         BuildProgress::Running { done, total } => {
-            let permille = u64::from(done) * 1_000 / u64::from(total.max(1));
-            ctx.progress(u32::try_from(permille).unwrap_or(1_000), 0);
+            let permille = u64::from(done) * u64::from(WHOLE) / u64::from(total.max(1));
+            ctx.progress(u32::try_from(permille).unwrap_or(WHOLE), 0);
             // An end that came since the reading above takes the job again at once.
             ctx.sleep();
             Ok(None)
