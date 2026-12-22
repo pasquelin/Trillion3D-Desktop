@@ -4784,25 +4784,25 @@ impl FrameConductor {
         track_lot(&mut entry.carrier)?.boundary.stop_due_or_wake()
     }
 
-    /// Sleeps until `deadline`: before, it asks every lot that comes back to wake it if one
-    /// in flight would change what it does before then, and looks at the port once more, so
-    /// that a lot that came back meanwhile is never missed. Without a worker of the frame while
-    /// a lot is in flight, or without a worker of the service, it first plays what has no worker
-    /// itself (`play_alone`) — unless a lot already came back, which the next cycle takes first
-    /// —, and sleeps only once nothing is left for it to play. Otherwise one read of the counts
-    /// of the workers. The work of the service a person waits for is never played here: the
-    /// waited workers of the service take it (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 51), and nothing
-    /// blocks an image.
+    /// Sleeps until `deadline`: before, it asks every lot that comes back to wake it if one in
+    /// flight would change what it does before then, and looks at the port once more, so that a lot
+    /// that came back meanwhile is never missed. Without a worker of the frame or without a worker
+    /// of the service, it first plays what has no worker itself (`play_alone`) — unless a lot
+    /// already came back, which the next cycle takes first —, and sleeps only once nothing is left
+    /// for it to play. Otherwise one read of the counts of the workers. The work of the service a
+    /// person waits for is never played here: the waited workers of the service take it
+    /// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`
+    /// amendment 51), and nothing blocks an image.
     ///
     /// Last, the facade is told the wait (`ServiceSource::before_wait`): what it wants by then —
     /// the events a task it played on this thread emitted, which woke nobody — ends the wait
     /// earlier, or, due already, skips it; told again once the wait ended (`after_wait`).
     ///
-    /// Without a worker of the service, it sleeps among the sleepers of the service: a task of the
-    /// service another thread posts, or a timer it arms, ends the wait, which lasts until the
-    /// deadline of the timers at most (`LoopPlayer::falls_asleep`). With one, its player, which has
-    /// nothing left to play, gives its place back once the frame has one too, and says its cache of
-    /// the graphs is clean otherwise.
+    /// It sleeps among the sleepers of each family without a worker (`LoopPlayer::falls_asleep`): a
+    /// task of that family another thread posts ends the wait, a lot in flight or not; without a
+    /// worker of the service, so does a timer it arms, and the wait lasts until the deadline of the
+    /// timers at most. With a worker in both, its player, which has nothing left to play, gives its
+    /// place back.
     ///
     /// # Errors
     ///
@@ -4818,7 +4818,7 @@ impl FrameConductor {
             port.set_wake_on_return(wanted);
         }
         let workers = scheduler.worker_counts();
-        if (self.in_flight > 0 && workers.frame == 0) || workers.service == 0 {
+        if workers.frame == 0 || workers.service == 0 {
             if self.ports().any(FrameCompletionPort::has_returned) {
                 self.status.tally.sleeps_skipped += 1;
                 return Ok(());
@@ -4828,8 +4828,6 @@ impl FrameConductor {
                 self.status.tally.sleeps_skipped += 1;
                 return Ok(());
             }
-        } else if workers.frame == 0 {
-            self.player.rest();
         } else {
             self.player.leave();
         }
@@ -4868,14 +4866,16 @@ impl FrameConductor {
             }
             until = earlier(until, facade_due);
         }
-        // Last, just before the wait: a task of the service posted from here on ends it.
+        // Last, just before the wait: a task of a family without a worker posted from here on ends
+        // it.
         let asleep = if matches!(self.attached.role(), AttachedRole::Participant(_)) {
             self.attached.falls_asleep(until)
         } else {
             self.player.falls_asleep(until)
         };
         let Some(asleep) = asleep else {
-            // Work of the service came since it played: the next cycle comes first, then it plays.
+            // Work without a worker came since it played: the next cycle comes first, then it
+            // plays.
             services.after_wait();
             self.status.tally.sleeps_skipped += 1;
             return Ok(());
@@ -4891,20 +4891,21 @@ impl FrameConductor {
     }
 
     /// Plays on the conductor's own thread what has no worker (§3.5 amendment 34): the lots in
-    /// flight while the frame has none (`task.frame_workers` at 0), the tasks of the service
-    /// between two images while the service has none (`task.service_workers` at 0, "the service
-    /// passes on the caller between two images"). It takes the tasks as a participant — the bands
-    /// of the image, and every band without a worker of the service — by slices of at most
-    /// `frame.wait.play_slice_us`, until none is left, or until `until`, the instant it would wake
-    /// at, so that the next cycle is never later than its sleep would make it: after each slice it
-    /// reads its clock again, and a task that ran past `until` ends the play before another slice.
-    /// Between two slices it looks at its ports and at the stop: a lot that came back, or a stop
-    /// asked, ends the play, even while tasks keep coming. Without `until`, one slice: its budget
-    /// is always bounded. A conductor attached as a participant plays on its own attachment;
-    /// otherwise its thread attaches once more as its player, on the place the scheduler keeps for
-    /// it, the first time, off the frame, and keeps it until a panic not taken up, or until each
-    /// family has a worker (`sleep`). Whether work is left: its budget was spent, or a lot came
-    /// back, or the stop was asked, before none was.
+    /// flight and the tasks of a frame another thread posts while the frame has none
+    /// (`task.frame_workers` at 0), the tasks of the service between two images while the service
+    /// has none (`task.service_workers` at 0, "the service passes on the caller between two
+    /// images"). It takes the tasks as a participant — the bands of the image, and every band
+    /// without a worker of the service — by slices of at most `frame.wait.play_slice_us`, until
+    /// none is left, or until `until`, the instant it would wake at, so that the next cycle is
+    /// never later than its sleep would make it: after each slice it reads its clock again, and a
+    /// task that ran past `until` ends the play before another slice. Between two slices it looks
+    /// at its ports and at the stop: a lot that came back, or a stop asked, ends the play, even
+    /// while tasks keep coming. Without `until`, one slice: its budget is always bounded. A
+    /// conductor attached as a participant plays on its own attachment; otherwise its thread
+    /// attaches once more as its player, on the place the scheduler keeps for it, the first time,
+    /// off the frame, and keeps it until a panic not taken up, or until each family has a worker
+    /// (`sleep`). Whether work is left: its budget was spent, or a lot came back, or the stop was
+    /// asked, before none was.
     ///
     /// # Errors
     ///
@@ -10222,15 +10223,16 @@ mod tests {
 
     /// What a loop told of its first sleep, `acted` played by another thread once it began: the
     /// deadline it was given, and what ended it. The loop is that of a conductor without a track,
-    /// on a scheduler of `service` workers of service and none of the frame; it is stopped once
-    /// it sleeps again.
+    /// on a scheduler of `workers` of the frame and of service; it is stopped once it sleeps again.
     fn first_sleep_while(
-        service: u32,
+        workers: (u32, u32),
         before: impl FnOnce(&Scheduler),
         acted: impl FnOnce(&Scheduler) + Send,
     ) -> Outcome<(Option<Nanos>, WakeCause)> {
-        let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, service);
+        let mut config = t3dd_tasks::SchedulerConfig::for_tests(workers.0, workers.1);
         config.attached_participants_max = 0;
+        // The loop alone may play a task of a frame: a worker of service would take it first.
+        config.service_helps_frame = t3dd_tasks::Choice::Off;
         let (scheduler, attached, inner) = scheduler_of(&config)?;
         let (begun, sleeps) = std::sync::mpsc::channel();
         let (ended, ends) = std::sync::mpsc::channel();
@@ -10270,27 +10272,47 @@ mod tests {
         told.ok_or_else(|| "the loop never slept".into())
     }
 
-    /// A task of the service posted by another thread while the loop sleeps, without a worker of
-    /// service, wakes the loop, which plays it (`task.service_workers = 0`). Fault caught: the
-    /// loop asleep out of the sleepers of the service, which no post sees.
-    #[test]
-    fn a_task_of_service_posted_in_a_sleep_wakes_the_loop() -> Outcome {
+    /// What wakes the loop of a conductor on `workers` of the frame and of service, no lot in
+    /// flight, when another thread posts a task of `band` while it sleeps; the task is played
+    /// before the loop sleeps again.
+    fn wakes_for_a_task(workers: (u32, u32), band: Band) -> Outcome {
         let played = Arc::new(AtomicBool::new(false));
         let plays = Arc::clone(&played);
         let (_, cause) = first_sleep_while(
-            0,
+            workers,
             |_| {},
             move |scheduler| {
                 let task = Box::new(move |_: &t3dd_tasks::TaskContext<'_>| {
                     plays.store(true, Ordering::Release);
                 });
-                let posted =
-                    scheduler.spawn_boxed(Band::Service, t3dd_tasks::TaskTraits::default(), task);
+                let posted = scheduler.spawn_boxed(band, t3dd_tasks::TaskTraits::default(), task);
                 assert!(posted.is_ok(), "the task was refused");
             },
         )?;
         assert_eq!(cause, WakeCause::Woken, "the task waited for the next wake");
         assert!(played.load(Ordering::Acquire), "the task was never played");
+        Ok(())
+    }
+
+    /// A task of the service posted by another thread while the loop sleeps, without a worker of
+    /// service, wakes the loop, which plays it (`task.service_workers = 0`). Fault caught: the
+    /// loop asleep out of the sleepers of the service, which no post sees.
+    #[test]
+    fn a_task_of_service_posted_in_a_sleep_wakes_the_loop() -> Outcome {
+        wakes_for_a_task((0, 0), Band::Service)
+    }
+
+    /// The same for a task of a frame posted out of a lot, without a worker of the frame
+    /// (`task.frame_workers = 0`), whether the service has one or not: no lot in flight, the loop
+    /// plays it. Faults caught: the loop asleep out of the sleepers of the frame; the loop that
+    /// plays the work of the frame only beside a lot in flight.
+    #[test]
+    fn a_task_of_a_frame_posted_in_a_sleep_wakes_the_loop() -> Outcome {
+        for workers in [(0, 0), (0, 1)] {
+            for band in [Band::Urgent, Band::Frame] {
+                wakes_for_a_task(workers, band)?;
+            }
+        }
         Ok(())
     }
 
@@ -10319,7 +10341,7 @@ mod tests {
     fn the_loop_without_a_worker_of_service_sleeps_until_the_next_timer() -> Outcome {
         let due = AtomicU64::new(0);
         let (given, _) = first_sleep_while(
-            0,
+            (0, 0),
             |scheduler| {
                 let far = NanoDuration::from_duration(FAR);
                 let at = scheduler.clock().now().saturating_add(far);
@@ -10338,7 +10360,7 @@ mod tests {
     #[test]
     fn a_timer_armed_in_a_sleep_wakes_the_loop() -> Outcome {
         let (_, cause) = first_sleep_while(
-            0,
+            (0, 0),
             |_| {},
             |scheduler| arm_at(scheduler, scheduler.clock().now()),
         )?;
@@ -10356,7 +10378,7 @@ mod tests {
     #[test]
     fn the_workers_of_service_taken_away_in_a_sleep_wake_the_loop() -> Outcome {
         let (_, cause) = first_sleep_while(
-            1,
+            (0, 1),
             |_| {},
             |scheduler| {
                 let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
@@ -10372,13 +10394,13 @@ mod tests {
     /// Fixed (test): the sleeps of a conductor counted for their allocations.
     const COUNTED_SLEEPS: u64 = 100;
 
-    /// Its first sleeps made, a conductor allocates nothing to sleep: among the sleepers of the
-    /// service while it has no worker, a deadline of the timers read, and with workers of both
+    /// Its first sleeps made, a conductor allocates nothing to sleep: among the sleepers of
+    /// each family without a worker, a deadline of the timers read, and with workers of both
     /// families.
     #[test]
     fn the_sleep_of_a_conductor_allocates_nothing() -> Outcome {
-        for workers in [0, 1] {
-            let mut config = t3dd_tasks::SchedulerConfig::for_tests(workers, workers);
+        for workers in [(0, 0), (0, 1), (1, 1)] {
+            let mut config = t3dd_tasks::SchedulerConfig::for_tests(workers.0, workers.1);
             config.attached_participants_max = 0;
             let (scheduler, attached, waiter) = scheduler_of(&config)?;
             let mut conductor = FrameConductor::new(
@@ -10403,8 +10425,8 @@ mod tests {
             let mut after = 0;
             let counted =
                 t3dd_base::test_support::allocations_of!(|| after = sleeps(COUNTED_SLEEPS));
-            assert_eq!(after - before, COUNTED_SLEEPS, "with {workers} workers");
-            assert_eq!(counted, 0, "with {workers} workers");
+            assert_eq!(after - before, COUNTED_SLEEPS, "with {workers:?} workers");
+            assert_eq!(counted, 0, "with {workers:?} workers");
             conductor.close(&scheduler, &mut NoServices)?;
         }
         Ok(())

@@ -68,7 +68,7 @@ impl LoopPlayer {
     pub fn pump(&mut self, scheduler: &Scheduler, budget: NanoDuration) -> Result<PumpReport, TaskError>;
     pub fn pump_service(&mut self, scheduler: &Scheduler, budget: NanoDuration) -> Result<PumpReport, TaskError>; // the bands of the service too, whatever its workers
 }
-pub struct LoopSleep<'a>; // the loop among the sleepers of the service, held during its wait
+pub struct LoopSleep<'a>; // the loop among the sleepers of each family without a worker, held during its wait
 impl LoopSleep<'_> {
     pub const fn until(&self) -> Option<Nanos>; // the deadline of the timers bounds it
 }

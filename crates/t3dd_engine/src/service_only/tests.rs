@@ -1263,11 +1263,25 @@ static PLAYED_BY_THE_LOOP: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
 /// The task of the test ran.
 static THE_LOOP_PLAYED: AtomicBool = AtomicBool::new(false);
 
-/// Runs the loop of a host without a worker of service to its rest, then `acted` from another
+/// The project of the tests where the loop alone may play a task of a frame: a worker of service,
+/// which helps with the frame on a machine of one level, would play it first.
+const SERVICE_KEEPS_TO_ITSELF: [(&str, &str); 1] = [(
+    t3dd_settings::PROJECT_FILE,
+    "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_helps_frame\" = \"never\"\n",
+)];
+
+/// Runs the loop of a host without a worker of `family` to its rest, then `acted` from another
 /// thread once it sleeps: whether the task of the test (`PLAYED_BY_THE_LOOP`) ran before the bound
 /// of a test, past which the loop is woken by its mark so that the test ends.
-fn played_while_asleep(acted: impl FnOnce(&t3dd_tasks::Scheduler) + Send) -> bool {
-    let mut test = host(&["--set=task.service_workers=0"]);
+fn played_while_asleep(
+    family: t3dd_tasks::Family,
+    acted: impl FnOnce(&t3dd_tasks::Scheduler) + Send,
+) -> bool {
+    let without = match family {
+        t3dd_tasks::Family::Frame => "--set=task.frame_workers=0",
+        t3dd_tasks::Family::Service => "--set=task.service_workers=0",
+    };
+    let mut test = host_on_project(&SERVICE_KEEPS_TO_ITSELF, &[without]);
     let service_loop = test.host.service_loop();
     at_rest(service_loop);
     THE_LOOP_PLAYED.store(false, Ordering::SeqCst);
@@ -1293,20 +1307,27 @@ fn played_while_asleep(acted: impl FnOnce(&t3dd_tasks::Scheduler) + Send) -> boo
     })
 }
 
-/// A task of the service posted by another thread while the loop sleeps, without a worker of
-/// service, wakes the loop, which plays it (`task.service_workers = 0`). Fault caught: the loop
-/// asleep out of the sleepers of the service, which no post sees.
+/// A task of a family without a worker posted by another thread while the loop sleeps wakes the
+/// loop, which plays it (`task.frame_workers = 0`, `task.service_workers = 0`). Faults caught: the
+/// loop asleep out of the sleepers of that family, which no post sees; the loop that plays the work
+/// of the service alone.
 #[test]
-fn a_task_of_service_posted_in_a_sleep_wakes_the_loop() {
-    let played = played_while_asleep(|scheduler| {
-        let posted = scheduler.spawn_fixed(
-            &PLAYED_BY_THE_LOOP,
-            t3dd_tasks::TaskPayload::default(),
-            t3dd_tasks::Band::Service,
+fn a_task_without_a_worker_posted_in_a_sleep_wakes_the_loop() {
+    use t3dd_tasks::{Band, Family};
+    for (family, band) in [
+        (Family::Frame, Band::Frame),
+        (Family::Service, Band::Service),
+    ] {
+        let played = played_while_asleep(family, |scheduler| {
+            let payload = t3dd_tasks::TaskPayload::default();
+            let posted = scheduler.spawn_fixed(&PLAYED_BY_THE_LOOP, payload, band);
+            assert!(posted.is_ok(), "the task was refused");
+        });
+        assert!(
+            played,
+            "{band:?}: the task waited for the next wake of the loop"
         );
-        assert!(posted.is_ok(), "the task was refused");
-    });
-    assert!(played, "the task waited for the next wake of the loop");
+    }
 }
 
 /// Without a worker of service, nobody else keeps time: a timer armed by another thread while the
@@ -1315,7 +1336,7 @@ fn a_task_of_service_posted_in_a_sleep_wakes_the_loop() {
 fn a_timer_armed_in_a_sleep_is_fired_by_the_loop() {
     /// Due once the loop, woken by the arming, sleeps again.
     const DELAY: NanoDuration = NanoDuration::from_millis(50);
-    let played = played_while_asleep(|scheduler| {
+    let played = played_while_asleep(t3dd_tasks::Family::Service, |scheduler| {
         let armed = scheduler.arm_timer(t3dd_tasks::TimerSpec {
             name: "engine_test.timer",
             module: t3dd_base::ModuleName("engine_test"),
