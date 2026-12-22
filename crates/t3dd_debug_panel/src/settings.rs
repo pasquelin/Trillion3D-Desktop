@@ -1,7 +1,7 @@
 //! The settings `debug_panel.*`.
 
 use t3dd_reflect::Reflect;
-use t3dd_settings::Settings;
+use t3dd_settings::{SettingList, Settings};
 
 /// The settings of the panel, each in force at the next point of service of the module.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -42,4 +42,33 @@ pub struct DebugPanelSettings {
               origin = "reasoning: letters of fourteen points, read at arm's length on a dense screen",
               sources = "project, user, session", writer = author)]
     pub dot_px: u32,
+
+    /// The dots between the panel and the top left corner of its window.
+    #[reflect(range(0..=100), unit = "count(dots)")]
+    #[setting(default = 6, machine = none,
+              origin = "reasoning: near the height of a letter, so that the panel reads apart from the edge",
+              sources = "project, user, session", writer = author)]
+    pub margin_dots: u32,
+
+    /// The ground of the panel: its red, its green and its blue, as the screen takes them.
+    #[reflect(range(0.0..=1.0), unit = "ratio", length(3..=3))]
+    #[setting(default = SettingList::of(&[0.055, 0.063, 0.078]), machine = none,
+              origin = "reasoning: near black, so that light letters read over any image",
+              sources = "project, user, session", writer = author)]
+    pub ground_color: SettingList<f64>,
+
+    /// The figures: their red, their green and their blue, as the screen takes them.
+    #[reflect(range(0.0..=1.0), unit = "ratio", length(3..=3))]
+    #[setting(default = SettingList::of(&[0.94, 0.957, 0.973]), machine = none,
+              origin = "reasoning: near white, the highest contrast with the ground",
+              sources = "project, user, session", writer = author)]
+    pub figure_color: SettingList<f64>,
+
+    /// The names of the lines and the note: their red, their green and their blue, as the screen
+    /// takes them.
+    #[reflect(range(0.0..=1.0), unit = "ratio", length(3..=3))]
+    #[setting(default = SettingList::of(&[0.588, 0.659, 0.729]), machine = none,
+              origin = "reasoning: under the figures, which stand out, and over the contrast of 4.5 that WCAG 2.2 asks of a text",
+              sources = "project, user, session", writer = author)]
+    pub name_color: SettingList<f64>,
 }

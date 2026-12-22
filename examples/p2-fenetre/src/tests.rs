@@ -628,17 +628,17 @@ static WITH_THE_PANEL: [&PresentModule; 8] = [
 /// The script of the panel: there without a word, hidden by its command, shown again.
 #[cfg(feature = "t3dd-development")]
 static THE_PANEL: [Step; 7] = [
-    Step::Passes { count: 2 },
+    Step::Passes { count: 3 },
     Step::Measured { windows: 1 },
     Step::Call("debug_panel.visibility.set", r#"{"visible":false}"#),
     Step::Passes { count: 1 },
     Step::Measured { windows: 0 },
     Step::Call("debug_panel.visibility.set", "{}"),
-    Step::Passes { count: 2 },
+    Step::Passes { count: 3 },
 ];
 
 /// The panel of measures is over the window as it opens, no setting and no command given; its
-/// command hides it, its pass gone from the graph and nothing measured any more, then shows it
+/// command hides it, its two passes gone from the graph and nothing measured any more, then shows it
 /// again.
 #[cfg(feature = "t3dd-development")]
 #[test]
@@ -657,7 +657,7 @@ fn the_panel_of_measures_shows_without_a_word_and_hides_by_its_command() {
     let graph = &seen.graphs[0];
     // The last pass: over everything else.
     assert_eq!(
-        graph["result"]["passes"][1]["name"], "debug_panel",
+        graph["result"]["passes"][2]["name"], "debug_panel",
         "{graph}"
     );
     let shown = &seen.measured[0]["result"];

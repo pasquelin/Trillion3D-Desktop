@@ -13,6 +13,10 @@ use std::collections::VecDeque;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_present::ImageEvent;
 
+/// Fixed (structure): the images handed over in a row, none of them told as shown, past which the
+/// system tells no instant any more. More than are ever in flight between the two.
+const UNTOLD_MOST: u32 = 16;
+
 /// What a meter follows of the settings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct MeterRules {
@@ -68,18 +72,19 @@ impl Suite {
         let rested = self.rested.len() < waiting;
         if let Some(last) = self.last {
             let gap = at.0.saturating_sub(last.0);
+            // An image alone after a rest measures nothing: the last figures stay.
             if !(rested && gap > rules.rest_gap.0) {
                 self.gaps.push_back((at, gap));
+                while self
+                    .gaps
+                    .front()
+                    .is_some_and(|(ended, _)| out_of(*ended, at, rules))
+                {
+                    self.gaps.pop_front();
+                }
             }
         }
         self.last = Some(at);
-        while self
-            .gaps
-            .front()
-            .is_some_and(|(ended, _)| out_of(*ended, at, rules))
-        {
-            self.gaps.pop_front();
-        }
     }
 
     /// Forgets the last image: the next time would not be one between two images that follow.
@@ -95,6 +100,8 @@ impl Suite {
 pub(crate) struct Meter {
     shown: Suite,
     presented: Suite,
+    /// The images handed over since the system last told an instant.
+    untold: u32,
     works: VecDeque<Work>,
 }
 
@@ -128,18 +135,17 @@ impl Meter {
             }
             ImageEvent::Presented { image, at } => {
                 self.presented.take(image, at, rules);
-                // The system tells no instant any more: what it told is of another movement.
-                if self
-                    .shown
-                    .last
-                    .is_some_and(|shown| out_of(shown, at, rules))
-                {
-                    self.shown.last = None;
-                    self.shown.gaps.clear();
+                self.untold = self.untold.saturating_add(1);
+                // The system tells no instant any more, or never did: what it told is of another
+                // movement. A count, not a time: after a freeze, the image that ends it is handed
+                // over before it is told.
+                if self.untold > UNTOLD_MOST {
+                    self.shown = Suite::default();
                 }
                 true
             }
             ImageEvent::Shown { image, at } => {
+                self.untold = 0;
                 self.shown.take(image, at, rules);
                 true
             }
@@ -247,7 +253,11 @@ mod tests {
         let mut rested = meter(&[0, 10, 20]);
         rested.take(ImageEvent::AfterRest { image: 3 }, RULES);
         show(&mut rested, 3, 3_020);
-        assert_eq!(rested.rates().fps, None, "one image since the rest");
+        assert_eq!(
+            rested.rates().worst_ns,
+            Some(10 * MS),
+            "one image since the rest: the figures of before it"
+        );
         show(&mut rested, 4, 3_030);
         assert_eq!(rested.rates().worst_ns, Some(10 * MS));
 
@@ -280,7 +290,7 @@ mod tests {
         let mut meter = meter(&[0, 10]);
         meter.take(ImageEvent::AfterRest { image: 2 }, RULES);
         show(&mut meter, 3, 5_000);
-        assert_eq!(meter.rates().fps, None);
+        assert_eq!(meter.rates().worst_ns, Some(10 * MS));
     }
 
     /// Nothing measured is absent, never zero; so is the time of a card that says none.
@@ -332,6 +342,36 @@ mod tests {
             hand(&mut meter, 5 + image, 1_100 + image * 30);
         }
         assert_eq!(meter.rates().mean_ns, Some(30 * MS));
+    }
+
+    /// The image that ends a freeze is handed over before the system tells it showed: the freeze is
+    /// still the worst image.
+    #[test]
+    fn a_freeze_longer_than_the_window_is_told() {
+        let mut meter = meter(&[0, 10, 20]);
+        for (image, at) in [(3, 3_020), (4, 3_030)] {
+            let handed = ImageEvent::Presented {
+                image: u64::try_from(image).unwrap_or(0),
+                at: Nanos(at * MS),
+            };
+            meter.take(handed, RULES);
+            show(&mut meter, image, at);
+        }
+        assert!(meter.rates().by_display);
+        assert_eq!(meter.rates().worst_ns, Some(3_000 * MS));
+    }
+
+    /// The rests of a window whose system tells no instant are not kept for ever.
+    #[test]
+    fn the_rests_never_told_are_let_go() {
+        let mut meter = Meter::default();
+        for image in 0..1_000 {
+            let at = Nanos(image * 500 * MS);
+            meter.take(ImageEvent::AfterRest { image }, RULES);
+            meter.take(ImageEvent::Presented { image, at }, RULES);
+        }
+        let kept = meter.shown.rested.len() + meter.presented.rested.len();
+        assert_eq!(kept, 0);
     }
 
     /// Notes missed cut the suite of the images.

@@ -1,10 +1,10 @@
 //! The letters of the panel: a font of 5 by 7 dots drawn for it, capitals, digits and a few signs.
 //! The one text the engine draws is that of the editor, through its interface: a game has none. This panel works without a shader, without a file and without the text of the editor.
 
-/// Fixed (format): the rows of dots of a letter.
-const LETTER_ROWS: usize = 7;
 /// Fixed (format): the dots of a letter, across and down.
 pub(crate) const LETTER_DOTS: [u32; 2] = [5, 7];
+/// Fixed (format): the rows of dots of a letter.
+const LETTER_ROWS: usize = LETTER_DOTS[1] as usize;
 
 /// Fixed (format): the rows of a letter, a byte each.
 type Rows = [u8; LETTER_ROWS];

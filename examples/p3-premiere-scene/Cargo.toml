@@ -21,9 +21,9 @@ path = "src/scene.rs"
 t3dd_alloc = { path = "../../crates/t3dd_alloc" }
 t3dd_base = { path = "../../crates/t3dd_base" }
 t3dd_command = { path = "../../crates/t3dd_command" }
-# The entities of the scene, their placements, the systems of the camera.
 # The panel of measures, in a build for development alone.
 t3dd_debug_panel = { path = "../../crates/t3dd_debug_panel", optional = true }
+# The entities of the scene, their placements, the systems of the camera.
 t3dd_ecs = { path = "../../crates/t3dd_ecs" }
 t3dd_engine = { path = "../../crates/t3dd_engine" }
 # The clock of the steps, which the camera turns by.

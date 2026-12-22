@@ -157,7 +157,7 @@ moins. Il ne va pas dans `present`, qu'un jeu livré garde. Marque par défaut `
 
 | Ligne | Sens | Source |
 |-------|------|--------|
-| `FPS` | images montrées par seconde, sur `debug_panel.window_ms` ; puis la cadence de l'écran ; `SCREEN` quand les images la suivent (3 % près) : l'écran limite, pas le moteur | heures d'affichage de la surface (`presented_times`) ; à défaut, heures de remise des images au système |
+| `FPS` | images montrées par seconde, sur `debug_panel.window_ms` ; puis la cadence de l'écran ; `SCREEN` quand les images la suivent (3 % près) : l'écran limite, pas le moteur ; sans écran qui dit sa cadence, celle-ci est absente | heures d'affichage de la surface (`presented_times`) ; à défaut, heures de remise des images au système |
 | `FRAME` | temps moyen entre deux images montrées | idem |
 | `WORST` | temps le plus long entre deux images montrées | idem |
 | `CPU` | temps moyen d'une image, de son départ à son retour dans la boucle ; ce n'est pas la charge du processeur | `ImageReport` |
@@ -191,14 +191,16 @@ Essai `images_without_a_display_time_give_a_rate`.
 **Le repos.** Une fenêtre sans nouveauté ne dessine pas. Le temps qui la sépare de l'image suivante n'est pas une lenteur. Il sort
 du calcul si deux conditions tiennent : la boucle a refusé une image faute de nouveauté (ou la fenêtre était cachée), et ce temps
 passe `debug_panel.rest_gap_ms`. Sans refus, il compte, même long : c'est un vrai blocage. Au repos, le panneau garde ses derniers
-chiffres et ne demande aucune image, pas même pour le dire. L'aide le dit. Avant tout mouvement, la dernière ligne
-dit pourquoi il n'y a pas de cadence : `NO IMAGE DRAWN: NOTHING MOVES`. Elle s'efface dès qu'il y en a une.
+chiffres et ne demande aucune image, pas même pour le dire. Une image isolée après un repos ne les change pas : elle ne donne
+aucun temps. L'aide le dit. Avant la première cadence, la dernière ligne dit ce qu'elle attend : `FPS: MEASURED IN MOVEMENT`.
+C'est vrai d'une fenêtre immobile et d'une fenêtre qui vient de s'ouvrir. Elle s'efface à la première cadence.
 
 **Le coût.** Le fil `t3dd-debug-panel` fait hors de l'image la mémoire lue au système, le calcul et l'écriture des lettres.
 L'image paie la copie d'un petit tampon de la carte vers la fenêtre, sans shader. Après chaque nouveau chiffre, quelques images
 y envoient d'abord les pixels, par leur propre région de l'anneau d'envoi : une image perdue n'a rien envoyé, donc l'envoi se
-refait jusqu'à une image présentée. Au repos, le fil dort sans délai ; l'heure de l'image suivante le réveille. Le panneau demande
-une image quand il apparaît et quand la sortie est refaite, jamais pour un chiffre. Caché : ni fil, ni passe, ni tampon, ni note.
+refait jusqu'à une image présentée. Si la région n'a plus de place, l'image part sans les pixels neufs, jamais perdue : le fil les
+donne de nouveau à la mise à jour suivante, et l'anneau grandit. Au repos, le fil dort sans délai ; l'heure de l'image suivante le réveille. Le panneau demande
+une image quand il apparaît, quand la sortie est refaite et après un envoi refusé, jamais pour un chiffre. Caché : ni fil, ni passe, ni tampon, ni note.
 
 **Le fil ne soumet rien à la carte.** Il l'a fait d'abord, sur la file principale. Mesuré le 2026-12-22 sur une machine chargée :
 le système interrompait ce fil au milieu de son envoi, et la file restait tenue de 6 à 80 ms. Trois présentations de suite

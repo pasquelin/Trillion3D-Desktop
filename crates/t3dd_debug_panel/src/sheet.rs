@@ -3,12 +3,13 @@
 //! itself, through its own region of the upload ring: a submission of the thread on the main queue,
 //! interrupted by the system half way, would hold back every image behind it.
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwapOption;
 use t3dd_gpu::{
-    BufferDesc, BufferId, BufferUsage, DeviceObject, EXTENT_AXES, GpuDevice, GpuError, MemoryKind,
-    TextureFormat,
+    BufferDesc, BufferId, BufferUsage, DeviceObject, EXTENT_AXES, GpuDevice, GpuError,
+    GpuFlightSettings, MemoryKind, TextureFormat,
 };
 use t3dd_present::{OutputCounters, OutputShared};
 use t3dd_render_graph::VersionCell;
@@ -20,10 +21,13 @@ pub(crate) const ACCOUNT: &str = "debug_panel.pictures";
 /// Fixed (format): the name of their buffers.
 const SHEET_NAME: &str = "debug_panel.picture";
 
-/// Fixed (structure): the most images in flight at once, the bound of
+/// Fixed (structure): the most images in flight at once, the highest
 /// `gpu.images_in_flight_capacity`: past as many images out since a picture came, one of them at
 /// least sent it.
-const IN_FLIGHT_MOST: u64 = 4;
+const IN_FLIGHT_MOST: u64 = *GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_RANGE.end() as u64;
+
+/// Fixed (structure): the fewest rows whose bytes hold the step from a row to the next.
+const STEP_ROWS: u32 = 2;
 
 /// How the texels of a panel lie, in the memory of the thread and in the buffer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -43,7 +47,7 @@ impl Layout {
     ) -> Option<Self> {
         // The step of a row is what one row more takes.
         let of = |rows| device.texels_upload_bytes([extent[0], rows], format);
-        let row_bytes = u32::try_from(of(2)?.checked_sub(of(1)?)?).ok()?;
+        let row_bytes = u32::try_from(of(STEP_ROWS)?.checked_sub(of(1)?)?).ok()?;
         Some(Self {
             extent,
             format,
@@ -71,6 +75,10 @@ pub(crate) struct Slot {
     now: ArcSwapOption<Picture>,
     /// Says to the graph that the content of the buffer changes.
     pub(crate) version: VersionCell,
+    /// Whether an image sent a picture: before it, the buffer holds none.
+    sent: AtomicBool,
+    /// Whether the upload ring had no room for a picture since the thread last looked.
+    refused: AtomicBool,
 }
 
 impl Slot {
@@ -78,12 +86,34 @@ impl Slot {
         Self {
             now: ArcSwapOption::empty(),
             version: VersionCell::new(),
+            sent: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
         }
     }
 
     /// Whether a picture came.
     pub(crate) fn filled(&self) -> bool {
         self.now.load().is_some()
+    }
+
+    /// Whether an image sent a picture into the buffer.
+    pub(crate) fn sent(&self) -> bool {
+        self.sent.load(Ordering::Relaxed)
+    }
+
+    /// Notes that an image sends the picture.
+    pub(crate) fn note_sent(&self) {
+        self.sent.store(true, Ordering::Relaxed);
+    }
+
+    /// Notes that the upload ring had no room for the picture.
+    pub(crate) fn note_refused(&self) {
+        self.refused.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the ring had no room for a picture since the last look.
+    pub(crate) fn take_refused(&self) -> bool {
+        self.refused.swap(false, Ordering::Relaxed)
     }
 
     /// Whether the buffer may not hold the picture yet, `presented` images out of the window: an

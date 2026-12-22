@@ -21,10 +21,10 @@ use t3dd_tasks::DedicatedContext;
 
 use crate::lines::{Figures, lines_of};
 use crate::meter::{Meter, MeterRules};
-use crate::picture::texels_of;
+use crate::picture::{Colours, texels_of};
 use crate::sheet::{Layout, Replaced, Slot};
 
-/// The panel of one window: where its picture goes, and how large its dots are.
+/// The panel of one window.
 #[derive(Debug)]
 pub(crate) struct Target {
     pub(crate) shared: Arc<OutputShared>,
@@ -34,8 +34,16 @@ pub(crate) struct Target {
     pub(crate) buffer: BufferId,
     /// How its texels lie.
     pub(crate) layout: Layout,
-    /// The side of a dot, in pixels of the window.
+    pub(crate) place: Place,
+}
+
+/// How large a panel is and where it lies, in pixels of its window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Place {
+    /// The side of a dot.
     pub(crate) dot: u32,
+    /// Between the panel and the top left corner.
+    pub(crate) margin: u32,
 }
 
 /// What the thread follows of the settings.
@@ -43,6 +51,7 @@ pub(crate) struct Target {
 pub(crate) struct Pace {
     pub(crate) refresh: NanoDuration,
     pub(crate) meter: MeterRules,
+    pub(crate) colours: Colours,
 }
 
 /// The figures of a window, as last drawn: what `debug_panel.status` says.
@@ -129,10 +138,11 @@ impl Drawer<'_> {
         let _ = self.desk.thread.set(std::thread::current());
         let mut pace = self.desk.orders.locked().pace;
         let mut followed: Vec<Followed> = Vec::new();
-        // Whether an image showed since the figures were last drawn, and when they are due again.
+        // Whether an image showed since the figures were last drawn.
         let mut moved = false;
         // Whether a panel just ordered is still to appear.
         let mut appears = false;
+        // When the figures are due again.
         let mut due = Nanos(0);
         while !self.context.should_stop() {
             let ordered = self.take_orders(&mut pace, &mut followed);
@@ -142,12 +152,7 @@ impl Drawer<'_> {
             let now = self.clock.now();
             appears |= ordered;
             if ordered || ((moved || appears) && now >= due) {
-                let mut drawn = true;
-                for window in &mut followed {
-                    drawn &= self.draw(window, appears);
-                }
-                appears = appears && !drawn;
-                self.keep_readings(&followed);
+                appears &= !self.draw_all(&mut followed, &pace, appears);
                 moved = false;
                 due = self.clock.now().saturating_add(pace.refresh);
             } else if !moved && !appears && now >= due {
@@ -209,45 +214,61 @@ impl Drawer<'_> {
         true
     }
 
-    /// Draws the figures of `window` and hands their picture to its next image. An image is asked for
-    /// a window whose panel `appears`. `false` while the card did not lay the buffer in place: a copy
-    /// that names it before would be skipped.
-    fn draw(&self, window: &mut Followed, appears: bool) -> bool {
-        let Some(device) = self.device.upgrade() else {
-            return true;
-        };
-        let target = &window.target;
+    /// Draws the figures of every window, and keeps them for the commands. `false` while one of them
+    /// could not be drawn yet.
+    fn draw_all(&self, followed: &mut [Followed], pace: &Pace, appears: bool) -> bool {
+        let mut drawn = true;
+        let mut readings = Vec::with_capacity(followed.len());
+        if let Some(device) = self.device.upgrade() {
+            for window in followed {
+                // Read once: the memory of the program is a call into the system.
+                let figures = figures_of(window, &device);
+                drawn &= window.draw(&figures, &pace.colours, &device, appears);
+                readings.push(Reading {
+                    window: window.target.shared.window(),
+                    figures,
+                });
+            }
+        }
+        *self.desk.readings.locked() = readings;
+        drawn
+    }
+}
+
+impl Followed {
+    /// Draws `figures` and hands their picture to the next image of the window. An image is asked for
+    /// a window whose panel `appears`, and again when the upload ring had no room for the picture
+    /// before. `false` while the card did not lay the buffer in place: a copy that names it before
+    /// would be skipped.
+    fn draw(
+        &mut self,
+        figures: &Figures,
+        colours: &Colours,
+        device: &GpuDevice,
+        appears: bool,
+    ) -> bool {
+        let target = &self.target;
         if device.buffer_state(target.buffer) != ResourceState::Ready {
             return false;
         }
-        let lines = lines_of(&figures_of(window, &device));
         let Layout {
             format, row_bytes, ..
         } = target.layout;
-        let texels = texels_of(&lines, format, target.dot, row_bytes);
-        window.replaced.put(&target.slot, &target.shared, texels);
-        if appears {
+        let texels = texels_of(
+            &lines_of(figures),
+            colours,
+            format,
+            target.place.dot,
+            row_bytes,
+        );
+        let refused = target.slot.take_refused();
+        self.replaced.put(&target.slot, &target.shared, texels);
+        if appears || refused {
             target.shared.ask_image();
         }
         true
     }
 
-    /// Writes the figures of the windows for the commands.
-    fn keep_readings(&self, followed: &[Followed]) {
-        let device = self.device.upgrade();
-        *self.desk.readings.locked() = followed
-            .iter()
-            .filter_map(|window| {
-                Some(Reading {
-                    window: window.target.shared.window(),
-                    figures: figures_of(window, device.as_ref()?),
-                })
-            })
-            .collect();
-    }
-}
-
-impl Followed {
     /// Takes the notes written since the last look. Whether an image showed.
     fn listen(&mut self, rules: MeterRules) -> bool {
         let events = &self.target.shared.events;
@@ -266,10 +287,11 @@ impl Followed {
 fn figures_of(window: &Followed, device: &GpuDevice) -> Figures {
     let shared = &window.target.shared;
     let memory = device.memory_status();
-    let period = shared.period().0;
     Figures {
         rates: window.meter.rates(),
-        screen_hz: (period > 0).then(|| t3dd_base::seconds_from_nanoseconds(period).recip()),
+        screen_hz: shared
+            .screen_period()
+            .map(|period| t3dd_base::seconds_from_nanoseconds(period.0).recip()),
         ram_bytes: t3dd_alloc::resident_bytes(),
         // What the system says the program uses; where it says nothing, what the engine took.
         gpu_bytes: Some(memory.used_bytes.unwrap_or(memory.taken_bytes)),

@@ -15,6 +15,7 @@ carried controls.look_compact_values
 carried controls.look_light_values
 carried controls.look_values
 carried controls.text_values
+carried debug_panel.settings
 carried ecs.apply_settings
 carried ecs.archetype_settings
 carried ecs.authority_settings

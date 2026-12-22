@@ -6,25 +6,29 @@ use t3dd_gpu::EXTENT_AXES;
 use crate::meter::Rates;
 
 /// Fixed (format): what stands for a figure that is not measured.
-pub(crate) const ABSENT: &str = "--";
+const ABSENT: &str = "--";
 /// Fixed (format): the letters of a line; what passes them is cut.
 pub(crate) const COLUMNS: u32 = 34;
 /// Fixed (structure): the rows of the panel: its lines, then its note.
 pub(crate) const ROWS: u32 = 9;
 /// Fixed (format): the letters of the name of a line, the spaces after it included.
 pub(crate) const NAME_COLUMNS: usize = 11;
-/// Fixed (format): the last line before any movement: why there is no rate. Blank from then on: a
-/// window that stops draws no image, not even to say that it stopped.
-const NOTHING_MOVED: &str = "NO IMAGE DRAWN: NOTHING MOVES";
+/// Fixed (format): the last line until two images followed each other: what the rates wait for. True
+/// of a still window and of one that just opened. Blank from then on: a window that stops draws no
+/// image, not even to say that it stopped.
+const NEEDS_MOVEMENT: &str = "FPS: MEASURED IN MOVEMENT";
 
-/// Fixed (math): the nanoseconds of a tenth of a millisecond, and the bytes of a megabyte.
+/// Fixed (math): the nanoseconds of a tenth of a millisecond.
 const TENTH_OF_MS: u64 = 100_000;
+/// Fixed (math): the bytes of a megabyte.
 const MEGABYTE: u64 = 1_000_000;
 /// Fixed (math): the tenths of a unit.
 const TENTHS: u64 = 10;
-/// Fixed (structure): how far under the cadence of the screen, in hundredths, the images are still at
-/// its cadence: the instants read move by a few hundredths from one image to the next.
-const SCREEN_MARGIN_PERCENT: f64 = 3.0;
+/// Fixed (math): what a unit is divided by for its half, to round to the nearest.
+const HALVES: u64 = 2;
+/// Fixed (structure): the share of the cadence of the screen from which the images are at it: the
+/// instants read move by a few hundredths from one image to the next.
+const SCREEN_SHARE_LEAST: f64 = 0.97;
 
 /// What the panel says of one output; `None`, not measured.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -46,7 +50,7 @@ impl Figures {
         self.rates
             .fps
             .zip(self.screen_hz)
-            .is_some_and(|(fps, screen)| fps >= screen * (1.0 - SCREEN_MARGIN_PERCENT / 100.0))
+            .is_some_and(|(fps, screen)| fps >= screen * SCREEN_SHARE_LEAST)
     }
 }
 
@@ -109,13 +113,13 @@ fn fps(figures: &Figures) -> Option<String> {
 
 /// `ns` in milliseconds, to the tenth, the nearest.
 fn milliseconds(ns: u64) -> String {
-    let tenths = ns.saturating_add(TENTH_OF_MS / 2) / TENTH_OF_MS;
+    let tenths = ns.saturating_add(TENTH_OF_MS / HALVES) / TENTH_OF_MS;
     format!("{}.{} MS", tenths / TENTHS, tenths % TENTHS)
 }
 
 /// `bytes` in megabytes, the nearest.
 fn megabytes(bytes: u64) -> String {
-    format!("{} MB", bytes.saturating_add(MEGABYTE / 2) / MEGABYTE)
+    format!("{} MB", bytes.saturating_add(MEGABYTE / HALVES) / MEGABYTE)
 }
 
 /// The lines of `figures`, as they are drawn.
@@ -130,7 +134,7 @@ pub(crate) fn lines_of(figures: &Figures) -> Vec<String> {
     let note = if figures.rates.fps.is_some() {
         ""
     } else {
-        NOTHING_MOVED
+        NEEDS_MOVEMENT
     };
     lines.push(note.to_owned());
     lines
@@ -161,11 +165,11 @@ mod tests {
         }
     }
 
-    /// Why there is no rate is said before any movement, and never over an image that moves.
+    /// What the rates wait for is said before the first one, and never beside one.
     #[test]
     fn the_note_of_a_still_window_leaves_with_a_rate() {
         let note = |figures: &Figures| lines_of(figures).pop();
-        assert_eq!(note(&Figures::default()).as_deref(), Some(NOTHING_MOVED));
+        assert_eq!(note(&Figures::default()).as_deref(), Some(NEEDS_MOVEMENT));
         assert_eq!(note(&at(60.0, 60.0)).as_deref(), Some(""));
     }
 

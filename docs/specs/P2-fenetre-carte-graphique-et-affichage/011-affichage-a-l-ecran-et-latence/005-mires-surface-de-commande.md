@@ -110,6 +110,10 @@ Précision du 2026-12-22 ([004](004-mires-les-familles-de-l-image-le-cadre.md) �
 | `debug_panel.window_ms` | 1 000 | 250 à 10 000 | la dernière seconde |
 | `debug_panel.rest_gap_ms` | 250 | 50 à 5 000 | sous quatre images par seconde, une fenêtre qui n'en demande pas est immobile |
 | `debug_panel.dot_px` | 2 | 1 à 8 | lettres de quatorze points, multipliées par l'échelle de la fenêtre |
+| `debug_panel.margin_dots` | 6 | 0 à 100 | presque la hauteur d'une lettre : le panneau se lit à l'écart du bord |
+| `debug_panel.ground_color` | 0,055 0,063 0,078 | 0 à 1 par canal | presque noir : des lettres claires se lisent sur toute image |
+| `debug_panel.figure_color` | 0,94 0,957 0,973 | 0 à 1 par canal | presque blanc : le plus fort contraste |
+| `debug_panel.name_color` | 0,588 0,659 0,729 | 0 à 1 par canal | sous les chiffres, au-dessus du contraste de 4,5 (WCAG 2.2) |
 
 Chaque réglage prend effet tout de suite. Leur page dans l'éditeur : « Debug ».
 

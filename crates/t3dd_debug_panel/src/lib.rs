@@ -7,13 +7,14 @@
 //! - `meter`: what the notes of an output give.
 //! - `lines`: the figures in words, one table: a figure more is one entry there.
 //! - `font`, `picture`: the words as a picture.
-//! - `contribution`: the pass that lays the picture over the image of a window.
+//! - `sheet`: the buffer of the card that holds the picture, and the way of a picture to it.
+//! - `contribution`: the passes that send the picture and lay it over the image of a window.
 //! - `drawer`: the thread that does all the rest, off the image.
 //! - `module`: the module, and the windows it follows.
 //!
 //! A module a project chooses, kept to its outputs for development. Hidden (`debug_panel.visible`,
-//! or the command `debug_panel.visibility.set`), it has no thread, no pass and no texture, and nothing of an
-//! image is noted for it.
+//! or the command `debug_panel.visibility.set`), it has no thread, no pass and no buffer, and nothing of
+//! an image is noted for it.
 
 pub(crate) mod commands;
 pub(crate) mod contribution;
@@ -24,7 +25,7 @@ pub(crate) mod meter;
 pub mod module;
 pub(crate) mod picture;
 pub mod settings;
-mod sheet;
+pub(crate) mod sheet;
 
 pub use module::{DebugPanelModule, MODULE, MODULE_NAME};
 pub use settings::DebugPanelSettings;

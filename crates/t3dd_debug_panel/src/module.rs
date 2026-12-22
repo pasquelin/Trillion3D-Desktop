@@ -22,9 +22,9 @@ use t3dd_tasks::{DedicatedSpec, DedicatedThread};
 
 use crate::CHANNEL;
 use crate::contribution::{CONTRIBUTION, contribution};
-use crate::drawer::{Desk, Drawer, Pace, Reading, Target};
+use crate::drawer::{Desk, Drawer, Pace, Place, Reading, Target};
 use crate::meter::MeterRules;
-use crate::picture::{draws_in, extent_of};
+use crate::picture::{Colours, draws_in, extent_of};
 use crate::settings::DebugPanelSettings;
 use crate::sheet::{ACCOUNT, Layout, Sheet, Slot};
 
@@ -37,13 +37,11 @@ pub const CHANNEL_LEVEL: JournalLevel = JournalLevel::Warning;
 /// Fixed (format): the name of the thread that draws the panel.
 const DRAWER_THREAD: &str = "t3dd-debug-panel";
 
-/// Fixed (look): the dots between the panel and the corner of its window.
-const MARGIN_DOTS: u32 = 6;
-
-/// Fixed (format): what the panel is by the command `debug_panel.visibility.set`: what its setting says, or
-/// shown, or hidden.
+/// Fixed (format): the word of a panel the command `debug_panel.visibility.set` left to its setting.
 const AS_SET: u8 = 0;
+/// Fixed (format): the word of a panel shown.
 const SHOWN: u8 = 1;
+/// Fixed (format): the word of a panel hidden.
 const HIDDEN: u8 = 2;
 
 /// What the module, its thread and its commands share.
@@ -160,9 +158,9 @@ impl ModuleDefinition for DebugPanelModule {
     }
 }
 
-/// A window that wants a panel: its output in the graph and in `present`, the side of a dot, its
+/// A window that wants a panel: its output in the graph and in `present`, the place of the panel, its
 /// format.
-type Wanted = (RenderOutputId, Arc<OutputShared>, u32, TextureFormat);
+type Wanted = (RenderOutputId, Arc<OutputShared>, Place, TextureFormat);
 
 /// The panel of one window.
 struct Panel {
@@ -243,6 +241,7 @@ impl Running {
                 window: ms(self.settings.window_ms),
                 rest_gap: ms(self.settings.rest_gap_ms),
             },
+            colours: Colours::of(&self.settings),
         }
     }
 
@@ -285,10 +284,10 @@ impl Running {
             self.hide();
             return;
         };
-        if !self
+        if self
             .following
             .as_ref()
-            .is_some_and(|(held, _)| Arc::ptr_eq(held, &present))
+            .is_none_or(|(held, _)| !Arc::ptr_eq(held, &present))
         {
             let follow = present.follow_outputs(self.opener.service_requester());
             self.following = Some((Arc::clone(&present), follow));
@@ -309,20 +308,25 @@ impl Running {
             .filter_map(|(output, shared)| {
                 let format = shared.output_format().filter(|format| draws_in(*format))?;
                 let dot = dot_of(self.settings.dot_px, scale(&shared));
-                Some((output, shared, dot, format))
+                let place = Place {
+                    dot,
+                    margin: dot.saturating_mul(self.settings.margin_dots),
+                };
+                Some((output, shared, place, format))
             })
             .collect();
         let withdrawing = &mut self.withdrawing;
         self.panels.retain(|panel| {
-            let same = |(output, shared, dot, format): &Wanted| {
+            let same = |(output, shared, place, format): &Wanted| {
                 *output == panel.output
                     && Arc::ptr_eq(shared, &panel.target.shared)
-                    && *dot == panel.target.dot
+                    && *place == panel.target.place
                     && *format == panel.target.layout.format
             };
-            // A panel of another size replaces the pass of the one before by its deposit.
+            // Withdrawn even when a panel of another size comes: its deposit takes the output off
+            // this list, and one refused leaves no pass behind.
             let kept = wanted.iter().any(same);
-            if !kept && !wanted.iter().any(|(output, ..)| *output == panel.output) {
+            if !kept {
                 withdrawing.push(panel.output);
             }
             kept
@@ -337,15 +341,15 @@ impl Running {
         }
     }
 
-    /// Places the panel of the window `shared`, its dots `dot` pixels wide: its passes deposited.
+    /// Places the panel of the window `shared` at `place`: its passes deposited.
     fn place(
         &mut self,
         sink: &ContributionSink,
         device: &Arc<GpuDevice>,
-        (output, shared, dot, format): Wanted,
+        (output, shared, place, format): Wanted,
     ) {
         // Past what a copy counts: a panel no window has room for.
-        let Some(layout) = Layout::on(device, extent_of(dot), format) else {
+        let Some(layout) = Layout::on(device, extent_of(place.dot), format) else {
             return;
         };
         let sheet = match Sheet::new(device, &layout) {
@@ -361,8 +365,7 @@ impl Running {
             }
         };
         let slot = Arc::new(Slot::new());
-        let margin = dot.saturating_mul(MARGIN_DOTS);
-        match contribution(&slot, &sheet, layout, &shared, margin) {
+        match contribution(&slot, &sheet, layout, &shared, place.margin) {
             Ok(set) => {
                 if sink.deposit(output, set).is_err() {
                     // A cause that passes: the queue of the graph is full.
@@ -377,7 +380,7 @@ impl Running {
                         slot,
                         buffer: sheet.buffer,
                         layout,
-                        dot,
+                        place,
                     }),
                 });
             }
@@ -459,12 +462,13 @@ impl RunningModule for Running {
         let _zone = t3dd_profiling::cpu_zone!("debug_panel.serve");
         let sink = sink_of(ctx.world);
         let device = t3dd_gpu::module_device(ctx.world);
-        if let (true, Some(sink), Some(device)) = (self.shared.visible(), &sink, device) {
+        let visible = self.shared.visible();
+        if let (true, Some(sink), Some(device)) = (visible, &sink, device) {
             self.leave_other_device(&device);
             self.follow(ctx.world, sink, &device);
             self.draw_on(device);
         } else {
-            if !self.shared.visible() {
+            if !visible {
                 self.following = None;
             }
             self.hide();

@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, NameKey};
 use t3dd_gpu::{
-    BufferCopy, BufferRange, BufferRef, BufferTexels, EXTENT_AXES, TextureCopy, TextureRegion,
+    BufferCopy, BufferRange, BufferRef, BufferTexels, EXTENT_AXES, GpuError, TextureCopy,
+    TextureRegion,
 };
 use t3dd_present::{OutputCounters, OutputShared};
 use t3dd_render_graph::{
@@ -50,6 +51,8 @@ struct PanelSend {
     slot: Arc<Slot>,
     shared: Arc<OutputShared>,
     sheet: Arc<Sheet>,
+    /// The bytes of its buffer.
+    bytes: u64,
 }
 
 impl PassRecord for PanelSend {
@@ -64,22 +67,43 @@ impl PassRecord for PanelSend {
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
         let recorder = ctx.recorder();
+        let buffer = self.sheet.buffer;
+        let send = |texels: &[u8]| -> Result<(), GpuError> {
+            let mut written = Ok(());
+            let from = match recorder.upload(texels.len(), &mut |bytes| {
+                written = bytes.write(0, texels);
+            }) {
+                Ok(from) => from,
+                // The scene fills the ring first: the panel waits, its image is never lost for it.
+                // The thread puts another picture once this image is out, and asks its image.
+                Err(GpuError::UploadFull { .. }) => {
+                    self.slot.note_refused();
+                    if !self.slot.sent() {
+                        // A buffer never written holds anything: it is copied blank.
+                        let whole = BufferRange {
+                            buffer: BufferRef::Buffer(buffer),
+                            offset: 0,
+                            bytes: self.bytes,
+                        };
+                        recorder.fill_buffer(whole, 0);
+                    }
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            };
+            written?;
+            recorder.copy_buffer(&BufferCopy {
+                from,
+                to: buffer,
+                to_offset: 0,
+            });
+            self.slot.note_sent();
+            Ok(())
+        };
         self.slot
-            .with_texels(|texels| {
-                let mut written = Ok(());
-                let from = recorder.upload(texels.len(), &mut |bytes| {
-                    written = bytes.write(0, texels);
-                })?;
-                written?;
-                recorder.copy_buffer(&BufferCopy {
-                    from,
-                    to: self.sheet.buffer,
-                    to_offset: 0,
-                });
-                Ok(())
-            })
+            .with_texels(send)
             .unwrap_or(Ok(()))
-            .map_err(|error: t3dd_gpu::GpuError| RecordFault { code: error.code() })
+            .map_err(|error| RecordFault { code: error.code() })
     }
 }
 
@@ -177,6 +201,7 @@ pub(crate) fn contribution(
         slot: Arc::clone(slot),
         shared: Arc::clone(shared),
         sheet: Arc::clone(sheet),
+        bytes: layout.bytes(),
     }));
     let mut pass = builder.pass(PASS);
     pass.copy_from(DeclaredResource::Buffer(picture));
@@ -284,6 +309,11 @@ mod tests {
 
     impl Rig {
         fn new() -> Self {
+            Self::with(|_| PANEL)
+        }
+
+        /// A rig whose panel has the size `panel` gives on its device.
+        fn with(panel: impl Fn(&GpuDevice) -> [u32; EXTENT_AXES]) -> Self {
             let Ok(Some((scheduler, device))) = watched_device(
                 &SchedulerConfig::for_tests(1, 1),
                 &one_level_machine(TEST_CORES),
@@ -308,7 +338,8 @@ mod tests {
                 extent: WINDOW,
                 format: FORMAT,
             }));
-            let layout = Layout::on(&device, PANEL, FORMAT).unwrap_or_else(|| panic!("a layout"));
+            let layout =
+                Layout::on(&device, panel(&device), FORMAT).unwrap_or_else(|| panic!("a layout"));
             let sheet =
                 Arc::new(Sheet::new(&device, &layout).unwrap_or_else(|error| panic!("{error}")));
             let slot = Arc::new(Slot::new());
@@ -374,6 +405,23 @@ mod tests {
         let [send, copy] = rig.play(true);
         assert_eq!(send, NOT_DUE);
         assert_ne!(copy, NOT_DUE, "the panel stays");
+    }
+
+    /// A picture the upload ring has no room for loses no image of the window, and the thread
+    /// learns it.
+    #[test]
+    fn a_picture_the_ring_refuses_loses_no_image() {
+        const WIDE: u32 = 1_024;
+        const TEXEL: u32 = 4;
+        // A row more than a whole region holds.
+        let mut rig = Rig::with(|device| {
+            let rows = device.upload_ring().region_bytes() / u64::from(WIDE * TEXEL) + 1;
+            [WIDE, u32::try_from(rows).unwrap_or(u32::MAX)]
+        });
+        rig.put();
+        // `play` sees the image leave.
+        assert_eq!(rig.play(true), [SENT; 2]);
+        assert!(rig.slot.take_refused() && !rig.slot.sent());
     }
 
     /// The images of the panel allocate nothing, for a new picture either: the memory of the one it

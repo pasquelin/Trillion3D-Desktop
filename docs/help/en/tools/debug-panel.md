@@ -25,7 +25,7 @@ A project takes it for its outputs for development only. It is not in a game shi
 - A window with nothing new to show draws no image. The panel then keeps its last figures, and does
   not ask for an image, not even to say so. Such a rest is not counted as a slow image.
 - A window that was never in movement has no images per second: `FPS --` is right, and the last line
-  says `NO IMAGE DRAWN: NOTHING MOVES`.
+  says `FPS: MEASURED IN MOVEMENT`. A window that moves shows it until the first figures come.
 - The times are those the images showed, when the system says them. Otherwise they are those the
   images were handed to the system, and `debug_panel.status` says `by_display: false`: an image
   replaced before it showed is then counted.
@@ -51,6 +51,10 @@ Hidden, the panel costs nothing: it has no thread, no pass and no buffer, and it
 | `debug_panel.window_ms` | 1000 | 250 to 10000 | the time the images per second, the mean and the worst are taken over |
 | `debug_panel.rest_gap_ms` | 250 | 50 to 5000 | the time past which a window with nothing new to show was at rest |
 | `debug_panel.dot_px` | 2 | 1 to 8 | the size of the letters: the side of one of their dots, before the scale of the window |
+| `debug_panel.margin_dots` | 6 | 0 to 100 | the dots between the panel and the corner of its window |
+| `debug_panel.ground_color` | `[0.055, 0.063, 0.078]` | 0 to 1 each | the red, the green and the blue of the ground, as the screen takes them |
+| `debug_panel.figure_color` | `[0.94, 0.957, 0.973]` | 0 to 1 each | those of the figures |
+| `debug_panel.name_color` | `[0.588, 0.659, 0.729]` | 0 to 1 each | those of the names of the lines and of the note |
 
 The page "Debug" of the settings of the editor shows them.
 

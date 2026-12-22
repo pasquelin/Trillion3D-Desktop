@@ -345,6 +345,15 @@ setting controls.text.size_title
 setting controls.text.size_value
 setting controls.text.subpixel_steps
 setting controls.text.wide_tracking
+setting debug_panel.dot_px
+setting debug_panel.figure_color
+setting debug_panel.ground_color
+setting debug_panel.margin_dots
+setting debug_panel.name_color
+setting debug_panel.refresh_ms
+setting debug_panel.rest_gap_ms
+setting debug_panel.visible
+setting debug_panel.window_ms
 setting ecs.apply.batch_budget_fraction
 setting ecs.apply.world_batch_bytes_per_step
 setting ecs.apply.world_batch_rows_per_step
