@@ -28,6 +28,7 @@ pub mod cursor;
 pub mod display;
 pub(crate) mod facts;
 pub mod full_screen_exit;
+pub mod header;
 pub mod keepalive;
 pub mod line;
 pub mod menu_band;
@@ -60,6 +61,10 @@ pub use display::{
     DisplayTable, HdrCaps,
 };
 pub use full_screen_exit::{GiveBackOnExit, bar_window_to_put_away};
+pub use header::{
+    HeaderLine, HeaderLineMaker, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows,
+    PublishOutcome, WindowHeader, WindowPart, WindowPartCell, WindowPartWriter, WindowPartZone,
+};
 pub use keepalive::{HeldWindow, WindowKeepAlive};
 pub use line::{LineWindows, NoticeRing, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
 pub use menu_band::{BandSource, MenuBandReading, ReservedBand, reserved_menu_band};
@@ -89,5 +94,14 @@ pub mod codes {
         /// The system does not give the focus to a window hidden or minimised: show it, or give it
         /// back, in the same call.
         pub FOCUS_REFUSED = "window.focus_refused";
+        /// A header of the interface was asked, and no module serves it: switch the module
+        /// `system_ui` on, or ask the header of the system.
+        pub HEADER_NEEDS_SYSTEM_UI = "window.header_needs_system_ui";
+        /// A header of the interface is not available on this system yet: ask the header of the
+        /// system.
+        pub HEADER_UNAVAILABLE = "window.header_unavailable";
+        /// A window whose header is the interface's has no frame drawn by the system: give one of
+        /// the two, not both.
+        pub HEADER_CONFLICT = "window.header_conflict";
     }
 }

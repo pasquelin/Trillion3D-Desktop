@@ -38,7 +38,7 @@ use bench_runner::{FNV_OFFSET_BASIS, fnv1a};
 pub use bench_runner::{git_command, toml_document};
 use repository::Repository;
 pub use repository::root_of;
-pub use rust_source::WEB_LIST_LINTS;
+pub use rust_source::{Unreadable, WEB_LIST_LINTS, with_tokens};
 
 /// Fixed (format): a section of the check, each written with its number, from 1, as the
 /// arguments, the answers and the manual name it (`--section 7`).

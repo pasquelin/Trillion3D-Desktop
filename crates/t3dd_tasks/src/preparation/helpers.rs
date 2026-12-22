@@ -362,7 +362,8 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
         let Err(payload) = turned else {
             break;
         };
-        if let Err(payload) = frontier.caught(shared, place, None, super::PREPARATION_NAME, payload)
+        if let Err((_, payload)) =
+            frontier.caught(shared, place, None, super::PREPARATION_NAME, payload)
         {
             gives_back(shared, &start, &mut stage.graphs, &mut life);
             drop(arena);

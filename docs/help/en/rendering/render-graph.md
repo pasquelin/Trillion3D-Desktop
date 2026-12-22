@@ -111,7 +111,9 @@ with its group and counted, whatever its code gives back.
 The owner of an output (the module `present` for a window) places its own nodes around the graph
 with `OutputHooks`. Each hook receives the `OutputImage` of the graph: `block_slot` and
 `block_address` give the camera block to rewrite before the submission; `content_slot` and
-`holds_content` say whether an imported image holds its content once the frame ran.
+`holds_content` say whether an imported image holds its content once the frame ran, and
+`ContentSlot::left` in which layout the graph leaves it and which work to wait for: start from
+there, never from a guess.
 
 A pass that works on many items (`splittable(items)`) is cut into units recorded in parallel:
 as many as its recorded weight asks, at most as many as its items and the cores of the machine.

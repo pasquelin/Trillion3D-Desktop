@@ -371,9 +371,9 @@ fn reserve_of(
 /// the count of `task.attached_participants_max` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`): one thread, one place.
 pub(crate) const TIMEKEEPER_PLACES: u32 = 1;
 
-/// Fixed (structure): the places of participant kept for the conductor's thread, out of the
-/// count of `task.attached_participants_max`, so that a conductor without a worker of a family
-/// always finds one to play what has no worker (`002-boucle-d-image` A34): one conductor per
+/// Fixed (structure): the places of participant kept for the thread of the loop, out of the
+/// count of `task.attached_participants_max`, so that a conductor, or the loop of a host without a
+/// track, always finds one to play what has no worker (`002-boucle-d-image` A34): one loop per
 /// scheduler, one place.
 pub(crate) const CONDUCTOR_PLAYER_PLACES: u32 = 1;
 

@@ -24,8 +24,8 @@ use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NameKey};
 use t3dd_collections::{BoundedQueue, FixedRecord, RingRead, RingReader, SequencedRing};
 use t3dd_gpu::{
     BindIndex, CommandTape, GpuDevice, ImageAccess, ImageTape, ImageTapes, ImageTapesSlot,
-    KeptTape, LendTapesTask, NativeEncodeTask, PassHeader, PassKind, PassRegion, QueueRole,
-    RenderPassDesc, SubmitTask, TakeBackTapesTask, TimingLabel, UploadSpan,
+    KeptTape, LendTapesTask, NativeEncodeTask, OutputLastWrite, PassHeader, PassKind, PassRegion,
+    QueueRole, RenderPassDesc, SubmitTask, TakeBackTapesTask, TimingLabel, UploadSpan,
 };
 use t3dd_tasks::{
     BlockOutput, BoundGraph, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphCompiler, GraphSpec,
@@ -187,6 +187,21 @@ pub struct BlockSlot {
 pub struct ContentSlot {
     /// Its rank among the imports of the form.
     import: usize,
+    /// What the form leaves it in.
+    left: OutputLastWrite,
+}
+
+impl ContentSlot {
+    /// What the graph leaves the import in at the end of each image: the layout its contribution
+    /// declared for the use after the graph, with the stages and the accesses of that use and those
+    /// of every pass that writes it. The writers are named too: the cut at the exit of the last pass
+    /// orders that use on an API that chains its barriers, and nothing on Metal 4, whose barriers
+    /// order work alone. Whoever uses the import after the graph (the copy of a presentation) waits
+    /// for them, starts from that layout and gives the import back in it: an image that skips the
+    /// import finds it so.
+    pub const fn left(self) -> OutputLastWrite {
+        self.left
+    }
 }
 
 /// One import of a form, and who writes it.
@@ -697,11 +712,29 @@ impl OutputImage {
     /// The import `import`, resolved once, off the image: what `holds_content` reads at each
     /// image. `None` when the form has no import of that name.
     pub fn content_slot(&self, import: NameKey) -> Option<ContentSlot> {
-        self.writers
+        let (import, written) = self
+            .writers
             .imports
             .iter()
-            .position(|written| written.name == import)
-            .map(|import| ContentSlot { import })
+            .enumerate()
+            .find(|(_, written)| written.name == import)?;
+        // Every import declares the use it leaves for.
+        let leave = self.form.resource(written.resource)?.leave?.access();
+        let mut left = OutputLastWrite {
+            layout: leave.layout,
+            stages: leave.stages,
+            accesses: leave.accesses,
+        };
+        let writers = self.writers.positions.get(written.writers.clone())?;
+        for used in writers
+            .iter()
+            .flat_map(|&position| self.form.uses_at(position))
+            .filter(|used| used.resource == written.resource && used.access.writes)
+        {
+            left.stages = left.stages.with(used.access.stages);
+            left.accesses = left.accesses.with(used.access.accesses);
+        }
+        Some(ContentSlot { import, left })
     }
 
     /// Whether the import `slot` holds its content once the image being made ran: its last
@@ -1254,7 +1287,7 @@ impl OutputImage {
             recorder.end_timing();
         }
         if last {
-            recorder.cuts(case.exit());
+            recorder.exit_cuts(case.exit());
         }
         let tape = recorder.finish().map_err(|error| error.code());
         recorded
