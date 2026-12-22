@@ -539,3 +539,8 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
    lecture reste refusée par la carte : la faute se voit, elle ne lit pas la texture neutre en silence. Une importation
    courante n'a jamais de vue : rien ne change pour elle. Essais : `an_import_no_shader_touches_has_no_view`, sur la
    référence et sur Metal. Fichiers : `compile/memory.rs`, `compile/form.rs`, `graphs.rs`, `graphs_tests.rs`.
+10. **Un tampon importé suit la même règle** (issue #104), par la même fonction. Lu par un shader, ou déclaré comme
+    sommets ou indices (un shader les lit) : une vue. Écrit par un shader : une vue qui écrit. Seulement copié, ou lu
+    comme arguments indirects : pas de vue, l'indice du tampon neutre. Les usages d'un tampon se lisent dans les mots de
+    ceux d'une texture (`Use::texture_usage`). Essai : `an_imported_buffer_no_shader_touches_has_no_view`, sur la
+    référence et sur Metal. Fichier ajouté : `declare.rs`.

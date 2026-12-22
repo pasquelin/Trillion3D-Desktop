@@ -244,18 +244,19 @@ impl Use {
         }
     }
 
-    /// What a texture must be made for to serve the use.
+    /// What a texture must be made for to serve the use. A buffer is read in the same words, for
+    /// what the shaders do to it alone: they fetch its vertices or its indices.
     pub(crate) const fn texture_usage(self) -> TextureUsage {
         match self {
-            Self::Sampled(_) | Self::StorageRead(_) => TextureUsage::SHADER_READ,
+            Self::Sampled(_) | Self::StorageRead(_) | Self::VertexIndex => {
+                TextureUsage::SHADER_READ
+            }
             Self::StorageWrite(_) => TextureUsage::SHADER_WRITE,
             Self::StorageReadWrite(_) => TextureUsage::SHADER_READ.with(TextureUsage::SHADER_WRITE),
             Self::Color | Self::DepthRead | Self::DepthWrite => TextureUsage::RENDER_TARGET,
             Self::CopySource => TextureUsage::COPY_SOURCE,
             Self::CopyDest => TextureUsage::COPY_DESTINATION,
-            Self::IndirectArgs | Self::VertexIndex | Self::Present | Self::Undefined => {
-                TextureUsage::NONE
-            }
+            Self::IndirectArgs | Self::Present | Self::Undefined => TextureUsage::NONE,
         }
     }
 }

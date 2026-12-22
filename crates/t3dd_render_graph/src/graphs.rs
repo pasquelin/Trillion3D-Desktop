@@ -38,8 +38,7 @@ use t3dd_collections::{BoundedQueue, NameId};
 use t3dd_gpu::{
     AccessMask, BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId,
     ImageAccess, Layout, MemoryKind, PassHeader, PassRegion, Placement, QueueRole, ResourceDesc,
-    StageMask, SyncCut, TextureDesc, TextureFormat, TextureId, TextureUsage, ViewDesc,
-    ViewResource,
+    StageMask, SyncCut, TextureDesc, TextureFormat, TextureUsage, ViewDesc, ViewResource,
 };
 use t3dd_module::{BackgroundTicket, JobPriority, ServiceRequester};
 use t3dd_tasks::{BoundGraph, GraphCompiler};
@@ -2940,8 +2939,21 @@ impl RenderGraphs {
         // The layers of a history, made with its layer before, given to its layer now.
         let mut history: Option<Vec<CardObject>> = None;
         let import = |texture, usage, made: &mut Made| {
-            index_for_shaders(device, texture, usage, neutral.texture_index, made)
+            let named = ViewResource::Texture(texture);
+            index_for_shaders(device, named, usage, neutral.texture_index, made)
                 .map(|index| CardObject::Texture { texture, index })
+                .map_err(refused)
+        };
+        // The bytes of an imported buffer are unknown to the graph: its range is the whole buffer,
+        // as the card reads it.
+        let import_buffer = |buffer, usage, made: &mut Made| {
+            let named = ViewResource::Buffer(buffer);
+            index_for_shaders(device, named, usage, neutral.buffer_index, made)
+                .map(|index| CardObject::Buffer {
+                    buffer,
+                    index,
+                    bytes: u64::MAX,
+                })
                 .map_err(refused)
         };
         for (rank, resource) in form.resources.iter().enumerate() {
@@ -2975,11 +2987,11 @@ impl RenderGraphs {
                     }]
                 }
                 (ResourceOrigin::ImportedBuffer(ImportedBuffer::Fixed { buffer, .. }), _) => {
-                    vec![view_buffer(device, *buffer, made)?]
+                    vec![import_buffer(*buffer, resource.usage, made)?]
                 }
                 (ResourceOrigin::ImportedBuffer(ImportedBuffer::Varying(buffers)), _) => buffers
                     .iter()
-                    .map(|buffer| view_buffer(device, *buffer, made))
+                    .map(|buffer| import_buffer(*buffer, resource.usage, made))
                     .collect::<Result<_, _>>()?,
                 (ResourceOrigin::HistoryPrevious(_, layers), _) => {
                     // Shaped as the layer of this image, declared right after it.
@@ -3478,39 +3490,24 @@ fn noted_view(
     Ok(view.index())
 }
 
-/// The index the shaders name `texture` by, made by the graph or imported, for the uses `usage`:
-/// the one of its view, made and noted, writable when a shader writes it. A texture no shader
-/// reads or writes (a depth only tested, a target only drawn into or copied) has no view, which
-/// an API refuses without a use of the shaders: its index is `unread`, the one of the neutral
-/// texture, as for a current import.
+/// The index the shaders name `resource` by, for its uses `usage`: the one of its view, made and
+/// noted, writable when a shader writes it. A resource no shader reads or writes (a depth only
+/// tested, a target only drawn into or copied, the arguments of indirect commands) has no view,
+/// which an API refuses without a use of the shaders: its index is `unread`, the one of the
+/// neutral object of its kind, as for a current import.
 fn index_for_shaders(
     device: &GpuDevice,
-    texture: TextureId,
+    resource: ViewResource,
     usage: TextureUsage,
     unread: BindIndex,
     made: &mut Made,
 ) -> Result<BindIndex, t3dd_gpu::GpuError> {
     let writable = usage.contains(TextureUsage::SHADER_WRITE);
     if writable || usage.contains(TextureUsage::SHADER_READ) {
-        noted_view(device, ViewResource::Texture(texture), writable, made)
+        noted_view(device, resource, writable, made)
     } else {
         Ok(unread)
     }
-}
-
-/// The view of the buffer `buffer`, made and noted; its bytes unknown to the graph, its range
-/// the whole buffer as the card reads it.
-fn view_buffer(
-    device: &GpuDevice,
-    buffer: t3dd_gpu::BufferId,
-    made: &mut Made,
-) -> Result<CardObject, RenderGraphError> {
-    let index = noted_view(device, ViewResource::Buffer(buffer), false, made).map_err(refused)?;
-    Ok(CardObject::Buffer {
-        buffer,
-        index,
-        bytes: u64::MAX,
-    })
 }
 
 /// Makes the resource of `shape`, at `at` in the arena or apart, under its account and its name
@@ -3532,7 +3529,13 @@ fn make_one(
         CardDesc::Texture(desc) => {
             let texture = device.create_texture(&desc, at)?;
             made.objects.push(DeviceObject::Texture(texture));
-            let index = index_for_shaders(device, texture, desc.usage, unread, made)?;
+            let index = index_for_shaders(
+                device,
+                ViewResource::Texture(texture),
+                desc.usage,
+                unread,
+                made,
+            )?;
             Ok(CardObject::Texture { texture, index })
         }
         CardDesc::Buffer(desc) => {
