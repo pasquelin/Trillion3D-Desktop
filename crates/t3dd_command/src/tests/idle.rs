@@ -987,14 +987,19 @@ fn sleeps_on_threads_beside_two_tracks_stepping_all_wake() -> Outcome {
                 let (registry, id, jobs) = (&registry, *id, &*jobs);
                 let due = TickIndex(track.tick);
                 let sleeps = scope.spawn(move || {
-                    while begun.load(Ordering::Relaxed) < THREAD_STEPS && up.load(Ordering::Relaxed)
-                    {
+                    let first = begun.load(Ordering::Relaxed);
+                    loop {
                         for &job in jobs {
                             let _woken_before = registry.jobs.take_wake(job);
                             // Until a step never reached first: a boundary that kept it would
                             // lose the sleep that follows.
                             registry.sleep_until(job, id, TickIndex(u64::MAX - 1));
                             registry.sleep_until(job, id, due);
+                        }
+                        if begun.load(Ordering::Relaxed) >= first + THREAD_STEPS
+                            || !up.load(Ordering::Relaxed)
+                        {
+                            break;
                         }
                     }
                 });
