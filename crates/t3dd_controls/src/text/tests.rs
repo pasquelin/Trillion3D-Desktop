@@ -74,12 +74,14 @@ fn letters_of(texts: &[&str], latin: bool) -> String {
         .flat_map(|text| text.chars())
         .chain(WARM_SIGNS.chars().filter(|_| latin))
         .filter(|letter| {
-            let (kana_or_after, vietnamese) = (
+            let (past_latin, signs_or_vietnamese) = (
                 *letter > '\u{36F}',
                 ('\u{1E00}'..='\u{2BFF}').contains(letter),
             );
-            (!kana_or_after || vietnamese) == latin
+            (!past_latin || signs_or_vietnamese) == latin
         })
+        // The styles in capitals ask the capital of each letter.
+        .flat_map(|letter| std::iter::once(letter).chain(letter.to_uppercase()))
         .collect()
 }
 
@@ -790,6 +792,9 @@ fn glyphs_of(text: &Text, style: Style, line: &str) -> (Vec<u32>, bool) {
     (glyphs, right_to_left)
 }
 
+/// A consonant and its vowel sign, written after it and drawn before it.
+const DEVANAGARI_SYLLABLE: &str = "कि";
+
 /// A line of the interface in each of the languages whose letters are not those of French.
 const LINES: [(&str, &str); 8] = [
     ("ja", "シーンを開く"),
@@ -806,7 +811,7 @@ const LINES: [(&str, &str); 8] = [
 fn every_script_of_the_fifteen_languages_finds_its_letters() {
     let words = FIFTEEN.map(|(_, words)| words);
     let lines = LINES.map(|(_, line)| line);
-    let all = [words.as_slice(), lines.as_slice()].concat();
+    let all = [words.as_slice(), lines.as_slice(), &[DEVANAGARI_SYLLABLE]].concat();
     let latin = letters_of(&all, true);
     let text = given_text(
         &[
@@ -849,7 +854,7 @@ fn every_script_of_the_fifteen_languages_finds_its_letters() {
         "the letters are joined and ordered right to left"
     );
     // Devanagari: the vowel sign before its consonant is reordered by shaping.
-    let (hindi, _) = glyphs_of(&text, Style::Row, "कि");
+    let (hindi, _) = glyphs_of(&text, Style::Row, DEVANAGARI_SYLLABLE);
     let (consonant, _) = glyphs_of(&text, Style::Row, "क");
     assert_ne!(
         hindi.first(),
@@ -925,7 +930,7 @@ fn a_writing_no_font_has_is_said_once_and_the_others_are_drawn() {
         ('द', "Devanagari"),
         ('ا', "Arabic"),
         ('С', "Cyrillic"),
-        ('\u{1F600}', "a sign"),
+        ('\u{1F600}', "another writing"),
     ] {
         assert!(!has_said(&text, letter), "{name}: said before it lacks");
         // In the middle of a line, drawn by the layout and by the direct line alike.

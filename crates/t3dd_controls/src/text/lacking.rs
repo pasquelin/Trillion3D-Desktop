@@ -47,7 +47,7 @@ const WRITINGS: [Writing; 7] = [
 ];
 
 /// The name of what belongs to none of [`WRITINGS`]: another writing, a sign, an emoji.
-const OTHER: &str = "a sign";
+const OTHER: &str = "another writing or a sign";
 
 /// The writings already said, one place each in [`WRITINGS`], the last for all the others.
 #[derive(Clone, Copy, Debug, Default)]
@@ -87,8 +87,9 @@ pub(super) fn message(character: char) -> String {
         .get(writing_of(character))
         .map_or(OTHER, |writing| writing.name);
     format!(
-        "no font of the system has {name} (U+{:04X}): a box is drawn in place of each letter \
-         lacking; install a font that has them, then open the program again",
+        "no font of the system has the letter U+{:04X} ({name}): a box is drawn in its place, and in \
+         that of any other letter lacking; install a font that has these letters, then open the \
+         program again",
         u32::from(character)
     )
 }
