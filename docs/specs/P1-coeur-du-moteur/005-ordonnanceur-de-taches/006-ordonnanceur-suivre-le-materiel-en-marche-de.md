@@ -108,8 +108,14 @@ Un thread dédié n'a pas d'arène : il n'exécute pas de tâche.
   lie jamais. Le type public `ThreadMeasure` est `fn(&mut dyn FnMut()) -> u64` : la mesure joue le
   travail une fois et rend les octets que le fil appelant, et lui seul, a demandés. Les mesures
   s'imbriquent (une tâche jouée dans une autre) : `allocation-counter` en admet moins de 64 sur
-  un fil. Une allocation d'un autre fil pendant une tâche n'est jamais comptée pour cette tâche (#168). Une allocation que la tâche fait faire à un
-  autre fil ne l'est pas non plus : `task.probe.status` le dit.
+  un fil. Une allocation d'un autre fil pendant une tâche n'est jamais comptée pour cette tâche (#168).
+  Une allocation que la tâche fait faire à un autre fil ne l'est pas non plus : `task.probe.status` le
+  dit. **Source de #168, prouvée le 2026-12-22.** L'ancienne sonde lisait le compte de tout le programme.
+  Au dernier service, le fil de service des essais `alloc_per_task` et `world_demo` appelle
+  `task.probe.status`. Cet appel alloue avant de lire la liste de la sonde. Une tâche de l'image en cours
+  recevait ces octets. L'ordre forcé, sur les trois commits en échec, donne les totaux 640, 1632, 1640 puis
+  1696 octets. Les trois premiers sont, à l'octet près, les tailles lues dans les échecs de macOS. Avant
+  l'appel, le compte n'a pas bougé pendant 200 ms. L'ordre a été forcé sous Linux seulement.
 
 ### 3.18 Mêmes résultats à 1, 2 ou 8 workers : le contrat de `WorkerLocal` et des sorties rangées
 

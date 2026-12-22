@@ -40,8 +40,8 @@ static SERVICES: AtomicU32 = AtomicU32::new(0);
 static STATUS: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 
 /// At each service: gives the probe its measure once warmed up; once every image is
-/// counted, reads what the probe saw — before this service allocates for its call, which the
-/// probe counts once the task of the service ends — and asks the stop.
+/// counted, reads what the probe saw and asks the stop. That call allocates before it reads: a probe
+/// that counted the whole process gave its bytes to the task of the image then running (#168).
 fn count(commands: &Registry) {
     let service = SERVICES.fetch_add(1, Ordering::Relaxed);
     if service == WARM_UP {
