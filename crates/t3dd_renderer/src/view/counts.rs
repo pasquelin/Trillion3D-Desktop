@@ -122,13 +122,22 @@ fn counts_bytes(views: usize) -> u64 {
     saturated_u64(views.max(1)) * saturated_u64(size_of::<CullCounts>())
 }
 
+/// The colour the passes of a view write, `C` naming it in the graph, and the place that says which
+/// image shows it.
+pub(crate) struct ViewColor<C> {
+    pub(crate) color: C,
+    /// The generation of the view.
+    pub(crate) generation: NonZeroU32,
+    pub(crate) shown: Arc<ShownView>,
+}
+
 /// The counts of the views copied for the processor, their images named.
 struct ReadPass {
     link: Arc<SceneLink>,
     reader: Arc<CountsReader>,
     counts: UseToken,
     kept: UseToken,
-    images: Box<[(UseToken, NonZeroU32, Arc<ShownView>)]>,
+    images: Box<[ViewColor<UseToken>]>,
 }
 
 impl PassRecord for ReadPass {
@@ -154,9 +163,9 @@ impl PassRecord for ReadPass {
             to: kept,
             to_offset: 0,
         });
-        for (color, generation, shown) in &self.images {
-            if let Some(texture) = ctx.texture(*color) {
-                shown.note(*generation, texture, image);
+        for view in &self.images {
+            if let Some(texture) = ctx.texture(view.color) {
+                view.shown.note(view.generation, texture, image);
             }
         }
         let read = ctx
@@ -185,10 +194,7 @@ impl PassRecord for ReadPass {
 pub(crate) fn declare_reading(
     set: &mut PassSetBuilder,
     world: u32,
-    (counts, images): (
-        DeclaredBuffer,
-        &[(DeclaredTexture, NonZeroU32, Arc<ShownView>)],
-    ),
+    (counts, images): (DeclaredBuffer, Vec<ViewColor<DeclaredTexture>>),
     link: &Arc<SceneLink>,
     reader: &Arc<CountsReader>,
 ) -> Result<(), RenderGraphError> {
@@ -207,10 +213,13 @@ pub(crate) fn declare_reading(
     // Named as the source of a copy, which this pass does not make: it follows every pass that
     // writes the image, whichever module wrote it.
     let images = images
-        .iter()
-        .map(|(color, generation, shown)| {
-            let token = pass.copy_from(DeclaredResource::Texture(*color)).token();
-            (token, *generation, Arc::clone(shown))
+        .into_iter()
+        .map(|view| ViewColor {
+            color: pass
+                .copy_from(DeclaredResource::Texture(view.color))
+                .token(),
+            generation: view.generation,
+            shown: view.shown,
         })
         .collect();
     pass.record(Box::new(ReadPass {

@@ -15,7 +15,7 @@ use crate::pipelines::Pipelines;
 use crate::scene::card::Generation;
 use crate::scene::lot::SceneLink;
 use crate::scene::passes::{SceneShape, declare_scene};
-use crate::view::counts::{CountsReader, declare_reading};
+use crate::view::counts::{CountsReader, ViewColor, declare_reading};
 use crate::view::culling::{CullShape, declare_culling};
 use crate::view::desc::{ViewKind, ViewOutputId};
 use crate::view::hooks::{HookId, SectionHooks, ViewFacts, ViewSection};
@@ -180,12 +180,16 @@ impl Contribution<'_> {
                 }
                 self.view(&mut set, part, &shape, &resources, active)?;
                 let generation = part.view.raw().generation();
-                images.push((resources.color, generation, Arc::clone(&part.shown)));
+                images.push(ViewColor {
+                    color: resources.color,
+                    generation,
+                    shown: Arc::clone(&part.shown),
+                });
             }
             declare_reading(
                 &mut set,
                 world.cull.world,
-                (culled.counts, &images),
+                (culled.counts, images),
                 &world.link,
                 &world.reader,
             )
