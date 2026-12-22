@@ -624,11 +624,7 @@ impl OutputGraph {
             GraphState::InForce => {
                 let _ = graphs.graph_in_force(self.id);
                 self.step = GraphStep::InForce;
-                if core::mem::take(&mut self.restores)
-                    && let Some(form) = graphs.form_in_force(self.id)
-                {
-                    shared.say_restored(form);
-                }
+                self.restores = false;
                 Ok(())
             }
             GraphState::Refused(code) => {
@@ -692,6 +688,10 @@ impl OutputGraph {
                     cause.as_str()
                 );
                 self.restores = true;
+                // Before the exchange: its images may return before the answer is read.
+                if let Some(form) = graphs.form_deposited(self.id) {
+                    shared.say_restored(form);
+                }
                 self.give(graph, desk, lease);
                 Ok(())
             }

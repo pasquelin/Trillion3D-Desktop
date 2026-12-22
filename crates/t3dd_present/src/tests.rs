@@ -1025,13 +1025,13 @@ fn a_stage_posed_again_asks_for_the_image_shown() {
     use t3dd_frame::conductor::OutputStage;
     let rig = Rig::new();
     let (entry, shared, _) = rig.output_parts();
+    // Each stage is a new one, asked at its first refresh.
     let asks = |now: u64| {
         let (_, mut stage) = rig.stage(&entry, &shared);
         stage
             .image_due(t3dd_base::Nanos(now * period().0))
             .is_some_and(|request| request.redraw)
     };
-    shared.show_again();
     assert!(!asks(1), "nothing shown: nothing asked");
     let shown = rig
         .access
@@ -1041,9 +1041,7 @@ fn a_stage_posed_again_asks_for_the_image_shown() {
         .unwrap_or_else(|error| panic!("the image shown: {error}"));
     shared.show(Some((shown, [1, 1], crate::test_support::SDR_FORMAT)));
     assert!(asks(2));
-    assert!(!asks(3), "taken by the image before");
-    shared.show_again();
-    assert!(asks(4));
+    assert!(asks(3), "the word of `show` taken by the image before");
 }
 
 /// The nodes of no owner: the graph of an image without those of the module.

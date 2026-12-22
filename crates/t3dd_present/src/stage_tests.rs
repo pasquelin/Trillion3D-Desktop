@@ -3438,8 +3438,11 @@ fn a_hidden_window_takes_its_form_and_proves_it_on_return() {
         .map(|record| Arc::clone(&record.entry))
         .unwrap_or_else(|| panic!("the entry of the window"));
     entry.hide_for_tests(true);
-    // The image under way as the window was hidden ends.
-    bench.cycle();
+    // The image under way as the window was hidden ends: however late its return is read.
+    for _ in 0..HELD_CYCLES {
+        bench.cycle();
+        std::thread::sleep(HELD_STEP_GAP);
+    }
     let rendered = OutputCounters::read(&shared.counters.rendered);
     bench.deposit_other(window, &Arc::new(OtherWork::default()));
     assert!(

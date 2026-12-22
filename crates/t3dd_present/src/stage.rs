@@ -525,14 +525,6 @@ impl OutputShared {
         }
     }
 
-    /// Asks an image for the image shown, if one is, given to a stage that went: the images it lost
-    /// took the word of `show`, and its producer, at rest, gives nothing again.
-    pub(crate) fn show_again(&self) {
-        if self.shown.read().is_some() {
-            self.shown_new.store(true, Ordering::Release);
-        }
-    }
-
     /// Applies the settings `base` the output reads while it runs: what a hidden window does,
     /// the images in flight, the bound of an acquisition, the longest sleep of its thread. Each
     /// is read at its next use: an image due, a turn of the thread.
@@ -859,13 +851,15 @@ impl core::fmt::Debug for PresentStage {
 impl PresentStage {
     /// The stage of the output `shared` on the window of `entry`, its images on the device of
     /// `access`, each ended as `outcome` says, at the period of its display that `shared` gives at
-    /// each refresh.
+    /// each refresh. An image shown already is asked at once: the images a stage before it lost took
+    /// the word of `show`, and its producer, at rest, gives nothing again.
     pub fn new(
         shared: Arc<OutputShared>,
         entry: Arc<WindowEntry>,
         access: ImageAccess,
         outcome: OutputOutcome,
     ) -> Self {
+        let asked = shared.shown.read().is_some();
         Self {
             shared,
             entry,
@@ -877,7 +871,7 @@ impl PresentStage {
             failed_runs: 0,
             asked_again: 0,
             timer: TimerSource::default(),
-            asked: false,
+            asked,
             retired: false,
         }
     }

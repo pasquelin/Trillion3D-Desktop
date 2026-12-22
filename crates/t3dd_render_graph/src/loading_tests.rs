@@ -410,6 +410,33 @@ fn interrupted_compilation_is_restarted_during_a_window() {
     assert_eq!(bench.done(), 2);
 }
 
+/// A compilation cut during a window, its start again refused for want of a place: the demand waits
+/// for one, and nothing is said. Fault that turns it red: the demand let go at the next point of
+/// service, the start again of its window spent (its output fails while a place was coming).
+#[test]
+fn a_start_again_without_a_place_waits_for_one() {
+    let mut bench = Bench::new(1);
+    bench.open(1);
+    bench.deposit(bench.opened.id, &[pipeline(1)]);
+    let mut poster = FakePoster::default();
+    bench.post(&mut poster);
+    let Some(cut) = poster.posted.pop() else {
+        panic!("a work posted");
+    };
+    let end = CompileEnd::Interrupted;
+    let _ = bench
+        .opened
+        .graphs
+        .compile_ended(cut.ticket, end, &bench.opened.compiler, 0);
+    poster.refuse = Some(t3dd_module::codes::BACKGROUND_BUSY);
+    for _ in 0..2 {
+        bench.post(&mut poster);
+        assert!(poster.posted.is_empty(), "no place");
+        assert!(bench.opened.graphs.compiles(bench.opened.id));
+        assert_eq!(bench.opened.graphs.failure(bench.opened.id), None);
+    }
+}
+
 /// A compilation cut during a window that ends before it starts again is said at the point of
 /// service that sees the window ended. Fault that turns it red: nothing said (the output without a
 /// form compiles for ever in the eyes of its owner, its window empty).
