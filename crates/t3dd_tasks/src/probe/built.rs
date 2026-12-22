@@ -106,3 +106,32 @@ fn record(name: &'static str, bytes: u64) {
 pub(crate) fn seen() -> (bool, Vec<ProbedTask>) {
     (MEASURE.get().is_some(), SEEN.locked().clone())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// The measures open on this thread.
+        static OPEN: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// A measure that must end, as that of `allocation-counter` must: a panic that crossed it
+    /// would leave it open on the thread. It answers the bytes of one allocation.
+    fn counted(work: &mut dyn FnMut()) -> u64 {
+        OPEN.set(OPEN.get() + 1);
+        work();
+        OPEN.set(OPEN.get() - 1);
+        1
+    }
+
+    /// A task posted out of a graph lets its panic through: the measure ends all the same, and
+    /// the panic comes back with its bytes.
+    #[test]
+    fn a_panic_never_crosses_the_measure() {
+        let (asked, made): (u64, std::thread::Result<()>) =
+            measured(counted, || panic!("the task of the test panics"));
+        assert!(made.is_err());
+        assert_eq!((asked, OPEN.get()), (1, 0));
+    }
+}

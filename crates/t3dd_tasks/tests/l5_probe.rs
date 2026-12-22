@@ -296,8 +296,8 @@ fn an_allocation_of_another_thread_is_not_the_task_s() {
     );
 }
 
-/// The measure of a task that panics ends with it: the task is named, and the one run after it on
-/// the same thread is not.
+/// A system that panics, its panic caught by the run of its graph: the task is named, and the one
+/// run after it on the same thread is not.
 fn a_task_that_panics_is_counted_and_ends_its_measure() {
     let scheduler = alone(test_config());
     let system =
