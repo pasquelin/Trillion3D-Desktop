@@ -699,13 +699,14 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
 
 Précision du 2026-12-22, pour le panneau de mesures ([004](004-mires-les-familles-de-l-image-le-cadre.md) §3.14).
 
-- **PM.1** `OutputShared::events` (`ImageEvents`) note trois choses : l'heure d'affichage de chaque image, comme la surface la dit ;
+- **PM.1** `OutputShared::events` (`ImageEvents`) note quatre choses : l'heure d'affichage de chaque image, quand la surface la dit ;
+  l'heure où chaque image est remise au système et acceptée ;
   le temps processeur et le temps carte de chaque image revenue ; l'image qui part après un refus faute de nouveauté.
 - **PM.2** Un seul suiveur par sortie (`follow`, `unfollow`). Sans suiveur, une image paie une lecture atomique par note et rien n'est
   réservé. Suivie, chaque note entre dans une file bornée, sans verrou ni allocation. File pleine : `take_missed` le dit.
 - **PM.3** Une image demandée alors que la précédente n'est jamais partie suit un repos. La boucle ne demande rien tant qu'une image
   est dehors : une image lente ne passe donc jamais pour un repos. Une fenêtre cachée compte comme un repos.
-- **PM.4** Le suiveur peut dormir (`wake_at_next`). Le fil de présentation le réveille à l'heure suivante lue, jamais un nœud de
+- **PM.4** Le suiveur peut dormir (`wake_at_next`). Le fil de présentation le réveille à l'image suivante remise ou affichée, jamais un nœud de
   l'image.
 - **PM.5** `OutputShared::period` et `OutputShared::ask_image` deviennent publics : la cadence de l'écran ; une image demandée quand
   ce qui remplit la sortie change.

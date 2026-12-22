@@ -12,8 +12,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::Thread;
 
-use t3dd_base::Nanos;
 use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::{MonotonicClock, Nanos};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::{PresentedKind, PresentedTime};
 
@@ -38,6 +38,14 @@ pub enum ImageEvent {
         /// Its number.
         image: u64,
         /// When, on the clock of the engine.
+        at: Nanos,
+    },
+    /// The image was handed to the system, which took it: said whether or not the system tells later
+    /// when it showed.
+    Presented {
+        /// Its number.
+        image: u64,
+        /// When it was handed over, on the clock of the engine.
         at: Nanos,
     },
     /// The image came back to the loop.
@@ -101,7 +109,7 @@ impl ImageEvents {
         self.missed.swap(false, Ordering::Relaxed)
     }
 
-    /// Asks `thread` woken at the next instant read. Look for notes once more before the sleep: one
+    /// Asks `thread` woken at the next image handed over or shown. Look for notes once more before the sleep: one
     /// written meanwhile wakes nobody.
     pub fn wake_at_next(&self, thread: Thread) {
         *self.follower.locked() = Some(thread);
@@ -145,6 +153,28 @@ impl ImageEvents {
         }
     }
 
+    /// Notes the image `image` handed to the system and taken, the instant read on `clock` only when
+    /// somebody follows. On the thread of presentation, which wakes the follower asleep.
+    pub(crate) fn note_presented(&self, image: u64, clock: &MonotonicClock) {
+        if self.on() {
+            self.push(ImageEvent::Presented {
+                image,
+                at: clock.now(),
+            });
+            self.wake();
+        }
+    }
+
+    /// Wakes the follower, if it sleeps.
+    fn wake(&self) {
+        if self.asleep.load(Ordering::SeqCst) && self.asleep.swap(false, Ordering::SeqCst) {
+            // A lock nobody holds for long, once per rest.
+            if let Some(thread) = self.follower.locked().as_ref() {
+                thread.unpark();
+            }
+        }
+    }
+
     /// Notes the instants of `times`, those the surface keeps, not noted yet; an image replaced
     /// before it showed is no image shown. On the thread of presentation, which wakes the follower
     /// asleep.
@@ -171,12 +201,7 @@ impl ImageEvents {
                 });
             }
         }
-        if self.asleep.load(Ordering::SeqCst) && self.asleep.swap(false, Ordering::SeqCst) {
-            // A lock nobody holds for long, once per rest.
-            if let Some(thread) = self.follower.locked().as_ref() {
-                thread.unpark();
-            }
-        }
+        self.wake();
     }
 }
 
@@ -284,14 +309,16 @@ mod tests {
         events.follow();
         let times = [shown(1, 10, PresentedKind::Displayed)];
         events.note_shown(&times);
+        let clock = MonotonicClock::start();
         let next = [shown(2, 20, PresentedKind::Displayed)];
         let counted = t3dd_base::test_support::allocations_of!(|| {
             events.note_asked(true);
             events.note_submitted(2);
             events.note_worked(Nanos(15), 1, Some(1));
+            events.note_presented(2, &clock);
             events.note_shown(&next);
         });
         assert_eq!(counted, 0);
-        assert_eq!(taken(&events).len(), 3);
+        assert_eq!(taken(&events).len(), 4);
     }
 }

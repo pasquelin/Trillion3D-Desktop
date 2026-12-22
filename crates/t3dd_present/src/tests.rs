@@ -476,6 +476,7 @@ impl Rig {
         shared.set_period(period());
         PresentThreadParts {
             shared: Arc::clone(shared),
+            clock: t3dd_base::MonotonicClock::start(),
             loan: Arc::clone(&entry.loan),
             access: self.access.clone(),
             entry: Arc::clone(entry),

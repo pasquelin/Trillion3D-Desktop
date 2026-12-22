@@ -101,6 +101,8 @@ pub(crate) fn apply_mode(
 pub struct PresentThreadParts {
     /// The output.
     pub shared: Arc<OutputShared>,
+    /// The clock of the engine: when an image was handed over, for who follows the images.
+    pub clock: t3dd_base::MonotonicClock,
     /// The case of the loan of its window.
     pub loan: Arc<SurfaceLoan>,
     /// The gate of its device.
@@ -346,7 +348,11 @@ pub fn run(
                 }
             }
             while let Some(notice) = shared.next_notice() {
+                let image = notice.image.0;
                 let presented = present_one(parts, surface, notice);
+                if presented.is_some() {
+                    shared.events.note_presented(image, &parts.clock);
+                }
                 if lent_while_waiting && presented.is_some() {
                     OutputCounters::count(&shared.counters.loan_delayed);
                 }

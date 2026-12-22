@@ -1357,6 +1357,7 @@ impl Life {
     ) -> Option<DedicatedThread> {
         let parts = PresentThreadParts {
             shared: Arc::clone(&output.shared),
+            clock: self.clock,
             loan: Arc::clone(&output.entry.loan),
             access: access.clone(),
             entry: Arc::clone(&output.entry),
