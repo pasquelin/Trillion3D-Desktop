@@ -180,6 +180,8 @@ pub struct OutputShared {
     /// Written by the module at each point of service, read by the stage at each refresh and by
     /// the thread at each acquisition: a new value is in force at its next use.
     period_ns: AtomicU64,
+    /// Whether a display said that period; else it is `present.fallback_refresh_hz`.
+    screen_says: AtomicBool,
     /// `present.acquire_timeout_periods`, as the module last applied it: read at each turn.
     acquire_periods: AtomicU32,
     /// `present.rest_wake_ms`, as the module last applied it: read at each turn.
@@ -310,13 +312,9 @@ impl OutputShared {
             class_posed: AtomicU16::new(crate::settings::class_rank(defaults.thread_class)),
             // No display read yet: the declared cadence of fallback, until the module poses it.
             period_ns: AtomicU64::new(
-                crate::source::period_of(
-                    &[],
-                    None,
-                    Rate::whole(defaults.fallback_refresh_hz.max(1)),
-                )
-                .0,
+                crate::source::period_of(None, Rate::whole(defaults.fallback_refresh_hz.max(1))).0,
             ),
+            screen_says: AtomicBool::new(false),
             acquire_periods: AtomicU32::new(0),
             rest_wake_ms: AtomicU32::new(0),
             state: AtomicU8::new(OutputState::Creating.byte()),
@@ -410,8 +408,21 @@ impl OutputShared {
 
     /// The period of the display of its window: the cadence of its timer, the bound of its
     /// acquisitions with `present.acquire_timeout_periods`.
-    pub fn period(&self) -> NanoDuration {
+    pub(crate) fn period(&self) -> NanoDuration {
         NanoDuration(self.period_ns.load(Ordering::Relaxed))
+    }
+
+    /// The period of the display of its window, for who measures; `None` when no display says its
+    /// cadence.
+    pub fn screen_period(&self) -> Option<NanoDuration> {
+        self.screen_says
+            .load(Ordering::Relaxed)
+            .then(|| self.period())
+    }
+
+    /// Writes whether a display says the period.
+    pub(crate) fn set_screen_says(&self, says: bool) {
+        self.screen_says.store(says, Ordering::Relaxed);
     }
 
     /// Writes the period of the display of its window, in force at its next use.
@@ -1037,9 +1048,9 @@ impl OutputStage for PresentStage {
         let shown_new = self.shared.shown_new.load(Ordering::Acquire)
             && self.shared.shown_new.swap(false, Ordering::AcqRel);
         let redraw = core::mem::take(&mut self.asked) | shown_new;
-        self.shared
-            .events
-            .note_asked(core::mem::replace(&mut self.offered, true));
+        if core::mem::replace(&mut self.offered, true) {
+            self.shared.events.note_rest();
+        }
         Some(ImageRequest {
             at: now,
             display_at: Some(self.timer.next(now)),

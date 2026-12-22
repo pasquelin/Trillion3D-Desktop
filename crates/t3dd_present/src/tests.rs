@@ -88,7 +88,7 @@ pub(crate) fn period() -> NanoDuration {
 
 /// The period of a cadence of `hz` on no display: of `hz` itself.
 pub(crate) fn period_at(hz: u32) -> NanoDuration {
-    crate::source::period_of(&[], None, Rate::whole(hz))
+    crate::source::period_of(None, Rate::whole(hz))
 }
 
 /// The account the tests make their memory under.
@@ -1868,6 +1868,15 @@ fn the_image_after_a_refusal_follows_a_rest() {
     assert!(stage.image_due(turn(3)).is_some());
     shared.events.note_submitted(2);
     assert!(!after_rest(&shared), "after an image");
+}
+
+/// The cadence of a screen is said when a display says one, never the setting that stands for it.
+#[test]
+fn a_cadence_of_fallback_is_no_cadence_of_a_screen() {
+    let (_, shared) = Rig::new().output();
+    assert_eq!(shared.screen_period(), None);
+    shared.set_screen_says(true);
+    assert_eq!(shared.screen_period(), Some(shared.period()));
 }
 
 /// `present.images_in_flight` and `present.acquire_timeout_periods` are taken while the output

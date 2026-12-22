@@ -352,9 +352,9 @@ pub fn run(
                 let presented = present_one(parts, surface, notice);
                 if presented.is_some() {
                     shared.events.note_presented(image, &parts.clock);
-                }
-                if lent_while_waiting && presented.is_some() {
-                    OutputCounters::count(&shared.counters.loan_delayed);
+                    if lent_while_waiting {
+                        OutputCounters::count(&shared.counters.loan_delayed);
+                    }
                 }
                 shared.in_flight.notice_handled(presented);
             }

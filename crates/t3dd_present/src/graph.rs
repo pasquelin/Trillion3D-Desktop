@@ -283,11 +283,10 @@ impl NoticeTask {
                 })
             });
         shared.note_content(shown.is_some());
-        shared
-            .events
-            .note_submitted(shared.image.load(Ordering::Relaxed));
+        let image = shared.image.load(Ordering::Relaxed);
+        shared.events.note_submitted(image);
         let notice = ImageSubmitted {
-            image: FrameIndex(shared.image.load(Ordering::Relaxed)),
+            image: FrameIndex(image),
             shown,
         };
         if shared.push_notice(notice) {

@@ -17,8 +17,8 @@ use t3dd_base::{MonotonicClock, Nanos};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::{PresentedKind, PresentedTime};
 
-/// Fixed (structure): the notes kept for a follower: two per image and one more per rest, for two
-/// seconds at a thousand images per second. Past them the follower is told that notes were missed.
+/// Fixed (structure): the notes kept for a follower: three per image and one more per rest, for
+/// a second at a thousand images per second. Past them the follower is told that notes were missed.
 const NOTES: usize = 4096;
 
 /// Fixed (format): the instant of no image read yet.
@@ -70,8 +70,8 @@ pub struct ImageEvents {
     /// The last instant noted, `NO_INSTANT` before one: what the surface kept from before the follow
     /// is not told. Written by the thread of presentation, cleared by the follow.
     last: AtomicU64,
-    /// Whether the last image asked followed a refresh refused: written by the stage as it asks one,
-    /// read by the notice of that image.
+    /// Whether a rest came since the last image submitted: written by the stage as it asks an image,
+    /// taken by the notice of the first that leaves. An image lost before its notice ends no rest.
     after_rest: AtomicBool,
     asleep: AtomicBool,
     /// The thread of the follower: a lock taken as it falls asleep, and once by the thread of
@@ -109,8 +109,8 @@ impl ImageEvents {
         self.missed.swap(false, Ordering::Relaxed)
     }
 
-    /// Asks `thread` woken at the next image handed over or shown. Look for notes once more before the sleep: one
-    /// written meanwhile wakes nobody.
+    /// Asks `thread` woken at the next image handed over or shown. Look for notes once more before
+    /// the sleep: one written meanwhile wakes nobody.
     pub fn wake_at_next(&self, thread: Thread) {
         *self.follower.locked() = Some(thread);
         self.asleep.store(true, Ordering::SeqCst);
@@ -131,17 +131,21 @@ impl ImageEvents {
         }
     }
 
-    /// Notes, as an image is asked, whether the one asked before it was refused for want of news.
-    pub(crate) fn note_asked(&self, refused: bool) {
-        // Written only when it changes: most images follow one another.
-        if self.after_rest.load(Ordering::Relaxed) != refused {
-            self.after_rest.store(refused, Ordering::Relaxed);
+    /// Notes, as an image is asked, that the one asked before it was refused for want of news.
+    pub(crate) fn note_rest(&self) {
+        // Written only when it changes: a window at rest asks at each refresh.
+        if !self.after_rest.load(Ordering::Relaxed) {
+            self.after_rest.store(true, Ordering::Relaxed);
         }
     }
 
     /// Notes the image `image` submitted.
     pub(crate) fn note_submitted(&self, image: u64) {
-        if self.on() && self.after_rest.load(Ordering::Relaxed) {
+        // Read first: most images follow one another.
+        if self.after_rest.load(Ordering::Relaxed)
+            && self.after_rest.swap(false, Ordering::Relaxed)
+            && self.on()
+        {
             self.push(ImageEvent::AfterRest { image });
         }
     }
@@ -175,14 +179,15 @@ impl ImageEvents {
         }
     }
 
-    /// Notes the instants of `times`, those the surface keeps, not noted yet; an image replaced
-    /// before it showed is no image shown. On the thread of presentation, which wakes the follower
-    /// asleep.
+    /// Notes the instants of `times`, those the surface keeps, not noted yet: those the system said.
+    /// An image replaced before it showed is no image shown, an instant estimated is no measure. On
+    /// the thread of presentation, which wakes the follower asleep when there is a new one.
     pub(crate) fn note_shown(&self, times: &[PresentedTime]) {
         if !self.on() {
             return;
         }
-        let Some(newest) = times.last() else {
+        let said = |time: &&PresentedTime| time.kind == PresentedKind::Displayed;
+        let Some(newest) = times.iter().rev().find(said) else {
             return;
         };
         let last = self.last.swap(newest.at.0, Ordering::Relaxed);
@@ -191,17 +196,18 @@ impl ImageEvents {
         }
         let new = times
             .iter()
-            .rposition(|time| time.at.0 <= last)
+            .rposition(|time| said(&time) && time.at.0 <= last)
             .map_or(0, |at| at + 1);
-        for time in times.get(new..).unwrap_or(&[]) {
-            if time.kind != PresentedKind::Replaced {
-                self.push(ImageEvent::Shown {
-                    image: time.frame.0,
-                    at: time.at,
-                });
-            }
+        for time in times.get(new..).unwrap_or(&[]).iter().filter(said) {
+            self.push(ImageEvent::Shown {
+                image: time.frame.0,
+                at: time.at,
+            });
         }
-        self.wake();
+        // Looked at again at rest too, with nothing new: the follower sleeps on.
+        if newest.at.0 != last {
+            self.wake();
+        }
     }
 }
 
@@ -226,7 +232,7 @@ mod tests {
     #[test]
     fn nothing_is_noted_for_nobody() {
         let events = ImageEvents::default();
-        events.note_asked(true);
+        events.note_rest();
         events.note_submitted(1);
         events.note_worked(Nanos(1), 1, None);
         events.note_shown(&[shown(1, 1, PresentedKind::Displayed)]);
@@ -249,10 +255,12 @@ mod tests {
         assert_eq!(taken(&events).len(), 1);
     }
 
-    /// Each instant is told once, from the follow on; an image replaced is not shown.
+    /// Each instant the system said is told once, from the follow on; an image replaced is not shown,
+    /// and an instant estimated ahead hides none that follows. The follower wakes for a new instant
+    /// alone.
     #[test]
     fn each_instant_is_told_once() {
-        use PresentedKind::{Displayed, Replaced};
+        use PresentedKind::{Displayed, Estimated, Replaced};
         let events = ImageEvents::default();
         events.follow();
         let times = [
@@ -260,17 +268,23 @@ mod tests {
             shown(2, 20, Displayed),
             shown(3, 30, Replaced),
             shown(4, 30, Displayed),
+            shown(5, 90, Estimated),
         ];
         events.note_shown(&times[..1]);
         assert_eq!(taken(&events), [], "from before the follow");
         events.note_shown(&times[..2]);
         events.note_shown(&times);
+        events.wake_at_next(std::thread::current());
         events.note_shown(&times);
+        assert!(events.asleep.load(Ordering::SeqCst), "nothing new");
         let at = |image, at| ImageEvent::Shown {
             image,
             at: Nanos(at),
         };
         assert_eq!(taken(&events), [at(2, 20), at(4, 30)]);
+        events.note_shown(&[times[3], times[4], shown(6, 40, Displayed)]);
+        assert!(!events.asleep.load(Ordering::SeqCst), "woken");
+        assert_eq!(taken(&events), [at(6, 40)]);
     }
 
     /// The image after a refusal says so, the next one not.
@@ -278,9 +292,8 @@ mod tests {
     fn the_image_after_a_rest_says_so_once() {
         let events = ImageEvents::default();
         events.follow();
-        events.note_asked(true);
+        events.note_rest();
         events.note_submitted(7);
-        events.note_asked(false);
         events.note_submitted(8);
         assert_eq!(taken(&events), [ImageEvent::AfterRest { image: 7 }]);
     }
@@ -308,7 +321,7 @@ mod tests {
         let clock = MonotonicClock::start();
         let next = [shown(2, 20, PresentedKind::Displayed)];
         let counted = t3dd_base::test_support::allocations_of!(|| {
-            events.note_asked(true);
+            events.note_rest();
             events.note_submitted(2);
             events.note_worked(Nanos(15), 1, Some(1));
             events.note_presented(2, &clock);
