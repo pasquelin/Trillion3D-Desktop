@@ -171,8 +171,12 @@ impl CardArray {
                 let mut held = Vec::with_capacity(at(count));
                 let mut left = written;
                 while left > 0 {
-                    let id = ranges.take_range(left.min(RANGE_BYTES), WORD_ALIGN);
-                    held.push(id.map(|id| HeldRange { id, dirty: true }));
+                    let id = ranges.take_range(left.min(RANGE_BYTES), WORD_ALIGN).ok_or(
+                        GpuError::InvalidDescription {
+                            reason: "an array of the scene that does not hold all its ranges",
+                        },
+                    )?;
+                    held.push(Some(HeldRange { id, dirty: true }));
                     left = left.saturating_sub(RANGE_BYTES);
                 }
                 (ranges.buffer(), Some((ranges, held)))
@@ -394,4 +398,31 @@ pub struct Lost {
     pub first: u64,
     /// Its bytes.
     pub bytes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_gpu::DeviceOptions;
+    use t3dd_gpu::conformance::open_reference_with;
+
+    use super::*;
+
+    /// An array holds every range the processor writes, its last one too, whatever its bytes. Fault
+    /// seen failing: the table of the scene, one short range, never sent, and nothing drawn.
+    #[test]
+    fn an_array_holds_all_its_ranges() {
+        let device = open_reference_with(&DeviceOptions::default())
+            .unwrap_or_else(|error| panic!("the reference: {error}"));
+        let tag = ArrayTag {
+            account: t3dd_alloc::declare_account("render.tests.array")
+                .unwrap_or_else(|error| panic!("an account: {error:?}")),
+            name: t3dd_collections::intern("render.tests.array")
+                .unwrap_or_else(|error| panic!("a name: {error:?}")),
+        };
+        for bytes in [36, 256, RANGE_BYTES, 2 * RANGE_BYTES, 3 * RANGE_BYTES + 100] {
+            let array = CardArray::new(&device, &tag, bytes, Cut::Even { bytes })
+                .unwrap_or_else(|error| panic!("{bytes} bytes: {error}"));
+            assert!(array.waits(), "{bytes} bytes wait to be sent");
+        }
+    }
 }

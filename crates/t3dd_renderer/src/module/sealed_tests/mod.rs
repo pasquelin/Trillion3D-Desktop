@@ -7,6 +7,7 @@
 mod ray_casting;
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use t3dd_base::test_support::within_limit;
 use t3dd_collections::{ContentHash, NameId};
@@ -20,14 +21,16 @@ use t3dd_gpu::{
 use t3dd_gpu_words::SealTable;
 use t3dd_math::{AXES, Quat, Vec3, WorldPosition};
 use t3dd_shader::{RecipeDecl, ShaderError};
+use t3dd_shader_package::format::Stage;
 
-use super::rig::probe::Seen;
+use super::rig::probe::{DEPTH_GROUP_SIDE, DepthCopyPush, Seen};
 use super::rig::{Object, Pipes, Rig, Rules, Step, named};
 use crate::component::{DrawFlags, MeshShape, MeshSource, RenderedMesh};
 use crate::pipelines::{PipelineTable, Pipelines, Supply};
 use crate::settings::RenderSceneSettings;
 use crate::shaders::generated::{
-    CullInstancesPush, CullMeshletsPush, RasterPush, SceneApplyPush, ShadePush, ViewSetupPush,
+    CullInstancesPush, CullMeshletsPush, RENDER_SHADE_PLAIN, RasterPush, SceneApplyPush, ShadePush,
+    ViewSetupPush,
 };
 use crate::view::camera::{CameraPlace, Projection};
 use crate::view::desc::{ViewKind, ViewOutputId};
@@ -40,6 +43,13 @@ const FOV: f32 = core::f32::consts::FRAC_PI_3;
 /// Fixed (test): how far a colour of the card may be from that of the processor: a step of the ten
 /// bits of a tint, and the sixteen bits of a channel.
 const COLOR_TOLERANCE: f32 = 0.004;
+
+/// What copies the depth of a view to a buffer the tests read back.
+const COPY_DEPTH: RecipeDecl = RecipeDecl {
+    name: "render.tests.copy_depth",
+    entries: &[(Stage::Compute, "copy_depth")],
+    ..RENDER_SHADE_PLAIN
+};
 
 /// What compiles a recipe of the tests: its source in `tests/shaders/`, the threads of its groups,
 /// the bytes pushed.
@@ -69,6 +79,10 @@ fn source_of(recipe: &RecipeDecl) -> (&'static str, [u32; 3], usize) {
         }
         "render.raster_instances" => ("render_raster_instances", ONE, size_of::<RasterPush>()),
         "render.shade_plain" => ("render_shade_plain", [8, 8, 1], size_of::<ShadePush>()),
+        "render.tests.copy_depth" => {
+            let group = [DEPTH_GROUP_SIDE, DEPTH_GROUP_SIDE, 1];
+            ("test_depth_copy", group, size_of::<DepthCopyPush>())
+        }
         other => panic!("{other} has a source of the sealed tests"),
     }
 }
@@ -190,15 +204,22 @@ impl Supply for Sealed<'_> {
 
 /// The rig on the card, its views read back; `None`, said "skipped", without a card or a package.
 fn open(rules: Rules) -> Option<Rig> {
-    let package = Package::read()?;
+    let package = Rc::new(Package::read()?);
+    let given = Rc::clone(&package);
     let open = || open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default());
-    let pipes: Pipes = Box::new(move |device: &GpuDevice| package.pipelines(device));
+    let pipes: Pipes = Box::new(move |device: &GpuDevice| given.pipelines(device));
     let rig = Rig::on(rules, &open, &pipes);
     if rig.is_none() {
         eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
     }
     let mut rig = rig?;
-    rig.watch();
+    let copy_depth = Sealed {
+        package: &package,
+        device: &rig.device,
+    }
+    .prepare(&COPY_DEPTH)
+    .unwrap_or_else(|error| panic!("the copy of the depth: {error}"));
+    rig.watch(copy_depth);
     Some(rig)
 }
 

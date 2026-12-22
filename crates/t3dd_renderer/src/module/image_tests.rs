@@ -13,7 +13,7 @@ use t3dd_render_graph::{
 };
 
 use super::output::BoundView;
-use super::rig::{Object, Rig, Rules, Step};
+use super::rig::{Object, Rig, Rules, Step, unrun};
 use crate::component::RenderedMesh;
 use crate::error::RenderError;
 use crate::scene::intake::ran;
@@ -239,7 +239,8 @@ fn failed_section_hook_keeps_the_view() {
     within_limit(|| {
         let mut rig = Rig::reference(Rules::default());
         fill(&mut rig, 4);
-        rig.watch();
+        let unrun = unrun(&rig.device);
+        rig.watch(unrun.views.shade_plain);
         let refused = rig.hooks.add(Box::new(TestHook {
             section: ViewSection::Helpers,
             refused: true,

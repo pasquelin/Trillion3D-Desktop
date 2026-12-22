@@ -4,26 +4,26 @@
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use bytemuck::Pod;
+use bytemuck::{Pod, Zeroable};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{saturated_u32, saturated_u64};
 use t3dd_gpu::{
-    BufferCopy, BufferRange, BufferRef, EXTENT_AXES, GpuDevice, ReadOutcome, ReadSource,
-    ReadTicket, ReadbackRing, TextureFormat, TextureRegion,
+    BufferCopy, BufferRange, BufferRef, EXTENT_AXES, GpuDevice, PipelineId, ReadOutcome,
+    ReadSource, ReadTicket, ReadbackRing, TextureFormat, TextureRegion,
 };
 use t3dd_math::VEC4_AXES;
 use t3dd_math::half::from_half;
 use t3dd_render_graph::{
-    DeclaredBufferDesc, DeclaredResource, PassContext, PassRecord, PassSetBuilder, RecordFault,
-    Use, UseToken,
+    BufferWrite, DeclaredBufferDesc, DeclaredResource, PassContext, PassRecord, PassSetBuilder,
+    ReadStage, RecordFault, TextureRead, Use, UseToken,
 };
 
 use crate::error::RenderError;
 use crate::shaders::generated::CullCounts;
 use crate::view::desc::ViewOutputId;
 use crate::view::hooks::{SectionHook, ViewFacts, ViewSection};
-use crate::view::passes::{fault, of_rank};
+use crate::view::passes::{begin, fault, of_rank};
 use crate::view::resources::ViewResources;
 
 /// Fixed (format): the words of a visible instance, of a visible meshlet.
@@ -33,11 +33,13 @@ const MESHLET_WORDS: usize = 2;
 const SLOT_WORD: usize = 7;
 /// Fixed (format): the bits of a triangle in a texel of the visibility buffer.
 const TRIANGLE_BITS: u32 = 7;
-/// Fixed (test): the textures read: the visibility, the depth, the colour.
-const TEXTURES: usize = 3;
-/// Fixed (test): the readings of an image: the textures, then the instances, the meshlets and the
-/// counts.
-const READINGS: usize = TEXTURES + 3;
+/// Fixed (test): the textures read: the visibility, the colour.
+const TEXTURES: usize = 2;
+/// Fixed (test): the readings of an image: the textures, then the instances, the meshlets, the
+/// counts and the copy of the depth.
+const READINGS: usize = TEXTURES + 4;
+/// Fixed (format): the side of a group of the copy of the depth, in pixels.
+pub(in crate::module) const DEPTH_GROUP_SIDE: u32 = 8;
 /// Fixed (test): what a row of texels may be rounded up to, a power of two past what cards ask.
 const ROW_ALIGN: u32 = 256;
 /// Fixed (test): the bytes of the largest texel read.
@@ -103,9 +105,20 @@ type Tickets = [Option<ReadTicket>; READINGS];
 /// One reading done: the bytes of a row, and the bytes.
 type Reading = (usize, Vec<u8>);
 
+/// What the copy of the depth is pushed.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(in crate::module) struct DepthCopyPush {
+    depth: u32,
+    copy: u32,
+    extent: [u32; EXTENT_AXES],
+}
+
 /// What the hook and the test share.
 pub(in crate::module) struct Probe {
     ring: ReadbackRing,
+    /// The most pixels of a view.
+    extent: [u32; EXTENT_AXES],
     /// The view to read at its next image, as a word; zero for none.
     asked: AtomicU64,
     slots: AtomicU32,
@@ -129,6 +142,7 @@ impl Probe {
             .unwrap_or_else(|error| panic!("a ring of reading back: {error}"));
         Self {
             ring,
+            extent,
             asked: AtomicU64::new(0),
             slots: AtomicU32::new(0),
             meshlets: AtomicU32::new(0),
@@ -171,13 +185,13 @@ impl Probe {
             return None;
         }
         *under_way = None;
-        let [visibility, depth, color, instances, meshlets, counts] =
+        let [visibility, color, instances, meshlets, counts, depth] =
             read.each_mut().map(|held| held.take().unwrap_or_default());
         let color: Vec<[u16; VEC4_AXES]> = texels(&color, extent);
         Some(Seen {
             extent,
             visibility: texels(&visibility, extent),
-            depth: texels(&depth, extent),
+            depth: bytemuck::pod_collect_to_vec(&depth.1),
             color: color.iter().map(|texel| texel.map(from_half)).collect(),
             instances: bytemuck::pod_collect_to_vec(&instances.1),
             meshlets: bytemuck::pod_collect_to_vec(&meshlets.1),
@@ -196,8 +210,12 @@ fn texels<T: Pod>((row, bytes): &Reading, [width, height]: [u32; EXTENT_AXES]) -
         .collect()
 }
 
-/// The hook that reads what a view shows.
-pub(in crate::module) struct ProbeHook(pub(in crate::module) Arc<Probe>);
+/// The hook that reads what a view shows, the depth copied by a pipeline: a card may read back no
+/// texture of depth.
+pub(in crate::module) struct ProbeHook {
+    pub(in crate::module) probe: Arc<Probe>,
+    pub(in crate::module) copy_depth: PipelineId,
+}
 
 impl SectionHook for ProbeHook {
     fn section(&self) -> ViewSection {
@@ -217,15 +235,37 @@ impl SectionHook for ProbeHook {
         );
         set.export_buffer(kept, Use::CopySource)
             .unwrap_or_else(|error| panic!("an export: {error}"));
+        let [width, height] = self.probe.extent;
+        let depths = set.buffer(
+            named("test_depths"),
+            &DeclaredBufferDesc {
+                bytes: bytes_of::<f32>(width * height),
+            },
+        );
+        let mut pass = set.pass(named("test_depth_copy"));
+        pass.pipeline(self.copy_depth);
+        let copy = DepthCopyPass {
+            view: view.clone(),
+            pipeline: self.copy_depth,
+            depth: pass.storage_read(resources.depth, ReadStage::Compute, None),
+            copy: pass.storage_write_buffer(depths, ReadStage::Compute),
+        };
+        pass.full_write(copy.copy.token());
+        pass.record(Box::new(copy));
         let mut pass = set.pass(named("test_probe"));
-        let textures = [resources.visibility, resources.depth, resources.color]
+        let textures = [resources.visibility, resources.color]
             .map(|texture| pass.copy_from(DeclaredResource::Texture(texture)).token());
-        let buffers = [resources.instances, resources.meshlets, resources.counts]
-            .map(|buffer| pass.copy_from(DeclaredResource::Buffer(buffer)).token());
+        let buffers = [
+            resources.instances,
+            resources.meshlets,
+            resources.counts,
+            depths,
+        ]
+        .map(|buffer| pass.copy_from(DeclaredResource::Buffer(buffer)).token());
         let kept = pass.copy_to(DeclaredResource::Buffer(kept)).token();
         pass.full_write(kept);
         pass.record(Box::new(ProbePass {
-            probe: Arc::clone(&self.0),
+            probe: Arc::clone(&self.probe),
             view: view.clone(),
             textures,
             buffers,
@@ -240,6 +280,33 @@ impl SectionHook for ProbeHook {
     }
 }
 
+/// Copies the depth of the view, by rows of its extent.
+struct DepthCopyPass {
+    view: ViewFacts,
+    pipeline: PipelineId,
+    depth: TextureRead,
+    copy: BufferWrite,
+}
+
+impl PassRecord for DepthCopyPass {
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        let extent = self.view.extent.read();
+        let push = DepthCopyPush {
+            depth: ctx.bind(self.depth.token()).0,
+            copy: ctx.bind(self.copy.token()).0,
+            extent,
+        };
+        begin(ctx, self.pipeline, &push)?;
+        let [width, height] = extent.map(|side| side.div_ceil(DEPTH_GROUP_SIDE));
+        ctx.recorder().dispatch([width, height, 1]);
+        Ok(())
+    }
+}
+
 struct ProbePass {
     probe: Arc<Probe>,
     view: ViewFacts,
@@ -247,7 +314,7 @@ struct ProbePass {
     buffers: [UseToken; READINGS - TEXTURES],
     kept: UseToken,
     /// The first instance, the first meshlet and the part of the view.
-    firsts: [u32; READINGS - TEXTURES],
+    firsts: [u32; 3],
 }
 
 impl ProbePass {
@@ -270,7 +337,7 @@ impl PassRecord for ProbePass {
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
         let there = "the graph bound what the probe named";
-        let [instances, meshlets, counts] = self
+        let [instances, meshlets, counts, depths] = self
             .buffers
             .map(|token| ctx.buffer(token).unwrap_or_else(|| panic!("{there}")));
         let kept = ctx.buffer(self.kept).unwrap_or_else(|| panic!("{there}"));
@@ -289,11 +356,7 @@ impl PassRecord for ProbePass {
         }
         let extent = self.view.extent.read();
         let mut tickets = Tickets::default();
-        let formats = [
-            TextureFormat::R32Uint,
-            TextureFormat::Depth32Float,
-            TextureFormat::Rgba16Float,
-        ];
+        let formats = [TextureFormat::R32Uint, TextureFormat::Rgba16Float];
         for ((token, format), ticket) in self.textures.iter().zip(formats).zip(&mut tickets) {
             let texture = ctx.texture(*token).unwrap_or_else(|| panic!("{there}"));
             let source = ReadSource::Texture {
@@ -322,6 +385,7 @@ impl PassRecord for ProbePass {
                 bytes_of::<CullCounts>(part),
                 bytes_of::<CullCounts>(1),
             ),
+            (depths, 0, bytes_of::<f32>(extent[0] * extent[1])),
         ];
         for ((buffer, offset, bytes), ticket) in ranges.into_iter().zip(&mut tickets[TEXTURES..]) {
             let source = ReadSource::Buffer(BufferRange {

@@ -23,7 +23,9 @@ use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_geometry::build_shape;
 use t3dd_gpu::conformance::{open_reference_with, service_point, unrun_kernel, unrun_pipeline};
 use t3dd_gpu::test_support::watched_device;
-use t3dd_gpu::{DeviceOptions, EXTENT_AXES, GpuDevice, GpuError, PipelineId, TextureFormat};
+use t3dd_gpu::{
+    DeviceOptions, EXTENT_AXES, GpuDevice, GpuError, PipelineId, RegionOutcome, TextureFormat,
+};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_module::{BackgroundTicket, JobTraits};
 use t3dd_platform::WindowId;
@@ -429,11 +431,12 @@ impl Rig {
         })
     }
 
-    /// Adds the hook that reads back what the views show.
-    pub(super) fn watch(&mut self) {
-        let _ = self
-            .hooks
-            .add(Box::new(probe::ProbeHook(Arc::clone(&self.probe))));
+    /// Adds the hook that reads back what the views show, their depth copied by `copy_depth`.
+    pub(super) fn watch(&mut self, copy_depth: PipelineId) {
+        let _ = self.hooks.add(Box::new(probe::ProbeHook {
+            probe: Arc::clone(&self.probe),
+            copy_depth,
+        }));
     }
 
     /// Opens a view of the output `rank`, seen from `place`.
@@ -780,8 +783,14 @@ impl Rig {
             other => panic!("an image that ends: {other:?}"),
         }
         let end = output.drawn.place.outcome.last();
-        // What the owner of passes that write in the ring does after each of its images.
-        open_upload_regions(&self.device);
+        // What the frame loop does between two images: the next one takes a region the card is done
+        // with.
+        let device = &self.device;
+        let opened = until_within(TEST_WAIT_LIMIT, NO_PAUSE, &mut || {
+            (0..device.upload_ring().regions())
+                .all(|region| device.begin_upload_region(region) == Ok(RegionOutcome::Opened))
+        });
+        assert!(opened, "the card ends the image");
         if ran(end) {
             let id = output.drawn.place.graph;
             self.graphs
