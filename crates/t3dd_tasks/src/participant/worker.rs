@@ -106,10 +106,10 @@ pub(crate) fn run_pooled(
 }
 
 /// Runs `run` as a task named `name` (`None`: a boxed task): under a zone `task.run` whose
-/// text is the name (§3.17), nothing without instrumentation, and in a window of the probe
-/// of allocation named after it (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 11), closed as it falls, a panic of the
-/// task included. What the zone allocates is the scheduler's, outside every window of the
-/// probe. Inlined: no call through a pointer, and `run` stays on the stack.
+/// text is the name (§3.17), nothing without instrumentation, and in a measure of the probe
+/// of allocation named after it (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 11), ended on a panic of the task too.
+/// What the zone allocates is the scheduler's, outside every measure of the probe.
+/// Inlined: no call through a pointer, and `run` stays on the stack.
 #[inline]
 pub(crate) fn in_task_zone<R>(name: Option<&'static str>, run: impl FnOnce() -> R) -> R {
     let zone = crate::probe::outside(|| {
@@ -119,32 +119,9 @@ pub(crate) fn in_task_zone<R>(name: Option<&'static str>, run: impl FnOnce() -> 
         }
         zone
     });
-    #[cfg(feature = "allocation-probe")]
-    let probed = {
-        let window = crate::probe::open();
-        ClosedAsItFalls(Some(move || {
-            crate::probe::close(window, name.unwrap_or("boxed"));
-        }))
-    };
-    let result = run();
-    #[cfg(feature = "allocation-probe")]
-    drop(probed);
+    let result = crate::probe::probed(name.unwrap_or("boxed"), run);
     crate::probe::outside(|| drop(zone));
     result
-}
-
-/// The window of the probe of allocation around a task: its closing runs as it falls, on the
-/// return as on the unwinding of a panic.
-#[cfg(feature = "allocation-probe")]
-struct ClosedAsItFalls<F: FnOnce()>(Option<F>);
-
-#[cfg(feature = "allocation-probe")]
-impl<F: FnOnce()> Drop for ClosedAsItFalls<F> {
-    fn drop(&mut self) {
-        if let Some(close) = self.0.take() {
-            close();
-        }
-    }
 }
 
 /// Shows the calling worker in the profiler by its role and its place (§3.17), at its

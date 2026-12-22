@@ -408,8 +408,10 @@ temps réel ; D ne couvre que le calcul, pas un pas entier. D varie lentement, d
 1/`frame.interpolation.delay_slew_fraction` de pas par image, pour que l'image ne saute pas (au retour d'un cas qui montre le dernier pas, D est pris entier, sous le fondu du cas : A21.35) ; une
 image qui arrive avant la publication qu'il lui faut garde le dernier état (ou extrapole, si c'est
 le mode, jusqu'à `frame.interpolation.extrapolate_max_ticks` pas au plus, puis garde l'état
-extrapolé) et le compte (`frame.interpolation.starved`), et D augmente de
-1/`frame.interpolation.starved_raise_fraction` de pas.
+extrapolé ; cette borne vaut pour une image neuve, une image tenue garde son instant : 343, point 24)
+et le compte (`frame.interpolation.starved`). D augmente alors de
+1/`frame.interpolation.starved_raise_fraction` de pas, au plus une fois par pas reçu : une longue
+pause n'allonge pas l'attente (343, point 24 ; choix du mainteneur du 2026-12-22).
 
 **Le centile en temps constant, sans allocation.** Les retards des pas de la fenêtre sont gardés
 dans un anneau de `delay_window_ticks` valeurs, réservé quand le réglage prend effet, et comptés
