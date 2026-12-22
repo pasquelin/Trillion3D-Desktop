@@ -645,7 +645,7 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
   | essai des profils à grande gamme (PF.8, PF.20) | hors écran, en `Rgba16Float` : le moteur n'a pas de format à 10 bits. Le tramage de PQ et de HLG suit le pas de 10 bits |
   | courbe dans une grande gamme (PF.8) | elle finit à 1, comme en gamme standard, jusqu'à la crête de `presentation-L4` |
   | blanc de papier (PF.9) | multiplie la lumière avant le transfert : 1 en gamme standard ; des cd/m² pour PQ ; la lumière de scène du blanc pour HLG |
-  | motif du tramage (PF.7) | bruit à gradient entrelacé, `fract(52,9829189 × fract(0,06711056 x + 0,00583715 y))` |
+  | motif du tramage (PF.7) | bruit à gradient entrelacé, `fract(52,9829189 × fract(0,06711056 x + 0,00583715 y))`. Le noir et le blanc exacts se lisent sur la lumière, avant le transfert : en 32 bits, le signal du blanc tombe un arrondi sous 1 |
   | nettoyage (PF.7) | lu sur les bits du nombre : une carte qui calcule en mode rapide ne peut pas le retirer |
   | événement (PF.10, PF.13) | `screen_pass.unavailable` : une fois par format, et de nouveau après un retour à l'état prêt |
   | surface de `present` (PF.4) | s'y ajoutent `OutputShared::dithers`, `FinalProfile`, `SDR_FORMATS` et `OutputContent`, que la passe et l'état lisent |
