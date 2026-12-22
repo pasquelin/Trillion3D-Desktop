@@ -406,6 +406,21 @@ mod tests {
         assert_eq!(event_words(said), [slot, generation, 2, 3, 0, 0]);
     }
 
+    /// `render_graph.compile_failed` says the code of the refusal by its rank in the list plus one,
+    /// 0 for a code of another domain. Fault seen failing: the rank said without the one more.
+    #[test]
+    fn compile_failed_says_the_number_of_the_code() {
+        let output = crate::graphs_tests::Opened::new(1).id;
+        let number = |code| {
+            let error = crate::RenderGraphError::Refused { code };
+            event_words(Said::Refused { output, error })[2]
+        };
+        for (code, wanted) in crate::codes::LIST.codes.iter().zip(1_u64..) {
+            assert_eq!(number(**code), wanted, "{code}");
+        }
+        assert_eq!(number(t3dd_base::codes::TEXT_INVALID), 0);
+    }
+
     /// `render_graph.form_rejected` says the output, the images lost, then whether a form before
     /// draws again. Fault seen failing: the last word left zero.
     #[test]

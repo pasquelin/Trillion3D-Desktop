@@ -325,6 +325,8 @@ fn the_status_says_each_line_and_why() {
         .map(|(_, words)| [words[0], words[1]])
         .collect();
     let code = crate::codes::number_of(ScreenPassError::ShaderAbsent.code());
+    // The first of the list.
+    assert_eq!(code, 1);
     let once =
         SDR_FORMATS.map(|format| [u64::from(t3dd_base::saturated_u32(format.rank())) + 1, code]);
     assert_eq!(said, once);

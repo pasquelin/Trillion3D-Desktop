@@ -1766,6 +1766,18 @@ mod tests {
     use super::*;
     use crate::tests::test_name;
 
+    /// The cause of a failure is said by the rank of its code in the list plus one; 0 without a
+    /// failure, and for a code of another domain. Fault seen failing: the rank said without the
+    /// one more.
+    #[test]
+    fn a_cause_is_said_by_the_number_of_its_code() {
+        for (code, wanted) in crate::codes::LIST.codes.iter().zip(1_u64..) {
+            assert_eq!(cause_of(Some(**code)), wanted, "{code}");
+        }
+        assert_eq!(cause_of(Some(t3dd_base::codes::TEXT_INVALID)), 0);
+        assert_eq!(cause_of(None), 0);
+    }
+
     /// Fixed (test): the cores of the machine the scheduler runs on.
     const CORES: u16 = 4;
 
