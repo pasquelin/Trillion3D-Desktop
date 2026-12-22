@@ -26,8 +26,11 @@ use crate::backend::{
     LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost,
     WindowBackend, WindowError,
 };
-use crate::client::{LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowSpec};
+use crate::client::{
+    LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowMode, WindowSpec,
+};
 use crate::display::{DisplayInfo, DisplayKey, DisplayReadOutcome, DisplaySource, DisplayTable};
+use crate::header::HeaderWindow;
 use crate::keepalive::WindowKeepAlive;
 
 /// A client of a loop of the tests: `windows` slots, `requests` places, `displays` displays,
@@ -168,7 +171,7 @@ struct Place {
 }
 
 /// The window as the service of the headers reads it: no handle, at the scale of one.
-impl crate::header::HeaderWindow for Place {
+impl HeaderWindow for Place {
     fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
         None
     }
@@ -230,7 +233,7 @@ impl NativeWindows for ReferenceNatives {
             position_px: [0, 0],
             size_px: spec.size_px.unwrap_or_default(),
             maximized: false,
-            full_screen: spec.mode != crate::client::WindowMode::Windowed,
+            full_screen: spec.mode != WindowMode::Windowed,
         });
         Ok(NativeCreated {
             id,
@@ -254,7 +257,7 @@ impl NativeWindows for ReferenceNatives {
                 WindowChange::Size(size_px) => place.size_px = *size_px,
                 WindowChange::Maximized(on) => place.maximized = *on,
                 WindowChange::Mode(mode) => {
-                    place.full_screen = *mode != crate::client::WindowMode::Windowed;
+                    place.full_screen = *mode != WindowMode::Windowed;
                 }
                 _ => {}
             }
@@ -291,11 +294,11 @@ impl NativeWindows for ReferenceNatives {
             .map(|display| display.key)
     }
 
-    fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn crate::header::HeaderWindow> {
+    fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn HeaderWindow> {
         self.places
             .iter()
             .find(|place| place.id == id)
-            .map(|place| place as &dyn crate::header::HeaderWindow)
+            .map(|place| place as &dyn HeaderWindow)
     }
 
     fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
@@ -971,6 +974,17 @@ mod tests {
         assert!(!press(&mut driven, HeaderPress::Passed));
         assert!(press(&mut driven, HeaderPress::Taken));
         assert!(press(&mut driven, HeaderPress::Drag));
+        // A pointer held in place is not over the header.
+        let hold = |driven: &mut Driven, mode| {
+            let asked = driven
+                .client
+                .request_changes(own, &[WindowChange::Cursor(mode)]);
+            assert!(asked.is_ok());
+            driven.turn();
+        };
+        hold(&mut driven, CursorMode::Locked);
+        assert!(!press(&mut driven, HeaderPress::Taken));
+        hold(&mut driven, CursorMode::Visible);
         let dragged = NativeOp::Dragged(Driven::native(1));
         assert!(driven.log.ops().iter().any(|(op, _)| *op == dragged));
         let maximized = |driven: &Driven| driven.client.window(own).map(|view| view.maximized).ok();
@@ -1015,6 +1029,27 @@ mod tests {
         assert_eq!(ask(WindowMode::Windowed), 0);
         told.locked().leaves = false;
         assert_eq!(ask(WindowMode::Windowed), 1);
+        // The system layer alone gives the display of an exclusive full screen back.
+        told.locked().leaves = true;
+        assert_eq!(ask(WindowMode::Exclusive { display: None }), 1);
+        assert_eq!(ask(WindowMode::Windowed), 2);
+    }
+
+    #[test]
+    fn a_header_of_ours_never_reaches_the_frame_of_the_system() {
+        let (mut driven, own, _) = with_headers();
+        for on in [true, false] {
+            let change = WindowChange::Decorations(on);
+            let asked = driven
+                .client
+                .request_changes(own, core::slice::from_ref(&change));
+            assert!(asked.is_ok());
+            driven.turn();
+            let sent = NativeOp::Changed(Driven::native(1), change);
+            assert!(driven.log.ops().iter().all(|(op, _)| *op != sent));
+            let framed = driven.client.window(own).map(|view| view.decorations);
+            assert_eq!(framed.ok(), Some(false));
+        }
     }
 
     #[test]

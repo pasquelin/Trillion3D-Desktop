@@ -11,7 +11,6 @@ use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
     RunningModule, ServiceContext, StartOutput, StopContext, TopicEmitter,
 };
-use t3dd_platform::WindowClient;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 
@@ -22,17 +21,11 @@ use crate::state::{Shared, SystemUi};
 pub const MODULE_NAME: ModuleName = ModuleName("system_ui");
 
 /// The state of the module in the world: what its commands and the interface reach.
-#[derive(Reflect, Resource)]
+#[derive(Debug, Reflect, Resource)]
 #[reflect(name = "system_ui.state")]
 pub(crate) struct SystemUiState {
     #[reflect(skip)]
     pub(crate) ui: SystemUi,
-}
-
-impl core::fmt::Debug for SystemUiState {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("SystemUiState").finish_non_exhaustive()
-    }
 }
 
 /// The name of the state, as the installation registers it.
@@ -87,15 +80,28 @@ impl ModuleDefinition for SystemUiModule {
                 header: context.settings_or_default(HeaderSettings::DECL),
                 full_screen: context.settings_or_default(FullScreenSettings::DECL),
             },
-            changed: context.emitter(crate::commands::BUTTONS_CHANGED.name)?,
+            events: Events {
+                buttons_changed: context.emitter(crate::commands::BUTTONS_CHANGED.name)?,
+                exit_given_up: context.emitter(crate::commands::EXIT_GIVEN_UP.name)?,
+            },
         }))
     }
 }
 
-/// The module prepared: its settings, and what tells that buttons moved.
+/// The module prepared: its settings, and its events.
 struct Prepared {
     values: Values,
-    changed: TopicEmitter,
+    events: Events,
+}
+
+/// What emits the events of the module.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "no line emits them there yet")
+)]
+struct Events {
+    buttons_changed: TopicEmitter,
+    exit_given_up: TopicEmitter,
 }
 
 /// The refusal of the installation, the code of `error` kept.
@@ -130,15 +136,18 @@ impl PreparedModule for Prepared {
             .insert_resource(SystemUiState { ui: ui.clone() })
             .map_err(|error| not_installed(&error))?;
         output.resource(HeldResource::of::<SystemUiState>(STATE_RESOURCE));
-        serve(&ui, self.changed)?;
+        serve(&ui, self.events)?;
         Ok(Box::new(Running { ui }))
     }
 }
 
 /// Hands the loop the line of the headers.
 #[cfg(target_os = "macos")]
-fn serve(ui: &SystemUi, changed: TopicEmitter) -> Result<(), EngineError> {
-    use crate::shell::header::{appkit, line::ButtonsLine};
+fn serve(ui: &SystemUi, events: Events) -> Result<(), EngineError> {
+    use crate::shell::header::{
+        appkit,
+        line::{ButtonsLine, Told},
+    };
 
     let shared = Arc::clone(&ui.shared);
     ui.client
@@ -146,10 +155,14 @@ fn serve(ui: &SystemUi, changed: TopicEmitter) -> Result<(), EngineError> {
             Box::new(ButtonsLine::new(
                 shared,
                 Box::new(appkit::boxed),
-                Box::new(move |window| {
+                Box::new(move |window, told| {
                     let raw = window.raw();
-                    let generation = u64::from(raw.generation().get());
-                    changed.emit([u64::from(raw.index()), generation, 0, 0, 0, 0]);
+                    let (slot, generation) = (u64::from(raw.index()), raw.generation().get());
+                    let (event, sends) = match told {
+                        Told::ButtonsChanged => (&events.buttons_changed, 0),
+                        Told::ExitGivenUp(sends) => (&events.exit_given_up, sends),
+                    };
+                    event.emit([slot, u64::from(generation), sends, 0, 0, 0]);
                 }),
             ))
         }))
@@ -158,7 +171,7 @@ fn serve(ui: &SystemUi, changed: TopicEmitter) -> Result<(), EngineError> {
 
 /// Says that this system is not served.
 #[cfg(not(target_os = "macos"))]
-fn serve(ui: &SystemUi, _changed: TopicEmitter) -> Result<(), EngineError> {
+fn serve(ui: &SystemUi, _events: Events) -> Result<(), EngineError> {
     ui.client.headers_unavailable();
     Ok(())
 }
@@ -166,13 +179,6 @@ fn serve(ui: &SystemUi, _changed: TopicEmitter) -> Result<(), EngineError> {
 /// The module running.
 struct Running {
     ui: SystemUi,
-}
-
-/// The loop told that the headers are served no more, the line asked to give everything back.
-fn stop_serving(shared: &Shared, client: &WindowClient) {
-    client.headers_absent();
-    shared.stopping.store(true, Ordering::Release);
-    client.wake_loop();
 }
 
 impl RunningModule for Running {
@@ -198,8 +204,11 @@ impl RunningModule for Running {
         self.ui.client.wake_loop();
     }
 
+    /// The loop told that the headers are served no more, the line asked to give everything back.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
-        stop_serving(&self.ui.shared, &self.ui.client);
+        self.ui.client.headers_absent();
+        self.ui.shared.stopping.store(true, Ordering::Release);
+        self.ui.client.wake_loop();
         context.remove_resource(STATE_RESOURCE);
     }
 }

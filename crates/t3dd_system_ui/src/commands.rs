@@ -1,6 +1,6 @@
 //! The commands of the domain `system_ui` and its event.
 
-pub(crate) use set::{BUTTONS_CHANGED, SET};
+pub(crate) use set::{BUTTONS_CHANGED, EXIT_GIVEN_UP, SET};
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
@@ -14,10 +14,25 @@ mod set {
 
     use crate::codes::{HEADER_NOT_OWN, ROW_INVALID, UNAVAILABLE};
     use crate::module::SystemUiState;
-    use crate::state::SystemUi;
+    use crate::state::{ExitAsked, SystemUi};
 
     /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a window.
     const WINDOW_MAX_BYTES: u32 = t3dd_base::exact_u32_of_usize(t3dd_base::RAW_HANDLE_TEXT_BYTES);
+
+    /// An exit from the full screen a command asked, not finished yet.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.exit_asked", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ExitEntry {
+        /// The window, as `window.list` writes it.
+        #[reflect(trusted)]
+        pub window: String,
+        /// The times it was sent to the system; 0 while it waits for the end of the entry.
+        pub sends: u64,
+        /// The instant it is looked at again, in nanoseconds of the clock of the engine; absent
+        /// while it waits for the end of the entry.
+        pub due_at_ns: Option<u64>,
+    }
 
     /// What `system_ui.status` answers.
     #[t3dd_command::command_result]
@@ -36,8 +51,31 @@ mod set {
         /// The full screens in which the title bar of the system stayed after every call the
         /// pointer may make.
         pub full_screen_bar_not_hidden: u64,
+        /// The windows of the title bar of the system taken off the screen after a full screen.
+        pub full_screen_bar_windows_put_away: u64,
+        /// The full screens after which the content of that title bar was in a window neither ours
+        /// nor its own.
+        pub full_screen_bar_in_another_window: u64,
+        /// The looks at a window while it leaves the full screen; an exit that never ends makes it
+        /// grow.
+        pub full_screen_exit_mask_reads: u64,
+        /// The exits asked during an entry, kept until it ended.
+        pub full_screen_exit_requests_kept: u64,
+        /// The exits the system took no notice of, sent again.
+        pub full_screen_exits_ignored: u64,
         /// The exits from the full screen the system never took.
         pub full_screen_exits_given_up: u64,
+        /// The exits from the full screen asked and not finished.
+        pub full_screen_exits_asked: Vec<ExitEntry>,
+    }
+
+    /// What the status says of an exit asked.
+    fn exit_entry((window, exit): &(WindowId, ExitAsked)) -> ExitEntry {
+        ExitEntry {
+            window: window.to_string(),
+            sends: exit.sends,
+            due_at_ns: exit.due.map(|due| due.0),
+        }
     }
 
     /// The headers drawn by the interface: served on this system or not, and what did not go.
@@ -53,7 +91,13 @@ mod set {
                 buttons_unplaced: count(&counts.unplaced),
                 full_screen_unheld: count(&counts.unheld),
                 full_screen_bar_not_hidden: count(&counts.bar_not_hidden),
+                full_screen_bar_windows_put_away: count(&counts.bar_windows_put_away),
+                full_screen_bar_in_another_window: count(&counts.bar_in_another_window),
+                full_screen_exit_mask_reads: count(&counts.exit_mask_reads),
+                full_screen_exit_requests_kept: count(&counts.exit_requests_kept),
+                full_screen_exits_ignored: count(&counts.exits_ignored),
                 full_screen_exits_given_up: count(&counts.exits_given_up),
+                full_screen_exits_asked: state.ui.shared.exits().iter().map(exit_entry).collect(),
             }
         })
     }
@@ -94,23 +138,17 @@ mod set {
 
     /// The numbers of `rect`: left, top, width, height.
     fn numbers(rect: Rect) -> Vec<f64> {
-        vec![rect.left, rect.top, rect.width, rect.height]
+        rect.parts().to_vec()
     }
 
-    /// The window `text` names.
+    /// The window `text` names: a text that does not read as one is a bad argument.
     fn window_of(text: &str) -> Result<WindowId, CommandError> {
-        WindowId::parse(text).map_err(|_| bad_argument("window"))
-    }
-
-    /// The refusal of the argument `what`.
-    fn bad_argument(what: &'static str) -> CommandError {
-        CommandError::new(
-            t3dd_command::codes::INVALID_ARGUMENTS,
-            t3dd_base::message!(
-                "the argument {what} is not what the command takes",
-                what = what
-            ),
-        )
+        WindowId::parse(text).map_err(|_| {
+            CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!("the argument window is not what the command takes"),
+            )
+        })
     }
 
     /// What `system_ui.buttons.get` answers.
@@ -348,4 +386,11 @@ mod set {
     /// The signs shown under the pointer make no event.
     #[event_topic(name = "system_ui.buttons.changed")]
     pub(crate) type ButtonsChanged;
+
+    /// An exit from the full screen asked by a command was given up: the system never took it. The
+    /// window keeps the full screen; ask the exit again.
+    ///
+    /// Its words: the slot and the generation of the window, then how many times it was sent.
+    #[event_topic(name = "system_ui.full_screen.exit_given_up")]
+    pub(crate) type ExitGivenUp;
 }

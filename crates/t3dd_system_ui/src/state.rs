@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
-use t3dd_base::EngineError;
+use t3dd_base::{EngineError, Nanos};
 use t3dd_math::Rect;
 use t3dd_platform::{
     BandSource, ReservedBand, SystemButtonsRow, WindowClient, WindowHeader, WindowId,
@@ -89,12 +89,8 @@ pub struct SystemButtonsState {
 impl SystemButtonsState {
     /// The rectangle of the three in pixels.
     pub fn rect_px(&self) -> Option<Rect> {
-        self.rect_pt.map(|rect| Rect {
-            left: rect.left * self.scale,
-            top: rect.top * self.scale,
-            width: rect.width * self.scale,
-            height: rect.height * self.scale,
-        })
+        self.rect_pt
+            .map(|rect| Rect::of(rect.parts().map(|part| part * self.scale)))
     }
 
     /// Fixed (format): who leaves the band above the header, in a command: `system`, `reserved`,
@@ -107,6 +103,19 @@ impl SystemButtonsState {
             Some(BandSource::Unknown) => "unknown",
         }
     }
+}
+
+/// An exit from the full screen a request asked, not finished yet.
+#[cfg_attr(
+    not(any(target_os = "macos", test)),
+    expect(dead_code, reason = "no line asks an exit there yet")
+)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ExitAsked {
+    /// The times it was sent to the system; 0 while it waits for the end of the entry.
+    pub(crate) sends: u64,
+    /// When it is looked at again, by the clock of the engine.
+    pub(crate) due: Option<Nanos>,
 }
 
 /// What was said of one window: read only for that window, never for the next one of its slot.
@@ -122,6 +131,7 @@ struct Slot {
     row: ArcSwapOption<Of<SystemButtonsRow>>,
     parts: ArcSwapOption<Of<Arc<WindowPartCell>>>,
     state: ArcSwapOption<Of<SystemButtonsState>>,
+    exit: ArcSwapOption<Of<ExitAsked>>,
     signs: AtomicBool,
 }
 
@@ -139,6 +149,11 @@ pub(crate) struct Counts {
     pub(crate) unplaced: AtomicU64,
     pub(crate) unheld: AtomicU64,
     pub(crate) bar_not_hidden: AtomicU64,
+    pub(crate) bar_windows_put_away: AtomicU64,
+    pub(crate) bar_in_another_window: AtomicU64,
+    pub(crate) exit_mask_reads: AtomicU64,
+    pub(crate) exit_requests_kept: AtomicU64,
+    pub(crate) exits_ignored: AtomicU64,
     pub(crate) exits_given_up: AtomicU64,
 }
 
@@ -204,6 +219,14 @@ impl Shared {
         said_of(&self.slot(window)?.state, window)
     }
 
+    /// The windows an exit from the full screen is asked of, and where it stands.
+    pub(crate) fn exits(&self) -> Vec<(WindowId, ExitAsked)> {
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.exit.load().as_ref().map(|of| (of.window, of.said)))
+            .collect()
+    }
+
     /// Whether close and zoom of `window` show their signs, in full screen.
     pub(crate) fn signs(&self, window: WindowId) -> bool {
         self.slot(window)
@@ -221,6 +244,14 @@ impl Shared {
         }
     }
 
+    /// Writes where the exit from the full screen asked of `window` stands; none, and it ended.
+    pub(crate) fn say_exit(&self, window: WindowId, said: Option<ExitAsked>) {
+        if let Some(slot) = self.slot(window) {
+            slot.exit
+                .store(said.map(|said| Arc::new(Of { window, said })));
+        }
+    }
+
     /// Writes whether close and zoom of `window` show their signs.
     pub(crate) fn say_signs(&self, window: WindowId, shown: bool) {
         if let Some(slot) = self.slot(window) {
@@ -234,19 +265,15 @@ impl Shared {
             slot.row.store(None);
             slot.parts.store(None);
             slot.state.store(None);
+            slot.exit.store(None);
             slot.signs.store(false, Ordering::Relaxed);
         }
     }
 
     /// Whether the point `at_px` of `window` drags it.
     pub(crate) fn drags(&self, window: WindowId, at_px: [f64; t3dd_math::PAIR_PARTS]) -> bool {
-        self.slot(window).is_some_and(|slot| {
-            slot.parts
-                .load()
-                .as_ref()
-                .filter(|of| of.window == window)
-                .is_some_and(|of| of.said.part_at(at_px) == t3dd_platform::WindowPart::Drag)
-        })
+        self.parts(window)
+            .is_some_and(|parts| parts.part_at(at_px) == t3dd_platform::WindowPart::Drag)
     }
 }
 

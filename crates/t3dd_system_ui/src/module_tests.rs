@@ -3,7 +3,7 @@
 
 use std::thread::JoinHandle;
 
-use t3dd_base::{HostKind, HostSet};
+use t3dd_base::{ErrorCode, HostKind, HostSet};
 use t3dd_module::PresentModule;
 #[cfg(target_os = "macos")]
 use t3dd_module::Switch;
@@ -69,6 +69,23 @@ impl Drop for Hosted {
     }
 }
 
+/// The arguments of a row, after the window.
+const ROW: &str = ",\"top_pt\":8.0,\"height_pt\":28.0,\"left_pt\":14.0";
+
+/// A window whose header is ours is refused, by `code`.
+fn assert_own_refused(hosted: &Hosted, code: ErrorCode) {
+    let spec = WindowSpec {
+        title: "header".into(),
+        size_px: None,
+        mode: WindowMode::Windowed,
+        decorations: false,
+        header: WindowHeader::Own,
+        ime: false,
+    };
+    let answer = hosted.client.request_create(&spec);
+    assert_eq!(answer.map_err(|error| error.code()), Err(code));
+}
+
 #[test]
 fn system_buttons_answer_on_every_system() {
     let mut hosted = Hosted::new();
@@ -81,8 +98,7 @@ fn system_buttons_answer_on_every_system() {
     );
     let said = hosted.call("system_ui.buttons.get", &args(framed, ""));
     assert!(said.contains("\"placement\":\"system\""), "{said}");
-    let row = ",\"top_pt\":8.0,\"height_pt\":28.0,\"left_pt\":14.0";
-    let refused = hosted.call("system_ui.buttons.set", &args(framed, row));
+    let refused = hosted.call("system_ui.buttons.set", &args(framed, ROW));
     let code = if served {
         crate::codes::HEADER_NOT_OWN
     } else {
@@ -99,21 +115,7 @@ fn system_buttons_answer_on_every_system() {
 #[test]
 fn a_header_of_ours_is_said_unavailable() {
     let hosted = Hosted::new();
-    let spec = WindowSpec {
-        title: "header".into(),
-        size_px: None,
-        mode: WindowMode::Windowed,
-        decorations: false,
-        header: WindowHeader::Own,
-        ime: false,
-    };
-    assert_eq!(
-        hosted
-            .client
-            .request_create(&spec)
-            .map_err(|error| error.code()),
-        Err(t3dd_platform::codes::HEADER_UNAVAILABLE)
-    );
+    assert_own_refused(&hosted, t3dd_platform::codes::HEADER_UNAVAILABLE);
 }
 
 #[cfg(target_os = "macos")]
@@ -121,8 +123,7 @@ fn a_header_of_ours_is_said_unavailable() {
 fn a_row_is_asked_read_back_and_undone_by_the_same_command() {
     let mut hosted = Hosted::new();
     let own = hosted.window(WindowHeader::Own);
-    let row = ",\"top_pt\":8.0,\"height_pt\":28.0,\"left_pt\":14.0";
-    let set = hosted.call("system_ui.buttons.set", &args(own, row));
+    let set = hosted.call("system_ui.buttons.set", &args(own, ROW));
     assert!(!set.contains("top_pt"), "no row before: {set}");
     let said = hosted.call("system_ui.buttons.get", &args(own, ""));
     assert!(said.contains("\"height_pt\":28"), "{said}");
@@ -156,6 +157,9 @@ fn a_row_is_asked_read_back_and_undone_by_the_same_command() {
 fn system_ui_off_costs_nothing() {
     let mut hosted = Hosted::new();
     let _own = hosted.window(WindowHeader::Own);
+    let shared = crate::system_ui(&hosted.world).map(|ui| std::sync::Arc::downgrade(&ui.shared));
+    let line_gone = || shared.as_ref().is_some_and(|held| held.strong_count() == 0);
+    assert!(!line_gone());
     let _ = hosted
         .host
         .board()
@@ -169,21 +173,7 @@ fn system_ui_off_costs_nothing() {
         )
         .unwrap_or_else(|error| panic!("the switch: {error}"));
     hosted.serves_until("the module stops", |hosted| {
-        crate::system_ui(&hosted.world).is_none()
+        crate::system_ui(&hosted.world).is_none() && line_gone()
     });
-    let spec = WindowSpec {
-        title: "header".into(),
-        size_px: None,
-        mode: WindowMode::Windowed,
-        decorations: false,
-        header: WindowHeader::Own,
-        ime: false,
-    };
-    assert_eq!(
-        hosted
-            .client
-            .request_create(&spec)
-            .map_err(|error| error.code()),
-        Err(t3dd_platform::codes::HEADER_NEEDS_SYSTEM_UI)
-    );
+    assert_own_refused(&hosted, t3dd_platform::codes::HEADER_NEEDS_SYSTEM_UI);
 }

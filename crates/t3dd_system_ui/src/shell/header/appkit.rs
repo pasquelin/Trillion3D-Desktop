@@ -14,7 +14,9 @@ use t3dd_platform::{
     SystemButtonsRow, button_group,
 };
 
-use super::system_buttons::{ButtonsBridge, Holding, Placement, WindowReading};
+use t3dd_window_buttons_plan::ContentPlace;
+
+use super::system_buttons::{ButtonsBridge, GivenBack, Holding, Placement, WindowReading};
 use crate::state::FullScreenBar;
 
 /// The bridge of one window: what the system had before, to give back.
@@ -125,13 +127,14 @@ impl ButtonsBridge for AppKitBridge {
         }
     }
 
-    fn release(&mut self, exit_finished: bool) {
-        if let Some(head) = self.head.take()
-            && let Ok(main) = main_thread()
-        {
-            // Never refused: what it gave back changes nothing here.
-            let _given =
-                release_full_screen_head(main, head, &mut GiveBackOnExit { exit_finished });
+    fn release(&mut self, exit_finished: bool) -> GivenBack {
+        let (Some(head), Ok(main)) = (self.head.take(), main_thread()) else {
+            return GivenBack::default();
+        };
+        let given = release_full_screen_head(main, head, &mut GiveBackOnExit { exit_finished });
+        GivenBack {
+            bar_put_away: given.bar_window_put_away,
+            bar_in_another_window: matches!(given.content_in, ContentPlace::Another { .. }),
         }
     }
 

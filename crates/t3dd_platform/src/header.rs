@@ -178,21 +178,17 @@ impl WindowPartWriter {
             return PublishOutcome::Refused;
         }
         // The map in place, and one still read, have another holder: `get_mut` passes them over.
-        let free = self
-            .maps
-            .iter_mut()
-            .find_map(|map| Arc::get_mut(map).is_some().then_some(map));
-        let Some(map) = free else {
-            self.cell.deferred.fetch_add(1, Ordering::Relaxed);
-            return PublishOutcome::Deferred;
-        };
-        if let Some(room) = Arc::get_mut(map) {
-            room.clear();
-            room.extend_from_slice(zones);
+        for map in &mut self.maps {
+            if let Some(room) = Arc::get_mut(map) {
+                room.clear();
+                room.extend_from_slice(zones);
+                self.cell.current.store(Arc::clone(map));
+                self.cell.publishes.fetch_add(1, Ordering::Relaxed);
+                return PublishOutcome::Published;
+            }
         }
-        self.cell.current.store(Arc::clone(map));
-        self.cell.publishes.fetch_add(1, Ordering::Relaxed);
-        PublishOutcome::Published
+        self.cell.deferred.fetch_add(1, Ordering::Relaxed);
+        PublishOutcome::Deferred
     }
 }
 
@@ -262,7 +258,8 @@ pub trait HeaderLine {
     );
     /// The main button went down where the pointer was last said.
     fn pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress;
-    /// The exit from the full screen is asked by a request: whether the line sees to it itself.
+    /// The exit from the full screen is asked by a request: whether the line sees to it itself;
+    /// `false` leaves it to the system layer, which keeps the last mode asked during an exit.
     fn leave_full_screen(&mut self, id: WindowId, window: &dyn HeaderWindow, now: Nanos) -> bool;
     /// A batch of requests: what other threads asked of the line, and what its own times make due.
     fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos);

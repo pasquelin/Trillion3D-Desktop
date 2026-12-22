@@ -10,13 +10,22 @@ use t3dd_platform::{HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderW
 
 use super::system_buttons::{ButtonsBridge, Follow};
 use crate::settings::Values;
-use crate::state::{Shared, SystemButtonsState};
+use crate::state::{ExitAsked, Shared, SystemButtonsState};
 
 /// What makes the calls to the system for a window.
 pub(crate) type BridgeMaker = Box<dyn Fn() -> Box<dyn ButtonsBridge>>;
 
-/// What tells the other threads that the buttons of a window changed.
-pub(crate) type Changed = Box<dyn Fn(WindowId)>;
+/// What the line tells of a window, by an event.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Told {
+    /// Its buttons, or the band above its header, changed.
+    ButtonsChanged,
+    /// The exit from its full screen was given up after so many sends.
+    ExitGivenUp(u64),
+}
+
+/// What tells the other threads, by the events of the module.
+pub(crate) type Tell = Box<dyn Fn(WindowId, Told)>;
 
 /// One window followed.
 struct Followed {
@@ -24,13 +33,14 @@ struct Followed {
     follow: Follow,
     pointer_px: Option<[f64; PAIR_PARTS]>,
     said: Option<SystemButtonsState>,
+    said_exit: Option<ExitAsked>,
 }
 
 /// The line of the headers.
 pub(crate) struct ButtonsLine {
     shared: Arc<Shared>,
     make: BridgeMaker,
-    changed: Changed,
+    tell: Tell,
     windows: Vec<Followed>,
     /// The settings last followed.
     values: Arc<Values>,
@@ -38,12 +48,12 @@ pub(crate) struct ButtonsLine {
 }
 
 impl ButtonsLine {
-    pub(crate) fn new(shared: Arc<Shared>, make: BridgeMaker, changed: Changed) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>, make: BridgeMaker, tell: Tell) -> Self {
         Self {
             values: shared.values.load_full(),
             shared,
             make,
-            changed,
+            tell,
             windows: Vec::new(),
             ended: false,
         }
@@ -57,20 +67,28 @@ impl ButtonsLine {
     ) -> Option<R> {
         let one = self.windows.iter_mut().find(|one| one.id == id)?;
         let done = act(one, &self.values);
-        say(&self.shared, &self.changed, one);
+        say(&self.shared, &self.tell, one);
         Some(done)
     }
 }
 
-/// Says the buttons of `one` to the other threads, when they changed; the signs apart, which make
-/// no event.
-fn say(shared: &Shared, changed: &Changed, one: &mut Followed) {
+/// Says the buttons and the exit asked of `one` to the other threads, when they changed; the signs
+/// apart, which make no event.
+fn say(shared: &Shared, tell: &Tell, one: &mut Followed) {
     let state = one.follow.state();
     shared.say_signs(one.id, one.follow.signs_shown());
     if one.said != Some(state) {
         one.said = Some(state);
         shared.say_state(one.id, state);
-        changed(one.id);
+        tell(one.id, Told::ButtonsChanged);
+    }
+    let exit = one.follow.exit_asked();
+    if one.said_exit != exit {
+        one.said_exit = exit;
+        shared.say_exit(one.id, exit);
+    }
+    if let Some(sends) = one.follow.take_given_up() {
+        tell(one.id, Told::ExitGivenUp(sends));
     }
 }
 
@@ -91,6 +109,7 @@ impl HeaderLine for ButtonsLine {
                     follow,
                     pointer_px: None,
                     said: None,
+                    said_exit: None,
                 });
             }
             HeaderMoment::Closing => {
@@ -147,20 +166,16 @@ impl HeaderLine for ButtonsLine {
     fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {
         let _zone = t3dd_profiling::cpu_zone!("system_ui.header.serve");
         let stopping = self.shared.stopping.load(Ordering::Acquire);
-        let new_values = {
-            let values = self.shared.values.load();
-            (!Arc::ptr_eq(&values, &self.values)).then(|| Arc::clone(&values))
-        };
-        let again = new_values.is_some();
-        if let Some(values) = new_values {
-            self.values = values;
-        }
+        let values = self.shared.values.load_full();
+        let again = !Arc::ptr_eq(&values, &self.values);
+        self.values = values;
         for one in &mut self.windows {
             let Some(window) = windows.window(one.id) else {
                 continue;
             };
             if stopping {
                 one.follow.end(window, &self.values);
+                self.shared.say_exit(one.id, None);
                 continue;
             }
             if again && !self.values.full_screen.hover_signs {
@@ -170,7 +185,7 @@ impl HeaderLine for ButtonsLine {
                 one.follow.moment(window, &self.values);
             }
             one.follow.settle(window, &self.values, now);
-            say(&self.shared, &self.changed, one);
+            say(&self.shared, &self.tell, one);
         }
         if stopping {
             self.windows.clear();

@@ -850,10 +850,9 @@ impl WindowClient {
     /// # Errors
     ///
     /// `window.loop_failed`.
-    pub fn serve_headers(&self, maker: HeaderLineMaker) -> Result<(), WindowError> {
+    pub fn serve_headers(&self, mut maker: HeaderLineMaker) -> Result<(), WindowError> {
         self.shared.serving()?;
         let link = &self.shared.link;
-        let mut maker = maker;
         while let Err(back) = link.header_makers.push(maker) {
             drop(link.header_makers.pop());
             maker = back;

@@ -22,7 +22,7 @@ use t3dd_platform::{
 };
 
 use crate::settings::{FullScreenSettings, HeaderDoubleClick, Values};
-use crate::state::{ButtonsPlace, FullScreenBar, Shared, SystemButtonsState};
+use crate::state::{ButtonsPlace, ExitAsked, FullScreenBar, Shared, SystemButtonsState};
 
 /// Fixed (format): the action of a double click the system names for minimising.
 const SYSTEM_MINIMIZE: &str = "Minimize";
@@ -62,6 +62,16 @@ pub(crate) enum Holding {
     Unheld,
 }
 
+/// What became of the title bar the system showed in full screen, once the header held is given
+/// back.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct GivenBack {
+    /// Its window was still on the screen, and was taken off it.
+    pub(crate) bar_put_away: bool,
+    /// Its content was in a window neither ours nor its own.
+    pub(crate) bar_in_another_window: bool,
+}
+
 /// The calls to the system for one window; it keeps what must be given back.
 pub(crate) trait ButtonsBridge {
     /// The style of the window and the menu bar; `None` when they cannot be read.
@@ -83,12 +93,13 @@ pub(crate) trait ButtonsBridge {
         tolerance_pt: f64,
     ) -> Holding;
     /// The header held given back, the exit from the full screen finished or not.
-    fn release(&mut self, exit_finished: bool);
+    fn release(&mut self, exit_finished: bool) -> GivenBack;
     /// The signs of close and zoom shown in full screen, or not.
     fn signs(&mut self, shown: bool);
     /// The exit from the full screen sent: whether the window still had it; `None` when refused.
     fn leave(&mut self, window: &dyn HeaderWindow) -> Option<bool>;
-    /// The clicks in a row the press being received makes: 1 for a simple one.
+    /// The clicks in a row the press being received makes: 1 for a simple one, 0 when the system
+    /// is receiving none: it drags a window from a press alone.
     fn clicks(&self) -> usize;
     /// What the person chose in the system for a double click on a title bar, by its name there.
     fn double_click_choice(&self) -> Option<String>;
@@ -101,8 +112,12 @@ enum Exit {
     Idle,
     /// Asked while the entry starts: sent once the window is in full screen.
     Kept,
-    /// Sent: looked at again at `due`, sent again `resends_left` times at most.
-    Sent { due: Nanos, resends_left: u64 },
+    /// Sent `sends` times: looked at again at `due`, sent again `resends_left` times at most.
+    Sent {
+        due: Nanos,
+        sends: u64,
+        resends_left: u64,
+    },
 }
 
 /// The buttons of one window, followed.
@@ -137,6 +152,8 @@ pub(crate) struct Follow {
     looks_left: u8,
     look_due: Option<Nanos>,
     exit: Exit,
+    /// The sends of an exit given up, not told yet.
+    given_up: Option<u64>,
 }
 
 impl Follow {
@@ -163,6 +180,7 @@ impl Follow {
             looks_left: 0,
             look_due: None,
             exit: Exit::Idle,
+            given_up: None,
         }
     }
 
@@ -174,6 +192,26 @@ impl Follow {
     /// Whether close and zoom show their signs.
     pub(crate) fn signs_shown(&self) -> bool {
         self.inside
+    }
+
+    /// The exit from the full screen asked and not finished, if one.
+    pub(crate) fn exit_asked(&self) -> Option<ExitAsked> {
+        match self.exit {
+            Exit::Idle => None,
+            Exit::Kept => Some(ExitAsked {
+                sends: 0,
+                due: None,
+            }),
+            Exit::Sent { due, sends, .. } => Some(ExitAsked {
+                sends,
+                due: Some(due),
+            }),
+        }
+    }
+
+    /// The sends of the exit just given up, told once.
+    pub(crate) fn take_given_up(&mut self) -> Option<u64> {
+        self.given_up.take()
     }
 
     fn count(&self, one: impl Fn(&crate::state::Counts) -> &AtomicU64) {
@@ -225,13 +263,12 @@ impl Follow {
     /// place of the system.
     fn place(&mut self, window: &dyn HeaderWindow, values: &Values, row: Option<SystemButtonsRow>) {
         let tolerance_pt = values.buttons.tolerance_pt;
-        let by_system = ButtonsPlace::System;
         let Some(row) = row.filter(|_| !self.refused) else {
             self.restore(window, tolerance_pt);
             let place = if self.refused {
                 ButtonsPlace::Unplaced
             } else {
-                by_system
+                ButtonsPlace::System
             };
             self.said_at(place, None);
             return;
@@ -246,7 +283,7 @@ impl Follow {
                 self.moved_to_pt = Some(bottom_pt);
                 self.said_at(ButtonsPlace::Placed, Some(rect));
             }
-            Placement::BySystem => self.said_at(by_system, None),
+            Placement::BySystem => self.said_at(ButtonsPlace::System, None),
             Placement::NoButtons => self.said_at(ButtonsPlace::NoButtons, None),
             Placement::Unplaced => {
                 self.refused = true;
@@ -299,14 +336,10 @@ impl Follow {
                 self.said_at(ButtonsPlace::FullScreen, Some(rect));
                 (self.said.bar, self.said.top_band) = (Some(bar), Some(band.unwrap_or(NO_BAND)));
             }
-            Holding::NotYet => {
-                self.give_back(false);
-                self.said_at(ButtonsPlace::System, None);
-            }
-            Holding::Unheld => {
-                self.held_out = true;
+            answer @ (Holding::NotYet | Holding::Unheld) => {
+                self.held_out = answer == Holding::Unheld;
                 // Refused while the full screen still settles, it is tried again: not counted.
-                if self.looks_left == 0 {
+                if self.held_out && self.looks_left == 0 {
                     self.count(|counts| &counts.unheld);
                 }
                 self.give_back(false);
@@ -324,7 +357,13 @@ impl Follow {
     /// The header held in full screen given back, if one.
     fn give_back(&mut self, exit_finished: bool) {
         if core::mem::take(&mut self.held) {
-            self.bridge.release(exit_finished);
+            let given = self.bridge.release(exit_finished);
+            if given.bar_put_away {
+                self.count(|counts| &counts.bar_windows_put_away);
+            }
+            if given.bar_in_another_window {
+                self.count(|counts| &counts.bar_in_another_window);
+            }
             self.inside = false;
         }
     }
@@ -404,7 +443,7 @@ impl Follow {
             return HeaderPress::Taken;
         }
         match self.bridge.clicks() {
-            0 | 1 => HeaderPress::Drag,
+            1 => HeaderPress::Drag,
             DOUBLE => double_click(choice, || self.bridge.double_click_choice()),
             _ => HeaderPress::Taken,
         }
@@ -415,7 +454,7 @@ impl Follow {
     pub(crate) fn settle(&mut self, window: &dyn HeaderWindow, values: &Values, now: Nanos) {
         let window_full = window.full_screen();
         let changed = self.window_full != window_full;
-        let looked = self.look_due.is_some_and(|due| now >= due);
+        let looks = changed || self.look_due.is_some_and(|due| now >= due);
         if changed {
             self.window_full = window_full;
             self.looks_left = values.full_screen.settle_looks;
@@ -423,18 +462,21 @@ impl Follow {
                 self.exit = Exit::Idle;
             }
         }
-        if changed || looked || self.transition {
+        if looks || self.transition {
             self.held_out = false;
-            if changed || looked {
+            if looks {
                 self.looks_left = self.looks_left.saturating_sub(1);
             }
             self.moment(window, values);
+            if self.transition && self.full_screen {
+                self.count(|counts| &counts.exit_mask_reads);
+            }
             let settled = !self.transition
                 && self.full_screen == window_full
                 && (!window_full || self.held || !self.holds(values));
             if settled {
                 (self.look_due, self.looks_left) = (None, 0);
-            } else if changed || looked {
+            } else if looks {
                 let every = NanoDuration::from_millis(values.full_screen.settle_every_ms);
                 self.look_due = (self.looks_left > 0).then(|| now.saturating_add(every));
             }
@@ -447,8 +489,9 @@ impl Follow {
         self.row.is_some() && values.buttons.follow_header && values.full_screen.hold_head
     }
 
-    /// The exit from the full screen asked by a request: sent, kept until the entry ends, or under
-    /// way already; `false` when the window has no full screen to leave, or the system refused.
+    /// The exit from the full screen asked by a request: sent, or kept until the entry ends;
+    /// `false` when the window has no full screen to leave, when the system refused, and when the
+    /// exit is under way: the system layer then keeps this request as the last mode asked.
     pub(crate) fn leave_asked(
         &mut self,
         window: &dyn HeaderWindow,
@@ -460,9 +503,13 @@ impl Follow {
         }
         let reading = self.read_style(window);
         if self.transition {
-            // Entering: kept for the end of the entry. Leaving: under way.
-            if !self.full_screen {
+            if self.full_screen {
+                return false;
+            }
+            // Entering: kept for the end of the entry.
+            if self.exit != Exit::Kept {
                 self.exit = Exit::Kept;
+                self.count(|counts| &counts.exit_requests_kept);
             }
             return true;
         }
@@ -474,22 +521,23 @@ impl Follow {
             .exit_resend_span_ms
             .checked_div(settings.exit_answer_wait_ms)
             .unwrap_or(0);
-        self.send_exit(window, settings, now, resends)
+        self.send_exit(window, settings, now, (1, resends))
     }
 
-    /// The exit sent, `resends_left` more allowed: whether it was not refused.
+    /// The exit sent for the time `sends`, `resends_left` more allowed: whether it was not refused.
     fn send_exit(
         &mut self,
         window: &dyn HeaderWindow,
         settings: &FullScreenSettings,
         now: Nanos,
-        resends_left: u64,
+        (sends, resends_left): (u64, u64),
     ) -> bool {
         let sent = self.bridge.leave(window);
         self.exit = if sent == Some(true) {
             let wait = NanoDuration::from_millis(settings.exit_answer_wait_ms);
             Exit::Sent {
                 due: now.saturating_add(wait),
+                sends,
                 resends_left,
             }
         } else {
@@ -506,12 +554,25 @@ impl Follow {
                 self.exit = Exit::Idle;
                 let _sent = self.leave_asked(window, settings, now);
             }
-            Exit::Sent { due, resends_left } if now >= due => {
+            Exit::Sent {
+                due,
+                sends,
+                resends_left,
+            } if now >= due => {
                 if let Some(left) = resends_left.checked_sub(1) {
-                    let _sent = self.send_exit(window, settings, now, left);
+                    let _sent = self.send_exit(window, settings, now, (sends + 1, left));
+                    // Still in full screen at its time: the system took no notice of the one before.
+                    if matches!(self.exit, Exit::Sent { .. }) {
+                        self.count(|counts| &counts.exits_ignored);
+                    }
                 } else {
+                    // The style read a last time, nothing sent: an exit that starts now is taken.
+                    let _reading = self.read_style(window);
+                    if !self.transition {
+                        self.given_up = Some(sends);
+                        self.count(|counts| &counts.exits_given_up);
+                    }
                     self.exit = Exit::Idle;
-                    self.count(|counts| &counts.exits_given_up);
                 }
             }
             Exit::Idle | Exit::Kept | Exit::Sent { .. } => {}

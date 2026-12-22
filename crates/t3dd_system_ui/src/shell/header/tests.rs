@@ -15,8 +15,10 @@ use t3dd_platform::{
     MenuBandReading, SystemButtonsRow, WindowId, WindowPart, WindowPartWriter, WindowPartZone,
 };
 
-use super::line::ButtonsLine;
-use super::system_buttons::{ButtonsBridge, Holding, Placement, WindowReading, double_click};
+use super::line::{ButtonsLine, Told};
+use super::system_buttons::{
+    ButtonsBridge, GivenBack, Holding, Placement, WindowReading, double_click,
+};
 use crate::settings::{HeaderDoubleClick, Values};
 use crate::state::{ButtonsPlace, FullScreenBar, Shared, SystemButtonsState};
 
@@ -53,6 +55,7 @@ struct System {
     style_full: bool,
     placement: Placement,
     holding: Holding,
+    given_back: GivenBack,
     clicks: usize,
     choice: Option<&'static str>,
     calls: Vec<Call>,
@@ -124,15 +127,18 @@ impl ButtonsBridge for Double {
         system.calls.push(Call::Hold(row.top_pt));
         system.holding
     }
-    fn release(&mut self, exit_finished: bool) {
-        self.0.borrow_mut().calls.push(Call::Release(exit_finished));
+    fn release(&mut self, exit_finished: bool) -> GivenBack {
+        let mut system = self.0.borrow_mut();
+        system.calls.push(Call::Release(exit_finished));
+        system.given_back
     }
     fn signs(&mut self, shown: bool) {
         self.0.borrow_mut().calls.push(Call::Signs(shown));
     }
     fn leave(&mut self, _: &dyn HeaderWindow) -> Option<bool> {
-        self.0.borrow_mut().calls.push(Call::Leave);
-        Some(true)
+        let mut system = self.0.borrow_mut();
+        system.calls.push(Call::Leave);
+        Some(system.style_full)
     }
     fn clicks(&self) -> usize {
         self.0.borrow().clicks
@@ -148,7 +154,7 @@ struct Tried {
     system: Double,
     shared: Arc<Shared>,
     window: WindowId,
-    events: Rc<RefCell<u32>>,
+    events: Rc<RefCell<Vec<Told>>>,
     now: Nanos,
 }
 
@@ -159,17 +165,18 @@ impl Tried {
             style_full: false,
             placement: Placement::OnRow(GROUP),
             holding: Holding::Held(GROUP, FullScreenBar::Hidden),
+            given_back: GivenBack::default(),
             clicks: 1,
             choice: None,
             calls: Vec::new(),
         })));
         let shared = Arc::new(Shared::new(2, values));
-        let events = Rc::new(RefCell::new(0));
+        let events = Rc::new(RefCell::new(Vec::new()));
         let (made, told) = (system.clone(), Rc::clone(&events));
         let line = ButtonsLine::new(
             Arc::clone(&shared),
             Box::new(move || Box::new(made.clone())),
-            Box::new(move |_| *told.borrow_mut() += 1),
+            Box::new(move |_, event| told.borrow_mut().push(event)),
         );
         let mut tried = Self {
             line,
@@ -223,9 +230,20 @@ impl Tried {
         self.shared.state(self.window).unwrap_or_default()
     }
 
+    /// The window in full screen or out of it, its style too.
+    fn full_screen(&self, full: bool) {
+        self.system(|system| (system.window_full, system.style_full) = (full, full));
+    }
+
+    /// An exit from the full screen asked by a request.
+    fn leave(&mut self) -> bool {
+        let system = self.system.clone();
+        self.line.leave_full_screen(self.window, &system, self.now)
+    }
+
     /// The window in full screen, its style too; what was called on the way forgotten.
     fn enter(&mut self) {
-        self.system(|system| (system.window_full, system.style_full) = (true, true));
+        self.full_screen(true);
         self.serve();
         self.calls();
     }
@@ -250,7 +268,7 @@ fn the_buttons_are_on_the_row_and_said_once() {
         tried.moment(moment);
         assert_eq!(tried.calls(), [Call::Place(ROW.top_pt)]);
     }
-    assert_eq!(*tried.events.borrow(), 1);
+    assert_eq!(*tried.events.borrow(), [Told::ButtonsChanged]);
     // At rest: no call, and no time asked of the loop.
     tried.serve();
     assert_eq!(tried.calls(), []);
@@ -314,7 +332,7 @@ fn system_buttons_restore_waits_out_full_screen() {
     tried.shared.ask_row(tried.window, None);
     tried.serve();
     assert_eq!(tried.calls(), [Call::Release(false), Call::Restore]);
-    tried.system(|system| (system.window_full, system.style_full) = (false, false));
+    tried.full_screen(false);
     tried.serve();
     assert_eq!(tried.calls(), [Call::Restore]);
     tried.moment(HeaderMoment::Changed);
@@ -377,7 +395,7 @@ fn full_screen_band_is_not_reserved_when_asked_so() {
         values.full_screen.reserve_menu_band = false;
     }));
     tried.calls();
-    tried.system(|system| (system.window_full, system.style_full) = (true, true));
+    tried.full_screen(true);
     tried.serve();
     assert_eq!(tried.calls(), [Call::Hold(ROW.top_pt)]);
     let band = tried.state().top_band;
@@ -391,7 +409,7 @@ fn full_screen_band_is_not_reserved_when_asked_so() {
 fn full_screen_hold_head_off_leaves_the_system() {
     let mut tried = Tried::with(values(|values| values.full_screen.hold_head = false));
     tried.calls();
-    tried.system(|system| (system.window_full, system.style_full) = (true, true));
+    tried.full_screen(true);
     tried.serve();
     assert_eq!(tried.calls(), []);
     assert_eq!(tried.state().place, ButtonsPlace::System);
@@ -431,6 +449,42 @@ fn full_screen_row_refused_gives_the_system_its_own_and_is_counted_once() {
     assert_eq!(tried.shared.counts.unheld.load(Ordering::Relaxed), 1);
     assert_eq!(tried.state().place, ButtonsPlace::System);
     tried.calls();
+    tried.moment(HeaderMoment::Changed);
+    assert_eq!(tried.calls(), []);
+}
+
+#[test]
+fn full_screen_signs_switched_off_are_put_out() {
+    let mut tried = Tried::new();
+    tried.enter();
+    let over = Some([GROUP.left + 1.0, GROUP.top + 1.0]);
+    tried.pointer(over);
+    tried.calls();
+    tried.shared.values.store(Arc::new(values(|values| {
+        values.full_screen.hover_signs = false;
+    })));
+    tried.serve();
+    assert_eq!(tried.calls()[0], Call::Signs(false));
+    tried.pointer(Some([300.0, 300.0]));
+    tried.pointer(over);
+    assert_eq!(tried.calls(), []);
+}
+
+#[test]
+fn full_screen_row_refused_gives_the_head_back() {
+    let mut tried = Tried::new();
+    tried.enter();
+    tried.system(|system| system.holding = Holding::Unheld);
+    let row = SystemButtonsRow {
+        height_pt: 1.0,
+        ..ROW
+    };
+    tried.shared.ask_row(tried.window, Some(row));
+    tried.serve();
+    let hold = Call::Hold(ROW.top_pt + MENU_BAR_PT);
+    assert_eq!(tried.calls(), [hold, Call::Release(false)]);
+    assert_eq!(tried.state().place, ButtonsPlace::System);
+    assert_eq!(tried.shared.counts.unheld.load(Ordering::Relaxed), 1);
     tried.moment(HeaderMoment::Changed);
     assert_eq!(tried.calls(), []);
 }
@@ -481,50 +535,77 @@ fn full_screen_bar_recalls_are_bounded() {
 #[test]
 fn an_exit_asked_is_sent_again_then_given_up() {
     let mut tried = Tried::new();
-    let system = tried.system.clone();
+    let asked = |tried: &Tried| tried.shared.exits().first().map(|(_, exit)| exit.sends);
+    let given_up = |tried: &Tried| tried.events.borrow().contains(&Told::ExitGivenUp(5));
     // Out of the full screen, the loop does it itself.
-    assert!(
-        !tried
-            .line
-            .leave_full_screen(tried.window, &system, tried.now)
-    );
+    assert!(!tried.leave());
     tried.enter();
-    assert!(
-        tried
-            .line
-            .leave_full_screen(tried.window, &system, tried.now)
-    );
+    assert!(tried.leave());
     // Asked again while it is under way: sent once.
-    assert!(
-        tried
-            .line
-            .leave_full_screen(tried.window, &system, tried.now)
-    );
+    assert!(tried.leave());
     assert_eq!(tried.calls(), [Call::Leave]);
+    assert_eq!(asked(&tried), Some(1));
     for _ in 0..4 {
         tried.after(500);
     }
     assert_eq!(tried.calls(), [Call::Leave; 4]);
+    assert_eq!(asked(&tried), Some(5));
+    assert!(!given_up(&tried));
     tried.after(500);
     assert_eq!(tried.calls(), []);
-    let count = &tried.shared.counts.exits_given_up;
-    assert_eq!(count.load(Ordering::Relaxed), 1);
+    let shared = Arc::clone(&tried.shared);
+    let counts = &shared.counts;
+    assert_eq!(counts.exits_ignored.load(Ordering::Relaxed), 4);
+    assert_eq!(counts.exits_given_up.load(Ordering::Relaxed), 1);
+    assert!(given_up(&tried));
+    assert_eq!(asked(&tried), None);
     assert_eq!(tried.line.due(), None);
+}
+
+/// An exit the system starts just as the last wait ends is taken: neither sent again, nor given up.
+#[test]
+fn an_exit_that_starts_at_its_last_look_is_not_given_up() {
+    let mut tried = Tried::with(values(|values| values.full_screen.exit_resend_span_ms = 0));
+    tried.enter();
+    assert!(tried.leave());
+    tried.system(|system| system.style_full = false);
+    tried.after(500);
+    // Under way: a request is the system layer's, which may hold another mode for the end.
+    assert!(!tried.leave());
+    let shared = Arc::clone(&tried.shared);
+    let counts = &shared.counts;
+    assert_eq!(counts.exits_given_up.load(Ordering::Relaxed), 0);
+    assert_eq!(tried.line.due(), None);
+    // The looks at the exit are counted, and what became of the title bar once it ends.
+    tried.serve();
+    assert!(counts.exit_mask_reads.load(Ordering::Relaxed) > 0);
+    tried.system(|system| {
+        system.window_full = false;
+        system.given_back = GivenBack {
+            bar_put_away: true,
+            bar_in_another_window: true,
+        };
+    });
+    tried.serve();
+    assert_eq!(counts.bar_windows_put_away.load(Ordering::Relaxed), 1);
+    assert_eq!(counts.bar_in_another_window.load(Ordering::Relaxed), 1);
 }
 
 #[test]
 fn an_exit_asked_during_the_entry_is_kept_until_it_ends() {
     let mut tried = Tried::new();
     tried.calls();
-    let system = tried.system.clone();
     tried.system(|system| system.window_full = true);
     tried.serve();
-    assert!(
-        tried
-            .line
-            .leave_full_screen(tried.window, &system, tried.now)
-    );
+    assert!(tried.leave());
+    assert!(tried.leave());
     assert_eq!(tried.calls(), []);
+    let kept = tried
+        .shared
+        .counts
+        .exit_requests_kept
+        .load(Ordering::Relaxed);
+    assert_eq!(kept, 1);
     tried.system(|system| system.style_full = true);
     tried.serve();
     assert!(tried.calls().contains(&Call::Leave));
@@ -572,8 +653,11 @@ fn a_press_drags_the_window_by_its_parts_alone() {
     );
     tried.system(|system| system.choice = Some("Minimize"));
     assert_eq!(press(&mut tried, [10.0, 10.0]), HeaderPress::Minimize);
-    tried.system(|system| system.clicks = 3);
-    assert_eq!(press(&mut tried, [10.0, 10.0]), HeaderPress::Taken);
+    // A third click, and a press the system receives no more: nothing asked of it.
+    for clicks in [3, 0] {
+        tried.system(|system| system.clicks = clicks);
+        assert_eq!(press(&mut tried, [10.0, 10.0]), HeaderPress::Taken);
+    }
     // A window in full screen stays where it is.
     tried.enter();
     tried.system(|system| system.clicks = 1);

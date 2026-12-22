@@ -585,7 +585,7 @@ impl WindowState {
         if view.header == WindowHeader::Own
             && changes
                 .iter()
-                .any(|change| matches!(change, WindowChange::Decorations(_)))
+                .any(|change| matches!(change, WindowChange::Decorations(true)))
         {
             return Err(header_conflict());
         }
@@ -1089,6 +1089,7 @@ mod tests {
             set(WindowChange::Decorations(true)),
             Err(crate::codes::HEADER_CONFLICT)
         );
+        assert!(set(WindowChange::Decorations(false)).is_ok());
         assert!(set(WindowChange::Visible(true)).is_ok());
     }
 

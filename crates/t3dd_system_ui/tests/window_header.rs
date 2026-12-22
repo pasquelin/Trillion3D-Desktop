@@ -2,8 +2,8 @@
 //! windows of the system live on the main thread
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md`).
 //!
-//! **Run only when asked**: it opens a window, and takes it to full screen and back. To run it, on a
-//! machine with a screen:
+//! **Run only when asked**: it opens two windows, and takes one to full screen and back, each end
+//! of the animation said by the system. To run it, on a machine with a screen:
 //!
 //! ```text
 //! T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_header
@@ -18,11 +18,17 @@ mod one_test_on_main;
 #[path = "common/hosted.rs"]
 mod hosted;
 
+#[cfg(all(debug_assertions, target_os = "macos"))]
+#[path = "common/full_screen_notices.rs"]
+mod notices;
+
 /// The name of the one test of the binary.
 const NAME: &str = "window_header";
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
+    use std::time::Instant;
+
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{HostKind, HostSet};
     use t3dd_module::PresentModule;
@@ -32,9 +38,10 @@ mod apple {
     use t3dd_platform::{
         SystemButtonsRow, WindowChange, WindowClient, WindowHeader, WindowId, WindowMode,
     };
-    use t3dd_system_ui::{ButtonsPlace, SystemButtonsState, SystemUi, system_ui};
+    use t3dd_system_ui::{ButtonsPlace, FullScreenBar, SystemButtonsState, SystemUi, system_ui};
 
     use crate::hosted::{Hosted, args, client, run_loop};
+    use crate::notices;
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
         t3dd_system_ui::MODULE_NAME,
@@ -47,6 +54,12 @@ mod apple {
         top_pt: 8.0,
         height_pt: 36.0,
         left_pt: 20.0,
+    };
+    /// Fixed (test): the row of the second window, and the wrong place of the first: what
+    /// [`on_row`] must tell from [`ROW`].
+    const OTHER_ROW: SystemButtonsRow = SystemButtonsRow {
+        top_pt: 14.0,
+        ..ROW
     };
     /// Fixed (test): how far from its place a rectangle counts as on the row, in points.
     const NEAR_PT: f64 = 1.0;
@@ -70,14 +83,37 @@ mod apple {
         }
     }
 
-    /// Whether the buttons are on `ROW`: their first one at its margin, all of them centred in it.
-    fn on_row(said: &SystemButtonsState) -> bool {
-        said.place == ButtonsPlace::Placed
-            && said.rect_pt.is_some_and(|rect| {
-                let middle = rect.top + rect.height / 2.0;
-                (middle - (ROW.top_pt + ROW.height_pt / 2.0)).abs() <= NEAR_PT
-                    && (rect.left - ROW.left_pt).abs() <= NEAR_PT
-            })
+    /// Whether the buttons are on `row`, under the band kept free above it: their first one at its
+    /// margin, all of them centred in it.
+    fn on_row(said: &SystemButtonsState, row: &SystemButtonsRow) -> bool {
+        let band_pt = said.top_band.map_or(0.0, |band| band.pt);
+        said.rect_pt.is_some_and(|rect| {
+            let middle = rect.top + rect.height / 2.0;
+            (middle - (band_pt + row.top_pt + row.height_pt / 2.0)).abs() <= NEAR_PT
+                && (rect.left - row.left_pt).abs() <= NEAR_PT
+        })
+    }
+
+    /// Whether the buttons are on `row`, out of the full screen.
+    fn placed_on(said: &SystemButtonsState, row: &SystemButtonsRow) -> bool {
+        said.place == ButtonsPlace::Placed && on_row(said, row)
+    }
+
+    /// Whether the header is held whole in full screen, its buttons on `row`, the title bar of the
+    /// system hidden.
+    fn held_on(said: &SystemButtonsState, row: &SystemButtonsRow) -> bool {
+        said.place == ButtonsPlace::FullScreen
+            && said.bar == Some(FullScreenBar::Hidden)
+            && on_row(said, row)
+    }
+
+    /// The row of `window` asked by the command.
+    fn ask_row(hosted: &mut Hosted, window: WindowId, row: &SystemButtonsRow) {
+        let asked = format!(
+            ",\"top_pt\":{},\"height_pt\":{},\"left_pt\":{}",
+            row.top_pt, row.height_pt, row.left_pt
+        );
+        hosted.call("system_ui.buttons.set", &args(window, &asked));
     }
 
     /// The whole life of a header, by the thread of the test.
@@ -90,35 +126,35 @@ mod apple {
                 .request_changes(window, &[change])
                 .map_err(|error| format!("{error:?}"))
         };
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || done())
+                .then_some(())
+                .ok_or_else(|| what.to_owned())
+        };
         buttons(&ui, window, "as opened", |said| {
             said.place == ButtonsPlace::System
         })?;
-        let asked = format!(
-            ",\"top_pt\":{},\"height_pt\":{},\"left_pt\":{}",
-            ROW.top_pt, ROW.height_pt, ROW.left_pt
-        );
-        hosted.call("system_ui.buttons.set", &args(window, &asked));
-        let placed = buttons(&ui, window, "on the row", on_row)?;
+        ask_row(&mut hosted, window, &ROW);
+        let placed = buttons(&ui, window, "on the row", |said| placed_on(said, &ROW))?;
         change(WindowChange::Size([900, 600]))?;
-        let resized = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+        until("the window takes its size", &|| {
             client
                 .window(window)
                 .is_ok_and(|view| view.size_px == [900, 600])
-        });
-        if !resized {
-            return Err("the window takes its size".to_owned());
-        }
+        })?;
         std::thread::sleep(TEST_PAUSE);
-        let after = buttons(&ui, window, "resized", on_row)?;
+        let after = buttons(&ui, window, "resized", |said| placed_on(said, &ROW))?;
         if after.rect_pt != placed.rect_pt {
             return Err(format!("the size moved the buttons: {after:?}"));
         }
-        change(WindowChange::Mode(WindowMode::Borderless { display: None }))?;
-        buttons(&ui, window, "in full screen", |said| {
-            said.place == ButtonsPlace::FullScreen
+        beside_another(&mut hosted, &ui, window)?;
+        full_screen(&mut hosted, &ui, window, &change)?;
+        let back = buttons(&ui, window, "back from the full screen", |said| {
+            placed_on(said, &ROW)
         })?;
-        change(WindowChange::Mode(WindowMode::Windowed))?;
-        buttons(&ui, window, "back from the full screen", on_row)?;
+        if back.rect_pt != placed.rect_pt {
+            return Err(format!("the full screen moved the buttons: {back:?}"));
+        }
         hosted.call("system_ui.buttons.set", &args(window, ""));
         buttons(&ui, window, "given back", |said| {
             said.place == ButtonsPlace::System
@@ -126,20 +162,82 @@ mod apple {
         client
             .request_destroy(window)
             .map_err(|error| format!("{error:?}"))?;
-        let closed = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
-            client.window(window).is_err()
+        until("the window closes", &|| client.window(window).is_err())
+    }
+
+    /// A second window takes the focus of `window`, its buttons on a row of its own, then closes:
+    /// those of `window` stay on theirs.
+    fn beside_another(hosted: &mut Hosted, ui: &SystemUi, window: WindowId) -> Result<(), String> {
+        let client = hosted.client.clone();
+        let other = hosted.window(WindowHeader::Own);
+        ask_row(hosted, other, &OTHER_ROW);
+        buttons(ui, other, "the second window", |said| {
+            placed_on(said, &OTHER_ROW)
+        })?;
+        let lost = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            client.window(window).is_ok_and(|view| !view.focused)
+                && client.window(other).is_ok_and(|view| view.focused)
         });
-        if closed {
-            Ok(())
-        } else {
-            Err("the window closes".to_owned())
+        if !lost {
+            return Err("the second window takes the focus".to_owned());
         }
+        buttons(ui, window, "without the focus", |said| {
+            placed_on(said, &ROW)
+        })?;
+        client
+            .request_destroy(other)
+            .map_err(|error| format!("{error:?}"))?;
+        let closed = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            client.window(other).is_err()
+        });
+        if !closed {
+            return Err("the second window closes".to_owned());
+        }
+        buttons(ui, window, "alone again", |said| placed_on(said, &ROW)).map(drop)
+    }
+
+    /// The full screen entered then left, each end said by the system: the header held on its row
+    /// in between, and nothing placed before the exit ended.
+    fn full_screen(
+        hosted: &mut Hosted,
+        ui: &SystemUi,
+        window: WindowId,
+        change: &dyn Fn(WindowChange) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let asked = Instant::now();
+        change(WindowChange::Mode(WindowMode::Borderless { display: None }))?;
+        notices::wait(notices::ENTERED, asked, || Ok(()))?;
+        buttons(ui, window, "in full screen", |said| held_on(said, &ROW))?;
+        // The buttons put on a wrong place are seen there: the check above can be red.
+        ask_row(hosted, window, &OTHER_ROW);
+        let wrong = buttons(ui, window, "in full screen, misplaced", |said| {
+            held_on(said, &OTHER_ROW)
+        })?;
+        if held_on(&wrong, &ROW) {
+            return Err(format!("buttons misplaced are taken as placed: {wrong:?}"));
+        }
+        ask_row(hosted, window, &ROW);
+        buttons(ui, window, "in full screen again", |said| {
+            held_on(said, &ROW)
+        })?;
+        let asked = Instant::now();
+        change(WindowChange::Mode(WindowMode::Windowed))?;
+        notices::wait(notices::LEFT, asked, || {
+            // The place first, the notice after it: a place said earlier than the notice is early.
+            let place = ui.buttons(window).place;
+            if place != ButtonsPlace::FullScreen && notices::came(notices::LEFT).is_none() {
+                return Err(format!("{place:?} before the exit ended"));
+            }
+            Ok(())
+        })
+        .map(drop)
     }
 
     pub(crate) fn run() -> Ran {
         if !window_loop_tests_asked() {
             return Ok(Some(WINDOW_LOOP_NOT_ASKED));
         }
+        notices::read()?;
         let backend = WinitBackend::new()
             .map_err(|refused| format!("the loop of winit is refused: {refused}"))?;
         let client = client();

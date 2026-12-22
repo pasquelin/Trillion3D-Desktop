@@ -381,10 +381,11 @@ impl App<'_> {
                 },
                 window,
             );
-        self.windows
+        let press_was_taken = self
+            .windows
             .get_mut(&winit_id(window))
-            .is_some_and(|entry| core::mem::replace(&mut entry.press_taken, taken) && !down)
-            || taken
+            .is_some_and(|entry| core::mem::replace(&mut entry.press_taken, taken));
+        if down { taken } else { press_was_taken }
     }
 }
 

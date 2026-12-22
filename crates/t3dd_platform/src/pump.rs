@@ -31,6 +31,7 @@ use crate::client::{
     LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowMode,
     WindowSpec,
 };
+use crate::cursor::CursorMode;
 use crate::display::{DisplayChanges, DisplayKeeper, DisplayKey};
 use crate::facts;
 use crate::header::{
@@ -38,7 +39,7 @@ use crate::header::{
 };
 use crate::keepalive::WindowKeepAlive;
 use crate::line::{LineWindows, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
-use crate::settings::ClosePolicy;
+use crate::settings::{ClosePolicy, WindowModeKind};
 use crate::translate::Translator;
 use crate::window::{Described, SlotState, WindowTable, compact, flag, index_of};
 
@@ -529,13 +530,23 @@ impl PumpCore {
         self.with_lines(None, |line, view| line.notice(notice, view));
     }
 
-    /// The window `native` when its header is the interface's and a line serves it: its handle.
-    /// Without a line, one test.
-    fn header_of(&mut self, native: NativeWindowId) -> Option<WindowId> {
-        self.header.as_ref()?;
+    /// The window `native` when its header is the interface's and a line serves it: its handle, the
+    /// line, and the window lent to it. Without a line, one test.
+    fn header_of<'a>(
+        &'a mut self,
+        out: &'a mut (dyn NativeWindows + '_),
+        native: NativeWindowId,
+    ) -> Option<(
+        WindowId,
+        &'a mut (dyn HeaderLine + 'static),
+        &'a dyn HeaderWindow,
+    )> {
+        let line = self.header.as_deref_mut()?;
         let (slot, id) = self.table.find(native)?;
-        let own = self.table.described(slot)?.flags & flag::OWN_HEADER != 0;
-        own.then_some(id)
+        if self.table.described(slot)?.flags & flag::OWN_HEADER == 0 {
+            return None;
+        }
+        Some((id, line, out.header_window(native)?))
     }
 
     /// The moment `moment` of the window `native`, told to the line of the headers when it serves
@@ -546,11 +557,9 @@ impl PumpCore {
         native: NativeWindowId,
         moment: HeaderMoment,
     ) {
-        if let Some(id) = self.header_of(native)
-            && let Some(line) = self.header.as_mut()
-            && let Some(window) = out.header_window(native)
-        {
-            line.moment(id, moment, window, self.clock.now());
+        let clock = self.clock;
+        if let Some((id, line, window)) = self.header_of(out, native) {
+            line.moment(id, moment, window, clock.now());
         }
     }
 
@@ -562,10 +571,7 @@ impl PumpCore {
         native: NativeWindowId,
         at_px: Option<[f64; PAIR_PARTS]>,
     ) {
-        if let Some(id) = self.header_of(native)
-            && let Some(line) = self.header.as_mut()
-            && let Some(window) = out.header_window(native)
-        {
+        if let Some((id, line, window)) = self.header_of(out, native) {
             line.pointer(id, at_px, window);
         }
     }
@@ -573,13 +579,15 @@ impl PumpCore {
     /// The press of the main button in the window `native`: what its header asks, done; whether
     /// the header took it.
     fn header_pressed(&mut self, out: &mut dyn NativeWindows, native: NativeWindowId) -> bool {
-        let Some(id) = self.header_of(native) else {
+        // A pointer held in place is nowhere over the header: its presses are the game's.
+        if self.table.find(native).is_some_and(|(slot, _)| {
+            self.table
+                .described(slot)
+                .is_some_and(|window| window.cursor == CursorMode::Locked)
+        }) {
             return false;
-        };
-        let Some(line) = self.header.as_mut() else {
-            return false;
-        };
-        let Some(window) = out.header_window(native) else {
+        }
+        let Some((id, line, window)) = self.header_of(out, native) else {
             return false;
         };
         let change = match line.pressed(id, window) {
@@ -1098,12 +1106,9 @@ impl PumpCore {
             {
                 let mut flags = flag::VISIBLE;
                 set_flag(&mut flags, flag::IME, spec.ime);
-                set_flag(&mut flags, flag::DECORATED, spec.decorations);
-                set_flag(
-                    &mut flags,
-                    flag::OWN_HEADER,
-                    spec.header == WindowHeader::Own,
-                );
+                let own_header = spec.header == WindowHeader::Own;
+                set_flag(&mut flags, flag::DECORATED, spec.decorations && !own_header);
+                set_flag(&mut flags, flag::OWN_HEADER, own_header);
                 let mut described = Described {
                     size_px: created.size_px,
                     position_px: created.position_px,
@@ -1173,23 +1178,29 @@ impl PumpCore {
             {
                 continue;
             }
+            // A header of the interface's leaves the window no frame to give or to take.
+            if own_header && matches!(change, WindowChange::Decorations(_)) {
+                continue;
+            }
             // The full screen of a window whose header is the interface's: left by the line that
-            // holds its head, when it sees to it.
-            let mut left_by_line = false;
+            // holds its head, when it sees to it. An exclusive one is left by the system layer
+            // alone, which gives the display back.
+            let left_by_line = own_header
+                && *change == WindowChange::Mode(WindowMode::Windowed)
+                && described.mode != WindowModeKind::Exclusive
+                && self.header.as_mut().is_some_and(|line| {
+                    out.header_window(native)
+                        .is_some_and(|window| line.leave_full_screen(id, window, self.clock.now()))
+                });
+            if !left_by_line && out.change(native, change).is_err() {
+                continue;
+            }
             if own_header
-                && let WindowChange::Mode(mode) = change
+                && matches!(change, WindowChange::Mode(mode) if *mode != WindowMode::Windowed)
                 && let Some(line) = self.header.as_mut()
                 && let Some(window) = out.header_window(native)
             {
-                let now = self.clock.now();
-                if *mode == WindowMode::Windowed {
-                    left_by_line = line.leave_full_screen(id, window, now);
-                } else {
-                    line.moment(id, HeaderMoment::FullScreenAsked, window, now);
-                }
-            }
-            if !left_by_line && out.change(native, change).is_err() {
-                continue;
+                line.moment(id, HeaderMoment::FullScreenAsked, window, self.clock.now());
             }
             applied = true;
             match change {

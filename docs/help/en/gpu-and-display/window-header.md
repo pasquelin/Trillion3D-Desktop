@@ -68,7 +68,7 @@ A press the header takes goes neither to the game nor to the interface. In full 
 | `system_ui.full_screen.exit_answer_wait_ms` | 100 to 5000 | 500 | how long an exit asked by a command waits before it is sent again |
 | `system_ui.full_screen.exit_resend_span_ms` | 0 to 10000 | 2000 | how long it is sent again |
 | `system_ui.full_screen.pointer_recalls` | 0 to 16 | 2 | the calls the pointer may make while the title bar of the system is not hidden |
-| `system_ui.full_screen.settle_looks`, `system_ui.full_screen.settle_every_ms` | 1 to 255, 10 to 1000 | 15, 100 | how often, and how many times, the full screen is looked at while it settles |
+| `system_ui.full_screen.settle_looks`, `system_ui.full_screen.settle_every_ms` | 1 to 255, 10 to 1000 | 15, 100 | how many times at most, and how often in milliseconds, the full screen is looked at while it settles |
 
 Each applies at once, but for the two that name the next writer.
 
@@ -84,6 +84,12 @@ system_ui.header.get {"window":"0v1"}                # the zones, the buttons, t
 `system_ui.buttons.set` answers the row before, which the same command gives back. No command writes
 the zones: who draws the header is their one writer. The event `system_ui.buttons.changed` says that
 the buttons of a window moved.
+
+An exit from the full screen asked by a command (`window.set` with `mode: windowed`) may come while
+the system still enters it. It is then kept, sent, and sent again while the system takes no notice of
+it. `system_ui.status` lists it under `full_screen_exits_asked`. At the end, either
+the buttons are back on their row (`system_ui.buttons.changed`), or
+`system_ui.full_screen.exit_given_up` says that the system never took it: ask the exit again.
 
 | Code | Meaning | What to do |
 |------|---------|------------|
