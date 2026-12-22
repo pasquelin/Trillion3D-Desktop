@@ -31,7 +31,7 @@ use l3_common::{
 use t3dd_base::{HasErrorCode, NanoDuration};
 use t3dd_tasks::test_support::{
     AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, bound, compiled, current_worker_role,
-    installed, pumped_until, reserved_slot,
+    installed, pose_wake_cost, pumped_until, reserved_slot,
 };
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, BindError, BlockOutput, CoreOccupancy, Determinism,
@@ -2576,10 +2576,10 @@ fn light_nodes_stay_on_one_worker() {
         config.graph.node_timing = true;
         // The hundred released at once, planned by the one that releases them.
         config.graph.inline_plans_max = 128;
-        // Their sum stays below a wake on a loaded machine, which slows the stores it times
-        // as much as the wake it calibrated: the most worth of a wake its setting admits.
-        config.graph.wake_worth_ratio = *t3dd_tasks::TaskSettings::WAKE_WORTH_RATIO_RANGE.end();
         let mut harness = Harness::new(&config, &one_level(4));
+        // Never the wake the machine calibrated: two threads still awake that answer each other
+        // within a step of a coarse clock give it a cost below the sum of the stores.
+        pose_wake_cost(&harness.scheduler, LIGHT_WAKE);
         let seen = counter();
         // A gate first: whoever woke for the start is asleep again when the stores are
         // released, by the one that ends the gate.
@@ -2611,6 +2611,10 @@ fn light_nodes_stay_on_one_worker() {
         );
     });
 }
+
+/// The cost of a wake `light_nodes_stay_on_one_worker` weighs its stores with: far above the sum
+/// of a hundred stores, a few microseconds.
+const LIGHT_WAKE: NanoDuration = NanoDuration(10_000_000);
 
 /// The turns `light_nodes_stay_on_one_worker` plays.
 const LIGHT_TURNS: u32 = 20;

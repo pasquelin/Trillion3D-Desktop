@@ -8,6 +8,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 use t3dd_base::test_support::{Lift, TEST_MODULE, TEST_WAIT_LIMIT, until_within, within_limit};
 
 use t3dd_base::HasErrorCode;
@@ -619,11 +620,11 @@ fn skips_never_read_below_zero() {
         let slot = install(&scheduler, nodes);
         let node = rank(&scheduler, slot, "system");
         let (started, ended, done) = (AtomicU64::new(0), AtomicU64::new(0), AtomicBool::new(false));
-        let readings = std::thread::scope(|scope| {
+        let readings = AtomicU64::new(0);
+        std::thread::scope(|scope| {
             // The reader stops as the guard falls, whatever way the test ends.
             let stopped = Lift::releasing(&done);
             let reader = scope.spawn(|| {
-                let mut readings = 0_u64;
                 while !done.load(Ordering::Acquire) {
                     let least = steps(1) * ended.load(Ordering::Acquire);
                     let Ok(nodes) = scheduler.graph_runs_and_steps(slot) else {
@@ -640,22 +641,31 @@ fn skips_never_read_below_zero() {
                             "node {rank}: {steps_read} steps out of {least}..={most}"
                         );
                     }
-                    readings += 1;
+                    readings.fetch_add(1, Ordering::AcqRel);
                 }
-                readings
             });
-            for run in 0..READ_RUNS {
+            // Past its runs, the test plays on until the reader read or fell, at most the bound of
+            // a wait: workers of a high class may keep it off the cores of a loaded machine
+            // meanwhile.
+            let begun = Instant::now();
+            let unread = || {
+                readings.load(Ordering::Acquire) == 0
+                    && !reader.is_finished()
+                    && begun.elapsed() < TEST_WAIT_LIMIT
+            };
+            for run in (0_u32..).take_while(|run| *run < READ_RUNS || unread()) {
                 assert!(scheduler.switch_system(slot, node, run % 3 != 0).is_ok());
                 started.fetch_add(1, Ordering::AcqRel);
                 play(&mut me, slot, 1);
                 ended.fetch_add(1, Ordering::AcqRel);
             }
             drop(stopped);
-            reader
-                .join()
-                .unwrap_or_else(|_| panic!("the reader failed"))
+            assert!(reader.join().is_ok(), "the reader failed");
         });
-        assert!(readings > 0, "the reader read");
+        assert!(
+            readings.load(Ordering::Acquire) > 0,
+            "the reader never read"
+        );
     });
 }
 

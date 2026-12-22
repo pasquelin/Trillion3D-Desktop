@@ -3508,7 +3508,11 @@ pub(super) mod tests {
     /// next wake (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 6 (a)): posed, read back and listed.
     #[test]
     fn the_timekeeper_takes_a_new_class_at_its_next_wake() -> Result<(), TaskError> {
-        let scheduler = timekeeper_scheduler(|_| {}, Box::new(crate::threads::NativeThreads))?;
+        // The class of before is said, not left to its rule, which follows the system.
+        let scheduler = timekeeper_scheduler(
+            |config| config.timekeeper_class = t3dd_topology::ThreadClass::Standard,
+            Box::new(crate::threads::NativeThreads),
+        )?;
         assert!(until(|| scheduler
             .shared
             .sleep

@@ -190,8 +190,9 @@ impl Sleep {
         NanoDuration(self.wake_cost_ns.load(Ordering::Relaxed))
     }
 
-    /// Poses the cost of a wake, as a calibration would: for a test without workers.
-    #[cfg(test)]
+    /// Poses the cost of a wake, as a calibration would: for a test without workers, or one whose
+    /// verdict must not follow the machine it runs on.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) fn pose_wake_cost(&self, cost: NanoDuration) {
         self.wake_cost_ns.store(cost.0, Ordering::Relaxed);
     }
