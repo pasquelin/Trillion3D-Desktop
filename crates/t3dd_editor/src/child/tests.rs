@@ -658,14 +658,14 @@ fn taken_with(
 ) -> (std::io::Result<Option<std::fs::File>>, u32) {
     let lock = folder.path().join("held");
     let asked = std::cell::Cell::new(0_u32);
-    let copies = std::cell::RefCell::new(Vec::new());
+    let copies = Mutex::new(Vec::new());
     let taken = take_lock_by(&lock, lock_tries(), |held, path| {
         asked.set(asked.get() + 1);
         assert!(
             asked.get() <= lock_tries(),
             "the lock is taken again past the bound of its takings"
         );
-        copies.borrow_mut().push(held.try_clone()?);
+        copies.locked().push(held.try_clone()?);
         let named = answers(asked.get())?;
         if !named {
             std::fs::remove_file(path)?;
