@@ -592,6 +592,51 @@ fn a_pass_reads_its_own_uploads_undeclared() {
     }
 }
 
+/// The upload ring alone is read without being declared, on each path, as on the reference: the
+/// same copy, from a buffer the pass does not declare, is refused and names that buffer. Fault to
+/// see failing: every read let through as those of the ring, nothing is skipped.
+#[test]
+fn only_the_upload_ring_is_read_undeclared() {
+    for api in paths() {
+        let Some(mut card) = Card::with(&DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        }) else {
+            continue;
+        };
+        let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+        let [source, target] = [(); 2].map(|()| card.buffer(both));
+        card.settle();
+        let [_, written] = copy_declared(target, target);
+        let accesses = [written];
+        let header = PassHeader {
+            accesses: &accesses,
+            ..PassHeader::main(2, PassRegion::without())
+        };
+        let mut pass = card
+            .device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        pass.copy_buffer(&BufferCopy {
+            from: range(source, 0, 16),
+            to: target,
+            to_offset: 0,
+        });
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        let report = encode_alone(&card.device, &[&tape]);
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{api:?}");
+        assert_eq!(
+            report.first_skip,
+            Some(GpuError::AccessUndeclared {
+                resource: Some(DeviceObject::Buffer(source))
+            }),
+            "{api:?}"
+        );
+    }
+}
+
 /// `a_draw_without_a_pipeline_is_skipped` on Metal (spec
 /// `331-carte-graphique-metal-dessin-et-calcul` point 12), as on the reference: every draw in a
 /// render pass with no pipeline posed, and every draw outside a render pass, is skipped and

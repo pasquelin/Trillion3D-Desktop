@@ -484,10 +484,10 @@ fn lot_in(input: &mut dyn RunInput) -> &mut TrackLot {
         .unwrap_or_else(|| panic!("the input of a lot of steps"))
 }
 
-/// The step of an image, on the thread of the test: ten thousand rows moved, a thousand given a mesh
-/// and as many that lose it, extracted and published, allocate nothing once the lanes have their
-/// room. The rest of the image is counted by `image_allocates_nothing_once_warm`. Fault to see
-/// failing: the values of a row gathered in a list of their own.
+/// The step of an image, on the thread of the test: ten thousand rows moved, a thousand given a
+/// mesh and as many that lose it, extracted and published, allocate nothing once the lanes have
+/// their room. The rest of the image is counted by `image_allocates_nothing_once_warm`. Fault to
+/// see failing: the values of a row gathered in a list of their own.
 #[test]
 fn extraction_allocates_nothing_once_warm() {
     within_limit(|| {

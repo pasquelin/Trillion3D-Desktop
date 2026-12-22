@@ -644,8 +644,9 @@ fn png_holds(format: TextureFormat) -> Result<(), GpuError> {
     }
 }
 
-/// The PNG file of `part` of `texture` on `device`, read back tight, waiting at most until `until`; its width and height; the texels bounded between 0 and 1,
-/// which the file does not hold as they were (`rgba_of`).
+/// The PNG file of `part` of `texture` on `device`, read back tight, waiting at most until `until`;
+/// its width and height; the texels bounded between 0 and 1, which the file does not hold as they
+/// were (`rgba_of`).
 ///
 /// # Errors
 ///
@@ -775,8 +776,8 @@ pub(crate) struct PngExported {
     pub(crate) clamped: u64,
 }
 
-/// Writes `part` of `texture` on `device` into a PNG file at `path`, by `ctx`, waiting at most `gpu.wait.max_ms`: the device let go before the file is
-/// written, which never holds it.
+/// Writes `part` of `texture` on `device` into a PNG file at `path`, by `ctx`, waiting at most
+/// `gpu.wait.max_ms`: the device let go before the file is written, which never holds it.
 ///
 /// # Errors
 ///
@@ -1096,8 +1097,7 @@ mod set {
         pub(crate) clamped: u64,
     }
 
-    /// Write a level of a texture, or a region of it, into a PNG file, once its copy back from the
-    /// card is done.
+    /// Write a level of a texture, or a region of it, into a PNG file, once it is read back.
     ///
     /// A background job, never on a thread of the image: the texture checked (made with
     /// `copy_source`, of `rgba8_unorm`, `bgra8_unorm` or `rgba16_float`, its bytes at most

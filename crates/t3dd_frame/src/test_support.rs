@@ -1,9 +1,10 @@
 //! What the tests of the crate and its programs of tests share, and nothing the crate ships:
 //! declared by `lib.rs` under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
 //! (docs/regles/07-conventions-rust.md): the declaration of a family of the tests, a stage
-//! drawn only when the system asks it, a lot of steps a test plays on its own thread, and a stage never
-//! due (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 47); for the
-//! tests of the crate alone, the one channel of a fresh registry they publish into.
+//! drawn only when the system asks it, a lot of steps a test plays on its own thread, and a stage
+//! never due (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md
+//! amendment 47); for the tests of the crate alone, the one channel of a fresh registry they
+//! publish into.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

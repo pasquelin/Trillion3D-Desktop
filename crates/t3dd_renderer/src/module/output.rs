@@ -1,5 +1,5 @@
-//! One output, of a window or of none: its views, what the head of its images writes, the consumers that feed the
-//! scenes it shows, and the contribution given to its graph.
+//! One output, of a window or of none: its views, what the head of its images writes, the consumers
+//! that feed the scenes it shows, and the contribution given to its graph.
 
 use core::num::NonZeroU32;
 use std::sync::{Arc, Weak};
@@ -228,8 +228,8 @@ impl DrawnOutput {
         }
     }
 
-    /// Follows the output where it is now, `place`: another graph, or another stage, is an output made
-    /// again. Whether it is.
+    /// Follows the output where it is now, `place`: another graph, or another stage, is an output
+    /// made again. Whether it is.
     pub(super) fn follow(&mut self, place: OutputPlace, leaving: &mut Vec<LeavingWorld>) -> bool {
         let same_graph = self.place.graph == place.graph;
         if same_graph && self.place.stage == place.stage {

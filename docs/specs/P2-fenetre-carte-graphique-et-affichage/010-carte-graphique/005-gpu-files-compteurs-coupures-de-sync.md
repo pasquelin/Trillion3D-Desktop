@@ -349,7 +349,7 @@ natif respecte une règle de l'API.
   commande, la réalisation la saute et la dit. *(précision du 2026-12-22, trouvée par la première image,
   spec `014-rendu-de-la-scene`)* : la lecture de l'**anneau d'envoi** ne se déclare pas et n'est pas
   refusée. Une passe n'y lit que ce qu'elle a écrit, dans la région que nomme son en-tête, avant le
-  départ de son lot.
+  départ de son lot. Le mainteneur a fait ce choix : [« Choix du mainteneur »](001-gpu-sommaire-et-validation.md).
   *(précision du 2026-12-22)* : une passe longue peut tenir en plusieurs bandes. Chaque bande après la
   première le dit (`PassRecorder::continues_pass`). La passe est jugée une fois, contre les coupures de
   sa première bande. Rien n'ordonne deux bandes d'une même passe : elles ne dépendent pas l'une de l'autre.

@@ -108,8 +108,8 @@ impl Rank {
         }
     }
 
-    /// Whether the fault `code` counts against the graph. Not arrays the card does not have yet: the
-    /// next head that reaches the scene sends them. Nor arrays newer than the graph once the
+    /// Whether the fault `code` counts against the graph. Not arrays the card does not have yet:
+    /// the next head that reaches the scene sends them. Nor arrays newer than the graph once the
     /// contribution that knows them is given: it compiles, however long that takes, and the graph
     /// itself says a compilation it refuses. Without one, only a blame ends it.
     fn blames(&self, code: ErrorCode) -> bool {
@@ -529,9 +529,9 @@ mod tests {
         assert_eq!(read(GENERATION, None), Ok(()));
     }
 
-    /// Arrays not there yet blame no graph; a graph older than them is blamed until the contribution
-    /// that follows is given, or a window nothing follows would stay still without a word. Fault to
-    /// see failing: the graph excused though nothing follows it.
+    /// Arrays not there yet blame no graph; a graph older than them is blamed until the
+    /// contribution that follows is given, or a window nothing follows would stay still without a
+    /// word. Fault to see failing: the graph excused though nothing follows it.
     #[test]
     fn a_graph_older_than_its_arrays_is_blamed() {
         let images = Arc::new(ImagesMade::default());

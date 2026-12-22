@@ -140,9 +140,9 @@ pub(crate) struct ViewSizes {
 pub struct OffscreenOutput {
     /// The output, as `RenderGraphs::open_output` named it.
     pub graph: RenderOutputId,
-    /// Its stage and the generation of its place, as `StageState::Added` gave them; `None` while the
-    /// conductor has not added it: its first graph, which goes with the stage, is made of the passes
-    /// of its views.
+    /// Its stage and the generation of its place, as `StageState::Added` gave them; `None` while
+    /// the conductor has not added it: its first graph, which goes with the stage, is made of the
+    /// passes of its views.
     pub stage: Option<(OutputId, u32)>,
 }
 

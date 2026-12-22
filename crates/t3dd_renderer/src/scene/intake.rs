@@ -201,8 +201,8 @@ impl DeviceScene {
         changes.saturating_sub(self.changes_before)
     }
 
-    /// Takes new values of the settings: for the units of the next steps, the next growths, the next
-    /// refusals.
+    /// Takes new values of the settings: for the units of the next steps, the next growths, the
+    /// next refusals.
     pub fn set_rules(&mut self, rules: &SceneRules) {
         self.rules = *rules;
         self.model.set_headroom(rules.headroom_permille);

@@ -1,11 +1,11 @@
 //! The output of the example without a window: an output of the graph of rendering that no surface
-//! shows, with a stage of its own. The scene is drawn in it as in that of a window; the capture reads
-//! the texture of its view.
+//! shows, with a stage of its own. The scene is drawn in it as in that of a window; the capture
+//! reads the texture of its view.
 //!
-//! Its follow-up runs at the point of service of the module, off the image. The first graph goes with
-//! the stage, each one after it replaces the one in place between two images. A form that loses its
-//! images gives way to the last one that drew; without one the output fails, and is not opened
-//! again.
+//! Its follow-up runs at the point of service of the module, off the image. The first graph goes
+//! with the stage, each one after it replaces the one in place between two images. A form that
+//! loses its images gives way to the last one that drew; without one the output fails, and is not
+//! opened again.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

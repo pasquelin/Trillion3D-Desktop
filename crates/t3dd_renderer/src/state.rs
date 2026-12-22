@@ -65,7 +65,8 @@ pub struct SceneReport {
 }
 
 impl SceneReport {
-    /// The report of `scene`, that of `world` on `device`: what it says of itself, the rest at zero.
+    /// The report of `scene`, that of `world` on `device`: what it says of itself, the rest at
+    /// zero.
     pub fn of(device: DeviceId, world: TrackId, scene: &DeviceScene) -> Self {
         let model = &scene.model;
         Self {
@@ -319,8 +320,8 @@ impl RenderModule {
         self.report = report;
     }
 
-    /// Notes the counts of a view, read at the instant and kept for the time `when` gives. Off the image.
-    /// Whether it begins to leave meshlets out for want of room.
+    /// Notes the counts of a view, read at the instant and kept for the time `when` gives. Off the
+    /// image. Whether it begins to leave meshlets out for want of room.
     pub(crate) fn note_view(&mut self, counts: ViewCounts, when: (Nanos, NanoDuration)) -> bool {
         self.counts.note(counts, when)
     }
@@ -393,8 +394,8 @@ mod tests {
         }
     }
 
-    /// A late reading of an old image never hides a newer one: it takes its place after it. Fault to
-    /// see failing: the numbers of the images not compared.
+    /// A late reading of an old image never hides a newer one: it takes its place after it. Fault
+    /// to see failing: the numbers of the images not compared.
     #[test]
     fn the_newest_counts_of_a_view_stay() {
         let mut book = CountsBook::default();

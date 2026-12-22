@@ -62,9 +62,9 @@ pub struct RenderSceneSettings {
 #[reflect(name = "render.cull_settings", version = 1, default)]
 #[settings(domain = "render.cull", group = none)]
 pub struct RenderCullSettings {
-    /// The room of the list of the visible meshlets of a view: those past it are counted, not drawn.
-    /// Empty (`{}` in a file, `null` in JSON): the rule, the meshlets of every instance of the scene,
-    /// within what a pixel can name, which grows alone.
+    /// The room of the list of the visible meshlets of a view: those past it are counted, not
+    /// drawn. Empty (`{}` in a file, `null` in JSON): the rule, the meshlets of every instance of
+    /// the scene, within what a pixel can name, which grows alone.
     #[reflect(range(1_024..=33_554_432), unit = "count(meshlets)")]
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule, every meshlet of the scene has its place",
@@ -239,8 +239,8 @@ mod tests {
     use crate::component::MeshShape;
     use crate::cull::{LEAST_VISIBLE, MOST_VISIBLE};
 
-    /// The bounds declared for the list of the visible meshlets are those of its format. Fault to see
-    /// failing: a bound past what a pixel can name.
+    /// The bounds declared for the list of the visible meshlets are those of its format. Fault to
+    /// see failing: a bound past what a pixel can name.
     #[test]
     fn the_bounds_of_the_visible_list_are_those_of_its_format() {
         assert_eq!((LEAST_VISIBLE, MOST_VISIBLE), (1_024, 33_554_432));
