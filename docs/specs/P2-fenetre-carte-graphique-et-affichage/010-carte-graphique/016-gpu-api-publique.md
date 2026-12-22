@@ -444,11 +444,11 @@ changement : l'anneau ne grandissait jamais et `gpu.memory.trim` ne le réduisai
   enregistrement, sans attente. Le graphe perd alors cette image et la compte. Cela arrive au plus à un changement de
   tampon, jamais en régime établi.
 - **L'image perdue avant sa soumission.** `GpuDevice::abandon_upload_region` rend sa région, scellée à son sceau
-  d'avant. Le point de service lit alors ce qu'elle a refusé. Le graphe l'appelle dans deux cas : les blocs de l'image
-  sont refusés ; une passe en faute perd l'image après l'enregistrement. Sans cela, un envoi refusé à chaque image
+  d'avant. Le point de service lit alors ce qu'elle a refusé. Le graphe l'appelle quand il perd
+  une image déjà réservée : ses blocs refusés, son plan interrompu, une passe en faute. Sans cela, un envoi refusé à chaque image
   tiendrait toutes les régions, et l'anneau ne grandirait jamais.
-- **Limite dite.** Une image arrêtée entre le rassemblement de ses bandes et sa soumission garde sa région prise
-  jusqu'au prochain tour de cette région. Le changement attend ce tour.
+- **Limite dite.** Une image arrêtée par une panique d'une passe, ou entre le rassemblement de ses bandes et sa
+  soumission, garde sa région prise jusqu'au prochain tour de cette région. Le changement attend ce tour.
 - **Écarté : n'ouvrir que la région de l'image suivante.** Cette région serait encore ouverte à chaque point de
   service, et un point de service manqué perdrait une image.
 

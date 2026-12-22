@@ -944,6 +944,7 @@ impl OutputImage {
         self.unit_count.store(count, Ordering::Release);
         if self.tapes.begin(count).is_err() || self.patches.begin(self.patches.capacity()).is_err()
         {
+            self.give_region_back();
             return self.lose(ImageLoss::Interrupted);
         }
         let counts = plan.counts();
@@ -1181,7 +1182,7 @@ impl OutputImage {
         .unwrap_or_else(|| self.lose(ImageLoss::Interrupted))
     }
 
-    /// Gives back the region of the upload ring of an image lost once its passes recorded, before
+    /// Gives back the region of the upload ring of an image lost once its cases were claimed, before
     /// anything of it was submitted: kept, a loss at each image would hold every region, and the ring
     /// would never grow for the upload a pass was refused. Asks the point of service, which opens it
     /// again.
