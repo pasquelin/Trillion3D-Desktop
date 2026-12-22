@@ -144,7 +144,7 @@ Légende : **suivi** (le code le tient) · **en partie** · **pas encore** (le l
 | EX-11, EX-12 rechargement et réimport | sans objet : aucun asset | pas encore | P4 |
 | EX-13 sélection sans bloquer | le clic se résout sur le processeur, sans lecture de la carte | en partie : sans lecture de la carte, mais le clic passe toutes les entités en revue, sans grille d'espace (relevé du 2026-12-04, finition de l'aperçu) | §3.10 ; P3b la refait par la carte, sans attente (T-EDI-7) |
 | EX-14 aucune boîte de son propre chef | les alertes viennent seulement d'une demande de la personne (`asks.rs`) | suivi | §3.3 |
-| EX-15, EX-16 en-tête et boutons du système | barre de titre du système, ses trois boutons placés sur la ligne de notre en-tête par le pont (F35) | suivi sous macOS | §3.3 ; pas 8a (service `system_ui`, dès la fusion de `fenetre-en-tete`) |
+| EX-15, EX-16 en-tête et boutons du système | barre de titre du système, ses trois boutons placés sur la ligne de notre en-tête par le module `system_ui` | suivi sous macOS | §3.3 ; pas 8a (spec 357) |
 | EX-17 menus du système | barre de menus du système (`muda`), une seule table | suivi | §3.3 |
 | EX-18, EX-19 ce qui s'ouvre par-dessus | toujours une fenêtre du système sans cadre, faite une fois et gardée ; fermée par Échap, clic ailleurs, perte d'activation ; mais le menu du clic droit est le nôtre, pas celui du système (DEC-275 (1)) | en partie | §3.3 ; pas 8b (le menu du clic droit du système) |
 | EX-20 alertes, fichiers, notifications du système | alertes et boîtes de fichiers du système (`rfd`) ; pas encore de notification | en partie | pas 8b (notifications, et les alertes et boîtes par le service `system_ui`) |
