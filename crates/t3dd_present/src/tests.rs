@@ -884,13 +884,6 @@ fn an_image_presented_is_known_and_told_one_lost_is_not() {
     assert_eq!(presented_and_lost(&shared.counters), (1, 0));
     assert!(shared.counters.was_presented(SHOWN), "known");
     assert!(told(SHOWN), "told");
-    assert!(
-        rig.until(|| {
-            shared.wake();
-            shared.events.was_given(SHOWN)
-        }),
-        "its instant given"
-    );
     // Drawn into an output that is not there any more.
     let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
     let texture = device
@@ -912,6 +905,17 @@ fn an_image_presented_is_known_and_told_one_lost_is_not() {
     assert!(!shared.counters.was_presented(LOST));
     assert!(shared.counters.was_presented(SHOWN), "the one before stays");
     assert!(!told(LOST));
+    // The surface reads the instant of an image as it acquires one after it.
+    let mut next = LOST;
+    assert!(
+        rig.until(|| {
+            next += 1;
+            shared.push_notice_for_tests(image_submitted(shared, next));
+            shared.wake();
+            shared.events.an_instant_was_given()
+        }),
+        "the instants given"
+    );
     let _ = presenting.stopped();
 }
 

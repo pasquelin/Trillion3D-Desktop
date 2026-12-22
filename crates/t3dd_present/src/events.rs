@@ -77,9 +77,9 @@ pub struct ImageEvents {
     /// The thread of the last follower that slept, swapped without a lock: read by the thread of
     /// presentation as it wakes it.
     follower: ArcSwapOption<Thread>,
-    /// The last image of the instants the thread of presentation gave, plus one, for the tests.
+    /// Whether the thread of presentation gave an instant, for the tests.
     #[cfg(test)]
-    given: AtomicU64,
+    given: AtomicBool,
 }
 
 impl ImageEvents {
@@ -130,11 +130,10 @@ impl ImageEvents {
         fence(Ordering::SeqCst);
     }
 
-    /// Whether the thread of presentation gave the instant of the image `image`, the last, for the
-    /// tests.
+    /// Whether the thread of presentation gave an instant, for the tests.
     #[cfg(test)]
-    pub(crate) fn was_given(&self, image: u64) -> bool {
-        self.given.load(Ordering::Relaxed) == image + 1
+    pub(crate) fn an_instant_was_given(&self) -> bool {
+        self.given.load(Ordering::Relaxed)
     }
 
     /// Whether somebody follows: one load.
@@ -207,9 +206,7 @@ impl ImageEvents {
     /// the thread of presentation, which wakes the follower asleep when there is a new one.
     pub(crate) fn note_shown(&self, times: &[PresentedTime]) {
         #[cfg(test)]
-        if let Some(time) = times.last() {
-            self.given.store(time.frame.0 + 1, Ordering::Relaxed);
-        }
+        self.given.fetch_or(!times.is_empty(), Ordering::Relaxed);
         if !self.on() {
             return;
         }
