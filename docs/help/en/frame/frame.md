@@ -572,7 +572,10 @@ allocating, and without copying a single record.
   reach its reserve: they are thrown when the image is home, and `frame.consumer.list` counts them
   (`packages_thrown`) and the calls that panicked (`consumer_panics`). The journal says the first
   panic of a consumer, and nothing more until one of its calls returns. The report of the image
-  given to its stage says it too (`ImageReport::consumer_fault`).
+  given to its stage says it too (`ImageReport::consumer_fault`). The consumers after it are not
+  called at that image: each track gives a complete publication at its next step, so that none of
+  them keeps a scene without the steps of the image lost. An image that fails before its consumers
+  are called does the same.
 - **One taking per key.** What a key took of a slot is no longer in it for the stages after: a
   consumer of the same key on another stage of the same device receives the numbers of the steps
   (`already_taken`) and nothing else, its scene having them already. A key takes the same on

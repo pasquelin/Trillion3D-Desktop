@@ -54,6 +54,8 @@ const SETTLING_IMAGES: u32 = 60;
 const MEASURED_IMAGES: u64 = 1_000;
 /// Fixed (test): the panics of the consumer on a form on trial.
 const PANICS: u32 = 3;
+/// Fixed (test): the run that counts as healthy, the shortest the setting takes.
+const HEALTHY_RUN_MS: u64 = 1_000;
 /// Fixed (test): the rounding of an instant to a nanosecond, twice per image and once per step.
 const ROUNDING_NS: u64 = 4;
 
@@ -697,6 +699,36 @@ fn a_consumer_panic_fails_its_image_alone() {
     assert_eq!(consumer_faults(&bench, window), 1);
 }
 
+/// The image a consumer panics at took its steps away from every consumer: the one at fault, and the
+/// one after it, never called. Both receive a complete publication after it. Fault: the image lost
+/// said to its stage alone (what moved at that step stays where it was for both).
+#[test]
+fn a_consumer_panic_costs_no_consumer_its_scene() {
+    let (mut bench, window, _) = paced(&Setup::new(true), STEPS_HZ);
+    let (_at_fault, first) = bench.inscribe(window, "scene");
+    let (_after, second) = bench.inscribe(window, "other");
+    // Past the complete publications of the inscriptions.
+    for _ in 0..SETTLING_IMAGES {
+        bench.next_call(&first);
+    }
+    first.panics.store(1, Ordering::Release);
+    let called = second.calls();
+    bench.next_call(&first);
+    assert_eq!(second.calls(), called, "the image stopped at the first");
+    let before = [&first, &second].map(|watched| watched.seen.locked().len());
+    let whole = |watched: &Watched, from: usize| {
+        let seen = watched.seen.locked();
+        seen.iter()
+            .skip(from)
+            .any(|call| call.taken.iter().any(|(_, complete)| *complete))
+    };
+    for _ in 0..SETTLING_IMAGES {
+        bench.next_call(&first);
+    }
+    assert!(whole(&first, before[0]), "the one at fault");
+    assert!(whole(&second, before[1]), "the one never called");
+}
+
 /// A form on trial whose consumer panics three times in a row stays: it drew nothing, it is neither
 /// rejected nor proved, and the first image that leaves proves it. The bound of the images lost is
 /// raised above three, which reach the default one
@@ -792,6 +824,35 @@ fn a_consumer_that_always_panics_fails_its_output() {
         lost * u64::from(bound + 1),
         "the images of the bound at each start, never one more"
     );
+}
+
+/// An output its consumer fails, started again with its thread kept, runs healthy, then fails again:
+/// the restarts count from nothing. Fault: the start noted with its thread alone (failures an hour
+/// apart add up, until the window stays failed).
+#[test]
+fn failures_apart_never_add_up() {
+    let (mut bench, window, _) = paced(&Setup::new(true), STEPS_HZ);
+    bench.change_setting(
+        crate::settings::PresentOutputSettings::HEALTHY_RUN_MS_NAME,
+        SettingValue::Unsigned(HEALTHY_RUN_MS),
+    );
+    let mut leases = Vec::new();
+    for restarts in 1..=2 {
+        let watched = Arc::new(Watched::default());
+        watched.panics.store(ALL_FAIL, Ordering::Release);
+        leases.push(bench.deposit_consumer(window, "scene", &watched));
+        let again = bench.until(|bench| {
+            bench.listed(window).restarts == restarts && bench.stage_of(window).is_some()
+        });
+        assert!(again, "started again: {}", bench.status());
+        assert_eq!(
+            bench.status_now(window).restarts_counted,
+            1,
+            "a healthy run before each failure"
+        );
+        assert!(bench.proved(window), "{}", bench.status());
+        thread::sleep(Duration::from_millis(HEALTHY_RUN_MS));
+    }
 }
 
 /// Two windows of one device whose consumers share a key: each step goes to one of them alone, the

@@ -1274,6 +1274,10 @@ impl Life {
         match board.add_stage(request) {
             Ok(lease) => {
                 output.lease = Some(lease);
+                if output.thread.is_some() {
+                    // Its thread kept, it starts again here: a healthy run counts from now.
+                    output.restarts.started(self.clock.now());
+                }
                 output.entry.present_with(Some(access.clone()), None);
             }
             Err(request) => {
