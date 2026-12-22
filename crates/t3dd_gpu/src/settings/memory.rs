@@ -14,6 +14,7 @@ use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{CombinationError, SettingRef, SettingSetValue, Settings};
 
 use crate::device::GpuDevice;
+use crate::memory::heap::GROWTH;
 use crate::memory::kinds::MemoryKind;
 use crate::model::capability::CapabilityProfile;
 use crate::model::error::GpuError;
@@ -525,7 +526,7 @@ fn set_or_rule<T: Copy + Ord + Into<u64>>(
 /// The blocks smaller than the largest every kind of memory opens before it, from a first block
 /// of `first` bytes doubled up to `largest`.
 fn small_blocks(first: u64, largest: u64) -> u32 {
-    let doublings = core::iter::successors(Some(first), |bytes| bytes.checked_mul(2))
+    let doublings = core::iter::successors(Some(first), |bytes| bytes.checked_mul(GROWTH))
         .take_while(|bytes| *bytes < largest);
     t3dd_base::saturated_u32(doublings.count().saturating_mul(MemoryKind::ALL.len()))
 }
