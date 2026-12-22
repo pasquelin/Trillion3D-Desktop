@@ -92,8 +92,9 @@ Read `ImageTapesSlot::last_outcome()` when the image returns:
 A list left lent by a node that failed after the lend is taken back, through the gate, by the
 first node of the next image of the same output (`take_for_new_image`), or by its lend when no
 node records before it. A list put back full by a node that failed before the lend is emptied by
-that same first node. Both are counted in `image_tapes_recovered`; the kept tapes return to their
-ranks either way. A list left lent by an output whose graph is gone is let go by the next lend of
+that same first node. A node of the card that panics gives the lent list back itself, at once, so
+that the other outputs go on. All three are counted in `image_tapes_recovered`; the kept tapes
+return to their ranks each time. A list left lent by an output whose graph is gone is let go by the next lend of
 any output, so that it never blocks the card. A case takes back only its own list:
 `ImageTapesSlot::put` sends the list of another case back to its own case; only a list
 without a living case is let go.
@@ -172,6 +173,11 @@ image waits. `gpu.memory.trim` brings the ring back to its setting by the same s
 An image holds the change from the claim of its region until its submission. A region open ahead of its
 image does not: it opens again in the new buffer. An image that starts at the very moment of the change
 can be refused whole, before it records (`gpu.usage_mismatch`); the next one goes.
+
+A node of the card that panics, at the encoding or at the submission, loses its image alone. The run
+of the image fails with `gpu.node_panicked`, the journal gives the text of the panic, the region of the
+image is given back, and the next image goes. When the panic comes while the image is sent, the card may
+read that region: it is given back only once the card has ended everything sent before.
 
 See [The tapes of an image](gpu-tapes.md) for the reading of the ring by a shader.
 

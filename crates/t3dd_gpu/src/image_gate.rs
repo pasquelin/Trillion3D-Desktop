@@ -34,14 +34,16 @@ use atomic_refcell::AtomicRefCell;
 use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::BoundedQueue;
 use t3dd_journal::journal;
-use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler, TaskContext, TaskFault};
+use t3dd_tasks::{
+    ExclusiveOutcome, ExclusiveTask, NodeCatch, RunInput, Scheduler, TaskContext, TaskFault,
+};
 
 use crate::backend::DeviceOptions;
 use crate::backend::submit::{EncodeReport, SkipReason};
 use crate::commands::status::ImageGateStatus;
 use crate::device::GpuDevice;
 use crate::encode::{ImageTape, ImageTapes};
-use crate::model::error::GpuError;
+use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::retire::widen;
 use crate::tape::kept::KeptTape;
@@ -945,8 +947,168 @@ impl LendTapesTask {
     /// The node of the lend of the output of `slot`, on the device of `access`: off the image.
     pub fn new(access: &ImageAccess, slot: &ImageTapesSlot) -> Self {
         Self {
-            node: TapesNode::new(access, slot),
+            node: TapesNode::new("lend", access, slot),
         }
+    }
+}
+
+/// A node of the card, by its name, on the device of its `ImageAccess`, whose panics end in the
+/// fault `gpu.node_panicked`: the image is lost and its run fails, which its stage counts; let out
+/// of the node, a panic would suspend it for good (`NodeCatch`), and every image after would go on
+/// without it: no encoding, or a submission that never comes, the end of an image before read for
+/// theirs.
+///
+/// What the image held is found again by the next one: its list, given back to its case, its
+/// batches in their cases (the plan of the encoding), its lists filled (the submission). Its region
+/// of the upload ring is given back at once: held, it would keep the ring from ever changing. One the
+/// card may read waits for the proof that it ended (`GpuDevice::prove_doubtful_regions`).
+#[derive(Debug)]
+pub(crate) struct CardNode {
+    name: &'static str,
+    panics: NodeCatch,
+    pub(crate) access: ImageAccess,
+}
+
+impl CardNode {
+    /// The node `name`, as the journal says it, on the device of `access`.
+    pub(crate) fn new(name: &'static str, access: &ImageAccess) -> Self {
+        Self {
+            name,
+            panics: NodeCatch::new(),
+            access: access.clone(),
+        }
+    }
+
+    /// Runs `body`, the whole work of an exclusive node.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.node_panicked` for a panic of `body`, the region of the image given back.
+    pub(crate) fn exclusive(
+        &self,
+        body: &mut dyn FnMut() -> ExclusiveOutcome,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let mut outcome = ExclusiveOutcome::Continue;
+        self.panics.begin();
+        match self.caught(&mut || outcome = body()) {
+            Ok(()) => Ok(outcome),
+            Err(_) => Err(self.lose()),
+        }
+    }
+
+    /// Runs `body`, the plan of a parallel node, which starts the image: its panic plans nothing,
+    /// and is said by the submission, as one of a part (`part`).
+    pub(crate) fn plan(&self, body: &mut dyn FnMut(&GpuDevice) -> u32) -> u32 {
+        self.panics.begin();
+        let Some(device) = self.access.enter() else {
+            return 0;
+        };
+        device.image.panicked.store(false, Ordering::Relaxed);
+        let mut blocks = 0;
+        if self.caught(&mut || blocks = body(&device)).is_err() {
+            device.image.panicked.store(true, Ordering::Relaxed);
+            return 0;
+        }
+        blocks
+    }
+
+    /// Runs `body`, the blocks a worker took of a parallel node; nothing once another worker
+    /// panicked in this image, which is lost. The submission says it (`lost_before`): it alone runs
+    /// once every worker is done with the region of the image.
+    pub(crate) fn part(&self, body: &mut dyn FnMut(&GpuDevice)) {
+        let Some(device) = self.access.enter() else {
+            return;
+        };
+        // Relaxed: the graph orders the submission, its reader, after every part.
+        let panicked = &device.image.panicked;
+        if !panicked.load(Ordering::Relaxed) && self.caught(&mut || body(&device)).is_err() {
+            panicked.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// For the submission, the node after the encoding: the fault of an image whose encoding
+    /// panicked, its region given back.
+    pub(crate) fn lost_before(&self) -> Result<(), TaskFault> {
+        let panicked = self
+            .access
+            .enter()
+            .is_some_and(|device| device.image.panicked.swap(false, Ordering::Relaxed));
+        if panicked { Err(self.lose()) } else { Ok(()) }
+    }
+
+    /// The fault of the image, its region and its list given back: left lent, the list would refuse
+    /// the images of every other output until the next one of its own.
+    fn lose(&self) -> TaskFault {
+        if let Some(device) = self.access.enter() {
+            device.abandon_image_region();
+            if let Some(tapes) = device.take_back_image_tapes_of_a_case()
+                && let Some(case) = tapes.home().and_then(TapesHome::case)
+            {
+                case.give_back(tapes);
+                case.count_recovered();
+            }
+        }
+        TaskFault {
+            code: codes::NODE_PANICKED,
+        }
+    }
+
+    /// Runs `body`, a part of the node.
+    fn caught(&self, body: &mut dyn FnMut()) -> Result<(), TaskFault> {
+        self.panics.caught(
+            codes::NODE_PANICKED,
+            format_args!("the {} of an image", self.name),
+            body,
+        )
+    }
+}
+
+/// Where a test makes the nodes of the card panic (`GpuDevice::panic_for_tests`).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CardStep {
+    /// In the plan of the encoding.
+    EncodePlan,
+    /// In the encoding of a part.
+    Encode,
+    /// In the submission of a list to its native queue, before the native call.
+    Submit,
+    /// In the same, once the native call took the list, its value not read.
+    Submitted,
+    /// In the taking back of the tapes.
+    TakeBack,
+}
+
+/// Fixed (structure): the steps of `CardStep`, the last one named here.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+const CARD_STEPS: usize = CardStep::TakeBack as usize + 1;
+
+/// The panics the tests ask of the nodes of the card, one count per `CardStep`.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+#[derive(Debug, Default)]
+pub(crate) struct AskedPanics([AtomicU32; CARD_STEPS]);
+
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+impl AskedPanics {
+    /// Panics when a test asks it at `step`, one fewer to come.
+    pub(crate) fn play(&self, step: CardStep) {
+        let taken = self.0[step as usize].try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+            left.checked_sub(1)
+        });
+        assert!(taken.is_err(), "a panic of the test at {step:?}");
+    }
+}
+
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+impl GpuDevice {
+    /// Makes the next `times` passages at `step` panic; 0 takes the ask back.
+    pub fn panic_for_tests(&self, step: CardStep, times: u32) {
+        self.image.asked_panics.0[step as usize].store(times, Ordering::Release);
+    }
+
+    /// The panics asked at `step` and not played yet.
+    pub fn panics_left_for_tests(&self, step: CardStep) -> u32 {
+        self.image.asked_panics.0[step as usize].load(Ordering::Acquire)
     }
 }
 
@@ -954,15 +1116,15 @@ impl LendTapesTask {
 /// and the case of its output.
 #[derive(Debug)]
 struct TapesNode {
-    access: ImageAccess,
+    card: CardNode,
     slot: ImageTapesSlot,
 }
 
 impl TapesNode {
-    /// The node of the output of `slot`, on the device of `access`.
-    fn new(access: &ImageAccess, slot: &ImageTapesSlot) -> Self {
+    /// The node `name` of the output of `slot`, on the device of `access`.
+    fn new(name: &'static str, access: &ImageAccess, slot: &ImageTapesSlot) -> Self {
         Self {
-            access: access.clone(),
+            card: CardNode::new(name, access),
             slot: slot.clone(),
         }
     }
@@ -971,7 +1133,7 @@ impl TapesNode {
     /// case then says (`DeviceEnded`): the image ends there.
     fn enter(&self) -> Option<(&Arc<SlotShared>, ImageUse<'_>)> {
         let case = &self.slot.shared;
-        match self.access.enter() {
+        match self.card.access.enter() {
             Some(device) => Some((case, device)),
             None => {
                 case.say(ImageTapesOutcome::DeviceEnded);
@@ -981,14 +1143,11 @@ impl TapesNode {
     }
 }
 
-impl ExclusiveTask for LendTapesTask {
-    fn run(
-        &self,
-        _ctx: &TaskContext<'_>,
-        _input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
+impl LendTapesTask {
+    /// Lends the list of the image to the device.
+    fn lend(&self) -> ExclusiveOutcome {
         let Some((case, device)) = self.node.enter() else {
-            return Ok(ExclusiveOutcome::EndRun);
+            return ExclusiveOutcome::EndRun;
         };
         // Its case empty, its one list may be still lent: an image of it before ended by a
         // fault, as one image of an output runs at a time. Looked for only then: the ordinary
@@ -996,7 +1155,7 @@ impl ExclusiveTask for LendTapesTask {
         let tapes = case.list.pop().or_else(|| case.take_back_left(&device));
         let Some(tapes) = tapes else {
             case.say(ImageTapesOutcome::NoList);
-            return Ok(ExclusiveOutcome::EndRun);
+            return ExclusiveOutcome::EndRun;
         };
         // A list lent whose case is gone is taken by nobody else: let go, then lend.
         let lent = device.lend_image_tapes(tapes).or_else(|tapes| {
@@ -1011,19 +1170,30 @@ impl ExclusiveTask for LendTapesTask {
         match lent {
             Ok(()) => {
                 case.say(ImageTapesOutcome::Lent);
-                Ok(ExclusiveOutcome::Continue)
+                ExclusiveOutcome::Continue
             }
             Err(tapes) => {
                 case.give_back(tapes);
                 self.node
+                    .card
                     .access
                     .gate()
                     .lends_refused
                     .fetch_add(1, Ordering::Relaxed);
                 case.say(ImageTapesOutcome::LendRefused);
-                Ok(ExclusiveOutcome::EndRun)
+                ExclusiveOutcome::EndRun
             }
         }
+    }
+}
+
+impl ExclusiveTask for LendTapesTask {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        self.node.card.exclusive(&mut || self.lend())
     }
 }
 
@@ -1039,8 +1209,24 @@ impl TakeBackTapesTask {
     /// image.
     pub fn new(access: &ImageAccess, slot: &ImageTapesSlot) -> Self {
         Self {
-            node: TapesNode::new(access, slot),
+            node: TapesNode::new("taking back", access, slot),
         }
+    }
+
+    /// Takes the list of the image back, and says what the card was not given of it.
+    fn take_back(&self) -> ExclusiveOutcome {
+        let Some((case, device)) = self.node.enter() else {
+            return ExclusiveOutcome::EndRun;
+        };
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        device.image.asked_panics.play(CardStep::TakeBack);
+        let Some(tapes) = device.take_back_image_tapes_of(case) else {
+            case.say(ImageTapesOutcome::NoList);
+            return ExclusiveOutcome::EndRun;
+        };
+        case.give_back(tapes);
+        case.report.say_taken_back(device.image.shortfall());
+        ExclusiveOutcome::Continue
     }
 }
 
@@ -1050,15 +1236,6 @@ impl ExclusiveTask for TakeBackTapesTask {
         _ctx: &TaskContext<'_>,
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let Some((case, device)) = self.node.enter() else {
-            return Ok(ExclusiveOutcome::EndRun);
-        };
-        let Some(tapes) = device.take_back_image_tapes_of(case) else {
-            case.say(ImageTapesOutcome::NoList);
-            return Ok(ExclusiveOutcome::EndRun);
-        };
-        case.give_back(tapes);
-        case.report.say_taken_back(device.image.shortfall());
-        Ok(ExclusiveOutcome::Continue)
+        self.node.card.exclusive(&mut || self.take_back())
     }
 }

@@ -151,7 +151,8 @@ faute du code de la passe, le refus de la carte à l'ouverture ou à la fin de l
 `render_graph.pass_unbound` pour une passe que la forme ne tient pas. Une liste de bandes pleine est
 aussi une faute (`gpu.tape_full`). Une bande que la carte refuse de garder en est une, par le code du
 refus, en plus de son compte (`keep_refused`). Une bande gardée que le rassemblement ne trouve plus en
-est une aussi (`render_graph.kept_tape_missing`). Chaque faute a donc un nom et un code. Le nœud 4
+est une aussi (`render_graph.kept_tape_missing`), comme une passe dont le code panique
+(`render_graph.pass_panicked`, R5.12 (u) de l'API publique). Chaque faute a donc un nom et un code. Le nœud 4
 compte chaque faute et garde la première depuis le dernier point de service, son nom et son code, dans une file d'une place : ni verrou, ni allocation,
 et rien de plus quand aucune passe n'est en faute. Le point de service la prend. Une image remplacée
 tourne encore jusqu'à ce que son propriétaire prenne le nouveau graphe. Chaque point de service la
