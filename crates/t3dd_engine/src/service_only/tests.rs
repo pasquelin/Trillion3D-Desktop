@@ -1253,3 +1253,79 @@ fn a_rereading_tells_the_quota_and_never_over_the_one_given() {
         assert_eq!(*told.get(CPU_QUOTA), FactValue::Float(2.0));
     }
 }
+
+/// The task of a test, played on the thread of a loop.
+static PLAYED_BY_THE_LOOP: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
+    name: "engine_test.played_by_the_loop",
+    run: |_, _| THE_LOOP_PLAYED.store(true, Ordering::SeqCst),
+};
+
+/// The task of the test ran.
+static THE_LOOP_PLAYED: AtomicBool = AtomicBool::new(false);
+
+/// Runs the loop of a host without a worker of service to its rest, then `acted` from another
+/// thread once it sleeps: whether the task of the test (`PLAYED_BY_THE_LOOP`) ran before the bound
+/// of a test, past which the loop is woken by its mark so that the test ends.
+fn played_while_asleep(acted: impl FnOnce(&t3dd_tasks::Scheduler) + Send) -> bool {
+    let mut test = host(&["--set=task.service_workers=0"]);
+    let service_loop = test.host.service_loop();
+    at_rest(service_loop);
+    THE_LOOP_PLAYED.store(false, Ordering::SeqCst);
+    let (scheduler, state) = (
+        Arc::clone(&service_loop.scheduler),
+        Arc::clone(&service_loop.state),
+    );
+    let waker = Arc::clone(&service_loop.waker);
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let driver = scope.spawn(|| {
+            once_asleep(&state);
+            acted(&scheduler);
+            let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                THE_LOOP_PLAYED.load(Ordering::SeqCst)
+            });
+            ended.store(true, Ordering::SeqCst);
+            waker.wake();
+            came
+        });
+        service_loop.run_until(&|_| ended.load(Ordering::SeqCst));
+        driver.join().unwrap_or(false)
+    })
+}
+
+/// A task of the service posted by another thread while the loop sleeps, without a worker of
+/// service, wakes the loop, which plays it (`task.service_workers = 0`). Fault caught: the loop
+/// asleep out of the sleepers of the service, which no post sees.
+#[test]
+fn a_task_of_service_posted_in_a_sleep_wakes_the_loop() {
+    let played = played_while_asleep(|scheduler| {
+        let posted = scheduler.spawn_fixed(
+            &PLAYED_BY_THE_LOOP,
+            t3dd_tasks::TaskPayload::default(),
+            t3dd_tasks::Band::Service,
+        );
+        assert!(posted.is_ok(), "the task was refused");
+    });
+    assert!(played, "the task waited for the next wake of the loop");
+}
+
+/// Without a worker of service, nobody else keeps time: a timer armed by another thread while the
+/// loop sleeps wakes it, and it sleeps until the due of the timer at most, which it then fires.
+#[test]
+fn a_timer_armed_in_a_sleep_is_fired_by_the_loop() {
+    /// Due once the loop, woken by the arming, sleeps again.
+    const DELAY: NanoDuration = NanoDuration::from_millis(50);
+    let played = played_while_asleep(|scheduler| {
+        let armed = scheduler.arm_timer(t3dd_tasks::TimerSpec {
+            name: "engine_test.timer",
+            module: t3dd_base::ModuleName("engine_test"),
+            kind: &PLAYED_BY_THE_LOOP,
+            payload: t3dd_tasks::TaskPayload::default(),
+            first_due: scheduler.clock().now().saturating_add(DELAY),
+            period: None,
+            tolerance_ns: Some(0),
+        });
+        assert!(armed.is_ok(), "the timer was refused");
+    });
+    assert!(played, "the timer waited for the next wake of the loop");
+}
