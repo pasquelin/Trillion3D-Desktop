@@ -1,0 +1,81 @@
+[package]
+name = "t3dd_system_ui"
+description = "The module system_ui: the header of a window drawn by the interface, with the buttons of the system on it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 2
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md"
+# The crates whose types its public signatures name: the window and the parts of its header
+# (`t3dd_platform`), the rectangle of the buttons (`t3dd_math`), its refusals (`t3dd_base`), its
+# settings (`t3dd_settings`, `t3dd_reflect`), the contract of a module, the world.
+public-deps = ["t3dd_base", "t3dd_ecs", "t3dd_math", "t3dd_module", "t3dd_platform", "t3dd_reflect", "t3dd_settings"]
+# A module a project chooses: without it, a window keeps the title bar of the system.
+kind = "module"
+
+# The module `system_ui` (14.1): it serves the windows of `window`. Off by default: a game keeps
+# the frame of the system, and the editor takes the module itself.
+[package.metadata.t3dd.module]
+name = "system_ui"
+hosts = ["game", "editor"]
+requires = ["window"]
+active-by-default = false
+initial-state = { development = "on", shipped = "on" }
+
+[dependencies]
+# What a window asks and what the main thread last did, exchanged whole between threads.
+arc-swap = { workspace = true }
+t3dd_base = { path = "../t3dd_base" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_math = { path = "../t3dd_math" }
+t3dd_module = { path = "../t3dd_module" }
+# The windows, the line of their headers, the plans of the buttons.
+t3dd_platform = { path = "../t3dd_platform" }
+# The zones of the moments of a window.
+t3dd_profiling = { path = "../t3dd_profiling" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+
+# The buttons of the system, moved by the boundary crate; the press being received and the choice of
+# the person for a double click, read by the safe methods of AppKit and Foundation.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSEvent", "NSResponder"] }
+objc2-foundation = { workspace = true, features = ["NSString", "NSUserDefaults"] }
+t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
+# Where the content of the title bar of the system was, once the full screen is given back.
+t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
+
+[dev-dependencies]
+# The counter of the allocations of one thread, for the test of a move of the pointer.
+allocation-counter = { workspace = true }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# The host of the module and its commands, over the reference loop of the windows.
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+# The context of a service of the main track without a board of the outputs.
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
+t3dd_platform = { path = "../t3dd_platform", features = ["conformance", "test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+# The arguments of the program without the harness (`window_header`).
+libtest-mimic = { workspace = true }
+# The handle of the window of the tests, which has none.
+raw-window-handle = { workspace = true }
+
+# The header of a real window: the main thread runs the loop, which this binary's `main` does; run
+# only when asked.
+[[test]]
+name = "window_header"
+path = "tests/window_header.rs"
+harness = false
+
+[lints]
+workspace = true

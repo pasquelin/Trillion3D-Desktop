@@ -581,8 +581,8 @@ pub struct StopSettings {
     pub second_signal_exit_ms: u32,
 
     /// How long a process forced out by a signal during a stop waits for the last records of its
-    /// journal to be written and its file closed, before it ends all the same. At 0, it ends at
-    /// once: the records not yet written are lost.
+    /// journal, and the last lines of its stream of errors, to be written, before it ends all the
+    /// same. At 0, it ends at once: what is not yet written is lost.
     #[reflect(range(STOP_LAST_DRAIN_MS_LOWEST..=STOP_LAST_DRAIN_MS_HIGHEST), unit = "ms")]
     #[setting(default = DEFAULT_STOP_LAST_DRAIN_MS, machine = none,
               origin = "reasoning: the last records say why the process was forced out; a drain that hangs must not hold the exit",

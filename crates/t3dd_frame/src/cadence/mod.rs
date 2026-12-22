@@ -252,7 +252,7 @@ impl OutputCadence {
     /// follow the real time: the end of `newest`, the newest step published, whatever the mode. No
     /// delay places it, no blend goes on, and the delay of display is taken whole again at the
     /// first image placed by it.
-    pub(crate) fn newest_shown(&mut self, start: Nanos, newest: SimClock) -> DisplayInstant {
+    fn newest_shown(&mut self, start: Nanos, newest: SimClock) -> DisplayInstant {
         self.delay_ns = 0;
         self.meter.forget_delay();
         self.blend = None;
@@ -264,11 +264,12 @@ impl OutputCadence {
         }
     }
 
-    /// The instant the image that starts at the real instant `start` shows, under the real
-    /// anchor `real`, with `newest` the newest step published, and whether the image before
-    /// was starved: the step just published in the modes that show it (`latest`,
-    /// `follow_sim`), the start less D otherwise, D moved for this image; a return to the
-    /// measure takes the D aimed at then, whole, never one left from before. An image placed
+    /// The instant the image that starts at the real instant `start` shows, with `newest` the
+    /// newest step published, `real` its real anchor, and whether the image before was starved.
+    /// Without an anchor, the steps do not follow the real time: the end of `newest`, whatever the
+    /// mode (`newest_shown`). Under one: the step just published in the modes that show it
+    /// (`latest`, `follow_sim`), the start less D otherwise, D moved for this image; a return to
+    /// the measure takes the D aimed at then, whole, never one left from before. An image placed
     /// before `real` goes on under the anchor of the steps before it (`take_slot`). Past the first
     /// image of a new case, the instant passes from the former rule to the new one by the
     /// blend, never to an instant older than that of the image before; the mode the image is
@@ -276,10 +277,13 @@ impl OutputCadence {
     pub fn instant(
         &mut self,
         start: Nanos,
-        real: RealAnchor,
+        real: Option<RealAnchor>,
         newest: SimClock,
         starved: bool,
     ) -> DisplayInstant {
+        let Some(real) = real else {
+            return self.newest_shown(start, newest);
+        };
         let mode = self.choice.mode;
         let rule = if shows_latest(mode) {
             self.delay_ns = 0;

@@ -710,7 +710,7 @@ Précisions écrites par les lots (amendement `001-ce-que-core-l1-core-l2-et-cor
 
 ## Amendements
 
-Les anciens amendements de cette spec (DEC-365) ne sont plus dans le dépôt. L'historique de git garde leur texte (commit `6e98e0341`). Leurs titres :
+Les anciens amendements de cette spec (DEC-365) ne sont plus dans le dépôt. Le commit `6e98e0341` les supprime ; son parent garde leur texte (`6e98e0341~1`). Leurs titres :
 
 - `001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`
 - `002-ce-que-la-compilation-de-core-l1-a-trouve`

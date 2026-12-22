@@ -54,6 +54,26 @@ fn launched(folder: &Path, words: &[&str]) -> std::io::Result<std::process::Chil
         .spawn()
 }
 
+/// The stream of errors closed by its reader: the message is lost, and the tool ends by the status of
+/// its refusal. Fault seen failing: the message written by `eprintln!`, which panics.
+#[test]
+fn a_message_no_one_reads_does_not_change_the_status() {
+    let Ok((reader, writer)) = std::io::pipe() else {
+        panic!("a pipe is made");
+    };
+    drop(reader);
+    let ended = Command::new(PROGRAM)
+        .args(["serve", "--launch", "a-host"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(writer)
+        .status();
+    assert_eq!(
+        ended.ok().and_then(|status| status.code()),
+        Some(i32::from(exit_status::USAGE))
+    );
+}
+
 /// How `child` ended, once it did within the wait of a test; `None` when it still runs.
 fn ended(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
     let mut ended = None;

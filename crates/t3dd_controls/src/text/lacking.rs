@@ -98,7 +98,7 @@ impl Lacking {
     pub(super) fn say(&self, character: char) {
         // Relaxed: the place holds no other data to order.
         if !self.said[writing_of(character)].swap(true, Ordering::Relaxed) {
-            eprintln!("t3dd_controls: {}", message(character));
+            t3dd_base::say_error!("t3dd_controls: {}", message(character));
         }
     }
 

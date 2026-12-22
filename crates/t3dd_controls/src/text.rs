@@ -611,12 +611,14 @@ impl Text {
         match Self::try_load(path, values) {
             Ok(text) => {
                 if !text.has_mono() {
-                    eprintln!("t3dd_controls: no monospace font read; the sans-serif instead");
+                    t3dd_base::say_error!(
+                        "t3dd_controls: no monospace font read; the sans-serif instead"
+                    );
                 }
                 text
             }
             Err(error) => {
-                eprintln!("t3dd_controls: {error}; the font of dots instead");
+                t3dd_base::say_error!("t3dd_controls: {error}; the font of dots instead");
                 Self::dots(values)
             }
         }

@@ -76,7 +76,7 @@ impl closing::CloseWindow for ClosingTurn<'_> {
     fn close_late(&mut self) {
         let files = self.running.session.settings.followed().scene_file.now();
         let most = closing::Wait::of(files).most.as_millis();
-        eprintln!("t3dd-editor: closing, the disk did not answer within {most} ms");
+        t3dd_base::say_error!("t3dd-editor: closing, the disk did not answer within {most} ms");
         self.running.events.fact(format_args!(
             "closing: the disk did not answer within {most} ms \
              (editor.scene_file.close_wait_most_ms): waited for no more"

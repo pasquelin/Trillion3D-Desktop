@@ -919,6 +919,12 @@ impl CommandGate {
         Err(format!("{name} answers after {ANSWER_LOTS} service lots"))
     }
 
+    /// One service lot on `lent`, no call made: the end of a prepared command whose job ended is
+    /// applied by it.
+    pub fn run_lot(&mut self, lent: &mut dyn WorldAccess) {
+        self.lot.run(&self.registry, lent);
+    }
+
     /// The result of `name` called with `args`, read as `T`.
     pub fn result<T: Reflect + Clone>(
         &mut self,
