@@ -74,7 +74,10 @@
 #                           usable. The tests take as many threads (RUST_TEST_THREADS,
 #                           NEXTEST_TEST_THREADS), unless those are set
 #   T3DD_CHECK_JOBS_DIVISOR 2; 1 takes every core (the CI)
-#   T3DD_CHECK_NICE         10, the niceness the script and what it starts run at; 0 leaves it
+#   T3DD_CHECK_NICE         10, the niceness the script and what it starts run at; 0 leaves it.
+#                           0 under Linux: a class of thread is a niceness there, and a program
+#                           without the right to raise it never leaves the one it inherits, so
+#                           that the scheduler would lose its waited workers and its tests fail
 #   T3DD_CHECK_SCCACHE      0; 1: when `sccache` is on the PATH and RUSTC_WRAPPER is unset, it
 #                           wraps the compiler, a cache of compiled objects. Off by default: tried
 #                           on 2026-12-21, it shares nothing between two working trees, whose paths
@@ -103,7 +106,10 @@ export CARGO_BUILD_WARNINGS=deny
 # the script and every program it starts, and, unless the caller chose them, half the logical
 # cores for the jobs of Cargo and for the threads of the tests. The cores are read here, never
 # supposed (DEC-142).
-check_nice="${T3DD_CHECK_NICE:-10}"
+case "$(uname -s)" in
+    Linux) check_nice="${T3DD_CHECK_NICE:-0}" ;;
+    *) check_nice="${T3DD_CHECK_NICE:-10}" ;;
+esac
 if [ "$check_nice" != 0 ] && command -v renice >/dev/null 2>&1; then
     renice -n "$check_nice" -p "$$" >/dev/null 2>&1 || true
 fi

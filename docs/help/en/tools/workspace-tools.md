@@ -2422,10 +2422,13 @@ depend on those touched, and the tests of the tooling that read the whole reposi
 ### Keep the machine usable
 
 The script lowers its priority, and that of every program it starts, by
-`T3DD_CHECK_NICE` (`10`; `0` leaves it). When `CARGO_BUILD_JOBS` is unset, Cargo takes the
+`T3DD_CHECK_NICE` (`10`; `0` leaves it). Under Linux the default is `0`: a class of thread is a
+niceness there, and a program without the right to raise it never leaves the one it inherits; the
+scheduler would then run without its waited workers. When `CARGO_BUILD_JOBS` is unset, Cargo takes the
 logical cores of the machine divided by `T3DD_CHECK_JOBS_DIVISOR` (`2`; one job at least), and
 the tests take as many threads (`RUST_TEST_THREADS`, `NEXTEST_TEST_THREADS`), unless those are
-set. The CI sets `T3DD_CHECK_JOBS_DIVISOR` to `1`: its machines run nothing else.
+set. The CI sets `T3DD_CHECK_JOBS_DIVISOR` to `1` and `T3DD_CHECK_NICE` to `0`: its machines
+run nothing else.
 
 With `T3DD_CHECK_SCCACHE=1`, `sccache` on the `PATH` and `RUSTC_WRAPPER` unset, the script sets
 `RUSTC_WRAPPER` to `sccache`, a cache of compiled objects: it keeps the dependencies of the

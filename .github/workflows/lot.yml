@@ -22,6 +22,8 @@ env:
   # The version of ci.yml.
   CARGO_NEXTEST_VERSION: 0.9.154
   T3DD_CHECK_JOBS_DIVISOR: "1"
+  # See ci.yml.
+  T3DD_CHECK_NICE: "0"
 
 defaults:
   run:

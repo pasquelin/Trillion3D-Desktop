@@ -46,6 +46,9 @@ env:
   # The machines of the CI run nothing else: Cargo and the tests take every core, where
   # tools/check.sh takes half of them by default to leave a machine of development usable.
   T3DD_CHECK_JOBS_DIVISOR: "1"
+  # For the same reason, at the priority of any program: the tests that wait for a thread are not
+  # put behind the services of the machine.
+  T3DD_CHECK_NICE: "0"
 
 # One shell on the three systems. On Windows the default would be PowerShell, where a
 # step of several lines only fails on its last command; bash stops at the first failure.
