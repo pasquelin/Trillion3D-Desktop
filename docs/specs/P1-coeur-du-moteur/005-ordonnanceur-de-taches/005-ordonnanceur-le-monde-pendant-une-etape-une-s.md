@@ -170,6 +170,15 @@ la montée en charge suit le travail. Politique `chain` (celle-ci) ou `burst` (r
 d'un coup autant de dormeurs que de tâches posées, jusqu'à `task.wake_burst_ratio` des workers de la famille) :
 mesuré (partie B, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : 20,5 contre 16,3 µs, dans le bruit (15,9 µs), donc le repli `chain`.
 
+**Réveiller tout le monde, chacun une fois** (issue #140). Un changement de classe ou de placement, une mesure de
+tous les cœurs et l'arrêt réveillent chaque dormeur des deux familles une seule fois. Celui qui réveille écrit le
+changement, passe une barrière, puis parcourt le masque des dormeurs une fois. Un worker qui s'endort derrière ce
+parcours lit le changement dans la dernière vérification de son sommeil, après sa propre barrière : la classe et le
+placement en font partie. Coût : deux lectures par sommeil, rien par tâche. Un bit déjà pris par un autre rend le compte
+des chercheurs par la règle de celui qui part, donc un réveil laissé à ce compte est transmis. Essais :
+`a_change_of_class_or_placement_wakes_each_worker_once`,
+`a_worker_about_to_sleep_takes_the_class_changed_meanwhile`, `wake_protocol_targeted_wake_all_passes_a_wake_on`.
+
 **Réveil d'avance.** Le conducteur peut appeler `prewake(n)` un peu avant le début d'une frame
 (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` connaît l'échéance) : n workers sortent du sommeil et tournent pendant leur
 rotation, prêts quand les racines arrivent. Sans appel, rien ne change. Délai : la

@@ -255,6 +255,26 @@ impl World {
         }
     }
 
+    /// `wake_all`: the barrier, the word read once with `Acquire`, then each sleeper seen there
+    /// counted as searching and its bit taken; a bit another took first, the count given back by the
+    /// rule of a participant that leaves.
+    fn wake_all(&self) {
+        fence(Ordering::SeqCst);
+        let seen = self.sleepers.load(Ordering::Acquire);
+        for (place, kind) in (0..).zip(&self.kinds) {
+            let bit = 1 << place;
+            if seen & bit == 0 {
+                continue;
+            }
+            self.begin_search();
+            if self.sleepers.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
+                self.unpark(place);
+            } else {
+                self.stop_searching(place, *kind, Why::Leaving);
+            }
+        }
+    }
+
     /// `notify`: the barrier, then a wake when nobody searches.
     fn notify(&self) {
         fence(Ordering::SeqCst);
@@ -833,6 +853,29 @@ fn wake_protocol_targeted_wake_one_retries() {
                 }),
             ],
             |world| world.wake_one(),
+        );
+    });
+}
+
+/// The walk of `wake_all`: it counts for a sleeper that woke by itself meanwhile, while a poster
+/// leaves its wake to that count and another falls asleep; giving the count back by the rule of a
+/// participant that leaves, it wakes the sleeper. Fault posed: the count given back alone → the wake
+/// is lost.
+#[test]
+fn wake_protocol_targeted_wake_all_passes_a_wake_on() {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
+        // Place 0: the sleeper (a worker); place 1: one asleep that wakes by itself.
+        let world = new_world(vec![Kind::Worker, Kind::Attached], 1 << 1, 0);
+        targeted(
+            &world,
+            0,
+            vec![
+                Box::new(|world: &World| world.post_band()),
+                Box::new(|world: &World| {
+                    world.sleepers.fetch_and(!(1 << 1), Ordering::SeqCst);
+                }),
+            ],
+            World::wake_all,
         );
     });
 }

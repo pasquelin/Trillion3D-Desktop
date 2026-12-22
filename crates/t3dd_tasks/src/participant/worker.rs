@@ -851,9 +851,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             );
             drop(arena);
             drop(stage);
-            if family == Family::Service && !start.waited {
+            if !start.waited {
                 let played = !turns.marks.played_nothing();
-                super::scheduler::SchedulerControl::of(shared).replace_last_of_service(played);
+                super::scheduler::SchedulerControl::of(shared).replace_last_of(family, played);
             }
             std::panic::resume_unwind(payload);
         }
@@ -1313,7 +1313,7 @@ fn run_turns(
             .graphs
             .at_rest(shared, place, &mut held.stage.graphs, false);
         held.arena.end_stage(None);
-        let rest = sleep(shared, place, family, held.seeker, turns.joined_epoch);
+        let rest = sleep(shared, place, family, held.seeker, turns);
         turns.marks.set_searching(rest.woken);
         if rest.declined && !rest.woken {
             // It declined to sleep — work seen, a departure, the stop: it counts again as
@@ -1661,6 +1661,16 @@ struct Rest {
     due: Option<(&'static crate::fixed::TaskKind, crate::fixed::TaskPayload)>,
 }
 
+/// Whether a class or a placement changed since the worker of `turns` took its own: read in the
+/// last look of its sleep, after its bit and a barrier. Who changes them writes the epoch, a
+/// barrier, then walks the bits once (`sleep::wake_all`): one of the two sees the other. Two reads
+/// per sleep, never per task.
+#[inline]
+fn changes_wait(shared: &Shared, turns: &Turns<'_>) -> bool {
+    shared.tunables.class_epoch.load(Ordering::Acquire) != turns.class_epoch
+        || shared.tunables.placement_epoch.load(Ordering::Acquire) != turns.placement_epoch
+}
+
 /// Announces the sleep of participant `place`, checks once more, and parks; the keeper of
 /// time parks until its deadline.
 fn sleep(
@@ -1668,7 +1678,7 @@ fn sleep(
     place: usize,
     family: Family,
     seeker: &super::Seeker,
-    joined_epoch: u64,
+    turns: &Turns<'_>,
 ) -> Rest {
     let slot = &shared.slots[place];
     let sleepers = &shared.sleep.sleepers[family.rank()];
@@ -1684,7 +1694,11 @@ fn sleep(
         // The whole word: a request of priming keeps it from sleeping, as a departure does; it
         // plays at its next rest.
         || slot.state.departure.load(Ordering::Acquire) != 0
-        || shared.throttle.place_for(shared, joined_epoch).is_some()
+        || shared
+            .throttle
+            .place_for(shared, turns.joined_epoch)
+            .is_some()
+        || changes_wait(shared, turns)
         || (family == Family::Service && perf_hint_pending(shared))
     {
         return Rest {
@@ -2433,18 +2447,32 @@ pub(super) mod tests {
         }
     }
 
+    /// The threads of the workers of frame of `scheduler` in their places now.
+    fn frame_threads(scheduler: &Scheduler) -> Vec<std::thread::ThreadId> {
+        scheduler
+            .shared
+            .slots
+            .iter()
+            .filter(|slot| slot.occupant() == Occupant::FrameWorker)
+            .filter_map(|slot| Some(slot.thread.try_borrow().ok()?.as_ref()?.id()))
+            .collect()
+    }
+
     /// Once the one worker of frame of `scheduler` sleeps, poses a fault of the engine on its
     /// next turn, wakes it by a task posted for it, and waits until it left: the fault was not
-    /// taken up.
+    /// taken up. A new worker may have taken its place, when it had played anything.
     fn engine_fault_ends_the_worker(scheduler: &Scheduler) -> Result<(), TaskError> {
         let shared = &scheduler.shared;
         assert!(until(|| shared.sleep.sleepers[Family::Frame.rank()]
             .count()
             == 1));
+        let before = frame_threads(scheduler);
+        assert_eq!(before.len(), 1);
         ENGINE_FAULT.store(core::ptr::from_ref(&**shared).addr(), Ordering::Release);
         scheduler.spawn_fixed(&AFTER_KIND, TaskPayload::default(), Band::Frame)?;
         assert!(
-            until(|| scheduler.status().live_workers == 0),
+            until(|| scheduler.status().worker_panics_engine == 1
+                && !frame_threads(scheduler).contains(&before[0])),
             "the panic of the engine was taken up"
         );
         Ok(())
@@ -2471,8 +2499,11 @@ pub(super) mod tests {
         let (scheduler, me) = one_frame_worker()?;
         engine_fault_ends_the_worker(&scheduler)?;
         let shared = &scheduler.shared;
+        // It played nothing: no worker is born in its place.
         assert!(
-            (0..shared.worker_places).all(|place| shared.slots[place].occupant() == Occupant::Free),
+            until(|| scheduler.status().live_workers == 0
+                && (0..shared.worker_places)
+                    .all(|place| shared.slots[place].occupant() == Occupant::Free)),
             "a place of worker is still held"
         );
         let status = scheduler.status();
@@ -2617,8 +2648,8 @@ pub(super) mod tests {
     }
 
     /// Under `task.panic.on_system = stop`, a task of the reserve that panics on a worker is not
-    /// taken up: the worker leaves, the panic is counted as one of the application, and the
-    /// topic `task.worker_panicked` has it to tell, with its place and its origin.
+    /// taken up: the worker leaves, the panic is counted as one of the application that stops the
+    /// engine, and the topic `task.worker_panicked` has it to tell, with its place and its origin.
     #[test]
     fn on_system_stop_takes_up_no_panic() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(TEST_CORES)?;
@@ -2628,13 +2659,16 @@ pub(super) mod tests {
         let place = (0..scheduler.shared.worker_places)
             .find(|place| scheduler.shared.slots[*place].occupant() == Occupant::FrameWorker)
             .ok_or(TaskError::Stopping)?;
+        let before = frame_threads(&scheduler);
+        assert_eq!(before.len(), 1);
         scheduler.spawn_boxed(
             Band::Frame,
             crate::fixed::TaskTraits::default(),
             Box::new(|_| panic!("a task of the test panics under stop")),
         )?;
         assert!(
-            until(|| scheduler.status().live_workers == 0),
+            until(|| scheduler.stopping_worker_panic_count() == 1
+                && !frame_threads(&scheduler).contains(&before[0])),
             "the panic was taken up"
         );
         let status = scheduler.status();
@@ -2683,6 +2717,41 @@ pub(super) mod tests {
             assert_eq!(scheduler.status().worker_panics_application, panics);
         }
         assert_eq!(scheduler.shared.workers_of(Family::Service), 1);
+        Ok(())
+    }
+
+    /// Under `task.panic.on_system = stop`, the one worker of frame panics twice in a row, a worker
+    /// of service at rest: each time a new one plays the work of the image that waits, whether the
+    /// service never helps the frame, or helps it and leaves the last task to the fast family. Each
+    /// panic stays counted as one that stops the engine. Fault posed: nobody takes its place → the
+    /// work is never played.
+    #[test]
+    fn the_last_worker_of_frame_lost_to_a_panic_is_replaced() -> Result<(), TaskError> {
+        use crate::participant::Choice;
+        // Two levels: a helper of service leaves the last task to the fast family
+        // (`task.tail_fast_only`).
+        let topology = CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
+        for helps in [Choice::Off, Choice::On] {
+            let mut config = SchedulerConfig::for_tests(1, 1);
+            config.graph.panic_on_system = crate::graph::PanicPolicy::Stop;
+            config.service_helps_frame = helps;
+            let scheduler = Scheduler::start(&config, &topology)?;
+            let frame = |run: Box<dyn FnOnce(&TaskContext<'_>) + Send>| {
+                scheduler.spawn_boxed(Band::Frame, crate::fixed::TaskTraits::default(), run)
+            };
+            for panics in 1..=2 {
+                frame(Box::new(|_| panic!("a task of an image panics under stop")))?;
+                assert!(until(|| scheduler.stopping_worker_panic_count() == panics));
+                let played = std::sync::Arc::new(AtomicBool::new(false));
+                let mark = std::sync::Arc::clone(&played);
+                frame(Box::new(move |_| mark.store(true, Ordering::Release)))?;
+                assert!(
+                    until(|| played.load(Ordering::Acquire)),
+                    "the work of the image waits for a worker after the panic {panics}, the help of the service {helps:?}"
+                );
+            }
+            assert_eq!(scheduler.shared.workers_of(Family::Frame), 1);
+        }
         Ok(())
     }
 
@@ -3743,7 +3812,7 @@ mod waited_tests {
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Lift, held_until, held_while};
     use t3dd_command::{JobPriority, JobStep};
-    use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
+    use t3dd_topology::{CpuTopology, Placement, ReadBack, ThreadClass};
 
     use crate::counters::Counter;
     use crate::fixed::TaskTraits;
@@ -5180,6 +5249,91 @@ mod waited_tests {
         scheduler.apply(&config, &topology)?;
         assert!(waited_free_reaches(&scheduler, 1));
         assert!(waited_place(&scheduler).is_some());
+        Ok(())
+    }
+
+    /// A change of the classes, then of the placement, wakes each worker asleep of the two families
+    /// once, though the thread that applies it looks at the sleepers again only once the worker it
+    /// woke is asleep again. Fault posed: sleepers taken until none is left → the same worker woken
+    /// at each look.
+    #[test]
+    fn a_change_of_class_or_placement_wakes_each_worker_once() -> Result<(), TaskError> {
+        // Fixed (test): the looks held until a worker is asleep again, above the one of each family.
+        const LOOKS_HELD: u32 = 6;
+        let families = [Occupant::FrameWorker, Occupant::ServiceWorker];
+        let asleep = |scheduler: &Scheduler| {
+            service_asleep(scheduler) && staying_parked(scheduler, Occupant::FrameWorker)
+        };
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        config.counters = true;
+        config.service_class = Some(ThreadClass::Economy);
+        config.pin_workers = Some(Placement::Off);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let held = &scheduler.shared.waited_test.families_asleep_again_waits;
+        for change in ["the classes", "the placement"] {
+            if change == "the classes" {
+                config.service_class = Some(ThreadClass::Standard);
+            } else {
+                config.pin_workers = Some(Placement::LevelSoft);
+            }
+            assert!(stays_asleep(&scheduler, asleep));
+            let before = families.map(|family| wakes_of(&scheduler, family));
+            held.store(LOOKS_HELD, Ordering::Release);
+            scheduler.apply(&config, &topology)?;
+            held.store(0, Ordering::Release);
+            assert!(stays_asleep(&scheduler, asleep));
+            let after = families.map(|family| wakes_of(&scheduler, family));
+            assert_eq!(
+                [after[0] - before[0], after[1] - before[1]],
+                [1, 1],
+                "the wakes of the worker of frame and of service for a change of {change}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A worker about to sleep when the classes change, not announced yet to who wakes the sleepers,
+    /// takes its new class all the same, without a wake: its last look reads the change. Fault
+    /// posed: the last look blind to it → the worker sleeps under its former class.
+    #[test]
+    fn a_worker_about_to_sleep_takes_the_class_changed_meanwhile() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let mut config = SchedulerConfig::for_tests(0, 1);
+        config.service_class = Some(ThreadClass::Economy);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        assert!(until(|| service_asleep(&scheduler)));
+        let slot = shared
+            .slots
+            .iter()
+            .find(|slot| slot.occupant() == Occupant::ServiceWorker)
+            .ok_or(TaskError::Stopping)?;
+        let place = (0..shared.worker_places)
+            .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
+            .ok_or(TaskError::Stopping)?;
+        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
+        let last_look = Lift::holding(&slot.state.hold_before_last_look);
+        let _task =
+            scheduler.spawn_boxed(Band::Service, TaskTraits::default(), Box::new(|_| {}))?;
+        assert!(until(|| slot
+            .state
+            .held_before_last_look
+            .load(Ordering::Acquire)));
+        // Its announcement taken off while the change is applied: the walk of the sleepers passes
+        // before it.
+        assert!(sleepers.remove(place, Ordering::SeqCst));
+        config.service_class = Some(ThreadClass::Standard);
+        scheduler.apply(&config, &topology)?;
+        sleepers.insert(place, Ordering::SeqCst);
+        drop(last_look);
+        assert!(
+            until(|| scheduler.thread_list().iter().any(|record| {
+                record.kind == ThreadKind::Worker(Family::Service)
+                    && record.requested == ThreadClass::Standard
+            })),
+            "the worker sleeps under its former class"
+        );
         Ok(())
     }
 

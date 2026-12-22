@@ -590,7 +590,7 @@ impl Drop for LocalEngine {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{TestFolder, until_within};
@@ -958,6 +958,94 @@ mod tests {
                 "{arguments:?}: {cycles:?} cycles"
             );
         }
+    }
+
+    /// The one worker of the frame panics under `task.panic.on_system = stop` while a lot of the
+    /// conductor is in flight, a worker of service at rest that never helps the frame: the lot comes
+    /// back, the run ends on the panic, and the engine stops. Fault posed: no worker takes the place
+    /// of the one lost → the lot never comes back, and the run never ends.
+    #[test]
+    fn a_lot_in_flight_comes_back_after_the_one_worker_of_the_frame_panics() {
+        let _alone = ONE_AT_A_TIME.locked();
+        // Removed whatever ends the test.
+        let folder = TestFolder::new("t3dd-frame-worker-lost");
+        let (lent, held) = std::sync::mpsc::channel();
+        let (done, ended) = std::sync::mpsc::channel();
+        let launched = folder.path().to_path_buf();
+        // The engine runs on a thread of its own, so that a run held never holds the test.
+        let _engine = std::thread::spawn(move || {
+            let mut launch = launch_in(&launched, None);
+            launch.arguments.extend(
+                [
+                    "--set=frame.idle.sleep=false",
+                    "--set=task.frame_workers=1",
+                    "--set=task.service_workers=1",
+                    "--set=task.service_helps_frame=never",
+                    "--set=task.panic.on_system=stop",
+                ]
+                .map(String::from),
+            );
+            let mut engine = engine_of(&launch);
+            if let Some(running) = engine.running.as_ref() {
+                let _sent = lent.send((
+                    std::sync::Arc::clone(&running.commands),
+                    std::sync::Arc::clone(&running.scheduler),
+                ));
+            }
+            let run = engine
+                .run()
+                .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+            let _report = engine.stop();
+            let _sent = done.send(run.cause);
+        });
+        let (commands, scheduler) = held
+            .recv_timeout(BOUND)
+            .unwrap_or_else(|_| panic!("the engine did not start"));
+        let conductor = |field: &str| {
+            answer(&commands, "frame.status", "{}").and_then(|status| {
+                status["result"]["conductor"][field]
+                    .as_str()
+                    .and_then(|count| count.parse::<u64>().ok())
+            })
+        };
+        crate::engine_commands::wait_until(
+            || conductor("cycles").is_some_and(|cycles| cycles >= CYCLES),
+            "the conductor plays",
+            BOUND,
+        );
+        // The worker held in a task until a lot is out, which it alone may play, then lost.
+        let panics = std::sync::Arc::new(AtomicBool::new(false));
+        let holding = std::sync::Arc::new(AtomicBool::new(false));
+        let (told, holds) = (
+            std::sync::Arc::clone(&panics),
+            std::sync::Arc::clone(&holding),
+        );
+        let posted = scheduler.spawn_boxed(
+            t3dd_tasks::Band::Urgent,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(move |_context| {
+                holds.store(true, Ordering::Release);
+                t3dd_base::test_support::held_until(&told);
+                panic!("the trial panic of the one worker of the frame");
+            }),
+        );
+        assert!(posted.is_ok(), "the task that panics is posted");
+        crate::engine_commands::wait_until(
+            || holding.load(Ordering::Acquire),
+            "the worker of the frame is held",
+            BOUND,
+        );
+        crate::engine_commands::wait_until(
+            || conductor("in_flight").is_some_and(|lots| lots > 0),
+            "a lot of the conductor is in flight",
+            BOUND,
+        );
+        panics.store(true, Ordering::Release);
+        drop((commands, scheduler));
+        let cause = ended
+            .recv_timeout(BOUND)
+            .unwrap_or_else(|_| panic!("the run and its stop did not end within {BOUND:?}"));
+        assert_eq!(cause, ExitCause::StoppedOnPanic);
     }
 
     /// What came of the runs of an engine and of its stop after a panic of a worker.
