@@ -888,8 +888,8 @@ fn surface_loan_keeps_the_rendered_image() {
 }
 
 /// Off Apple, a resize lends nothing: the thread makes its surface again itself, and presents the
-/// image submitted meanwhile, never lost, never late. Fault: the surface lent whatever the rule
-/// (the image counted late).
+/// image submitted meanwhile, never lost, never late. Fault: a resize taken for a loan
+/// whatever the rule (the image counted late).
 #[test]
 fn off_apple_a_resize_keeps_the_rendered_image() {
     a_resize_keeps_the_rendered_image(crate::handoff::SurfaceThread::Presenter);
