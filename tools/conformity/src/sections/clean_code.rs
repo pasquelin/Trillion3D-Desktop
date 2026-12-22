@@ -10,10 +10,10 @@
 //! variable of a thread would make them shareable again, and that is refused outside the tests.
 //!
 //! The origin a setting declares (`origin = "…"`) names no document of `docs/` the repository
-//! does not list: the reason of a default is read there.
+//! does not list: the reason of a default is read there. The boundary crates are held to it too.
 //!
 //! The list of the boundary crates is read before the pass. The pass gives the section each file
-//! of Rust outside them, each configuration of Cargo and each manifest. The files these files of
+//! of Rust, each configuration of Cargo and each manifest. The files these files of
 //! Rust bring in (`include!`, `#[path]`, `mod`) and the pass does not read, ignored by git or of a
 //! boundary crate, are read once it is done, with those they bring in themselves: they are
 //! compiled outside the boundary crates too. One that only a place outside the repository may hold
@@ -111,15 +111,16 @@ impl Setup {
         in_crate(&file.path).is_none_or(|(name, _)| !self.boundaries.contains(name))
     }
 
-    /// Whether `file` is a file of Rust the section reads: outside the boundary crates.
+    /// Whether `file` is a file of Rust the section holds to all its rules: outside the boundary
+    /// crates.
     fn is_rust(&self, file: &File) -> bool {
-        file.extension() == Some(RUST_EXTENSION) && self.outside_boundaries(file)
+        is_any_rust(file) && self.outside_boundaries(file)
     }
 
-    /// Whether the section reads the text of `file`: Rust outside the boundary crates, a
-    /// configuration of Cargo, a manifest outside the results of the benches.
+    /// Whether the section reads the text of `file`: Rust, a configuration of Cargo, a manifest
+    /// outside the results of the benches.
     pub fn reads(&self, file: &File) -> bool {
-        self.is_rust(file) || is_cargo_configuration(&file.path) || is_checked_manifest(file)
+        is_any_rust(file) || is_cargo_configuration(&file.path) || is_checked_manifest(file)
     }
 
     /// Refuses what `text`, the text of `file` (`None`: unread), holds; notes the files it
@@ -140,6 +141,12 @@ impl Setup {
         let Some(text) = text else {
             return;
         };
+        if is_any_rust(file)
+            && !self.is_rust(file)
+            && let Ok(reading) = rust_source::read(text)
+        {
+            missing_documents(repository, &file.path, &reading, found);
+        }
         if is_cargo_configuration(&file.path) {
             cargo_configuration(file, text, found);
         }
@@ -150,7 +157,8 @@ impl Setup {
     }
 
     /// Refuses what `text`, the text of the file of Rust at `path` (`None`: unread), holds: the
-    /// paths of the files it brings in that the pass does not read.
+    /// paths of the files it brings in that the pass does not read. The origins of a boundary crate
+    /// are left to the pass, which reads them (`file`).
     fn rust(
         &self,
         repository: &Repository,
@@ -168,20 +176,11 @@ impl Setup {
             rust_source::read,
         );
         report(path, &reading, found);
-        for origin in reading.iter().flat_map(|reading| &reading.origins) {
-            for document in documents_named(&origin.text) {
-                if repository.place(document).is_none() {
-                    found.error(
-                        "origin-document-missing",
-                        path,
-                        origin.line,
-                        format!(
-                            "the origin of a setting names a document the repository does not \
-                             hold ({document})"
-                        ),
-                    );
-                }
-            }
+        let of_a_boundary = listed(repository, path).is_some_and(|file| !self.is_rust(file));
+        if let Ok(reading) = &reading
+            && !of_a_boundary
+        {
+            missing_documents(repository, path, reading, found);
         }
         if let Some(text) = text
             && !path.contains(TESTS_FOLDER)
@@ -206,10 +205,8 @@ impl Setup {
                 );
             }
             unread.extend(places.into_iter().flatten().filter(|place| {
-                let read_by_the_pass = repository
-                    .place(place)
-                    .and_then(|at| repository.files.get(at))
-                    .is_some_and(|file| self.is_rust(file));
+                let read_by_the_pass =
+                    listed(repository, place).is_some_and(|file| self.is_rust(file));
                 !read_by_the_pass && is_file(place)
             }));
         }
@@ -227,6 +224,41 @@ pub fn conclude(setup: &Setup, repository: &Repository, gathered: &Gathered, fou
         for brought in setup.rust(repository, &path, text.as_deref(), found) {
             if seen.insert(brought.clone()) {
                 pending.push(brought);
+            }
+        }
+    }
+}
+
+/// The file the repository lists at `path`.
+fn listed<'r>(repository: &'r Repository, path: &str) -> Option<&'r File> {
+    repository.files.get(repository.place(path)?)
+}
+
+/// Whether `file` is a file of Rust, of a boundary crate or not.
+fn is_any_rust(file: &File) -> bool {
+    file.extension() == Some(RUST_EXTENSION)
+}
+
+/// Refuses each document of `docs/` an origin of `reading`, the file of Rust at `path`, names and
+/// the repository does not list.
+fn missing_documents(
+    repository: &Repository,
+    path: &str,
+    reading: &rust_source::Reading,
+    found: &mut Found,
+) {
+    for origin in &reading.origins {
+        for document in documents_named(&origin.text) {
+            if repository.place(document).is_none() {
+                found.error(
+                    "origin-document-missing",
+                    path,
+                    origin.line,
+                    format!(
+                        "the origin of a setting names a document the repository does not hold \
+                         ({document})"
+                    ),
+                );
             }
         }
     }

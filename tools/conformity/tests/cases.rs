@@ -359,6 +359,24 @@ fn a_dead_link_and_a_missing_document_say_their_lines() -> Result<(), String> {
         found,
         [("origin-document-missing", "tools/a.rs".to_owned(), 2)]
     );
+    let boundary = "crates/t3dd_a/src/lib.rs";
+    let found = errors_of(
+        "boundary-origin",
+        &[
+            ("tools/frontieres-autorisees.txt", "t3dd_a    a-library\n"),
+            (
+                boundary,
+                "#[setting(origin = \"reasoning: docs/regles/absent.md\")]\nstruct A;\n",
+            ),
+            ("tools/a.rs", "include!(\"../crates/t3dd_a/src/lib.rs\");\n"),
+        ],
+        Section::CleanCode,
+    )?;
+    assert_eq!(
+        found,
+        [("origin-document-missing", boundary.to_owned(), 1)],
+        "a file of a boundary crate brought in elsewhere says it once"
+    );
     Ok(())
 }
 

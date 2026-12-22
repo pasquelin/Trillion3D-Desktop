@@ -544,7 +544,7 @@ un fichier de plus : il compare les chemins à la liste des fichiers qu'il a dé
 |-------|:-:|-------------------|
 | `table-design-missing` | 5 | une ligne de `tools/crates.tsv` nomme un design qui n'existe pas, que la crate ait du code ou non ; dit une fois par design, à la première ligne qui le nomme |
 | `dead-link` | 3 | un lien relatif d'un fichier `.md` de `docs/specs/` vise un fichier ou un dossier absent du dépôt. **Limites** : seule la forme `[texte](cible)` est lue, hors du code ; ni la partie après `#`, ni une adresse de site, ni un chemin qui commence par `/` ne sont vérifiés |
-| `origin-document-missing` | 7 | le texte `origin` d'un réglage nomme un fichier `docs/….md` absent du dépôt. **Limites** : la section ou le numéro qui suit le chemin n'est pas vérifié ; les crates-frontière ne sont pas lues |
+| `origin-document-missing` | 7 | le texte `origin` d'un réglage nomme un fichier `docs/….md` absent du dépôt, dans toutes les crates, crates-frontière comprises. **Limite** : la section ou le numéro qui suit le chemin n'est pas vérifié |
 
 **Preuve qu'il ne laisse rien passer de ce que le script refusait.** Avant de retirer le
 script, LT4 écrit un **corpus de cas**, reconstruit depuis les cas rejoués par les lots du

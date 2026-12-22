@@ -724,3 +724,12 @@ pub struct A;
 pub struct A;
 === docs/regles/present.md
 # A rule
+
+### case an-origin-of-a-boundary-crate-that-names-a-document-that-is-missing | tool: 7 | change: the document an origin of a setting names is a file of the repository, in a boundary crate too
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md validated
+=== tools/frontieres-autorisees.txt
+t3dd_a    a-library    plans/a.md
+=== crates/t3dd_a/src/lib.rs
+#[setting(default = 1, origin = "reasoning: docs/regles/absent.md")]
+pub struct A;
