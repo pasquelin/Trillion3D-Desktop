@@ -46,7 +46,7 @@ use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate, StepVariant};
 use t3dd_frame::track::TrackState;
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingValue;
-use t3dd_tasks::GraphSlot;
+use t3dd_tasks::{GraphSlot, ModulePresence};
 
 use l2_common::facts::test_rules;
 use l2_common::journal::{journal_holds, journal_holds_after};
@@ -267,6 +267,13 @@ fn resumed_mirror(source: ResourceRead<'_, Source>, mut mirrored: ResourceWrite<
     if mirrored.value != source.value {
         mirrored.value = source.value;
     }
+}
+
+/// Counts its runs: the one of its first step, then one per change of a value nothing changes.
+#[system(module = "sleep_late")]
+fn late_reader(mirrored: ResourceRead<'_, Mirrored>, mut called: ResourceWrite<'_, Called>) {
+    called.at = mirrored.value;
+    called.runs += 1;
 }
 
 /// Declared to run at each step, counts its runs, and panics while the source is `PANIC_VALUE`.
@@ -911,6 +918,64 @@ fn a_resume_at_a_variable_step_asks_for_its_image() {
         let at_rest = images.images_count();
         play(&mut rig);
         assert_eq!(images.images_count(), at_rest, "images without end");
+    });
+}
+
+/// A module of a system woken by a change alone comes in while its track sleeps, as a lot of
+/// service installs it: the system runs once, at a fixed step as at a variable one under a master
+/// that draws on demand, and the track sleeps again. A lot of service that brings nothing plays no
+/// step. Faults caught: a track woken only by a module that keeps it awake, a track woken with no
+/// image asked for its variable step, and a track woken by every lot of service.
+#[test]
+fn a_module_that_comes_in_has_its_first_step() {
+    within(|| {
+        for variable in [false, true] {
+            let mut rig = Rig::new(2, &FrameSettings::default());
+            let start = rig.conductor.time();
+            let presence = ModulePresence::new_absent();
+            let mut system = StepSystem::core(&LATE_READER);
+            system.presence = Some(presence.clone());
+            let track = add_track(&mut rig, "l5b.module_in", &[system], 0);
+            if variable {
+                variable_steps(&mut rig, &[track], start);
+                // Its first step before the stage: a master on demand need not draw an awake
+                // track's first image.
+                rig.cycle_then_back(start);
+                drawn_by(&mut rig, start, OutputRedraw::OnDemand);
+            }
+            let mut now = start;
+            let mut seen = |rig: &mut Rig| {
+                for _ in 0..VARIABLE_CYCLES {
+                    now = now.saturating_add(NanoDuration(IMAGE_NS / 2));
+                    rig.cycle_then_back(now);
+                }
+                home(rig, now, &[track]);
+                let runs = resource_of::<Called>(rig, track).runs;
+                let state = rig.track_state(track);
+                // After a step that wrote, a master on demand draws no image: the track at a
+                // variable step stays awake, at rest.
+                assert!(
+                    matches!(state, TrackState::Asleep { .. }) || (variable && runs > 0),
+                    "variable {variable}, {runs} runs: {state:?}"
+                );
+                (step_played(rig, track).tick, runs)
+            };
+            let asleep = seen(&mut rig);
+            assert_eq!(asleep.1, 0, "variable {variable}: absent, it never runs");
+            rig.ask_service(track);
+            assert_eq!(seen(&mut rig), asleep, "variable {variable}: a step played");
+            presence.set_present();
+            rig.ask_service(track);
+            let (step, runs) = seen(&mut rig);
+            assert!(step > asleep.0, "variable {variable}: no step was played");
+            assert_eq!(runs, 1, "variable {variable}: its first run");
+            rig.ask_service(track);
+            assert_eq!(
+                seen(&mut rig),
+                (step, 1),
+                "variable {variable}: woken again"
+            );
+        }
     });
 }
 

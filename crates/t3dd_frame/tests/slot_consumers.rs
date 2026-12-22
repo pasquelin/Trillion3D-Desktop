@@ -24,6 +24,11 @@ mod l2_common;
 #[path = "l3_cases/trial.rs"]
 mod trial;
 
+#[path = "slot_consumers/clock_modes.rs"]
+mod clock_modes;
+#[path = "slot_consumers/jump.rs"]
+mod jump;
+
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;

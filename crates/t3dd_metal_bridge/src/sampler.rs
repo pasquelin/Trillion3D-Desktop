@@ -4,9 +4,8 @@
 //! A sampler is made from its description, its identifier written in its case, and a shader reads
 //! it through that case only. Metal never changes it once made (page `MTLSamplerState`, read on
 //! 2026-12-22): any thread may hold it, which the binding of the library says itself (`Send` and
-//! `Sync`), so it needs no mark of ours. Two equal descriptions make two samplers of the engine,
-//! each with its case and its life; Metal shares what is under them (page
-//! `supportArgumentBuffers`, read on 2026-12-22).
+//! `Sync`), so it needs no mark of ours. Each call here makes one sampler, with its case: that equal
+//! descriptions share one is the work of `t3dd_gpu`, before it asks (`GpuDevice::create_sampler`).
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;

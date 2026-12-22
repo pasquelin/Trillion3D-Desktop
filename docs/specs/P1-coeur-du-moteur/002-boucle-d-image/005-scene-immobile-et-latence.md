@@ -49,7 +49,7 @@ qui ont écrit) et par `frame.idle.check`.
 
 | État | Ce qui tourne | Ce qui dort | Ce qui réveille |
 |------|---------------|-------------|-----------------|
-| piste **endormie** | rien de la simulation ; aucun lot ; aucune image | le conducteur ; les workers ; les threads de `link` | une commande (`WakeHandle`) ; l'échéance d ; la fin d'un travail de fond qui écrit (par une commande) ; en P2, une entrée ou une demande d'image du système |
+| piste **endormie** | rien de la simulation ; aucun lot ; aucune image | le conducteur ; les workers ; les threads de `link` | une commande (`WakeHandle`) ; l'échéance d ; la fin d'un travail de fond qui écrit (par une commande) ; un graphe de pas neuf, ou un module qui a un système dans le graphe (`003-graphe-d-un-pas.md` A40.1, issue #90) ; en P2, une entrée ou une demande d'image du système |
 | piste **en pause** | une commande lance un lot à zéro pas | idem | une commande ; `frame.step` |
 | piste **éveillée sans rien changer** | un lot par pas, systèmes sautés par leurs plans ; **aucune image** : seul un pas publié qui a changé quelque chose fait dessiner (A22.10 (b)) | les étages de sortie qui la montrent, mis au repos (A22.10 (a)) | — |
 

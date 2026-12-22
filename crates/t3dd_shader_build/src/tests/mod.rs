@@ -439,6 +439,31 @@ fn generated_files_follow_the_hash_of_their_sources() -> Outcome {
     Ok(())
 }
 
+/// A shipped game creates one pipeline of the final pass per format an output of the standard range
+/// takes, and none of the half float target no window has. Fault to be seen: the recipe of that
+/// target without `development_only`, six pipelines.
+#[test]
+fn a_shipped_game_creates_two_pipelines_of_the_final_pass() -> Outcome {
+    let folder = repository().join("crates/t3dd_screen_pass/shaders");
+    let read = Manifest::read(&folder.join(MANIFEST_FILE), MANIFEST_FILE)?;
+    let mut shipped = Vec::new();
+    let mut made = 0;
+    for recipe in &read.recipes {
+        let variants = plan(recipe, MANIFEST_FILE)?.variants;
+        made += variants.len();
+        let reached = variants
+            .iter()
+            .filter(|variant| is_shipped(recipe, variant));
+        shipped.extend(reached.map(|_| recipe.name.as_str()));
+    }
+    assert_eq!(
+        shipped,
+        ["screen_pass.final_bgra8", "screen_pass.final_rgba8"]
+    );
+    assert_eq!(made, 6, "the four others stay in the package");
+    Ok(())
+}
+
 /// The files a source takes in are found however its lines are written, and a form this reading does
 /// not follow is refused with its line, as is a file out of the folder of the shaders. Faults: a line
 /// read alone, an `import` cut in two left out of the hash; a macro passed in silence, its file

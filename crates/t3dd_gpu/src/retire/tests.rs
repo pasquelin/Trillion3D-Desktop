@@ -28,10 +28,11 @@ use crate::backend::surface::{
     TargetTime, WindowKind,
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
-use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
+use crate::binding::{SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource};
 use crate::commands::memory::{
     ENTRIES_BUILT, MemoryGroup, MemoryGrouping, ResourceEntry, ResourceSort,
 };
+use crate::conformance::distinct_samplers;
 use crate::device::GpuDevice;
 use crate::handle_table::HandleTable;
 use crate::memory::budget::MemoryPressure;
@@ -53,7 +54,9 @@ use crate::queue::{QueueRole, QueueService};
 use crate::reference::{
     ALL_LINKS, CaseContent, ReferenceBackend, ReferenceDevice, simulated_profile,
 };
-use crate::retire::{INFO_LOCKS, ObjectSlots, generation_of, widen};
+use crate::retire::{
+    COUNT_MAX, INFO_LOCKS, LIVE, ObjectSlots, count_of, generation_of, widen, word_of,
+};
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
 use crate::settings::memory::{
     GpuHandleSettings, GpuHeapSettings, GpuTableSettings, GpuUploadSettings, PERMILLE,
@@ -2098,8 +2101,8 @@ fn waiting_resource_returns_even_when_the_queue_is_full() {
     assert_eq!(device.destroy(DeviceObject::Texture(texture)), Ok(()));
 }
 
-/// An object of `device` with a case, released in two calls: a view of `texture`, or a sampler once
-/// the resource table is full, which holds the cases of the upload ring too.
+/// An object of `device` with a case of its own, released in two calls: a view of `texture`, or a
+/// sampler no one holds once the resource table is full, which holds the cases of the upload ring too.
 fn cased(device: &GpuDevice, texture: ViewResource) -> DeviceObject {
     let view = device.create_view(&ViewDesc {
         resource: texture,
@@ -2107,10 +2110,21 @@ fn cased(device: &GpuDevice, texture: ViewResource) -> DeviceObject {
     });
     match view {
         Ok(view) => DeviceObject::View(view),
-        Err(GpuError::TableFull { .. }) => device
-            .create_sampler(&SamplerDesc::default())
-            .map(DeviceObject::Sampler)
-            .unwrap_or_else(|error| panic!("a sampler: {error}")),
+        Err(GpuError::TableFull { .. }) => distinct_samplers()
+            .find_map(|description| {
+                let held = device.objects.samplers.held_count();
+                let sampler = device
+                    .create_sampler(&description)
+                    .map(DeviceObject::Sampler)
+                    .unwrap_or_else(|error| panic!("a sampler: {error}"));
+                if device.objects.samplers.held_count() > held {
+                    return Some(sampler);
+                }
+                // The case of an equal one: its use is given back.
+                assert_eq!(device.destroy(sampler), Ok(()));
+                None
+            })
+            .unwrap_or_else(|| panic!("a description no sampler has")),
         Err(error) => panic!("a view: {error}"),
     }
 }
@@ -3919,6 +3933,127 @@ fn a_slot_not_announced_is_never_released() {
     assert_eq!(device.buffer_state(small), ResourceState::Ready);
 }
 
+/// The sampler `device` gives for `desc`.
+fn sampler_of(device: &GpuDevice, desc: &SamplerDesc) -> SamplerId {
+    device
+        .create_sampler(desc)
+        .unwrap_or_else(|error| panic!("a sampler: {error}"))
+}
+
+/// A thousand equal requests take one case, which leaves after the last use and once the card is past
+/// the images submitted until then; another description, or the same one while the first retires, has
+/// a case of its own. Faults to be seen: a case per request; the case given back at the first
+/// destruction; a use taken on a sampler that retires.
+#[test]
+fn equal_descriptions_of_samplers_share_one_case_until_the_last_use() {
+    const USES: usize = 1_000;
+    let device = device(&every_queue_native());
+    let samplers = &device.objects.samplers;
+    let desc = SamplerDesc {
+        magnify: SamplerFilter::Linear,
+        ..SamplerDesc::default()
+    };
+    let sampler = sampler_of(&device, &desc);
+    for _ in 1..USES {
+        assert_eq!(sampler_of(&device, &desc), sampler);
+    }
+    assert_eq!(samplers.held_count(), 1);
+    let other = sampler_of(&device, &SamplerDesc::default());
+    assert_ne!(other.index(), sampler.index());
+    // Every use given back but one: the sampler stays, and nothing waits.
+    let leaves = || device.destroy(DeviceObject::Sampler(sampler));
+    for _ in 1..USES {
+        assert_eq!(leaves(), Ok(()));
+    }
+    pass_every_queue(&device);
+    let report = device.serve_objects();
+    assert_eq!((report.released, report.nulled, report.waiting), (0, 0, 0));
+    assert!(samplers.live(sampler.raw(), "sampler").is_ok());
+    // The last use, an image still on each queue: the case holds the sampler until the card is past.
+    let submitted = submit_everywhere(&device);
+    assert_eq!(leaves(), Ok(()));
+    assert_eq!(leaves(), Err(GpuError::AlreadyRetiring));
+    let case = || reference(&device).sampler_case(sampler.index());
+    let again = sampler_of(&device, &desc);
+    assert_ne!(
+        again.index(),
+        sampler.index(),
+        "one that retires is not taken again"
+    );
+    for _ in 0..3 {
+        assert_eq!(device.serve_objects().released, 0);
+    }
+    assert_eq!(samplers.held_count(), 3, "the case stays taken");
+    for (queue, value) in submitted {
+        reference(&device).simulate_progress(queue, value);
+    }
+    // The realization proves it in two calls: the neutral value, then the object.
+    let released: u32 = (0..3)
+        .map(|_| {
+            pass_every_queue(&device);
+            device.serve_objects().released
+        })
+        .sum();
+    assert_eq!(released, 1);
+    assert!(!matches!(case(), Some(CaseContent::Object { .. })));
+    assert_eq!(samplers.held_count(), 2);
+    assert!(samplers.live(again.raw(), "sampler").is_ok());
+}
+
+/// Equal descriptions asked by several threads together take one case, and as many destructions give
+/// it back. Fault to be seen: two creations that run together, each finding no sampler.
+#[test]
+fn equal_descriptions_asked_together_take_one_case() {
+    const THREADS: usize = 4;
+    const ROUNDS: usize = 200;
+    let device = device(&every_queue_native());
+    let desc = SamplerDesc::default();
+    for _ in 0..ROUNDS {
+        let together = Barrier::new(THREADS);
+        let made: Vec<SamplerId> = std::thread::scope(|scope| {
+            let asked: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        together.wait();
+                        sampler_of(&device, &desc)
+                    })
+                })
+                .collect();
+            asked
+                .into_iter()
+                .map(|thread| thread.join().unwrap_or_else(|_| panic!("a thread ends")))
+                .collect()
+        });
+        assert!(made.iter().all(|sampler| *sampler == made[0]), "{made:?}");
+        assert_eq!(device.objects.samplers.held_count(), 1);
+        for sampler in made {
+            assert_eq!(device.destroy(DeviceObject::Sampler(sampler)), Ok(()));
+        }
+        for _ in 0..3 {
+            pass_every_queue(&device);
+            let _ = device.serve_objects();
+        }
+        assert_eq!(device.objects.samplers.held_count(), 0);
+    }
+}
+
+/// A sampler whose count of uses is at its end is not shared once more: the next equal request takes
+/// a case of its own. Fault to be seen: the count carried out of its word, a sampler in use given
+/// back at its next destruction.
+#[test]
+fn a_full_count_of_uses_is_never_passed() {
+    let device = device(&DeviceOptions::default());
+    let desc = SamplerDesc::default();
+    let sampler = sampler_of(&device, &desc);
+    let word = &device.objects.samplers.words[widen(sampler.raw().index())];
+    word.store(
+        word_of(sampler.raw().generation().get(), LIVE, COUNT_MAX),
+        Ordering::Release,
+    );
+    assert_ne!(sampler_of(&device, &desc).index(), sampler.index());
+    assert_eq!(count_of(word.load(Ordering::Acquire)), COUNT_MAX);
+}
+
 #[test]
 fn a_neutral_case_is_said_by_release() {
     let device = device(&DeviceOptions::default());
@@ -4380,8 +4515,13 @@ fn every_table_fills_to_its_own_bound() {
     });
     assert_eq!(made + ring_cases(&device), resource_slots);
     full(refused, crate::GpuTableSettings::RESOURCE_SLOTS_NAME);
+    // One case per description: as many descriptions as the table and the refusal take.
+    let mut descriptions = distinct_samplers();
     let (made, refused) = fill(sampler_slots, || {
-        device.create_sampler(&SamplerDesc::default()).map(|_| ())
+        let desc = descriptions
+            .next()
+            .unwrap_or_else(|| panic!("a description left"));
+        device.create_sampler(&desc).map(|_| ())
     });
     assert_eq!(made, sampler_slots);
     full(refused, crate::GpuTableSettings::SAMPLER_SLOTS_NAME);
