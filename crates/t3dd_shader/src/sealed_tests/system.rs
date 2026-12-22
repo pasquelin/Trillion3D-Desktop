@@ -158,7 +158,7 @@ pub(super) fn on_device_with(
 
 /// `on_device_with`, the test given what starts a job on the one worker of service, which makes
 /// the creations.
-fn on_device_spawning(
+pub(super) fn on_device_spawning(
     extra: Vec<Box<dyn t3dd_settings::SettingSetValue>>,
     test: impl FnOnce(&TestShaders, &GpuDevice, &mut dyn FnMut(), &JobSpawner),
 ) {
@@ -196,14 +196,19 @@ fn on_device_spawning(
 /// The one worker of service of a test, which makes the creations, kept from them once `hold` is
 /// called, until `go` is raised: a creation asked meanwhile stays pending.
 #[derive(Clone, Default)]
-struct HeldWorker {
+pub(super) struct HeldWorker {
     held: Arc<AtomicBool>,
     go: Arc<AtomicBool>,
 }
 
 impl HeldWorker {
+    /// What lets the worker go once dropped, the test failed or not.
+    pub(super) fn let_go(&self) -> Lift<'_> {
+        Lift::releasing(&self.go)
+    }
+
     /// Holds the worker, and waits until it is.
-    fn hold(&self, spawner: &JobSpawner) {
+    pub(super) fn hold(&self, spawner: &JobSpawner) {
         let posted = spawner.spawn_job(
             Box::new(self.clone()),
             JobTraits {
@@ -268,11 +273,15 @@ pub(super) fn until_open(system: &mut ShaderSystem, device: &GpuDevice, host: &m
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn unloading_leaves_the_queue_and_the_gate() {
-    on_device(|shaders, device, host| {
+    on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
+        let worker = HeldWorker::default();
+        let let_go = worker.let_go();
         let mut system = system_of(config());
         let package = load(&mut system, device, package_of(shaders));
         assert_eq!(system.prepare_inventory(), 3);
         let gate = system.gate();
+        // The first creation in flight until the package is unloaded, its worker held.
+        worker.hold(spawner);
         let _ = system.serve(device, &[], true);
         assert_eq!(system.waiting(), (2, 1));
         system.pause(true);
@@ -284,6 +293,7 @@ fn unloading_leaves_the_queue_and_the_gate() {
         assert_eq!(system.waiting(), (0, 0));
         assert!(gate.is_open());
         assert_eq!(gate.failed(), 0);
+        drop(let_go);
         system.pause(false);
         let _ = load(&mut system, device, package_of(shaders));
         assert_eq!(system.prepare_inventory(), 3);
@@ -677,7 +687,9 @@ fn a_queued_creation_waits_for_its_neutral_matter() {
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn parked_creations_keep_to_the_limit() {
-    on_device(|shaders, device, host| {
+    on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
+        let worker = HeldWorker::default();
+        let let_go = worker.let_go();
         let mut system = system_of(ShaderConfig {
             keep_bytes: Some(false),
             ..config()
@@ -726,9 +738,12 @@ fn parked_creations_keep_to_the_limit() {
             system.restore_bytes(neutral, reread_package(neutral_bytes())),
             Ok(())
         );
+        // The first creation in flight while it is counted, its worker held.
+        worker.hold(spawner);
         let _ = system.serve(device, &[], true);
         let (_, in_flight) = system.waiting();
         assert_eq!(in_flight, 1, "one place in flight, the others wait");
+        drop(let_go);
         let settled = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             host();
             let _ = system.serve(device, &[], true);
@@ -1120,7 +1135,7 @@ fn an_unloading_keeps_asked_equal_to_ended() {
     ] {
         on_device_spawning(Vec::new(), |shaders, device, _host, spawner| {
             let worker = HeldWorker::default();
-            let _let_go = Lift::releasing(&worker.go);
+            let _let_go = worker.let_go();
             let mut system = system_of(config());
             let package = load(&mut system, device, package_of(shaders));
             assert_eq!(system.prepare_inventory(), 3);
@@ -1432,7 +1447,9 @@ fn a_run_after_the_loading_reads_its_bytes_again() {
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn the_fallbacks_count_against_the_limit() {
-    on_device(|shaders, device, host| {
+    on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
+        let worker = HeldWorker::default();
+        let let_go = worker.let_go();
         let mut system = system_of(ShaderConfig {
             in_flight: 2,
             ..config()
@@ -1456,12 +1473,15 @@ fn the_fallbacks_count_against_the_limit() {
             ),
         );
         assert_eq!(system.prepare_inventory(), 2);
+        // The kernel in flight while the counts are read, its worker held.
+        worker.hold(spawner);
         let _ = system.serve(device, &[], true);
         assert_eq!(
             system.waiting(),
             (1, 1),
             "the drawn variant waits for its places"
         );
+        drop(let_go);
         until_open(&mut system, device, host);
         // The variant with branches of the drawn recipe shares the neutral matter's pipeline.
         assert_eq!(system.counts().ready, 3);

@@ -75,6 +75,21 @@ static PRESENT_GPU: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Game]),
     &GPU,
 );
+/// The module `gpu` on the reference backend of an API that keeps layouts of images, whatever the
+/// platform of the tests.
+static GPU_WITH_LAYOUTS: GpuModule = GpuModule::new(
+    &[],
+    Some(t3dd_gpu::Realization {
+        backend: BackendChoice::Reference,
+        make: |_| t3dd_gpu::reference::reference_of(t3dd_gpu::ApiFamily::Vulkan),
+    }),
+);
+static PRESENT_GPU_WITH_LAYOUTS: PresentModule = PresentModule::new(
+    t3dd_gpu::MODULE_NAME,
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &GPU_WITH_LAYOUTS,
+);
 /// The module `gpu` on the reference backend whose adapter the listing says drives the display of
 /// the tests.
 static GPU_OF_THE_DISPLAY: GpuModule = GpuModule::new(
@@ -1250,7 +1265,8 @@ impl PassRecord for OtherPass {
 }
 
 /// The contribution of another module: one pass that does `work`, into `texture` or into the output
-/// of the window it replaces, copying from `source` when it copies.
+/// of the window it replaces, copying from `source` when it copies. The textures of the tests are
+/// just made, laid out by no one: their first image enters them without content.
 #[track_caller]
 fn other_contribution(
     texture: t3dd_gpu::TextureId,
@@ -1258,7 +1274,7 @@ fn other_contribution(
     work: &Arc<OtherWork>,
 ) -> PassSet {
     let cell_of = |texture| {
-        let cell = TextureCell::new(FirstEntry::AsDeclared);
+        let cell = TextureCell::new(FirstEntry::WithoutContent);
         cell.publish(Some(CurrentTexture {
             texture,
             extent: SIZE,
@@ -2925,6 +2941,34 @@ fn the_window_draws_through_the_render_graph() {
     let listed = bench.listed(window);
     assert_eq!(listed.graph_output, Some(id.to_text()));
     assert_eq!(listed.graph_failure, None);
+}
+
+/// `every_image_leaves_on_a_card_that_keeps_layouts` (P1.22): on the reference of an API that keeps
+/// layouts of images, on every platform: the images after the first are taken by the card, the
+/// output holds the image shown, and the form of another module proves itself. Faults: the layout a
+/// pass leaves its texture in unknown to the strict verifier (every image after the first refused:
+/// no pattern in the output, no form ever proved); a texture no one laid out declared laid out
+/// (the form of the other module on trial for ever).
+#[test]
+fn every_image_leaves_on_a_card_that_keeps_layouts() {
+    let mut bench = Bench::of(&Setup {
+        gpu: &PRESENT_GPU_WITH_LAYOUTS,
+        ..Setup::new(true)
+    });
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image: {}", bench.status());
+    let shared = bench.shared_of(window);
+    let pattern = bench.show_a_pattern(&shared);
+    // The second image from now is launched after the pattern was sent.
+    assert!(bench.presents_more(window, &shared, 2));
+    bench.assert_output_holds(&shared, &pattern);
+    bench.deposit_other(window, &Arc::default());
+    assert!(
+        bench.until(|bench| bench.graph_facts(window).compiled == 2),
+        "the form of both"
+    );
+    assert!(bench.proved(window), "{}", bench.status());
+    assert_eq!(bench.graph_facts(window).forms_rejected, 0);
 }
 
 /// `image_nodes_in_gpu_order` (P1.18): with the hooks of the module, the nodes of an image run in
