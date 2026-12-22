@@ -963,6 +963,27 @@ impl Verifier {
         self.state.try_borrow_mut().ok()
     }
 
+    /// For the tests: the layout of the first level of `texture`, seen in a list judged.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn layout_of(&self, texture: TextureId) -> Option<Layout> {
+        // A judgement of another thread holds it for the time of a send.
+        let state = loop {
+            if let Ok(state) = self.state.try_borrow() {
+                break state;
+            }
+            std::thread::yield_now();
+        };
+        let raw = texture.raw();
+        let tracked = state.held(Seat {
+            texture: true,
+            index: raw.index(),
+        })?;
+        (tracked.generation == raw.generation().get())
+            .then(|| state.cases.get(widen(tracked.first)))
+            .flatten()
+            .map(|case| case.layout)
+    }
+
     /// Whether the queues must be reread: called by whoever gave the state back, after it did.
     /// `true` when a judgement was refused while the state was taken, and also when one that
     /// found it taken is still trying again (it may be refused yet). Only the refusals are taken

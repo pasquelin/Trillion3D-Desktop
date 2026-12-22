@@ -97,6 +97,10 @@ through the bus there.
 
 Nothing is recorded then. Give the error back from the code of the pass.
 
+A pass without a region (`PassRegion::without`) never names a range of the ring, not even one that
+another pass took: `finish` refuses its tape (`gpu.usage_mismatch`). The same holds for a pass of an
+image on a queue other than the main one. Give it a buffer of the card.
+
 A tape that took a span is never kept (`gpu.kept_tape_names_upload_ring`): its region holds other bytes
 at the next image.
 

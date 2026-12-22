@@ -46,7 +46,7 @@ pub use module::{
     MODULE, MODULE_NAME, OutputRecord, PresentModule, PresentShared, present_outputs,
 };
 pub use settings::ToneCurve;
-pub use stage::{ImageSubmitted, OutputShared, OutputState, PresentStage};
+pub use stage::{DrawnOutput, ImageSubmitted, OutputShared, OutputState, PresentStage};
 
 /// The two sides of a size: the axes of an extent of the card, read from there.
 pub(crate) const PAIR: usize = t3dd_gpu::EXTENT_AXES;

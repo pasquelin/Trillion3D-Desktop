@@ -2,8 +2,10 @@
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/024-presentation-api-publique.md`
 //! PF.6): one writer per image, said by the form itself.
 
-use t3dd_gpu::{LoadAction, StoreAction};
-use t3dd_render_graph::{PassDecision, SkipReason};
+use t3dd_gpu::{
+    AccessMask, DeviceObject, Layout, LoadAction, OutputLastWrite, StageMask, StoreAction,
+};
+use t3dd_render_graph::{DeclaredTextureDesc, Extent, PassDecision, ReadStage, SkipReason};
 
 use super::*;
 use crate::DRAWN_OUTPUT;
@@ -29,9 +31,26 @@ impl PassRecord for Fills {
     }
 }
 
-/// The contribution of a module that draws the output `shared` of a window.
-fn drawer(shared: &OutputShared) -> PassSet {
+/// The contribution of a module that draws the output `shared` of a window; when `reads`, from a
+/// texture of the graph another pass of it fills, which its pass reads last.
+fn drawer(shared: &OutputShared, reads: bool) -> PassSet {
     let mut set = PassSetBuilder::new(OTHER_CONTRIBUTION, 1);
+    let source = reads.then(|| {
+        let source = set.texture(
+            name_key("test_source"),
+            &DeclaredTextureDesc {
+                extent: Extent::Explicit(SIZE),
+                format: crate::test_support::SDR_FORMAT,
+                mips: 1,
+                layers: 1,
+                samples: 1,
+            },
+        );
+        let mut fill = set.pass(name_key("test_fill"));
+        fill.color(source, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        fill.record(Box::new(Fills));
+        source
+    });
     let output = set.import_texture(
         DRAWN_OUTPUT,
         ImportedTexture::Current(shared.output_cell().clone()),
@@ -39,6 +58,9 @@ fn drawer(shared: &OutputShared) -> PassSet {
         Use::CopySource,
     );
     let mut pass = set.pass(name_key(OTHER_PASS));
+    if let Some(source) = source {
+        pass.sample(source, ReadStage::Fragment, None);
+    }
     pass.color(output, LoadAction::Clear([0.0; 4]), StoreAction::Store);
     pass.optional().keeps_output();
     pass.record(Box::new(Fills));
@@ -47,9 +69,9 @@ fn drawer(shared: &OutputShared) -> PassSet {
 }
 
 impl Bench {
-    /// Deposits a drawer on the output of `window`, open.
-    fn deposit_drawer(&mut self, window: WindowId) {
-        let set = drawer(&self.shared_of(window));
+    /// Deposits a drawer on the output of `window`, open, which `reads` a texture of the graph.
+    fn deposit_drawer(&mut self, window: WindowId, reads: bool) {
+        let set = drawer(&self.shared_of(window), reads);
         let id = self
             .graph_of(window)
             .unwrap_or_else(|| panic!("an output of the graph"));
@@ -78,6 +100,68 @@ impl Bench {
     }
 }
 
+/// `a_present_starts_from_what_the_graph_leaves` (P1.23): on the reference of an API that keeps
+/// layouts of images, the copy of each presentation takes the output from the layout the lists of
+/// the image left it in, and gives it back there: a window that copies the image shown, then one
+/// another module draws. The pass of that module records no command and is the last to read a
+/// texture of the graph: no fault of the strict verifier is said. Faults: the presentation that
+/// supposes its output left as the destination of a copy; the stages of the pass that wrote the
+/// output left out of what the copy waits for (nothing orders them on Metal 4); the exit of a pass
+/// without a command taken for its entry (`gpu.read_before_written`).
+#[test]
+fn a_present_starts_from_what_the_graph_leaves() {
+    let mut bench = Bench::of(&Setup {
+        gpu: &PRESENT_GPU_WITH_LAYOUTS,
+        ..Setup::new(true)
+    });
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    for drawn in [false, true] {
+        if drawn {
+            bench.deposit_drawer(window, true);
+        }
+        bench.holds(window, if drawn { "drawn" } else { "copied" });
+        for _ in 0..IMAGES {
+            bench.assert_presents_without_loss(window, &shared);
+        }
+        let device = bench.strong_device();
+        let (output, _) = shared.output().unwrap_or_else(|| panic!("an output"));
+        let left = device.layout_left_for_tests(output);
+        assert_eq!(left, Some(Layout::CopySource), "as its contribution says");
+        // The copy waits for the pass that wrote the output, not for its exit alone.
+        let writes = if drawn {
+            OutputLastWrite::COLOR_WRITE
+        } else {
+            OutputLastWrite::COPY_WRITE
+        };
+        let (taken, given_back) = Bench::reference(&device)
+            .last_present_state()
+            .unwrap_or_else(|| panic!("a present"));
+        assert_eq!(
+            (Some(taken.layout), Some(given_back)),
+            (left, left),
+            "drawn by another module: {drawn}"
+        );
+        assert_eq!(
+            (taken.stages, taken.accesses),
+            (
+                StageMask::COPY.with(writes.stages),
+                AccessMask::COPY_READ.with(writes.accesses)
+            ),
+            "drawn by another module: {drawn}"
+        );
+        // The image shown of the bench is made without content, and its copy says so rightly.
+        let empty = |resource| {
+            let shown = |(_, texture): &(_, _)| resource == Some(DeviceObject::Texture(*texture));
+            bench.shown.iter().any(shown)
+        };
+        let mut faults = device.verify_faults_for_tests();
+        faults.retain(|(_, resource)| !empty(*resource));
+        assert_eq!(faults, Vec::new(), "drawn by another module: {drawn}");
+    }
+}
+
 /// `a_drawn_window_copies_nothing` (PF.6): the form of the window carries a pass that draws its output:
 /// the image given to `show` at every turn is not copied, the window says `drawn`, and it presents on
 /// without an image lost. Fault to be seen: the word the head writes not read by the copy, which
@@ -89,7 +173,7 @@ fn a_drawn_window_copies_nothing() {
     assert!(bench.presented(window, 1), "an image presented");
     bench.holds(window, "copied");
     let shared = bench.shared_of(window);
-    bench.deposit_drawer(window);
+    bench.deposit_drawer(window, false);
     bench.holds(window, "drawn");
     for _ in 0..IMAGES {
         bench.assert_presents_without_loss(window, &shared);
@@ -113,7 +197,7 @@ fn the_copy_comes_back_when_the_drawer_leaves() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
-    bench.deposit_drawer(window);
+    bench.deposit_drawer(window, false);
     bench.holds(window, "drawn");
     let id = bench
         .graph_of(window)
@@ -140,7 +224,7 @@ fn a_hidden_drawn_window_makes_no_image() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
-    bench.deposit_drawer(window);
+    bench.deposit_drawer(window, false);
     bench.holds(window, "drawn");
     let entry = bench
         .present_shared()
