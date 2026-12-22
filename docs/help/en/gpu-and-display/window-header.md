@@ -39,6 +39,8 @@ let buttons = ui.buttons(window);                      // keep buttons.rect_px()
   last one wins; outside every zone is content. Publish a small `content` zone over each of your
   buttons that lies in a `drag` zone.
 - **Deferred.** `publish` never waits. When it answers `Deferred`, publish again at the next image.
+- **Switched off, then on.** The service and the writer given before serve no more: `set_row` answers
+  `system_ui.unavailable`. Ask `system_ui(world)`, then the row and the writer again.
 
 ## What the person gets
 
@@ -94,7 +96,7 @@ the buttons are back on their row (`system_ui.buttons.changed`), or
 | Code | Meaning | What to do |
 |------|---------|------------|
 | `window.header_needs_system_ui` | the module is off or absent | switch `system_ui` on |
-| `window.header_unavailable`, `system_ui.unavailable` | this system is not served yet | use `header: system` |
+| `window.header_unavailable`, `system_ui.unavailable` | this system is not served yet, or the module was switched off since | use `header: system` |
 | `window.header_conflict` | a frame of the system and a header of ours | give one of the two |
 | `system_ui.buttons.header_not_own` | the header of the window is the system's | create the window with `header: own` |
 | `system_ui.buttons.row_invalid` | a number is missing, below zero or not finite | give the three numbers, or none |

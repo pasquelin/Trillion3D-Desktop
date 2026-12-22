@@ -241,6 +241,16 @@ impl Tried {
         self.line.leave_full_screen(self.window, &system, self.now)
     }
 
+    /// The looks at the full screen, until the line wants no more.
+    fn look_to_the_end(&mut self) {
+        let mut looks = 0;
+        while self.line.due().is_some() {
+            self.after(100);
+            looks += 1;
+            assert!(looks < 100, "the looks are bounded");
+        }
+    }
+
     /// The window in full screen, its style too; what was called on the way forgotten.
     fn enter(&mut self) {
         self.full_screen(true);
@@ -440,12 +450,7 @@ fn full_screen_row_refused_gives_the_system_its_own_and_is_counted_once() {
     tried.system(|system| system.holding = Holding::Unheld);
     tried.enter();
     // The looks end: the row is asked no more, and the refusal counted once.
-    let mut looks = 0;
-    while tried.line.due().is_some() {
-        tried.after(100);
-        looks += 1;
-        assert!(looks < 100, "the looks are bounded");
-    }
+    tried.look_to_the_end();
     assert_eq!(tried.shared.counts.unheld.load(Ordering::Relaxed), 1);
     assert_eq!(tried.state().place, ButtonsPlace::System);
     tried.calls();
@@ -484,9 +489,31 @@ fn full_screen_row_refused_gives_the_head_back() {
     let hold = Call::Hold(ROW.top_pt + MENU_BAR_PT);
     assert_eq!(tried.calls(), [hold, Call::Release(false)]);
     assert_eq!(tried.state().place, ButtonsPlace::System);
+    // The animation may still run: a refusal is one once the looks end.
+    assert_eq!(tried.shared.counts.unheld.load(Ordering::Relaxed), 0);
+    tried.look_to_the_end();
+    tried.calls();
     assert_eq!(tried.shared.counts.unheld.load(Ordering::Relaxed), 1);
     tried.moment(HeaderMoment::Changed);
     assert_eq!(tried.calls(), []);
+}
+
+/// The full screen asked again during its exit: the library of windows never says it left.
+#[test]
+fn a_full_screen_asked_again_during_its_exit_is_held_afresh() {
+    let mut tried = Tried::new();
+    tried.enter();
+    tried.system(|system| system.style_full = false);
+    tried.moment(HeaderMoment::FullScreenAsked);
+    tried.serve();
+    // Back in full screen, its buttons made again: the head held before answers no more.
+    tried.system(|system| (system.style_full, system.holding) = (true, Holding::Unheld));
+    tried.serve();
+    assert_eq!(tried.state().place, ButtonsPlace::System);
+    tried.system(|system| system.holding = Holding::Held(GROUP, FullScreenBar::Hidden));
+    tried.after(100);
+    assert_eq!(tried.state().place, ButtonsPlace::FullScreen);
+    assert_eq!(tried.shared.counts.unheld.load(Ordering::Relaxed), 0);
 }
 
 /// A system that has not laid its full screen out yet is asked again, and is no refusal.

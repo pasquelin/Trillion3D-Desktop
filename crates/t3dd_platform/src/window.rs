@@ -252,6 +252,14 @@ impl WindowBoard {
         None
     }
 
+    /// Notes that the header of `id`, just claimed, is the interface's: read from now on, before the
+    /// main thread makes the window. The caller alone holds the slot until its request is posted.
+    pub(crate) fn ask_own_header(&self, id: WindowId) {
+        if let Some((_, slot)) = self.slot_of(id) {
+            slot.flags.fetch_or(flag::OWN_HEADER, Ordering::Release);
+        }
+    }
+
     /// Whether `slot` holds a window asked or open: its state only, no description read.
     pub(crate) fn holds_window(&self, slot: usize) -> bool {
         self.slots
@@ -291,6 +299,7 @@ impl WindowBoard {
     /// Gives back a slot reserved whose request did not enter the queue: no handle was given out.
     pub(crate) fn unclaim(&self, id: WindowId) {
         if let Some((_, slot)) = self.slot_of(id) {
+            slot.flags.fetch_and(!flag::OWN_HEADER, Ordering::Release);
             slot.state.store(SlotState::Free.byte(), Ordering::Release);
         }
     }
@@ -880,6 +889,7 @@ mod tests {
     use crate::backend::NativeWindowId;
     use crate::client::WindowMode;
     use crate::display::DisplayKey;
+    use crate::header::WindowHeader;
 
     fn sized(count: usize) -> NonZeroUsize {
         NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN)
@@ -917,6 +927,13 @@ mod tests {
             panic!("a free slot is claimed");
         };
         assert!(matches!(board.view(id, 1), BoardRead::Read(view) if !view.created));
+        // The header asked is read before the window is made, and never by the next window.
+        let own = || matches!(board.view(id, 1), BoardRead::Read(view) if view.header == WindowHeader::Own);
+        board.ask_own_header(id);
+        assert!(own());
+        board.unclaim(id);
+        assert_eq!(board.claim(), Some(id));
+        assert!(!own());
         assert!(board.move_state(id, SlotState::Asked, SlotState::Open));
         assert!(matches!(board.view(id, 1), BoardRead::Read(view) if view.created));
         // Its destruction begun: no window for `window.get` nor `window.list`.

@@ -156,9 +156,10 @@ fn a_row_is_asked_read_back_and_undone_by_the_same_command() {
 #[test]
 fn system_ui_off_costs_nothing() {
     let mut hosted = Hosted::new();
-    let _own = hosted.window(WindowHeader::Own);
-    let shared = crate::system_ui(&hosted.world).map(|ui| std::sync::Arc::downgrade(&ui.shared));
-    let line_gone = || shared.as_ref().is_some_and(|held| held.strong_count() == 0);
+    let own = hosted.window(WindowHeader::Own);
+    let kept = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    // The service kept here is the last to hold what the line shared.
+    let line_gone = || std::sync::Arc::strong_count(&kept.shared) == 1;
     assert!(!line_gone());
     let _ = hosted
         .host
@@ -175,5 +176,8 @@ fn system_ui_off_costs_nothing() {
     hosted.serves_until("the module stops", |hosted| {
         crate::system_ui(&hosted.world).is_none() && line_gone()
     });
+    // What was given before says it serves no more, instead of doing nothing.
+    let refused = kept.set_row(own, None).map_err(|error| error.code());
+    assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
     assert_own_refused(&hosted, t3dd_platform::codes::HEADER_NEEDS_SYSTEM_UI);
 }

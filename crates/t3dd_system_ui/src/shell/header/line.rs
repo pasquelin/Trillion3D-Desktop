@@ -127,7 +127,7 @@ impl HeaderLine for ButtonsLine {
                 HeaderMoment::FocusLost => one.follow.show_signs(false),
                 _ => {}
             }
-            let _changed = one.follow.ask(row, false);
+            let _changed = one.follow.ask(row, false, values);
             one.follow.settle(window, values, now);
             one.follow.moment(window, values);
         });
@@ -181,7 +181,9 @@ impl HeaderLine for ButtonsLine {
             if again && !self.values.full_screen.hover_signs {
                 one.follow.show_signs(false);
             }
-            if one.follow.ask(self.shared.row(one.id), again) {
+            // In full screen, the looks of `settle` ask it.
+            if one.follow.ask(self.shared.row(one.id), again, &self.values) && !window.full_screen()
+            {
                 one.follow.moment(window, &self.values);
             }
             one.follow.settle(window, &self.values, now);

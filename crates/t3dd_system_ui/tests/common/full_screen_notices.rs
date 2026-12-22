@@ -11,9 +11,9 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
 
-/// Fixed (format): the module of the library of windows whose traces are read, and what its trace
-/// writes before the name of a notice it starts to serve.
-const DELEGATE: &str = "::window_delegate";
+/// Fixed (format): the library of windows whose traces are read, and what its trace writes before
+/// the name of a notice it starts to serve.
+const LIBRARY: &str = "winit::";
 const STARTED: &str = "Triggered `";
 
 /// Fixed (format): the end of the entry, and the end of the exit.
@@ -44,7 +44,7 @@ impl Visit for Message {
 
 impl Subscriber for Reader {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.target().ends_with(DELEGATE)
+        metadata.target().starts_with(LIBRARY)
     }
     fn new_span(&self, _: &Attributes<'_>) -> Id {
         Id::from_u64(1)

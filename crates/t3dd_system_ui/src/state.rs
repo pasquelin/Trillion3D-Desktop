@@ -378,6 +378,13 @@ impl SystemUi {
                     hint = "the windows keep the header of the system"),
             ));
         }
+        if self.shared.stopping.load(Ordering::Acquire) {
+            return Err(EngineError::new(
+                codes::UNAVAILABLE,
+                t3dd_base::message!("the module system_ui was switched off since this was given";
+                    hint = "switch it on, then ask for its service again"),
+            ));
+        }
         let view = self.client.window(window).map_err(|error| error.0)?;
         if view.header == WindowHeader::Own {
             return Ok(());

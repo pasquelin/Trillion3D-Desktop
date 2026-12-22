@@ -812,6 +812,9 @@ impl WindowClient {
         self.shared.takes_windows()?;
         self.shared.link.takes_header(spec.header)?;
         let id = self.shared.board.claim().ok_or_else(table_full)?;
+        if spec.header == WindowHeader::Own {
+            self.shared.board.ask_own_header(id);
+        }
         let request = Request::Create {
             id,
             spec: spec.clone(),

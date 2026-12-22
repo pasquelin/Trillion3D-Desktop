@@ -219,14 +219,28 @@ impl Follow {
     }
 
     /// The row asked is `row` now: whether it changed. A new row, or new settings (`again`), are
-    /// tried whatever was refused before.
-    pub(crate) fn ask(&mut self, row: Option<SystemButtonsRow>, again: bool) -> bool {
+    /// tried whatever was refused before; in full screen by looks afresh, its animation may run.
+    pub(crate) fn ask(
+        &mut self,
+        row: Option<SystemButtonsRow>,
+        again: bool,
+        values: &Values,
+    ) -> bool {
         let changed = self.row != row || again;
         if changed {
             self.row = row;
             (self.refused, self.held_out, self.recalls) = (false, false, 0);
+            if self.window_full {
+                self.look_afresh(values);
+            }
         }
         changed
+    }
+
+    /// The looks at the full screen start again, the first at the next batch.
+    fn look_afresh(&mut self, values: &Values) {
+        self.looks_left = values.full_screen.settle_looks;
+        self.look_due = Some(Nanos(0));
     }
 
     /// A moment the system may have moved the buttons: they are asked on their row again.
@@ -454,6 +468,14 @@ impl Follow {
     pub(crate) fn settle(&mut self, window: &dyn HeaderWindow, values: &Values, now: Nanos) {
         let window_full = window.full_screen();
         let changed = self.window_full != window_full;
+        // A full screen asked again during its exit: the library of windows never said it left, and
+        // the system may have made the buttons again.
+        if self.transition && self.full_screen {
+            let _reading = self.read_style(window);
+            if !self.transition && window_full {
+                self.look_afresh(values);
+            }
+        }
         let looks = changed || self.look_due.is_some_and(|due| now >= due);
         if changed {
             self.window_full = window_full;
@@ -596,7 +618,11 @@ impl Follow {
     /// The window closes, or the module stops: everything given back to the system.
     pub(crate) fn end(&mut self, window: &dyn HeaderWindow, values: &Values) {
         self.give_back(false);
-        self.restore(window, values.buttons.tolerance_pt);
+        // Nothing is written during an animation of the system.
+        let _reading = self.read_style(window);
+        if !self.transition {
+            self.restore(window, values.buttons.tolerance_pt);
+        }
         (self.exit, self.look_due) = (Exit::Idle, None);
     }
 }
