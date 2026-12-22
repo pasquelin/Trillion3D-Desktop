@@ -598,11 +598,12 @@ pub(crate) fn start_pump(parts: PumpParts<'_>) -> Arc<UpkeepOut> {
     let ratio = task_sets(settings).topology.same_level_ratio;
     let out = Arc::new(UpkeepOut::new(wake, ratio, board));
     // `task.topology.reread` asks the pump, at rest too; a panic of a worker that stops the
-    // engine wakes the conductor, whose next cycle reads it (`WorkerPanicWatch`).
+    // engine wakes the conductor, whose next cycle reads it (`WorkerPanicWatch`), and so does a
+    // system resumed, whose track may sleep.
     let asked = Arc::clone(&out);
     let _taken = scheduler.set_host_waker(Box::new(move |why| match why {
         HostWake::RereadAsked => asked.wants_the_pump(),
-        HostWake::WorkerPanicked => asked.wake.wake(),
+        HostWake::WorkerPanicked | HostWake::SystemResumed => asked.wake.wake(),
     }));
     let upkeep = SchedulerUpkeep::new(commands, scheduler, topology);
     PUMP_POSTED.store(false, Ordering::Release);

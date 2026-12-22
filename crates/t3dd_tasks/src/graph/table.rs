@@ -53,6 +53,14 @@ impl GraphSlot {
     }
 }
 
+/// What a slot of graph says of its systems suspended after a panic, read at an instant
+/// (`TaskContext::suspensions`): `Scheduler::suspensions_moved` says whether it changed since.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SuspensionMark {
+    pub(crate) slot: GraphSlot,
+    changes: u64,
+}
+
 /// A port of end, registered once.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PortId(pub(crate) u16);
@@ -127,6 +135,9 @@ pub(crate) struct SlotState {
     /// How the last run of the slot ended, with its generation: what `wait` and `is_done` give,
     /// until the next run of the slot ends.
     pub(super) outcome: KeptOutcome,
+    /// Moved each time a system of the slot is suspended or resumed, or goes with its body while
+    /// suspended: written after a panic only, read by whoever keeps what is suspended.
+    suspensions: AtomicU64,
 }
 
 /// The cell of the body of a slot, held an instant by an installation or a release.
@@ -315,6 +326,32 @@ impl SlotState {
             reservation: AtomicU64::new(0),
             fault: BoundedQueue::new(NonZeroUsize::MIN),
             outcome: KeptOutcome::new(),
+            suspensions: AtomicU64::new(0),
+        }
+    }
+
+    /// A system of the slot was suspended or resumed: after the word of its node, which this
+    /// publishes.
+    pub(crate) fn suspensions_changed(&self) {
+        self.suspensions.fetch_add(1, Ordering::Release);
+    }
+
+    /// The body `old` left the slot: a system suspended in it is so no more.
+    fn body_gone(&self, old: &GraphBody) {
+        if old.state.iter().any(|node| node.is_suspended()) {
+            self.suspensions_changed();
+        }
+    }
+
+    /// What the slot, of place `index`, says of its systems suspended: read before the words of
+    /// its nodes, a change it misses is one a later reading finds. Two atomic loads.
+    pub(crate) fn suspension_mark(&self, index: u32) -> SuspensionMark {
+        SuspensionMark {
+            slot: GraphSlot {
+                index,
+                generation: self.reservation.load(Ordering::Acquire),
+            },
+            changes: self.suspensions.load(Ordering::Acquire),
         }
     }
 
@@ -641,6 +678,7 @@ impl GraphRuntime {
         };
         self.unkeep_bound(&old.bound);
         self.keep_stacks(shared, &old);
+        state.body_gone(&old);
         if gives_back {
             // Given back, the slot keeps nothing of it: the body goes to the retired ones whole.
             self.retire(shared, old);
@@ -701,6 +739,7 @@ impl GraphRuntime {
         if let Some(old) = old {
             self.unkeep_bound(&old.bound);
             self.keep_stacks(shared, &old);
+            state.body_gone(&old);
             self.retire(shared, old);
         }
         Ok(())
