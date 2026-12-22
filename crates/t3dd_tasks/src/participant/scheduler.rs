@@ -2080,7 +2080,8 @@ impl Scheduler {
     /// `Participant` named `name`, to play what has no worker (`002-boucle-d-image` A34): on the
     /// place of participant kept for it, out of the count of `task.attached_participants_max`,
     /// so that a conductor without a worker of a family always finds one; that place taken (a
-    /// second conductor on the same scheduler), on a place of the attached threads.
+    /// second conductor on the same scheduler), on a place of the attached threads. The class of
+    /// the thread is left as it is.
     ///
     /// # Errors
     ///

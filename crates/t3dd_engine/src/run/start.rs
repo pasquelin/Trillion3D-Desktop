@@ -359,6 +359,10 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         rest: Arc::clone(&rest),
     }));
     host.attach_commands(Arc::clone(&commands));
+    // The panics of the workers the facade reads, counted from here, before the waker of the
+    // host is given: a panic from now on — a task of a preparation, which the conductor may play
+    // itself, or of the measure of the propagation below — is read at its first cycle.
+    let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
     prepare_modules(
         &mut host,
         &mut service,
@@ -399,10 +403,6 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     let stop_limit = Arc::new(AtomicU64::new(
         crate::stop::user_files_budget(service.registry()).0,
     ));
-    // The panics of the workers the facade reads, counted from here, before the waker of the
-    // host is given: a panic from now on — a task of the measure of the propagation below
-    // included — is read at the first cycle of the conductor.
-    let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
     // The pump of the scheduler: a task of the service, posted at the return of the lots of
     // service of the main track (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 30 point 2 (c)).
     let upkeep = crate::tasks::upkeep::start_pump(PumpParts {

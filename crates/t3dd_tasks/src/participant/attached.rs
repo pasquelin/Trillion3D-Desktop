@@ -118,6 +118,8 @@ pub struct AttachedThread {
     /// posed again at a change of the frame, service or waited class (`class_epoch`,
     /// amendment 55), or of its own.
     class: Option<super::PosedClass>,
+    /// The player of a loop: the class of its thread is not its own to pose.
+    keeps_class: bool,
     /// Whether a bit of its own queues may be left posed on a queue a thief empties since:
     /// posed when one stays at the end of `run_here`, `wait_for` or `pump`, lowered when none
     /// does, and without reading the queues at a pump that ends at rest or a wait whose last
@@ -171,20 +173,18 @@ pub(crate) fn attach_main(
 
 /// Attaches the calling thread as the conductor's player (`Scheduler::attach_conductor_player`):
 /// a `Participant` named `name`, on the place kept for it first, out of the count of
-/// `task.attached_participants_max`; that place taken, on a place of the attached threads.
+/// `task.attached_participants_max`; that place taken, on a place of the attached threads. No class
+/// is posed: the conductor has its own already, and the thread of a host without a track keeps
+/// the one it came with.
 pub(crate) fn attach_player(
     shared: &Arc<Shared>,
     name: &'static str,
     occupancy: CoreOccupancy,
 ) -> Result<AttachedThread, TaskError> {
     let role = AttachedRole::Participant(name);
-    attach_on(
-        shared,
-        role,
-        occupancy,
-        attached_class(shared, role),
-        PlacesAsked::PlayerFirst,
-    )
+    let mut attached = attach_on(shared, role, occupancy, None, PlacesAsked::PlayerFirst)?;
+    attached.keeps_class = true;
+    Ok(attached)
 }
 
 /// The places of participant an attachment looks for, in this order.
@@ -251,7 +251,9 @@ fn attach_on(
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.to_owned(),
         kind: ThreadKind::Attached(role),
-        requested: class.unwrap_or(t3dd_topology::ThreadClass::Critical),
+        requested: class
+            .or_else(super::posed_class_here)
+            .unwrap_or(t3dd_topology::ThreadClass::Critical),
         read_back: ReadBack::NotReadable,
         state: ThreadState::Ok,
         stack_bytes: None,
@@ -357,6 +359,7 @@ fn attach_enlisted(
         stage: Stage::now(shared),
         seeker: None,
         class,
+        keeps_class: false,
         bits_left: false,
         spins,
         spins_name,
@@ -644,6 +647,9 @@ impl AttachedThread {
     /// workers costs it one read, never a call to the system nor the lock of the list, unless its
     /// own was refused.
     fn refresh_class(&mut self) {
+        if self.keeps_class {
+            return;
+        }
         let wanted = attached_class(&self.shared, self.role);
         match (wanted, self.class.as_mut()) {
             (Some(wanted), Some(posed)) => posed.refresh(&self.shared, self.thread_place, wanted),

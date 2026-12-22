@@ -114,3 +114,46 @@ impl LoopPlayer {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use t3dd_topology::CpuTopology;
+    use t3dd_topology::test_support::TEST_CORES;
+
+    use super::*;
+    use crate::{Band, SchedulerConfig, TaskTraits};
+
+    /// The thread of a loop keeps its class while its player plays, and after: a host without a
+    /// track never leaves its thread at the class of the conductor. Fault posed: the player
+    /// attached as any participant → a class posed on the thread.
+    #[test]
+    fn the_player_of_a_loop_poses_no_class() -> Result<(), TaskError> {
+        let scheduler = Scheduler::start(
+            &SchedulerConfig::for_tests(0, 0),
+            &CpuTopology::given_one_level(TEST_CORES)?,
+        )?;
+        let ran = Arc::new(AtomicBool::new(false));
+        let mark = Arc::clone(&ran);
+        scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_| mark.store(true, Ordering::Release)),
+        )?;
+        // A thread of its own, whose class nothing posed before.
+        let posed = std::thread::scope(|threads| {
+            threads
+                .spawn(|| {
+                    let mut player = LoopPlayer::new("test-loop-player", Family::Service);
+                    player.pump(&scheduler, NanoDuration(u64::MAX))?;
+                    Ok::<_, TaskError>(crate::participant::posed_class_here())
+                })
+                .join()
+        });
+        assert!(ran.load(Ordering::Acquire), "the player played the task");
+        assert!(matches!(posed, Ok(Ok(None))), "a class posed: {posed:?}");
+        Ok(())
+    }
+}

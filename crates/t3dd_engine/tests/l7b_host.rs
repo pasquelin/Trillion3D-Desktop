@@ -3265,6 +3265,70 @@ fn engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop() {
     });
 }
 
+/// A module of the tests whose preparation posts a task that panics, and waits until it was caught.
+struct Panicking;
+
+impl ModuleDefinition for Panicking {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let scheduler =
+            scheduler_of(&context.shared_commands()).unwrap_or_else(|said| panic!("{said}"));
+        let posted = scheduler.spawn_boxed(
+            t3dd_tasks::Band::Frame,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_context| panic!("the trial panic of a task of a preparation")),
+        );
+        assert!(posted.is_ok(), "the task that panics is posted");
+        assert!(
+            t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, ASK_EVERY, &mut || {
+                scheduler.stopping_worker_panic_count() == 1
+            }),
+            "the task panics during the start"
+        );
+        Watcher.prepare(context)
+    }
+}
+
+/// The module whose preparation panics a task, written by hand (`PresentModule::new`).
+static PANICKING: PresentModule = PresentModule {
+    name: ModuleName("panicking"),
+    module: &Panicking,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose preparation panics a task.
+static PANICKING_LIST: [&PresentModule; 1] = [&PANICKING];
+
+/// Under `task.panic.on_system = stop`, a task of a preparation that panics during the start stops
+/// the engine at the first cycles of its run. Fault posed: the panics counted from the end of the
+/// preparations → the engine runs on, until this test asks its stop.
+#[test]
+fn a_task_that_panics_during_the_start_stops_the_engine() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (mut engine, lent) = started_with(builder(&project, &PANICS_STOP), &PANICKING_LIST);
+    let (done, ended) = std::sync::mpsc::channel::<()>();
+    let asks = std::thread::spawn(move || {
+        if ended.recv_timeout(TEST_WAIT_LIMIT).is_err() {
+            let _asked = lent.call(
+                &mut interface_person(),
+                CallRequest::json(EngineStopCommand::NAME, "{}"),
+            );
+        }
+    });
+    let run = ran(&mut engine);
+    let _told = done.send(());
+    assert!(asks.join().is_ok(), "the thread of the test ends");
+    assert_eq!(run.cause, t3dd_engine::ExitCause::StoppedOnPanic);
+    let _report = engine.stop();
+}
+
 /// An engine of `project`, its arguments then `more`, driven by `drive` until a panic of a
 /// worker stops it: the run ends on `StoppedOnPanic`, `engine.stopped_on_panic` told once, from
 /// a worker; `stop` then stops the engine, and the journal said the stop on the panic once.

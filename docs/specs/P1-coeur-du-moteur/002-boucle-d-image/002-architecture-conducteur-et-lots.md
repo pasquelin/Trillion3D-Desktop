@@ -278,7 +278,7 @@ et un worker de service.
 travail par la même attache que le conducteur (`t3dd_tasks::LoopPlayer`), sous le nom `service-loop-player`. Elle joue une
 tranche après chaque lot, puis des tranches avant de dormir, jusqu'à ce qu'il ne reste rien. Une tranche dure au plus
 `engine.service_only.lot_budget_us`. L'arrêt passe par la même boucle : le fichier du joueur est donc écrit. Avec un
-worker de service, elle lit les comptes et ne s'attache pas. La **limite** ci-dessus vaut aussi pour elle. Un refus de
+worker de service, elle lit les comptes et ne s'attache pas. Le joueur ne pose aucune classe : le fil garde la sienne (`the_player_of_a_loop_poses_no_class`, `t3dd_tasks`). La **limite** ci-dessus vaut aussi pour elle. Un refus de
 l'attache est écrit une fois au journal (`warn`). Au repos, un tour de la boucle n'alloue rien de plus. Essais :
 `the_stop_without_a_worker_of_service_writes_the_file_of_the_player`,
 `service_only_rest_without_a_worker_allocates_nothing` (`t3dd_engine`).
@@ -289,6 +289,8 @@ au journal et dite par `task.worker_panicked`. Sous `suspend`, la boucle continu
 le moteur s'arrête dans l'ordre : le fichier du joueur est écrit. Une panique du moteur remonte à la boucle. Un
 conducteur attaché lui-même en `Participant` joue sur sa propre attache : là, la panique remonte à son appelant. Essai :
 `a_task_that_panics_on_the_loop_leaves_the_stop_whole` (`t3dd_engine`).
+La façade compte ces paniques dès avant les préparations des modules : une panique du démarrage arrête aussi le moteur, au
+premier cycle (`a_task_that_panics_during_the_start_stops_the_engine`).
 
 **La période d'image visée, donnée à l'ordonnanceur.** `ordonnanceur.md` (§3.13, §3.20) règle le
 budget d'un lot et celui d'un pas de travail de fond en fractions de « la période d'image visée
