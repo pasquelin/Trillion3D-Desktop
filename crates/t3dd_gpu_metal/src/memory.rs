@@ -391,7 +391,13 @@ impl MetalDevice {
                     .map_err(refused)?;
                 Ok(Native::View { slot })
             }
-            CreateRequest::Sampler { .. } => Err(blocked("sampler")),
+            CreateRequest::Sampler { desc, case } => {
+                let slot = self
+                    .bridge()
+                    .create_sampler(desc, case.0)
+                    .map_err(refused)?;
+                Ok(Native::Sampler { slot })
+            }
         }
     }
 

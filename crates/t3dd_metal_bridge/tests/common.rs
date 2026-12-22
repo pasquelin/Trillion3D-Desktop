@@ -65,6 +65,10 @@ const MAX_HEAPS: usize = 16;
 /// default of `gpu.table.resource_slots`, which the engine declares and this crate does not see.
 const TABLE_CASES: usize = 16;
 
+/// The cases of the table of samplers of a device of the tests: a value of the tests, not the
+/// default of `gpu.table.sampler_slots`, which the engine declares and this crate does not see.
+const SAMPLER_CASES: usize = 16;
+
 /// The readback slots of the ring of the opening of a device of the tests: a value of the tests,
 /// not the count `t3dd_gpu` gives.
 const READBACK_SLOTS: usize = 4;
@@ -100,6 +104,7 @@ pub(crate) fn options(api: ApiPath) -> OpenOptions {
         close_step: CLOSE_STEP,
         snapshots: SNAPSHOTS,
         table_cases: TABLE_CASES,
+        sampler_cases: SAMPLER_CASES,
         neutral_buffer_bytes: NEUTRAL_BUFFER_BYTES,
         readback_slots: READBACK_SLOTS,
         max_rings: MAX_RINGS,
