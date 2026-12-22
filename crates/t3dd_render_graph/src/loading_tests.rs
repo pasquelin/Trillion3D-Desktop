@@ -20,7 +20,7 @@ use crate::compile_work::CompileEnd;
 use crate::compile_work::fake::{FakePoster, serve_through};
 use crate::declare::{PassSet, ReadStage};
 use crate::graphs::RenderOutputId;
-use crate::graphs_tests::{Opened, fixed_window};
+use crate::graphs_tests::{Opened, fixed_window, settings};
 use crate::nodes_tests::target;
 use crate::test_kit::{Nothing, declared, whole};
 use crate::version::VersionCell;
@@ -367,6 +367,8 @@ fn interrupted_compilation_is_restarted_during_a_window() {
         &bench.opened.compiler,
         0,
     );
+    let failure = |bench: &Bench| bench.opened.graphs.failure(bench.opened.id);
+    assert_eq!(failure(&bench), None, "it starts again: nothing to say");
     bench.post(&mut poster);
     assert_eq!(
         poster.posted.len(),
@@ -401,7 +403,79 @@ fn interrupted_compilation_is_restarted_during_a_window() {
     }
     bench.post(&mut poster);
     assert!(poster.posted.is_empty(), "started again once per window");
+    let interrupted = crate::RenderGraphError::Refused {
+        code: crate::codes::COMPILE_INTERRUPTED,
+    };
+    assert_eq!(failure(&bench), Some(interrupted), "said: nothing more");
     assert_eq!(bench.done(), 2);
+}
+
+/// A compilation cut during a window, its start again refused for want of a place: the demand waits
+/// for one, and nothing is said. Fault that turns it red: the demand let go at the next point of
+/// service, the start again of its window spent (its output fails while a place was coming).
+#[test]
+fn a_start_again_without_a_place_waits_for_one() {
+    let mut bench = Bench::new(1);
+    bench.open(1);
+    bench.deposit(bench.opened.id, &[pipeline(1)]);
+    let mut poster = FakePoster::default();
+    bench.post(&mut poster);
+    let Some(cut) = poster.posted.pop() else {
+        panic!("a work posted");
+    };
+    let end = CompileEnd::Interrupted;
+    let _ = bench
+        .opened
+        .graphs
+        .compile_ended(cut.ticket, end, &bench.opened.compiler, 0);
+    poster.refuse = Some(t3dd_module::codes::BACKGROUND_BUSY);
+    for _ in 0..2 {
+        bench.post(&mut poster);
+        assert!(poster.posted.is_empty(), "no place");
+        assert!(bench.opened.graphs.compiles(bench.opened.id));
+        assert_eq!(bench.opened.graphs.failure(bench.opened.id), None);
+    }
+}
+
+/// A compilation cut during a window that ends before it starts again is said at the point of
+/// service that sees the window ended. Fault that turns it red: nothing said (the output without a
+/// form compiles for ever in the eyes of its owner, its window empty).
+#[test]
+fn a_compilation_cut_as_its_window_ends_is_said() {
+    let mut bench = Bench::new(1);
+    bench.open(1);
+    bench.deposit(bench.opened.id, &[pipeline(1)]);
+    let mut poster = FakePoster::default();
+    bench.post(&mut poster);
+    let Some(cut) = poster.posted.pop() else {
+        panic!("a work posted");
+    };
+    let _ = bench.opened.graphs.compile_ended(
+        cut.ticket,
+        CompileEnd::Interrupted,
+        &bench.opened.compiler,
+        0,
+    );
+    assert_eq!(bench.opened.graphs.failure(bench.opened.id), None);
+    // Another shape asked meanwhile finds no place, then goes back: the cut is not forgotten.
+    let mut other = settings();
+    other.limit_passes += 1;
+    bench.opened.graphs.apply_settings(other);
+    poster.refuse = Some(t3dd_module::codes::BACKGROUND_BUSY);
+    bench.post(&mut poster);
+    assert!(bench.opened.graphs.compiles(bench.opened.id));
+    bench.opened.graphs.apply_settings(settings());
+    poster.refuse = None;
+    bench.open(0);
+    bench.post(&mut poster);
+    assert!(poster.posted.is_empty(), "not started again");
+    let interrupted = crate::RenderGraphError::Refused {
+        code: crate::codes::COMPILE_INTERRUPTED,
+    };
+    assert_eq!(
+        bench.opened.graphs.failure(bench.opened.id),
+        Some(interrupted)
+    );
 }
 
 /// `late_taker_receives_every_live_shape` (R2.3 (e)): forms in place before any

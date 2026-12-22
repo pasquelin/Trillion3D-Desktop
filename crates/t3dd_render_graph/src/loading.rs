@@ -137,11 +137,16 @@ impl ShapeLedger {
     /// window open, once per output and window (render graph R2.4; spec 334, point 4), so that
     /// the output never holds the window for ever, nor compiles without end what panics.
     pub(crate) fn restarts(&mut self, slot: usize) -> bool {
-        if self.window.is_none() || self.restarted.contains(&slot) {
-            return false;
+        let restarts = self.would_restart(slot);
+        if restarts {
+            self.restarted.push(slot);
         }
-        self.restarted.push(slot);
-        true
+        restarts
+    }
+
+    /// `restarts`, nothing noted: what an interruption waits for before it is said to the owner.
+    pub(crate) fn would_restart(&self, slot: usize) -> bool {
+        self.window.is_some() && !self.restarted.contains(&slot)
     }
 
     /// Notes the window `window` read at the point of service: a new one forgets the outputs

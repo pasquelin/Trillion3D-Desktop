@@ -262,8 +262,8 @@ pub fn run(
                     kept.size = Some(asked);
                     match on {
                         SurfaceThread::Main => {
-                            // The notices waiting stay in their ring: presented at the return,
-                            // late.
+                            // The notices waiting stay in their ring, answered at the return:
+                            // presented late, or lost when their output was made again.
                             lent_while_waiting = shared.in_flight.waiting() > 0;
                             parts.loan.lend_for_resize(surface, asked);
                             parts.client.wake_loop();
@@ -1023,23 +1023,25 @@ pub(crate) fn present_one(
     let counters = &parts.shared.counters;
     #[cfg(test)]
     assert!(!parts.shared.take_panic(), "a panic asked by a test");
-    if !notice.shown {
+    let Some(drawn) = notice.shown else {
         OutputCounters::count(&counters.empty);
         return None;
-    }
+    };
     let Some(device) = parts.access.enter() else {
         counters.lose(LostReason::DeviceEnded);
         return None;
     };
-    let Some((output, _)) = parts.shared.output() else {
+    // Made again since (a resize, another format): the output there now has received nothing, and
+    // the one drawn into does not have the size of the surface.
+    if parts.shared.output().map(|(output, _)| output) != Some(drawn) {
         counters.lose(LostReason::Recreating);
         return None;
-    };
+    }
     present_output(
         surface,
         &device,
         notice.image,
-        output,
+        drawn,
         parts.acquire_bound(),
         counters,
     )

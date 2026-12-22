@@ -35,15 +35,15 @@ use crate::commands::status::{GpuState, module_device};
 use crate::encode::tests::{blocks_of, buffer, fill_word, kept_copy_word, words};
 use crate::encode::{ImageTape, NativeEncodeTask};
 use crate::image_gate::{
-    DeviceId, ImageAccess, ImageTapesOutcome, ImageTapesReport, ImageTapesSlot, LendTapesTask,
-    TakeBackTapesTask,
+    DeviceId, ImageAccess, ImageShortfall, ImageTapesOutcome, ImageTapesReport, ImageTapesSlot,
+    LendTapesTask, TakeBackTapesTask,
 };
 use crate::queue::QueueRole;
 use crate::retire::tests::{DEVICE_ENDED, EndLog, SYSTEM_ENDED, device, ends_noted_in};
 use crate::settings::watch::IMAGE_EXIT_WARN_MS_HIGHEST;
 use crate::submit::SubmitTask;
 use crate::tape::kept::KeptTape;
-use crate::{BufferId, DeviceObject};
+use crate::{BufferId, DeviceObject, SkipReason};
 
 /// Fixed (structure): the name of the module of the nodes of the images: the module `gpu`.
 const MODULE: ModuleName = MODULE_NAME;
@@ -836,20 +836,77 @@ fn an_image_with_a_command_on_an_object_gone_is_not_whole() -> Outcome {
     let image = images.graph(image_nodes(first_recorder(&slot, &given), &access, &slot))?;
     assert_eq!(images.run(image)?, RunOutcome::Done);
     assert_eq!(
-        (report.last(), report.ran_whole()),
-        (ImageTapesOutcome::TakenBack, false)
+        (report.last(), report.shortfall()),
+        (
+            ImageTapesOutcome::TakenBack,
+            Some(ImageShortfall::ObjectGone)
+        )
     );
     given
         .locked()
         .push(ImageTape::Recorded(fill_word(&device, kept, 7)));
     assert_eq!(images.run(image)?, RunOutcome::Done);
     assert_eq!(
-        (report.last(), report.ran_whole()),
-        (ImageTapesOutcome::TakenBack, true)
+        (report.last(), report.shortfall()),
+        (ImageTapesOutcome::TakenBack, None)
     );
     assert_eq!(words(&device, kept), [7]);
     images.scheduler.stop();
     Ok(())
+}
+
+/// What an image fell short by, with the code that says it: an object gone or a resource not
+/// resident yet before a command at fault, which may be at fault by it. Fault that turns it red: the
+/// command at fault said first (a form that is right blamed for a texture its owner replaced).
+#[test]
+fn an_image_falls_short_by_the_cause_of_its_skips() {
+    let short = |skips: &[crate::SkippedCommand]| {
+        let mut report = crate::EncodeReport::default();
+        for skip in skips {
+            report.count_skip(*skip);
+        }
+        ImageShortfall::of(&report)
+    };
+    let gone = (
+        SkipReason::StaleHandle,
+        GpuError::StaleHandle { object: "buffer" },
+    );
+    let waits = (SkipReason::NotResidentYet, GpuError::NotResidentYet);
+    let faulty = crate::faulty_command(crate::ARGUMENTS_OFF_THEIR_WORD);
+    assert_eq!(short(&[]), None);
+    assert_eq!(
+        short(&[waits]),
+        Some((
+            ImageShortfall::NotResidentYet,
+            Some(codes::NOT_RESIDENT_YET)
+        ))
+    );
+    assert_eq!(
+        short(&[waits, gone]),
+        Some((ImageShortfall::ObjectGone, Some(codes::STALE_HANDLE)))
+    );
+    for skips in [[faulty, gone], [gone, faulty]] {
+        assert_eq!(
+            short(&skips),
+            Some((ImageShortfall::ObjectGone, Some(codes::STALE_HANDLE)))
+        );
+    }
+    assert_eq!(
+        short(&[faulty]),
+        Some((ImageShortfall::Faulty, Some(faulty.1.code())))
+    );
+    let blocked = (
+        SkipReason::PathBlocked,
+        GpuError::PathBlocked {
+            capability: "test",
+            reason: "test",
+        },
+    );
+    assert_eq!(
+        short(&[blocked, faulty]),
+        Some((ImageShortfall::Faulty, None)),
+        "its code is not known"
+    );
 }
 
 /// Fixed (test): the images counted.
