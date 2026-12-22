@@ -534,11 +534,12 @@ impl SceneModel {
         self.cases.release_through(done);
         self.meshes.release_through(done);
         let mut served = Served::default();
+        let before = self.room();
         let settled = self.grow(&mut served, may_grow);
         served.placed = self.place_waiting();
         // Refused by the budget or on its way to the card, nothing is asked again until some room is
         // there (R2.14 (c), (e)): all of it, or what an earlier growth left.
-        if self.slots_lost > 0 && (settled || served.grown.is_some()) {
+        if self.slots_lost > 0 && (settled || self.room() != before) {
             self.slots_lost = 0;
             served.republish = true;
         }

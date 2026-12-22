@@ -8,6 +8,9 @@ const APART_LEAST: NanoDuration = NanoDuration::from_millis(100);
 /// Fixed (structure): the longest wait: what another module gave back is seen within a few seconds.
 const APART_MOST: NanoDuration = NanoDuration::from_millis(4_000);
 
+/// Fixed (math): each wait lasts twice the one before.
+const APART_GROWTH: u64 = 2;
+
 /// The wait before something refused is asked again, twice as long each time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Retry {
@@ -21,7 +24,7 @@ impl Retry {
         self.apart = NanoDuration(
             self.apart
                 .0
-                .saturating_mul(2)
+                .saturating_mul(APART_GROWTH)
                 .clamp(APART_LEAST.0, APART_MOST.0),
         );
         self.due = now.saturating_add(self.apart);
@@ -37,9 +40,8 @@ impl Retry {
         now >= self.due
     }
 
-    /// Whether as long as the last wait went by since, nothing refused: the next refusal is a first
-    /// one.
+    /// Whether the longest wait went by since, however slow the images: a refusal now is a first one.
     pub fn is_over(&self, now: Nanos) -> bool {
-        now >= self.due.saturating_add(self.apart)
+        now >= self.due.saturating_add(APART_MOST)
     }
 }

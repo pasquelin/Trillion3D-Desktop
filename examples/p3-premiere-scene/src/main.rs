@@ -416,7 +416,7 @@ enum Capture {
     Awaited,
     /// The command that writes it runs: the source of its call, to which its answer comes apart,
     /// never among those of the clients of `link`.
-    Writing(LocalSource),
+    Writing(Box<LocalSource>),
 }
 
 /// Asks the service of the module when an answer comes to its source.
@@ -613,7 +613,7 @@ impl Running {
             (AuthorKind::Person, 0),
             Box::new(AnswerCame(self.opener.service_requester())),
         ) {
-            Ok(source) => source,
+            Ok(source) => Box::new(source),
             Err(error) => {
                 t3dd_journal::journal!(
                     warn,
@@ -635,7 +635,7 @@ impl Running {
 
     /// Reads the answers come to `source`: nothing is left to wait for once the file is written, or
     /// refused.
-    fn answered(&self, mut source: LocalSource) -> Option<Capture> {
+    fn answered(&self, mut source: Box<LocalSource>) -> Option<Capture> {
         while let Some(envelope) = source.next_answer(&self.commands) {
             if envelope.status != Status::Pending {
                 self.say_image(&envelope);

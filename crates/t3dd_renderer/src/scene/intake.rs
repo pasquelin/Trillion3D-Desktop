@@ -25,7 +25,7 @@ use t3dd_module::ServiceRequester;
 use t3dd_render_graph::{ImageEnd, ImageLoss, OutputExtent, OutputOutcome};
 
 use crate::scene::at;
-use crate::scene::card::CardScene;
+use crate::scene::card::{CardScene, bytes_of};
 use crate::scene::lent::Lent;
 use crate::scene::lot::{ImageLot, SceneLink};
 use crate::scene::meshes::MeshWork;
@@ -373,14 +373,19 @@ impl DeviceScene {
             .serve(least, self.headroom_permille, &mut |_| !refused);
         served.over_budget = served.model.over_budget || repair.over_budget;
         self.region_bytes = device.upload_ring().region_bytes();
-        served.republish = served.model.republish
-            || repair.republish
-            || self.room.is_ring_repaired(self.region_bytes, now);
-        served.due = card.due().into_iter().chain(self.room.ring_due()).min();
+        served.republish = served.model.republish || repair.republish;
         self.left_out |= link.take_missed();
         if model.capacity() > 0 {
             served.republish |= core::mem::take(&mut self.left_out);
         }
+        // One publication repairs every loss.
+        if served.republish {
+            self.room.forget_ring();
+        } else {
+            let whole = u64::from(model.instances()) * bytes_of::<TransformRecord>();
+            served.republish = self.room.is_ring_repaired(self.region_bytes, whole, now);
+        }
+        served.due = card.due().into_iter().chain(self.room.ring_due()).min();
         let records = self.room.records();
         let units = records.div_ceil(self.upload_unit) + PARTIAL_UNITS;
         let moves = at(model.room().slots).saturating_add(at(self.waiting_capacity));

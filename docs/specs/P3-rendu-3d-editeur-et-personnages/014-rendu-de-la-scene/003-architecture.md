@@ -750,6 +750,7 @@ chemin. Une mémoire de la carte écrite directement par le processeur existe qu
     lot dépasse le tampon déclaré garde l'image d'avant ; sa contribution se redonne.
 20. **Une image qui n'a pas pu lire la scène** (tenue par un autre travail) le note. La scène demande alors
     une publication complète. Un pas refusé par l'anneau d'envoi fait la même demande : dès que
-    l'anneau a grandi, sinon de plus en plus tard.
+    l'anneau a grandi. Si une publication complète tient déjà dans l'anneau, elle se redemande de plus en plus
+    tard. Sinon, rien ne se redemande (R2.14 (e)).
 21. **La numérotation des changements vient du modèle.** Un maillage construit pendant une image change cette
     numérotation : l'image suivante le porte.
