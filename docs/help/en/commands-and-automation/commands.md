@@ -123,6 +123,12 @@ undo stopped, and each document that still holds steps of the batch, with the ol
 (`document 1v1 down to step 4`). Undo those steps with `history.undo`, one at a time, until that step
 is undone; `history.list` shows what is applied. A document that is not named was put back.
 
+An `atomic` batch may hold more steps than `history.max_steps`: the history keeps them all until the
+batch ends, so that a failure can undo every one. Then the oldest steps leave, and the topic
+`history.trimmed` says so. The memory stays bounded: when the steps of the batch alone hold more than
+`history.max_bytes` in one document, the batch fails (`command.limit_exceeded`) and is put back. Raise
+that setting, or cut the batch into smaller ones.
+
 An edit that may take several steps of the engine is refused the same way, in every batch, before
 it changes anything; an `atomic` batch that holds one is refused before its first step. Call it
 alone: it then goes on over several steps, and each step keeps its time budget. A short edit stays
