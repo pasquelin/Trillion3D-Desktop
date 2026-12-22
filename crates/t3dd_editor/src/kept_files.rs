@@ -42,7 +42,8 @@ pub(crate) enum Locking {
 /// empty one. On a disk that keeps no lock (a network share without its service of locks),
 /// written anyway, the file beside it without its lock ([`NoLockKept::WrittenUnlocked`]): such a
 /// file has one writer, this editor (a file of the preferences, a rescue copy of its session).
-/// **The one writing** of a file of one writer; how it went, or why it is not written.
+/// **The one writing** of a file of one writer; how it went, or why it is not written, which its
+/// caller tells with `path`.
 pub(crate) fn write_alone(path: &Path, bytes: &[u8], durable: bool) -> Result<Locking, String> {
     write_alone_by(path, bytes, durable, |files| files)
 }
@@ -72,7 +73,7 @@ pub(crate) fn write_alone_by<D: StorageBackend>(
             Locking::Held
         }
     })
-    .map_err(|error| format!("{}: {error}", path.display()))
+    .map_err(|error| error.to_string())
 }
 
 /// What came of a file given to the thread: what it is, where, and whether it is written; none when
@@ -165,7 +166,8 @@ impl KeptFiles {
             if let Some(end) = writer.ended(Some(written))
                 && let Some(Err(why)) = &end.written
             {
-                t3dd_base::say_error!("t3dd-editor: {} not kept: {why}", end.what);
+                let (what, path) = (end.what, end.path.display());
+                t3dd_base::say_error!("t3dd-editor: {what} not kept in {path}: {why}");
             }
         }
         if writer

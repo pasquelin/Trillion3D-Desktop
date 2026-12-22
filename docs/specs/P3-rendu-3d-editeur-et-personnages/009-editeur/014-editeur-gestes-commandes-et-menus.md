@@ -219,7 +219,7 @@ L'essai `open_by_name_scrolls_to_the_line_and_focuses_it` (`config.rs`) : la fen
   - Deux récents du même nom se distinguent par le dossier qui les contient.
   - Le dossier est rendu absolu (`std::path::absolute`, qui ne lit aucun disque) avant d'être gardé, dans les récents comme dans `editor.project.path`.
   - Baisser `editor.recent_projects_most` coupe aussitôt ce que le menu montre et ce que le fichier garde (`Session::recent_projects_shown`) ; ce qui est gardé l'est au prochain projet ouvert.
-  - Le fichier des récents s'écrit hors de l'image, sur un fil à lui (`recent-projects-writer`, il s'ajoute aux fils du §5), dès que la liste change ; à la fermeture, ce fil écrit le dernier état et il est attendu.
+  - Le fichier des récents s'écrit hors de l'image, sur le fil des préférences (`preferences-writer`, il s'ajoute aux fils du §5), dès que la liste change ; à la fermeture, ce fil écrit le dernier état et il est attendu.
   - Un dossier qui tient un signe de contrôle (un saut de ligne) n'est pas gardé dans le fichier ; une ligne vide ou mauvaise est sautée sans jeter tout le fichier.
   - Tout fichier des préférences (la disposition, les raccourcis, les récents) s'écrit par l'écriture sûre unique de l'éditeur :
     - Cette écriture est `kept_files::write_whole`. Elle emploie `scene_file::write_on`, comme les scènes, donc `replace_file_without_copy` du moteur.
@@ -228,6 +228,7 @@ L'essai `open_by_name_scrolls_to_the_line_and_focuses_it` (`config.rs`) : la fen
     - Un dossier qui manque est créé par cette écriture, jamais avant elle. Il est synchronisé seulement si `editor.preferences.durable` est allumé.
     - Le dossier des copies de secours suit la même règle, mais une copie est toujours synchronisée : un dossier de copies neuf l'est donc toujours.
     - Une fermeture coupée ne laisse jamais un demi-fichier. Synchronisé, un fichier n'est jamais laissé vide par une coupure de courant (issue #3).
+    - Un fichier refusé par le disque se dit avec son chemin, une seule fois, puis sa cause (essai `each_file_given_is_written_or_told_at_the_close`).
     - Essais `a_file_of_the_preferences_is_synced_before_it_replaces_the_old_one`, `the_preferences_are_synced_as_their_setting_says` et `a_new_folder_of_the_preferences_is_made_by_the_safe_writing`.
   - **Choix du mainteneur (2026-12-21) :** sur un disque sans verrou (un partage réseau sans service de verrou, par exemple), les préférences s'écrivent quand même : fichier voisin, synchronisé, renommé par-dessus, dossier synchronisé, sans le verrou. Elles ne se perdent jamais. L'app de référence enregistre aussi sa configuration sur ces disques (issue #63).
   - Réalisation : les préférences passent `NoLockKept::WrittenUnlocked` à l'écriture sûre (`kept_files::write_alone`, l'écriture d'un fichier à un seul auteur) ; les scènes passent `NoLockKept::Refused` et gardent leur refus. Les copies de secours suivent les préférences (issue #70, choix écrit dans `018-editeur-calibreur-et-document-de-scene.md`, point 3 de la copie de secours). L'écriture dit si le fichier voisin s'est écrit sans verrou (`WrittenFiles::unlocked`). Le moteur reconnaît un disque sans verrou à la réponse du système (`t3dd_base::keeps_no_lock`, `StorageError::keeps_no_lock`), jamais à un autre échec (essai `a_file_of_the_preferences_is_written_on_a_disk_without_locks`).
