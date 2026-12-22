@@ -3778,7 +3778,7 @@ mod tests {
     /// worker leaves without passing the time on → the loop sleeps past the nearer deadline.
     #[test]
     fn the_last_worker_of_service_passes_the_time_to_the_loop() -> Result<(), TaskError> {
-        let (scheduler, _) = one_worker_of_service_on(
+        let (scheduler, place) = one_worker_of_service_on(
             SchedulerConfig::for_tests(0, 0),
             Box::new(crate::test_support::WithoutTimekeeper),
         );
@@ -3791,7 +3791,7 @@ mod tests {
         let far = shared.clock.now().0 + t3dd_base::NS_PER_SECOND * 3_600;
         pose(far);
         assert!(until(|| shared.sleep.has_keeper()), "nobody keeps the time");
-        // The count alone, the worker not told: it sleeps on, as one told that did not wake yet.
+        // The count alone, the worker not asked to leave yet: it keeps the time a while longer.
         shared.tunables.wanted[Family::Service.rank()].store(0, Ordering::Release);
         let wakes = Arc::new(crate::participant::loop_player::tests::Wakes::default());
         let waker = std::task::Waker::from(Arc::clone(&wakes));
@@ -3804,6 +3804,9 @@ mod tests {
         );
         let _asleep = player.falls_asleep(None).ok_or(TaskError::Stopping)?;
         pose(far - 1);
+        assert_eq!(wakes.taken(), 0, "the keeper is told, not the loop");
+        assert!(shared.slots[place].state.ask_to_leave());
+        crate::participant::unpark_participant(shared, place);
         assert!(
             until(|| wakes.taken() > 0),
             "the nearer deadline left to nobody"

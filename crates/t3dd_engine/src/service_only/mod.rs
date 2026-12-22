@@ -159,7 +159,7 @@ impl LoopWaker {
 /// The waker of the player of the loop: a task of the service another thread posts, or a timer it
 /// arms, while the service has no worker, or its last worker gone, unparks the loop, no mark
 /// raised, so that the loop runs no lot and counts no sleep: it decides its sleep again, and plays.
-struct PlayerWaker(Arc<LoopWaker>);
+pub(crate) struct PlayerWaker(pub(crate) Arc<LoopWaker>);
 
 impl Wake for PlayerWaker {
     fn wake(self: Arc<Self>) {
@@ -336,8 +336,7 @@ struct ServicePlayer {
 
 impl ServicePlayer {
     /// The player on `scheduler` of a run of the loop `waker` wakes, not attached yet.
-    fn new(scheduler: &Scheduler, waker: &Arc<LoopWaker>) -> Self {
-        let waker = Waker::from(Arc::new(PlayerWaker(Arc::clone(waker))));
+    fn new(scheduler: &Scheduler, waker: Waker) -> Self {
         Self {
             player: LoopPlayer::new(scheduler, PLAYER_NAME, Family::Service, waker),
             refusal_told: false,
@@ -498,6 +497,8 @@ pub struct ServiceOnlyLoop {
     pub(crate) stopped_by: Option<crate::ExitCause>,
     pub(crate) clock: MonotonicClock,
     pub(crate) waker: Arc<LoopWaker>,
+    /// What wakes the loop for its player (`PlayerWaker`), made once: a run allocates none.
+    pub(crate) player_waker: Waker,
     pub(crate) upkeep: crate::tasks::upkeep::SchedulerUpkeep,
     /// The panics of the workers this loop read, at each lot.
     pub(crate) panics: crate::tasks::upkeep::WorkerPanicWatch,
@@ -978,7 +979,7 @@ impl ServiceOnlyLoop {
         // The sorter sorts here from now on: an emitter of the lots of this thread wakes
         // nothing, one of another thread wakes the loop.
         self.commands.sort_on_this_thread();
-        let mut player = ServicePlayer::new(&self.scheduler, &self.waker);
+        let mut player = ServicePlayer::new(&self.scheduler, self.player_waker.clone());
         loop {
             self.lot();
             // A stop asked is taken first: what ended the loop decides the code of the host.

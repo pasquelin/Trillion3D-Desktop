@@ -10406,7 +10406,7 @@ mod tests {
             assert!(turn(&mut conductor, &scheduler, now).is_ok(), "the turn");
             false
         });
-        scheduler.release_graph_slot(slot)?;
+        // The slot goes with the scheduler: released here, its graph may find the list full.
         conductor.close(&scheduler, &mut NoServices)?;
         Ok(all)
     }
