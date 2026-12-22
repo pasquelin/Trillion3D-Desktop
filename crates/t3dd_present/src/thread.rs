@@ -351,6 +351,7 @@ pub fn run(
                     OutputCounters::count(&shared.counters.loan_delayed);
                 }
                 shared.in_flight.notice_handled(presented);
+                shared.wake_held_stage();
             }
             lent_while_waiting = false;
             // While it presents, the displays are read again only where no notice of the

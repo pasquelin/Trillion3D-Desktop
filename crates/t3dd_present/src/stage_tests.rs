@@ -2710,8 +2710,8 @@ fn the_mode_follows_the_setting_and_is_said() {
     assert_eq!(status.mode_reason.as_deref(), Some("chosen"));
 }
 
-/// `present.status` says the images in flight asked and kept, and why: `auto` keeps one until its
-/// rule; `two`, written as the session writes it and told to the module, keeps two on a device
+/// `present.status` says the images in flight asked and kept, and why: `auto` keeps one while the
+/// work holds; `two`, written as the session writes it and told to the module, keeps two on a device
 /// whose rings hold three once the surface is made again with the images of the layer it asks,
 /// and one on a device reserved for two, held under `gpu.images_in_flight_capacity`, as the module
 /// read it from the device. Fault seen
@@ -2741,10 +2741,16 @@ fn the_images_in_flight_are_said_and_held_under_the_device() {
                 status.in_flight_reason,
             )
         };
-        assert_eq!(
-            in_flight(&bench),
-            ("auto".to_owned(), 1, "auto_one_until_the_rule".to_owned()),
-            "{capacity:?}"
+        // One, once nothing is late: a machine under load may have missed refreshes first.
+        bench.change_setting(
+            crate::settings::PresentInFlightSettings::AUTO_LOST_REFRESHES_NAME,
+            SettingValue::Unsigned(1_000),
+        );
+        let one = ("auto".to_owned(), 1, "auto_one_the_work_holds".to_owned());
+        assert!(
+            bench.until(|bench| in_flight(bench) == one),
+            "{capacity:?}: {:?}",
+            in_flight(&bench)
         );
         bench.change_setting(
             PresentBaseSettings::IMAGES_IN_FLIGHT_NAME,

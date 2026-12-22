@@ -45,7 +45,8 @@ use crate::graph::{GraphDesk, GraphFacts, Opening, OutputGraph, output_name};
 use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::restart::{AfterFailure, RestartBook};
 use crate::settings::{
-    LayerImagesChoice, PresentBaseSettings, PresentFinalSettings, PresentOutputSettings,
+    LayerImagesChoice, PresentBaseSettings, PresentFinalSettings, PresentInFlightSettings,
+    PresentOutputSettings,
 };
 use crate::stage::{OutputShared, OutputState, PresentStage};
 use crate::thread::{PresentThreadParts, ThreadEnd, run};
@@ -76,6 +77,7 @@ pub(crate) const SETTING_SETS: &[&SettingSetDecl] = &[
     PresentBaseSettings::DECL,
     PresentOutputSettings::DECL,
     PresentFinalSettings::DECL,
+    PresentInFlightSettings::DECL,
 ];
 
 /// The module `present`, which the generated list of a game names.
@@ -111,6 +113,8 @@ impl ModuleDefinition for PresentModule {
             context.settings_or_default(PresentOutputSettings::DECL);
         let final_pass: PresentFinalSettings =
             context.settings_or_default(PresentFinalSettings::DECL);
+        let in_flight: PresentInFlightSettings =
+            context.settings_or_default(PresentInFlightSettings::DECL);
         let name = t3dd_collections::intern(OUTPUT_NAME).map_err(|error| refused(error.code()))?;
         // The line and the cases of the loans outlive a life: the first life makes them.
         let handoff = context
@@ -124,6 +128,7 @@ impl ModuleDefinition for PresentModule {
         let restarted = context.emitter(commands::OUTPUT_RESTARTED.name)?;
         let hdr_changed = context.emitter(commands::HDR_CHANGED.name)?;
         let mode_changed = context.emitter(commands::MODE_CHANGED.name)?;
+        let in_flight_changed = context.emitter(commands::IN_FLIGHT_CHANGED.name)?;
         let opener = context.opener().clone();
         let commands = context.shared_commands();
         let shared = Arc::new(PresentShared::new(opener.service_requester(), handoff));
@@ -134,12 +139,14 @@ impl ModuleDefinition for PresentModule {
             base,
             output,
             final_pass,
+            in_flight,
             account,
             name,
             failed,
             restarted,
             hdr_changed,
             mode_changed,
+            in_flight_changed,
             commands,
             outputs: Vec::new(),
             device: None,
@@ -300,6 +307,8 @@ struct Output {
     /// What its period was last posed with by `Life::pose_periods`; `None` until then, or once
     /// its shared state is made anew: no stage is posed for it before.
     period_with: Option<PeriodKey>,
+    /// The images in flight and their reason as last looked at, for `present.in_flight_changed`.
+    in_flight_said: Option<(u32, crate::settings::InFlightReason)>,
 }
 
 /// What the period of an output is posed from: the cadence of fallback
@@ -365,12 +374,15 @@ struct Life {
     output: PresentOutputSettings,
     /// What the final pass of each output reads (`present.final.*`).
     final_pass: PresentFinalSettings,
+    /// When `auto` changes the images in flight (`present.in_flight.*`).
+    in_flight: PresentInFlightSettings,
     account: MemoryAccount,
     name: NameId,
     failed: TopicEmitter,
     restarted: TopicEmitter,
     hdr_changed: TopicEmitter,
     mode_changed: TopicEmitter,
+    in_flight_changed: TopicEmitter,
     /// The registry of the commands, through which the module poses `present.output.run` after a
     /// failure: off the image, at its point of service.
     commands: Arc<t3dd_command::Registry>,
@@ -515,6 +527,7 @@ impl RunningModule for Running {
     ) {
         if let Some(base) = value_as::<PresentBaseSettings>(values) {
             let fallback_before = self.life.fallback_hz();
+            let in_flight_changed = self.life.base.images_in_flight != base.images_in_flight;
             self.life.base = base.clone();
             // The surfaces made from now on take the images of the layer of the images in flight
             // applied, by the value of `present.layer_images` that waits if one does; changed,
@@ -522,8 +535,9 @@ impl RunningModule for Running {
             // the class of `present.thread_class` that waits if one does, else the one that runs.
             let layer_changed = self.life.pose_layer_images();
             let class_changed = self.life.pose_thread_class();
-            // The periods of the outputs posed again at the next point of service.
-            if self.life.fallback_hz() != fallback_before {
+            // The periods of the outputs posed again at the next point of service, and the change
+            // of the images in flight said there.
+            if self.life.fallback_hz() != fallback_before || in_flight_changed {
                 self.life.opener.request_service();
             }
             // Taken while the outputs run: each read at its next use, an image due or a turn of
@@ -541,6 +555,11 @@ impl RunningModule for Running {
             self.life.final_pass = final_pass.clone();
             for output in &self.life.outputs {
                 output.shared.apply_final(final_pass);
+            }
+        } else if let Some(in_flight) = value_as::<PresentInFlightSettings>(values) {
+            self.life.in_flight = in_flight.clone();
+            for output in &self.life.outputs {
+                output.shared.apply_in_flight(in_flight);
             }
         }
     }
@@ -609,12 +628,12 @@ impl RunningModule for Running {
 
 impl Life {
     /// The images of the layer the surfaces are made with: by the value of `present.layer_images`
-    /// that waits for them if one does, else by the one that runs, for the images in flight
-    /// applied.
+    /// that waits for them if one does, else by the one that runs, for the most images in flight
+    /// the choice applied gives: a switch of `auto` never makes a surface again.
     fn layer_images(&self) -> u32 {
         self.layer_waiting
             .map_or(self.base.layer_images, |wait| wait.choice)
-            .images(self.base.images_in_flight.images())
+            .images(self.base.images_in_flight.most_images())
     }
 
     /// Poses the images of the layer of the surfaces made from now on, and whether a value
@@ -1107,6 +1126,7 @@ impl Life {
                     stopping: None,
                     restart_posed: false,
                     period_with: None,
+                    in_flight_said: None,
                 });
             }
         }
@@ -1286,6 +1306,9 @@ impl Life {
                 }
             }
         };
+        output
+            .shared
+            .set_conductor(board.image_requests().wake_handle());
         match board.add_stage(request) {
             Ok(lease) => {
                 output.lease = Some(lease);
@@ -1402,7 +1425,23 @@ impl Life {
     }
 
     /// Publishes the outputs for the commands.
-    fn publish(&self, graphs: &RenderGraphs) {
+    fn publish(&mut self, graphs: &RenderGraphs) {
+        for output in &mut self.outputs {
+            // The first look says nothing: no change is known before it.
+            let now = output.shared.in_flight_effective();
+            if output
+                .in_flight_said
+                .replace(now)
+                .is_some_and(|said| said != now)
+            {
+                let (images, reason) = now;
+                self.in_flight_changed.emit(event_words(
+                    output.window,
+                    u64::from(images),
+                    u64::from(reason.byte()),
+                ));
+            }
+        }
         let mut records = self.shared.outputs();
         // The followers are asked when the outputs are not those they read last time: one added,
         // made anew or let go, its graph opened again, where they deposit their passes, or its
@@ -1418,6 +1457,7 @@ impl Life {
             // An output made anew takes the settings of the final pass here; one that holds them
             // already changes nothing and asks nothing.
             output.shared.apply_final(&self.final_pass);
+            output.shared.apply_in_flight(&self.in_flight);
         }
         records.clear();
         records.extend(self.outputs.iter().map(|output| OutputRecord {
@@ -1797,6 +1837,7 @@ mod tests {
             stopping: None,
             restart_posed: false,
             period_with: None,
+            in_flight_said: None,
         }
     }
 

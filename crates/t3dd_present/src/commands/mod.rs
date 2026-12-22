@@ -222,6 +222,15 @@ mod set {
     /// carried by the surface); `present.status` says both by name.
     #[event_topic(name = "present.mode_changed")]
     pub(crate) type ModeChanged;
+
+    /// The images an output keeps in flight changed.
+    ///
+    /// Its words: the window, then the images in flight now, then their reason by its number (0
+    /// chosen, 1 `auto` with one image, the work holds in a refresh, 2 `auto` with two, refreshes
+    /// were missed, 3 `auto` with two, the work is long, 4 held under the images of the layer, 5
+    /// held under the capacity of the device); `present.status` says it by name.
+    #[event_topic(name = "present.in_flight_changed")]
+    pub(crate) type InFlightChanged;
 }
 
 /// The public names of the commands `present.*`, written in clear: besides their declarations, the

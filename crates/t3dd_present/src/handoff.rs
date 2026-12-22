@@ -424,7 +424,7 @@ impl Handoff {
             service: Mutex::new(None),
             layer_images: AtomicU32::new(
                 crate::settings::LayerImagesChoice::default()
-                    .images(crate::settings::InFlightChoice::default().images()),
+                    .images(crate::settings::InFlightChoice::default().most_images()),
             ),
             layer_awaited: AtomicBool::new(false),
             thread_class: AtomicU16::new(crate::settings::class_rank(
