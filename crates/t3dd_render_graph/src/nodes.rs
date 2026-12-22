@@ -955,7 +955,9 @@ impl OutputImage {
             );
             self.lose(ImageLoss::NoReserve)
         };
-        if device.claim_image_cases(region).is_err() {
+        // The region held before anything is recorded, whatever the form takes from it: recorded in a
+        // region not open, every command that takes from it would be skipped, and the image shown black.
+        if device.claim_image_cases(region).is_err() || !device.hold_image_region(region) {
             return unclaim();
         }
         self.region.store(region, Ordering::Release);
