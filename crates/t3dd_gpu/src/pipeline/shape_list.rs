@@ -17,10 +17,10 @@ pub const SHAPE_PIPELINES_DEPOT: &str = "render.shape_pipelines";
 /// Fixed (format): the bits of the number of an owner, under its head.
 const OWNER_NUMBER_BITS: u32 = 56;
 
-/// The module an owner of pipelines comes from: the eight bits of head of its key, so that the
-/// owners of two modules (shapes, assets, outputs) never meet in `shader`. The one table of the
-/// heads: a module that owns pipelines adds its line here, and the compiler refuses two lines of
-/// the same value.
+/// Fixed (format): the module an owner of pipelines comes from: the eight bits of head of its key,
+/// so that the owners of two modules (shapes, assets, outputs) never meet in `shader`. The one
+/// table of the heads: a module that owns pipelines adds its line here, and the compiler refuses
+/// two lines of the same value.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
 pub enum OwnerHead {
