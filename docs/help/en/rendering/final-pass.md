@@ -75,7 +75,7 @@ The event `screen_pass.unavailable` says once each format the pass will not draw
 | `screen_pass.not_ready` | the output has no surface yet, or the pipeline is being made | wait to be asked by `follow` |
 | `screen_pass.shader_absent` | the loading ended and no package of shaders holds the pass | prepare the shaders of the project |
 | `screen_pass.pipeline_refused` | the package or the card refused the pipeline; the cause follows the code | read `screen_pass.status` |
-| `screen_pass.format_unserved` | the output has a format the pass does not write | read `present.path.list` |
+| `screen_pass.format_unserved` | the output has a format the pass does not write | read the formats it writes in `screen_pass.status` |
 | `screen_pass.profile_blocked` | a profile of a high range, closed for now | use the standard range |
 | `screen_pass.color_space_unserved` | the source is not in linear light, or its space is one a project named | give a linear space of the engine |
 

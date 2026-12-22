@@ -85,34 +85,32 @@ pub(crate) fn written(
         neutral_curve(linear)
     };
     let light = toned.map(|part| part * push.paper_white);
-    let (signal, steps) = match profile {
-        FinalProfile::Sdr => (
-            light.map(|part| TransferCurve::Srgb.encode(part)),
-            Some(STEPS_8_BITS),
-        ),
-        FinalProfile::ExtendedLinear => (light, None),
+    // The light the curve encodes, 1 its white or its peak.
+    let (light, curve, steps) = match profile {
+        FinalProfile::ExtendedLinear => return light,
+        FinalProfile::Sdr => (light, TransferCurve::Srgb, STEPS_8_BITS),
         FinalProfile::Hdr10Pq => (
-            wide(light).map(|part| TransferCurve::Pq.encode(part / PQ_PEAK)),
-            Some(STEPS_10_BITS),
+            wide(light).map(|part| part / PQ_PEAK),
+            TransferCurve::Pq,
+            STEPS_10_BITS,
         ),
-        FinalProfile::Hlg => (
-            wide(light).map(|part| TransferCurve::Hlg.encode(part)),
-            Some(STEPS_10_BITS),
-        ),
+        FinalProfile::Hlg => (wide(light), TransferCurve::Hlg, STEPS_10_BITS),
     };
-    match steps {
-        Some(steps) if push.flags & FLAG_DITHER != 0 => {
-            let shift = (pattern(pixel) - 0.5) / steps;
-            signal.map(|part| {
-                if part > 0.0 && part < 1.0 {
-                    part + shift
-                } else {
-                    part
-                }
-            })
+    let shift = if push.flags & FLAG_DITHER == 0 {
+        0.0
+    } else {
+        (pattern(pixel) - 0.5) / steps
+    };
+    light.map(|part| {
+        let signal = curve.encode(part);
+        // Exact black and exact white stay, told by the light: the signal of white comes a rounding
+        // under 1.
+        if part > 0.0 && part < 1.0 {
+            signal + shift
+        } else {
+            signal
         }
-        _ => signal,
-    }
+    })
 }
 
 /// `color`, linear sRGB, on the primaries of Rec. 2020.

@@ -10,9 +10,10 @@ use t3dd_gpu::{BindIndex, BufferId, GpuDevice, ImageTapesSlot, TextureId};
 use t3dd_tasks::ExclusiveOutcome;
 
 use crate::bind::{CardObject, bind};
-use crate::compile::{CompileInput, CutsMode, OrderMode, compile};
+use crate::compile::{CompileInput, CompiledRenderGraph, CutsMode, OrderMode, compile};
 use crate::compile_work::{CompileEnd, CompileWork};
 use crate::declare::PassSet;
+use crate::error::RenderGraphError;
 use crate::graphs::{RenderOutputId, device_footprints, open_upload_regions};
 use crate::image::PlanSwitches;
 use crate::nodes::{OutputImage, OutputImageParts};
@@ -73,9 +74,18 @@ impl GraphFaults {
     }
 }
 
-/// What the forms of these images are compiled with on `device`, at `extent`: one image in flight.
-pub fn input_by_hand(device: &GpuDevice, extent: [u32; t3dd_gpu::EXTENT_AXES]) -> CompileInput {
-    CompileInput {
+/// The form of the contributions `sets` on `device`, at `extent`, one image in flight: none holds a
+/// transient of the graph.
+///
+/// # Errors
+///
+/// Those of the compilation.
+pub fn compile_by_hand(
+    device: &GpuDevice,
+    sets: &[PassSet],
+    extent: [u32; t3dd_gpu::EXTENT_AXES],
+) -> Result<CompiledRenderGraph, RenderGraphError> {
+    let input = CompileInput {
         api: device.capabilities().profile().column,
         order: OrderMode::Declared,
         cuts: CutsMode::Precise,
@@ -90,7 +100,14 @@ pub fn input_by_hand(device: &GpuDevice, extent: [u32; t3dd_gpu::EXTENT_AXES]) -
         limit_resources: LIMIT,
         max_units: 1,
         block_align: BLOCK_ALIGN,
-    }
+    };
+    let account = t3dd_alloc::declare_account("render_graph.by_hand")
+        .unwrap_or_else(|error| panic!("the account: {error:?}"));
+    let footprints = device_footprints(account)?;
+    let access = device
+        .image_access()
+        .unwrap_or_else(|error| panic!("the gate: {error}"));
+    compile(sets, &input, &*footprints(&access))
 }
 
 /// The image of the contribution `set` on `device`, at `extent`, one in flight, and how each of its
@@ -110,16 +127,8 @@ pub fn image_by_hand(
     let access = device
         .image_access()
         .unwrap_or_else(|error| panic!("the gate: {error}"));
-    let account = t3dd_alloc::declare_account("render_graph.by_hand")
-        .unwrap_or_else(|error| panic!("the account: {error:?}"));
-    let footprints = device_footprints(account)
-        .unwrap_or_else(|error| panic!("the source of the footprints: {error}"));
-    let form = compile(
-        &[set],
-        &input_by_hand(device, extent),
-        &*footprints(&access),
-    )
-    .unwrap_or_else(|error| panic!("the form: {error}"));
+    let form =
+        compile_by_hand(device, &[set], extent).unwrap_or_else(|error| panic!("the form: {error}"));
     let cases: Vec<Vec<CardObject>> = objects.iter().map(|object| vec![*object]).collect();
     let bound = bind(&form, &cases).unwrap_or_else(|error| panic!("the form bound: {error}"));
     let outcome = OutputOutcome::new(LOST_IMAGES);

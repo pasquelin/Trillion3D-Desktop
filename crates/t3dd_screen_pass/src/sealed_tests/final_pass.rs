@@ -118,7 +118,7 @@ fn every_transfer_matches_the_curves_of_the_engine() {
 /// `a_slow_gradient_shows_no_band`: a gradient of five steps over 1 024 pixels: the mean of each block
 /// follows the exact value to a quarter of a step, where a gradient cut into steps misses it by a half;
 /// two images are the same to the bit; exact black and exact white stay. Faults to be seen: the dither
-/// taken out; the pattern moved by the number of the image.
+/// taken out; the pattern moved by the number of the image; white told by its signal, not its light.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn a_slow_gradient_shows_no_band() {
@@ -156,7 +156,8 @@ fn a_slow_gradient_shows_no_band() {
         card.drawn(output, push, &gradient, size) == bytes,
         "a still view stays still"
     );
-    let ends = Picture::of(size, |[x, _]| [(x % 2) as f32; AXES]);
+    // White where the pattern is lowest, the first pixel: a signal a rounding under 1 would move there.
+    let ends = Picture::of(size, |[x, _]| [((x + 1) % 2) as f32; AXES]);
     let seen = colors_of_bgra8(&card.drawn(output, push, &ends, size));
     assert!(seen == ends.colors, "exact black and exact white");
 }

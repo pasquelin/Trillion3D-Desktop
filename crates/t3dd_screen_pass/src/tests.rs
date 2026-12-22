@@ -19,11 +19,10 @@ use t3dd_present::test_support::set_final;
 use t3dd_present::{
     DRAWN_OUTPUT, FinalProfile, OutputCounters, OutputShared, SDR_FORMATS, ToneCurve,
 };
-use t3dd_render_graph::test_support::{CURRENT, image_by_hand, input_by_hand, play_by_hand};
+use t3dd_render_graph::test_support::{CURRENT, compile_by_hand, image_by_hand, play_by_hand};
 use t3dd_render_graph::{
-    CardObject, ContributionId, Footprint, FootprintSource, ImportedTexture, OutputExtent,
-    OutputImage, PassDecision, PassSet, PassSetBuilder, ReadStage, RenderGraphError, ResourceShape,
-    SkipReason, Use, VersionCell, compile,
+    CardObject, ContributionId, ImportedTexture, OutputExtent, OutputImage, PassDecision, PassSet,
+    PassSetBuilder, ReadStage, RenderGraphError, SkipReason, Use, VersionCell,
 };
 use t3dd_shader::{AxisValues, RecipeDecl, ShaderError};
 use t3dd_tasks::{Scheduler, SchedulerConfig};
@@ -51,15 +50,6 @@ const NEAR: f32 = 1.0e-5;
 const RECORDED: Option<PassDecision> = Some(PassDecision::Record);
 const UNCHANGED: Option<PassDecision> = Some(PassDecision::Skip(SkipReason::Unchanged));
 const NOT_DUE: Option<PassDecision> = Some(PassDecision::Skip(SkipReason::NotDue));
-
-/// No transient: the source and the output are imports.
-struct NoRoom;
-
-impl FootprintSource for NoRoom {
-    fn footprint(&self, _shape: &ResourceShape) -> Footprint {
-        Footprint { bytes: 0, align: 1 }
-    }
-}
 
 /// What the module `shader` would give: pipelines that run nothing, or one refusal.
 struct Given<'a> {
@@ -351,7 +341,7 @@ fn two_final_passes_on_one_window_are_refused() {
         rig.contribution(1, "scene", SourceExtent::Output),
         rig.contribution(2, "film", SourceExtent::Output),
     ];
-    match compile(&both, &input_by_hand(&rig.device, SIZE), &NoRoom) {
+    match compile_by_hand(&rig.device, &both, SIZE) {
         Err(refused) => taken(refused),
         Ok(_) => panic!("two writers of one output"),
     }
@@ -530,9 +520,7 @@ fn no_final_pipeline_is_created_after_the_loading() {
     let rig = Rig::unserved();
     let mut given = Given::all(&rig.device);
     let _ = rig.serve(&mut given);
-    let sdr = AxisValues(u64::from(t3dd_base::saturated_u32(
-        FinalProfile::Sdr.rank(),
-    )));
+    let sdr = AxisValues(FinalProfile::Sdr.wide_word());
     assert!(given.asked.iter().all(|(_, values)| *values == sdr));
     assert_eq!(given.asked.len(), SDR_FORMATS.len());
     given.loading_done = true;
