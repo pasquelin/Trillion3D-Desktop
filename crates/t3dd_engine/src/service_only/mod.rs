@@ -324,11 +324,11 @@ impl Drop for DisarmOnExit {
 }
 
 /// Fixed (structure): the name of the participant the thread of the loop attaches as, to play the
-/// work of the service itself while it has no worker; named for the diagnostics.
+/// work of a family itself while it has no worker; named for the diagnostics.
 const PLAYER_NAME: &str = "service-loop-player";
 
-/// What plays the work of the service on the thread of the loop while the service has no worker:
-/// made at each run of the loop, on its thread, and attached only once there is no worker.
+/// What plays the work of a family without a worker on the thread of the loop: made at each run of
+/// the loop, on its thread, and attached only once a family has no worker.
 struct ServicePlayer {
     player: LoopPlayer,
     /// A refusal of the scheduler was said: once per run of the loop.
@@ -344,12 +344,14 @@ impl ServicePlayer {
         }
     }
 
-    /// Without a worker of service in `scheduler`, plays one slice of at most `slice` of its work —
-    /// a drain of the journal, the write of a file of the player —; with one, reads the counts and
-    /// gives back the place it may hold. Whether it played anything, a task that panicked
-    /// included. Refused, the work waits, and that is said.
+    /// While a family of `scheduler` has no worker, plays one slice of at most `slice` of its work
+    /// — a drain of the journal, the write of a file of the player, a task of a frame another
+    /// thread posts —; with a worker in both, reads the counts and gives back the place it may
+    /// hold. Whether it played anything, a task that panicked included. Refused, the work waits,
+    /// and that is said.
     fn play(&mut self, scheduler: &Scheduler, slice: NanoDuration) -> bool {
-        if scheduler.worker_counts().service != 0 {
+        let workers = scheduler.worker_counts();
+        if workers.frame != 0 && workers.service != 0 {
             self.player.leave();
             return false;
         }
@@ -361,7 +363,7 @@ impl ServicePlayer {
                     t3dd_journal::journal!(
                         warn,
                         crate::CHANNEL,
-                        "the loop does not play the work of the service, which has no worker: {}",
+                        "the loop does not play the work of a family without a worker: {}",
                         refused.to_string()
                     );
                 }
@@ -991,7 +993,7 @@ impl ServiceOnlyLoop {
             if (takes_stop && self.stop_taken()) || done(self) {
                 return;
             }
-            // After each lot, so that lots in a row never keep the work of the service waiting.
+            // After each lot, so that lots in a row never keep work without a worker waiting.
             let _played = player.play(&self.scheduler, self.lot_budget);
             while !self.has_work() {
                 self.sort_at_rest();
@@ -1003,7 +1005,7 @@ impl ServiceOnlyLoop {
                 // wakes the loop, or its drain is posted here.
                 t3dd_journal::arm_idle_wake();
                 self.post_drain_at_rest();
-                // It played: what it played may have left work, or work of the service still waits.
+                // It played: what it played may have left work, or more of it still waits.
                 // It decides again, and sleeps only once nothing is left for it to play.
                 if player.play(&self.scheduler, self.lot_budget) {
                     continue;
@@ -1018,9 +1020,9 @@ impl ServiceOnlyLoop {
                 if self.event_sort_due() {
                     continue;
                 }
-                // Without a worker of service, a task of the service posted from here on unparks the
-                // loop, and the deadline of the timers bounds its sleep; one posted since it played
-                // is played first.
+                // A task of a family without a worker posted from here on unparks the loop, and,
+                // without a worker of service, the deadline of the timers bounds its sleep; one
+                // posted since it played is played first.
                 let Some(asleep) = player.falls_asleep(self.sleep_due()) else {
                     continue;
                 };
