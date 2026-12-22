@@ -210,58 +210,111 @@ pub(crate) fn entering_access(
     })
 }
 
-/// Adds to `access`, how a resource of role `role` and rank `resource` enters each image, the stages
-/// of the image before that read it and that no write followed (`left`, by resource): its use outside
-/// orders the writes before it, never those reads, which the first write of an image waits for. The
-/// two layers of a history change places at each image: each waits for the reads of both.
-pub(crate) fn after_reads_left(
+/// The last uses an image makes of a resource, which the image after waits for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct LastUses {
+    /// The stages that read it and that no write of its whole followed.
+    read: StageMask,
+    /// The stages of its last writes, back to the last one of its whole.
+    write: StageMask,
+    /// Their accesses.
+    write_access: AccessMask,
+    /// Whether the first pass that uses it reads it; `None` while none does.
+    first_reads: Option<bool>,
+}
+
+impl LastUses {
+    const NONE: Self = Self {
+        read: StageMask::NONE,
+        write: StageMask::NONE,
+        write_access: AccessMask::NONE,
+        first_reads: None,
+    };
+
+    /// Those of the two layers of a history, together.
+    fn with(self, twin: Self) -> Self {
+        Self {
+            read: self.read.with(twin.read),
+            write: self.write.with(twin.write),
+            write_access: self.write_access.with(twin.write_access),
+            first_reads: self.first_reads,
+        }
+    }
+}
+
+/// Adds to `access`, how a resource of role `role` and rank `resource` enters each image, the last
+/// uses the image before made of it (`last`, by resource): its use outside orders the writes before
+/// it, never those uses. The first write of an image waits for the reads, which waited for the
+/// writes themselves; with no read since, and for a first read, it waits for the writes. The two
+/// layers of a history change places at each image: each waits for the uses of both.
+pub(crate) fn after_last_uses(
     access: UseAccess,
     role: ResourceRole,
     resource: u32,
-    left: &[StageMask],
+    last: &[LastUses],
 ) -> UseAccess {
-    let of = |resource: u32| left.get(to_index(resource)).copied();
+    let of = |resource: u32| last.get(to_index(resource)).copied();
     let twin = match role {
         ResourceRole::HistoryPrevious => resource.checked_add(1),
         ResourceRole::HistoryCurrent => resource.checked_sub(1),
         ResourceRole::Transient | ResourceRole::Kept | ResourceRole::Imported => None,
     };
-    let read = of(resource)
-        .into_iter()
-        .chain(twin.and_then(of))
-        .fold(StageMask::NONE, StageMask::with);
+    let last = of(resource)
+        .unwrap_or(LastUses::NONE)
+        .with(twin.and_then(of).unwrap_or(LastUses::NONE));
+    let waits_writes =
+        !last.write.is_empty() && (last.read.is_empty() || last.first_reads == Some(true));
+    let (write, write_access) = if waits_writes {
+        (last.write, last.write_access)
+    } else {
+        (StageMask::NONE, AccessMask::NONE)
+    };
     UseAccess {
-        stages: access.stages.with(read),
-        reads: access.reads || !read.is_empty(),
+        stages: access.stages.with(last.read).with(write),
+        accesses: access.accesses.with(write_access),
+        reads: access.reads || !last.read.is_empty(),
+        writes: access.writes || waits_writes,
         ..access
     }
 }
 
-/// The stages that read each resource of an image and that no write of its whole followed, the
-/// passes in their order: `uses` gives those of one pass after the other, and `levels` the levels
-/// and layers of a resource.
-pub(crate) fn reads_left<'u>(
+/// The last uses an image makes of each resource, the passes in their order: `uses` gives those of
+/// one pass after the other, and `levels` the levels and layers of a resource.
+pub(crate) fn last_uses<'u>(
     resources: usize,
     passes: impl Iterator<Item = impl Iterator<Item = (u32, Interval, &'u UseAccess)> + Clone>,
     levels: impl Fn(u32) -> (u32, u32),
-) -> Vec<StageMask> {
-    let mut left = vec![StageMask::NONE; resources];
+) -> Vec<LastUses> {
+    let mut last = vec![LastUses::NONE; resources];
     for uses in passes {
         for (resource, interval, _) in uses.clone().filter(|(.., access)| access.writes) {
             let (mips, layers) = levels(resource);
             if interval.covers(Interval::real(mips, layers))
-                && let Some(left) = left.get_mut(to_index(resource))
+                && let Some(last) = last.get_mut(to_index(resource))
             {
-                *left = StageMask::NONE;
+                *last = LastUses {
+                    first_reads: last.first_reads,
+                    ..LastUses::NONE
+                };
             }
         }
-        for (resource, _, access) in uses.filter(|(.., access)| !access.writes) {
-            if let Some(left) = left.get_mut(to_index(resource)) {
-                *left = left.with(access.stages);
+        for (resource, _, access) in uses.clone() {
+            let Some(last) = last.get_mut(to_index(resource)) else {
+                continue;
+            };
+            if access.writes {
+                last.write = last.write.with(access.stages);
+                last.write_access = last.write_access.with(access.accesses);
+            } else {
+                last.read = last.read.with(access.stages);
+            }
+            if last.first_reads.is_none() {
+                let mut same = uses.clone().filter(|(other, ..)| *other == resource);
+                last.first_reads = Some(same.any(|(.., access)| access.reads));
             }
         }
     }
-    left
+    last
 }
 
 /// How the resource `resource` of `graph` enters each image, its use outside alone read.
@@ -360,7 +413,7 @@ pub(crate) fn cuts(
     let mut pasts: Vec<Vec<Past>> = Vec::with_capacity(resources);
     let mut maps: Vec<Option<LayoutMap>> = Vec::with_capacity(resources);
     let mut levels: Vec<(u32, u32)> = Vec::with_capacity(resources);
-    let left = reads_left(
+    let last = last_uses(
         resources,
         order.iter().map(|&pass| {
             let uses = graph.uses_of(pass).iter();
@@ -377,7 +430,7 @@ pub(crate) fn cuts(
         let access = if entry.role == ResourceRole::Transient {
             access
         } else {
-            after_reads_left(access, entry.role, rank(resource), &left)
+            after_last_uses(access, entry.role, rank(resource), &last)
         };
         pasts.push(if access.writes || access.reads {
             vec![Past {

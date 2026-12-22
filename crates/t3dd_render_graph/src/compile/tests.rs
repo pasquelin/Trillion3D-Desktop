@@ -16,8 +16,8 @@ use crate::compile::{
 };
 use crate::current::{FirstEntry, TextureCell};
 use crate::declare::{
-    ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, ImportedTexture,
-    PassSet, PassSetBuilder, ReadStage, Use,
+    ContributionId, DeclaredBufferDesc, DeclaredResource, DeclaredTexture, DeclaredTextureDesc,
+    ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
 };
 use crate::error::RenderGraphError;
 use crate::test_kit::{
@@ -887,6 +887,30 @@ fn the_first_write_waits_for_the_last_reads_of_the_image_before() -> Result<(), 
     };
     assert!(waits(StageMask::COPY), "{:?}", form.entry_at(0));
     assert!(waits(Use::Sampled(ReadStage::Fragment).access().stages));
+    assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    Ok(())
+}
+
+/// An exported buffer no pass of the image reads: its first write waits for its write in the image
+/// before, the accesses of that write named, since the use outside is declared by nobody. Fault seen
+/// failing: the use outside taken alone, the card refused each image after the first
+/// (`gpu.cut_missing`).
+#[test]
+fn the_first_write_waits_for_the_write_of_the_image_before() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let kept = builder.buffer(name_key("kept"), &DeclaredBufferDesc { bytes: 16 });
+    builder.export_buffer(kept, Use::CopySource)?;
+    let mut fill = builder.pass(name_key("fill"));
+    let _ = fill.copy_to(DeclaredResource::Buffer(kept));
+    fill.record(Box::new(Nothing));
+    let form = compiled(builder.finish()?, &input(ApiFamily::Metal))?;
+    let entry = form.entry_at(position(&form, "fill"));
+    let waits = entry.iter().any(|cut| {
+        matches!(cut, FormCut::Stages { before, before_access, .. }
+            if before.contains(StageMask::COPY)
+                && before_access.contains(AccessMask::COPY_WRITE))
+    });
+    assert!(waits, "{entry:?}");
     assert!(replay(&form).is_empty(), "{:?}", replay(&form));
     Ok(())
 }
