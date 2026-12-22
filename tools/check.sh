@@ -567,6 +567,16 @@ parity_wanted() {
     return 1
 }
 
+# Writes each line read on the error stream too, once whole, so that what a step reads is shown.
+# Never `tee /dev/stderr`: under Windows that name is of no file when the error stream is a pipe.
+shown_too() {
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "$line"
+        printf '%s\n' "$line" >&2
+    done
+}
+
 # The lines read that say a skip, `skipped:`, for another reason than `no_card_skip`; succeeds when
 # there is one. The reason is read from the first `skipped:` of the line to its end, wherever it
 # starts: a test program with its own harness writes it after the name of the test (issue #142).
@@ -588,7 +598,7 @@ skips_but_no_card() {
 # leave the step passing with nothing run. Those three tests exist only on a host of Apple's
 # systems (the line `host:` of `rustc -vV`, read once, names `apple`): off them the library of
 # the realization of Metal is empty, and the second command must pass saying "0 passed"
-# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 31 line 6). Its output is echoed as it comes. The first leaves
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 31 line 6). Its output is echoed line by line. The first leaves
 # out every test under a module named `by_hand`: the measures, ignored too, run by their name
 # alone, never by a check; and every test under a module named `sealed_tests`, which the step
 # `sealed-draw` runs, so that no test runs twice. It shows the output of every test
@@ -624,7 +634,7 @@ bridge_alloc() {
         set -o pipefail
         cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored \
             --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests:: \
-            ${without_package[@]+"${without_package[@]}"} 2>&1 | tee /dev/stderr
+            ${without_package[@]+"${without_package[@]}"} 2>&1 | shown_too
     )" || return 1
     if printf '%s\n' "$output" | skips_but_no_card; then
         printf 'bridge-alloc: a test was skipped for another reason than no card at the floor\n' >&2
@@ -633,7 +643,7 @@ bridge_alloc() {
     (
         set -o pipefail
         cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices:: 2>&1 \
-            | tee /dev/stderr | grep "^test result: ok\. $expected_passed passed" >/dev/null
+            | shown_too | grep "^test result: ok\. $expected_passed passed" >/dev/null
     )
 }
 
@@ -801,7 +811,7 @@ step() {
         test-all-features)
             # `xtask` has no feature: its suite would only run a second time.
             description="tests, every feature permitted on this system on, without xtask: cargo-nextest, then the documentation tests"
-            shown="cargo nextest run --no-tests=warn --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument); then cargo test --doc with the same selection"
+            shown="cargo nextest run --no-tests=warn --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument); then cargo test --doc --no-fail-fast with the same selection"
             # In the check of a lot, built with the crates of the step `test`, so that no dependency
             # is compiled again; only the tests a feature changes are played.
             taken_crates="$touched_crates"

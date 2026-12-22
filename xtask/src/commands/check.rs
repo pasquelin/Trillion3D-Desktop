@@ -906,6 +906,20 @@ mod tests {
     fi
 "#;
 
+    /// The documentation tests run after a failure of the others, and the step still fails: one
+    /// failure hides no other.
+    #[test]
+    fn the_step_test_runs_the_documentation_tests_after_a_failure() -> Result<()> {
+        let failing = format!(
+            "cargo() {{\n    {SEALED}    [ \"$1 $2\" = 'nextest run' ] && return 1\n    echo \"ran $*\"\n}}\n"
+        );
+        let (ran, _) = step_with("test", &[], &failing)?;
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(said.contains("ran test --doc --no-fail-fast"), "{said}");
+        assert!(!ran.status.success(), "{ran:?}");
+        Ok(())
+    }
+
     /// The steps of the tests ask Cargo for `cargo-nextest`: missing, the step fails with the
     /// command that installs it; found, the tests run through it, then the documentation tests.
     #[test]
@@ -918,7 +932,10 @@ mod tests {
             said.contains("ran nextest run --no-tests=warn --workspace"),
             "{said}"
         );
-        assert!(said.contains("ran test --doc --workspace"), "{said}");
+        assert!(
+            said.contains("ran test --doc --no-fail-fast --workspace"),
+            "{said}"
+        );
         let missing = format!(
             "cargo() {{\n    {SEALED}    [ \"$1\" = nextest ] && return 101\n    echo \"ran $*\"\n}}\n"
         );
@@ -960,6 +977,8 @@ mod tests {
             let refused = String::from_utf8_lossy(&ran.stderr)
                 .contains("a test was skipped for another reason than no card at the floor");
             assert_eq!(refused, !passes, "`{line}`: {ran:?}");
+            let shown = String::from_utf8_lossy(&ran.stderr).contains(line);
+            assert!(shown, "`{line}` not shown: {ran:?}");
         }
         Ok(())
     }
@@ -984,7 +1003,9 @@ mod tests {
             "{said}"
         );
         assert!(
-            said.contains("ran test --doc --workspace --exclude xtask --features=a/b"),
+            said.contains(
+                "ran test --doc --no-fail-fast --workspace --exclude xtask --features=a/b"
+            ),
             "{said}"
         );
         Ok(())
@@ -1037,7 +1058,7 @@ mod tests {
             &format!("ran clippy {reached} --features=t3dd_alpha/fast,t3dd_beta/slow\n"),
             "ran nextest run --no-tests=warn --package t3dd_alpha --package t3dd_math \
              --package xtask\n",
-            "ran test --doc --package t3dd_alpha --package t3dd_math --package xtask\n",
+            "ran test --doc --no-fail-fast --package t3dd_alpha --package t3dd_math --package xtask\n",
             "ran nextest run --no-tests=warn --package t3dd_alpha --package t3dd_math \
              --package xtask --features=t3dd_alpha/fast -E package(=t3dd_alpha) + \
              package(=t3dd_math)\n",
