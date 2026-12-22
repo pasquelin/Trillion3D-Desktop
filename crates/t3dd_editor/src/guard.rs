@@ -263,6 +263,41 @@ fn no_component_is_written_twice() {
     }
 }
 
+/// Fixed (structure): the calls of the bridge and the plans that place the buttons of the system:
+/// the module `system_ui` writes their following, once.
+const BUTTONS_SERVICE: [&str; 9] = [
+    "place_system_buttons",
+    "restore_system_buttons",
+    "hold_full_screen_head",
+    "release_full_screen_head",
+    "show_full_screen_signs",
+    "read_menu_band",
+    "reserved_menu_band",
+    "ButtonsOnRow",
+    "HeadOnRow",
+];
+
+/// The buttons of the system in the header are followed by the module `system_ui` alone
+/// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/013-editeur-decoupage-en-lots.md,
+/// step 8a). Fault caught: a call of the bridge that moves or holds them, written in the editor.
+#[test]
+fn no_second_writing_of_a_service_of_the_system() {
+    let written: Vec<String> = read_sources(|named| named == "guard.rs")
+        .iter()
+        .flat_map(|(name, source)| {
+            let read = read(source);
+            BUTTONS_SERVICE
+                .iter()
+                .filter(move |call| read.contains(**call))
+                .map(move |call| format!("{name}: {call}"))
+        })
+        .collect();
+    assert!(
+        written.is_empty(),
+        "asked of the module system_ui: {written:?}"
+    );
+}
+
 #[test]
 fn the_second_guard_sees_a_list_an_edit_and_a_filter_written_again() {
     let list = read("paint::surface_frame(canvas, look, frame);\nfor place in rows.seen() {}");

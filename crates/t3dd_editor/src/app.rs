@@ -26,6 +26,8 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
+use t3dd_platform::{HeaderMoment, HeaderPress};
+use t3dd_system_ui::BandFill;
 
 use crate::args::{self, Options, Parsed};
 use crate::asks::{self, Pending, Question};
@@ -42,6 +44,7 @@ use crate::kept_files::{KeptEnd, KeptFiles, Locking, RecentFile};
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::opening::{self, Opening};
+use crate::own_header::{self, MainWindow, OwnHeader};
 use crate::panels::{self, Folds, Project, PropertyTexts, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
@@ -57,7 +60,6 @@ use crate::space::{self, Shot, Space};
 use crate::surfaces::{Owner, SurfaceHost};
 use crate::swarm::{self, EntityKind, EntityValues, Swarm};
 use crate::sysmenu::{self, SystemMenu};
-use crate::system_buttons::{self, SystemButtons};
 use crate::theme;
 use crate::ui::{Edge, Hit, Inputs, Paint, Rect, Ui};
 use crate::view_tools::{self, ToolAsk, ViewTools};
@@ -497,7 +499,8 @@ pub(crate) fn join_host(
             let track = served.track.take();
             // What came before the loop is read once the session holds the main track
             // ([`App::start`]): its first page asked then crosses the track.
-            let settings = crate::engine_settings::EngineSettings::of_host(served.follows);
+            let mut settings = crate::engine_settings::EngineSettings::of_host(served.follows);
+            settings.system_ui_on = served.system_ui_on;
             (settings, Some(link), None, track)
         }
         Err(absent) => {
@@ -1149,8 +1152,8 @@ impl core::fmt::Display for SentAreas {
 struct Running {
     presenter: Presenter,
     window: Window,
-    /// The three buttons of the system of the window, on the line of its header.
-    system_buttons: SystemButtons,
+    /// The header of the window, the three buttons of the system on its line.
+    own_header: OwnHeader,
     adapter_name: String,
     /// The layer the images are copied from: the frame and the panels, painted again when what
     /// they show changed.
@@ -2610,22 +2613,22 @@ impl Running {
         self.repaint_shown(&ShownChange::of(&before, &after));
         let editor = &mut self.session.editor;
         // Only what the command asked: the window may fill the screen by its own button too. The
-        // exit goes by the message of the system's menu, with the animation of the system, kept
-        // during an entry and sent again while the system does not take it (16.17 (d), (n)); an
-        // entry drops the exit asked.
+        // module of the header sees to the exit, kept during an entry and sent again while the
+        // system does not take it; what it leaves is asked of the window. An entry drops the exit
+        // asked.
         if editor.kept().fullscreen != self.fullscreen_asked {
             self.fullscreen_asked = editor.kept().fullscreen;
             if editor.kept().fullscreen {
-                self.system_buttons.entry_asked(&mut self.events);
                 self.window
                     .set_fullscreen(Some(Fullscreen::Borderless(None)));
-            } else if self.system_buttons.leave_asked(
-                &self.window,
-                Instant::now(),
-                &mut self.events,
-            ) {
-                // Refused: the window keeps the full screen, and so does the flag.
-                self.fullscreen_from_window();
+                self.header_moment(HeaderMoment::FullScreenAsked);
+            } else if !self
+                .own_header
+                .leave_full_screen(&MainWindow(&self.window), Instant::now())
+                && self.window.fullscreen().is_some()
+            {
+                self.window.set_fullscreen(None);
+                self.header_moment(HeaderMoment::FullScreenLeft);
             }
         }
         self.follow_settings(event_loop);
@@ -2736,6 +2739,36 @@ impl Running {
         put_back
     }
 
+    /// The moment `moment` of the window, told to its header.
+    fn header_moment(&mut self, moment: HeaderMoment) {
+        self.own_header.moment(
+            moment,
+            &MainWindow(&self.window),
+            Instant::now(),
+            &mut self.events,
+        );
+    }
+
+    /// The main button went down over the main window: whether its header took the press, and what
+    /// it asked done. A system that refuses leaves the window where it is.
+    fn header_pressed(&mut self) -> bool {
+        match self.own_header.pressed(&MainWindow(&self.window)) {
+            HeaderPress::Passed => return false,
+            HeaderPress::Taken => {}
+            HeaderPress::Drag => {
+                if let Err(refused) = self.window.drag_window() {
+                    self.events
+                        .fact(format_args!("header: the window not dragged: {refused}"));
+                }
+            }
+            HeaderPress::ToggleMaximized => {
+                self.window.set_maximized(!self.window.is_maximized());
+            }
+            HeaderPress::Minimize => self.window.set_minimized(true),
+        }
+        true
+    }
+
     /// The editor's flag of the full screen, and the one last asked, as the window says it: the
     /// window may fill the screen by its own button, or keep it when an exit fails.
     fn fullscreen_from_window(&mut self) {
@@ -2841,7 +2874,7 @@ impl Running {
         self.follow_navigation();
         self.follow_calibrator_settings();
         self.follow_look_values();
-        self.follow_readout_and_full_screen();
+        self.follow_readout_and_header();
         self.follow_history_and_rate();
         self.follow_last_files();
     }
@@ -2891,9 +2924,9 @@ impl Running {
         }
     }
 
-    /// The period of the readout (`editor.readout.period_ms`) and the head of the window in full
-    /// screen (`system_ui.full_screen.*`) follow their settings when one changed, at once.
-    fn follow_readout_and_full_screen(&mut self) {
+    /// The period of the readout (`editor.readout.period_ms`) and the header of the window
+    /// (`system_ui.*`) follow their settings when one changed, at once.
+    fn follow_readout_and_header(&mut self) {
         let followed = self.session.settings.followed();
         let versions = live_versions(followed);
         if versions == self.live_versions {
@@ -2902,13 +2935,12 @@ impl Running {
         self.live_versions = versions;
         self.readout.period =
             Duration::from_secs_f64(followed.readout.now().period_ms / crate::readout::MILLI);
-        self.system_buttons
-            .follow_settings(system_buttons::FullScreenSettings::of(
-                followed.full_screen.now(),
-                followed.system_buttons.now(),
-            ));
-        // The head held and the band kept are read when the buttons are placed: placed again now.
-        self.system_buttons.place(&self.window, &mut self.events);
+        self.own_header.follow(
+            self.session.settings.system_ui(),
+            &MainWindow(&self.window),
+            Instant::now(),
+            &mut self.events,
+        );
         self.woken = true;
     }
 
@@ -8705,7 +8737,7 @@ impl Running {
     /// The band kept free at the top of the window in pixels: the band of the menu bar in the
     /// full screen of the system (none out of it).
     fn top_band(&self) -> u32 {
-        (self.system_buttons.band_pt() * self.scale()).round() as u32
+        (self.own_header.band_pt() * self.scale()).round() as u32
     }
 
     /// Places the zones for an image of `width` by `height` pixels, under the band kept free at
@@ -8959,9 +8991,9 @@ impl Running {
             });
             // In full screen, the band kept free over the header, black or of its ground.
             if zones.header.y > 0 {
-                let fill = match self.system_buttons.settings().band_fill {
-                    system_buttons::BandFill::Black => theme::chart().menu_band,
-                    system_buttons::BandFill::Header => paint.inputs.look.chassis,
+                let fill = match self.own_header.band_fill() {
+                    BandFill::Black => theme::chart().menu_band,
+                    BandFill::Header => paint.inputs.look.chassis,
                 };
                 widgets::Ground::flat(
                     paint.canvas,
@@ -9710,8 +9742,10 @@ impl App {
         })?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
         // The buttons of the system on the line of the header from the start.
-        let mut system_buttons = SystemButtons::new(self.options.full_screen_head);
-        system_buttons.place(&window, &mut self.events);
+        let (now, lent) = (Instant::now(), MainWindow(&window));
+        let mut own_header = OwnHeader::new(now);
+        own_header.follow(session.settings.system_ui(), &lent, now, &mut self.events);
+        own_header.serve(&lent, now, &mut self.events);
         let (made, made_on, waited) = opening.take();
         let (read_in, ready_in, waited) =
             (millis(made.read_in), millis(made.ready_in), millis(waited));
@@ -9743,7 +9777,7 @@ impl App {
         Ok(Running {
             presenter,
             window,
-            system_buttons,
+            own_header,
             system,
             look_version,
             system_dark: (system_dark, system_dark),
@@ -10090,6 +10124,14 @@ impl App {
         running.ui.begin_over();
         // Its bubble says where the time of an image goes.
         running.ui.note_over(running.readout.rect(), Hit::Readout);
+        // The window is dragged by its header, but by what is drawn in it.
+        let header = running.zones.header;
+        running
+            .own_header
+            .ask_row(&MainWindow(&running.window), &mut running.events);
+        running
+            .own_header
+            .lay(header, running.ui.pieces_in(header), &mut running.events);
         // The bars of tools over the view, each the component of a bar; what they hold, here.
         if overlays {
             running.overlays_stale = false;
@@ -11773,6 +11815,9 @@ impl App {
         // The folder of a project being read is let go, never waited for: its answer finds no one
         // and it ends on its own.
         running.project_reading = None;
+        running
+            .own_header
+            .stop(&MainWindow(&running.window), Instant::now());
         running.events.fact(format_args!("the editor closes"));
         // From here a saving is written before its call is answered: no window is left to say that
         // it was refused.
@@ -12234,12 +12279,14 @@ struct TipSources<'a> {
     waiting: Option<(Rect, Label)>,
 }
 
-/// The versions of the settings of the readout and of the full screen (its head declared by the
-/// system's interface, the editor's rules of its buttons): what `Running::live_versions` keeps.
+/// The versions of the settings of the readout and of the header of the window: what
+/// `Running::live_versions` keeps.
 fn live_versions(followed: &crate::engine_settings::FollowedSets) -> (u64, u64) {
     (
         followed.readout.version(),
-        followed.full_screen.version() + followed.system_buttons.version(),
+        followed.header_buttons.version()
+            + followed.header.version()
+            + followed.full_screen.version(),
     )
 }
 
@@ -12729,9 +12776,7 @@ impl ApplicationHandler<Wake> for App {
                 }
                 // Shown only now, everything made: from its first sight it answers its first click.
                 running.window.set_visible(true);
-                running
-                    .system_buttons
-                    .place(&running.window, &mut running.events);
+                running.header_moment(HeaderMoment::Changed);
                 // The panels the layout kept in windows of their own open in them, on a screen.
                 running.follow_detached(event_loop);
                 self.running = Some(running);
@@ -12898,32 +12943,23 @@ impl ApplicationHandler<Wake> for App {
         {
             running.woken = true;
         }
-        // The system puts its buttons back at its own place at these: they go back on the line.
-        if system_buttons::asks_placement(&event)
-            && let Some(running) = self.running.as_mut()
-        {
-            running
-                .system_buttons
-                .place(&running.window, &mut running.events);
-        }
-        // In full screen, the signs of the buttons follow the pointer over them, put out with the
-        // focus; the head held is given back as the window closes (16.6).
+        // The header follows the pointer, and the moments the system puts its buttons back at its
+        // own place.
         if let Some(running) = self.running.as_mut() {
-            let (buttons, window, events) = (
-                &mut running.system_buttons,
-                &running.window,
-                &mut running.events,
-            );
             match &event {
-                WindowEvent::CursorMoved { position, .. } => {
-                    buttons.pointer(window, Some((position.x, position.y)), events);
+                WindowEvent::CursorMoved { position, .. } => running
+                    .own_header
+                    .pointer(Some((position.x, position.y)), &MainWindow(&running.window)),
+                WindowEvent::CursorLeft { .. } => {
+                    running
+                        .own_header
+                        .pointer(None, &MainWindow(&running.window));
                 }
-                WindowEvent::CursorLeft { .. } => buttons.pointer(window, None, events),
-                WindowEvent::Focused(false) => buttons.leave(window, events),
-                WindowEvent::CloseRequested | WindowEvent::Destroyed => {
-                    buttons.closed(window, events);
+                _ => {
+                    if let Some(moment) = own_header::moment_of(&event) {
+                        running.header_moment(moment);
+                    }
                 }
-                _ => {}
             }
         }
         match event {
@@ -12972,6 +13008,24 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             WindowEvent::CursorLeft { .. } => self.cursor_moved(None),
+            // A press the header takes is a whole click on its ground for the editor (it closes a
+            // menu, ends an edit): the system keeps the release of the button that drags a window.
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } if self.running.as_mut().is_some_and(Running::header_pressed) => {
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } if self
+                .running
+                .as_mut()
+                .is_some_and(|running| running.own_header.released()) => {}
             WindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {
                     MouseButton::Left => Some(ViewButton::Left),
@@ -13053,25 +13107,22 @@ impl ApplicationHandler<Wake> for App {
             running.menu_due
         });
         // The full screen entered or left by the system ends with no event of the window: its
-        // flag, compared at each wait, and the looks over the system's animation hold or give
-        // back the head; the editor says it and paints again only when it changed. The turn of
-        // an exit sent is made here, before the loop reads when to wake (16.17 (n) (3)).
+        // header, served at each wait, follows it; the editor says it and paints again only when
+        // it changed. Served before the loop reads when to wake.
         if let Some(running) = self.running.as_mut()
             && running
-                .system_buttons
-                .settle(&running.window, now, &mut running.events)
+                .own_header
+                .serve(&MainWindow(&running.window), now, &mut running.events)
         {
             running.fullscreen_from_window();
             running.layer_stale = true;
             running.woken = true;
         }
-        let (settle, exit) = self.running.as_ref().map_or((None, None), |running| {
-            (
-                running.system_buttons.settle_due(),
-                running.system_buttons.exit_due(),
-            )
-        });
-        let wake = [wake, settings_due, bars, submenu, settle, exit]
+        let header = self
+            .running
+            .as_mut()
+            .and_then(|running| running.own_header.due());
+        let wake = [wake, settings_due, bars, submenu, header]
             .into_iter()
             .flatten()
             .min();

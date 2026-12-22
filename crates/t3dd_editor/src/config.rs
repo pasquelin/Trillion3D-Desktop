@@ -115,11 +115,10 @@ pub(crate) const GREYED_LINES: [(&str, Label); 1] =
     [("appearance.reduce_motion", Label::NoMotionToReduce)];
 
 /// Fixed (structure): the domains of the settings the editor declares itself, filed by their
-/// category: its module's, and the one of the full screen of the system it serves, taken from the
-/// declaration of that set.
+/// category: its module's, and the one of the header of its window, which it serves.
 const OWN_DOMAINS: [&str; 2] = [
     t3dd_command::grammar::EDITOR_MODULE.0,
-    t3dd_command::grammar::domain_of(crate::settings::FullScreenSettings::DECL.domain),
+    t3dd_system_ui::MODULE_NAME.0,
 ];
 
 /// The page that names a setting of `domain`: for the editor's own settings, the page its
@@ -4864,8 +4863,8 @@ mod tests {
     use crate::command::{SettingArgs, SettingNameArgs};
     use crate::session::Host;
     use crate::settings::{
-        Density, EditorSettings, FullScreenSettings, HistorySettings, LookSettings,
-        NavigationSettings, PresentSettings, ReadoutSettings, ReduceMotion, Theme,
+        Density, EditorSettings, HistorySettings, LookSettings, NavigationSettings,
+        PresentSettings, ReadoutSettings, ReduceMotion, Theme,
     };
     use t3dd_controls::widgets::Mods;
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
@@ -7764,7 +7763,18 @@ mod tests {
         let config = window(&session, (&text, &look), PageId::General);
         for (name, page) in [
             (NavigationSettings::FLY_SPEED_NAME, PageId::Three),
-            (FullScreenSettings::HOLD_HEAD_NAME, PageId::General),
+            (
+                t3dd_system_ui::FullScreenSettings::HOLD_HEAD_NAME,
+                PageId::General,
+            ),
+            (
+                t3dd_system_ui::ButtonsSettings::FOLLOW_HEADER_NAME,
+                PageId::General,
+            ),
+            (
+                t3dd_system_ui::HeaderSettings::DOUBLE_CLICK_NAME,
+                PageId::General,
+            ),
             (PresentSettings::IMAGES_IN_FLIGHT_NAME, PageId::Rendering),
             (HistorySettings::DEPTH_NAME, PageId::General),
         ] {
