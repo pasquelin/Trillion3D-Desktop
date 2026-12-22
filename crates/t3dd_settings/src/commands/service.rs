@@ -1014,14 +1014,13 @@ impl SettingsService {
 
     /// A call `call` wrote `key` in what `aim` fills — an entry of a file of the author, of a
     /// platform, of a profile, of the player —: when a value it gives, itself or by the profile
-    /// it chooses, still waits for the reload of
-    /// its target, its wait is said again for `pending_common_reloads` (and `pending_reloads` for
-    /// each world that follows it), so that what reloads the target tries once more, a reload
-    /// it refused first of all. A file written the same is not swapped, so its write alone asks
-    /// it; a value the swap changed was said already, the same, and a value in force asks
-    /// nothing. The wait is said with the others, by the close of the next pass
-    /// (`close_pass`, at node S2), even when no pass is open now. A walk of the waits; the list of
-    /// the waits of the pass keeps its room from one pass to the next.
+    /// it chooses, still waits for the reload of its target, its wait is said again for
+    /// `pending_common_reloads` (and `pending_reloads` for each world that follows it), so that
+    /// what reloads the target tries once more, a reload it refused first of all. A file written
+    /// the same is not swapped, so its write alone asks it; a value the swap changed was said
+    /// already, the same, and a value in force asks nothing. The wait is said with the others, by
+    /// the close of the next pass (`close_pass`, at node S2), even when no pass is open now. A walk
+    /// of the waits; the list of the waits of the pass keeps its room from one pass to the next.
     pub(crate) fn say_written_waits_again(
         &mut self,
         call: InvocationId,
