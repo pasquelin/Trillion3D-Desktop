@@ -974,13 +974,14 @@ mod tests {
         let launched = folder.path().to_path_buf();
         // The engine runs on a thread of its own, so that a run held never holds the test.
         let _engine = std::thread::spawn(move || {
-            let mut launch = launch_in(&launched, None);
+            // A setting of the project alone.
+            let project = "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_helps_frame\" = \"never\"\n";
+            let mut launch = launch_in(&launched, Some(project));
             launch.arguments.extend(
                 [
                     "--set=frame.idle.sleep=false",
                     "--set=task.frame_workers=1",
                     "--set=task.service_workers=1",
-                    "--set=task.service_helps_frame=never",
                     "--set=task.panic.on_system=stop",
                 ]
                 .map(String::from),
