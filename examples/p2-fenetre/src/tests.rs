@@ -76,6 +76,12 @@ enum Step {
     /// Waits `over_ms` milliseconds, then keeps how many times the module of the example was
     /// served meanwhile.
     Serves { over_ms: u64 },
+    /// Waits until the graph of the window, the first output opened, has `count` passes.
+    #[cfg(feature = "t3dd-development")]
+    Passes { count: u64 },
+    /// Waits until the panel of measures gives the figures of `windows` windows.
+    #[cfg(feature = "t3dd-development")]
+    Measured { windows: usize },
     /// Calls a command; its answer is kept by its name.
     Call(&'static str, &'static str),
     /// Waits for the answers of the calls posted.
@@ -91,6 +97,12 @@ struct Seen {
     pattern_bytes: u64,
     /// The last answer of `present.status` a wait for the outputs presenting took.
     presented: serde_json::Value,
+    /// The answers of `render_graph.graph.get` the waits for its passes took.
+    #[cfg(feature = "t3dd-development")]
+    graphs: Vec<serde_json::Value>,
+    /// The answers of `debug_panel.status` the waits for its figures took.
+    #[cfg(feature = "t3dd-development")]
+    measured: Vec<serde_json::Value>,
     /// The services of the module of the example a `Serves` step counted.
     serves: u64,
     /// Whether the stop was asked because the run passed its bound.
@@ -239,6 +251,20 @@ impl Driving {
                     Some(status) if presenting(&status) >= outputs => self.seen.presented = status,
                     Some(_) | None => return false,
                 },
+                #[cfg(feature = "t3dd-development")]
+                Step::Passes { count: wanted } => match self.latest(GRAPH, FIRST_GRAPH) {
+                    Some(graph) if count(&graph["result"]["pass_count"]) == Some(wanted) => {
+                        self.seen.graphs.push(graph);
+                    }
+                    Some(_) | None => return false,
+                },
+                #[cfg(feature = "t3dd-development")]
+                Step::Measured { windows } => match self.latest(PANEL_STATUS, "{}") {
+                    Some(status) if measured_windows(&status) == windows => {
+                        self.seen.measured.push(status);
+                    }
+                    Some(_) | None => return false,
+                },
                 Step::Serves { over_ms } => {
                     let now = SERVES.load(Ordering::Relaxed);
                     let (since, at_start) = *self.counting.get_or_insert((Instant::now(), now));
@@ -270,6 +296,12 @@ fn presenting(status: &serde_json::Value) -> usize {
             .filter(|output| count(&output["presented"]).is_some_and(|presented| presented > 0))
             .count()
     })
+}
+
+/// The windows `debug_panel.status` gives the figures of.
+#[cfg(feature = "t3dd-development")]
+fn measured_windows(status: &serde_json::Value) -> usize {
+    status["result"]["windows"].as_array().map_or(0, Vec::len)
 }
 
 /// A count of an answer, written as a number or as its text.
@@ -523,11 +555,14 @@ const OUTPUTS: &str = "present.output.list";
 /// The command that says the passes of the graph of an output.
 const GRAPH: &str = "render_graph.graph.get";
 
+/// The passes of the graph of the window, the first output opened.
+const FIRST_GRAPH: &str = r#"{"output":"0v1","detail":"passes"}"#;
+
 /// The script that reads the graph of the window, the first output opened.
 static THE_GRAPH: [Step; 4] = [
     Step::Presented { outputs: 1 },
     Step::Call(OUTPUTS, "{}"),
-    Step::Call(GRAPH, r#"{"output":"0v1","detail":"passes"}"#),
+    Step::Call(GRAPH, FIRST_GRAPH),
     Step::Answers,
 ];
 
@@ -559,6 +594,76 @@ fn the_example_takes_the_render_graph() {
         graph["result"]["passes"][0]["name"], "present_copy",
         "{graph}"
     );
+}
+
+/// The panel of measures is in a build for development, and in no other: a game shipped does not
+/// even link its crate.
+#[test]
+fn the_panel_of_measures_is_in_development_alone() {
+    let listed = MODULES.iter().any(|module| module.name.0 == "debug_panel");
+    assert_eq!(listed, cfg!(feature = "t3dd-development"));
+}
+
+/// The command that says the figures of the panel of measures.
+#[cfg(feature = "t3dd-development")]
+const PANEL_STATUS: &str = "debug_panel.status";
+
+/// The modules of the example with the panel of measures, on the reference loop of the windows.
+#[cfg(feature = "t3dd-development")]
+static WITH_THE_PANEL: [&PresentModule; 8] = [
+    &GPU,
+    &INPUT,
+    &REFERENCE_WINDOW,
+    &RENDER_GRAPH,
+    &PRESENT,
+    &DEBUG_PANEL,
+    &TEST_PATTERN_ENTRY,
+    &DRIVER_ENTRY,
+];
+
+/// The script of the panel: there without a word, hidden by its command, shown again.
+#[cfg(feature = "t3dd-development")]
+static THE_PANEL: [Step; 7] = [
+    Step::Passes { count: 2 },
+    Step::Measured { windows: 1 },
+    Step::Call("debug_panel.show", r#"{"visible":false}"#),
+    Step::Passes { count: 1 },
+    Step::Measured { windows: 0 },
+    Step::Call("debug_panel.show", "{}"),
+    Step::Passes { count: 2 },
+];
+
+/// The panel of measures is over the window as it opens, no setting and no command given; its
+/// command hides it, its pass gone from the graph and nothing measured any more, then shows it
+/// again.
+#[cfg(feature = "t3dd-development")]
+#[test]
+fn the_panel_of_measures_shows_without_a_word_and_hides_by_its_command() {
+    let seen = run(
+        &WITH_THE_PANEL,
+        HostProfile::Development,
+        &[
+            "--set",
+            "gpu.backend=reference",
+            "--set",
+            "gpu.upload.bytes_per_image=8388608",
+        ],
+        &THE_PANEL,
+    );
+    let graph = &seen.graphs[0];
+    // The last pass: over everything else.
+    assert_eq!(
+        graph["result"]["passes"][1]["name"], "debug_panel",
+        "{graph}"
+    );
+    let shown = &seen.measured[0]["result"];
+    assert_eq!(shown["visible"], true, "{shown}");
+    assert!(
+        count(&shown["windows"][0]["width_px"]).is_some_and(|width| width > 0),
+        "{shown}"
+    );
+    let hidden = &seen.measured[1]["result"];
+    assert_eq!(hidden["visible"], false, "{hidden}");
 }
 
 /// The script of `present` switched on late, then off and on again.
