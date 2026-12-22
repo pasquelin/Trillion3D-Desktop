@@ -36,7 +36,7 @@ use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_engine::settings::foundation::StopSettings;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc, value_as};
 // The start of the line of the plan of a dry run that says a stronger position masks the value
-// written: the registry's own, never written again here (demand K of editeur-reglages.md).
+// written: the registry's own, never written again here (demand K of docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/004-editeur-reglages-ecarts-risques-et-questions.md §13.5).
 use t3dd_settings::commands::forms::{
     FileWritten, GetResult, ListResult, NamesArgs, PendingResult, ProjectSetArgs, ProvenanceResult,
     SchemaResult, SetArgs, SettingState, Written,

@@ -51,7 +51,7 @@ pub struct ProbeSettings {
 
     /// A count.
     #[reflect(range(1..=64), unit = "count(items)")]
-    #[setting(default = 8, machine = none, origin = "reasoning: see docs/notes/count.md",
+    #[setting(default = 8, machine = none, origin = "reasoning: see docs/regles/10-tout-reglable.md",
               sources = "project, session", writer = author)]
     pub count: u32,
 
@@ -63,7 +63,7 @@ pub struct ProbeSettings {
 
     /// A distance.
     #[reflect(range(0.5..=100.0), unit = "m")]
-    #[setting(default = 10.0, machine = none, origin = "trillion3d: docs/references/rendu.md §4",
+    #[setting(default = 10.0, machine = none, origin = "trillion3d: docs/regles/11-trillion3d.md §4",
               sources = "project, session", writer = author)]
     pub distance: f32,
 
