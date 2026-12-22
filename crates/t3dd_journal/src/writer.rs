@@ -136,7 +136,9 @@ impl RingEntry {
         // worker of a stopped one. Made once per entry: the entries live as long as the process.
         // The test `the_end_of_a_thread_takes_the_lock_of_the_rest_without_an_allocation` proves
         // it on those systems; where the lock needs no box (Linux, Android, Windows), it passes
-        // without these lines too.
+        // without these lines too. The first is needed everywhere, and before the entry is live: a
+        // thread that ended with this entry, given back since, may still be about to take the rest
+        // under that lock (`WritingEnd`), and must not find that of the new thread.
         drop(self.more.locked());
         drop(self.ending.locked());
         self.state.store(ENTRY_LIVE, Ordering::Release);
@@ -1073,11 +1075,12 @@ fn taken(used: u64, ended: &impl RingsBytes, budget: u64) -> u64 {
 /// Reserves in `bytes` the ring of a thread being registered, cut down to what remains of `budget`,
 /// never under `least`. The room is read by the reservation itself, in one atomic step on one
 /// count: the empty rings of ended threads, in `ended`, left it at the end of their threads, so
-/// whether the ring is whole does not depend on a thread that gives them back, up to a whole
-/// budget of them (`taken`). Then, when those rings and this one together pass the budget,
-/// `give_back` gives them back, before this one is made: without waiting, so while another thread
-/// is at work on them they may stay a little longer past the budget. Returns the records of the
-/// ring, and whether the rings of the threads that live pass the budget with it.
+/// whether the ring is whole does not depend on a thread that gives them back, up to a whole budget
+/// of them (`taken`). Past it, `give_back` gives them back first, when no other thread is at work
+/// on them. Then, when those rings and this one together pass the budget, `give_back` gives them
+/// back, before this one is made: without waiting, so while another thread is at work on them they
+/// may stay a little longer past the budget. Returns the records of the ring, and whether the rings
+/// of the threads that live pass the budget with it.
 fn reserve_new_ring<B: RingsBytes>(
     (bytes, ended): (&B, &B),
     wanted: u32,
@@ -1377,7 +1380,8 @@ mod tests {
             ended.now(),
             2 * budget + (BIRTHS - whole) * ring_bytes(LEAST)
         );
-        // Once a birth can give them back, they cut it down no more.
+        // Once a birth can give them back, they cut it down no more. Fault seen failing: given back
+        // after the reservation only.
         let (records, _) = reserve_new_ring((&used, &ended), WANTED, LEAST, budget, || {
             ended.take_out(ended.now());
         });
