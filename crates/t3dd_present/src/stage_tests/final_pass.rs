@@ -2,7 +2,7 @@
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/024-presentation-api-publique.md`
 //! PF.6): one writer per image, said by the form itself.
 
-use t3dd_gpu::{Layout, LoadAction, StoreAction};
+use t3dd_gpu::{DeviceObject, Layout, LoadAction, StoreAction};
 use t3dd_render_graph::{DeclaredTextureDesc, Extent, PassDecision, ReadStage, SkipReason};
 
 use super::*;
@@ -131,7 +131,14 @@ fn a_present_starts_from_what_the_graph_leaves() {
             left.map(|left| [left; 2]),
             "drawn by another module: {drawn}"
         );
-        assert_eq!(device.verify_faults_for_tests(), Vec::new());
+        // The image shown of the bench is made without content, and its copy says so rightly.
+        let empty = |resource| {
+            let shown = |(_, texture): &(_, _)| resource == Some(DeviceObject::Texture(*texture));
+            bench.shown.iter().any(shown)
+        };
+        let mut faults = device.verify_faults_for_tests();
+        faults.retain(|(_, resource)| !empty(*resource));
+        assert_eq!(faults, Vec::new(), "drawn by another module: {drawn}");
     }
 }
 

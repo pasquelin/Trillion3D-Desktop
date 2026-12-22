@@ -435,15 +435,15 @@ impl GpuDevice {
         self.watch.withhold(on);
     }
 
-    /// The codes of the faults the strict verifier kept since the opening, each once: for the tests
-    /// of what records passes (under the option of the tests only, absent otherwise).
+    /// The faults the strict verifier kept since the opening, the code and the resource of each: for
+    /// the tests of what records passes (under the option of the tests only, absent otherwise).
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    pub fn verify_faults_for_tests(&self) -> Vec<t3dd_base::ErrorCode> {
-        let mut codes = Vec::new();
+    pub fn verify_faults_for_tests(&self) -> Vec<(ErrorCode, Option<crate::DeviceObject>)> {
+        let mut faults = Vec::new();
         self.verify
-            .status(true, &mut |fault| codes.push(fault.code))
+            .status(true, &mut |fault| faults.push((fault.code, fault.resource)))
             .unwrap_or_else(|error| panic!("a status: {error}"));
-        codes
+        faults
     }
 
     /// The layout the lists sent leave the first level of `texture` in, as the strict verifier

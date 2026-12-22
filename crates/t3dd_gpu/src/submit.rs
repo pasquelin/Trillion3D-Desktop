@@ -3111,18 +3111,7 @@ pub(crate) mod tests {
         assert_ne!(main, copy, "a queue of its own");
         let (sent, read) = (buffer(&device, 1), buffer(&device, 1));
         assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
-        let upload = tape_on(&device, QueueRole::Main, 1, |pass| {
-            let from = pass
-                .upload(4, &mut |bytes| {
-                    assert!(bytes.write(0, &7_u32.to_ne_bytes()).is_ok());
-                })
-                .unwrap_or_else(|error| panic!("an upload: {error}"));
-            pass.copy_buffer(&BufferCopy {
-                from,
-                to: sent,
-                to_offset: 0,
-            });
-        });
+        let upload = upload_tape(&device, PassRegion::image(0), 7, sent);
         reference(&device).hold_queue(copy, true);
         crate::encode::tests::run_waiting(
             &device,

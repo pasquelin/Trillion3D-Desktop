@@ -131,7 +131,8 @@ fn busy_after_two_refusals(device: &GpuDevice, list: &BatchList) {
 
 /// The codes of the faults of the ring, since the opening.
 fn faults(device: &GpuDevice) -> Vec<ErrorCode> {
-    device.verify_faults_for_tests()
+    let faults = device.verify_faults_for_tests();
+    faults.into_iter().map(|(code, _)| code).collect()
 }
 
 /// The cut of the copies after the copies.
