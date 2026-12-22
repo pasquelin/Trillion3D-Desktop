@@ -416,7 +416,7 @@ pub struct OutputBoardSettings {
     /// (`frame.activity_holders_full`) and draws by its requests.
     #[reflect(range(1..=1024), unit = "count(holders)")]
     #[setting(default = 32, machine = none,
-              origin = "reasoning: a few modules per stage hold an activity (camera, effects, interface, temporal render), and each place comes back when its key drops at the end of its module: stops and restarts never use them up (frame.md amendment 22 point 3)",
+              origin = "reasoning: a few modules per stage hold an activity (camera, effects, interface, temporal render), and each place comes back when its key drops at the end of its module: stops and restarts never use them up (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 22 point 3)",
               scope = output, sources = "project", writer = author,
               takes_effect = reload(resource("output_activity"), reason = "the places of a stage are reserved when the stage is added"))]
     pub activity_holders_max: u32,
@@ -429,7 +429,7 @@ pub struct OutputBoardSettings {
     /// keeps the declared value.
     #[reflect(range(1..=256), unit = "count(requests)")]
     #[setting(default = 16, machine = none,
-              origin = "reasoning: an editor that opens its layout again asks its main window and its floating panels at once, about half a dozen, doubled for the margin; a request past the bound comes back to its module, which asks again, never lost (frame.md amendment 39 point 8)",
+              origin = "reasoning: an editor that opens its layout again asks its main window and its floating panels at once, about half a dozen, doubled for the margin; a request past the bound comes back to its module, which asks again, never lost (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 39 point 8)",
               sources = "project", writer = author,
               takes_effect = reload(host, reason = "not in effect yet: the board keeps the declared value, its queue reserved when it is made"))]
     pub stage_requests_max: u32,
@@ -489,7 +489,7 @@ pub struct FrameWaitSettings {
     /// wait again.
     #[reflect(range(50..=50000), unit = "us")]
     #[setting(default = 500, machine = none,
-              origin = "to_measure: the loop without a worker, frame.md amendment 34; reasoning: a lot back is taken within half a millisecond, a sixteenth of a step at 120 steps a second, while a turn of the pump of a participant costs a few microseconds, about 1 % of a slice",
+              origin = "to_measure: the loop without a worker, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 34; reasoning: a lot back is taken within half a millisecond, a sixteenth of a step at 120 steps a second, while a turn of the pump of a participant costs a few microseconds, about 1 % of a slice",
               sources = "project, platform", writer = author,
               takes_effect = next_boundary)]
     pub play_slice_us: u32,
