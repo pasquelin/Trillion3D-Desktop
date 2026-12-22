@@ -21,8 +21,8 @@ static CLIENT: OnceLock<Client> = OnceLock::new();
 /// The client of the process, started by the first call: the calls made meanwhile wait for it,
 /// and see all it wrote. Past it, one atomic load.
 #[inline]
-fn client() -> &'static Client {
-    CLIENT.get_or_init(Client::start)
+fn client() -> Client {
+    CLIENT.get_or_init(Client::start).clone()
 }
 
 /// True on the systems where the client library never stops its client: Apple's. There

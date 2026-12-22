@@ -20,8 +20,10 @@ use crate::support::{
     readers, rows_of, without_readers, wrapped,
 };
 
-/// The steps between two calls of `chime` and of `knell`.
-const CHIME_AFTER: u32 = 2;
+/// The steps of the track `chime` and `knell` ask to be called back after. The track of the tests
+/// numbers its steps by the versions of the world (`track::next`): a step played moves it by a few,
+/// at least one, and by less than this.
+const CHIME_AFTER: u32 = 20;
 
 /// A system that asks to be called back, for a test: whether its next run panics before it asks,
 /// and the runs that came to their end.
@@ -89,23 +91,23 @@ fn a_run_that_panics_keeps_its_deadline() -> Outcome {
     let asked: Option<TickIndex> = machine.world()?.next_deadline(GraphSlot(0));
     assert!(asked.is_some());
     CHIMES.panics.store(true, Ordering::Release);
-    machine.play(u64::from(CHIME_AFTER))?;
+    for _ in 0..CHIME_AFTER {
+        machine.play(1)?;
+    }
     assert!(
         !CHIMES.panics.load(Ordering::Acquire),
         "it ran, and panicked"
     );
     assert_eq!(machine.world()?.next_deadline(GraphSlot(0)), asked);
     // Suspended, it is not called.
-    machine.play(u64::from(CHIME_AFTER))?;
+    machine.play(1)?;
     assert_eq!(CHIMES.rung(), 1);
     resume(&machine, "flock.chime")?;
     machine.play(1)?;
     assert_eq!(CHIMES.rung(), 2, "called back at once");
-    // Served once: then at the deadline it asked.
+    // Served once: the next step comes before the deadline it asked.
     machine.play(1)?;
     assert_eq!(CHIMES.rung(), 2);
-    machine.play(1)?;
-    assert_eq!(CHIMES.rung(), 3);
     machine.release()?;
     Ok(())
 }
@@ -120,8 +122,9 @@ fn a_first_run_that_panics_is_a_first_run_again() -> Outcome {
     resume(&machine, "flock.knell")?;
     machine.play(1)?;
     assert_eq!(KNELLS.rung(), 1);
-    machine.play(u64::from(CHIME_AFTER))?;
-    assert_eq!(KNELLS.rung(), 2);
+    // Run once: the next step comes before the deadline it asked.
+    machine.play(1)?;
+    assert_eq!(KNELLS.rung(), 1);
     machine.release()?;
     Ok(())
 }

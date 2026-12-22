@@ -23,9 +23,7 @@
 use core::any::Any;
 use std::collections::VecDeque;
 
-use t3dd_gpu::{
-    DeviceId, OWNER_NUMBER_BITS, OwnerHead, PipelineId, ShapePipelines, ShapeReleased,
-};
+use t3dd_gpu::{DeviceId, OWNER_NUMBER_BITS, OwnerHead, PipelineId, ShapePipelines, ShapeReleased};
 use t3dd_module::{DepotFull, LoadingDepot, LoadingHold, LoadingPhase, LoadingWatch};
 
 use crate::graphs::RenderGraphs;
