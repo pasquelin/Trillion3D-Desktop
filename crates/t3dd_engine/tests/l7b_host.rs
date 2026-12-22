@@ -1727,15 +1727,20 @@ impl StepHours {
 
     /// Looks at the loop of `registry` again. A wait that ended at its deadline since the look
     /// before counts when the step due at that look has come, and when the deadline that look
-    /// showed, if it has come too, was the hour of that step: no other deadline counts.
+    /// showed, if it has come too, was the hour of that step. When that look showed none, the
+    /// wait it saw was not up to a step: another must have ended since. Only another deadline
+    /// whose wait began and ended between two looks may count as an hour.
     fn follow(&mut self, registry: &Registry) -> Result<(), String> {
         let look = ran_look(registry)?;
         let (before, now) = (&self.seen.conductor.cycle, &look.conductor.cycle);
         if now.tally.wakes_at_deadline > before.tally.wakes_at_deadline {
             let come = |at: &u64| *at <= now.now_ns;
             let hour = self.seen.step_due_ns.filter(come);
-            let shown = before.deadline_ns.filter(come);
-            if hour.is_some_and(|hour| shown.is_none_or(|shown| shown == hour)) {
+            let of_a_step = match before.deadline_ns.filter(come) {
+                None => hour.is_some() && look.waits() - self.seen.waits() > 1,
+                shown => shown == hour,
+            };
+            if of_a_step {
                 self.reached += 1;
             }
         }
