@@ -11,8 +11,8 @@ Index : [frame.md](001-frame-sommaire-et-validation.md)
 | à chaque pas | il lit `SimClock`, qui change à chaque pas ; ou il est déclaré `always` | garde la piste éveillée |
 | à une échéance | paramètre `WakeAt` : le pas où il veut être rappelé, ou une durée simulée après laquelle il veut l'être (ci-dessous) | la piste dort jusqu'à la plus proche échéance |
 
-Un système éteint par `system.disable` n'a aucun effet sur le sommeil, quelle que soit son activation
-(`003-graphe-d-un-pas.md` A40.1, précision de l'issue #86).
+Un système éteint par `system.disable`, ou suspendu après une panique, n'a aucun effet sur le sommeil,
+quelle que soit son activation (`003-graphe-d-un-pas.md` A40.1, précisions des issues #86 et #95).
 
 **Une échéance en durée, pour ne pas dépendre de la cadence (DEC-116).** `WakeAt::after(ticks)`
 compte des pas : écrit pour 60 pas par seconde, « dans 60 pas » ne vaut plus qu'une demi-seconde à

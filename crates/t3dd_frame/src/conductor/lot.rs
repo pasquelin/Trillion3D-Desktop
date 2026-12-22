@@ -17,7 +17,7 @@ use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, RoomToFree, World};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishedCopies, SettingsEntry, SettingsPublisher};
-use t3dd_tasks::{BoundGraph, RunInput};
+use t3dd_tasks::{BoundGraph, RunInput, SuspensionMark};
 
 use super::activity::OutputBoard;
 use super::consumers::{ConsumerEntry, FeedScratch, LateChannel, LateFiller};
@@ -152,6 +152,9 @@ pub struct TrackLot {
     /// The systems present that kept the track awake at the last decision of node 10, filled
     /// again only when they change (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a)).
     pub(crate) awake_by: crate::idle::AwakeBy,
+    /// The systems suspended after a panic, as node 10 of its last step read them: changed since,
+    /// they wake the track asleep (`SleepRule::follow_suspensions`).
+    pub(crate) suspensions: Option<SuspensionMark>,
     /// The lanes the publication of its steps keeps ready (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71): marked by
     /// node 10 of each step, brought down by the trim of its lot of service, off the steps.
     pub(crate) reserves: crate::publish::PublishReserves,
@@ -202,6 +205,7 @@ impl TrackLot {
             control: TrackControl::default(),
             history: None,
             awake_by: crate::idle::AwakeBy::default(),
+            suspensions: None,
             reserves: crate::publish::PublishReserves::default(),
             publication: None,
             sheared_rows: 0,
