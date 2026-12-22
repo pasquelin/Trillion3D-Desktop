@@ -3490,11 +3490,8 @@ fn a_panic_of_the_card_loses_one_image_and_fails_at_the_bound() {
         assert_eq!(bench.listed(window).restarts, 0);
         drop(device);
         drop(bench);
-        // Not at each image: every submission that panics, the empty ones that prove the end of a
-        // region included, opens no region again. The images are then skipped, never failed.
-        if step == CardStep::Submitted {
-            continue;
-        }
+        // Every submission that panics, the empty ones that prove the end of a region included, opens
+        // no region again: the images that find theirs in doubt count against the bound too.
         let mut bench = Bench::new(true);
         let (listed, presented) = bench.fails_from_its_first_form(|bench, _| {
             bench.strong_device().panic_for_tests(step, ALL_FAIL);

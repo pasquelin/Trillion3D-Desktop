@@ -1119,8 +1119,9 @@ impl UploadRing {
         }
     }
 
-    /// Whether the end of the region `region` is still to prove.
-    pub(crate) fn is_in_doubt(&self, region: u32) -> bool {
+    /// Whether the end of the region `region` is still to prove: the submission of its image
+    /// panicked, or was refused once a part of it left.
+    pub fn is_in_doubt(&self, region: u32) -> bool {
         self.region(region)
             .is_ok_and(|held| state_of(held.state.load(Ordering::Acquire)) == DOUBTFUL)
     }
@@ -2725,9 +2726,12 @@ mod tests {
         Marked,
     }
 
+    /// What an opening plays, and where.
+    type AtOpening = Option<(OpeningStop, Box<dyn FnOnce()>)>;
+
     std::thread_local! {
-        /// What the next opening of this thread plays, and where: once.
-        static AT_OPENING: core::cell::RefCell<Option<(OpeningStop, Box<dyn FnOnce()>)>> =
+        /// What the next opening of this thread plays, once.
+        static AT_OPENING: core::cell::RefCell<AtOpening> =
             const { core::cell::RefCell::new(None) };
     }
 
