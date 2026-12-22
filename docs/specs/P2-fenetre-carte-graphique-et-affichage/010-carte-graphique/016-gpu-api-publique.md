@@ -431,15 +431,16 @@ que `graphe-sortie` (`crates/t3dd_render_graph/src/nodes.rs`) : le second part d
 graphe de rendu ouvre d'avance toutes les régions libres (R1.12 du graphe). Une région ouverte retenait tout
 changement : l'anneau ne grandissait jamais et `gpu.memory.trim` ne le réduisait jamais.
 
-- **Deux états.** Une région d'image est ouverte, puis prise. La première prise d'une tranche la marque par un échange
-  atomique ; les suivantes paient une lecture. Seule une région prise retient le changement, jusqu'à son sceau.
+- **Deux états.** Une région d'image est ouverte, puis prise. La réservation de l'image (`claim_image_cases`) la marque
+  par un échange atomique, sinon la première tranche ; les tranches suivantes paient une lecture. Une image tient ainsi
+  l'anneau avant son encodage, où ses données poussées prennent leurs tranches. Seule une région prise retient le changement, jusqu'à son sceau.
 - **Le changement.** Au point de service, la couche met de côté chaque région ouverte et inutilisée, par un échange
   atomique, puis change d'anneau. Elle rouvre ces régions dans le tampon neuf, au même point. Si une région est prise,
   la couche rouvre les autres dans l'ancien tampon et réessaie au point suivant.
 - **La course.** La prise et la mise de côté échangent le même mot : une seule gagne. Une tranche prise reste donc dans
   le tampon servi jusqu'à la soumission de son image.
-- **Le choix.** Une prise qui tombe pendant la mise de côté est refusée (`gpu.usage_mismatch`), sans attente. Le graphe
-  perd alors cette image et la compte. Cela arrive au plus à un changement de tampon, jamais en régime établi.
+- **Le choix.** Une image qui réserve pendant la mise de côté est refusée en entier (`gpu.usage_mismatch`), avant tout
+  enregistrement, sans attente. Le graphe perd alors cette image et la compte. Cela arrive au plus à un changement de tampon, jamais en régime établi.
 - **L'image perdue avant sa soumission.** `GpuDevice::abandon_upload_region` rend sa région, scellée à son sceau
   d'avant. Le point de service lit alors ce qu'elle a refusé. Le graphe l'appelle dans deux cas : les blocs de l'image
   sont refusés ; une passe en faute perd l'image après l'enregistrement. Sans cela, un envoi refusé à chaque image

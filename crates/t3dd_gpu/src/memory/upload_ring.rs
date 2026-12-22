@@ -79,8 +79,8 @@ pub(crate) const LEASED: u8 = 4;
 /// not submitted yet: no upload takes from it, no drop of the lease touches it; whoever submits
 /// the deposit seals it.
 const GIVEN: u8 = 5;
-/// Fixed (structure): an image region open, from which its image took a slice or is about to: the
-/// ring does not change until its seal.
+/// Fixed (structure): an image region open, which its image claimed, or from which it took a slice:
+/// the ring does not change until its seal.
 const TAKEN: u8 = 6;
 /// Fixed (structure): an image region open and unused, set aside by the service point for the time
 /// of the switch of the ring: no slice is taken from it, no seal touches it.
@@ -327,10 +327,10 @@ impl Region {
         }
     }
 
-    /// Whether the region is open to its image, which takes from it: the first taking marks it
-    /// `TAKEN`, by one compare-exchange, so that the ring no longer changes under the image; the
-    /// takings after it pay one load.
-    fn take_for_image(&self) -> bool {
+    /// The state of the region for its image, which claims it or takes from it: `TAKEN` when it is
+    /// open to it. The claim, or the first taking, marks it so by one compare-exchange, and the ring
+    /// no longer changes under the image; the takings after it pay one load.
+    fn take_for_image(&self) -> u8 {
         let (open, taken) = (u64::from(OPEN), u64::from(TAKEN));
         // Acquire: a region read open here is open in the realization too (its opening was
         // stored with release after the realization opened it).
@@ -347,7 +347,7 @@ impl Region {
                     Err(now) => now,
                 };
         }
-        word == taken
+        state_of(word)
     }
 
     /// Seals the image region at `value` of the main queue when its image left it open, taken from
@@ -544,7 +544,7 @@ impl UploadRing {
                 _ => error,
             })?;
         let open = if expected == u64::from(OPEN) {
-            held.take_for_image()
+            held.take_for_image() == TAKEN
         } else {
             // Acquire: a lease read here is open in the realization too, as an image region is.
             held.state.load(Ordering::Acquire) == expected
@@ -1034,6 +1034,22 @@ impl UploadRing {
         }
     }
 
+    /// Holds the open image region `region` for the image that claims it, until its seal: what the
+    /// image takes at its encoding, its pushed data, is never refused by a change of the ring, which
+    /// would skip one command of an image submitted all the same. Nothing for a region not open.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.usage_mismatch` while the ring changes, the region set aside; `gpu.out_of_bounds`.
+    pub(crate) fn hold_for_image(&self, region: u32) -> Result<(), GpuError> {
+        if self.region(region)?.take_for_image() == SET_ASIDE {
+            return Err(GpuError::UsageMismatch {
+                what: "an image that starts while the upload ring changes",
+            });
+        }
+        Ok(())
+    }
+
     /// Sets aside, for the time of a switch, each image region open and unused: `false` when an
     /// image takes from its region, which holds the change. Whatever it answers,
     /// [`UploadRing::put_back_unused`] opens again those set aside when the ring did not switch.
@@ -1141,7 +1157,7 @@ impl GpuDevice {
     /// Gives back the image region `region` of an image lost before anything of it was submitted,
     /// its recorders ended: sealed at its seal before, reached already, as a lease dropped is, so
     /// that the next service point reads what it refused, and that it opens again from its start.
-    /// Nothing for a region its image took nothing from. Asks the service of the module, without
+    /// Nothing for a region its image does not hold. Asks the service of the module, without
     /// which no one would grow the ring for an image that never leaves. By the thread of the
     /// image, once its cases are claimed: one compare-exchange, no wait, no allocation.
     pub fn abandon_upload_region(&self, region: u32) {
@@ -2426,6 +2442,33 @@ mod tests {
         let _ = submit_image(&device, 0);
         serve_ring_steps(&device, false);
         assert_eq!(ring.switched(), 1, "changed once the image left");
+    }
+
+    /// An image holds its region from its claim, before any slice: its pushed data, taken at the
+    /// encoding, finds the ring as its claim did; a claim that falls during a change is refused
+    /// whole and counted. Fault seen failing: the claim that leaves the region unused, the ring
+    /// changed under the image.
+    #[test]
+    fn an_image_claimed_holds_the_ring_until_its_seal() {
+        let device = device(&DeviceOptions::default());
+        let ring = device.upload_ring();
+        device.serve_upload_ring(false);
+        open_every_region(&device);
+        refuse_past(&device, ring.region_bytes().saturating_mul(2));
+        device.serve_upload_ring(false);
+        assert!(ring.coming().is_some(), "the new buffer made");
+        assert!(ring.set_aside_unused());
+        assert!(matches!(
+            device.claim_image_cases(0),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        ring.put_back_unused();
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        serve_ring_steps(&device, false);
+        assert_eq!(ring.switched(), 0, "held by the image claimed");
+        let _ = submit_image(&device, 0);
+        serve_ring_steps(&device, false);
+        assert_eq!(ring.switched(), 1);
     }
 
     /// A slice taken while the service point changes the ring: either it lies in the buffer served

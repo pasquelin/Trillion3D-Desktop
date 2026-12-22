@@ -422,7 +422,9 @@ impl GpuDevice {
     /// turn before, which the rhythm of the images in flight never lets happen;
     /// `gpu.pool_exhausted` (`reservoir: spare`) when the realization found no free reserve to
     /// exchange for a busy one, or took none: either way the image is skipped before anything
-    /// is recorded, counted and said, and the region is not written. `gpu.out_of_bounds` for a
+    /// is recorded, counted and said, and the region is not written. `gpu.usage_mismatch`, counted
+    /// the same way, when the upload ring changes its buffer at that very moment: claimed, the image
+    /// holds the ring until its submission. `gpu.out_of_bounds` for a
     /// region outside the ring; what else the realization refused, counted the same way.
     pub fn claim_image_cases(&self, region: u32) -> Result<(), GpuError> {
         let background = &self.background;
@@ -466,6 +468,9 @@ impl GpuDevice {
             }),
             reserved => reserved,
         };
+        // Last: a claim refused holds nothing of the ring.
+        let reserved =
+            reserved.and_then(|taken| self.upload_ring().hold_for_image(region).map(|()| taken));
         let taken = match reserved {
             Ok(taken) => taken,
             Err(error) => {
@@ -483,7 +488,7 @@ impl GpuDevice {
                     journal!(
                         warn,
                         GPU_CHANNEL,
-                        "an image skipped before its recording: its reserves were refused ({}) ({} images skipped since the opening)",
+                        "an image skipped before its recording: its reserves or its region were refused ({}) ({} images skipped since the opening)",
                         error.code().as_str(),
                         count
                     );
