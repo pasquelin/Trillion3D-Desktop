@@ -111,8 +111,15 @@ tools/check.sh --cargo-nextest-install  # installe cargo-nextest
 | avant le push de `develop` | les lots prêts, réunis sur une branche, compilent ensemble | l'agent qui conduit |
 | après chaque push de `develop` | le contrôle complet, sur les machines de GitHub | la CI |
 
+**Les essais sur GitHub (mainteneur, 2026-12-22).** La machine de travail est partagée avec d'autres projets : compile le moins possible dessus.
+
+1. Committe, fusionne `develop` dans ta branche, puis lance `git push origin lot/<nom>`. Avant l'envoi, cherche un chemin personnel, un secret ou un nom interdit : le dépôt est public.
+2. Attends la fin par une commande de fond, qui regarde toutes les 60 s au plus. Lis un échec avec `gh run view <numéro> --log-failed`.
+3. Un échec que `develop` a déjà sans ton lot n'est pas à toi : dis-le dans ton rapport, avec sa ligne d'erreur.
+4. Lance sur la machine de travail seulement ce que GitHub ne sait pas faire : les essais sur la vraie carte graphique, les bancs, et l'essai seul dont tu veux voir la faute rouge. Au plus cinq compilations à la fois, tous agents compris.
+5. Rends la tête poussée et le résultat de GitHub.
+
 - La livraison n'attend pas le contrôle complet. Chaque échec de la CI reçoit une issue `bug`.
-- Les essais sur la vraie carte graphique et les bancs restent sur la machine de travail.
 - La CI est verte avant une fusion dans `main`.
 - `--lot` dit « full check needed before develop » si le lot touche un fichier commun (`Cargo.toml`, `Cargo.lock`, `tools/`…) : la CI fait ce contrôle après le push.
 - Un lot qui ne compile pas avec les autres, ou dont les essais échouent, n'entre pas dans `develop` : corrige-le ou retire-le de la branche, puis relance seulement ce que la correction touche.
