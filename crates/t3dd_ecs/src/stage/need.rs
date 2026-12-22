@@ -804,7 +804,8 @@ impl<'w> SystemNeed for Random<'w> {
 /// world plays (`StepTime::tick`), given at each step it opens: a track that slept over some
 /// steps opens the next with its own number, and a deadline among the steps skipped is due at
 /// once. A system run alone reads the step of the last step its track opened. A run that does
-/// not ask again has no deadline; the earliest asked in a run holds. A step and a duration
+/// not ask again has no deadline; a run left by a panic gives back the one it had; the earliest
+/// asked in a run holds. A step and a duration
 /// asked in one run are both kept, and the system runs at the first of the two that comes.
 pub struct WakeAt<'w> {
     cell: &'w DeadlineCell,
@@ -1016,8 +1017,8 @@ impl DeadlineCell {
     }
 
     /// Its words are the step a gate shut by a cadence reopens at (`reopen`), or no longer
-    /// are: one store, made by the plan of the node, or as a step abandoned gives its words
-    /// back.
+    /// are: one store, made by the plan of the node, or as a step abandoned or a run that
+    /// panicked gives its words back.
     pub(crate) fn set_reopen(&self, reopen: bool) {
         self.reopen.store(reopen, Ordering::Release);
     }
@@ -1049,6 +1050,13 @@ impl DeadlineCell {
         self.due.store(words.due, Ordering::Release);
         self.tick.store(words.tick, Ordering::Release);
         self.instant.store(words.instant, Ordering::Release);
+    }
+
+    /// It holds the earliest of what it holds and of `words`, each in its word.
+    pub(crate) fn keep_earliest(&self, words: DeadlineWords) {
+        self.tick.fetch_min(words.tick, Ordering::AcqRel);
+        self.instant.fetch_min(words.instant, Ordering::AcqRel);
+        self.due.fetch_min(words.due, Ordering::AcqRel);
     }
 
     /// A run asks the step `tick`: kept as a step, whatever the rate or the step mode after.

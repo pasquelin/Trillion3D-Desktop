@@ -601,6 +601,8 @@ call names another.
 | `system.enable {name}` | switches it on again |
 
 - The state is `on`, `off` or `suspended` (after a panic: `task.system.resume` runs it again).
+  The run that panicked loses neither the step it was to be called at nor what it had to look at:
+  resumed, the system runs at once if that step has passed. What it had written stays written.
   Switching a suspended system on leaves it suspended, and the answer says so.
 - The next page starts at `next`, given back as `cursor` (a text). `more` says whether there is
   one.

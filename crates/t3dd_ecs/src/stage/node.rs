@@ -196,7 +196,8 @@ struct NodeState<S> {
     walk: u32,
     /// Whether the last plan began a round of its writer.
     began: bool,
-    /// What the last plan that ran the node had before it: taken back when its run fails.
+    /// What the last plan that ran the node had before it: taken back when its run fails or
+    /// panics.
     before: Option<Seen>,
     /// What the plan failed with: the run gives it as its fault.
     failure: Option<EcsError>,
@@ -354,6 +355,24 @@ impl<B: SystemBody> SystemNode<B> {
     }
 }
 
+/// The watch of one task of a node over the call of its body: dropped before the call `returned`,
+/// by a panic that unwinds through it, it gives the node its state back
+/// (`NodeRewind::run_panicked`). The scheduler catches the panic past it and suspends the system.
+struct PanicWatch<'a> {
+    rewind: &'a NodeRewind,
+    /// The version of the plan of the run.
+    version: WorldVersion,
+    returned: bool,
+}
+
+impl Drop for PanicWatch<'_> {
+    fn drop(&mut self) {
+        if !self.returned {
+            self.rewind.run_panicked(self.version.0);
+        }
+    }
+}
+
 /// Fixed (structure): one block, the plan of a system without a query, and of a node whose one
 /// task gives its fault.
 const ONE_BLOCK: WorkPlan = WorkPlan {
@@ -378,8 +397,8 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         state.empty_run = false;
         state.reads_since = None;
         state.window = None;
-        // The step of the last plan was abandoned: the state before it comes back. One plain
-        // read when no step was.
+        // The step of the last plan was abandoned, or its run panicked: the state before it comes
+        // back. One plain read when neither was.
         if self.rewind.abandoned(state.seen.last) {
             Self::take_back(state);
         }
@@ -509,6 +528,11 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             blocks.clone()
         };
         let since = state.reads_since.unwrap_or(state.seen.since);
+        let mut watch = PanicWatch {
+            rewind: &self.rewind,
+            version: state.seen.version,
+            returned: false,
+        };
         let ran = if self.structural {
             let writer = self.writer.ok_or(EcsError::NodeNotBound)?;
             // One call of the body per block: the deferred writer is the block's, so that the
@@ -549,6 +573,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             };
             B::run(&state.states, &ctx)
         };
+        watch.returned = true;
         ran.map_err(|error| self.task_error(share, error))
     }
 
