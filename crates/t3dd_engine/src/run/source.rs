@@ -59,8 +59,9 @@ const ONE_PLACE: NonZeroUsize = NonZeroUsize::MIN;
 /// How a compilation in the background ended: always one of these, which the facade reads at
 /// the next lot (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 3 (d)).
 pub(crate) enum CompileEnd {
-    /// The graphs of the recipe.
-    Graphs(CompiledTrackGraphs),
+    /// The graphs of the recipe, boxed where they were compiled, off the frame: the facade carries
+    /// the box as it is.
+    Graphs(Box<CompiledTrackGraphs>),
     /// The compilation was refused, or panicked (`task.job_panicked`): the generation is said
     /// failed to the host.
     Refused(ErrorCode),
@@ -318,7 +319,7 @@ fn compile_body(job: CompileJob) {
         return;
     }
     let end = match job.recipes.compile(recipe) {
-        Ok(graphs) => CompileEnd::Graphs(graphs),
+        Ok(graphs) => CompileEnd::Graphs(Box::new(graphs)),
         Err(refused) => CompileEnd::Refused(refused.code),
     };
     hold.end = Some(end);
@@ -916,7 +917,7 @@ impl FacadeServices {
                     recipe,
                     again: false,
                     lots: 0,
-                    graphs: Some(Box::new(graphs)),
+                    graphs: Some(graphs),
                 };
                 // Graphs kept or waiting are let go: the newer replace them.
                 match self.graphs.iter_mut().find(|held| held.waits_on(track)) {
