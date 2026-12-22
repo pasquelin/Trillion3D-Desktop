@@ -20,7 +20,8 @@
 //! - `render.status`, `render.scene.get`, `render.cull.read` say what was drawn.
 //!
 //! `first_scene.capture` writes the image to a PNG file of the project once the whole scene is in
-//! it, then stops the engine. Closing the window stops it too.
+//! it, then stops the engine; `first_scene.capture_wait_ms` ends the wait of an image that never
+//! comes. Closing the window stops it too.
 //!
 //! The packages of shaders of `render` and of `screen_pass` are read from the folder
 //! `shader.package.dir` names, in the settings of the project alone. They are sealed by the key of
@@ -52,7 +53,10 @@ use t3dd_base::{
     EngineError, ErrorCode, HasErrorCode, HostKind, HostProfile, HostSet, ModuleName,
     MonotonicClock, NO_MODULES, NameKey, NanoDuration, Nanos, TrackId,
 };
-use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, InvocationId, Registry, Status};
+use t3dd_command::{
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Envelope, Grants, LocalSource,
+    Registry, ServiceWaker, Status,
+};
 use t3dd_ecs::query::With;
 use t3dd_ecs::spatial::Placement;
 use t3dd_ecs::{
@@ -65,8 +69,10 @@ use t3dd_gpu::TextureId;
 use t3dd_journal::JournalLevel;
 use t3dd_module::{
     BuildMark, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    PreparedModule, PresentModule, RunningModule, ServiceContext, ServiceRequester, StartOutput,
+    StopContext,
 };
+use t3dd_platform::WindowId;
 use t3dd_present::{OutputFollow, PresentShared};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_renderer::component::RenderedMesh;
@@ -120,6 +126,10 @@ pub const ANGLE_MOST_DEG: f32 = 360.0;
 pub const LOOK_LEAST_MS: u32 = 1;
 /// Setting bound (first_scene.look_ms): the most, a minute.
 pub const LOOK_MOST_MS: u32 = 60_000;
+/// Setting bound (first_scene.capture_wait_ms): the least wait, a second.
+pub const CAPTURE_WAIT_LEAST_MS: u32 = 1_000;
+/// Setting bound (first_scene.capture_wait_ms): the most, an hour.
+pub const CAPTURE_WAIT_MOST_MS: u32 = 3_600_000;
 /// Setting bound (first_scene.capture): the longest path, in bytes.
 pub const CAPTURE_BYTES_MOST: u32 = 1_024;
 /// Setting bound (first_scene.capture): no path writes no file.
@@ -178,6 +188,15 @@ pub struct FirstSceneSettings {
               sources = "project, user, session", writer = author,
               takes_effect = reload(module, reason = "the module reads it as it starts"))]
     pub look_ms: u32,
+
+    /// How long `first_scene.capture` waits for its file, from the start of the module: past it, the
+    /// engine stops without one, and says so.
+    #[reflect(range(CAPTURE_WAIT_LEAST_MS..=CAPTURE_WAIT_MOST_MS), unit = "ms")]
+    #[setting(default = 120_000, machine = none,
+              origin = "reasoning: the first creation of every pipeline on a busy machine, and an end for a script whose image never comes",
+              sources = "project, user, session", writer = author,
+              takes_effect = reload(module, reason = "the wait begins as the module starts"))]
+    pub capture_wait_ms: u32,
 }
 
 /// The entity the systems of the example move around the scene.
@@ -369,6 +388,8 @@ impl PreparedModule for Prepared {
         let scene =
             create_scene(ctx.world, &path).map_err(|error| refused("create its scene", &error))?;
         let capture = (!self.settings.capture.is_empty()).then_some(Capture::Awaited);
+        let wait = NanoDuration::from_millis(u64::from(self.settings.capture_wait_ms));
+        let capture_until = self.clock.now().saturating_add(wait);
         Ok(Box::new(Running {
             settings: self.settings,
             commands: self.commands,
@@ -380,18 +401,28 @@ impl PreparedModule for Prepared {
             view: None,
             said: None,
             capture,
+            capture_until,
             next_look: None,
         }))
     }
 }
 
 /// Where the file of `first_scene.capture` is.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Capture {
     /// The whole scene is not in an image yet.
     Awaited,
-    /// The command that writes it runs.
-    Writing(InvocationId),
+    /// The command that writes it runs: the source of its call, to which its answer comes apart,
+    /// never among those of the clients of `link`.
+    Writing(LocalSource),
+}
+
+/// Asks the service of the module when an answer comes to its source.
+struct AnswerCame(ServiceRequester);
+
+impl ServiceWaker for AnswerCame {
+    fn wake(&self) {
+        self.0.request();
+    }
 }
 
 /// The module running.
@@ -405,10 +436,13 @@ struct Running {
     window_asked: bool,
     /// The outputs of `present`, and the lease of who follows them.
     present: Option<(Arc<PresentShared>, OutputFollow)>,
-    view: Option<ViewOutputId>,
+    /// The view of the scene and the window it is shown in.
+    view: Option<(ViewOutputId, WindowId)>,
     /// The refusal of the view said last: said again only when it changes.
     said: Option<ErrorCode>,
     capture: Option<Capture>,
+    /// When the capture is given up.
+    capture_until: Nanos,
     next_look: Option<Nanos>,
 }
 
@@ -455,16 +489,27 @@ impl Running {
         });
     }
 
-    /// Opens the view of the scene on the first output there is, once.
+    /// Opens the view of the scene on the first output there is, once for a window: its window gone,
+    /// the next one shows the scene.
     fn open_view(&mut self, world: &World) {
-        if self.view.is_some() {
+        let Some((present, _)) = self.present.as_ref() else {
             return;
+        };
+        if let Some((view, window)) = self.view {
+            if present.outputs().iter().any(|held| held.window == window) {
+                return;
+            }
+            self.view = None;
+            if let Some(views) = t3dd_renderer::render_views(world) {
+                // Closed with its window: nothing left to close.
+                let _ = views.close_view(view);
+            }
         }
-        let Some(output) = self
-            .present
-            .as_ref()
-            .and_then(|(present, _)| present.outputs().iter().find_map(|record| record.graph))
-        else {
+        let first = present
+            .outputs()
+            .iter()
+            .find_map(|held| held.graph.map(|graph| (graph, held.window)));
+        let Some((output, window)) = first else {
             return;
         };
         let (Some(views), Some(camera), Ok(name)) = (
@@ -486,7 +531,7 @@ impl Running {
             rules: ViewRules::default(),
         });
         match opened {
-            Ok(view) => self.view = Some(view),
+            Ok(view) => self.view = Some((view, window)),
             Err(error) => {
                 // Asked again at the next change of the outputs.
                 if self.said.replace(error.code()) != Some(error.code()) {
@@ -503,7 +548,7 @@ impl Running {
 
     /// The texture of the image of the view, once it holds the whole scene.
     fn whole_image(&self, world: &World) -> Option<TextureId> {
-        let view = self.view?;
+        let (view, _) = self.view?;
         let render = world.resource::<RenderModule>().ok()?;
         let read = render.counts().iter().find(|held| held.view == view)?;
         let counts = read.counts;
@@ -516,43 +561,41 @@ impl Running {
             .flatten()
     }
 
-    /// Writes the image once the whole scene is in it, then stops the engine.
+    /// Writes the image once the whole scene is in it, then stops the engine; stops it without a file
+    /// once the wait is over.
     fn serve_capture(&mut self, world: &World) {
-        self.capture = match self.capture {
-            None => None,
-            Some(Capture::Awaited) => match self.whole_image(world) {
+        let Some(capture) = self.capture.take() else {
+            self.next_look = None;
+            return;
+        };
+        let now = self.clock.now();
+        self.capture = match capture {
+            Capture::Awaited => match self.whole_image(world) {
                 None => Some(Capture::Awaited),
                 Some(texture) => self.write(texture),
             },
-            Some(Capture::Writing(invocation)) => {
-                // A program that writes its image serves no client: the answers are its own.
-                let mut answered = false;
-                while let Some(envelope) = self.commands.take_outbound() {
-                    if envelope.invocation == invocation && envelope.status != Status::Pending {
-                        answered = true;
-                        t3dd_journal::journal!(
-                            info,
-                            CHANNEL,
-                            "the image of the scene: {}",
-                            envelope.to_json(&self.commands)
-                        );
-                    }
-                }
-                if answered {
-                    let _ = self.call(STOP, "{}");
-                    None
-                } else {
-                    Some(Capture::Writing(invocation))
-                }
-            }
+            Capture::Writing(source) => self.answered(source),
         };
-        self.next_look = self.capture.map(|_| {
+        if self.capture.is_some() && now >= self.capture_until {
+            t3dd_journal::journal!(
+                warn,
+                CHANNEL,
+                "no image of the scene was written within {} ms",
+                self.settings.capture_wait_ms
+            );
+            self.capture = None;
+        }
+        if self.capture.is_none() {
+            let _ = self.call(STOP, "{}");
+        }
+        self.next_look = self.capture.as_ref().map(|_| {
             let look = NanoDuration::from_millis(u64::from(self.settings.look_ms));
-            self.clock.now().saturating_add(look)
+            now.saturating_add(look)
         });
     }
 
-    /// Asks the file of `texture`. What is left to wait for.
+    /// Asks the file of `texture`. What is left to wait for; nothing when it is refused, which is
+    /// said.
     fn write(&self, texture: TextureId) -> Option<Capture> {
         let raw = texture.raw();
         let args = format!(
@@ -561,14 +604,52 @@ impl Running {
             raw.generation(),
             json_text(&self.settings.capture)
         );
-        match self.call(EXPORT, &args) {
-            Some(CallTicket::Queued(invocation)) => Some(Capture::Writing(invocation)),
-            // Answered or refused at once, the refusal said: nothing to wait for.
-            _ => {
-                let _ = self.call(STOP, "{}");
+        let mut source = match self.commands.open_local_source(
+            CallOrigin::Local,
+            Grants::interface().grant_all(),
+            (AuthorKind::Person, 0),
+            Box::new(AnswerCame(self.opener.service_requester())),
+        ) {
+            Ok(source) => source,
+            Err(error) => {
+                t3dd_journal::journal!(
+                    warn,
+                    CHANNEL,
+                    "the image of the scene cannot be asked: {}",
+                    error.to_string()
+                );
+                return None;
+            }
+        };
+        match source.call(&self.commands, CallRequest::json(EXPORT, &args)) {
+            CallTicket::Ready(envelope) if envelope.status != Status::Pending => {
+                self.say_image(&envelope);
                 None
             }
+            CallTicket::Ready(_) | CallTicket::Queued(_) => Some(Capture::Writing(source)),
         }
+    }
+
+    /// Reads the answers come to `source`: nothing is left to wait for once the file is written, or
+    /// refused.
+    fn answered(&self, mut source: LocalSource) -> Option<Capture> {
+        while let Some(envelope) = source.next_answer(&self.commands) {
+            if envelope.status != Status::Pending {
+                self.say_image(&envelope);
+                return None;
+            }
+        }
+        Some(Capture::Writing(source))
+    }
+
+    /// Says what the command that writes the image answered.
+    fn say_image(&self, envelope: &Envelope) {
+        t3dd_journal::journal!(
+            info,
+            CHANNEL,
+            "the image of the scene: {}",
+            envelope.to_json(&self.commands)
+        );
     }
 }
 
@@ -619,7 +700,7 @@ impl RunningModule for Running {
 
     /// Closes the view and takes the scene out, so that a module switched off leaves nothing of it.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
-        if let Some(view) = self.view
+        if let Some((view, _)) = self.view
             && let Some(views) = t3dd_renderer::render_views(context.world())
         {
             // Closed by a command already: nothing left to close.
