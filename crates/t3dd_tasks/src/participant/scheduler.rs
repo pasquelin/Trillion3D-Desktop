@@ -849,6 +849,13 @@ impl SchedulerControl {
         // The numbers that run, not those asked: a growth that failed part way tells what
         // it reached.
         let applied = counts_of(shared);
+        // A family left without a worker: the loops play its work from now on, and one asleep on
+        // the counts of before is woken to read them again.
+        if (applied.frame == 0 && before.frame != 0)
+            || (applied.service == 0 && before.service != 0)
+        {
+            super::wake_loops(shared);
+        }
         if applied != before {
             shared.signals.raise(
                 crate::diagnostics::Signal::WorkersChanged,
@@ -967,10 +974,13 @@ fn resolve_all(
         config.max_blocking,
         crate::commands::blocking_within(plan.blocking),
     );
-    let service_helps = choose(
-        config.service_helps_frame,
-        crate::commands::service_helps_on(topology, rules.fast_level_min_capacity),
-    );
+    // Without a worker of service, nobody helps: a post of the frame then tells no sleeper of the
+    // service, among which the loop that plays its work sleeps (`loop_player`).
+    let service_helps = service > 0
+        && choose(
+            config.service_helps_frame,
+            crate::commands::service_helps_on(topology, rules.fast_level_min_capacity),
+        );
     let rule = placement_rule(SystemKind::current(), topology);
     let placement = config.pin_workers.unwrap_or(rule);
     let service_class = config.service_class.unwrap_or_else(|| {
@@ -1763,6 +1773,7 @@ impl Scheduler {
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.byte()),
             applications: AtomicU64::new(0),
             applying: Mutex::new(()),
+            loops: Mutex::new(Vec::new()),
             attachments: AtomicU64::new(0),
             waited_refused_in: AtomicU64::new(0),
             waited_growth_waits: AtomicBool::new(false),
@@ -3759,6 +3770,45 @@ mod tests {
             0,
             "a timer due at the stop fired after it"
         );
+    }
+
+    /// The last worker of service, the keeper of time, taken away while a loop sleeps until the
+    /// same deadline: one posed nearer meanwhile is told to that worker, which leaves and wakes the
+    /// loop for it. Without the thread of the timekeeper, which would keep it. Fault posed: the
+    /// worker leaves without passing the time on → the loop sleeps past the nearer deadline.
+    #[test]
+    fn the_last_worker_of_service_passes_the_time_to_the_loop() -> Result<(), TaskError> {
+        let (scheduler, _) = one_worker_of_service_on(
+            SchedulerConfig::for_tests(0, 0),
+            Box::new(crate::test_support::WithoutTimekeeper),
+        );
+        let shared = &*scheduler.shared;
+        let pose = |at| {
+            let due = (t3dd_base::Nanos(at), &COUNT_FIRED, TaskPayload::default());
+            crate::sleep::Sleep::set_deadline(shared, Some(due));
+        };
+        // Never due in the test.
+        let far = shared.clock.now().0 + t3dd_base::NS_PER_SECOND * 3_600;
+        pose(far);
+        assert!(until(|| shared.sleep.has_keeper()), "nobody keeps the time");
+        // The count alone, the worker not told: it sleeps on, as one told that did not wake yet.
+        shared.tunables.wanted[Family::Service.rank()].store(0, Ordering::Release);
+        let wakes = Arc::new(crate::participant::loop_player::tests::Wakes::default());
+        let waker = std::task::Waker::from(Arc::clone(&wakes));
+        let mut player =
+            crate::LoopPlayer::new(&scheduler, "test-loop-player", Family::Service, waker);
+        assert!(
+            player
+                .pump(&scheduler, t3dd_base::NanoDuration(u64::MAX))?
+                .idle
+        );
+        let _asleep = player.falls_asleep(None).ok_or(TaskError::Stopping)?;
+        pose(far - 1);
+        assert!(
+            until(|| wakes.taken() > 0),
+            "the nearer deadline left to nobody"
+        );
+        Ok(())
     }
 
     /// The timers of the test of the stop with the timekeeper that fired: never one.

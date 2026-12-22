@@ -1706,6 +1706,9 @@ impl FrameConductor {
     ) -> Result<Self, FrameError> {
         settings.check()?;
         let wake = waiter.wake_handle();
+        let player = LoopPlayer::new(scheduler, PLAYER_NAME, Family::Frame, wake.to_waker());
+        // Attached as a participant, it plays on its own attachment (`slice_of`).
+        attached.woken_by(wake.to_waker());
         if !board.requests().wakes_through(&wake) {
             return Err(errors::board_of_another_wait());
         }
@@ -1741,7 +1744,7 @@ impl FrameConductor {
             waiter,
             wait_asked: None,
             attached,
-            player: LoopPlayer::new(PLAYER_NAME, Family::Frame),
+            player,
             clock,
             port,
             port_id,
@@ -4795,6 +4798,12 @@ impl FrameConductor {
     /// the events a task it played on this thread emitted, which woke nobody — ends the wait
     /// earlier, or, due already, skips it; told again once the wait ended (`after_wait`).
     ///
+    /// Without a worker of the service, it sleeps among the sleepers of the service: a task of the
+    /// service another thread posts, or a timer it arms, ends the wait, which lasts until the
+    /// deadline of the timers at most (`LoopPlayer::falls_asleep`). With one, its player, which has
+    /// nothing left to play, gives its place back once the frame has one too, and says its cache of
+    /// the graphs is clean otherwise.
+    ///
     /// # Errors
     ///
     /// The play of its lots refused (`play_alone`).
@@ -4819,6 +4828,10 @@ impl FrameConductor {
                 self.status.tally.sleeps_skipped += 1;
                 return Ok(());
             }
+        } else if workers.frame == 0 {
+            self.player.rest();
+        } else {
+            self.player.leave();
         }
         if self.ports().any(FrameCompletionPort::has_returned) {
             self.status.tally.sleeps_skipped += 1;
@@ -4855,11 +4868,24 @@ impl FrameConductor {
             }
             until = earlier(until, facade_due);
         }
+        // Last, just before the wait: a task of the service posted from here on ends it.
+        let asleep = if matches!(self.attached.role(), AttachedRole::Participant(_)) {
+            self.attached.falls_asleep(until)
+        } else {
+            self.player.falls_asleep(until)
+        };
+        let Some(asleep) = asleep else {
+            // Work of the service came since it played: the next cycle comes first, then it plays.
+            services.after_wait();
+            self.status.tally.sleeps_skipped += 1;
+            return Ok(());
+        };
         self.status.waits += 1;
-        match self.waiter.wait_until(until) {
+        match self.waiter.wait_until(asleep.until()) {
             WakeCause::Deadline => self.status.tally.wakes_at_deadline += 1,
             WakeCause::Woken => self.status.tally.wakes_woken += 1,
         }
+        drop(asleep);
         services.after_wait();
         Ok(())
     }
@@ -4876,8 +4902,9 @@ impl FrameConductor {
     /// asked, ends the play, even while tasks keep coming. Without `until`, one slice: its budget
     /// is always bounded. A conductor attached as a participant plays on its own attachment;
     /// otherwise its thread attaches once more as its player, on the place the scheduler keeps for
-    /// it, the first time, off the frame, and keeps it until a panic not taken up. Whether work is
-    /// left: its budget was spent, or a lot came back, or the stop was asked, before none was.
+    /// it, the first time, off the frame, and keeps it until a panic not taken up, or until each
+    /// family has a worker (`sleep`). Whether work is left: its budget was spent, or a lot came
+    /// back, or the stop was asked, before none was.
     ///
     /// # Errors
     ///
@@ -5080,6 +5107,9 @@ impl FrameConductor {
         if self.drive != ConductorDrive::Host {
             return Err(errors::wrong_drive());
         }
+        // It never sleeps of its own: its player, attached since it helped the service, says here
+        // that it holds no graph replaced.
+        self.player.rest();
         if !self.host_anchored {
             // The host's time has its own origin: the tracks start from its first call.
             for (_, track) in self.tracks.iter_mut() {

@@ -28,7 +28,8 @@ use crate::counters::Counter;
 use crate::fixed::PooledTask;
 use crate::queue::{Band, Shelf, Token};
 use crate::sleep::{
-    StopSearch, calibrate_as_ponger, hand_over_time, keeper_leaves, park, spin, stop_searching,
+    StopSearch, calibrate_as_ponger, hand_over_time, keeper_leaves, park, pass_time_on, spin,
+    stop_searching,
 };
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
@@ -39,7 +40,7 @@ pub(crate) fn unpark_participant(shared: &Shared, place: usize) {
         && let Ok(thread) = slot.thread.try_borrow()
         && let Some(thread) = thread.as_ref()
     {
-        thread.unpark();
+        thread.wake();
     }
 }
 
@@ -689,7 +690,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let _worker = super::caller::WorkerThread::mark(start.family, shared, start.place);
     let place = start.place;
     let slot = &shared.slots[place];
-    put_cell(&slot.thread, Some(std::thread::current()));
+    put_cell(&slot.thread, Some(super::PlacedThread::current()));
     slot.state
         .os_id
         .store(os_thread_id(place), Ordering::Release);
@@ -1031,6 +1032,11 @@ fn gives_back_and_leaves(
     // `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 1).
     if marks.take_left_keeper() && family == Family::Service {
         keeper_leaves(shared, place);
+    }
+    // No worker of service is left to keep it: a deadline posed nearer while this one kept time
+    // was told to it alone, and goes to the loop that plays the work of the service from now on.
+    if family == Family::Service && shared.family_size(family) == 0 {
+        pass_time_on(shared);
     }
     shared.graphs.at_rest(shared, place, graphs, true);
     leave(shared, place, start.thread_place, life);
@@ -2474,7 +2480,7 @@ pub(super) mod tests {
             .filter(|slot| slot.occupant() == Occupant::FrameWorker)
             .filter_map(|slot| {
                 crate::participant::read_cell(&slot.thread, |thread| {
-                    thread.as_ref().map(std::thread::Thread::id)
+                    thread.as_ref().map(crate::participant::PlacedThread::id)
                 })
             })
             .collect()

@@ -202,6 +202,14 @@ impl Sleep {
         let at = self.deadline.load(Ordering::Acquire);
         (at != NO_DEADLINE).then_some(Nanos(at))
     }
+
+    /// The deadline set, unless the thread of the timekeeper runs, which keeps it alone.
+    pub(crate) fn deadline_of_sleepers(&self) -> Option<Nanos> {
+        if self.timekeeper().is_some() {
+            return None;
+        }
+        self.deadline()
+    }
 }
 
 /// Wakes one sleeper of `family`; whether one was woken. Nobody asleep, it leaves at once:
@@ -401,6 +409,20 @@ pub(crate) fn hand_over_time(shared: &Shared, place: usize, counted: bool) {
         && shared.sleep.searching(Family::Service) <= u32::from(counted)
     {
         wake_worker(shared, Family::Service, place);
+    }
+}
+
+/// Hands the time over while the service has no worker: an attached participant that kept it as it
+/// waited, and now runs a task or ends its wait instead of sleeping again, or the last worker of
+/// the service that leaves. The role given back when it woke, a barrier, then the looks at the
+/// deadline and at the keeper. A deadline nobody keeps goes to a
+/// sleeper of the service — another participant that waits, or the loop that plays its work, which
+/// reads the deadline again: posed nearer meanwhile, it was told to the keeper alone. While the
+/// timekeeper runs, nobody is woken.
+pub(crate) fn pass_time_on(shared: &Shared) {
+    fence(Ordering::SeqCst);
+    if shared.sleep.deadline_of_sleepers().is_some() && !shared.sleep.has_keeper() {
+        wake_one(shared, Family::Service, 0);
     }
 }
 
