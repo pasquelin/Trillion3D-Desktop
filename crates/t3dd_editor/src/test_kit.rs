@@ -571,9 +571,10 @@ const FOLDER_PREFIX: &str = "t3dd-editor-tests-";
 impl Drop for HostTestFolder {
     fn drop(&mut self) {
         let _removed = std::fs::remove_dir_all(&self.root);
-        // The lock let go once the folder is gone, then removed (Windows removes no open file).
-        drop(self.held.take());
-        let _unlocked = std::fs::remove_file(&self.lock);
+        // The lock let go once the folder is gone.
+        if let Some(held) = self.held.take() {
+            crate::child::let_go(held, &self.lock);
+        }
     }
 }
 
@@ -748,7 +749,6 @@ mod tests {
             panic!("the test panicked on a lock held a moment");
         };
         assert!(lock.exists(), "the lock taken is the one the path names");
-        drop(held);
-        let _removed = std::fs::remove_file(&lock);
+        crate::child::let_go(held, &lock);
     }
 }

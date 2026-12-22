@@ -25,6 +25,7 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
 
 // The exit statuses of the terminal (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.1).
 use t3dd_base::exit_status;
+#[cfg(unix)]
 use t3dd_command::{CALL_BY_NAME, JOB_WAIT};
 use t3dd_settings::commands::commands::UserSetCommand;
 
@@ -52,6 +53,26 @@ fn launched(folder: &Path, words: &[&str]) -> std::io::Result<std::process::Chil
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
+}
+
+/// The stream of errors closed by its reader: the message is lost, and the tool ends by the status of
+/// its refusal. Fault seen failing: the message written by `eprintln!`, which panics.
+#[test]
+fn a_message_no_one_reads_does_not_change_the_status() {
+    let Ok((reader, writer)) = std::io::pipe() else {
+        panic!("a pipe is made");
+    };
+    drop(reader);
+    let ended = Command::new(PROGRAM)
+        .args(["serve", "--launch", "a-host"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(writer)
+        .status();
+    assert_eq!(
+        ended.ok().and_then(|status| status.code()),
+        Some(i32::from(exit_status::USAGE))
+    );
 }
 
 /// How `child` ended, once it did within the wait of a test; `None` when it still runs.

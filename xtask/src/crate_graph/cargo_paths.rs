@@ -76,6 +76,7 @@ mod tests {
         directory.write("home/config.toml", "paths = [\"vendor/glam\"]\n");
         let root = directory.path().join("w");
         let home = directory.path().join("home");
+        let above = directory.path().join(".cargo");
         let mut violations = Vec::new();
         check_files(&root, Some(&home), &mut violations)?;
         let refused = |file: PathBuf| Violation::CargoPathsOverride {
@@ -85,14 +86,14 @@ mod tests {
         assert_eq!(
             violations,
             [
-                refused(directory.path().join(".cargo/config")),
+                refused(above.join("config")),
                 refused(home.join("config.toml")),
             ]
         );
         // A home that is one of the directories above the root is read once.
         let mut once = Vec::new();
-        check_files(&root, Some(&directory.path().join(".cargo")), &mut once)?;
-        assert_eq!(once, [refused(directory.path().join(".cargo/config"))]);
+        check_files(&root, Some(&above), &mut once)?;
+        assert_eq!(once, [refused(above.join("config"))]);
         Ok(())
     }
 }

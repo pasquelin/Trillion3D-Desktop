@@ -152,7 +152,7 @@ impl KeptFiles {
             match Writer::start(self.write) {
                 Ok(writer) => self.writer = Some(writer),
                 Err(error) => {
-                    eprintln!("t3dd-editor: {what} not kept: {error}");
+                    t3dd_base::say_error!("t3dd-editor: {what} not kept: {error}");
                     return;
                 }
             }
@@ -165,7 +165,7 @@ impl KeptFiles {
             if let Some(end) = writer.ended(Some(written))
                 && let Some(Err(why)) = &end.written
             {
-                eprintln!("t3dd-editor: {} not kept: {why}", end.what);
+                t3dd_base::say_error!("t3dd-editor: {} not kept: {why}", end.what);
             }
         }
         if writer
@@ -255,13 +255,16 @@ pub(crate) enum Leftover {
 /// before the preferences are read.
 pub(crate) fn remove_former_leftover(path: &Path, now: SystemTime, quiet: Duration) -> Leftover {
     let left = with_end(path, FORMER_WRITING);
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
+    let mut opening = std::fs::OpenOptions::new();
+    opening.read(true);
+    t3dd_base::share_lock_file(&mut opening);
+    let opened = opening
+        .clone()
         .write(true)
         .open(&left)
         .or_else(|error| match error.kind() {
             std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
-                std::fs::File::open(&left)
+                opening.open(&left)
             }
             _ => Err(error),
         });
@@ -294,7 +297,9 @@ pub(crate) fn remove_former_leftover(path: &Path, now: SystemTime, quiet: Durati
         Ok(false) => return Leftover::Left(left),
         Err(error) => return Leftover::Failed(left, error.to_string()),
     }
-    match std::fs::remove_file(&left) {
+    let mut removed = Ok(());
+    t3dd_base::let_go_lock_file(held, &mut || removed = std::fs::remove_file(&left));
+    match removed {
         Ok(()) => Leftover::Removed(left),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Leftover::None,
         Err(error) => Leftover::Failed(left, error.to_string()),

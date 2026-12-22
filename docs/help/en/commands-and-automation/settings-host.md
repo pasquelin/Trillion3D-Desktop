@@ -295,9 +295,9 @@ has begun — means "now": if the stop has not ended `engine.stop.second_signal_
 (2000 ms by default; at 0, at once), the journal says so and the process ends, its stop not done,
 with the code a terminal gives a process ended by that signal (143 for `SIGTERM`, 130 for
 `SIGINT`; `0xC000013A` under Windows). Before it ends, it waits up to `engine.stop.last_drain_ms`
-(200 ms by default) for the last lines of the journal to be written and its file closed; at 0, it
-does not wait, and the lines not yet written are lost. `engine.stop.system_signals` off (on by
-default) leaves the signals to the program that holds the engine: the system's default then
+(200 ms by default) for the last lines of the journal and of the stream of errors to be written and
+the file of the journal closed; at 0, it does not wait, and the lines not yet written are lost.
+`engine.stop.system_signals` off (on by default) leaves the signals to the program that holds the engine: the system's default then
 ends the process. All three are read when the host starts.
 
 ```sh

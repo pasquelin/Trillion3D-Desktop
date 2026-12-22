@@ -300,11 +300,7 @@ pub fn stop(
 /// stop with a panic.
 fn said_if_busy(drained: t3dd_journal::DrainReport, what: &str) {
     if drained.busy {
-        use std::io::Write as _;
-        let _told = writeln!(
-            std::io::stderr(),
-            "warning: the journal could not be drained at the stop: {what} wait"
-        );
+        t3dd_base::say_error!("warning: the journal could not be drained at the stop: {what} wait");
     }
 }
 

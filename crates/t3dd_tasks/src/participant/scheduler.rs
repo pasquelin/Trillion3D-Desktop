@@ -26,7 +26,7 @@ use super::post::{Placed, Poster, post, post_fixed_outside, post_to_inbox};
 use super::rest::{end_wait, pose_wait, waiter_to_wake, write_stop};
 use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
-use super::worker::spawn_worker;
+use super::worker::{BirthPlacement, spawn_worker};
 use super::{
     AttachedId, Choice, Count, CreationRules, Family, FrameHelpsBackground, Occupant,
     ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
@@ -387,7 +387,11 @@ impl SchedulerControl {
             Family::Service => &plan.service_domains,
         };
         let domain = domains.get(rank).copied().unwrap_or(0);
-        let placed_on = worker_placement(
+        // The number before the units: a placement changed from here on is taken by the worker at
+        // its first rest. Read by the worker itself, at its birth, the number would already be that
+        // of the change, and the units those of before.
+        let epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
+        let units = worker_placement(
             &shared.topology.locked(),
             plan,
             placement,
@@ -406,7 +410,13 @@ impl SchedulerControl {
         slot.state
             .domain
             .store(u32::from(domain), Ordering::Relaxed);
-        spawn_worker(shared, place, family, placed_on, false)
+        spawn_worker(
+            shared,
+            place,
+            family,
+            BirthPlacement { units, epoch },
+            false,
+        )
     }
 
     /// Starts a new worker of `family` when the last one just left on a panic not taken up: work
@@ -529,7 +539,8 @@ impl SchedulerControl {
                 mask.remove(place, Ordering::Relaxed);
             }
             slot.state.domain.store(super::NO_DOMAIN, Ordering::Relaxed);
-            spawn_worker(shared, place, Family::Service, None, true)
+            let unplaced = BirthPlacement::default();
+            spawn_worker(shared, place, Family::Service, unplaced, true)
                 .map_err(|error| (started, error))?;
             started += 1;
             held += 1;
@@ -838,6 +849,13 @@ impl SchedulerControl {
         // The numbers that run, not those asked: a growth that failed part way tells what
         // it reached.
         let applied = counts_of(shared);
+        // A family left without a worker: the loops play its work from now on, and one asleep on
+        // the counts of before is woken to read them again.
+        if (applied.frame == 0 && before.frame != 0)
+            || (applied.service == 0 && before.service != 0)
+        {
+            super::wake_loops(shared);
+        }
         if applied != before {
             shared.signals.raise(
                 crate::diagnostics::Signal::WorkersChanged,
@@ -956,10 +974,13 @@ fn resolve_all(
         config.max_blocking,
         crate::commands::blocking_within(plan.blocking),
     );
-    let service_helps = choose(
-        config.service_helps_frame,
-        crate::commands::service_helps_on(topology, rules.fast_level_min_capacity),
-    );
+    // Without a worker of service, nobody helps: a post of the frame then tells no sleeper of the
+    // service, among which the loop that plays its work sleeps (`loop_player`).
+    let service_helps = service > 0
+        && choose(
+            config.service_helps_frame,
+            crate::commands::service_helps_on(topology, rules.fast_level_min_capacity),
+        );
     let rule = placement_rule(SystemKind::current(), topology);
     let placement = config.pin_workers.unwrap_or(rule);
     let service_class = config.service_class.unwrap_or_else(|| {
@@ -1752,6 +1773,7 @@ impl Scheduler {
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.byte()),
             applications: AtomicU64::new(0),
             applying: Mutex::new(()),
+            loops: Mutex::new(Vec::new()),
             attachments: AtomicU64::new(0),
             waited_refused_in: AtomicU64::new(0),
             waited_growth_waits: AtomicBool::new(false),
@@ -2670,7 +2692,7 @@ mod tests {
     use t3dd_base::NanoDuration;
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Lift, held_until};
-    use t3dd_topology::ThreadClass;
+    use t3dd_topology::{Placement, ThreadClass};
 
     use super::{
         AttachedThread, Scheduler, look_at_workers, perf_hint_wake_at, searchers_of,
@@ -2678,6 +2700,7 @@ mod tests {
     };
     use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
     use crate::participant::test_waits::until;
+    use crate::participant::worker::tests::HeldThreads;
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
         TaskContext, TaskError,
@@ -2685,7 +2708,7 @@ mod tests {
     use crate::queue::Band;
     use crate::test_support::TEST_POLL;
     use crate::test_support::{threadless_on, threadless_on_one_core};
-    use crate::threads::{DedicatedRole, NativeThreads, ThreadProvider};
+    use crate::threads::{DedicatedRole, NativeThreads, PinState, ThreadKind, ThreadProvider};
     use crate::timer::TimerSpec;
     use t3dd_topology::test_support::{levels_machine, one_level_machine};
 
@@ -2812,6 +2835,39 @@ mod tests {
         fn caller_may_block(&self) -> bool {
             NativeThreads.caller_may_block()
         }
+    }
+
+    /// A worker of the frame, held at its birth.
+    fn holds_a_worker_of_frame(name: &str) -> bool {
+        name.strip_prefix(crate::participant::worker::WORKER_THREAD_PREFIX)
+            .is_some_and(|role| role.starts_with(Family::Frame.name()))
+    }
+
+    /// A placement applied while a worker is being born — its units computed by the thread that
+    /// makes it, its own thread not begun yet — is taken at its first rest: it never keeps the
+    /// placement of before. Fault caught: the worker reads the number of the placements itself,
+    /// after the change, and takes it for the one its units were computed from.
+    #[test]
+    fn a_placement_changed_during_a_birth_reaches_the_worker() {
+        let held = HeldThreads::new(holds_a_worker_of_frame);
+        let let_go = Arc::clone(&held.let_go);
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        config.pin_workers = Some(Placement::Off);
+        let (scheduler, topology) = started_with_provider(&config, Box::new(held));
+        let _released = Lift::releasing(&let_go);
+        config.frame_workers = Count::Set(1);
+        assert!(scheduler.apply(&config, &topology).is_ok());
+        config.pin_workers = Some(Placement::Core);
+        assert!(scheduler.apply(&config, &topology).is_ok());
+        let_go.store(true, Ordering::Release);
+        // Placed, or refused by the system: either way it was asked.
+        assert!(
+            until(|| scheduler.thread_list().iter().any(|thread| {
+                thread.kind == ThreadKind::Worker(Family::Frame)
+                    && thread.pinned != PinState::NotAsked
+            })),
+            "the worker keeps the placement of before its birth"
+        );
     }
 
     /// The cost of a wake is a property of the machine, calibrated once at the start: without a
@@ -3684,6 +3740,48 @@ mod tests {
         );
     }
 
+    /// The last worker of service, the keeper of time, taken away while a loop sleeps until the
+    /// same deadline: one posed nearer meanwhile is told to that worker, which leaves and wakes the
+    /// loop for it. Without the thread of the timekeeper, which would keep it. Fault posed: the
+    /// worker leaves without passing the time on → the loop sleeps past the nearer deadline.
+    #[test]
+    fn the_last_worker_of_service_passes_the_time_to_the_loop() -> Result<(), TaskError> {
+        let (scheduler, place) = one_worker_of_service_on(
+            SchedulerConfig::for_tests(0, 0),
+            Box::new(crate::test_support::WithoutTimekeeper),
+        );
+        let shared = &*scheduler.shared;
+        let pose = |at| {
+            let due = (t3dd_base::Nanos(at), &COUNT_FIRED, TaskPayload::default());
+            crate::sleep::Sleep::set_deadline(shared, Some(due));
+        };
+        // Never due in the test.
+        let far = shared.clock.now().0 + t3dd_base::NS_PER_SECOND * 3_600;
+        pose(far);
+        assert!(until(|| shared.sleep.has_keeper()), "nobody keeps the time");
+        // The count alone, the worker not asked to leave yet: it keeps the time a while longer.
+        shared.tunables.wanted[Family::Service.rank()].store(0, Ordering::Release);
+        let wakes = Arc::new(crate::participant::loop_player::tests::Wakes::default());
+        let waker = std::task::Waker::from(Arc::clone(&wakes));
+        let mut player =
+            crate::LoopPlayer::new(&scheduler, "test-loop-player", Family::Service, waker);
+        assert!(
+            player
+                .pump(&scheduler, t3dd_base::NanoDuration(u64::MAX))?
+                .idle
+        );
+        let _asleep = player.falls_asleep(None).ok_or(TaskError::Stopping)?;
+        pose(far - 1);
+        assert_eq!(wakes.taken(), 0, "the keeper is told, not the loop");
+        assert!(shared.slots[place].state.ask_to_leave());
+        crate::participant::unpark_participant(shared, place);
+        assert!(
+            until(|| wakes.taken() > 0),
+            "the nearer deadline left to nobody"
+        );
+        Ok(())
+    }
+
     /// The timers of the test of the stop with the timekeeper that fired: never one.
     static FIRED_ON_THE_TIMEKEEPER: AtomicU64 = AtomicU64::new(0);
 
@@ -4094,7 +4192,7 @@ mod tests {
             (super::Family::Service, true),
         ] {
             assert!(matches!(
-                super::spawn_worker(shared, 0, family, None, waited),
+                super::spawn_worker(shared, 0, family, super::BirthPlacement::default(), waited),
                 Err(TaskError::Stopping)
             ));
             assert_eq!(workers_in_place(shared), 0);
