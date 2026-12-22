@@ -363,6 +363,68 @@ mod tests {
         );
     }
 
+    /// Without a worker of service (`task.service_workers = 0`), the loop of a host without a track
+    /// plays the work of the service itself, the stop included: the file of the player is written.
+    /// Fault posed: nobody plays it → the stop waits its whole budget and the file is not written.
+    #[test]
+    fn the_stop_without_a_worker_of_service_writes_the_file_of_the_player() {
+        let mut test = host(&[
+            "--set=setting.user_save_delay_ms=60000",
+            "--set=task.service_workers=0",
+        ]);
+        test.host.service_loop().lot();
+        test.host.settings_service().mark_user_changed(None);
+        let (code, report) = test.host.serve_and_report(Box::new(|_served| Ok(())));
+        assert_eq!(
+            (report.user_files_written, report.user_files_failed),
+            (1, 0),
+            "{report:?}"
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS, "{report:?}");
+    }
+
+    /// Without a worker of service, a task of the service that panics on the thread of the loop
+    /// during the stop never ends the loop: the file of the player is written, and the exit fails
+    /// only when the panic stops the engine (`task.panic.on_system = stop`), told once. Fault
+    /// posed: the panic goes on through the loop → the host falls, its file never written.
+    #[test]
+    fn a_task_that_panics_on_the_loop_leaves_the_stop_whole() {
+        for (policy, told, expected) in [
+            ("suspend", 0, std::process::ExitCode::SUCCESS),
+            ("stop", 1, std::process::ExitCode::FAILURE),
+        ] {
+            let on_system = format!("--set=task.panic.on_system={policy}");
+            let mut test = host(&[
+                "--set=setting.user_save_delay_ms=60000",
+                "--set=task.service_workers=0",
+                &on_system,
+            ]);
+            test.host.service_loop().lot();
+            test.host.settings_service().mark_user_changed(None);
+            let commands = Arc::clone(test.host.commands());
+            let mut heard = Heard::sorted_by_the_host(&commands, &["engine.stopped_on_panic"])
+                .unwrap_or_else(|said| panic!("{said}"));
+            let posted = test.host.service_loop().scheduler.spawn_boxed(
+                t3dd_tasks::Band::Service,
+                t3dd_tasks::TaskTraits::default(),
+                Box::new(|_context| panic!("the trial panic of a task played by the loop")),
+            );
+            assert!(posted.is_ok(), "the task that panics is posted");
+            let (code, report) = test.host.serve_and_report(Box::new(|_served| Ok(())));
+            assert_eq!(
+                (report.user_files_written, report.user_files_failed),
+                (1, 0),
+                "{policy}: {report:?}"
+            );
+            assert_eq!(code, expected, "{policy}: {report:?}");
+            assert_eq!(
+                heard.all(&commands, PANICS_READ_AT_MOST).len(),
+                told,
+                "{policy}: engine.stopped_on_panic"
+            );
+        }
+    }
+
     /// A panic of a worker that comes after the last lot of the loop of a host without a track,
     /// no file of the player waiting — the stop runs no lot —, is read by the last look of the
     /// stop, told once, and fails the exit. Fault posed: no look after the lots of the stop →

@@ -238,10 +238,11 @@ mod tests {
 
     /// The places of the modules `text` declares, as the file `file`.
     fn places(file: &str, beside: bool, text: &str) -> Result<Vec<(String, bool)>> {
-        let parsed = syn::parse_file(text).map_err(|error| Error::Failed {
-            message: error.to_string(),
-        })?;
-        Ok(declared_in(&parsed)
+        let declared =
+            crate::math_api::with_rust_text(text, declared_in).map_err(|error| Error::Failed {
+                message: error.to_string(),
+            })?;
+        Ok(declared
             .iter()
             .flat_map(|module| module_places(Path::new(file), beside, module))
             .map(|place| (crate::math_api::joined(&place.file), place.by_path))

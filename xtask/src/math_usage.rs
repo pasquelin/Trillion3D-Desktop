@@ -26,7 +26,7 @@ use crate::crate_graph::manifest::{self, Package};
 use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
 use crate::hardcoded::reader::test_only;
-use crate::math_api::{math_source, public, rust_files, with_rust_file, with_tokens};
+use crate::math_api::{math_source, public, rust_files, with_rust_file};
 use crate::words::action;
 
 /// What one crate names of the maths crate.
@@ -72,8 +72,9 @@ pub fn measure(directory: &Path) -> Result<MathUsage> {
             let text = fs::read_to_string(&file).map_err(Error::io(action::READ, &file))?;
             identifiers.extend(identifiers_of(&text).map_err(|error| Error::Failed {
                 message: format!(
-                    "cannot read `{}` as tokens of Rust: {error}",
-                    file.display()
+                    "cannot read `{}` as tokens of Rust: {}",
+                    file.display(),
+                    error.why
                 ),
             })?);
         }
@@ -185,9 +186,11 @@ fn collect(items: &[Item], elements: &mut BTreeSet<String>) {
 /// (`r#type`) is read without its prefix. A comment of documentation becomes an attribute
 /// `doc`, whose text is a literal: only the word `doc` is read of it. A text that is not made
 /// of tokens of Rust (a delimiter left open) is an error.
-pub fn identifiers_of(text: &str) -> std::result::Result<BTreeSet<String>, proc_macro2::LexError> {
+pub fn identifiers_of(
+    text: &str,
+) -> std::result::Result<BTreeSet<String>, conformity_check::Unreadable> {
     let mut found = BTreeSet::new();
-    with_tokens(text, |stream| collect_identifiers(stream, &mut found))?;
+    conformity_check::with_tokens(text, |stream| collect_identifiers(stream, &mut found))?;
     Ok(found)
 }
 
@@ -254,9 +257,7 @@ mod tests {
 
     /// The identifiers of `text`, or the error of the test.
     fn lexed(text: &str) -> Result<BTreeSet<String>> {
-        identifiers_of(text).map_err(|error| Error::Failed {
-            message: error.to_string(),
-        })
+        identifiers_of(text).map_err(|error| Error::Failed { message: error.why })
     }
 
     /// An escaped quote in a character literal ends at its own closing quote: what follows is

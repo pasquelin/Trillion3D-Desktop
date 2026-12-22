@@ -6,7 +6,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use t3dd_base::test_support::{Outcome, rust_files, without_line_comment};
+use t3dd_base::test_support::{
+    Outcome, TEST_MODULE_START, rust_files, without_comments, without_items,
+};
 use t3dd_base::{HostKind, HostProfile, Rate};
 use t3dd_frame::commands::FRAME_SET;
 use t3dd_frame::settings::{
@@ -535,23 +537,9 @@ fn test_file(path: &Path, root: &Path) -> bool {
     })
 }
 
-/// The code of `text` a build runs: its comments aside, and nothing past the opening of a
-/// module of tests (`#[cfg(test)]` then `mod … {`), which closes a file of this workspace.
+/// The code of `text` a build runs: its comments aside, and its modules of tests.
 fn shipped_code(text: &str) -> String {
-    let mut code = String::new();
-    let mut lines = text.lines().peekable();
-    while let Some(line) = lines.next() {
-        if line.trim() == "#[cfg(test)]"
-            && lines
-                .peek()
-                .is_some_and(|next| next.trim_start().starts_with("mod ") && next.ends_with('{'))
-        {
-            break;
-        }
-        code.push_str(without_line_comment(line));
-        code.push('\n');
-    }
-    code
+    without_comments(&without_items(text, &[TEST_MODULE_START]))
 }
 
 /// The code the build runs of every reader of the settings `frame.*`: this crate, but for where

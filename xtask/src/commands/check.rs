@@ -928,6 +928,39 @@ mod tests {
         Ok(())
     }
 
+    /// The step of the boundary crates lets pass the skip of a machine without a card, wherever its
+    /// reason starts on the line, and that one alone: another reason, or a reason that goes on,
+    /// fails it (issue #142).
+    #[test]
+    fn the_step_bridge_alloc_reads_the_reason_of_a_skip_wherever_it_starts() -> Result<()> {
+        let no_card = [(
+            "crates/t3dd_gpu/src/conformance/no_adapter.rs",
+            "pub const NO_ADAPTER_AT_THE_FLOOR: &str = \"no card\";\n",
+        )];
+        for (line, passes) in [
+            ("running 1 test", true),
+            ("skipped: no card", true),
+            ("test a::b ... skipped: no card", true),
+            ("test a::b - should panic ... skipped: no card", true),
+            ("[main] skipped: no card", true),
+            ("skipped: no package", false),
+            ("test a::b ... skipped: no package", false),
+            ("skipped: no card but another reason", false),
+            ("skipped: no package skipped: no card", false),
+        ] {
+            let programs = format!(
+                "rustc() {{ echo 'host: x86_64-unknown-linux-gnu'; }}\ncargo() {{\n    {SEALED}    \
+                 echo '{line}'\n    echo 'test result: ok. 0 passed'\n}}\n"
+            );
+            let (ran, _) = step_with("bridge-alloc", &no_card, &programs)?;
+            assert_eq!(ran.status.success(), passes, "`{line}`: {ran:?}");
+            let refused = String::from_utf8_lossy(&ran.stderr)
+                .contains("a test was skipped for another reason than no card at the floor");
+            assert_eq!(refused, !passes, "`{line}`: {ran:?}");
+        }
+        Ok(())
+    }
+
     /// The full check runs the tests of every feature on the workspace but the tool, through
     /// cargo-nextest, then the documentation tests with the same selection.
     #[test]
