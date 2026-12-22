@@ -848,7 +848,8 @@ const DEADLINE_CYCLES: u64 = 96;
 
 /// A system suspended after a panic, on a track kept awake at a variable step under a master that
 /// draws on demand: no image is made for it; resumed, it runs again with nothing else to ask for
-/// an image. Fault caught: only an asleep track that looks for the resume.
+/// an image. Faults caught: only an asleep track that looks for the resume, and the resume found
+/// too late in its cycle, which then ends without an image nor a deadline: the loop sleeps.
 #[test]
 fn a_resume_at_a_variable_step_asks_for_its_image() {
     within(|| {
@@ -875,6 +876,7 @@ fn a_resume_at_a_variable_step_asks_for_its_image() {
                 rig.cycle_then_back(now);
             }
             home(rig, now, &[track]);
+            now
         };
         play(&mut rig);
         let suspended = rig.scheduler.suspended_systems();
@@ -887,16 +889,28 @@ fn a_resume_at_a_variable_step_asks_for_its_image() {
         assert_eq!(images.images_count(), at_rest, "an image for nothing");
         assert_eq!(rig.track_state(track), TrackState::Awake);
         set_source(&mut rig, track, 0);
-        play(&mut rig);
+        let resumed_at = play(&mut rig);
         let runs = resource_of::<Called>(&mut rig, track).runs;
         if let Err(error) = rig.scheduler.resume_system(system.slot, system.node) {
             panic!("the system is resumed: {error}");
         }
+        let before = images.images_count();
+        let report = rig.cycle_then_back(resumed_at);
+        assert!(
+            report.deadline.is_some() || images.images_count() > before,
+            "the cycle of the resume says no deadline"
+        );
         play(&mut rig);
         assert!(
             resource_of::<Called>(&mut rig, track).runs > runs,
             "the system resumed never ran"
         );
+        // Suspended again: the images stop again.
+        set_source(&mut rig, track, PANIC_VALUE);
+        play(&mut rig);
+        let at_rest = images.images_count();
+        play(&mut rig);
+        assert_eq!(images.images_count(), at_rest, "images without end");
     });
 }
 
