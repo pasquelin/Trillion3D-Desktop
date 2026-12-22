@@ -374,3 +374,42 @@ fn a_host_launched_by_the_terminal_announces_itself_through_a_job() -> Outcome {
     assert!(reachable?, "the host launched is not announced");
     Ok(())
 }
+
+/// `t3dd events follow` attached to a host subscribes to its topics there: the host counts its
+/// subscription beside its read that waits, so an event that comes between two reads is kept. Fault
+/// seen failing: the topics followed without a host alone, the host counting the read that waits and
+/// nothing between two reads (#151).
+#[test]
+fn a_following_of_a_host_subscribes_to_its_topics_there() -> Outcome {
+    const TOPIC: &str = "job.finished";
+    /// Fixed (structure): the subscription, and the read that waits.
+    const READERS: u64 = 2;
+    let folder = TestFolder::new("cli-host-follow");
+    let _host = launch_host(folder.path())?;
+    let follow = arguments(folder.path(), &["events", "follow", "--topics", TOPIC])?;
+    // Stopped with the test, as a host is.
+    let _following = Host(
+        Command::new(PROGRAM)
+            .args(follow)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let mut lines = opening().to_vec();
+    lines.push(call(1, "event.list_topics", &serde_json::json!({})));
+    let mut said = None;
+    let followed = seen(&mut || {
+        let Ok(output) = bridge(folder.path(), &[], &lines) else {
+            return false;
+        };
+        said = answer(&output, 1);
+        said.as_ref()
+            .and_then(|said| said["result"]["structuredContent"]["result"]["topics"].as_array())
+            .into_iter()
+            .flatten()
+            .any(|topic| topic["name"] == TOPIC && topic["subscribers"] == READERS)
+    });
+    assert!(followed, "{said:?}");
+    Ok(())
+}

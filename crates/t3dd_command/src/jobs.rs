@@ -864,28 +864,31 @@ struct EndingHold {
 }
 
 impl Waiting {
-    /// The wait of `invocation` until `deadline_ns` on `on`, counted among the waits of
-    /// `counts` when it waits for events.
-    fn new(
-        invocation: InvocationId,
-        deadline_ns: u64,
-        on: WaitOn,
-        counts: &std::sync::Arc<[AtomicU32]>,
-    ) -> Self {
-        let counted = match &on {
-            WaitOn::Events { topics, .. } => Some(WaitCounts::enter(counts, topics)),
+    /// The wait of `invocation` until `deadline_ns` on `on`. One of events is counted among the
+    /// readers of its topics on `registry`, then among the waits of the sorter: an event nobody
+    /// reads is never written, so a wait that is no reader would sleep through the event it waits
+    /// for when no one subscribed to its topic.
+    fn new(registry: &Registry, invocation: InvocationId, deadline_ns: u64, on: WaitOn) -> Self {
+        let (counted, readers) = match &on {
+            WaitOn::Events { topics, .. } => {
+                registry.count_topic_reader(topics);
+                (
+                    Some(WaitCounts::enter(&registry.events.waited, topics)),
+                    Some(std::sync::Arc::clone(&registry.events.readers)),
+                )
+            }
             WaitOn::Job { .. }
             | WaitOn::Prepared(_)
             | WaitOn::Ending(_)
             | WaitOn::Held
-            | WaitOn::Topics(_) => None,
+            | WaitOn::Topics(_) => (None, None),
         };
         Self {
             invocation,
             deadline_ns,
             on,
             counted,
-            readers: None,
+            readers,
             ending: None,
         }
     }
@@ -1929,6 +1932,9 @@ impl Registry {
             .map_or(decl.priority, |spawned| spawned.asked.priority);
         let mut job_envelope = envelope.hand_over();
         job_envelope.job = Some(id);
+        if let Some(prepared) = job_envelope.prepared.as_mut() {
+            prepared.job = Some(id);
+        }
         job_envelope.stamp = None;
         // Only a prepared command runs its job in a dry run: its storage refuses every change;
         // and the job of a command a provider inscribed, whose provider answers the dry run.
@@ -4690,10 +4696,7 @@ impl Registry {
         if !self.wait_has_room(source) {
             return false;
         }
-        Self::hold_wait(
-            source,
-            Waiting::new(invocation, deadline_ns, on, &self.events.waited),
-        );
+        Self::hold_wait(source, Waiting::new(self, invocation, deadline_ns, on));
         // A wait of events counted now: what the sorter numbered before it saw the count wakes
         // no one, so the wait looks itself, and wakes the endpoint when it finds something;
         // finding nothing, it keeps how far it looked, so no service reads that again.

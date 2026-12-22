@@ -1420,11 +1420,11 @@ const EVENT_READ_FIELDS: (&str, &str, &str, &str) = ("topics", "after", "wait_ms
 /// `t3dd events follow`: `event.read` called again after the last number read, each event
 /// written to `out` as one line of JSON, one write of the lot read at a time, until a stop signal
 /// (the status of the link: the following was cut) or a failure, whose envelope is written to
-/// `out` as JSON. Without a host, the reads go to the tool's registry, whose local source holds no
-/// wait: the topics are followed by that source first (`event.subscribe`, given back with the
-/// source), so that an event of them is kept from the first read on, and wakes the pause between
-/// two reads as soon as it is sorted. A subscription refused is said, and the reads go on, the
-/// pause then running to its end.
+/// `out` as JSON. The topics are followed by the source of the reads first (`event.subscribe`,
+/// given back with the source): an event nobody reads is never written, so one that came between
+/// two reads would be lost without a word. Without a host, the reads go to the tool's registry,
+/// whose local source holds no wait, and the event kept wakes the pause between two reads as soon
+/// as it is sorted. A subscription refused is said, and the reads go on.
 fn follow(
     host: &ToolHost,
     topics: &[String],
@@ -1435,17 +1435,21 @@ fn follow(
     out: &mut dyn Write,
 ) -> u8 {
     let (topics_field, after_field, wait_field, last_field) = EVENT_READ_FIELDS;
-    if host.remote().is_none() {
-        // Before the first read: an event the registry would let go, nobody following its topic,
-        // between the read and the subscription is kept.
-        let followed = serde_json::json!({ topics_field: topics }).to_string();
-        let answer = host.call_on(Route::Tool, &HostCall::new(EVENT_SUBSCRIBE, &followed));
-        if envelope_status(&answer) != exit_status::DONE {
-            eprintln!(
-                "warning: the topics are not followed ({}): each event comes at the end of a pause of cli.call_timeout_ms less cli.timeout_margin_ms at most",
-                String::from_utf8_lossy(&answer)
-            );
-        }
+    // Before the first read: an event the registry would let go, nobody following its topic,
+    // between the read and the subscription is kept.
+    let followed = serde_json::json!({ topics_field: topics }).to_string();
+    let (route, answer) = host.call_routed(&HostCall::new(EVENT_SUBSCRIBE, &followed));
+    if envelope_status(&answer) != exit_status::DONE {
+        let costs = match route {
+            Route::Tool => {
+                "each event comes at the end of a pause of cli.call_timeout_ms less cli.timeout_margin_ms at most"
+            }
+            Route::Host => "an event that comes between two reads may be lost",
+        };
+        eprintln!(
+            "warning: the topics are not followed ({}): {costs}",
+            String::from_utf8_lossy(&answer)
+        );
     }
     let mut args = serde_json::json!({
         topics_field: topics,
