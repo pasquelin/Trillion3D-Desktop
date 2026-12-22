@@ -285,7 +285,7 @@ impl ServiceState {
                 && entry.ended_without_loss()
                 && ring.consumer.is_empty()
             {
-                entry.release(t3dd_base::saturated_u32(ring.consumer.capacity()));
+                entry.release(ring.consumer.capacity());
                 *slot = None;
             }
         }
@@ -367,7 +367,7 @@ impl ServiceState {
             if !ring.consumer.is_empty() {
                 entry.mark_pending();
             } else if ring.ended {
-                entry.release(t3dd_base::saturated_u32(ring.consumer.capacity()));
+                entry.release(ring.consumer.capacity());
                 *slot = None;
                 report.rings_released += 1;
             }

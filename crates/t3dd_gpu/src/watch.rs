@@ -1846,6 +1846,14 @@ pub(crate) mod tests {
         t3dd_base::test_support::until_within(TEST_DEVICE_WAIT_LIMIT, TEST_PAUSE, &mut done)
     }
 
+    /// Waits until the watcher of `device`, nothing armed, went to sleep without a deadline once.
+    fn wait_for_idle_watcher(device: &GpuDevice) {
+        assert!(
+            until(|| device.watch.shared.idle_parks.load(Ordering::SeqCst) > 0),
+            "the watcher sleeps without a deadline"
+        );
+    }
+
     /// A thread of a test and the failure it names if it panicked.
     struct OwnThread<T> {
         /// The thread.
@@ -2337,10 +2345,7 @@ pub(crate) mod tests {
         let value = reference(&device).simulate_submission(main);
         // Noted as submitted without arming the watcher, once it sleeps without a deadline,
         // past its last look: it sleeps until the wait arms it.
-        assert!(
-            until(|| device.watch.shared.idle_parks.load(Ordering::SeqCst) > 0),
-            "the watcher sleeps without a deadline"
-        );
+        wait_for_idle_watcher(&device);
         if let Some(noted) = device.watch.shared.submitted.get(widen(main.0)) {
             noted.store(value, Ordering::SeqCst);
         }
@@ -2987,9 +2992,6 @@ pub(crate) mod tests {
     const REST: Duration = Duration::from_millis(IMAGE_STALL_MS as u64 * REST_STALLS);
     /// Fixed (test): the time between two images.
     const IMAGE_STEP: Duration = Duration::from_millis(2);
-    /// Fixed (test): a deadline of a hang past every wait of a test (`TEST_DEVICE_WAIT_LIMIT`): a
-    /// watcher that sleeps until it serves nothing the test still waits for.
-    const FAR_HANG_MS: u32 = 60_000;
     /// Fixed (test): how late after its deadline a service point may come on a machine loaded by
     /// the whole suite. Far under `gpu.watch.hang_ms` by default, two seconds, the delay after
     /// which a watcher waiting for a value turns anyway: a service point that comes by that way,
@@ -3061,10 +3063,7 @@ pub(crate) mod tests {
         let scheduler = scheduler()?;
         let device = watched(&DeviceOptions::default(), &scheduler)?;
         let shared = &device.watch.shared;
-        assert!(
-            until(|| shared.idle_parks.load(Ordering::SeqCst) > 0),
-            "the watcher sleeps"
-        );
+        wait_for_idle_watcher(&device);
         let holding = Lift::holding(&shared.hold_before_idle);
         // Asleep or about to be, the watcher takes one more turn, which finds the hold: the wake
         // is kept when it comes just before the sleep, which takes it.
@@ -3098,15 +3097,12 @@ pub(crate) mod tests {
     #[test]
     fn a_deadline_asked_as_the_watcher_publishes_is_served() -> Outcome {
         let scheduler = scheduler()?;
-        let device = watched(&options(1, FAR_HANG_MS), &scheduler)?;
+        let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
         let shared = &device.watch.shared;
         // Asleep without a deadline, the watcher is woken by the submission through its thread: a
         // watcher that starts would be woken through the realization, which keeps that wake for
         // its next wait, and one turn more would serve the deadline without the reading again.
-        assert!(
-            until(|| shared.idle_parks.load(Ordering::SeqCst) > 0),
-            "the watcher sleeps"
-        );
+        wait_for_idle_watcher(&device);
         let holding = Lift::holding(&shared.hold_before_publish);
         // A value never reached: a wait stays armed, and the turn that takes it stops there.
         let never = submitted(&device);

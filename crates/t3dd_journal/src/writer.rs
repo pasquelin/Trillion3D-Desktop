@@ -247,10 +247,11 @@ impl RingEntry {
         take_counts(&self.lost)
     }
 
-    /// Gives the entry back once its thread ended and its ring is empty: the bytes of the ring
-    /// leave the count that holds them, and the place serves a thread registered later.
-    pub(crate) fn release(&self, ring_records: u32) {
-        ring_given_back(self, COUNTS, ring_bytes(ring_records));
+    /// Gives the entry back once its thread ended and its ring is empty: the bytes of this ring
+    /// of `capacity` records leave the count that holds them, and the place serves a thread
+    /// registered later.
+    pub(crate) fn release(&self, capacity: usize) {
+        ring_given_back(self, COUNTS, bytes_of_capacity(capacity));
         self.state.store(ENTRY_FREE, Ordering::Release);
     }
 }
@@ -805,6 +806,12 @@ fn ring_bytes(records: u32) -> u64 {
     u64::from(records).saturating_mul(RECORD_BYTES_WIDE)
 }
 
+/// The bytes a ring made takes, from its capacity: the same when its thread ends and when it is
+/// given back.
+fn bytes_of_capacity(capacity: usize) -> u64 {
+    ring_bytes(t3dd_base::saturated_u32(capacity))
+}
+
 /// `RECORD_BYTES`, as the budget counts bytes.
 const RECORD_BYTES_WIDE: u64 = RECORD_BYTES as u64;
 
@@ -893,8 +900,7 @@ impl Drop for WritingEnd {
     /// a thread of a host stopped earlier, ending late, no longer wakes the host that runs now.
     fn drop(&mut self) {
         let capacity = self.ring.capacity();
-        let bytes = ring_bytes(t3dd_base::saturated_u32(capacity));
-        ring_ends(self.entry, COUNTS, bytes, || {
+        ring_ends(self.entry, COUNTS, bytes_of_capacity(capacity), || {
             self.ring.free_slots() == capacity
         });
         // After the marks: the service leaves no rest to an entry marked ended
@@ -1066,8 +1072,8 @@ fn taken(used: u64, ended: &impl RingsBytes, budget: u64) -> u64 {
 /// whether the ring is whole does not depend on a thread that gives them back, up to a whole
 /// budget of them (`taken`). Then, when those rings and this one together pass the budget,
 /// `give_back` gives them back, before this one is made: without waiting, so while another thread
-/// is at work on them they may stay a little longer past the budget. Returns the records of the ring, and whether the rings of the threads that
-/// live pass the budget with it.
+/// is at work on them they may stay a little longer past the budget. Returns the records of the
+/// ring, and whether the rings of the threads that live pass the budget with it.
 fn reserve_new_ring<B: RingsBytes>(
     (bytes, ended): (&B, &B),
     wanted: u32,
@@ -1311,6 +1317,35 @@ mod tests {
         }
     }
 
+    /// A write past a full ring takes the rest of it while a drain looks for the end of its thread:
+    /// that look holds a lock no write tries. Fault seen failing: the look holds the lock of the
+    /// rest, the write finds it taken, and its record is lost.
+    #[test]
+    fn a_write_takes_the_rest_of_its_ring_while_a_drain_looks_for_its_end() {
+        static PAST_FULL: JournalSite =
+            JournalSite::new(JournalLevel::Info, "test.past_full", "", file!(), line!());
+        let ring = || {
+            RINGS_BYTES.add(ring_bytes(1));
+            WritingEnd::of_bytes_reserved(1, 0, u32::MAX)
+        };
+        let (Some(end), Some(rest)) = (ring(), ring()) else {
+            panic!("two entries are had");
+        };
+        let entry = end.entry;
+        *entry.more.locked() = Some(rest);
+        entry.raise(MORE);
+        let mut writer = ThreadWriter { end, more: None };
+        entry.alone(|| {
+            writer.push_past_full(CacheAligned(WriterRecord {
+                site: &PAST_FULL,
+                instant: clock().now(),
+                marks: Marks::of(JournalLevel::Info),
+                args: EncodedArgs::EMPTY,
+            }))
+        });
+        assert!(writer.more.is_some(), "the rest of the ring was not taken");
+    }
+
     /// While nothing gives the empty rings of ended threads back, threads that are born and end one
     /// after the other hold at most twice the budget, and one ring of the least size each past it.
     /// Fault seen failing: the bytes that wait never count, and every ring is whole.
@@ -1335,9 +1370,9 @@ mod tests {
         );
     }
 
-    /// The end of a thread takes the locks of its entry without an allocation: an
-    /// entry made live has made them already, even where the system lock behind it is a box of
-    /// the heap made at its first use (a POSIX mutex: macOS, iOS, others).
+    /// The end of a thread takes the locks of its entry without an allocation: an entry made live
+    /// has made them already, even where the system lock behind each is a box of the heap made at
+    /// its first use (a POSIX mutex: macOS, iOS, others).
     #[test]
     fn the_end_of_a_thread_takes_the_lock_of_the_rest_without_an_allocation() {
         let entry = RingEntry::claimed();
