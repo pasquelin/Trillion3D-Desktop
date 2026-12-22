@@ -38,7 +38,7 @@ pub enum ViewSection {
 }
 
 impl ViewSection {
-    /// Every section, in the order of an image.
+    /// Fixed (structure): every section, in the order of an image.
     pub const ALL: [Self; 11] = [
         Self::Scene,
         Self::Setup,

@@ -36,8 +36,11 @@ impl ChannelValue for DrawDeltas {
     type Value = DrawDelta;
     const NAME: NameKey = channel_name("render_draw_deltas");
     const ACCOUNT: &'static str = "render.draw_deltas";
+    /// Fixed (structure): a row gives one value at most.
     const MOST_PER_ROW: u32 = 1;
+    /// Fixed (structure): an entity gone gives one value.
     const PER_REMOVAL: u32 = 1;
+    /// Fixed (structure): a step starts with one head.
     const HEAD: u32 = 1;
 }
 
@@ -49,6 +52,7 @@ impl ChannelValue for AddedPlacements {
     type Value = TransformRecord;
     const NAME: NameKey = channel_name("render_added_placements");
     const ACCOUNT: &'static str = "render.added_placements";
+    /// Fixed (structure): a row gives one value at most.
     const MOST_PER_ROW: u32 = 1;
 }
 

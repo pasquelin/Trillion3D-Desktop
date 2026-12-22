@@ -7,10 +7,12 @@ use t3dd_ecs::{AssetRef, Component, ComponentSet, SameBits, component_set};
 use t3dd_geometry::ShapeDesc;
 use t3dd_reflect::Reflect;
 
-/// The segments around a basic shape made without saying them.
+/// Fixed (structure): the segments around a basic shape made without saying them, a value of the
+/// component each entity writes.
 const DEFAULT_SEGMENTS: u16 = 32;
 
-/// Half a side of the box a component made without a mesh draws, in metres.
+/// Fixed (structure): half a side of the box a component made without a mesh draws, in metres: a
+/// cube of one metre, which each entity replaces.
 const DEFAULT_HALF_SIDE_M: f32 = 0.5;
 
 /// A basic shape, by its dimensions in metres and its subdivisions: the reflected twin of
@@ -236,7 +238,7 @@ pub struct DistanceRange {
     pub max_m: f32,
 }
 
-/// The layer of an entity made without saying one: the first.
+/// Fixed (structure): the layer of an entity made without saying one: the first.
 const FIRST_LAYER: u32 = 1;
 
 /// An entity drawn by the render: its mesh, and how it is drawn.

@@ -333,7 +333,7 @@ pub struct RasterPush {
     pub reserved: u32,
     /// The part of the target the view covers from its first corner, on each axis: one when it
     /// covers it whole.
-    pub covered: [f32; 2],
+    pub covered: [f32; t3dd_math::PAIR_PARTS],
     /// Zero.
     pub reserved1: u32,
     /// Zero.

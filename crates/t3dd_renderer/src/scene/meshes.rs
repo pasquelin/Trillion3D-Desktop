@@ -13,6 +13,9 @@ use crate::scene::delta::{MeshKey, NONE, SourceKind};
 use crate::scene::slots::SlotAllocator;
 use crate::shaders::generated::MeshRecord;
 
+/// Fixed (structure): how often a mesh is listed to be sent: when it enters, then when it is built.
+const LISTINGS: usize = 2;
+
 /// Where a mesh is on its way to the card.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MeshState {
@@ -153,8 +156,7 @@ impl MeshTable {
         for list in [&mut self.wanted, &mut self.idle] {
             list.reserve_exact(room.saturating_sub(list.len()));
         }
-        // A mesh is listed when it enters, then when it is built.
-        let sends = room.saturating_mul(2);
+        let sends = room.saturating_mul(LISTINGS);
         self.changed
             .reserve_exact(sends.saturating_sub(self.changed.len()));
         self.refused = 0;

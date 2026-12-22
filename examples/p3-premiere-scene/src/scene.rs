@@ -7,7 +7,7 @@ use core::f64::consts::TAU;
 
 use t3dd_ecs::spatial::Placement;
 use t3dd_math::transcendental::{atan2, sin_cos};
-use t3dd_math::{Quat, Vec3, WorldPosition};
+use t3dd_math::{AXES, PAIR_PARTS, Quat, Vec3, WorldPosition};
 use t3dd_renderer::component::{MeshShape, MeshSource, RenderedMesh};
 
 /// An object of the scene: what an entity is created with.
@@ -21,51 +21,67 @@ pub struct SceneObject {
     pub mesh: RenderedMesh,
 }
 
-/// The shapes on the ground.
+/// Fixed (structure): the shapes on the ground, the sum of those of [`RINGS`].
 pub const SHAPES: u32 = 21;
-/// Half a side of the ground, in metres.
+/// Fixed (structure): half a side of the ground, in metres: past the outer ring of shapes.
 const GROUND_HALF_M: f32 = 12.0;
-/// The cells along a side of the ground.
+/// Fixed (structure): the cells along a side of the ground.
 const GROUND_CELLS: u16 = 8;
-/// The linear colour of the ground.
-const GROUND_TINT: [f32; 3] = [0.35, 0.35, 0.33];
-/// The rings of shapes: the radius of each, in metres, and its shapes.
+/// Fixed (structure): the linear colour of the ground, a grey no shape has.
+const GROUND_TINT: [f32; AXES] = [0.35, 0.35, 0.33];
+/// Fixed (structure): the rings of shapes: the radius of each, in metres, and its shapes.
 const RINGS: [(f64, u32); 3] = [(0.0, 1), (4.0, 8), (8.0, 12)];
-/// Half the height of every shape, in metres: each stands on the ground.
+/// Fixed (structure): half the height of every shape, in metres: each stands on the ground.
 const HALF_HEIGHT_M: f32 = 0.9;
-/// The segments around a round shape.
+/// Fixed (structure): the segments around a round shape: no corner seen from the camera.
 const SEGMENTS: u16 = 48;
-/// The least of a channel of a colour: no shape is black.
+/// Fixed (structure): the least of a channel of a colour: no shape is black.
 const TINT_FLOOR: f32 = 0.08;
+/// Fixed (structure): the kinds of shapes, one after the other around the rings.
+const KINDS: u32 = 6;
+/// Fixed (structure): half the width of the box, in metres: thinner than it is high.
+const BOX_HALF_WIDTH_M: f32 = 0.7;
+/// Fixed (structure): the radius of the cylinder, in metres.
+const CYLINDER_RADIUS_M: f32 = 0.6;
+/// Fixed (structure): the radius of the base of the cone, in metres.
+const CONE_RADIUS_M: f32 = 0.8;
+/// Fixed (structure): the radius of the capsule, in metres.
+const CAPSULE_RADIUS_M: f32 = 0.4;
+/// Fixed (structure): the radius of the ring of the torus, in metres.
+const TORUS_MAJOR_M: f32 = 0.65;
+/// Fixed (structure): the radius of the tube of the torus, in metres.
+const TORUS_MINOR_M: f32 = 0.25;
+/// Fixed (math): a half.
+const HALF: f32 = 0.5;
 
 /// The shape `rank`, one kind after the other.
 fn shape(rank: u32) -> MeshShape {
-    match rank % 6 {
+    match rank % KINDS {
         0 => MeshShape::Sphere {
             radius: HALF_HEIGHT_M,
             segments: SEGMENTS,
         },
         1 => MeshShape::Box {
-            half: [0.7, HALF_HEIGHT_M, 0.7],
+            half: [BOX_HALF_WIDTH_M, HALF_HEIGHT_M, BOX_HALF_WIDTH_M],
         },
         2 => MeshShape::Cylinder {
-            radius: 0.6,
+            radius: CYLINDER_RADIUS_M,
             half_height: HALF_HEIGHT_M,
             segments: SEGMENTS,
         },
         3 => MeshShape::Cone {
-            radius: 0.8,
-            height: 2.0 * HALF_HEIGHT_M,
+            radius: CONE_RADIUS_M,
+            height: HALF_HEIGHT_M / HALF,
             segments: SEGMENTS,
         },
         4 => MeshShape::Capsule {
-            radius: 0.4,
-            half_height: HALF_HEIGHT_M - 0.4,
+            radius: CAPSULE_RADIUS_M,
+            half_height: HALF_HEIGHT_M - CAPSULE_RADIUS_M,
             segments: SEGMENTS,
         },
         _ => MeshShape::Torus {
-            major: 0.65,
-            minor: 0.25,
+            major: TORUS_MAJOR_M,
+            minor: TORUS_MINOR_M,
             segments: SEGMENTS,
         },
     }
@@ -79,7 +95,7 @@ fn above_ground(shape: MeshShape) -> f32 {
         MeshShape::Plane { .. } => 0.0,
         MeshShape::Cylinder { half_height, .. } => half_height,
         // Centred on half its height.
-        MeshShape::Cone { height, .. } => height * 0.5,
+        MeshShape::Cone { height, .. } => height * HALF,
         MeshShape::Capsule {
             radius,
             half_height,
@@ -90,11 +106,12 @@ fn above_ground(shape: MeshShape) -> f32 {
 }
 
 /// The linear colour `rank` of `count`: the hues of a wheel, at even steps.
-fn tint(rank: u32, count: u32) -> [f32; 3] {
+fn tint(rank: u32, count: u32) -> [f32; AXES] {
     let hue = f64::from(rank) / f64::from(count.max(1));
-    [0.0, 1.0 / 3.0, 2.0 / 3.0].map(|channel: f64| {
-        let (_, wave) = sin_cos((hue - channel) * TAU);
-        (wave as f32 * 0.5 + 0.5).max(TINT_FLOOR)
+    // One channel every third of the wheel.
+    core::array::from_fn(|channel| {
+        let (_, wave) = sin_cos((hue - channel as f64 / AXES as f64) * TAU);
+        (wave as f32 * HALF + HALF).max(TINT_FLOOR)
     })
 }
 
@@ -105,7 +122,7 @@ pub fn objects() -> Vec<SceneObject> {
         rotation: Quat::IDENTITY,
         mesh: RenderedMesh {
             mesh: MeshSource::Shape(MeshShape::Plane {
-                half: [GROUND_HALF_M; 2],
+                half: [GROUND_HALF_M; PAIR_PARTS],
                 cells: GROUND_CELLS,
             }),
             tint: GROUND_TINT,

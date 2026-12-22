@@ -258,6 +258,8 @@ pub(super) struct Rig {
     pub(super) left_out: Vec<LeftOut>,
     /// The contributions given.
     pub(super) given: u32,
+    /// Whether the test holds the card: no region opens again after an image, and none is awaited.
+    pub(super) card_held: bool,
     /// The complete publications the scene asked.
     pub(super) republished: u32,
     /// The records of placement the last complete publication sent, and those it had no room for.
@@ -409,6 +411,7 @@ impl Rig {
             left_out: Vec::new(),
             given: 0,
             republished: 0,
+            card_held: false,
             whole_sent: None,
             counts: Vec::new(),
             light: plain_light(&RenderPlainLightSettings::default()),
@@ -786,11 +789,19 @@ impl Rig {
         // What the frame loop does between two images: the next one takes a region the card is done
         // with.
         let device = &self.device;
-        let opened = until_within(TEST_WAIT_LIMIT, NO_PAUSE, &mut || {
-            (0..device.upload_ring().regions())
-                .all(|region| device.begin_upload_region(region) == Ok(RegionOutcome::Opened))
-        });
-        assert!(opened, "the card ends the image");
+        let mut open = || {
+            // Each asked: one the card still reads holds back no other.
+            let regions = 0..device.upload_ring().regions();
+            regions.fold(true, |all, region| {
+                all & (device.begin_upload_region(region) == Ok(RegionOutcome::Opened))
+            })
+        };
+        if self.card_held {
+            let _ = open();
+        } else {
+            let opened = until_within(TEST_WAIT_LIMIT, NO_PAUSE, &mut open);
+            assert!(opened, "the card ends the image");
+        }
         if ran(end) {
             let id = output.drawn.place.graph;
             self.graphs

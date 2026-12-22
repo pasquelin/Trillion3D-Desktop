@@ -41,7 +41,7 @@ const TINT_TOP: f32 = 1023.0;
 /// Fixed (format): the bits of a channel of the tint of an instance.
 const TINT_BITS: u32 = 10;
 
-/// What a value of the channel says.
+/// Fixed (format): what a value of the channel says.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum DeltaKind {
@@ -55,7 +55,7 @@ pub enum DeltaKind {
     Remove = 3,
 }
 
-/// The kinds of a source of mesh, as the words say them.
+/// Fixed (format): the kinds of a source of mesh, as the words say them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
 pub enum SourceKind {
@@ -77,14 +77,21 @@ pub struct MeshKey {
     pub words: [u32; t3dd_math::VEC4_AXES],
 }
 
-/// Fixed (format): the kinds of a shape, in the low byte of the first word of its source.
+/// The kinds of a shape, in the low byte of the first word of its source.
 mod shape_kind {
+    /// Fixed (format): a box.
     pub(super) const BOX: u32 = 0;
+    /// Fixed (format): a sphere.
     pub(super) const SPHERE: u32 = 1;
+    /// Fixed (format): a plane.
     pub(super) const PLANE: u32 = 2;
+    /// Fixed (format): a cylinder.
     pub(super) const CYLINDER: u32 = 3;
+    /// Fixed (format): a cone.
     pub(super) const CONE: u32 = 4;
+    /// Fixed (format): a capsule.
     pub(super) const CAPSULE: u32 = 5;
+    /// Fixed (format): a torus.
     pub(super) const TORUS: u32 = 6;
 }
 
@@ -218,13 +225,16 @@ fn pair(low: u16, high: u16) -> u32 {
     u32::from(low) | (u32::from(high) << HALF)
 }
 
+/// Fixed (format): the word of an instance said to move, after those of one observed and one still.
+const MOVING: u16 = 2;
+
 /// The bits of `flags` and of `motion`.
 fn flag_bits(flags: DrawFlags, motion: MotionHint) -> u16 {
     let bit = |said: bool, bit: u16| if said { bit } else { 0 };
     let motion: u16 = match motion {
         MotionHint::Observe => 0,
         MotionHint::Still => 1,
-        MotionHint::Moving => 2,
+        MotionHint::Moving => MOVING,
     };
     bit(flags.visible, flags::VISIBLE)
         | bit(flags.casts_shadow, flags::CASTS_SHADOW)

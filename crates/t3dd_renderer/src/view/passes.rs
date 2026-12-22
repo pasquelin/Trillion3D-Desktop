@@ -12,7 +12,7 @@ use t3dd_render_graph::{BufferRead, PassContext, RecordFault, RenderGraphError, 
 
 use crate::shaders::generated::{CameraBlock, PlainLight};
 
-/// Fixed (platform): the most groups on one axis of a dispatch, on every card.
+/// Fixed (standard): the most groups on one axis of a dispatch, on every card.
 const AXIS_GROUPS: u32 = 65_535;
 /// Fixed (format): the words of the camera, and of the light.
 pub(crate) const BLOCK_WORDS: usize = 16;
@@ -122,7 +122,7 @@ pub(crate) fn fault(error: impl HasErrorCode) -> RecordFault {
 }
 
 /// The groups, on a grid of two axes, that hold `groups` groups.
-pub(crate) fn grid(groups: u32) -> [u32; 3] {
+pub(crate) fn grid(groups: u32) -> [u32; t3dd_gpu::GROUP_AXES] {
     [
         groups.min(AXIS_GROUPS),
         groups.div_ceil(AXIS_GROUPS).max(1),
@@ -135,7 +135,7 @@ pub(crate) fn grid(groups: u32) -> [u32; 3] {
 pub(crate) fn upload(
     ctx: &mut PassContext<'_>,
     blocks: impl ExactSizeIterator<Item = [u32; BLOCK_WORDS]>,
-) -> Result<[u32; 2], RecordFault> {
+) -> Result<[u32; t3dd_math::PAIR_PARTS], RecordFault> {
     const BLOCK_BYTES: usize = BLOCK_WORDS * size_of::<u32>();
     let bytes = blocks.len() * BLOCK_BYTES;
     let mut blocks = Some(blocks);

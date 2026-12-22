@@ -214,7 +214,7 @@ impl ApplyPass {
         &self,
         ctx: &mut PassContext<'_>,
         pipeline: PipelineId,
-        [buffer, word]: [u32; 2],
+        [buffer, word]: [u32; t3dd_math::PAIR_PARTS],
         count: u32,
     ) -> Result<(), RecordFault> {
         let groups = grid(count.div_ceil(GROUP_RECORDS));
@@ -232,7 +232,10 @@ impl ApplyPass {
     }
 
     /// Where a shader reads `range` of the upload ring: its buffer, its first word.
-    fn in_ring(ctx: &mut PassContext<'_>, range: &BufferRange) -> Result<[u32; 2], RecordFault> {
+    fn in_ring(
+        ctx: &mut PassContext<'_>,
+        range: &BufferRange,
+    ) -> Result<[u32; t3dd_math::PAIR_PARTS], RecordFault> {
         let span = ctx.recorder().upload_span(range).map_err(fault)?;
         Ok([span.index.0, span.offset / WORD_BYTES])
     }

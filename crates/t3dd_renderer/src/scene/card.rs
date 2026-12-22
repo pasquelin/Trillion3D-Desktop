@@ -68,7 +68,7 @@ pub enum ArrayName {
 }
 
 impl ArrayName {
-    /// Every array.
+    /// Fixed (structure): every array.
     pub const ALL: [Self; 6] = [
         Self::Table,
         Self::Meshes,
@@ -216,8 +216,13 @@ pub struct CardScene {
     refused: Option<GpuError>,
 }
 
-/// The bytes a built mesh takes on the card: its headers, its vertices, its triangles.
-fn mesh_parts(built: &BuiltMesh) -> [&[u8]; 3] {
+/// Fixed (format): the base of the step of the grid of a mesh, written by its exponent.
+const GRID_BASE: f32 = 2.0;
+/// Fixed (structure): the parts of a built mesh: its headers, its vertices, its triangles.
+const MESH_PARTS: usize = 3;
+
+/// The bytes a built mesh takes on the card, part by part.
+fn mesh_parts(built: &BuiltMesh) -> [&[u8]; MESH_PARTS] {
     [
         bytemuck::cast_slice(built.headers()),
         bytemuck::cast_slice(built.vertices()),
@@ -242,7 +247,7 @@ fn mesh_record(built: &BuiltMesh, buffer: u32, first: u64) -> MeshRecord {
     MeshRecord {
         sphere_center: sphere.center.to_array(),
         sphere_radius: sphere.radius,
-        grid_step: 2.0_f32.powi(built.grid_exponent()),
+        grid_step: GRID_BASE.powi(built.grid_exponent()),
         meshlet_count: built
             .levels()
             .first()

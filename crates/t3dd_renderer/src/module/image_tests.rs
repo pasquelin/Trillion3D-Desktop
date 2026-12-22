@@ -329,6 +329,7 @@ fn render_image_never_waits_on_the_gpu() {
         let device = Arc::clone(&rig.device);
         let main = device.queues().native(QueueRole::Main);
         reference(&device).hold_queue(main, true);
+        rig.card_held = true;
         for turn in 0..6_u32 {
             let moved = rig.move_to(turn, [0.0, f64::from(turn), -8.0]);
             let _ = rig.image(0, &[moved]);
@@ -336,6 +337,7 @@ fn render_image_never_waits_on_the_gpu() {
         }
         reference(&device).hold_queue(main, false);
         reference(&device).simulate_progress(main, u64::MAX);
+        rig.card_held = false;
         rig.settle();
         rig.head(0, &[]);
         assert_eq!(carried(&rig), 0, "everything left");

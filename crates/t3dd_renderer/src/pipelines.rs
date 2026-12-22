@@ -20,7 +20,7 @@ use crate::view::passes::ViewPipelines;
 /// its own, so that two modules never share an owner.
 pub(crate) const OWNER: OwnerKey = OwnerKey(0x03 << 56);
 
-/// Every recipe of the render.
+/// Fixed (structure): every recipe of the render.
 pub(crate) const RECIPES: [&RecipeDecl; 9] = [
     &RENDER_APPLY_MOVES,
     &RENDER_APPLY_STEPS,

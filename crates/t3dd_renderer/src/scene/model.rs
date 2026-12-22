@@ -34,7 +34,7 @@ mod state {
     pub(super) const LEAVING: u32 = 1 << 4;
     /// Its mesh found no place in the table of the meshes.
     pub(super) const NO_MESH: u32 = 1 << 5;
-    /// Where the kind of its source starts.
+    /// Fixed (format): where the kind of its source starts.
     pub(super) const KIND_SHIFT: u32 = 24;
 }
 

@@ -34,7 +34,7 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use p3_premiere_scene::{Orbit, SHAPES, objects};
+use p3_premiere_scene::{Orbit, objects};
 use t3dd_base::{
     EngineError, ErrorCode, HasErrorCode, HostKind, HostProfile, HostSet, ModuleName,
     MonotonicClock, NO_MODULES, NameKey, NanoDuration, Nanos, TrackId,
@@ -91,10 +91,14 @@ const VIEW_NAME: &str = "first_scene";
 /// Fixed (math): the degrees of a whole turn.
 const DEGREES: f64 = 360.0;
 
-/// Setting bound (first_scene.radius_m, first_scene.height_m): the nearest and the farthest.
-pub const ORBIT_LEAST_M: f32 = 0.5;
-/// Setting bound (first_scene.radius_m, first_scene.height_m): past it the scene is a few pixels.
-pub const ORBIT_MOST_M: f32 = 1_000.0;
+/// Setting bound (first_scene.radius_m): nearer, the camera is inside the shape of the centre.
+pub const RADIUS_LEAST_M: f32 = 0.5;
+/// Setting bound (first_scene.radius_m): past it the scene is a few pixels.
+pub const RADIUS_MOST_M: f32 = 1_000.0;
+/// Setting bound (first_scene.height_m): lower, the ground is seen by its edge.
+pub const HEIGHT_LEAST_M: f32 = 0.5;
+/// Setting bound (first_scene.height_m): past it the scene is a few pixels.
+pub const HEIGHT_MOST_M: f32 = 1_000.0;
 /// Setting bound (first_scene.turn_s): the slowest turn, one an hour.
 pub const TURN_MOST_S: f32 = 3_600.0;
 /// Setting bound (first_scene.angle_deg): a whole turn.
@@ -114,7 +118,7 @@ pub const CAPTURE_BYTES_LEAST: u32 = 0;
 #[settings(domain = "first_scene", group = none)]
 pub struct FirstSceneSettings {
     /// How far the camera is from the axis of the scene.
-    #[reflect(range(ORBIT_LEAST_M..=ORBIT_MOST_M), unit = "m")]
+    #[reflect(range(RADIUS_LEAST_M..=RADIUS_MOST_M), unit = "m")]
     #[setting(default = 14.0, machine = none,
               origin = "reasoning: the ring of shapes, 8 m, fills the image of a field of view of 60 degrees",
               scope = track, simulation, sources = "project, scene, session", writer = author,
@@ -122,7 +126,7 @@ pub struct FirstSceneSettings {
     pub radius_m: f32,
 
     /// How high the camera is.
-    #[reflect(range(ORBIT_LEAST_M..=ORBIT_MOST_M), unit = "m")]
+    #[reflect(range(HEIGHT_LEAST_M..=HEIGHT_MOST_M), unit = "m")]
     #[setting(default = 7.0, machine = none,
               origin = "reasoning: half the radius, so that no shape hides all of the next one",
               scope = track, simulation, sources = "project, scene, session", writer = author,
@@ -263,8 +267,10 @@ fn turn_camera(
 
 /// Creates the scene and its camera in `world`: the shapes, then the camera.
 fn create_scene(world: &mut World, path: &CameraPath) -> Result<Vec<EntityHandle>, EcsError> {
-    let mut created = Vec::with_capacity(SHAPES as usize + 2);
-    for object in objects() {
+    let objects = objects();
+    // The objects, then the camera.
+    let mut created = Vec::with_capacity(objects.len() + 1);
+    for object in objects {
         let placement = Placement {
             position: object.position,
             rotation: object.rotation,
