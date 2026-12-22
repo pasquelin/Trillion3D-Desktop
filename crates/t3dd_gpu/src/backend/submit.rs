@@ -210,6 +210,8 @@ pub(crate) struct DeclaredEntry {
     uses: Vec<DeclaredUse>,
     cuts: Vec<SyncCut>,
     waits: Vec<DeclaredWait>,
+    /// Whether it is that of a kept tape that goes on with the pass of the tape before it.
+    part: bool,
 }
 
 /// The places of a declared entry, reserved once.
@@ -277,7 +279,15 @@ impl DeclaredEntry {
             uses: Vec::with_capacity(places.uses),
             cuts: Vec::with_capacity(places.cuts),
             waits: Vec::with_capacity(DECLARED_WAITS),
+            part: false,
         }
+    }
+
+    /// The entry of a kept tape, said to go on with the pass of the tape before it when `part`:
+    /// `append` then joins it to that pass.
+    pub(crate) fn as_part(mut self, part: bool) -> Self {
+        self.part = part;
+        self
     }
 
     /// Empties it, its places kept.
@@ -375,12 +385,26 @@ impl DeclaredEntry {
         }
     }
 
-    /// Adds the passes of `other`, their accesses and their cuts, after its own.
+    /// Adds the passes of `other`, their accesses and their cuts, after its own. The entry of a
+    /// tape that goes on with the pass opened last joins that pass, as the tape itself does: only
+    /// the accesses that pass does not declare yet are added.
     ///
     /// # Errors
     ///
-    /// `EntryFull` when they do not hold whole: nothing added.
+    /// `EntryFull` when they do not hold whole: nothing added, but for an entry that joins a pass,
+    /// whose first accesses may be in: its caller refuses the image.
     pub(crate) fn append(&mut self, other: &Self) -> Result<(), EntryFull> {
+        if other.part
+            && let [joined] = other.passes.as_slice()
+            && self.goes_on(joined.pass, joined.queue)
+        {
+            for (rank, used) in other.uses.iter().enumerate() {
+                if !self.declares(rank, used) {
+                    self.add_use(*used)?;
+                }
+            }
+            return Ok(());
+        }
         if self.passes.len() + other.passes.len() > self.passes.capacity() {
             return Err(EntryFull::Passes);
         }

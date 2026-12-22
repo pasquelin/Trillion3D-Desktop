@@ -138,9 +138,9 @@ const COPY_CUT: SyncCut = SyncCut::Stages {
 };
 
 /// A pass written by two tapes, the second going on with the first, is one pass: judged against
-/// the cuts of its first tape, its accesses declared once, a new access of its second tape added.
-/// Fault seen failing: the second tape not said to go on, the list is refused
-/// (`gpu.cut_missing`).
+/// the cuts of its first tape, its accesses declared once, a new access of its second tape added; the
+/// same from the entries of their kept forms. Faults seen failing: the second tape not said to go
+/// on, the list is refused (`gpu.cut_missing`); the entry of its kept form opening a pass again.
 #[test]
 fn a_pass_of_two_tapes_is_judged_once() {
     let device = tracked_device();
@@ -170,6 +170,14 @@ fn a_pass_of_two_tapes_is_judged_once() {
     let declared = whole_pass.declared();
     assert_eq!((declared.passes.len(), declared.uses.len()), (1, 2));
     judge(&device, &whole_pass, Some(1)).unwrap_or_else(|error| panic!("one pass: {error}"));
+    let mut kept = BatchList::with_places(1, 0).declaring(PLACES);
+    for tape in [&first, &part(&accesses, true)] {
+        kept.declared_mut()
+            .append(&crate::verify::entry::declared_entry_of(tape, &device))
+            .unwrap_or_else(|_| panic!("an entry of room"));
+    }
+    assert_eq!(kept.declared().passes, whole_pass.declared().passes);
+    assert_eq!(kept.declared().uses, whole_pass.declared().uses);
     let refused = judge(&device, &list(&part(&accesses, false)), Some(2));
     assert!(matches!(refused, Err(GpuError::CutMissing { .. })));
 }

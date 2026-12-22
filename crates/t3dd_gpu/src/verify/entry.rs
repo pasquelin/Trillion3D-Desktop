@@ -91,7 +91,7 @@ pub(crate) fn declared_entry_of(tape: &CommandTape, device: &GpuDevice) -> Decla
     });
     // Sized to the tape: never full.
     let _ = declare_tape(&mut entry, tape, PassKinds::NONE, device);
-    entry
+    entry.as_part(tape.continues_pass())
 }
 
 /// The handle of `object` when it is a buffer or a texture, the resources a command names
