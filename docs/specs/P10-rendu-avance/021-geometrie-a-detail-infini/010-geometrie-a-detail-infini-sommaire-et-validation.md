@@ -212,7 +212,7 @@ n'appellent que des commandes de §9.
 
 | Ce que le système montre | Forme | Crate où ce code vit | Lot qui le livre | Commandes appelées |
 |--------------------------|-------|----------------------|------------------|--------------------|
-| état de chaque sous-module, chemin pris et sa raison, mémoire, budgets, débordements | panneau « Détail infini » | `t3dd_editor` | `geometrie-a-detail-infini-editeur` | `render.dense.status`, `render.dense.memory`, `render.cull.stats` |
+| état de chaque sous-module, chemin pris et sa raison, mémoire, budgets, débordements | panneau « Détail infini » | `t3dd_editor` | `geometrie-a-detail-infini-editeur` | `render.dense.status`, `render.dense.memory`, `render.cull.read` |
 | vue des os par paquet, des formes actives, des bornes animées | vue de diagnostic | `t3dd_virtual_geometry` (passe), `t3dd_editor` (menu) | `geometrie-a-detail-infini-deformes-rendu` | `render.debug.view` (`dense_bones`, `dense_morphs`, `dense_bounds`) |
 | couverture du feuillage, briques et triangles, pièces | vue de diagnostic | idem | `geometrie-a-detail-infini-feuillage-aire` | `render.debug.view` (`dense_coverage`, `dense_bricks`, `dense_parts`) |
 | relief : découpe, taux, débordements, relief gardé | vue de diagnostic | idem | `geometrie-a-detail-infini-relief` | `render.debug.view` (`dense_dicing`), `render.dense.displace.stats` |

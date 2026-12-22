@@ -445,18 +445,6 @@ pub fn joined(path: &Path) -> String {
         .join("/")
 }
 
-/// What `read` draws from `text`, read as tokens of Rust. The tokens are let go before this
-/// returns, read or not, and so is what `proc-macro2` keeps on this thread for their positions,
-/// as [`with_rust_file`] does for a tree.
-pub fn with_tokens<T>(
-    text: &str,
-    read: impl FnOnce(proc_macro2::TokenStream) -> T,
-) -> std::result::Result<T, proc_macro2::LexError> {
-    let drawn = text.parse::<proc_macro2::TokenStream>().map(read);
-    proc_macro2::extra::invalidate_current_thread_spans();
-    drawn
-}
-
 /// The names of the traits `items` define without making them public, modules included.
 fn private_traits_of(items: &[Item], names: &mut Vec<String>) {
     for item in items {
