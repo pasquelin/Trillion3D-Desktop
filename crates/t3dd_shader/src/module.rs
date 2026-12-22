@@ -179,7 +179,11 @@ impl ShaderState {
     ///
     /// `shader.unknown_package`, `shader.package_in_use`.
     pub(crate) fn unload(&mut self, package: PackageId) -> Result<(), ShaderError> {
+        let path = self.system.package_path(package).map(Path::to_path_buf);
         self.system.unload_package(package)?;
+        if let Some(path) = path {
+            self.refusals.unloaded(&path);
+        }
         self.asked
             .retain(|asked| asked.reading != Reading::Restore(package));
         self.unloaded.push(package);

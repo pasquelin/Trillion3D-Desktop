@@ -1516,6 +1516,11 @@ impl ShaderSystem {
         self.recipe(recipe).map(line_of)
     }
 
+    /// The file of the loaded `package`.
+    pub(crate) fn package_path(&self, package: PackageId) -> Option<&Path> {
+        package_in(&self.packages, package).map(|loaded| &*loaded.path)
+    }
+
     /// Whether `prepared` is a loaded package read again from its own file, byte for byte: the hash
     /// of its whole form, since the signature covers its programs alone.
     pub(crate) fn holds(&self, prepared: &PreparedPackage) -> bool {

@@ -5,6 +5,8 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
+use t3dd_shader_package::PackageError;
+
 use crate::error::{RELOAD_REMEDY, ShaderError};
 
 /// One package refused.
@@ -16,14 +18,20 @@ pub(crate) struct Refusal {
     place: PathBuf,
     /// Why.
     pub(crate) error: ShaderError,
-    /// Whether the bytes read again were those of a loaded package.
+    /// Whether a loaded package waits for the bytes read again: kept until it has them, or is
+    /// unloaded.
     loaded: bool,
 }
 
 impl Refusal {
     /// What a person does of it.
     pub(crate) fn remedy(&self) -> &'static str {
-        if self.loaded {
+        // A limit raised is enough: the reading is asked again by the setting that changes.
+        let too_large = matches!(
+            self.error,
+            ShaderError::Package(PackageError::TooLarge { .. })
+        );
+        if self.loaded && !too_large {
             RELOAD_REMEDY
         } else {
             self.error.remedy()
@@ -54,10 +62,14 @@ impl Refusals {
         most: usize,
     ) -> bool {
         let place = place_of(path);
-        let known = self
-            .kept
-            .iter()
-            .any(|refusal| refusal.place == place && refusal.error == error);
+        let known = self.kept.iter().any(|refusal| {
+            refusal.place == place && refusal.error == error && (refusal.loaded || !loaded)
+        });
+        let loaded = loaded
+            || self
+                .kept
+                .iter()
+                .any(|refusal| refusal.loaded && refusal.place == place);
         self.kept.retain(|refusal| refusal.place != place);
         self.kept.push_back(Refusal {
             path: path.to_path_buf(),
@@ -91,8 +103,16 @@ impl Refusals {
             .retain(|refusal| refusal.loaded || refusal.place != place);
     }
 
+    /// Forgets that the loaded package of `path` waits for its bytes: it is unloaded.
+    pub(crate) fn unloaded(&mut self, path: &Path) {
+        let place = place_of(path);
+        self.kept
+            .retain(|refusal| !refusal.loaded || refusal.place != place);
+    }
+
     /// Forgets the refusal of the folder `folder`, listed now, and those of the packages it holds
-    /// no more; one of `files`, the packages it holds, is kept until its own reading ends.
+    /// no more; one of `files`, the packages it holds, is kept until its own reading ends, and one
+    /// of a loaded package that waits for its bytes until it has them.
     pub(crate) fn listed(&mut self, folder: &Path, files: &[PathBuf]) {
         if self.kept.is_empty() {
             return;
@@ -100,8 +120,9 @@ impl Refusals {
         let folder = place_of(folder);
         let files: Vec<PathBuf> = files.iter().map(|file| place_of(file)).collect();
         self.kept.retain(|refusal| {
-            refusal.place != folder
-                && (refusal.place.parent() != Some(&folder) || files.contains(&refusal.place))
+            refusal.loaded
+                || (refusal.place != folder
+                    && (refusal.place.parent() != Some(&folder) || files.contains(&refusal.place)))
         });
     }
 
@@ -134,7 +155,6 @@ mod tests {
     /// rights of its file.
     #[test]
     fn each_cause_says_what_mends_it() {
-        use t3dd_shader_package::PackageError;
         for (error, names) in [
             (
                 ShaderError::Package(PackageError::TooLarge {
@@ -216,5 +236,25 @@ mod tests {
             Some(RELOAD_REMEDY),
             "a loading alone would be refused"
         );
+        let large = ShaderError::Package(PackageError::TooLarge {
+            bytes: 2,
+            max_bytes: 1,
+        });
+        assert!(refusals.note(Path::new("d"), large, false, 3));
+        assert_eq!(
+            refusals.last().map(Refusal::remedy),
+            Some(large.remedy()),
+            "unloaded, it would be lost"
+        );
+        refusals.forget_unloaded(Path::new("d"));
+        refusals.listed(Path::new("."), &[]);
+        let left: Vec<_> = refusals.iter().map(|kept| &*kept.path).collect();
+        assert_eq!(
+            left,
+            [Path::new("d")],
+            "still awaited, its file gone or not"
+        );
+        refusals.unloaded(Path::new("d"));
+        assert_eq!(refusals.iter().count(), 0, "the package is unloaded");
     }
 }

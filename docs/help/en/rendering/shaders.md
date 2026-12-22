@@ -113,7 +113,7 @@ A package refused gives no pipeline: what it draws stays empty. Each refusal is 
 An entry of `refused` goes once its package loads, or once its folder, read again, holds it no more. A
 package already loaded, read again unchanged from its own file, is only counted and said by the
 event: nothing is to mend. A loaded package whose file could not be read again, when its bytes were
-needed, is in `refused` too: unload it, then load it again.
+needed, is in `refused` too, until it has them or is unloaded: unload it, then load it again.
 
 A package refused by its **seal** (`the package was refused: seal`) is signed by a key the program
 does not trust. A program trusts one public key, given when it is built. Two ways mend it:
