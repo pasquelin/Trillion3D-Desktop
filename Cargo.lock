@@ -3495,6 +3495,7 @@ dependencies = [
  "t3dd_render_graph",
  "t3dd_settings",
  "t3dd_tasks",
+ "t3dd_topology",
 ]
 
 [[package]]
