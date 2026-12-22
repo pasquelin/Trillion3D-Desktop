@@ -245,6 +245,13 @@ posée là n'ordonne rien de la passe et n'est pas déclarée. L'entrée déclar
 par accès (l'entrée et la sortie), et une par passe. La bande n'est relue au-delà de sa bordure que
 si elle porte une telle coupure et que le vérificateur est allumé. Essai
 `the_layout_a_pass_leaves_is_the_one_the_next_finds`.
+**La sortie se dit, elle ne se déduit pas** *(précision du 2026-12-22, issue #135)*. Celui qui enregistre
+les coupures de sortie d'une passe les pose par `PassRecorder::exit_cuts`. La bande garde le rang de la
+première. Une passe sans commande a donc une bordure et une sortie distinctes. Le vérificateur juge ses
+accès avant sa sortie : un `Discard` de sortie n'oublie jamais un contenu que la passe lit. Sans ce mot,
+il disait à tort `gpu.read_before_written`, et prenait une coupure de sortie pour l'ordre de l'entrée.
+Le graphe de rendu pose toutes ses sorties ainsi. Coût : un mot par bande, aucune allocation. Essai
+`a_pass_without_a_command_reads_what_was_written`.
 
 **Le contrôle des accès déclarés, gardé en production** (DEC-241, question 8 (b)). Une coupure
 `Stages` oubliée ou fausse entre deux accès **déclarés** de la même ressource ne mène plus l'API

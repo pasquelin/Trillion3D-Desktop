@@ -255,6 +255,26 @@ impl World {
         }
     }
 
+    /// `wake_all`: the barrier, the word read once with `Acquire`, then each sleeper seen there
+    /// counted as searching and its bit taken; a bit another took first, the count given back by the
+    /// rule of a participant that leaves.
+    fn wake_all(&self) {
+        fence(Ordering::SeqCst);
+        let seen = self.sleepers.load(Ordering::Acquire);
+        for (place, kind) in (0..).zip(&self.kinds) {
+            let bit = 1 << place;
+            if seen & bit == 0 {
+                continue;
+            }
+            self.begin_search();
+            if self.sleepers.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
+                self.unpark(place);
+            } else {
+                self.stop_searching(place, *kind, Why::Leaving);
+            }
+        }
+    }
+
     /// `notify`: the barrier, then a wake when nobody searches.
     fn notify(&self) {
         fence(Ordering::SeqCst);
@@ -834,6 +854,63 @@ fn wake_protocol_targeted_wake_one_retries() {
             ],
             |world| world.wake_one(),
         );
+    });
+}
+
+/// The walk of `wake_all`: it counts for a sleeper that woke by itself meanwhile, while a poster
+/// leaves its wake to that count and another falls asleep; giving the count back by the rule of a
+/// participant that leaves, it wakes the sleeper. Fault posed: the count given back alone → the wake
+/// is lost.
+#[test]
+fn wake_protocol_targeted_wake_all_passes_a_wake_on() {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
+        // Place 0: the sleeper (a worker); place 1: one asleep that wakes by itself.
+        let world = new_world(vec![Kind::Worker, Kind::Attached], 1 << 1, 0);
+        targeted(
+            &world,
+            0,
+            vec![
+                Box::new(|world: &World| world.post_band()),
+                Box::new(|world: &World| {
+                    world.sleepers.fetch_and(!(1 << 1), Ordering::SeqCst);
+                }),
+            ],
+            World::wake_all,
+        );
+    });
+}
+
+/// A class changed, then the one walk of `wake_all`, facing a worker that goes to sleep: the
+/// change is written, a barrier, the bits read; the worker poses its bit, a barrier, then reads the
+/// change in its last look. It never stays parked under its former class. Fault posed: the last
+/// look blind to the change, or either barrier gone → the worker parked for good, which the checker
+/// reports.
+#[test]
+fn wake_protocol_targeted_wake_all_leaves_no_change_unseen() {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
+        let world = new_world(vec![Kind::Worker], 0, 0);
+        let epoch = Arc::new(AtomicU32::new(0));
+        let worker = {
+            let (world, epoch) = (Arc::clone(&world), Arc::clone(&epoch));
+            thread::spawn(move || {
+                world.sleepers.fetch_or(1, Ordering::SeqCst);
+                fence(Ordering::SeqCst);
+                if epoch.load(Ordering::Acquire) == 0 {
+                    thread::park();
+                }
+                world.sleepers.fetch_and(!1, Ordering::SeqCst);
+                assert_eq!(epoch.load(Ordering::Acquire), 1, "woken before the change");
+            })
+        };
+        assert!(
+            world
+                .threads
+                .set(vec![Some(worker.thread().clone())])
+                .is_ok()
+        );
+        epoch.fetch_add(1, Ordering::AcqRel);
+        world.wake_all();
+        assert!(worker.join().is_ok());
     });
 }
 

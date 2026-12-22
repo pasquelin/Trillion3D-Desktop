@@ -534,7 +534,8 @@ pub struct LoadingSettings {
 #[reflect(name = "engine.service_only_settings", version = 1, default)]
 #[settings(domain = "engine.service_only", group = none)]
 pub struct ServiceOnlySettings {
-    /// The budget of one lot of a host without a track, and the step its commands read.
+    /// The budget of one lot of a host without a track, and the step its commands read; without a
+    /// worker of service, that of a slice of the service its loop plays.
     #[reflect(range(LOT_BUDGET_US_LOWEST..=LOT_BUDGET_US_HIGHEST), unit = "us")]
     #[setting(default = derived(lot_budget_us, reads = [FrameSimSettings::RATE_HZ_NAME]),
               origin = "reasoning: a host without a track serves its commands at the rhythm of a host that has one",

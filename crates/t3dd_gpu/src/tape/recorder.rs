@@ -167,7 +167,8 @@ impl PassRegion {
     }
 
     /// No region: a pass that uploads nothing. Its index lies outside every ring, so the
-    /// bounds check of an upload refuses it (`gpu.usage_mismatch`).
+    /// bounds check of an upload refuses it (`gpu.usage_mismatch`), and its tape is refused at
+    /// `finish` when a command names the upload ring: a range another pass took.
     pub const fn without() -> Self {
         Self {
             index: u32::MAX,
@@ -207,6 +208,12 @@ impl PassRegion {
     /// Whether it is the region of an image named off the main queue.
     const fn is_image_off_main(self) -> bool {
         self.index == IMAGE_OFF_MAIN && self.expected == NO_REGION as u64
+    }
+
+    /// Whether its pass reads no region: said so, or an image named off the main queue. Nothing
+    /// would hold back the region its tape read.
+    const fn is_none(self) -> bool {
+        self.expected == NO_REGION as u64
     }
 
     /// Whether its pass belongs to an image: the region of an image, on the main queue or off
@@ -337,6 +344,8 @@ pub struct PassRecorder<'d> {
     past_border: bool,
     /// The cuts recorded since that change what a texture holds.
     changes: u32,
+    /// The commands recorded before the cuts of its exit (`exit_cuts`), once those are recorded.
+    exit_at: Option<u32>,
     /// `gpu.timing.scopes` read once when the pass began: the same for all its ranges.
     timing: TimingScopes,
     /// The ranges of timing open in the tape, recorded or not.
@@ -418,6 +427,7 @@ impl<'d> PassRecorder<'d> {
             cuts_inside: RenderCuts::opened(false, false),
             past_border: false,
             changes: 0,
+            exit_at: None,
             timing: device.timing.scopes(),
             timing_depth: 0,
         };
@@ -538,6 +548,13 @@ impl<'d> PassRecorder<'d> {
                 self.cuts_inside.cut(cut);
             }
         }
+    }
+
+    /// Notes that what is recorded from now on is the exit of the pass: past its border, whether a
+    /// command of it did anything or not.
+    pub(crate) fn note_exit(&mut self) {
+        self.past_border = true;
+        self.exit_at.get_or_insert(self.commands);
     }
 
     /// The tape that starts at `first` is refused for the reservoir empty: refused as
@@ -1116,12 +1133,17 @@ impl<'d> PassRecorder<'d> {
     ///
     /// # Errors
     ///
-    /// `gpu.tape_full`.
+    /// `gpu.tape_full`; `gpu.usage_mismatch` for a tape that names the upload ring without a region
+    /// of it, or in an image off the main queue.
     pub fn finish(mut self) -> Result<CommandTape, GpuError> {
-        if self.names_upload_ring && self.header.region.is_image_off_main() {
+        if self.names_upload_ring && self.header.region.is_none() {
             // Its chunks given back as it drops.
             return Err(GpuError::UsageMismatch {
-                what: "a tape of an image on a queue other than the main one that names the upload ring",
+                what: if self.header.region.is_image_off_main() {
+                    "a tape of an image on a queue other than the main one that names the upload ring"
+                } else {
+                    "a tape without a region that names the upload ring"
+                },
             });
         }
         let Some(writing) = self.writing.take() else {
@@ -1153,6 +1175,7 @@ impl<'d> PassRecorder<'d> {
                 owes: self.owes,
                 cuts_inside: self.cuts_inside,
                 changes: self.changes,
+                exit_at: self.exit_at,
             },
             owns_chunks: true,
             encoded: AtomicBool::new(false),
@@ -1278,6 +1301,8 @@ pub(crate) struct TapeShape {
     pub(crate) cuts_inside: RenderCuts,
     /// The cuts recorded past its border that change what a texture holds.
     pub(crate) changes: u32,
+    /// The commands before the cuts of its exit; `None` when its recorder said none.
+    pub(crate) exit_at: Option<u32>,
 }
 
 /// A finished tape: its chunks, its words and its pass. Thrown away, it gives its chunks back,
@@ -1409,6 +1434,12 @@ impl CommandTape {
     /// The cuts recorded past its border that change what a texture holds, counted.
     pub(crate) fn changes(&self) -> u32 {
         self.shape.changes
+    }
+
+    /// The commands before the cuts of its exit, every one when its recorder said none: the border
+    /// of its pass is read in them alone.
+    pub(crate) fn exit_at(&self) -> u32 {
+        self.shape.exit_at.unwrap_or(self.shape.commands)
     }
 
     /// The kind of its pass.
@@ -1575,6 +1606,39 @@ mod tests {
             compute.finish(),
             Err(GpuError::UsageMismatch { .. })
         ));
+        // The same under a header that says no region, on any queue: a range another pass took, which
+        // the end of that pass alone holds back.
+        for queue in [QueueRole::Main, QueueRole::Compute] {
+            let mut without = device
+                .begin_compute(&PassHeader::on(7, queue, PassRegion::without()))
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            without.dispatch_indirect(ring);
+            assert!(matches!(
+                without.finish(),
+                Err(GpuError::UsageMismatch { .. })
+            ));
+        }
+        // Where a shader reads a slice the main queue took: refused in a pass of the compute queue.
+        assert_eq!(
+            crate::conformance::service_point(&device).map(drop),
+            Ok(()),
+            "the views of the ring written"
+        );
+        let mut main = device
+            .begin_compute(&on(QueueRole::Main))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let taken = main
+            .upload(16, &mut |_| {})
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        assert!(main.upload_span(&taken).is_ok());
+        let mut compute = device
+            .begin_compute(&on(QueueRole::Compute))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        assert!(matches!(
+            compute.upload_span(&taken),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        drop((main, compute));
         // A copy pass of the image that names no ring passes.
         let mut quiet = device
             .begin_copy(&on(QueueRole::Copy))

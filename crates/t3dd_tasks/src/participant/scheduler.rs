@@ -409,21 +409,23 @@ impl SchedulerControl {
         spawn_worker(shared, place, family, placed_on, false)
     }
 
-    /// Starts a new worker of service when the last one just left on a panic not taken up: work
-    /// of the service that a stop in order waits for (a file of the player being written) would
-    /// otherwise be played by nobody. Called by the thread that leaves, its place given back.
-    /// Nothing when another worker of service stays, when none is asked, or once the scheduler
-    /// stops. `played`: whether the worker that leaves played anything since its birth. One that
-    /// played nothing is not replaced: a new one would meet the same panic, without end. That,
-    /// like a thread refused, is said in the journal: the service then has no worker.
-    pub(crate) fn replace_last_of_service(&self, played: bool) {
+    /// Starts a new worker of `family` when the last one just left on a panic not taken up: work
+    /// that a stop in order waits for (a file of the player being written by the service, a lot of
+    /// the conductor in flight) would otherwise be played by nobody. The service does not stand in
+    /// for the frame: it may never help it, and leaves the last task of a queue to it when it does.
+    /// Called by the thread that leaves, its place given back. Nothing when another worker of the
+    /// family stays, when none is asked, or once the scheduler stops. `played`: whether the worker
+    /// that leaves played anything since its birth. One that played nothing is not replaced: a new
+    /// one would meet the same panic, without end. That, like a thread refused, is said in the
+    /// journal: the family then has no worker.
+    pub(crate) fn replace_last_of(&self, family: Family, played: bool) {
         let shared = &self.shared;
         // As an application does, one at a time: the count read and the worker made belong
         // together. An application that ran first made the missing worker itself.
         let _applying = shared.applying.locked();
         if shared.stopping.load(Ordering::Acquire)
-            || shared.family_size(Family::Service) == 0
-            || shared.workers_of(Family::Service) > 0
+            || shared.family_size(family) == 0
+            || shared.workers_of(family) > 0
         {
             return;
         }
@@ -431,29 +433,32 @@ impl SchedulerControl {
             t3dd_journal::journal!(
                 error,
                 crate::CHANNEL,
-                "the last worker of service left on a panic before it played anything: it is not replaced, the work of the service waits"
+                "the last worker of the family {} left on a panic before it played anything: it is not replaced, the work of the family waits",
+                family.name()
             );
             return;
         }
-        // No worker of service stays: the lowest free rank is the first.
+        // No worker of the family stays: the lowest free rank is the first.
         let plan = shared.plan.locked().clone();
         let placement = shared.tunables.placement();
         let started = (0..shared.family_places)
             .find(|place| takes_a_worker(&shared.slots[*place]))
             .ok_or_else(no_place_for_a_worker)
-            .and_then(|place| self.start_at(place, Family::Service, 0, &plan, placement));
+            .and_then(|place| self.start_at(place, family, 0, &plan, placement));
         match started {
             Ok(()) => t3dd_journal::journal!(
                 info,
                 crate::CHANNEL,
-                "the last worker of service left on a panic: a new one takes up the work of the service that waits"
+                "the last worker of the family {} left on a panic: a new one takes up the work of the family that waits",
+                family.name()
             ),
             // The stop came meanwhile: nothing is left to play.
             Err(TaskError::Stopping) => {}
             Err(refused) => t3dd_journal::journal!(
                 error,
                 crate::CHANNEL,
-                "the last worker of service left on a panic and no new one could start, the work of the service waits: {}",
+                "the last worker of the family {} left on a panic and no new one could start, the work of the family waits: {}",
+                family.name(),
                 refused.to_string()
             ),
         }
@@ -2071,11 +2076,12 @@ impl Scheduler {
         attach(&self.shared, role, occupancy)
     }
 
-    /// Attaches the calling thread, which holds the attachment of a conductor, a second time as a
-    /// `Participant` named `name`, to play what has no worker (`002-boucle-d-image` A34): on the
-    /// place of participant kept for it, out of the count of `task.attached_participants_max`,
-    /// so that a conductor without a worker of a family always finds one; that place taken (a
-    /// second conductor on the same scheduler), on a place of the attached threads.
+    /// Attaches the calling thread, that of a loop — the conductor, attached a second time, or the
+    /// loop of a host without a track — as a `Participant` named `name`, to play
+    /// what has no worker (`002-boucle-d-image` A34): on the place of participant kept for it, out
+    /// of the count of `task.attached_participants_max`, so that a conductor without a worker of a family always finds one; that place taken (a
+    /// second conductor on the same scheduler), on a place of the attached threads. The class of
+    /// the thread is left as it is.
     ///
     /// # Errors
     ///

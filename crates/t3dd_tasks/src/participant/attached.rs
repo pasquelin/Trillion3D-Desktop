@@ -116,8 +116,12 @@ pub struct AttachedThread {
     seeker: Option<Seeker>,
     /// The class it posed on itself: compared with `task.conductor_class`, one read; refused,
     /// posed again at a change of the frame, service or waited class (`class_epoch`,
-    /// amendment 55), or of its own.
+    /// amendment 55), or of its own. A `Participant` without one is the player of a loop: the
+    /// class of its thread is not its own to pose; or the timekeeper, which keeps its own and
+    /// never comes through `refresh_class`.
     class: Option<super::PosedClass>,
+    /// The class posed on the thread as the listing of the player of a loop says it.
+    listed_class: Option<ThreadClass>,
     /// Whether a bit of its own queues may be left posed on a queue a thief empties since:
     /// posed when one stays at the end of `run_here`, `wait_for` or `pump`, lowered when none
     /// does, and without reading the queues at a pump that ends at rest or a wait whose last
@@ -169,22 +173,20 @@ pub(crate) fn attach_main(
     )
 }
 
-/// Attaches the calling thread as the conductor's player (`Scheduler::attach_conductor_player`):
+/// Attaches the calling thread as the player of a loop (`Scheduler::attach_conductor_player`):
 /// a `Participant` named `name`, on the place kept for it first, out of the count of
-/// `task.attached_participants_max`; that place taken, on a place of the attached threads.
+/// `task.attached_participants_max`; that place taken, on a place of the attached threads. No class
+/// is posed: the conductor has its own already, and the thread of a host without a track keeps
+/// the one it came with.
 pub(crate) fn attach_player(
     shared: &Arc<Shared>,
     name: &'static str,
     occupancy: CoreOccupancy,
 ) -> Result<AttachedThread, TaskError> {
     let role = AttachedRole::Participant(name);
-    attach_on(
-        shared,
-        role,
-        occupancy,
-        attached_class(shared, role),
-        PlacesAsked::PlayerFirst,
-    )
+    let mut attached = attach_on(shared, role, occupancy, None, PlacesAsked::PlayerFirst)?;
+    attached.list_kept_class();
+    Ok(attached)
 }
 
 /// The places of participant an attachment looks for, in this order.
@@ -357,6 +359,7 @@ fn attach_enlisted(
         stage: Stage::now(shared),
         seeker: None,
         class,
+        listed_class: None,
         bits_left: false,
         spins,
         spins_name,
@@ -488,7 +491,7 @@ impl AttachedThread {
             let Err(payload) = turned else {
                 break;
             };
-            if let Err(payload) = frontier.caught(
+            if let Err((_, payload)) = frontier.caught(
                 &shared,
                 place,
                 Some(Family::Service),
@@ -497,6 +500,40 @@ impl AttachedThread {
             ) {
                 std::panic::resume_unwind(payload);
             }
+        }
+    }
+
+    /// Lists the class the thread of a player has: the one posed on it, or, never posed, the one
+    /// the system gave it. Where the system does not read a class back, a class never posed stays
+    /// listed `Critical`, as that of any attachment without one.
+    fn list_kept_class(&mut self) {
+        let read_back = current_thread_class();
+        self.listed_class = super::posed_class_here();
+        let requested = self.listed_class.or(match read_back {
+            ReadBack::Exact(class) | ReadBack::Differs(class) => Some(class),
+            ReadBack::NotReadable => None,
+        });
+        self.shared.threads.update(self.thread_place, |record| {
+            record.read_back = read_back;
+            if let Some(class) = requested {
+                record.requested = class;
+            }
+        });
+    }
+
+    /// A panic of what this thread ran, caught by `frontier` on the thread of a loop
+    /// (`LoopPlayer`): told as one of `family`, under `role`. `Ok` when taken up.
+    pub(super) fn caught(
+        &self,
+        frontier: &mut super::worker::Frontier,
+        family: Family,
+        role: &str,
+        payload: Box<dyn core::any::Any + Send>,
+    ) -> Result<(), super::worker::NotTakenUp> {
+        match self.place {
+            Some(place) => frontier.caught(&self.shared, place, Some(family), role, payload),
+            // Without a place it runs no task: nothing of the application to take up.
+            None => Err((crate::diagnostics::PanicSource::Engine, payload)),
         }
     }
 
@@ -631,9 +668,13 @@ impl AttachedThread {
         let wanted = attached_class(&self.shared, self.role);
         match (wanted, self.class.as_mut()) {
             (Some(wanted), Some(posed)) => posed.refresh(&self.shared, self.thread_place, wanted),
-            (Some(wanted), None) => {
-                self.class =
-                    Some(super::PosedClass::take(&self.shared, self.thread_place, wanted).0);
+            // The player of a loop: another attachment of its thread — the conductor's — may have
+            // posed a new class. One read local to the thread, the listing written after a change
+            // only.
+            (Some(_), None) => {
+                if super::posed_class_here() != self.listed_class {
+                    self.list_kept_class();
+                }
             }
             (None, Some(posed)) => posed.retry(&self.shared, self.thread_place),
             (None, None) => {}

@@ -19,7 +19,7 @@ use t3dd_settings::{
     Address, Lookup, PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry,
 };
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, BoundGraph, CoreOccupancy, GraphError, GraphSlot,
+    AttachedRole, AttachedThread, Band, BoundGraph, Family, GraphError, GraphSlot, LoopPlayer,
     ModulePresence, PortId, PumpReport, RunInput, RunOutcome, RunReport, Scheduler, TaskError,
     TaskOwner, TaskTraits, VersionBase,
 };
@@ -977,8 +977,9 @@ pub struct FrameConductor {
     wait_asked: Option<(WaitMethod, u32)>,
     attached: AttachedThread,
     /// Its thread attached a second time as a participant, to play its lots itself while the
-    /// frame has no worker (§3.5, amendment 34): made the first time it has none, kept after.
-    player: Option<AttachedThread>,
+    /// frame has no worker (§3.5, amendment 34): attached the first time it has none, kept until a
+    /// panic not taken up.
+    player: LoopPlayer,
     clock: MonotonicClock,
     port: Arc<FrameCompletionPort>,
     port_id: PortId,
@@ -1740,7 +1741,7 @@ impl FrameConductor {
             waiter,
             wait_asked: None,
             attached,
-            player: None,
+            player: LoopPlayer::new(PLAYER_NAME, Family::Frame),
             clock,
             port,
             port_id,
@@ -4875,8 +4876,8 @@ impl FrameConductor {
     /// asked, ends the play, even while tasks keep coming. Without `until`, one slice: its budget
     /// is always bounded. A conductor attached as a participant plays on its own attachment;
     /// otherwise its thread attaches once more as its player, on the place the scheduler keeps for
-    /// it, the first time, off the frame, and keeps it. Whether work is left: its budget was spent,
-    /// or a lot came back, or the stop was asked, before none was.
+    /// it, the first time, off the frame, and keeps it until a panic not taken up. Whether work is
+    /// left: its budget was spent, or a lot came back, or the stop was asked, before none was.
     ///
     /// # Errors
     ///
@@ -4938,20 +4939,11 @@ impl FrameConductor {
         serving: bool,
     ) -> Result<PumpReport, FrameError> {
         let own = matches!(self.attached.role(), AttachedRole::Participant(_));
-        if !own && self.player.is_none() {
-            let player = scheduler
-                .attach_conductor_player(PLAYER_NAME, CoreOccupancy::Sleeping)
-                .map_err(|refused| errors::scheduler(&refused))?;
-            self.player = Some(player);
-        }
-        let player = match self.player.as_mut() {
-            Some(player) => player,
-            None => &mut self.attached,
-        };
-        if serving {
-            player.pump_service(budget)
-        } else {
-            player.pump(budget)
+        match (own, serving) {
+            (true, true) => self.attached.pump_service(budget),
+            (true, false) => self.attached.pump(budget),
+            (false, true) => self.player.pump_service(scheduler, budget),
+            (false, false) => self.player.pump(scheduler, budget),
         }
         .map_err(|refused| errors::scheduler(&refused))
     }
@@ -9788,6 +9780,7 @@ mod tests {
     use crate::test_support::NeverDueStage;
     use crate::track::TrackRole;
     use std::sync::atomic::{AtomicBool, AtomicU64};
+    use t3dd_tasks::CoreOccupancy;
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
     /// The step mode asked follows its setting in lockstep too: a variable step asked again is

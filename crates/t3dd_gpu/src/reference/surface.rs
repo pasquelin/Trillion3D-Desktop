@@ -215,7 +215,7 @@ impl CasePresent {
     }
 
     /// The steps it notes, in their order: what the submission runs around the copy.
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(super) fn steps(&self) -> [CopyStep; COPY_STEPS] {
         self.steps
     }
