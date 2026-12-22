@@ -2950,11 +2950,13 @@ const EVENTS_READ_AT_MOST: usize = 64;
 fn the_scheduler_topics_are_served_with_a_conductor() {
     let _alone = alone();
     let project = Project::new(None);
-    let (engine, lent, _) = watched(&project, &[]);
+    // The number of the start is written: on a machine of few cores, the rule gives one worker of
+    // service, and the first write would change nothing.
+    let (engine, lent, _) = watched(&project, &["--set=task.service_workers=2"]);
     driven(engine, lent, |lent| {
         let mut heard = Heard::sorted_by_the_host(lent, &["task.workers.changed"])?;
         let mut patience = Patience::new();
-        // Two numbers, one of which differs from the start's; each write is a lot, whose
+        // Two numbers, each of which differs from the one before; each write is a lot, whose
         // return posts the pump that tells what the one before changed. Its answer is taken:
         // while the workers of service wait for a core, the writes go on by thousands.
         for workers in ["1", "2"].into_iter().cycle() {
