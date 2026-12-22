@@ -260,13 +260,23 @@ pub(crate) fn wait_until(mut done: impl FnMut() -> bool, what: &str, within: std
     );
 }
 
-/// A worker of `scheduler` panics, a task posted that panics; returns once the panic is counted
-/// as one that stops the engine. Past `within`, the test fails.
+/// A worker of `scheduler` panics on a task of a frame (`a_worker_panics_in`).
 #[cfg(test)]
 pub(crate) fn a_worker_panics(scheduler: &t3dd_tasks::Scheduler, within: std::time::Duration) {
+    a_worker_panics_in(t3dd_tasks::Band::Frame, scheduler, within);
+}
+
+/// A worker of `scheduler` panics, a task of `band` posted that panics; returns once the panic is
+/// counted as one that stops the engine. Past `within`, the test fails.
+#[cfg(test)]
+pub(crate) fn a_worker_panics_in(
+    band: t3dd_tasks::Band,
+    scheduler: &t3dd_tasks::Scheduler,
+    within: std::time::Duration,
+) {
     let before = scheduler.stopping_worker_panic_count();
     let posted = scheduler.spawn_boxed(
-        t3dd_tasks::Band::Frame,
+        band,
         t3dd_tasks::TaskTraits::default(),
         Box::new(|_context| panic!("the trial panic of a worker")),
     );

@@ -97,6 +97,15 @@ liés à macOS, chacun marqué avec cette raison, et la liste en est publiée au
 passe par le pont (pas 9) ; ailleurs, le programme dit qu'il n'a pas encore d'affichage et s'arrête
 (E2), puis propose le mode sans fenêtre (pas 4).
 
+**Quand une police manque** (issue #138). Un Linux sans police ajoutée peut n'avoir ni le hindi, ni
+le japonais, ni le coréen, ni le chinois ; le français reste lisible. Le texte dessine alors une
+case à la place de chaque lettre absente des polices essayées. Il l'écrit une fois par écriture sur
+la sortie d'erreur : l'écriture qui manque, la lettre, et ce qu'il faut installer. Il l'écrit à la
+première ligne qui contient la lettre : l'ouverture ne coûte rien de plus. Le jeu minimal de polices
+livré (T-UI-3) reste dû : lui seul rend les quinze langues lisibles partout. Le mainteneur valide
+d'abord la licence de chaque police. Les essais fabriquent leur propre police (`text/test_font.rs`)
+: ils ne dépendent pas des polices de la machine.
+
 **Le nom du programme** reste `Trillion3D Editor` (`labels::PROGRAM_NAME`, une seule écriture). La crate
 `t3dd_editor` est un module de l'éditeur seulement : jamais dans un jeu livré (T-EDI-2, §3.14).
 

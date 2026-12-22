@@ -41,7 +41,7 @@ Une seule option de compilation, la feature Cargo `instrumentation`, coupée par
   garde ses tables de lignes ; la preuve porte sur le code et les données, pas sur elles.
 - **Active** : les événements vont au client Tracy compilé dans l'exécutable
   (`tracy-client` 0.19.0, qui embarque Tracy 0.14.1, protocole 82). Options du client :
-  `enable` et `only-localhost` seulement. Tout le reste est coupé : annonce sur le réseau,
+  `enable` et `only-localhost` ; sous Apple, `manual-lifetime` en plus (§5). Tout le reste est coupé : annonce sur le réseau,
   échantillonnage des piles, traçage du système, gestionnaire de plantage, mode
   `ondemand`.
 
