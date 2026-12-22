@@ -1900,7 +1900,7 @@ mod tests {
             .places_of(set)
             .filter_map(|place| {
                 crate::participant::read_cell(&shared.slots[place].thread, |thread| {
-                    thread.as_ref().map(std::thread::Thread::id)
+                    thread.as_ref().map(crate::participant::PlacedThread::id)
                 })
             })
             .collect()

@@ -250,18 +250,22 @@ fn ended(child: &mut Child) -> bool {
 /// Whether the process `pid` of an announcement is the host `child` launched: the child itself,
 /// or, under Unix, a process of the group the child leads (a host started by a launcher).
 fn launched_by(pid: u32, child: u32) -> bool {
-    if pid == child {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        let group = i32::try_from(pid)
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
-            .and_then(|pid| rustix::process::getpgid(Some(pid)).ok());
-        group.is_some_and(|group| u32::try_from(group.as_raw_nonzero().get()).ok() == Some(child))
-    }
-    #[cfg(not(unix))]
+    pid == child || in_group_of(pid, child)
+}
+
+/// Whether the process `pid` is of the group the process `leader` leads.
+#[cfg(unix)]
+fn in_group_of(pid: u32, leader: u32) -> bool {
+    let group = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .and_then(|pid| rustix::process::getpgid(Some(pid)).ok());
+    group.is_some_and(|group| u32::try_from(group.as_raw_nonzero().get()).ok() == Some(leader))
+}
+
+/// Never: the other systems keep no group of processes.
+#[cfg(not(unix))]
+fn in_group_of(_pid: u32, _leader: u32) -> bool {
     false
 }
 

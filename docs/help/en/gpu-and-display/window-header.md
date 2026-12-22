@@ -10,7 +10,8 @@ they look right in light and dark mode, in a window without the focus, and to a 
 | Windows, Linux and the others | not available yet: the module runs, `system_ui.status` says `available: false`, and `window.create` refuses `header: own` (`window.header_unavailable`) |
 
 A new project does not take the module: a window keeps the title bar of the system. The module
-requires `window`.
+requires `window`. The editor takes it for its own window: its settings are on the page General of
+the window of settings.
 
 ## A window with your header
 
@@ -41,6 +42,11 @@ let buttons = ui.buttons(window);                      // keep buttons.rect_px()
 - **Deferred.** `publish` never waits. When it answers `Deferred`, publish again at the next image.
 - **Switched off, then on.** The service and the writer given before serve no more: `set_row` answers
   `system_ui.unavailable`. Ask `system_ui(world)`, then the row and the writer again.
+
+A program that turns the loop of its one window itself, without the module `window`, serves its
+header by `SoleHeader` (macOS): the same service, under the same settings. It says the moments, the
+pointer and the presses of its window to `line()`, and serves that line at each turn. The editor
+does so.
 
 ## What the person gets
 
@@ -121,5 +127,6 @@ T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_header
 
 ## For the developers of the engine
 
-`crates/t3dd_system_ui` (the module), `crates/t3dd_platform/src/header.rs` (the contracts),
+`crates/t3dd_system_ui` (the module; `src/sole.rs`, the header of a program with its own loop),
+`crates/t3dd_platform/src/header.rs` (the contracts),
 `crates/t3dd_metal_bridge/src/window_buttons.rs` and `full_screen_head.rs` (the calls of AppKit).

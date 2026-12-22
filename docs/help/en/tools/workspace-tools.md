@@ -2299,9 +2299,9 @@ Without an argument, the script runs these steps in this order:
 | `fmt` | format of every crate | `cargo fmt --all --check` |
 | `clippy` | lints, default features | `cargo clippy --workspace --all-targets` |
 | `clippy-all-features` | lints, every feature permitted on this system on | `cargo clippy --workspace --all-targets $(cargo xtask call dev.features.list --result-text argument)` |
-| `test` | tests, default features: every test but the documentation tests through `cargo-nextest`, each test in a process of its own, then the documentation tests | `cargo nextest run --no-tests=warn --workspace`, then `cargo test --doc --workspace` |
-| `test-all-features` | tests, every feature permitted on this system on, without `xtask`, as `test` runs them | `cargo nextest run --no-tests=warn --workspace --exclude xtask $(cargo xtask call dev.features.list --result-text argument)`, then `cargo test --doc` with the same selection |
-| `settings-no-default` | lints and tests of the settings as a shipped game builds them, without the files of the author: no other step builds them so; then their graph without options holds neither `toml_edit` nor `toml_parser` | `cargo clippy --all-targets`, then `cargo nextest run --no-tests=warn` and `cargo test --doc`, `--package t3dd_settings --no-default-features`; then `cargo xtask call dev.bare_graph.check` |
+| `test` | tests, default features: every test but the documentation tests through `cargo-nextest`, each test in a process of its own, then the documentation tests | `cargo nextest run --no-tests=warn --workspace`, then `cargo test --doc --no-fail-fast --workspace` |
+| `test-all-features` | tests, every feature permitted on this system on, without `xtask`, as `test` runs them | `cargo nextest run --no-tests=warn --workspace --exclude xtask $(cargo xtask call dev.features.list --result-text argument)`, then `cargo test --doc --no-fail-fast` with the same selection |
+| `settings-no-default` | lints and tests of the settings as a shipped game builds them, without the files of the author: no other step builds them so; then their graph without options holds neither `toml_edit` nor `toml_parser` | `cargo clippy --all-targets`, then `cargo nextest run --no-tests=warn` and `cargo test --doc --no-fail-fast`, `--package t3dd_settings --no-default-features`; then `cargo xtask call dev.bare_graph.check` |
 | `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask call dev.features.list --result-text argument)` |
 | `profiling-full` | lints and tests of the profiler recording from the start: with every feature on, it records on demand | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation`: the feature of the example turns on the profiler's, and runs the example's test of the exchange with a profiler |
 | `command-parity` | the catalogue of the tooling follows the schema of the catalogue, and each command of the tooling is in it, in its help and in its gate; the tools of MCP, the manual of UTCP and the subcommands of the terminal `t3dd` follow the catalogue | `cargo xtask call dev.ignored_test.run` on the test `commands::tests::parity_dev_commands_reach_every_surface_of_the_tool` of `xtask`, then on `parity_mcp_schemas` of `t3dd_mcp`, then on `terminal::tests::parity_terminal` and `parity_terminal_to_catalog` of `t3dd_cli`, then on `parity_utcp` of `t3dd_utcp` |
@@ -2343,8 +2343,8 @@ tools/check.sh --cargo-nextest-install
 
 `cargo-nextest` reads its settings from `.config/nextest.toml`: every test runs, after a failure
 too; a test that runs longer than 30 seconds is said `SLOW` while it runs and listed again at
-the end, without being stopped; the programs of tests that open real windows run one at a time,
-beside the other tests.
+the end; after ten minutes it is stopped and fails; the programs of tests that open real windows
+run one at a time, beside the other tests.
 
 ### Steps that run only when named
 

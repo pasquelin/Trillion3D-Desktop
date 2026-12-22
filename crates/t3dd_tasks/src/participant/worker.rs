@@ -28,7 +28,8 @@ use crate::counters::Counter;
 use crate::fixed::PooledTask;
 use crate::queue::{Band, Shelf, Token};
 use crate::sleep::{
-    StopSearch, calibrate_as_ponger, hand_over_time, keeper_leaves, park, spin, stop_searching,
+    StopSearch, calibrate_as_ponger, hand_over_time, keeper_leaves, park, pass_time_on, spin,
+    stop_searching,
 };
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
@@ -39,7 +40,7 @@ pub(crate) fn unpark_participant(shared: &Shared, place: usize) {
         && let Ok(thread) = slot.thread.try_borrow()
         && let Some(thread) = thread.as_ref()
     {
-        thread.unpark();
+        thread.wake();
     }
 }
 
@@ -419,8 +420,8 @@ pub(crate) struct WorkerStart {
     pub(crate) waited: bool,
     /// Its place in the list of threads.
     pub(crate) thread_place: usize,
-    /// The units `task.pin_workers` gives it; `None`: not placed.
-    pub(crate) placed_on: Option<WorkerPlacement>,
+    /// The units it is born on, and the number of the placements they were computed at.
+    pub(crate) placed: BirthPlacement,
     /// The number of priming published when it took its place: it plays every enlistment up to
     /// it before its first task.
     pub(crate) published: u64,
@@ -428,6 +429,17 @@ pub(crate) struct WorkerStart {
     /// own: its thread is born under its class, and raises it before it makes what it keeps
     /// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`); a raise refused leaves it at this class (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
     pub(crate) born_under: Option<t3dd_topology::ThreadClass>,
+}
+
+/// Where a worker is placed at its birth, computed by the thread that makes it.
+#[derive(Default)]
+pub(crate) struct BirthPlacement {
+    /// The units `task.pin_workers` gives it; `None`: not placed.
+    pub(crate) units: Option<WorkerPlacement>,
+    /// `Tunables::placement_epoch`, read before the units were computed: a placement that changes
+    /// before the worker comes into its turns moves it past this number, and the worker places
+    /// itself again at its first rest. Not looked at for a waited worker, which is never placed.
+    pub(crate) epoch: u64,
 }
 
 impl WorkerStart {
@@ -472,7 +484,7 @@ pub(crate) fn spawn_worker(
     shared: &Arc<Shared>,
     place: usize,
     family: Family,
-    placed_on: Option<WorkerPlacement>,
+    placed: BirthPlacement,
     waited: bool,
 ) -> Result<(), super::TaskError> {
     let class = class_of_worker(shared, family, waited);
@@ -538,7 +550,7 @@ pub(crate) fn spawn_worker(
         family,
         waited,
         thread_place: enlisted.at,
-        placed_on,
+        placed,
         published,
         born_under: super::posed_class_here().filter(|posed| posed.priority() < class.priority()),
     };
@@ -678,7 +690,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let _worker = super::caller::WorkerThread::mark(start.family, shared, start.place);
     let place = start.place;
     let slot = &shared.slots[place];
-    put_cell(&slot.thread, Some(std::thread::current()));
+    put_cell(&slot.thread, Some(super::PlacedThread::current()));
     slot.state
         .os_id
         .store(os_thread_id(place), Ordering::Release);
@@ -717,11 +729,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
     // system puts it, and the refusal is kept for `task.worker.list`. Placed before its arena
     // is made, so that the arena's pages are first touched on its units.
-    let pinned = start
-        .placed_on
-        .as_ref()
-        .is_some_and(|placement| place_and_record(shared, start.thread_place, placement, false));
-    let placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
+    let pinned =
+        start.placed.units.as_ref().is_some_and(|placement| {
+            place_and_record(shared, start.thread_place, placement, false)
+        });
     // Everything the worker keeps is made here, at the class it was born with, before it
     // poses its own (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`): a worker of service poses a low class, which a loaded
     // machine may keep off the cores for seconds. Made after that class, its arena and its
@@ -808,7 +819,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         waited_free: false,
         waited_entered: false,
         pinned,
-        placement_epoch,
+        placement_epoch: start.placed.epoch,
         class_epoch,
         arena_sequence,
         spins,
@@ -1021,6 +1032,11 @@ fn gives_back_and_leaves(
     // `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 1).
     if marks.take_left_keeper() && family == Family::Service {
         keeper_leaves(shared, place);
+    }
+    // With no worker of service left to keep it, a deadline posed nearer while this one kept time
+    // was told to it alone, and goes to the loop that plays the work of the service from now on.
+    if family == Family::Service {
+        pass_time_on(shared);
     }
     shared.graphs.at_rest(shared, place, graphs, true);
     leave(shared, place, start.thread_place, life);
@@ -2464,7 +2480,7 @@ pub(super) mod tests {
             .filter(|slot| slot.occupant() == Occupant::FrameWorker)
             .filter_map(|slot| {
                 crate::participant::read_cell(&slot.thread, |thread| {
-                    thread.as_ref().map(std::thread::Thread::id)
+                    thread.as_ref().map(crate::participant::PlacedThread::id)
                 })
             })
             .collect()
@@ -3046,14 +3062,14 @@ pub(super) mod tests {
     /// Tests only: the threads of the system, the body of each thread whose name `holds` says
     /// held until the test lets it go, as a loaded machine keeps it off the cores; `waiting`
     /// counts the bodies held.
-    struct HeldThreads {
+    pub(in crate::participant) struct HeldThreads {
         holds: fn(&str) -> bool,
-        let_go: std::sync::Arc<AtomicBool>,
+        pub(in crate::participant) let_go: std::sync::Arc<AtomicBool>,
         waiting: std::sync::Arc<AtomicU64>,
     }
 
     impl HeldThreads {
-        fn new(holds: fn(&str) -> bool) -> Self {
+        pub(in crate::participant) fn new(holds: fn(&str) -> bool) -> Self {
             Self {
                 holds,
                 let_go: std::sync::Arc::default(),
