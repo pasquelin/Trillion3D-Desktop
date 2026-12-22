@@ -4,7 +4,6 @@
 use core::ops::Range;
 use std::sync::Arc;
 
-use t3dd_base::Nanos;
 use t3dd_base::test_support::{allocations_of, name_key, within_limit};
 use t3dd_frame::publish::TransformRecord;
 use t3dd_gpu::reference::ReferenceDevice;
@@ -270,14 +269,12 @@ fn a_point_of_service_leaves_the_lot_to_the_passes() {
         rig.head(0, &[moved]);
         let shared = Arc::clone(rig.shared());
         // As a pass that records.
-        let again = shared.link.lots.read(|_| {
-            shared.scene.with(|scene| {
-                scene
-                    .serve(&rig.device, &shared.link, 0, Nanos::default())
-                    .again
-            })
+        let settled = shared.link.lots.read(|_| {
+            shared
+                .scene
+                .with(|scene| scene.settle_beside_the_images(&shared.link))
         });
-        assert_eq!(again, Some(Some(false)));
+        assert_eq!(settled, Some(Some(true)), "nothing asked of the lot");
         assert!(rig.passes(0).is_some_and(ran));
     });
 }

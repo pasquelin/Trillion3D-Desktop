@@ -172,6 +172,20 @@ impl DeviceScene {
             })
     }
 
+    /// Settles the lot of an image that is over, at the point of service. It is taken alone only
+    /// then: a pass under way that finds it taken loses its image. `false` when a pass reads it at
+    /// this instant: it is settled at a later point of service.
+    pub(crate) fn settle_beside_the_images(&mut self, link: &SceneLink) -> bool {
+        match link.lots.read(|lot| self.has_arrived(lot, link)) {
+            Some(true) => link
+                .lots
+                .change(|lot| self.settle(lot, link, false))
+                .is_some(),
+            Some(false) => true,
+            None => false,
+        }
+    }
+
     /// Reads how the image that carried `lot` ended. One that left with everything: the card has
     /// it. One lost, in the head of the next image: its arrays are written again, the rest stays.
     /// Elsewhere than in a head, an image that did not leave may be under way: nothing changes.
@@ -343,14 +357,7 @@ impl DeviceScene {
         now: Nanos,
     ) -> SceneServed {
         let mut served = SceneServed::default();
-        // Taken alone once its image is over, never before: a pass under way that finds it taken
-        // loses its image. Read at this instant, it is settled at a later point of service.
-        let settled = match link.lots.read(|lot| self.has_arrived(lot, link)) {
-            Some(true) => link.lots.change(|lot| self.settle(lot, link, false)),
-            Some(false) => Some(()),
-            None => None,
-        };
-        served.again |= settled.is_none();
+        served.again |= !self.settle_beside_the_images(link);
         // What an image lost read is read again by the one that carries it: nothing it names is
         // given to another before.
         let image = self.model.image();
