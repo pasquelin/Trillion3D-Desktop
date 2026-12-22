@@ -270,9 +270,9 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
 - **Le fil du journal des événements** (`--events-log`) écrit et vide chaque ligne : la boucle n'attend
   jamais le disque.
 - **Le fil de la sortie d'erreur** (`errors-out`, `errors_out.rs`) écrit chaque ligne dite par l'éditeur
-  pendant que sa boucle tourne (`t3dd_base::hold_errors`) : une image n'attend jamais celui qui lit la
+  de son lancement à sa fermeture (`t3dd_base::hold_errors`) : une image n'attend jamais celui qui lit la
   sortie. Une sortie fermée perd les lignes, l'éditeur continue. À la fermeture, l'éditeur attend ce fil
-  jusqu'à la limite du journal des événements, et un quart de seconde au moins, puis finit : la ligne
+  jusqu'à la limite du journal des événements, et une seconde au moins, puis finit : la ligne
   qui dit ce journal incomplet a le temps de s'écrire, même quand l'attente du disque est à zéro.
 - **Un fil par lecture de dossier** (la boîte de choix d'un dossier, `editor_windows.rs`, fil nommé
   `READER_THREAD`) lit le disque hors de la boucle, un seul à la fois.

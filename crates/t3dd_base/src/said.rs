@@ -13,10 +13,12 @@
 
 use std::fmt;
 use std::io::Write;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::time::{Duration, Instant};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
+use crate::sync::{CondvarThroughPoison, MutexThroughPoison};
 
 /// Fixed (structure): the lines that wait for the thread that writes them, at most. A program says
 /// a few at a time, at its start and at its end: many times that, and a small queue. Not a setting:
@@ -24,13 +26,9 @@ use std::time::{Duration, Instant};
 const LINES_WAITING: usize = 256;
 
 /// Fixed (structure): how long the last lines of a program are waited for at least, whatever its
-/// close still has: far longer than a reader that reads needs, and an end no one sees held by one
-/// that does not. Not a setting: a panic and a stop by force have none to read.
-const LAST_LINES_WAIT: Duration = Duration::from_millis(250);
-
-/// Fixed (structure): the pause between two looks at the lines still to write, at the end of a
-/// program only.
-const LAST_LINES_PAUSE: Duration = Duration::from_millis(1);
+/// close still has: far longer than a reader that reads needs, even on a machine that is busy; only
+/// a reader that is stopped makes a program wait it. Not a setting: a panic has none to read.
+const LAST_LINES_WAIT: Duration = Duration::from_secs(1);
 
 /// Fixed (format): a state of the way: the lines are written as they are said, no thread writes
 /// them, or it ended.
@@ -79,12 +77,12 @@ pub fn say_error(line: fmt::Arguments<'_>) {
     }
 }
 
-/// Waits, a quarter of a second at the longest, for the lines said so far to be written; at once
-/// when the stream of errors is not held. For a program about to end without the close of the
-/// stream (a panic, an exit by force): never during an image.
-pub fn settle_errors() {
+/// Waits, `most` at the longest, until no line waits to be written; at once when the stream of
+/// errors is not held. For a program about to end without the close of the stream (an exit by
+/// force): never during an image.
+pub fn settle_errors(most: Duration) {
     if let Some(route) = ERRORS.get() {
-        route.settle(LAST_LINES_WAIT);
+        route.settle(most);
     }
 }
 
@@ -127,6 +125,10 @@ struct Route {
     lost: AtomicU64,
     /// [`DIRECT`], [`HELD`] or [`STUCK`].
     state: AtomicU8,
+    /// Held by who waits for the lines to be written, at the end of a program only.
+    settling: Mutex<()>,
+    /// Told when no line waits.
+    settled: Condvar,
 }
 
 impl Route {
@@ -138,6 +140,8 @@ impl Route {
             waiting: AtomicUsize::new(0),
             lost: AtomicU64::new(0),
             state: AtomicU8::new(HELD),
+            settling: Mutex::new(()),
+            settled: Condvar::new(),
         };
         (route, taken)
     }
@@ -168,9 +172,13 @@ impl Route {
     fn write(&self, taken: &Receiver<Message>, out: &mut dyn Write) {
         while let Ok(Message::Line(line)) = taken.recv() {
             write_whole(out, &line);
-            // Told once no line waits: the count of a whole burst in one line.
-            if self.waiting.fetch_sub(1, Ordering::AcqRel) == 1 {
+            // Told once no other line waits: the count of a whole burst in one line, written before
+            // this one stops counting.
+            if self.waiting.load(Ordering::Acquire) == 1 {
                 self.tell_lost(out);
+            }
+            if self.waiting.fetch_sub(1, Ordering::AcqRel) == 1 {
+                self.tell_settled();
             }
         }
     }
@@ -199,17 +207,24 @@ impl Route {
             }
         }
         self.tell_lost(out);
+        self.tell_settled();
     }
 
-    /// Waits for every line handed over to be written, `most` at the longest.
+    /// Waits until no line handed over is still to write, `most` at the longest.
     fn settle(&self, most: Duration) {
-        let until = Instant::now() + most;
-        while self.state.load(Ordering::Acquire) == HELD
-            && self.waiting.load(Ordering::Acquire) > 0
-            && Instant::now() < until
-        {
-            std::thread::sleep(LAST_LINES_PAUSE);
-        }
+        let _settled = self
+            .settled
+            .wait_timeout_while_locked(self.settling.locked(), most, |()| {
+                self.state.load(Ordering::Acquire) == HELD
+                    && self.waiting.load(Ordering::Acquire) > 0
+            });
+    }
+
+    /// Tells who waits in [`Self::settle`] that no line is still to write. The lock is taken so
+    /// that one about to wait does not miss it.
+    fn tell_settled(&self) {
+        drop(self.settling.locked());
+        self.settled.notify_all();
     }
 
     /// Asks the end, then waits for `ended`, `most` at the longest.
@@ -231,9 +246,10 @@ pub struct HeldErrors {
 }
 
 impl HeldErrors {
-    /// Has every line said so far written, waiting `most` at the longest, and a quarter of a second
-    /// even when `most` is less, off the images; a line said later is written at once. A stream that takes nothing in that time is given up: its
-    /// lines, those said later too, are lost, and the program ends all the same.
+    /// Has every line said so far written, waiting `most` at the longest, and a second even when
+    /// `most` is less, off the images; a line said later is written at once. A stream that takes
+    /// nothing in that time is given up: its lines, those said later too, are lost, and the program
+    /// ends all the same.
     pub fn close(self, most: Duration) {
         self.route.close(&self.ended, most.max(LAST_LINES_WAIT));
     }
@@ -264,14 +280,15 @@ impl Drop for ErrorsWriter {
 
 /// Holds the stream of errors of the program: from now on a line said waits for nothing. Give
 /// [`ErrorsWriter::run`] a thread at once. The message of a panic, which the hook of the program
-/// writes, comes after the lines said before it ([`settle_errors`]). `None` when it was held before: once in a program.
+/// writes, comes after the lines said before it ([`settle_errors`]). `None` when it was held
+/// before: once in a program.
 pub fn hold_errors() -> Option<(HeldErrors, ErrorsWriter)> {
     let (route, taken) = Route::held();
     ERRORS.set(route).ok()?;
     let route = ERRORS.get()?;
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
-        settle_errors();
+        settle_errors(LAST_LINES_WAIT);
         before(panic);
     }));
     let (ends, ended) = sync_channel(0);
@@ -292,7 +309,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{LINES_WAITING, Message, Route, hold_errors, settle_errors};
-    use crate::test_support::TEST_WAIT_LIMIT;
+    use crate::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT};
 
     /// A stream that takes nothing until its gate opens, and says when it is asked to write.
     struct Gated {
@@ -387,8 +404,8 @@ mod tests {
         assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
     }
 
-    /// The lines handed over are waited for while they are written, and no longer than the time given.
-    /// Faults seen failing: no wait; a wait without its limit, the test never ends.
+    /// The lines handed over are waited for while they are written, and no longer than the time
+    /// given. Faults seen failing: no wait; a wait without its limit, the test never ends.
     #[test]
     fn the_lines_that_wait_are_waited_for_and_no_longer_than_the_limit() {
         let (way, taken) = Route::held();
@@ -398,7 +415,7 @@ mod tests {
         assert_eq!(route.waiting.load(Ordering::Relaxed), 1, "given up");
         let left = std::thread::scope(|threads| {
             threads.spawn(move || {
-                std::thread::sleep(crate::test_support::TEST_PAUSE);
+                std::thread::sleep(TEST_PAUSE);
                 route.write(&taken, &mut io::sink());
             });
             route.settle(TEST_WAIT_LIMIT);
@@ -413,13 +430,13 @@ mod tests {
     const CHILD: &str = "T3DD_TEST_SAID";
     /// Fixed (test): the lines a child says: more than the places.
     const CHILD_LINES: usize = 1_000;
-    /// Fixed (test): the width of each, so that the lines that wait alone are more bytes than the pipe
-    /// of any system holds.
+    /// Fixed (test): the width of each, so that the lines that wait alone are more bytes than the
+    /// pipe of any system holds.
     const CHILD_LINE_WIDTH: usize = 1_024;
     /// Fixed (test): what a child writes on its standard output once it said them all.
     const CHILD_DONE: &str = "all said";
     /// Fixed (test): the lines a child says just before its end: fewer than the places.
-    const LAST_LINES: usize = 200;
+    const LAST_LINES: usize = 20;
 
     /// This program to run again as the child `how`.
     fn child(how: &str) -> io::Result<Command> {
@@ -435,7 +452,8 @@ mod tests {
         Ok(child)
     }
 
-    /// A child that says its lines, `held` or not, on `stderr`; what it wrote on its standard output.
+    /// A child that says its lines, `held` or not, on `stderr`; what it wrote on its standard
+    /// output.
     fn child_says(held: &str, stderr: io::PipeWriter) -> io::Result<String> {
         let output = child(held)?.stderr(stderr).output()?;
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -478,8 +496,9 @@ mod tests {
         }
         match how.to_str() {
             Some("closed") => errors.close(Duration::ZERO),
-            Some("settled") => settle_errors(),
-            _ => panic!("{CHILD_PANIC}"),
+            Some("settled") => settle_errors(TEST_WAIT_LIMIT),
+            Some("panics") => panic!("{CHILD_PANIC}"),
+            _ => panic!("no such child"),
         }
         std::process::exit(0);
     }
@@ -487,9 +506,9 @@ mod tests {
     /// Fixed (test): what a child that panics says.
     const CHILD_PANIC: &str = "the end of the child";
 
-    /// The lines said just before an end are written, whatever the end: a close with no time left, an
-    /// exit by force, a panic, whose message comes after them. Faults seen failing: the close given
-    /// no time of its own; no wait before the exit; no wait before the message of a panic.
+    /// The lines said just before an end are written, whatever the end: a close with no time left,
+    /// an exit by force, a panic, whose message comes after them. Faults seen failing: the close
+    /// given no time of its own; no wait before the exit; no wait before the message of a panic.
     #[test]
     fn the_last_lines_of_a_program_are_written() {
         for how in ["closed", "settled", "panics"] {
@@ -518,8 +537,8 @@ mod tests {
     }
 
     /// A stream full, whose reader reads nothing, holds neither the lines nor the end of a program
-    /// that holds it. Fault seen failing: the lines written as they are said, or the
-    /// close without a limit: the child never ends.
+    /// that holds it. Faults seen failing: the lines written as they are said; the close without a
+    /// limit: the child never ends.
     #[test]
     fn a_stream_full_does_not_hold_the_program() {
         let said = io::pipe().and_then(|(reader, writer)| {

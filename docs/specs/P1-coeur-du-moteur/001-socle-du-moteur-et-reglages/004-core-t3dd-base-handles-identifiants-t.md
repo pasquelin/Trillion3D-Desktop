@@ -257,9 +257,11 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
     dit ensuite.
   - `HeldErrors::close` attend la fin de l'écriture, pendant un temps borné. Après ce temps, les
     lignes sont perdues et le programme finit.
-  - Les dernières lignes ont toujours un quart de seconde pour s'écrire, même quand la fermeture n'a
-    plus de temps. Une panique attend de même avant son message, et une sortie forcée avant sa fin
-    (`settle_errors`). C'est une constante : ces fins n'ont pas de réglage à lire.
+  - Les dernières lignes ont toujours une seconde pour s'écrire, même quand la fermeture n'a plus de
+    temps. Une panique attend de même avant son message. C'est une constante : une panique n'a pas de
+    réglage à lire, et seul un lecteur arrêté fait attendre.
+  - Une sortie forcée attend les lignes par `settle_errors`, dans le temps de son réglage
+    (`engine.stop.last_drain_ms`).
 
 ### 3.4 `t3dd_collections` : tables, noms, files, anneaux, petits conteneurs
 

@@ -378,6 +378,8 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     };
     // Before the first thread and the first event: none of them pays for the start.
     t3dd_profiling::start_client();
+    // Before the host, whose scheduler puts its own hook of the panics: the two never at once.
+    let mut errors = crate::errors_out::ErrorsOut::start();
     // The host of the engine, started first, on its thread: it reads the machine and the files of
     // the project while the loop, the journal and the window open; joined before the first image
     // (`009-editeur`). The command line is one of the
@@ -411,6 +413,7 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
         Ok(event_loop) => event_loop,
         Err(error) => {
             t3dd_base::say_error!("t3dd-editor: the loop of events: {error}");
+            errors.close(declared_end());
             return ExitCode::FAILURE;
         }
     };
@@ -421,6 +424,7 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
         Ok(events) => events,
         Err(message) => {
             t3dd_base::say_error!("t3dd-editor: {message}");
+            errors.close(declared_end());
             return ExitCode::FAILURE;
         }
     };
@@ -435,7 +439,7 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
         tap.row_given(&event.id.0);
         let _ = menu_proxy.send_event(Wake::Menu(event));
     }));
-    let mut app = App::new(options, host, proxy, events);
+    let mut app = App::new(options, host, proxy, (events, errors));
     #[cfg(feature = "self-test")]
     {
         app.person = person;
@@ -9333,7 +9337,7 @@ struct App {
     self_test_passed: bool,
     /// The journal of the events, until the window opens: then the window's.
     events: EventsLog,
-    /// The stream of errors, held while the loop runs.
+    /// The stream of errors, held from the launch to the close.
     errors: crate::errors_out::ErrorsOut,
 }
 
@@ -9342,11 +9346,11 @@ impl App {
         options: Options,
         host: crate::engine_host::HostStart,
         proxy: EventLoopProxy<Wake>,
-        events: EventsLog,
+        (events, errors): (EventsLog, crate::errors_out::ErrorsOut),
     ) -> Self {
         Self {
             events,
-            errors: crate::errors_out::ErrorsOut::start(),
+            errors,
             options,
             host: Some(host),
             #[cfg(feature = "self-test")]
