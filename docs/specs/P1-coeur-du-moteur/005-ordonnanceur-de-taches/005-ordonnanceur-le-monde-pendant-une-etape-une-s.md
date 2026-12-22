@@ -191,23 +191,27 @@ dernier worker de service qui s'endort, s'il reste un minuteur armé, dort avec 
 pour qu'il recalcule. **Sans minuteur armé, tous les workers dorment sans échéance : zéro
 réveil par seconde.**
 
-**Sans worker de service, la boucle qui joue ce travail dort parmi les dormeurs du service** (issue #161 ;
-`LoopPlayer::falls_asleep`, API : [`009`](009-ordonnanceur-api-publique.md)). C'est le protocole d'un worker : elle pose son bit,
-passe une barrière, puis regarde une dernière fois s'il reste du travail de service. S'il en reste, elle joue au lieu
-de dormir. Celui qui pose une tâche de service ou un minuteur prend son bit et la réveille par le réveil de sa propre
-attente. Trois règles la distinguent d'un worker :
+**Sans worker d'une famille, la boucle qui joue ce travail dort parmi les dormeurs de cette famille** (issues #161 et #166 ;
+`LoopPlayer::falls_asleep`, API : [`009`](009-ordonnanceur-api-publique.md)). C'est le protocole d'un worker : elle pose son bit
+dans chaque famille sans worker, passe une seule barrière, puis regarde une dernière fois s'il reste du travail de l'une
+d'elles. S'il en reste, elle joue au lieu de dormir. Celui qui pose une tâche d'une de ces familles, ou un minuteur sans
+worker de service, prend son bit et la réveille par le réveil de sa propre attente. À son réveil, elle retire ses bits et rend
+le compte de chercheur de chaque famille où un autre l'a pris. Trois règles la distinguent d'un worker :
 
 - Elle ne prend pas le rôle de gardien du temps. Elle lit l'échéance après avoir posé son bit, et dort jusqu'à elle au plus.
 - Un fil attaché qui gardait le temps pendant son attente, ou qu'une échéance vient de réveiller, puis joue ou finit son
   attente, passe l'échéance à un dormeur du service. Une échéance plus proche posée entre-temps n'avait été dite qu'à lui.
   Le dernier worker de service fait de même quand il part, et aussi quand il prend une tâche avant de partir.
-- `task.service_helps_frame` vaut « non » tant qu'il n'y a aucun worker de service : une tâche de frame ne la réveille pas.
+- Une tâche d'une famille qui a des workers ne la réveille pas : ils la jouent. `task.service_helps_frame` vaut « non » tant
+  qu'il n'y a aucun worker de service : il ne la fait pas réveiller par une tâche de frame.
 
 Le réglage qui retire le dernier worker d'une famille réveille chaque boucle, une fois les comptes écrits : une boucle endormie
-sur les comptes d'avant les relit. Avec un worker de service, rien ne s'ajoute au post d'une tâche. Preuves : trois scénarios
+sur les comptes d'avant les relit. Avec un worker dans chaque famille, rien ne s'ajoute au post d'une tâche. Preuves : quatre scénarios
 du modèle `loom` (`wake_protocol_targeted_a_loop_misses_no_post_nor_deadline`,
+`wake_protocol_targeted_a_loop_of_two_families_misses_no_post`,
 `wake_protocol_targeted_a_keeper_hands_the_time_to_the_loop`,
-`wake_protocol_targeted_a_participant_woken_for_a_deadline_passes_it_on`) ; essais `a_loop_asleep_is_woken_by_the_service_alone`,
+`wake_protocol_targeted_a_participant_woken_for_a_deadline_passes_it_on`) ; essais `a_loop_asleep_is_woken_by_each_family_without_a_worker`,
+`a_loop_asleep_beside_workers_is_among_no_sleeper`,
 `a_loop_asleep_follows_the_deadline_of_the_timers`, `the_last_worker_of_service_passes_the_time_to_the_loop`,
 `the_last_worker_that_takes_work_hands_the_time_to_an_attached_sleeper` et
 `a_wait_that_ends_as_a_deadline_wakes_it_passes_the_deadline_on` (`t3dd_tasks`). La boucle réveillée au départ du dernier

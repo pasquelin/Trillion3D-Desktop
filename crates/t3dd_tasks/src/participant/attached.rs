@@ -814,13 +814,14 @@ impl AttachedThread {
     }
 
     /// The loop of this thread is about to sleep, until `until` at most, by a wait of its own
-    /// (`woken_by`), nothing left for it to play: a `Participant` sleeps among the sleepers of the
-    /// service while it has no worker, so that a task of the service posted meanwhile, or a
-    /// deadline of the timers posed nearer, ends the sleep. The sleep to make, held for as long as
-    /// it lasts; `None` when work came meanwhile: the loop plays it instead of sleeping.
+    /// (`woken_by`), nothing left for it to play: a `Participant` sleeps among the sleepers of
+    /// each family without a worker, so that a task of that family posted meanwhile, or, without a
+    /// worker of service, a deadline of the timers posed nearer, ends the sleep. The sleep to make,
+    /// held for as long as it lasts; `None` when work came meanwhile: the loop plays it instead of
+    /// sleeping.
     pub fn falls_asleep(&self, until: Option<Nanos>) -> Option<LoopSleep<'_>> {
         match self.participant_place() {
-            Some(place) => LoopSleep::among_the_service(&self.shared, place, until),
+            Some(place) => LoopSleep::among_the_sleepers(&self.shared, place, until),
             None => Some(LoopSleep::alone(until)),
         }
     }

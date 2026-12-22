@@ -916,13 +916,24 @@ fn core_settings_take_one_path() {
 
 /// The generations of the modules, as `module.status` says them: wanted, and in force.
 fn generations(registry: &Registry) -> (u64, u64) {
+    let [wanted, in_force] = module_counts(registry, ["wanted_generation", "generation_in_force"]);
+    (wanted, in_force)
+}
+
+/// The counts `fields` of `module.status`, read by one immediate command.
+fn module_counts<const N: usize>(registry: &Registry, fields: [&str; N]) -> [u64; N] {
     let status = answer(registry, ModuleStatusCommand::NAME, "{}")
         .unwrap_or_else(|| panic!("module.status answers at once"));
-    let count = |field: &str| {
+    fields.map(|field| {
         count_of(&status["result"][field])
             .unwrap_or_else(|| panic!("module.status gives {field}: {status}"))
-    };
-    (count("wanted_generation"), count("generation_in_force"))
+    })
+}
+
+/// The units of node S3 that lasted past the share of their lot.
+fn units_overran(registry: &Registry) -> u64 {
+    let [overran] = module_counts(registry, ["service_overran"]);
+    overran
 }
 
 /// The recipe the launch compiles is the generation 1, in force from the start.
@@ -1511,7 +1522,7 @@ fn switched_off_then_on(
 #[test]
 fn a_module_switched_on_wakes_a_sleeping_track() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent, _) = watched(&project, &QUIET);
     driven(engine, lent, |lent| {
         switched_off_then_on(lent, "watcher", |_| Ok(()))
@@ -1581,7 +1592,7 @@ static SLOW_LIST: [&PresentModule; 1] = [&SLOW];
 #[test]
 fn a_preparation_ending_wakes_a_sleeping_track() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent) = started_with(builder(&project, &QUIET), &SLOW_LIST);
     SLOW_PREPARING.store(false, Ordering::Release);
     // Lowered as the guard falls, a driver that fails included: no preparation of the slow
@@ -1639,6 +1650,11 @@ const ENABLE_WITHOUT_GRAPHS_WAITS_MOST: u64 = 5;
 /// graphs: W1 to W3, W4 the sleep to the compilation ended, W5 the lot that carries the graphs.
 const DISABLE_WITH_GRAPHS_WAITS_MOST: u64 = 5;
 
+/// Fixed (test): the lots of `module.disable` of a module that forms the graphs a unit past its
+/// share may split: the one that stops the module, whose recipe then waits for the next lot. The
+/// other lots of a switch hold one unit.
+const DISABLE_SPLITS_MOST: u64 = 1;
+
 /// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (d)): `module.enable` of a module that forms the
 /// graphs: W1 to W3, the end of the preparation, the lot that takes its outcome, the
 /// compilation ended, the lot that carries the graphs, the lot that installs.
@@ -1654,20 +1670,28 @@ const REST_WAITS_MOST: u64 = 2;
 /// for a lot of facts no test asked (`QUIET`, and the rests that keep their own sources on).
 const PROBE_OFF: &str = "--set=task.throttle.probe=off";
 
-/// The settings of the tests that count waits, which put out the wakes that do not come from a
-/// call (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (b)): the reading of the pressure not armed; each
-/// channel the host, the conductor, the scheduler, the host of the modules and the settings
-/// write, named, at the level `warning`, so that no record written at rest wakes the loop; and
-/// the speed probe off, with it the measure of the ratio of the levels: their facts
-/// (`cpu.throttled`, `cpu.level_ratio`) come back by the pump of the scheduler whenever the
-/// probe or the measure ends — on a loaded machine, seconds after the start, inside the window
-/// of a call —, and wake the conductor for a lot of facts the call never asked.
+/// The project of the tests that count waits, beside `QUIET`: the share of node S3 the whole
+/// nominal step, so that a suspended thread rarely splits a lot. The file holds it, for no
+/// argument may give the share of the lot of service.
+const QUIET_PROJECT: &str = "format = \"t3dd.settings.v1\"\n[values]\n\"frame.service.budget_fraction\" = 1\n\"module.install_budget_fraction\" = 1.0\n";
+
+/// The settings of the tests that count waits, which put out the wakes that do not come from a call
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
+/// amendment 35 point 5 (b)): the reading of the pressure not armed; each channel the host, the
+/// conductor, the scheduler, the host of the modules and the settings write, named, at the level
+/// `warning`, so that no record written at rest wakes the loop; the host of the modules at the
+/// level `error`, since it warns of a unit past its share (`module.service_overran`), which the
+/// system makes long when it suspends the thread: these tests then see no other warning of that
+/// channel either; and the speed probe off, with it the measure of the ratio of the levels: their
+/// facts (`cpu.throttled`, `cpu.level_ratio`) come back by the pump of the scheduler whenever the
+/// probe or the measure ends — on a loaded machine, seconds after the start, inside the window of a
+/// call —, and wake the conductor for a lot of facts the call never asked.
 const QUIET: [&str; 9] = [
     "--set=memory.pressure.poll_interval_ms=0",
     PROBE_OFF,
     "--set=journal.level.engine=warning",
     "--set=journal.level.frame=warning",
-    "--set=journal.level.module=warning",
+    "--set=journal.level.module=error",
     "--set=journal.level.task=warning",
     "--set=journal.level.setting=warning",
     "--set=journal.level.command=warning",
@@ -1836,6 +1860,8 @@ struct CallCost {
     waits: u64,
     /// Those of `waits` that ended at the hour of a step (`StepHours`).
     at_hour: u64,
+    /// The units of node S3 past the share of their lot meanwhile (`units_overran`).
+    overran: u64,
     /// The waits of the rest of `IDLE_REST` that follows.
     rest: u64,
 }
@@ -1848,6 +1874,7 @@ fn waits_of_a_call(
     quiet: bool,
 ) -> Result<CallCost, String> {
     let before = at_rest(registry)?;
+    let overran_before = units_overran(registry);
     let mut hours = StepHours::new(registry)?;
     let opened = journal_mark();
     let invocation = asked(registry, name, args)?;
@@ -1887,6 +1914,7 @@ fn waits_of_a_call(
         name,
         waits: after - before,
         at_hour: hours.reached,
+        overran: units_overran(registry) - overran_before,
         rest: rested - after,
     })
 }
@@ -1913,21 +1941,26 @@ fn run_counted(
     })
 }
 
-/// Asserts each call within its bound, a pair: its waits at most, and how many waits ended at
-/// the hour of a step it may have on top; each rest within `REST_WAITS_MOST`; and no lot of
-/// service for nothing.
-fn within_bounds(costs: &CallCosts, bounds: &[(u64, u64)]) {
-    for (cost, &(most, hours_most)) in costs.0.iter().zip(bounds) {
+/// Asserts each call within its bound: its waits at most; how many waits ended at the hour of a
+/// step it may have on top; and how many lots it may have split on top, each by a unit that lasted
+/// past its share, whose rest waits for the next lot — never more than the units that did, so that
+/// a call without one has no wait on top. Each rest within `REST_WAITS_MOST`; and no lot of service
+/// for nothing.
+fn within_bounds(costs: &CallCosts, bounds: &[(u64, u64, u64)]) {
+    for (cost, &(most, hours_most, splits_most)) in costs.0.iter().zip(bounds) {
         let &CallCost {
             name,
             waits,
             at_hour,
+            overran,
             rest,
         } = cost;
+        let on_top = at_hour.min(hours_most) + overran.min(splits_most);
         assert!(
-            waits - at_hour.min(hours_most) <= most,
-            "{name}: {waits} waits, {at_hour} of them to the hour of a step, at most {most} and \
-             {hours_most} to the hour of a step: {costs:?}"
+            waits <= most + on_top,
+            "{name}: {waits} waits, {at_hour} of them to the hour of a step, {overran} units past \
+             their share, at most {most}, {hours_most} to the hour of a step and {splits_most} for \
+             a lot split: {costs:?}"
         );
         assert!(
             rest <= REST_WAITS_MOST,
@@ -1969,7 +2002,7 @@ fn calls_of(
 #[test]
 fn a_waiting_call_costs_no_idle_lot() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent, _) = watched(&project, &QUIET);
     let calls = calls_of(
         "watcher",
@@ -1980,10 +2013,10 @@ fn a_waiting_call_costs_no_idle_lot() {
     within_bounds(
         &costs,
         &[
-            (SET_WITHOUT_VERSION_WAITS_MOST, 0),
-            (SET_WITH_VERSION_WAITS_MOST, NEXT_STEP_WAITS_MOST),
-            (DISABLE_WITHOUT_GRAPHS_WAITS_MOST, 0),
-            (ENABLE_WITHOUT_GRAPHS_WAITS_MOST, 0),
+            (SET_WITHOUT_VERSION_WAITS_MOST, 0, 0),
+            (SET_WITH_VERSION_WAITS_MOST, NEXT_STEP_WAITS_MOST, 0),
+            (DISABLE_WITHOUT_GRAPHS_WAITS_MOST, 0, 0),
+            (ENABLE_WITHOUT_GRAPHS_WAITS_MOST, 0, 0),
         ],
     );
 }
@@ -2088,7 +2121,7 @@ static TICKING_LIST: [&PresentModule; 1] = [&TICKING];
 #[test]
 fn every_due_at_rest_is_served() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent) = started_with(builder(&project, &QUIET), &TICKING_LIST);
     driven(engine, lent, |lent| {
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
@@ -2185,7 +2218,7 @@ fn one_origin(first: t3dd_base::MonotonicClock, second: t3dd_base::MonotonicCloc
 fn every_clock_of_the_host_reads_one_origin() {
     let _alone = alone();
     for _ in 0..2 {
-        let project = Project::new(None);
+        let project = Project::new(Some(QUIET_PROJECT));
         let (engine, lent, _) = watched(&project, &QUIET);
         let host = PREPARED_ON
             .locked()
@@ -2251,8 +2284,20 @@ fn engine_stop_ends_a_host_without_a_track_in_success() {
 #[test]
 fn a_switch_with_graphs_costs_its_named_waits() {
     let _alone = alone();
-    let project = Project::new(None);
-    let (engine, lent) = started_with(builder(&project, &QUIET), &BUDGETED_LIST);
+    let costs = switches_with_graphs(&BUDGETED_LIST);
+    within_bounds(&costs, &SWITCHES_WITH_GRAPHS_BOUNDS);
+}
+
+/// The bounds of `switches_with_graphs`.
+const SWITCHES_WITH_GRAPHS_BOUNDS: [(u64, u64, u64); 2] = [
+    (DISABLE_WITH_GRAPHS_WAITS_MOST, 0, DISABLE_SPLITS_MOST),
+    (ENABLE_WITH_GRAPHS_WAITS_MOST, 0, 0),
+];
+
+/// What the module `budgeted` of `present`, which forms the graphs, costs switched off then on.
+fn switches_with_graphs(present: &'static [&'static PresentModule]) -> CallCosts {
+    let project = Project::new(Some(QUIET_PROJECT));
+    let (engine, lent) = started_with(builder(&project, &QUIET), present);
     let calls = vec![
         (
             ModuleDisableCommand::NAME,
@@ -2265,14 +2310,59 @@ fn a_switch_with_graphs_costs_its_named_waits() {
             Effect::On("budgeted"),
         ),
     ];
-    let costs = run_counted(engine, lent, calls, true).unwrap_or_else(|said| panic!("{said}"));
-    within_bounds(
-        &costs,
-        &[
-            (DISABLE_WITH_GRAPHS_WAITS_MOST, 0),
-            (ENABLE_WITH_GRAPHS_WAITS_MOST, 0),
-        ],
-    );
+    run_counted(engine, lent, calls, true).unwrap_or_else(|said| panic!("{said}"))
+}
+
+/// Fixed (test): how long the thread of node S3 is suspended in the stop of a module: past the
+/// whole nominal step, the largest share the settings admit.
+const SUSPENDED_FOR: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The module `budgeted`, whose stop lasts `SUSPENDED_FOR`, as when a loaded machine suspends its
+/// thread there. A real wait: the engine measures its units on the clock of the machine.
+struct Suspended;
+
+impl ModuleDefinition for Suspended {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Budgeted.declare()
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let _watcher = Watcher.prepare(context)?;
+        Ok(Box::new(Suspended))
+    }
+}
+
+impl PreparedModule for Suspended {
+    t3dd_module::installs_as_is!();
+}
+
+impl RunningModule for Suspended {
+    t3dd_module::trims_nothing!();
+
+    fn stop(self: Box<Self>, _context: &mut t3dd_module::StopContext<'_>) {
+        std::thread::sleep(SUSPENDED_FOR);
+    }
+}
+
+/// The modules of a program of the tests whose module is suspended in its stop.
+static SUSPENDED_LIST: [&PresentModule; 1] = [&PresentModule {
+    module: &Suspended,
+    ..BUDGETED
+}];
+
+/// A unit made long by a loaded machine does not fail the counts of the waits (issue #185): the
+/// thread suspended in the stop of a module past its share, nothing is written to the journal, whose
+/// record would wake the loop, and the call costs one more wait at most, that of the lot split.
+/// Faults posed: the overrun written to the journal; the split not counted.
+#[test]
+fn a_suspended_thread_costs_a_call_its_split_lot_alone() {
+    let _alone = alone();
+    let costs = switches_with_graphs(&SUSPENDED_LIST);
+    assert!(costs.0[0].overran > 0, "the stop past its share: {costs:?}");
+    within_bounds(&costs, &SWITCHES_WITH_GRAPHS_BOUNDS);
 }
 
 /// Runs the engine of the module that forms the graphs, switched off then on — two recipes
