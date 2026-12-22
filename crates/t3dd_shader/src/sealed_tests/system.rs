@@ -14,7 +14,7 @@ use t3dd_command::{JobPriority, JobStep};
 use t3dd_gpu::{GpuDevice, PipelineId};
 use t3dd_module::ServiceContext;
 use t3dd_module::test_support::types_of;
-use t3dd_shader_package::format::{CullRecord, DrawSlot, InventoryEntry, Recipe};
+use t3dd_shader_package::format::{CullRecord, DrawSlot, InventoryEntry, Reach, Recipe};
 use t3dd_tasks::{JobSpawner, JobTraits, SteppedJob, TaskContext};
 
 use super::TestShaders;
@@ -1259,6 +1259,31 @@ fn a_late_neutral_matter_never_made_hides_nothing() {
             (asked.pipeline, asked.quality),
             (made.pipeline, PipelineQuality::Neutral)
         );
+    });
+}
+
+/// The gate of a shipped game creates no entry kept for development; that of a host of development
+/// creates them too. Fault: the reach of an entry not read, the shipped game creates all three.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn the_gate_of_a_shipped_game_leaves_out_development() {
+    on_device(|shaders, device, host| {
+        let kept = |recipe, values| InventoryEntry {
+            reach: Reach::DevelopmentOnly,
+            ..shipped(recipe, values, 10)
+        };
+        for (development, prepared) in [(false, 1), (true, 3)] {
+            let mut system = system_of(ShaderConfig {
+                development,
+                ..config()
+            });
+            let inventory = vec![shipped(0, 0, 10), kept(0, 1), kept(1, 0)];
+            let package = package_with(shaders, test_recipes(shaders), inventory);
+            let _ = load(&mut system, device, package);
+            assert_eq!(system.prepare_inventory(), prepared, "{development}");
+            until_open(&mut system, device, host);
+            assert_eq!(system.counts().ready, u64::from(prepared), "{development}");
+        }
     });
 }
 

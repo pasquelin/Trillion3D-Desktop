@@ -108,6 +108,13 @@ Index : [trillion3d-x.md](002-etudes-trillion3d-x.md)
 
 ## 1. A section
 
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
+# Study
+
+> **Notions, pas plafond (DEC-057).** A note.
+
+See docs/regles/11-trillion3d.md and T3D-11.
+
 ### case a-study-with-its-note | tool: - | report: studies
 === docs/specs/P1/001-x/002-etudes-trillion3d-x.md
 # Study

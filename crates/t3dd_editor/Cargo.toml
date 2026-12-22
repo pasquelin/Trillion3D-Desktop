@@ -106,7 +106,10 @@ t3dd_input = { path = "../t3dd_input" }
 t3dd_link = { path = "../t3dd_link" }
 # The sets of settings of the render graph, which the window of settings shows (engine_settings.rs).
 t3dd_render_graph = { path = "../t3dd_render_graph" }
-# The sets of settings of the module of the shaders (`shader.*`), shown in the window of settings.
+# The final pass, declared to the host of the editor with the modules it draws by.
+t3dd_screen_pass = { path = "../t3dd_screen_pass" }
+# The module of the shaders, declared to the host: its settings (`shader.*`) in the window of
+# settings.
 t3dd_shader = { path = "../t3dd_shader" }
 # The sets of settings of the build of the shaders (`shader_build.*`), shown there too; without the
 # option `signing`: the process of the editor never holds the key.
