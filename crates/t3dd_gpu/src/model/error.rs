@@ -1024,8 +1024,13 @@ mod tests {
             },
             GpuError::PipelineInUse { pending: false },
         ];
-        assert_eq!(refusals.len(), codes::ALL.len());
-        for (refusal, code) in refusals.iter().zip(codes::ALL) {
+        // The panic of a node is the fault of its run, never a refusal of the layer.
+        let codes: Vec<_> = codes::ALL
+            .iter()
+            .filter(|code| ***code != codes::NODE_PANICKED)
+            .collect();
+        assert_eq!(refusals.len(), codes.len());
+        for (refusal, code) in refusals.iter().zip(codes) {
             assert_eq!(refusal.code(), **code);
             assert!(refusal.to_string().starts_with(code.as_str()));
         }

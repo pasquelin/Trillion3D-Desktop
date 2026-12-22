@@ -35,15 +35,15 @@ use crate::commands::status::{GpuState, module_device};
 use crate::encode::tests::{blocks_of, buffer, fill_word, kept_copy_word, words};
 use crate::encode::{ImageTape, NativeEncodeTask};
 use crate::image_gate::{
-    DeviceId, ImageAccess, ImageShortfall, ImageTapesOutcome, ImageTapesReport, ImageTapesSlot,
-    LendTapesTask, TakeBackTapesTask,
+    CardStep, DeviceId, ImageAccess, ImageShortfall, ImageTapesOutcome, ImageTapesReport,
+    ImageTapesSlot, LendTapesTask, TakeBackTapesTask,
 };
 use crate::queue::QueueRole;
 use crate::retire::tests::{DEVICE_ENDED, EndLog, SYSTEM_ENDED, device, ends_noted_in};
 use crate::settings::watch::IMAGE_EXIT_WARN_MS_HIGHEST;
 use crate::submit::SubmitTask;
 use crate::tape::kept::KeptTape;
-use crate::{BufferId, DeviceObject, SkipReason};
+use crate::{BufferId, DeviceObject, RegionOutcome, SkipReason};
 
 /// Fixed (structure): the name of the module of the nodes of the images: the module `gpu`.
 const MODULE: ModuleName = MODULE_NAME;
@@ -1313,4 +1313,108 @@ fn device_id_names_the_group_of_its_images() -> Outcome {
     hosted.scheduler.stop();
     images.scheduler.stop();
     Ok(())
+}
+
+/// A panic of a node of the card, in the plan of the encoding, in an encoding, in a submission, in the
+/// taking back, fails its image alone, each time, its list given back: the outcome of the image before
+/// is never said for it, and an image of another output runs whole just after. The next image runs whole, on the same nodes, its kept tape found again;
+/// the tapes of an image lost are never submitted by another. Fault seen failing: the panic let out
+/// of the node (issue 111), suspended for good: the images after end `Done` and `TakenBack`, nothing
+/// encoded or nothing submitted; the list left lent: the other output refused (`LendRefused`).
+#[test]
+fn a_panic_of_a_node_of_the_card_fails_its_image_alone() -> Outcome {
+    for step in [
+        CardStep::EncodePlan,
+        CardStep::Encode,
+        CardStep::Submit,
+        CardStep::Submitted,
+        CardStep::TakeBack,
+    ] {
+        let mut images = Images::new(2)?;
+        let (device, access, slot, recorder) = kept_recorder_rig(&images)?;
+        let x = buffer(&device, 1);
+        let given = given_fill(&device, x, 1);
+        let give = |value| {
+            let tape = ImageTape::Recorded(fill_word(&device, x, value));
+            given.locked().push(tape);
+        };
+        let mut nodes = vec![recorder.node(), added_after(&slot, &given)];
+        nodes.extend(card_nodes(&access, &slot));
+        let image = images.graph(nodes)?;
+        let other_slot = ImageTapesSlot::new(&access, 0)?;
+        let other = images.graph(card_nodes(&access, &other_slot).into())?;
+        assert_eq!(images.run(image)?, RunOutcome::Done);
+        assert_eq!(words(&device, x), [1]);
+        for round in 0..2_u32 {
+            // More in a row than the cases of a round hold.
+            for lost in 0..3_u32 {
+                // Claimed as the plan of an image does, its region open.
+                assert!(until(
+                    || device.begin_upload_region(0) == Ok(RegionOutcome::Opened)
+                ));
+                device.claim_image_cases(0)?;
+                assert!(device.upload_ring().held_by_an_image(), "{step:?}");
+                device.panic_for_tests(step, 1);
+                give(100 + round * 10 + lost);
+                let recovered = access.gate().reading().image_tapes_recovered;
+                let outcome = images.run(image)?;
+                assert!(
+                    matches!(outcome, RunOutcome::Failed { .. }),
+                    "{step:?}: {outcome:?}"
+                );
+                assert_eq!(device.panics_left_for_tests(step), 0, "{step:?}");
+                assert_eq!(slot.last_outcome(), ImageTapesOutcome::Lent, "{step:?}");
+                assert_eq!(
+                    access.gate().reading().image_tapes_recovered,
+                    recovered + 1,
+                    "{step:?}: the list given back is counted"
+                );
+                assert!(
+                    !device.upload_ring().held_by_an_image(),
+                    "{step:?}: its region"
+                );
+                assert_eq!(images.run(other)?, RunOutcome::Done, "{step:?}");
+                assert_eq!(other_slot.last_outcome(), ImageTapesOutcome::TakenBack);
+            }
+            let before = words(&device, x);
+            for value in [2 + round, 20 + round] {
+                let submitted = main_submitted(&device);
+                assert_eq!(images.run(image)?, RunOutcome::Done, "{step:?}");
+                assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
+                assert!(main_submitted(&device) > submitted, "{step:?}: submitted");
+                assert_eq!(
+                    words(&device, x),
+                    before,
+                    "{step:?}: no tape of a lost image"
+                );
+                give(value);
+                assert_eq!(images.run(image)?, RunOutcome::Done, "{step:?}");
+                assert_eq!(
+                    words(&device, x),
+                    [value],
+                    "{step:?}: encoded and submitted"
+                );
+                give(before.first().copied().unwrap_or(0));
+                assert_eq!(images.run(image)?, RunOutcome::Done, "{step:?}");
+            }
+        }
+        recorder.assert_kept_once("found again after each panic");
+        images.scheduler.stop();
+    }
+    Ok(())
+}
+
+/// A node that records after the first one: it adds to the list of `slot` the tape the test gave it
+/// (`given`), when one is given.
+fn added_after(slot: &ImageTapesSlot, given: &Arc<Mutex<Vec<ImageTape>>>) -> NodeSpec {
+    let (slot, given) = (slot.clone(), Arc::clone(given));
+    step("record_more", move || {
+        if let Some(mut tapes) = slot.take() {
+            if let Some(tape) = given.locked().pop() {
+                assert!(tapes.push(tape).is_ok(), "a place for the tape");
+            }
+            slot.put(tapes);
+        }
+        Ok(ExclusiveOutcome::Continue)
+    })
 }

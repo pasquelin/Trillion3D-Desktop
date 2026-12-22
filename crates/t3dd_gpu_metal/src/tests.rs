@@ -1835,6 +1835,26 @@ fn a_wait_refused_names_the_one_furthest_past_its_queue_or_none() {
     );
 }
 
+/// A panic of the submission of Metal gives the place of its queue back: the next submissions leave
+/// and the card reaches them, round after round. Fault seen failing: the scratch of the queue lost
+/// with the panic, the queue busy for ever (issue 111).
+#[test]
+fn a_panic_of_a_submission_gives_its_queue_back() {
+    // More rounds than the pools of a queue.
+    const ROUNDS: u32 = 40;
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let submit = || submit_in_background(&device, QueueRole::Main, &[], &[], None);
+    for _ in 0..ROUNDS {
+        let panics = &metal(&device).batches().panics_next;
+        panics.store(true, core::sync::atomic::Ordering::Release);
+        assert!(std::panic::catch_unwind(core::panic::AssertUnwindSafe(submit)).is_err());
+        reach(&device, QueueRole::Main, submit());
+        let _ = device.serve_objects();
+    }
+}
+
 /// A value reached is said at once, even with no time left; a value never submitted lets the
 /// deadline pass, and never before it, though each piece of the wait is far shorter. Faults
 /// posed: the deadline read before the values, or a piece ended taken for the deadline; the test
