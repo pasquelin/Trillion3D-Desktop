@@ -435,9 +435,11 @@ impl OwnHeader {
         Some(self.started + Duration::from_nanos(due.0))
     }
 
-    /// The height in points of the band kept free above the header: zero out of the full screen.
+    /// The height in points of the band kept free above the header, as the module says it now: a new
+    /// size of the window is drawn before the next [`Self::serve`]. Zero out of the full screen.
     pub(crate) fn band_pt(&self) -> f64 {
-        self.seen.band.map_or(0.0, |band| band.pt)
+        let band = self.buttons().and_then(|buttons| buttons.top_band);
+        band.map_or(0.0, |band| band.pt)
     }
 
     /// What that band is painted with (`system_ui.full_screen.band_fill`).
