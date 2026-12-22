@@ -101,6 +101,7 @@ impl OutputHooks for PresentHooks {
                 shared: Arc::clone(&self.shared),
                 form: image.number(),
                 panics: NodeCatch::new(),
+                consumer_panics: NodeCatch::new(),
             }),
         )]
     }
@@ -130,49 +131,78 @@ fn exclusive(name: &'static str, task: Box<dyn ExclusiveTask>) -> NodeSpec {
     NodeSpec::new(name, crate::MODULE_NAME, NodeKind::Exclusive(task))
 }
 
-/// Runs `body`, what the node `what` of the module does, and turns its panic into the fault
-/// `present.node_panicked`, counted against the form `form` its graph draws (`NodeCatch`): it costs
-/// its image alone. The journal says it once a series of images.
+/// Runs `body`, a part of a node of the module that `what` names, and turns its panic into the fault
+/// `code` (`NodeCatch`): it costs its image alone. The journal says it once a series of images.
 ///
 /// # Errors
 ///
-/// `present.node_panicked`, when `body` panicked.
-fn node_caught(
+/// `code`, when `body` panicked.
+fn caught<T>(
+    shared: &OutputShared,
+    panics: &NodeCatch,
+    (what, code): (&str, ErrorCode),
+    body: impl FnOnce() -> T,
+) -> Result<T, TaskFault> {
+    let what = format_args!("{what} of the window {}", shared.window().raw());
+    let (mut body, mut done) = (Some(body), None);
+    panics.once(code, what, &mut || done = body.take().map(|body| body()))?;
+    // Always there: `once` runs it once, or gives its fault.
+    done.ok_or(TaskFault { code })
+}
+
+/// `caught` for the node `what` of the module, whose panic counts against the form `form` its graph
+/// draws.
+fn node_caught<T>(
     shared: &OutputShared,
     panics: &NodeCatch,
     form: u64,
     what: &str,
-    body: &mut dyn FnMut(),
-) -> Result<(), TaskFault> {
-    let what = format_args!("`{what}` of the window {}", shared.window().raw());
-    panics
-        .once(crate::codes::NODE_PANICKED, what, body)
-        .inspect_err(|_| shared.panicked.store(form, Ordering::Relaxed))
+    body: impl FnOnce() -> T,
+) -> Result<T, TaskFault> {
+    let ended = caught(shared, panics, (what, crate::codes::NODE_PANICKED), body);
+    if ended.is_err() {
+        shared.panicked.store(form, Ordering::Relaxed);
+    }
+    ended
 }
 
-/// The head of the graph: says its form, applies the settings of the stage, notes the image.
+/// The head of the graph, the one node that places the image and feeds its consumers, in this
+/// order: its form said, the settings of the stage applied, the image noted, the instant it shows
+/// placed under those settings, then each consumer fed once, a new step or not. The records
+/// presented late (`ImageInput::late_mut`) are written between the note and the place.
 struct RootTask {
     shared: Arc<OutputShared>,
     /// The number of its form.
     form: u64,
     /// Its panics (`node_caught`).
     panics: NodeCatch,
+    /// Those of its consumers (`caught`).
+    consumer_panics: NodeCatch,
 }
 
 impl RootTask {
-    /// What the head does for the image of `input`, `None` outside an image of the conductor.
-    fn root(&self, input: Option<&mut ImageInput>) {
-        if let Some(input) = input {
+    /// What the head does for the image of `input`. The panic of its own work counts against its
+    /// form; that of a consumer against none: the form drew nothing. The conductor reads which
+    /// consumer it was as the image returns (`ImageReport::consumer_fault`).
+    ///
+    /// # Errors
+    ///
+    /// `present.node_panicked` or `present.consumer_panicked`: nothing after the head runs, the
+    /// image is lost.
+    fn place_and_feed(&self, input: &mut ImageInput) -> Result<(), TaskFault> {
+        let shared = &self.shared;
+        let instant = node_caught(shared, &self.panics, self.form, ROOT_NODE, || {
             input.apply_settings();
-            self.shared.image.store(input.image.0, Ordering::Relaxed);
-        }
-        #[cfg(test)]
-        self.shared.note_node_thread();
-        #[cfg(test)]
-        if let Some(watch) = self.shared.watch.get() {
-            let out = watch.out.fetch_add(1, Ordering::AcqRel) + 1;
-            watch.most.fetch_max(out, Ordering::AcqRel);
-        }
+            shared.image.store(input.image.0, Ordering::Relaxed);
+            input.place_image()
+        })?;
+        caught(
+            shared,
+            &self.consumer_panics,
+            ("a consumer", crate::codes::CONSUMER_PANICKED),
+            || input.feed_consumers(instant),
+        )?;
+        Ok(())
     }
 }
 
@@ -186,13 +216,20 @@ impl ExclusiveTask for RootTask {
         self.shared.drawing.store(self.form, Ordering::Release);
         #[cfg(test)]
         self.shared.head_fault_for_tests(self.form)?;
-        node_caught(
-            &self.shared,
-            &self.panics,
-            self.form,
-            ROOT_NODE,
-            &mut || self.root(input.as_any_mut().downcast_mut::<ImageInput>()),
-        )?;
+        // `None` outside an image of the conductor.
+        if let Some(input) = input.as_any_mut().downcast_mut::<ImageInput>() {
+            #[cfg(test)]
+            self.shared.measuring(|| self.place_and_feed(input))?;
+            #[cfg(not(test))]
+            self.place_and_feed(input)?;
+        }
+        #[cfg(test)]
+        self.shared.note_node_thread();
+        #[cfg(test)]
+        if let Some(watch) = self.shared.watch.get() {
+            let out = watch.out.fetch_add(1, Ordering::AcqRel) + 1;
+            watch.most.fetch_max(out, Ordering::AcqRel);
+        }
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -251,7 +288,7 @@ impl ExclusiveTask for NoticeTask {
             &self.panics,
             self.image.number(),
             NOTICE_NODE,
-            &mut || self.notice(),
+            || self.notice(),
         )?;
         Ok(ExclusiveOutcome::Continue)
     }

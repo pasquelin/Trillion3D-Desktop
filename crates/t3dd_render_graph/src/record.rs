@@ -120,6 +120,15 @@ pub(crate) enum Bound {
     },
 }
 
+impl Bound {
+    /// The index a shader reads it by.
+    const fn index(self) -> BindIndex {
+        match self {
+            Self::Texture { index, .. } | Self::Buffer { index, .. } => index,
+        }
+    }
+}
+
 /// The address of an image block at one image: its region of the upload ring and its offset, by
 /// which the lock of its owner rewrites it; and where a shader reads it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -197,7 +206,7 @@ pub struct PassContext<'r> {
     /// Why the card refused the first image block a shader could not read: the pass is at fault,
     /// whatever its code gives back.
     pub(crate) block_fault: Option<ErrorCode>,
-    /// The tokens that did not resolve, counted.
+    /// The tokens refused, counted: not resolved, or without what was asked of them.
     pub(crate) refused: Cell<u32>,
     /// Whether each use of the pass, at its rank, was bound: what says a use never bound.
     pub(crate) bound_uses: &'r [core::sync::atomic::AtomicBool],
@@ -250,7 +259,10 @@ impl<'r> PassContext<'r> {
     /// The index a shader reads the resource of `token` by, for this pass and this image: the
     /// one way to an index of a resource of the graph. A token of another pass gives the index
     /// of the neutral texture, counted; an import whose producer is gone, the index of the
-    /// neutral object of its kind.
+    /// neutral object of its kind. A resource no pass of the form reads or writes in a shader (a
+    /// target only drawn into, an imported buffer only copied or read as indirect arguments) gives
+    /// the index of the neutral object of its kind too, counted: to read it in a shader, declare
+    /// that use.
     ///
     /// Nothing else gives an index: a resource named without the token of a use of the pass does
     /// not compile (`undeclared_resource_cannot_be_bound`).
@@ -264,10 +276,18 @@ impl<'r> PassContext<'r> {
     /// }
     /// ```
     pub fn bind(&self, token: UseToken) -> BindIndex {
-        match self.object(token) {
-            Some(Bound::Texture { index, .. } | Bound::Buffer { index, .. }) => index,
-            None => self.neutral.texture_index,
+        let Some(bound) = self.resolve(token) else {
+            return self.neutral.texture_index;
+        };
+        let neutral = self.neutral.instead_of(bound).index();
+        if self.lost(token) {
+            return neutral;
         }
+        let index = bound.index();
+        if index == neutral {
+            self.refuse();
+        }
+        index
     }
 
     /// Whether the use of `token` names an import whose producer is gone at this image.
@@ -343,7 +363,7 @@ impl<'r> PassContext<'r> {
         }
     }
 
-    /// Counts a token that did not resolve.
+    /// Counts a token refused.
     fn refuse(&self) {
         self.refused.set(self.refused.get().saturating_add(1));
     }

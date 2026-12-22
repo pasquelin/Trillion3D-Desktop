@@ -224,7 +224,11 @@ jeu livré, un système fautif ne doit pas arrêter le jeu :
   (`stopped_module_node_plans_nothing`, §3.13). Le sujet `task.system_suspended` (système, module,
   pas, message de la panique) est émis une fois, le journal l'écrit au niveau `error`, `task.status`
   liste les systèmes suspendus, et `task.system.resume` en relance un (sur le poste ; sous la portée
-  `admin` dans un jeu livré). Le chemin de la panique peut allouer (le message en alloue déjà) : il
+  `admin` dans un jeu livré). La reprise réveille l'hôte au repos (`HostWake::SystemResumed`), et un
+  compte par place de graphe dit qu'une suspension a changé (`TaskContext::suspensions`,
+  `Scheduler::suspensions_moved`) : la boucle d'image y lit le sommeil de la piste
+  (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` A40.1, issue #95).
+  Le chemin de la panique peut allouer (le message en alloue déjà) : il
   n'est pas le chemin chaud ;
 - **ce qui n'est pas suspendu** : les nœuds du gabarit du pas (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7 : nœuds 1, 2, 9, 10) et
   les nœuds exclusifs du lot de service ne sont pas des systèmes du jeu ; une panique là arrête le

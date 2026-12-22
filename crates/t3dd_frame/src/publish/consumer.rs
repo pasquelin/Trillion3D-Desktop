@@ -206,6 +206,9 @@ pub struct TakenStep {
     /// all they said, and what each entity was at the step before is not known, so that none
     /// slides into it.
     pub after_gap: bool,
+    /// Whether the key of the package that holds it had it already as the package took its slot:
+    /// what cuts the runs of a package read again (`KeptSlots`). False in the steps lent.
+    had: bool,
     /// Its rank among the steps of its slot: what its values in a channel are read by.
     rank: u32,
     /// Where its segment of the lanes of the transforms starts and ends.
@@ -224,6 +227,7 @@ impl TakenStep {
                 complete: step.complete,
                 real: step.real,
                 after_gap: step.after_gap,
+                had: false,
                 rank: t3dd_base::saturated_u32(rank),
                 from: before,
                 to: step.ends.transforms,
@@ -353,6 +357,56 @@ impl<'f> Iterator for TakenSlots<'f> {
 
 impl ExactSizeIterator for TakenSlots<'_> {}
 
+/// The slots of the packages a consumer holds of one image, read again after its call
+/// (`ConsumerReserve::kept`): given as `SlotFeed::taken` gave them, the steps the key had already
+/// apart from the others. A borrow of the reserve: no copy, no allocation.
+pub struct KeptSlots<'r> {
+    packages: core::slice::Iter<'r, Package>,
+    /// The package being read, and its steps not given yet.
+    open: Option<(&'r Package, &'r [TakenStep])>,
+    channels: &'r ChannelRanks,
+}
+
+impl<'r> KeptSlots<'r> {
+    /// The slots of `packages`, of a consumer that wants `channels`.
+    fn new(packages: &'r [Package], channels: &'r ChannelRanks) -> Self {
+        Self {
+            packages: packages.iter(),
+            open: None,
+            channels,
+        }
+    }
+}
+
+impl<'r> Iterator for KeptSlots<'r> {
+    type Item = TakenSlot<'r>;
+
+    #[inline]
+    fn next(&mut self) -> Option<TakenSlot<'r>> {
+        loop {
+            if let Some((package, steps)) = self.open
+                && let Some(first) = steps.first()
+            {
+                let run = steps.iter().take_while(|step| step.had == first.had);
+                let (steps, left) = steps.split_at(run.count());
+                self.open = Some((package, left));
+                return Some(TakenSlot {
+                    track: package.track(),
+                    steps,
+                    source: if first.had {
+                        TakenSource::Taken
+                    } else {
+                        TakenSource::Package(package)
+                    },
+                    channels: self.channels,
+                });
+            }
+            let package = self.packages.next()?;
+            self.open = Some((package, package.steps()));
+        }
+    }
+}
+
 /// Where a slot taken is read.
 #[derive(Clone, Copy)]
 enum TakenSource<'f> {
@@ -430,7 +484,8 @@ impl<'f> TakenSlot<'f> {
         matches!(self.source, TakenSource::Taken)
     }
 
-    /// Whether the consumer holds it until it gives it back (`ConsumerReserve::release_through`);
+    /// Whether the consumer holds it until it gives it back (`ConsumerReserve::release_through`),
+    /// and may read it again until then (`ConsumerReserve::kept`);
     /// false for a slot lent for the call only, its reserve short, which the consumer copies
     /// what it keeps of, under its own care.
     #[inline]

@@ -77,8 +77,8 @@ pub use graph::{
     GraphConfig, GraphError, GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS,
     MOST_NODES, MOST_ROWS, MilestoneRef, ModulePresence, NodeActivity, NodeId, NodeKind,
     NodeOrigin, NodeReading, NodeSpec, OrderConstraint, PanicPolicy, PlanInput, PortId, RunInput,
-    RunOutcome, RunRefused, RunReport, RunTicket, SuspendedSystem, TaskFault, VersionBase,
-    WorkPlan, codes as graph_codes,
+    RunOutcome, RunRefused, RunReport, RunTicket, SuspendedSystem, SuspensionMark, TaskFault,
+    VersionBase, WorkPlan, codes as graph_codes,
 };
 pub use job::{
     JobConfig, JobHandle, JobRunner, JobSpawner, JobStatus, JobTraits, SteppedJob, SteppedJobState,

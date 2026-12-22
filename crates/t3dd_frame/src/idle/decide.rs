@@ -7,7 +7,7 @@ use std::sync::Arc;
 use t3dd_base::{SimInstant, TickIndex};
 use t3dd_ecs::{Activation, BuiltSystem, GraphSlot, World};
 use t3dd_settings::SettingValue;
-use t3dd_tasks::{ModulePresence, NodeRank};
+use t3dd_tasks::{ModulePresence, NodeRank, TaskContext};
 
 use crate::commands::IdleWriter;
 use crate::conductor::{SleepRequest, TrackLot};
@@ -17,19 +17,39 @@ use crate::settings::FrameIdleSettings;
 /// (they read the clock, or are declared `always`). One that asks to be called back at a step
 /// (`WakeAt`) keeps nothing awake: the closing node reads its deadline, and the track sleeps
 /// until it. Gathered when the graph is assembled, off the frame, with their names: a system of
-/// the core keeps the track awake while it is switched on, one of a module only while its module
-/// is present too. A switch keeps the count of those on, per module: the end of a lot reads one
-/// count and one flag per module, never the systems. Shared by the closing node, which reads
-/// it, and the table of the systems of the track, which switches them (`switch`).
-#[derive(Default, Debug)]
+/// the core keeps the track awake while it runs, neither switched off nor suspended after a panic,
+/// one of a module only while its module is present too. A switch or a suspension keeps the count
+/// of those that run, per module: the end of a lot reads one count and one flag per module, never
+/// the systems. Shared by the closing node, which reads it and follows the suspensions
+/// (`suspend`), and the table of the systems of the track, which switches them (`switch`).
+#[derive(Debug)]
 pub(crate) struct AwakeSystems {
-    /// How many of the core are switched on.
+    /// The number of its graph, never given to another of the process: the graph `AwakeBy` was
+    /// filled at.
+    graph: u64,
+    /// How many of the core run.
     core_on: AtomicU32,
     modules: Vec<AwakeModule>,
     /// Each of them, in the order they were placed.
     systems: Vec<AwakeSystem>,
-    /// The switches that changed something: what `AwakeBy` was filled at.
-    switches: AtomicU32,
+    /// The systems stopped or started since the assembly: what `AwakeBy` was filled at.
+    changes: AtomicU32,
+}
+
+/// The number of the next graph assembled (`AwakeSystems::graph`).
+static NEXT_GRAPH: AtomicU64 = AtomicU64::new(0);
+
+impl Default for AwakeSystems {
+    /// None yet, under a number of its own.
+    fn default() -> Self {
+        Self {
+            graph: NEXT_GRAPH.fetch_add(1, Ordering::Relaxed),
+            core_on: AtomicU32::new(0),
+            modules: Vec::new(),
+            systems: Vec::new(),
+            changes: AtomicU32::new(0),
+        }
+    }
 }
 
 /// A module of systems that keep their track awake.
@@ -37,7 +57,7 @@ pub(crate) struct AwakeSystems {
 struct AwakeModule {
     name: &'static str,
     presence: ModulePresence,
-    /// How many of its systems are switched on.
+    /// How many of its systems run.
     on: AtomicU32,
 }
 
@@ -51,35 +71,51 @@ struct AwakeSystem {
     number: Option<u32>,
     /// The rank of its module in `AwakeSystems::modules`; none for a system of the core.
     module: Option<usize>,
+    /// The ranks of its nodes, one per pass.
+    nodes: Vec<NodeRank>,
     /// Whether it is switched off (`system.disable`): it keeps nothing awake.
     off: AtomicBool,
+    /// Whether every node of it is suspended after a panic: it keeps nothing awake either.
+    suspended: AtomicBool,
+}
+
+impl AwakeSystem {
+    /// Whether it does not run, for either reason.
+    fn is_stopped(&self) -> bool {
+        self.off.load(Ordering::Relaxed) || self.suspended.load(Ordering::Relaxed)
+    }
 }
 
 /// Fixed (format): the most systems keeping a track awake whose names the record of the track
 /// holds for `frame.status`, two to a word; the others are counted.
 pub(crate) const AWAKE_NAMES_SAID: usize = 16;
 
-/// The systems present and switched on that kept a track awake at the last decision of its node 10, as the lot
+/// The systems present that run and kept a track awake at the last decision of its node 10, as the lot
 /// carries them back to the conductor (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a)): the numbers of
 /// their names, at most `AWAKE_NAMES_SAID`, and how many there were. Filled again only when the
-/// graph of steps, the presence of a module or the switch of one of them changes.
+/// graph of steps or the presence of a module changes, or one of them stops or runs again.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct AwakeBy {
-    /// The graph of steps, the presence of the modules and the count of the switches it was
-    /// taken at.
-    seen: Option<(GraphSlot, u64, u32)>,
-    /// The systems present and switched on that keep the track awake.
+    /// The number of the graph of steps (`AwakeSystems::graph`), the presence of the modules and
+    /// the count of the systems stopped or started it was taken at.
+    seen: Option<(u64, u64, u32)>,
+    /// The systems present that run and keep the track awake.
     pub(crate) count: u32,
     /// The numbers of the names of the first `AWAKE_NAMES_SAID` of them that have one.
     pub(crate) names: [Option<u32>; AWAKE_NAMES_SAID],
 }
 
 impl AwakeSystems {
-    /// Notes `built`, placed in the graph with the flag of presence of its module, `presence`
-    /// (`None` for a system of the core). A system the graph leaves out, woken only by a
-    /// change, or called back at its deadline, keeps nothing awake. A system placed in several
-    /// passes, or a module of several such systems, is noted once.
-    pub(crate) fn note(&mut self, built: &BuiltSystem, presence: Option<&ModulePresence>) {
+    /// Notes `built`, placed in the graph at `rank` with the flag of presence of its module,
+    /// `presence` (`None` for a system of the core). A system the graph leaves out, woken only by
+    /// a change, or called back at its deadline, keeps nothing awake. A system placed in several
+    /// passes, or a module of several such systems, is noted once, with the rank of each pass.
+    pub(crate) fn note(
+        &mut self,
+        built: &BuiltSystem,
+        rank: NodeRank,
+        presence: Option<&ModulePresence>,
+    ) {
         if built.left_out()
             || matches!(
                 built.activation,
@@ -88,7 +124,12 @@ impl AwakeSystems {
         {
             return;
         }
-        if self.systems.iter().any(|system| system.name == built.name) {
+        if let Some(placed) = self
+            .systems
+            .iter_mut()
+            .find(|system| system.name == built.name)
+        {
+            placed.nodes.push(rank);
             return;
         }
         let module = presence.map(|flag| {
@@ -110,14 +151,16 @@ impl AwakeSystems {
                 .ok()
                 .map(t3dd_collections::NameId::raw),
             module,
+            nodes: vec![rank],
             off: AtomicBool::new(false),
+            suspended: AtomicBool::new(false),
         });
         if let Some(on) = self.count_on(module) {
             on.fetch_add(1, Ordering::Relaxed);
         }
     }
 
-    /// The count of the systems switched on of the module at `module`, or of the core.
+    /// The count of the systems that run of the module at `module`, or of the core.
     fn count_on(&self, module: Option<usize>) -> Option<&AtomicU32> {
         match module {
             None => Some(&self.core_on),
@@ -133,17 +176,36 @@ impl AwakeSystems {
         let Some(system) = self.systems.iter().find(|system| system.name == name) else {
             return;
         };
-        if system.off.swap(!on, Ordering::Relaxed) != on {
+        self.stop(system, &system.off, !on);
+    }
+
+    /// The systems suspended after a panic, as `suspended` says it of a node, or resumed: one
+    /// whose every node is keeps nothing awake. Called by the closing node, when no task of a
+    /// system runs. One walk of the systems that keep the track awake; no allocation, no lock.
+    fn suspend(&self, suspended: &dyn Fn(NodeRank) -> bool) {
+        for system in &self.systems {
+            let all = system.nodes.iter().all(|rank| suspended(*rank));
+            self.stop(system, &system.suspended, all);
+        }
+    }
+
+    /// Sets `reason`, one of the two reasons `system` does not run for, to `holds`: the count of
+    /// those that run follows, when that stops the system or starts it again.
+    fn stop(&self, system: &AwakeSystem, reason: &AtomicBool, holds: bool) {
+        let was_stopped = system.is_stopped();
+        reason.store(holds, Ordering::Relaxed);
+        let stopped = system.is_stopped();
+        if stopped == was_stopped {
             return;
         }
         if let Some(count) = self.count_on(system.module) {
-            if on {
-                count.fetch_add(1, Ordering::Relaxed);
-            } else {
+            if stopped {
                 count.fetch_sub(1, Ordering::Relaxed);
+            } else {
+                count.fetch_add(1, Ordering::Relaxed);
             }
         }
-        self.switches.fetch_add(1, Ordering::Relaxed);
+        self.changes.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The names of the systems that keep the track awake, in the order they were placed.
@@ -151,7 +213,7 @@ impl AwakeSystems {
         self.systems.iter().map(|system| system.name).collect()
     }
 
-    /// Which of them are present and switched on now, as bits: the first for the core, then one
+    /// Which of them are present and run now, as bits: the first for the core, then one
     /// per module, the modules past the bits sharing the last. Zero when none is: at most two
     /// atomic reads per module.
     fn present(&self) -> u64 {
@@ -164,11 +226,11 @@ impl AwakeSystems {
         bits
     }
 
-    /// Fills `by`, taken under `graph` with the modules present as `present` says, unless it was
-    /// already: off the steady state of a game, whose modules come and go and whose systems are
-    /// switched rarely; no allocation.
-    fn fill(&self, by: &mut AwakeBy, graph: GraphSlot, present: u64) {
-        let seen = Some((graph, present, self.switches.load(Ordering::Relaxed)));
+    /// Fills `by`, taken under this graph with the modules present as `present` says, unless it
+    /// was already: off the steady state of a game, whose modules come and go and whose systems
+    /// stop rarely; no allocation.
+    fn fill(&self, by: &mut AwakeBy, present: u64) {
+        let seen = Some((self.graph, present, self.changes.load(Ordering::Relaxed)));
         if by.seen == seen {
             return;
         }
@@ -186,7 +248,7 @@ impl AwakeSystems {
                     .get(at)
                     .is_some_and(|module| module.presence.is_present())
             });
-            if !here || system.off.load(Ordering::Relaxed) {
+            if !here || system.is_stopped() {
                 continue;
             }
             by.count = by.count.saturating_add(1);
@@ -290,11 +352,34 @@ impl SleepRule {
         self.decides && self.skipped_until.load(Ordering::Relaxed) != NONE_SKIPPED
     }
 
+    /// Follows the systems of `graph`, the graph of the closing node `ctx` runs, that a panic
+    /// suspended or that were resumed since the last step of the track: neither their policy nor
+    /// their deadlines keep it awake while they are suspended. What was read goes with `lot`, for
+    /// the conductor, which wakes the track asleep when it changed since
+    /// (`Scheduler::suspensions_moved`). A change ends the steps `frame.idle.verify` watches: it
+    /// would have woken the track. Two atomic loads per step while nothing changes; no allocation.
+    pub(crate) fn follow_suspensions(
+        &self,
+        ctx: &TaskContext<'_>,
+        lot: &mut TrackLot,
+        graph: GraphSlot,
+    ) {
+        let now = ctx.suspensions();
+        if lot.suspensions == now {
+            return;
+        }
+        lot.suspensions = now;
+        let suspended = |rank| ctx.is_suspended(rank);
+        self.awake.suspend(&suspended);
+        lot.world.suspend_deadlines(graph, &suspended);
+        self.skipped_until.store(NONE_SKIPPED, Ordering::Relaxed);
+    }
+
     /// After the step of `lot` closed, `wrote` saying whether it wrote: at the last step of
     /// the lot, what the track does next — asleep when `frame.idle.sleep` is on, the step
     /// wrote nothing, its mailbox is empty, no command keeps it awake and no system that keeps
-    /// it awake is present and switched on; until the earliest of the step of its next dated entry, the
-    /// deadline a system of `graph` switched on asked for (`World::next_deadline`) and the step of its
+    /// it awake is present and runs; until the earliest of the step of its next dated entry, the
+    /// deadline a system of `graph` that runs asked for (`World::next_deadline`) and the step of its
     /// nearest game action dated by a step (`next_dated_step`), or awake when that
     /// step is the next one or before, at a fixed step (at a variable step, the image that
     /// wakes it plays that step). `None` at an earlier step, and for a variant that does not
@@ -344,7 +429,7 @@ impl SleepRule {
         }
         let variable = lot.plan.variable_ns.is_some();
         let present = self.awake.present();
-        self.awake.fill(&mut lot.awake_by, graph, present);
+        self.awake.fill(&mut lot.awake_by, present);
         let request = if switches & SLEEP == 0
             || wrote
             || !lot.mailbox.is_empty()
@@ -398,7 +483,7 @@ impl SleepRule {
     /// dated queue and its game actions dated by a step need of the images of the master, at a
     /// variable step;
     /// `ImagesWanted::None` at a fixed step. Nothing for a variant that does not decide the
-    /// sleep: what the lot before said holds. One read of the queue and four per system
+    /// sleep: what the lot before said holds. One read of the queue and five per system
     /// called back; no allocation.
     pub(crate) fn images_wanted(&self, lot: &TrackLot, graph: GraphSlot) -> Option<ImagesWanted> {
         if !self.decides {
@@ -778,9 +863,10 @@ mod tests {
     #[system(module = "two", always)]
     fn alone() {}
 
-    /// The switches of the systems that keep a track awake: a module holds it while one of its
-    /// systems is on, what `frame.status` says follows each switch, a switch that changes nothing
-    /// counts once, and neither a switch nor the reading of the end of a lot allocates.
+    /// The switches and the suspensions of the systems that keep a track awake: a module holds it
+    /// while one of its systems runs, what `frame.status` says follows each change, a switch that
+    /// changes nothing counts once, and neither a change nor the reading of the end of a lot
+    /// allocates.
     #[test]
     fn a_switch_takes_a_system_out_of_what_keeps_awake() -> Outcome {
         let world = world(0)?;
@@ -794,15 +880,18 @@ mod tests {
         ];
         for (rank, (decl, presence)) in (0..).zip(decls) {
             let setup = SystemSetup::new(world.id(), world.types(), NodeRank(rank));
-            awake.note(&decl.build_for(&setup)?, presence);
+            awake.note(&decl.build_for(&setup)?, NodeRank(rank), presence);
         }
+        // A second pass of the system of the core.
+        let setup = SystemSetup::new(world.id(), world.types(), NodeRank(3));
+        awake.note(&ALONE.build_for(&setup)?, NodeRank(3), None);
         let mut by = AwakeBy::default();
         let mut read = || {
             let present = awake.present();
-            awake.fill(&mut by, STEP_GRAPH, present);
+            awake.fill(&mut by, present);
             (present, by.count)
         };
-        let mut seen = [(0, 0); 7];
+        let mut seen = [(0, 0); 10];
         let counted = t3dd_base::test_support::allocations_of!(|| {
             seen[0] = read();
             awake.switch("one.first", false);
@@ -819,13 +908,89 @@ mod tests {
             seen[5] = read();
             awake.switch("one.unknown", true);
             seen[6] = read();
+            // Suspended while it is off, then on: it runs again once neither holds.
+            awake.suspend(&|rank| rank == NodeRank(0));
+            awake.switch("one.first", true);
+            seen[7] = read();
+            awake.suspend(&|_| false);
+            seen[8] = read();
+            // One pass of two suspended: the other runs still.
+            awake.suspend(&|rank| rank == NodeRank(2));
+            awake.switch("two.alone", true);
+            seen[9] = read();
         });
         assert_eq!(counted, 0);
         assert_eq!(
             seen,
-            [(3, 3), (3, 2), (2, 1), (0, 0), (2, 1), (0, 0), (0, 0)]
+            [
+                (3, 3),
+                (3, 2),
+                (2, 1),
+                (0, 0),
+                (2, 1),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (2, 1),
+                (3, 2)
+            ]
         );
         Ok(())
+    }
+
+    /// The systems `decls` of a graph just assembled for `world`, of the module `presence` tells
+    /// of.
+    fn assembled(
+        world: &t3dd_ecs::World,
+        presence: &ModulePresence,
+        decls: &[&'static t3dd_ecs::SystemDecl],
+    ) -> Outcome<AwakeSystems> {
+        let mut awake = AwakeSystems::default();
+        for (rank, decl) in (0..).zip(decls) {
+            let setup = SystemSetup::new(world.id(), world.types(), NodeRank(rank));
+            awake.note(&decl.build_for(&setup)?, NodeRank(rank), Some(presence));
+        }
+        Ok(awake)
+    }
+
+    /// What `frame.status` says keeps a track awake, taken again under a new graph of other
+    /// systems of the same modules, each graph switched off and on `switched` times before its
+    /// first step: the names are those of the new graph.
+    fn a_new_graph_names_its_own_systems(switched: u32) -> Outcome {
+        let world = world(0)?;
+        let presence = ModulePresence::new_absent();
+        presence.set_present();
+        let before = assembled(&world, &presence, &[&FIRST])?;
+        let after = assembled(&world, &presence, &[&SECOND])?;
+        for _ in 0..switched {
+            for on in [false, true] {
+                before.switch("one.first", on);
+                after.switch("one.second", on);
+            }
+        }
+        let names = |awake: &AwakeSystems, by: &mut AwakeBy| {
+            awake.fill(by, awake.present());
+            (by.count, by.names[0])
+        };
+        let mut by = AwakeBy::default();
+        let first = names(&before, &mut by);
+        let expected = names(&after, &mut AwakeBy::default());
+        assert_ne!(first, expected);
+        assert_eq!(names(&after, &mut by), expected);
+        Ok(())
+    }
+
+    /// Fault caught: the names of the graph before, kept.
+    #[test]
+    fn a_new_graph_of_the_same_modules_names_its_own_systems() -> Outcome {
+        a_new_graph_names_its_own_systems(0)
+    }
+
+    /// Fault caught: the names of the graph before, kept when the count of the changes, which
+    /// starts again at each graph, comes back to what it was: switches made in pause.
+    #[test]
+    fn a_new_graph_switched_as_the_one_before_names_its_own_systems() -> Outcome {
+        a_new_graph_names_its_own_systems(1)
     }
 
     /// The steps the rule decides in the window counted.
