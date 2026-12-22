@@ -774,8 +774,11 @@ mod tests {
             ("'a str", None, 1),
         ] {
             let read = literal_at(source, 0);
-            assert!(read.is_some_and(|literal| literal.end == end
-                && literal.text.and_then(|text| source.get(text)) == content));
+            assert!(
+                read.is_some_and(|literal| literal.end == end
+                    && literal.text.and_then(|text| source.get(text)) == content),
+                "{source}"
+            );
         }
         assert_eq!(literal_at("r#type", 0), None);
         assert_eq!(literal_at("bar\"\"", 2), None);

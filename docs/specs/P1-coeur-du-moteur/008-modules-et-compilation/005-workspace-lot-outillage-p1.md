@@ -1079,9 +1079,8 @@ ceux qui étaient en cours à la validation, `prep-pistes` et `prep-commandes-re
 2026-11-19 (`002c127`, `cd6f691`) ; un banc préparatoire écrit après LT2 prend `bench-runner` comme
 membre du workspace et demande à LT ce qu'il lui faut (§14, §15.5).
 
-
-**Les lecteurs d'une source Rust** (précision du 2026-12-22, issue #81). Chaque façon de lire une
-source a une seule écriture :
+**Les lecteurs d'une source Rust** (précision du 2026-12-22, issue #81). Un outil ou un essai
+qui lit une source prend un lecteur de ce tableau. Il n'écrit jamais le sien :
 
 | Lecture | Son écriture | Qui s'en sert |
 |---|---|---|
