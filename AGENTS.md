@@ -25,7 +25,7 @@ Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.
 15. Rendre une livraison de code sans relecture complète, ou relire soi-même son code (DEC-078).
 16. Committer ailleurs que sur la branche de son lot. Seul l'agent qui conduit committe sur `develop` et y fusionne (DEC-062, DEC-079, DEC-089).
 17. Fusionner un lot sans relecture complète, conformité et contrôles.
-18. Pousser autre chose que `develop` après un lot relu et fusionné. Pousser `main` ailleurs qu'à la fin d'un chantier. Pousser une branche de lot, pousser en force, réécrire l'historique (DEC-085, DEC-089).
+18. Pousser `develop` sans être l'agent qui conduit, ou avant un lot relu et fusionné. Pousser `main` ailleurs qu'à la fin d'un chantier. Pousser en force, réécrire l'historique (DEC-085, DEC-089). Un auteur ou un relecteur pousse seulement la branche `lot/…` de son lot, pour son contrôle sur GitHub (mainteneur, 2026-12-22).
 19. Lancer un sous-agent sur `fable`, ou sans nommer son modèle (DEC-084, DEC-322).
 
 ## Les specs : règle stricte
@@ -55,7 +55,7 @@ Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franch
 | STOP-chantier | fin de chaque chantier | accord sur le rapport |
 
 - **Exceptions** (DEC-240, DEC-242, DEC-258) : `docs/regles/15-plan-d-action.md`.
-- **Validation** : un sous-agent n'écrit jamais `Statut : VALIDÉ`. Seul l'agent qui conduit valide une spec RELUE, par délégation du mainteneur (`CLAUDE.md`).
+- **Validation** : un sous-agent n'écrit jamais `Statut : VALIDÉ`. Seul l'agent qui conduit valide une spec RELUE, par délégation du mainteneur (`docs/regles/19-conduire-le-travail.md`).
 - **Mainteneur absent** (DEC-090) : ne pose pas de question et ne t'arrête pas pour un doute. Cherche dans les specs, sinon regarde comment font les autres applications 3D, choisis, écris le choix dans la spec du sujet et dans le rapport. Les portes restent au mainteneur.
 - **Doute sur un comportement** (DEC-277) : aucune question au mainteneur (mainteneur, 2026-12-21). Regarde comment fait l'app de référence. Reprends ce que voit et obtient la personne, jamais le code, les noms ni la structure ; fais au moins aussi bien. Une règle écrite par le mainteneur passe avant.
 
@@ -80,6 +80,7 @@ Moteur, éditeur, outils et jeux : Rust. Aucun script visuel ni C++. Exception :
 | Les règles | `docs/regles/` |
 | Décisions du mainteneur | dans la spec de leur sujet, sous « Choix du mainteneur » ; cherche par numéro (`git grep DEC-123 docs/specs`) |
 | Le plan et la ligne de conduite | `docs/regles/15-plan-d-action.md` |
+| Conduire le travail (la session principale seulement) | `docs/regles/19-conduire-le-travail.md` |
 | Ton rôle | `.claude/agents/<role>.md` ; détail des rôles : `docs/regles/18-details-des-roles.md` ; lancement : `docs/regles/12-lancer-les-agents.md` |
 | Les gabarits (spec, design, rapport, banc) | `docs/regles/gabarits/` |
 | Trillion3D, cible web | `docs/regles/11-trillion3d.md` |
@@ -99,14 +100,14 @@ tools/check.sh --cargo-deny-install  # installe cargo-deny
 tools/check.sh --cargo-nextest-install  # installe cargo-nextest
 ```
 
-`tools/check.sh --lot` doit passer avant de rendre un lot. Chaque contrôle finit par la durée de chaque étape. La CI appelle toutes les étapes à chaque push de `develop` ou de `main`.
+`tools/check.sh --lot` doit passer avant de rendre un lot. GitHub le lance à chaque push de sa branche `lot/…`, sur macOS et Linux : pousse, puis lis le résultat (`gh run list --branch lot/<nom>`). Ne le relance pas sur la machine de travail. Chaque contrôle finit par la durée de chaque étape. La CI appelle toutes les étapes à chaque push de `develop` ou de `main`.
 
 **Contrôle à trois niveaux (mainteneur, 2026-12-21 et 2026-12-22).** Ne refais jamais le même travail deux fois : c'est une priorité.
 
 | Quand | Quoi | Qui |
 |-------|------|-----|
-| pendant le travail | les essais de la crate touchée, avec et sans ses options | l'auteur |
-| lot fini et relu | `tools/check.sh --lot` : essais des crates touchées ; leurs dépendantes seulement compilées | le relecteur |
+| pendant le travail | sur la machine de travail : l'essai qu'on écrit, sa faute vue rouge, les essais sur la carte graphique | l'auteur |
+| à chaque push de la branche du lot | `tools/check.sh --lot`, sur les machines de GitHub : essais des crates touchées ; leurs dépendantes seulement compilées | la CI ; l'auteur, puis le relecteur, lit le résultat |
 | avant le push de `develop` | les lots prêts, réunis sur une branche, compilent ensemble | l'agent qui conduit |
 | après chaque push de `develop` | le contrôle complet, sur les machines de GitHub | la CI |
 
@@ -121,7 +122,7 @@ tools/check.sh --cargo-nextest-install  # installe cargo-nextest
 
 - Toute livraison de code (lot, banc, outil) passe par une **relecture complète** avant le mainteneur. Celui qui a lancé l'auteur la lance. Elle précède la conformité. Détail : `docs/regles/12-lancer-les-agents.md`.
 - Corrige tout défaut de performance avant de rendre (DEC-080).
-- Fusion, push, fin de chantier et CI : `CLAUDE.md` (DEC-079, DEC-085, DEC-089).
+- Fusion, push, fin de chantier et CI : `docs/regles/19-conduire-le-travail.md` (DEC-079, DEC-085, DEC-089).
 - Un lot fusionné perd son arbre, ses `target/` et sa branche locale.
 
 ## Règles de code, en bref

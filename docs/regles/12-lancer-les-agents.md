@@ -2,7 +2,7 @@
 
 > Source de vérité pour tout agent, quel que soit l'outil qui le lance.
 > Les rôles : `.claude/agents/<role>.md` (fiche courte) et `18-details-des-roles.md` (détail).
-> Les modèles et les places : `CLAUDE.md`. Les règles communes : `AGENTS.md`.
+> Les modèles : `CLAUDE.md`. Les places : `docs/regles/19-conduire-le-travail.md`. Les règles communes : `AGENTS.md`.
 
 ## Ce que tout agent lit avant d'agir
 
@@ -25,7 +25,7 @@ Lire le source de l'app de référence donne des obligations (DEC-017) : lis pui
 | 1. Relire les specs, lever les `[à vérifier]` décisifs | lecteur-spec | specs, trace locale | specs précisées dans leur texte | oui, une spec par agent |
 | 2. Rédiger les designs | architecte | specs, règles, brief | design `BROUILLON` dans le dossier de la spec | oui, un design par agent |
 | 3. Relire | conformité | designs | remarques, puis statut `SOUMIS` | oui |
-| 4. **STOP-design** | mainteneur, ou l'agent qui conduit par délégation (`CLAUDE.md`) | designs soumis | bloc « Validation » rempli | — |
+| 4. **STOP-design** | mainteneur, ou l'agent qui conduit par délégation (`docs/regles/19-conduire-le-travail.md`) | designs soumis | bloc « Validation » rempli | — |
 | 5. Implémenter | implémenteur | design `VALIDÉ`, un lot | code, tests, exemple, committés sur la branche du lot | oui, un lot par agent, un arbre chacun |
 | 5 bis. Relecture complète (DEC-078) | celui qui a lancé l'implémenteur, avec des relecteurs qui n'ont rien écrit | branche du lot | corrections committées par l'implémenteur, compte rendu | oui, une par lot |
 | 6. Relire le code | conformité | branche du lot, après la relecture complète | remarques | oui |
@@ -46,7 +46,7 @@ Toute livraison de code passe par une relecture complète avant le mainteneur (D
 - **Les corrections d'un lot** restent dans les fichiers du lot. L'implémenteur les vérifie, repasse les contrôles et les committe sur la branche du lot (DEC-062). Une correction qui ferait dévier du design ne s'applique pas : l'agent écrit la précision dans le texte du design, et la conformité la relit.
 - **Un banc** est relu avant la publication de ses chiffres. Relance un banc que la relecture corrige ; ne publie pas un chiffre d'un banc corrigé depuis.
 - **Le compte rendu** accompagne la livraison : corrigé, cas rares notés, non vérifié.
-- La relecture ne pousse rien et ne fusionne rien. La fusion vient après, par celui qui conduit (DEC-079), qui pousse ensuite `develop` (DEC-085, DEC-089).
+- La relecture ne fusionne rien. Elle pousse seulement la branche du lot, pour son contrôle sur GitHub. La fusion vient après, par celui qui conduit (DEC-079), qui pousse ensuite `develop` (DEC-085, DEC-089).
 
 ## Règles de parallélisme
 
@@ -55,10 +55,10 @@ Toute livraison de code passe par une relecture complète avant le mainteneur (D
 - **Un arbre part du dernier commit de `develop`** (DEC-089). Committe sur `develop` le design validé et tout ce dont un lot dépend avant le lancement (DEC-079). Un lot qui dépend d'un autre attend sa fusion.
 - **Un lot indépendant n'attend pas la relecture du précédent** (DEC-082) : il part du dernier `develop`. Les lots se fusionnent dans l'ordre. Si deux lots inscrivent chacun quelque chose au même endroit du workspace (liste des membres, `Cargo.lock`), celui qui conduit raccorde ces inscriptions à la fusion, et rien d'autre.
 - **Chaque arbre a son dossier de build** : le premier build d'un lot est à froid.
-- **La fusion attend les relectures, pas le mainteneur** (DEC-079, DEC-089) : relecture complète, conformité, contrôles dans l'arbre du lot. Celui qui conduit fusionne alors, repasse les contrôles sur `develop`, met à jour `docs/specs/A-FAIRE-DANS-L-ORDRE.md`. Un seul agent fusionne, un lot à la fois. Un lot fusionné perd son arbre, ses `target/` et sa branche locale (DEC-131). Pour `main` et la CI : `CLAUDE.md`, « Rappels du conducteur ».
+- **La fusion attend les relectures, pas le mainteneur** (DEC-079, DEC-089) : relecture complète, conformité, contrôles dans l'arbre du lot. Celui qui conduit fusionne alors, repasse les contrôles sur `develop`, met à jour `docs/specs/A-FAIRE-DANS-L-ORDRE.md`. Un seul agent fusionne, un lot à la fois. Un lot fusionné perd son arbre, ses `target/` et sa branche locale (DEC-131). Pour `main` et la CI : `docs/regles/19-conduire-le-travail.md`, « Rappels du conducteur ».
 - **Les mesures ne se parallélisent pas** : deux bancs simultanés se faussent.
 - **`docs/specs/A-FAIRE-DANS-L-ORDRE.md` : un seul agent à la fois le modifie**, à la fin de son étape, jamais dans un arbre de lot. L'implémenteur rend sa mise à jour dans son message.
-- **Nombre d'agents** : voir `CLAUDE.md` (DEC-310). Un sous-agent qui en lance un autre compte pour autant.
+- **Nombre d'agents** : voir `docs/regles/19-conduire-le-travail.md` (DEC-310). Un sous-agent qui en lance un autre compte pour autant.
 
 ## Ce qu'un agent ne fait jamais, en plus de `AGENTS.md`
 
@@ -81,7 +81,7 @@ Tout agent termine par un message court :
 - pour une livraison de code, le compte rendu de sa relecture complète (DEC-078), rendu par celui qui l'a lancée ;
 - la mise à jour de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : faite, pour l'agent qui en a la charge ; proposée dans le message, pour un implémenteur.
 
-Absence du mainteneur (DEC-090) et questionnaire (DEC-088) : `AGENTS.md` et `CLAUDE.md`. Écris le choix dans la spec du sujet et dans le rapport du chantier.
+Absence du mainteneur (DEC-090) et questionnaire (DEC-088) : `AGENTS.md` et `docs/regles/19-conduire-le-travail.md`. Écris le choix dans la spec du sujet et dans le rapport du chantier.
 
 ## Consignes de lancement
 
