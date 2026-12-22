@@ -395,7 +395,8 @@ impl RenderViews {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{NameKey, TrackId};
+    use t3dd_base::TrackId;
+    use t3dd_base::test_support::{Outcome, name_key};
     use t3dd_ecs::EntityHandle;
 
     use super::*;
@@ -405,7 +406,7 @@ mod tests {
     /// A view of the main world on an output that need not be open.
     pub(crate) fn desc() -> ViewDesc {
         ViewDesc {
-            name: NameKey::new("main").expect("a name"),
+            name: name_key("main"),
             output: t3dd_render_graph::test_support::output_id(0),
             world: TrackId::MAIN,
             kind: ViewKind::Main,
@@ -424,12 +425,12 @@ mod tests {
     /// A view closed is refused, though another took its place. Fault to see failing: the place
     /// alone compared.
     #[test]
-    fn stale_view_id_is_refused() {
+    fn stale_view_id_is_refused() -> Outcome {
         let board = ViewBoard::new();
-        let first = board.open(desc()).expect("a view");
+        let first = board.open(desc())?;
         assert_eq!(board.open(desc()), Err(RenderError::ViewsFull { most: 1 }));
-        board.close(first).expect("open");
-        let second = board.open(desc()).expect("its place");
+        board.close(first)?;
+        let second = board.open(desc())?;
         assert_eq!(first.raw().index(), second.raw().index());
         assert_eq!(board.close(first), Err(RenderError::UnknownView));
         assert_eq!(
@@ -437,17 +438,18 @@ mod tests {
             Err(RenderError::UnknownView)
         );
         assert_eq!(board.with(|table| table.get(second).copied()), Ok(desc()));
+        Ok(())
     }
 
     /// A view has no image before the first one, keeps the one before while the texture made again
     /// has no place, and gives none once closed. Fault to see failing: the number of the new texture
     /// given with the place of the old one.
     #[test]
-    fn a_view_shows_what_is_bound() {
+    fn a_view_shows_what_is_bound() -> Outcome {
         let board = ViewBoard::new();
-        let view = board.open(desc()).expect("a view");
+        let view = board.open(desc())?;
         assert_eq!(board.image(view), None);
-        let shown = Arc::clone(board.shown(view).expect("a place"));
+        let shown = Arc::clone(board.shown(view).ok_or("a place")?);
         shown.note(texture(4), 1);
         assert_eq!(board.image(view), None);
         assert_eq!(shown.unbound(), Some(texture(4)));
@@ -465,16 +467,17 @@ mod tests {
         assert_eq!(board.image(view), image(9, 1));
         shown.bind(texture(5), BindIndex(7));
         assert_eq!(board.image(view), image(7, 3));
-        board.close(view).expect("open");
+        board.close(view)?;
         assert_eq!(board.image(view), None);
+        Ok(())
     }
 
     /// What this build cannot do is refused by its name, and the view stays as it was. Fault to see
     /// failing: the change written before it is checked.
     #[test]
-    fn a_change_refused_leaves_the_view() {
+    fn a_change_refused_leaves_the_view() -> Outcome {
         let board = ViewBoard::new();
-        let view = board.open(desc()).expect("a view");
+        let view = board.open(desc())?;
         let refused = ViewChange {
             rules: Some(ViewRules {
                 picking: true,
@@ -493,6 +496,7 @@ mod tests {
         };
         assert_eq!(board.set(view, &empty), Err(RenderError::ViewInvalid));
         assert_eq!(board.with(|table| table.get(view).copied()), Ok(desc()));
+        Ok(())
     }
 
     /// A view larger than its output is refused; as large, it is not. Fault to see failing: one side
@@ -516,7 +520,7 @@ mod tests {
     /// The views of an output made again follow it, and those of a window gone are closed, no other.
     /// Fault to see failing: every view of the table moved.
     #[test]
-    fn views_follow_their_output() {
+    fn views_follow_their_output() -> Outcome {
         let board = ViewBoard::new();
         board.set_most(3);
         let output = t3dd_render_graph::test_support::output_id;
@@ -524,7 +528,8 @@ mod tests {
             output: output(rank),
             ..desc()
         };
-        let [first, second] = [0, 1].map(|rank| board.open(on(rank)).expect("a view"));
+        let first = board.open(on(0))?;
+        let second = board.open(on(1))?;
         board.with(|table| table.move_output(output(0), output(2)));
         let of = |view| board.with(|table| table.get(view).map(|desc| desc.output));
         assert_eq!(of(first), Ok(output(2)));
@@ -532,5 +537,6 @@ mod tests {
         board.close_all(output(2));
         assert_eq!(of(first), Err(RenderError::UnknownView));
         assert_eq!(of(second), Ok(output(1)));
+        Ok(())
     }
 }

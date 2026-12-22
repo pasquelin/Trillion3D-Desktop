@@ -137,19 +137,19 @@ impl PublishedRows {
     }
 }
 
+/// What the extraction reads of a row: its mesh, then its placement and its stable identity when it
+/// has them.
+type DrawnRow<'a> = (
+    &'a RenderedMesh,
+    Option<&'a GlobalPlacement>,
+    Option<&'a StableIdentity>,
+);
+
 /// Writes the head of the step and the removals, then one value per row of `RenderedMesh` that
 /// changed, and the placement of each row new to the render.
 #[system(module = "render", phase = "publish")]
 pub(crate) fn extract_rendered_meshes(
-    mut rows: Query<
-        '_,
-        (
-            &RenderedMesh,
-            Option<&GlobalPlacement>,
-            Option<&StableIdentity>,
-        ),
-        RowsChanged<RenderedMesh>,
-    >,
+    mut rows: Query<'_, DrawnRow<'_>, RowsChanged<RenderedMesh>>,
     published: ResourceRead<'_, PublishedRows>,
     since: PublishSince,
     mut deltas: ChannelOut<'_, DrawDeltas>,
