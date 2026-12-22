@@ -183,9 +183,8 @@ impl RingEntry {
             return false;
         };
         let mut place = self.more.locked();
-        // Read under the lock: a thread that ends marks its entry, then empties the place under
-        // this lock, so that no ring is left to a thread that ended: its end is read here, or it
-        // comes after and takes the ring.
+        // Read under the lock: a thread that ends marks its entry and empties the place in one
+        // hold of it, so that no ring is left to a thread that ended.
         if self.marks.load(Ordering::Relaxed) & ENDED != 0 {
             drop(place);
             // Ended in its turn: the next drain gives it back.
@@ -900,13 +899,18 @@ impl Drop for WritingEnd {
     /// a thread of a host stopped earlier, ending late, no longer wakes the host that runs now.
     fn drop(&mut self) {
         let capacity = self.ring.capacity();
-        ring_ends(self.entry, COUNTS, bytes_of_capacity(capacity), || {
-            self.ring.free_slots() == capacity
-        });
-        // After the marks: the service leaves no rest to an entry marked ended
-        // (`RingEntry::complete`). The lock is held for a move only; the rest of the ring, never
-        // taken, ends after it.
-        let untaken = self.entry.more.locked().take();
+        let untaken = {
+            // Held over the marks and the take: once marked, the entry may be given back and serve
+            // another thread at once, whose rest this thread must never take. `goes_live` waits
+            // for this lock, so the entry serves again only after the take. And the service leaves
+            // no rest to an entry marked ended (`RingEntry::complete`).
+            let mut place = self.entry.more.locked();
+            ring_ends(self.entry, COUNTS, bytes_of_capacity(capacity), || {
+                self.ring.free_slots() == capacity
+            });
+            place.take()
+        };
+        // The rest of its ring, never taken, ends with it, the lock let go.
         drop(untaken);
     }
 }
@@ -1079,8 +1083,13 @@ fn reserve_new_ring<B: RingsBytes>(
     wanted: u32,
     least: u32,
     budget: u64,
-    give_back: impl FnOnce(),
+    mut give_back: impl FnMut(),
 ) -> (u32, bool) {
+    // Past a whole budget, the rings that wait would cut this one down: given back first, when no
+    // other thread is at work on them.
+    if ended.now() > budget {
+        give_back();
+    }
     let (records, used) = reserve_ring((bytes, ended), wanted, least, budget);
     // Relaxed: a count read too old leaves the rings to the next birth or the next drain.
     let waiting = ended.now();
@@ -1368,6 +1377,11 @@ mod tests {
             ended.now(),
             2 * budget + (BIRTHS - whole) * ring_bytes(LEAST)
         );
+        // Once a birth can give them back, they cut it down no more.
+        let (records, _) = reserve_new_ring((&used, &ended), WANTED, LEAST, budget, || {
+            ended.take_out(ended.now());
+        });
+        assert_eq!(records, WANTED, "a ring cut down with room");
     }
 
     /// The end of a thread takes the locks of its entry without an allocation: an entry made live

@@ -140,11 +140,11 @@ fn the_empty_rings_of_ended_threads_are_room_while_a_drain_works(both: &Barrier)
             .map(|_| {
                 let born = born.clone();
                 let (live_on, may_end) = mpsc::channel::<()>();
-                scope.spawn(move || {
+                let thread = scope.spawn(move || {
                     let _ = born.send(register_current_thread().is_ok());
                     let _ = may_end.recv();
                 });
-                live_on
+                (live_on, thread)
             })
             .collect();
         let registered = [(); 2].map(|()| is_born.recv_timeout(TEST_WAIT_LIMIT));
@@ -156,7 +156,11 @@ fn the_empty_rings_of_ended_threads_are_room_while_a_drain_works(both: &Barrier)
         assert_eq!((held.records, held.rings_released), (1, 2));
         // A ring cut down would have written its note.
         assert_eq!(drain().records, 0, "a ring cut down with room");
-        drop(live_on);
+        // Joined: the end of a scope waits for the threads, not for their rings to be let go.
+        for (live_on, thread) in live_on {
+            drop(live_on);
+            assert!(thread.join().is_ok());
+        }
     });
     assert_eq!(drain().rings_released, 2);
 }

@@ -60,8 +60,8 @@ pub struct DrainReport {
 struct Drained {
     consumer: SpscConsumer<RingSlot>,
     thread: u32,
-    /// The drain read the end of the thread with the clearing of its mark: no record and no
-    /// loss can come any more.
+    /// The drain read the end of the thread, with the clearing of its mark or once it took what
+    /// the ring held: no record and no loss can come any more.
     ended: bool,
     /// This drain took records out of the ring.
     emptied: bool,
@@ -310,7 +310,8 @@ impl ServiceState {
         heads.clear();
         for (at, ring) in rings.iter_mut().enumerate() {
             let Some(ring) = ring else { continue };
-            // The end is read once, with the clearing of the mark, and kept.
+            // The end is read with the clearing of the mark, and kept; read again after the merge
+            // for a ring this drain took from.
             if let Some(entry) = RINGS.get(at) {
                 ring.ended |= entry.take_pending();
             }
