@@ -63,6 +63,9 @@ pub(crate) struct HeapBlocks {
     /// Raised when a block became empty, or a trim left one open: the service point under a
     /// critical pressure trims only then, and lowers it in the same exchange.
     emptied: AtomicBool,
+    /// Raised when a block became empty beside another, or a trim left one open: the service
+    /// point outside a critical pressure looks for those past one per kind only then.
+    surplus: AtomicBool,
     /// Per slot of the table of heaps, whether its heap is a block of the device's own: set at
     /// the creation of every heap (release), read by a destruction (acquire) and by a
     /// placement (relaxed), never under a lock.
@@ -217,6 +220,7 @@ impl HeapBlocks {
             account,
             name,
             emptied: AtomicBool::new(false),
+            surplus: AtomicBool::new(false),
             is_block: (0..numbers).map(|_| AtomicBool::new(false)).collect(),
             #[cfg(test)]
             between_word_and_flag: OnceStep::new(),
@@ -256,6 +260,9 @@ impl HeapBlocks {
             set.empty.insert(widen(range.block));
             // Release: the trim the flag asks sees the range given back.
             self.emptied.store(true, Ordering::Release);
+            if set.empty.iter().nth(1).is_some() {
+                self.surplus.store(true, Ordering::Release);
+            }
         }
     }
 
@@ -268,6 +275,7 @@ impl HeapBlocks {
         if matches!(error, GpuError::RetireFull { .. }) {
             // Release: the trim the flag asks sees the block left open.
             self.emptied.store(true, Ordering::Release);
+            self.surplus.store(true, Ordering::Release);
         } else {
             journal!(
                 warn,
@@ -284,6 +292,13 @@ impl HeapBlocks {
     pub(crate) fn take_emptied(&self) -> bool {
         // Acquire: the trim that follows sees the ranges given back before it was raised.
         self.emptied.swap(false, Ordering::Acquire)
+    }
+
+    /// Whether a block became empty beside another, or a trim left one open, since the last
+    /// call: one read, and an exchange only then.
+    pub(crate) fn take_surplus(&self) -> bool {
+        // Acquire: as `take_emptied`.
+        self.surplus.load(Ordering::Relaxed) && self.surplus.swap(false, Ordering::Acquire)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BlockSet> {
@@ -836,6 +851,19 @@ impl GpuDevice {
     /// alone, nothing freed under the lock (a block keeps its lists for the next of its
     /// number).
     pub fn trim(&self, dry_run: bool) -> TrimReport {
+        self.trim_empty(dry_run, false)
+    }
+
+    /// Gives back the empty blocks past one per kind of memory, as [`Self::trim`] does: the
+    /// smallest stays for the next resource, so that one made again and again opens no block.
+    /// Whether one is given back is told by the count of the blocks alone: no pressure asks it.
+    pub(crate) fn trim_surplus(&self) {
+        let _ = self.trim_empty(false, true);
+    }
+
+    /// The trim of the two above: every empty block, or with `keep_one` those past the smallest
+    /// of each kind.
+    fn trim_empty(&self, dry_run: bool, keep_one: bool) -> TrimReport {
         let objects = &self.objects;
         let mut set = objects.blocks.lock();
         #[cfg(test)]
@@ -848,6 +876,17 @@ impl GpuDevice {
             of_kind,
             empty,
         } = &mut *set;
+        let opened = |number: usize| open.get(number).and_then(|slot| slot.open());
+        let mut kept = [None; MemoryKind::ALL.len()];
+        if keep_one {
+            for number in empty.iter() {
+                if let Some(block) = opened(number) {
+                    let smallest = &mut kept[block.kind.rank()];
+                    let this = (block.bytes, number);
+                    *smallest = Some(smallest.map_or(this, |least: (u64, usize)| least.min(this)));
+                }
+            }
+        }
         for number in empty.iter() {
             let (Ok(block), Some(block_open)) = (
                 u32::try_from(number),
@@ -855,6 +894,9 @@ impl GpuDevice {
             ) else {
                 continue;
             };
+            if kept[block_open.kind.rank()].is_some_and(|(_, least)| least == number) {
+                continue;
+            }
             // The bytes the API made of the block, which the budget took and gets back at its
             // release: never the bytes it asked. A read of its information, under its own lock.
             let taken = objects

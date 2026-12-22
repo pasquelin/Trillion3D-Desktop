@@ -26,7 +26,9 @@ mémoire ouvre donc un premier bloc de `gpu.heap.first_block_bytes`. Le bloc sui
 grand bloc ouvert de ce genre, jusqu'à `gpu.heap.block_bytes`, et tient toujours la ressource
 demandée. `gpu.heap.block_bytes_ceiling` borne ce que la règle du budget donne. Un
 `gpu.heap.block_bytes` écrit par la personne donne tous les blocs de cette taille. La mémoire
-ouverte reste ainsi sous un premier bloc plus deux fois la mémoire prise, par genre. L'ouverture
+ouverte reste ainsi sous un premier bloc plus deux fois la mémoire prise, par genre. Au point de
+service, les blocs vides au-delà d'un par genre sont rendus, sans attendre que la mémoire manque ;
+le plus petit reste, pour qu'une ressource refaite souvent n'ouvre pas de bloc. L'ouverture
 d'un bloc garde sa place et ses promesses d'avant. État de l'art lu le 2026-12-22 : Vulkan Memory
 Allocator (blocs de 256 Mio au plus, commencés au huitième), D3D12 Memory Allocator (64 Mio, même
 départ), `gpu-allocator` (4 à 256 Mio, croissance par genre).

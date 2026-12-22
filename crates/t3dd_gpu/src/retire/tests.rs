@@ -1831,6 +1831,36 @@ fn the_blocks_open_follow_the_need() {
     assert!(device.memory_report().blocks <= doublings);
 }
 
+/// The empty blocks past one per kind go back at the service point, without any pressure: the
+/// memory a scene no longer needs is not held; the smallest stays. Fault seen failing: nothing given
+/// back outside a critical pressure.
+#[test]
+fn the_empty_blocks_past_one_are_given_back() {
+    let mut options = DeviceOptions::default();
+    options.objects.heap.first_block_bytes = *GpuHeapSettings::FIRST_BLOCK_BYTES_RANGE.start();
+    let device = device(&options);
+    let buffers: Vec<_> = (0..SCENE_BUFFERS)
+        .map(|_| {
+            device
+                .create_buffer(&buffer_desc(SCENE_BUFFER_BYTES), None)
+                .unwrap_or_else(|error| panic!("a buffer: {error}"))
+        })
+        .collect();
+    assert!(device.memory_report().blocks > 1, "several blocks");
+    for buffer in buffers {
+        device
+            .destroy(DeviceObject::Buffer(buffer))
+            .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    }
+    assert_eq!(device.serve_objects().trim, TrimReport::default());
+    device.serve_objects();
+    let report = device.memory_report();
+    assert_eq!(
+        (report.blocks, report.block_open_bytes),
+        (1, device.objects.sizes.first_block_bytes)
+    );
+}
+
 #[test]
 fn memory_pressure_trims() {
     let device = device(&DeviceOptions::default());

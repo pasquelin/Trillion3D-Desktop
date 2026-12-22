@@ -1473,6 +1473,8 @@ impl GpuDevice {
         // one, or one was left open: one exchange otherwise.
         if objects.budget.pressure() == MemoryPressure::Critical && objects.blocks.take_emptied() {
             report.trim = self.trim(false);
+        } else if objects.blocks.take_surplus() {
+            self.trim_surplus();
         }
         for _ in 0..objects.aside.len() {
             let Some(request) = objects.aside.pop() else {

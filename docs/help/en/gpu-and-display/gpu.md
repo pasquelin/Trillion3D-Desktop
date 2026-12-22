@@ -148,7 +148,8 @@ What the strict verifier found is read with `gpu.validate.status`: see
 Durable resources live in blocks the device opens as they are needed. The first block of a kind of
 memory takes `gpu.heap.first_block_bytes` (32 MiB). Each next one doubles the largest open, up to
 the largest size: a share of the budget, never past `gpu.heap.block_bytes_ceiling` (256 MiB). When
-`gpu.heap.block_bytes` is set, every block takes that size. `gpu.memory.status` says the bytes of the
+`gpu.heap.block_bytes` is set, every block takes that size. The empty blocks past one per kind of
+memory go back to the system between two images; `gpu.memory.trim` gives that last one back too. `gpu.memory.status` says the bytes of the
 blocks open and the bytes taken in them.
 
 ## The upload ring
