@@ -116,6 +116,17 @@ impl Tool {
     }
 }
 
+/// What is said of a program stopped after `waited_ms`, past the deadline the setting `setting`
+/// gives.
+pub(crate) fn past_deadline(waited_ms: u64, setting: &str) -> String {
+    format!("stopped after {waited_ms} ms, the deadline of `{setting}`")
+}
+
+/// What is said of `program`, asked its version and silent, for the reason `what`.
+pub(crate) fn without_version(program: &str, what: &str) -> String {
+    format!("`{program}` does not say its version: {what}")
+}
+
 /// What a program of the chain says of its version, in `out` or, when that says nothing, in `err`,
 /// its two streams.
 pub(crate) fn version_said<'t>(out: &'t str, err: &'t str) -> Option<&'t str> {

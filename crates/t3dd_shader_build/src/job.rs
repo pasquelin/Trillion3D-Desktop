@@ -17,6 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use t3dd_base::ErrorCode;
 use t3dd_collections::{ContentHash, ContentHasher};
 use t3dd_command::ServiceWaker;
 use t3dd_process_transport::{
@@ -43,7 +44,7 @@ use crate::request::{
 };
 use crate::settings::LanguageChoice;
 use crate::spirv::{Module, PushReads};
-use crate::tools::{KnownTool, Tool};
+use crate::tools::{KnownTool, Tool, past_deadline, without_version};
 use crate::variants::{AxisUse, RecipePlan, axis_costs, check_budgets, pipeline_count, plan};
 
 /// Fixed (format): the version of what a job gives: part of every key, so that a change of this
@@ -451,11 +452,12 @@ impl BuildJob {
         let outcome = match end {
             // The build says why it stopped, once.
             ToolRunEnd::Cancelled => return,
-            ToolRunEnd::TimedOut { waited_ms, setting } => Err(BuildError::new(
+            ToolRunEnd::TimedOut { waited_ms, setting } => Err(without_answer(
+                work,
                 JOB_TIMED_OUT,
-                format!("stopped after {waited_ms} ms, the deadline of `{setting}`"),
+                past_deadline(waited_ms, setting),
             )),
-            ToolRunEnd::NotLaunched { reason } => Err(BuildError::new(TOOL_MISSING, reason)),
+            ToolRunEnd::NotLaunched { reason } => Err(without_answer(work, TOOL_MISSING, reason)),
             ToolRunEnd::Exited { status } if !status.success() => Err(self.refusal(
                 work,
                 &format!("{}{}", text_of(&err), text_of(&out)),
@@ -606,16 +608,14 @@ impl BuildJob {
             // Its API is left out already.
             return Ok(());
         }
-        let others: Vec<PackageApi> = match tool.api() {
-            Some(api) if self.request.leaves_apis => {
-                let asked = self.request.apis.iter().copied();
-                asked.filter(|asked| *asked != api).collect()
-            }
-            _ => Vec::new(),
-        };
-        let Some(api) = tool.api().filter(|_| !others.is_empty()) else {
+        let Some(api) = tool.api().filter(|_| self.request.leaves_apis) else {
             return Err(error);
         };
+        let mut others = self.request.apis.clone();
+        others.retain(|asked| *asked != api);
+        if others.is_empty() {
+            return Err(error);
+        }
         self.blocked.push(BlockedApi {
             api,
             why: error.to_string(),
@@ -794,10 +794,7 @@ impl BuildJob {
             text.chars().take(MESSAGE_KEPT).collect()
         };
         if let Work::Version(tool) = work {
-            return BuildError::new(
-                TOOL_MISSING,
-                format!("`{}` does not say its version: {what}", tool.program()),
-            );
+            return BuildError::new(TOOL_MISSING, without_version(tool.program(), &what));
         }
         let error = BuildError::new(COMPILE_FAILED, what);
         match (first_place(text), self.manifest_of(work)) {
@@ -1222,6 +1219,17 @@ pub(crate) fn check_apis(request: &BuildRequest) -> Result<(), BuildError> {
         ));
     }
     Ok(())
+}
+
+/// The error of `code` of a compiler that ended `work` without an answer, as `what` says: a program
+/// asked its version is named, and is as good as missing.
+fn without_answer(work: Work, code: ErrorCode, what: String) -> BuildError {
+    match work {
+        Work::Version(tool) => {
+            BuildError::new(TOOL_MISSING, without_version(tool.program(), &what))
+        }
+        _ => BuildError::new(code, what),
+    }
 }
 
 /// The programs of the chain `request` launches.

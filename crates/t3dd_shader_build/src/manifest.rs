@@ -790,8 +790,10 @@ fn read_axis(row: &Row<'_>) -> Result<AxisDecl, BuildError> {
         .optional("development_only", "a list of values of the axis", |item| {
             let listed = item.as_array()?.iter();
             listed
-                .map(|value| u32::try_from(value.as_integer()?).ok())
-                .map(|value| value.filter(|value| *value < values))
+                .map(|value| {
+                    let value = u32::try_from(value.as_integer()?).ok()?;
+                    (value < values).then_some(value)
+                })
                 .collect::<Option<Vec<u32>>>()
         })?
         .unwrap_or_default();

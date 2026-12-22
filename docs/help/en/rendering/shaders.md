@@ -196,9 +196,10 @@ reorder them; `precise` keeps each operation as it is written.
 
 `development_only` keeps out of the shipped game what it never draws. `development_only = true` in a
 recipe keeps out all its variants; `development_only = [1, 2]` in an axis keeps out the variants of
-these values. They are compiled and in the package, and a host of development prepares them; the gate
-of a shipped game creates none of them. The variant with branches stays, because it serves the other
-values too. Refused: a neutral matter, an axis of the kind `branch`, an axis with no value left.
+these values. They are compiled and in the package, and a host of development prepares them; the
+gate of a shipped game creates none of them. The variant with branches stays, because it serves the
+other values too; the variant the others fall back on is the first a shipped game draws. Refused: a
+neutral matter, an axis of the kind `branch`, an axis with no value left.
 
 A source declares its block of pushed data, then includes the module of the engine, which holds every
 binding: a source never writes one. It writes the structure of its block (its indices, then its
@@ -210,7 +211,7 @@ computation) and `texture_size`; each takes the index of its resource.
 
 | Command | What it does |
 |---------|--------------|
-| `shader_build.run` | writes the packages, `target/t3dd-shaders/<profile>/<api>.t3dshaders`; `sources` are compiled first, `apis` empty takes each API whose compilers are here and answer, and says why the others are left (`blocked`); an API asked by name whose compiler does not answer refuses the build, `profile` is `dev` or `release` |
+| `shader_build.run` | writes the packages, `target/t3dd-shaders/<profile>/<api>.t3dshaders`; `sources` are compiled first, `apis` empty takes each API whose compilers are here and answer, and says why the others are left (`blocked`); an API asked by name whose compiler does not answer refuses the build; `profile` is `dev` or `release` |
 | `shader_build.check` | compiles and validates everything as for a delivery, compares the generated texts, and writes no package |
 | `shader_build.cancel` | stops the build and every compiler it launched |
 | `shader_build.status` | the compilers found, their versions and what is wrong with them, the APIs blocked, the cache, the build that runs |

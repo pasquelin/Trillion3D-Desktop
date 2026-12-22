@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use t3dd_base::RawHandle;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, printed, until_within, write_file};
 use t3dd_command::test_support::{
     CommandGate, Heard, HeldJobs, OneResource, test_registry_builder,
 };
-use t3dd_command::{CallRequest, HostFacts, Registry, ServiceWaker};
+use t3dd_command::{CORE_SET, CallRequest, HostFacts, JOB_CANCEL, JobId, Registry, ServiceWaker};
 use t3dd_shader_package::format::{ArchivedReach, PackageApi};
 use t3dd_shader_package::{PackageBytes, read_package};
 
@@ -26,6 +27,7 @@ use crate::request::{
     ManifestFile, ToolPaths,
 };
 use crate::settings::BuildSettings;
+use crate::tools::Tool;
 use crate::variants::Budgets;
 use crate::{BuildError, BuildJob};
 
@@ -222,8 +224,8 @@ fn request(folder: &Path, kept: &Path) -> BuildRequest {
     request
 }
 
-/// The entries of the inventory of the package `package`, read from a file of `kept`: the recipe of each, its values, and whether
-/// the shipped game reaches it.
+/// The entries of the inventory of the package `package`, read from a file of `kept`: the
+/// recipe of each, its values, and whether the shipped game reaches it.
 fn inventory(kept: &Path, package: &BuiltPackage) -> Outcome<Vec<(String, u64, bool)>> {
     let path = kept.join("read.t3dshaders");
     std::fs::write(&path, &package.bytes)?;
@@ -524,32 +526,47 @@ fn what_is_for_development_is_out_of_the_shipped_inventory() -> Outcome {
     Ok(())
 }
 
-/// A program that is there and does not answer leaves out its own API when none was asked by name,
-/// and says it; asked by name, or alone, it refuses the build. Fault: the whole build stopped, a
-/// machine without the tools of Metal builds nothing for Vulkan.
+/// Fixed (test): a launcher that never answers.
+const HUNG_METAL: &str = "#!/bin/sh\nexec sleep 3600\n";
+
+/// A program that is there and does not answer, by a refusal or past the deadline, leaves out its
+/// own API when none was asked by name, and says it by its name; asked by name, or alone, it
+/// refuses the build. Faults: the whole build stopped, a machine without the tools of Metal builds
+/// nothing for Vulkan; the deadline said without the program.
 #[test]
 fn a_silent_tool_leaves_out_its_own_api() -> Outcome {
     let (_folder, folder, kept) = place("silent-tool", &["fill"])?;
     let mut request = request(&folder, &kept);
-    request.options.tools.metal = script(&folder, "no-metal", NO_METAL);
-    request.apis = vec![PackageApi::Metal, PackageApi::Vulkan];
-    request.leaves_apis = true;
-    let report = built(&request)?;
-    let made: Vec<PackageApi> = report.packages.iter().map(|package| package.api).collect();
-    assert_eq!(made, [PackageApi::Vulkan]);
-    let [blocked] = report.blocked.as_slice() else {
-        panic!("one API is left out: {:?}", report.blocked);
-    };
-    assert_eq!(blocked.api, PackageApi::Metal);
-    assert!(blocked.why.contains("cannot execute tool"), "{blocked:?}");
-    let mut alone = request.clone();
-    alone.apis = vec![PackageApi::Metal];
-    request.leaves_apis = false;
-    for request in [request, alone] {
-        let Err(error) = Driven::start(&request)?.end()? else {
-            panic!("a build without its tool ends well");
+    let refusing = script(&folder, "no-metal", NO_METAL);
+    let hung = script(&folder, "hung-metal", HUNG_METAL);
+    for (tool, deadline, said) in [
+        (refusing, TEST_WAIT_LIMIT, "cannot execute tool"),
+        (hung, SHORT_DEADLINE, "shader_build.job.deadline_ms"),
+    ] {
+        request.options.tools.metal = tool;
+        request.options.deadline = deadline;
+        request.apis = vec![PackageApi::Metal, PackageApi::Vulkan];
+        request.leaves_apis = true;
+        let report = built(&request)?;
+        let made: Vec<PackageApi> = report.packages.iter().map(|package| package.api).collect();
+        assert_eq!(made, [PackageApi::Vulkan]);
+        let [blocked] = report.blocked.as_slice() else {
+            panic!("one API is left out: {:?}", report.blocked);
         };
-        assert_eq!(error.code(), TOOL_MISSING);
+        assert_eq!(blocked.api, PackageApi::Metal);
+        let named = blocked
+            .why
+            .contains(&format!("`{}`", Tool::Metal.program()));
+        assert!(named && blocked.why.contains(said), "{blocked:?}");
+        let mut alone = request.clone();
+        alone.apis = vec![PackageApi::Metal];
+        request.leaves_apis = false;
+        for request in [&request, &alone] {
+            let Err(error) = Driven::start(request)?.end()? else {
+                panic!("a build without its tool ends well");
+            };
+            assert_eq!(error.code(), TOOL_MISSING);
+        }
     }
     Ok(())
 }
@@ -570,6 +587,8 @@ impl Served {
             ..HostFacts::for_tests()
         };
         let mut builder = test_registry_builder(&[], tool);
+        // `job.cancel` is one of the core.
+        builder.add_set(&CORE_SET)?;
         for set in crate::commands::COMMAND_SETS {
             builder.add_set(set)?;
         }
@@ -626,9 +645,9 @@ impl Served {
 }
 
 /// Every build of packages that ends without them says it by one event, one refused before its start
-/// too; a check says none, however it ends. A build of every API leaves out the one whose tool is
-/// silent. Faults: the refusal of a request left unsaid; the
-/// command that stops emitting for whatever runs.
+/// too; a check says none, however it ends, stopped by the command of the build or by that of any
+/// job. A build of every API leaves out the one whose tool is silent. Faults: the refusal of a
+/// request left unsaid; the command that stops emitting for whatever runs, and it alone.
 #[test]
 fn a_build_says_its_failure_and_a_check_none() -> Outcome {
     let (root, folder, kept) = place("failure-said", &["hang"])?;
@@ -641,7 +660,12 @@ fn a_build_says_its_failure_and_a_check_none() -> Outcome {
     served.until(&|| served.jobs.held() == 0);
     assert_eq!(served.events(), [(0, refused)], "refused before its start");
     let mut hung = 0;
-    for (name, said) in [("shader_build.check", false), ("shader_build.run", true)] {
+    for (name, said, by_number) in [
+        ("shader_build.check", false, false),
+        ("shader_build.check", false, true),
+        ("shader_build.run", true, false),
+        ("shader_build.run", true, true),
+    ] {
         let job = served.call(name, "{}")?;
         served.until(&|| lines(&folder, "processes.log").len() > hung);
         hung = lines(&folder, "processes.log").len();
@@ -649,10 +673,16 @@ fn a_build_says_its_failure_and_a_check_none() -> Outcome {
         let second = served.call("shader_build.run", "{}")?;
         served.until(&|| served.jobs.held() == 0);
         assert_eq!(served.events(), [(0, second)], "refused beside `{name}`");
-        served.call("shader_build.cancel", "{}")?;
+        if by_number {
+            let id = RawHandle::from_word(job).map(JobId::from_raw);
+            let id = id.ok_or("the build has a job")?;
+            served.call(JOB_CANCEL, &format!(r#"{{"id": "{id}"}}"#))?;
+        } else {
+            served.call("shader_build.cancel", "{}")?;
+        }
         served.until(&|| served.jobs.held() == 0);
         let expected: &[(usize, u64)] = if said { &[(0, job)] } else { &[] };
-        assert_eq!(served.events(), expected, "`{name}` stopped");
+        assert_eq!(served.events(), expected, "`{name}` stopped, {by_number}");
     }
     all_ended(&processes(&folder));
     // One that ends well says it alone, the API whose tool is silent left out.

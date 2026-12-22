@@ -65,7 +65,8 @@ pub struct RecipePlan {
     pub axes: Vec<Axis>,
     /// Its variants.
     pub variants: Vec<VariantPlan>,
-    /// The rank of its first variant with branches; the whole recipe when nothing is specialized.
+    /// The rank of the variant the others fall back on: the first a shipped game draws, among those
+    /// with branches when there are some; the first of these when none is shipped.
     pub branching: usize,
 }
 
@@ -157,10 +158,14 @@ pub fn plan(recipe: &RecipeSource, shown: &str) -> Result<RecipePlan, BuildError
         );
     }
     variants.sort_unstable_by_key(|variant| variant.values);
-    let branching = variants
-        .iter()
-        .position(|variant| variant.branching)
-        .unwrap_or(0);
+    // Every variant falls back on this one: a shipped game creates it with the first it draws.
+    let fallback = |shipped: bool| {
+        variants.iter().position(|variant| {
+            variant.branching == branching_axis.is_some()
+                && (!shipped || is_shipped(recipe, variant))
+        })
+    };
+    let branching = fallback(true).or_else(|| fallback(false)).unwrap_or(0);
     Ok(RecipePlan {
         axes,
         variants,
