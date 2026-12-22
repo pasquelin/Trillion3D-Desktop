@@ -140,5 +140,6 @@ essais seulement**. **Bancs** :
 - `mesh_pending_draws_nothing_and_counts` se joue sur la carte : il prouve qu'aucun dessin ne part.
   `a_mesh_on_its_way_is_counted_by_instance` garde le compte du processeur.
 - `a_long_compilation_after_two_growths_gives_no_form_up` garde la précision 24 de la partie 003.
+  `an_image_before_the_first_head_sends_nothing` garde la précision 23 pour une image sans tête.
 - Au premier lot, un mobile n'est pas interpolé. `two_outputs_at_different_instants_each_show_their_own`
   vérifie donc que chaque sortie montre l'état lu par sa propre image, et qu'un pas s'applique une fois.

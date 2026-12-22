@@ -199,19 +199,20 @@ impl ViewTable {
         self.check_extent(desc)
     }
 
+    /// The size of `output`; `None` while it is not open.
+    fn output_size(&self, output: RenderOutputId) -> Option<[u32; EXTENT_AXES]> {
+        let (_, extent) = self.outputs.iter().find(|(held, _)| *held == output)?;
+        Some(extent.read())
+    }
+
     /// Whether the size asked by `desc` is within its output.
     fn check_extent(&self, desc: &ViewDesc) -> Result<(), RenderError> {
         let ViewExtent::Pixels(asked) = desc.extent else {
             return Ok(());
         };
         let over = self
-            .outputs
-            .iter()
-            .find(|(output, _)| *output == desc.output)
-            .is_some_and(|(_, extent)| {
-                let room = extent.read();
-                asked.iter().zip(room).any(|(asked, room)| *asked > room)
-            });
+            .output_size(desc.output)
+            .is_some_and(|room| asked.iter().zip(room).any(|(asked, room)| *asked > room));
         if over {
             return Err(RenderError::ViewOverCapacity);
         }
@@ -221,11 +222,7 @@ impl ViewTable {
     /// The size `desc` is drawn at, and that of its output, which holds its textures; `None` while
     /// its output is not open.
     pub(crate) fn sizes(&self, desc: &ViewDesc) -> Option<ViewSizes> {
-        let (_, extent) = self
-            .outputs
-            .iter()
-            .find(|(output, _)| *output == desc.output)?;
-        let output = extent.read();
+        let output = self.output_size(desc.output)?;
         Some(ViewSizes {
             drawn: desc.extent.within(output),
             output,

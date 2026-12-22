@@ -72,7 +72,7 @@ capacité), `render.policy_unmeasured`, `render.module_not_chosen` ; `geometry.*
   | Commande | Ce qu'elle rend déjà, en plus des comptes | Ce qui reste | Lot |
   |----------|-------------------------------------------|--------------|-----|
   | `render.status` | l'état de chaque pipeline, les chemins retenus et leur raison, `policy` (`unmeasured`), `changes_applied`, `waiting`, `mesh_pending`, `overflow`, les passes toujours enregistrées | la table mesurée (`RenderPolicy`) ; les mobiles | `rendu-L2` ; `rendu-mobiles` |
-  | `render.scene.get` | `triangles`, `visible_capacity`, `sent_bytes` (la dernière image), la mémoire par tableau | les parts immobile et mobile des instances | `rendu-mobiles` |
+  | `render.scene.get` | `triangles`, `visible_capacity`, `sent_bytes` (la dernière image partie), la mémoire par tableau | les parts immobile et mobile des instances | `rendu-mobiles` |
   | `render.view.get` | `resources` (textures et listes, leur place, leurs octets), `drawn_px` | le coût de la dernière image par passe | `rendu-L2`, avec `render.stats.read` ; il attend les temps de la carte (`metal-L2`, #179) |
   | `render.cull.read` | `images?` : les dernières images, la plus récente d'abord ; une seule sans cet argument | les blocs ; les comptes par phase | `rendu-blocs` ; `rendu-occlusion` |
 - **Nom de la lecture de l'élimination** : `render.cull.read`. Le dernier mot d'une commande est un verbe de la

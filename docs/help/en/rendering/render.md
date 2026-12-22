@@ -87,8 +87,8 @@ shows the sky, or the ground, of its direction.
 
 `render.scene.get` gives, for each graphics card, the scene it holds: instances, instances waiting
 for a slot, meshes, meshlets and triangles, the visible meshlets a view has room for, the bytes the last
-image sent (`sent_bytes`), the version of the scene, the last step in which something moved, and the
-memory on the card and on the processor.
+image that left sent (`sent_bytes`), the version of the scene, the last step in which something
+moved, and the memory on the card and on the processor.
 
 `render.cull.read` gives, for each view, what the card kept and left out of the last image it is
 done with: instances and meshlets tested, kept, left out by their distance or by the field of view,

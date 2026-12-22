@@ -768,7 +768,8 @@ chemin. Une mémoire de la carte écrite directement par le processeur existe qu
     pas ce qui se perd avec elle. La sortie garde la fin de la dernière image qui a atteint la scène.
     Tant que la scène ne sait pas que la carte a eu les tableaux entiers, cette image se perd
     (`render.scene_not_arrived`) et l'image d'avant reste. Cette perte ne compte pas contre le graphe : plusieurs
-    de suite ne le font pas abandonner.
+    de suite ne le font pas abandonner. Une image sans tête suit la même règle : une sortie sans fenêtre joue
+    ses premières images avant que son consommateur soit inscrit.
 24. **Une forme plus ancienne que la scène n'est pas en faute quand sa suite est donnée.** Deux croissances de
     suite et une compilation longue lui font perdre plus d'images que `render_graph.trial.lost_images`.
     `render.scene_replaced` ne l'accuse donc plus dès que la contribution suivante est déposée. Sans suite
