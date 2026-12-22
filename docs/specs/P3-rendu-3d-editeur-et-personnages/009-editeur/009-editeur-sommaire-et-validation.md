@@ -154,7 +154,7 @@ Légende : **suivi** (le code le tient) · **en partie** · **pas encore** (le l
 | EX-24 rien en dur | valeurs en constantes nommées, en nombres dans les expressions et en arguments | pas encore | lots E1 et E2 (déclarées à l'entrée, §9 « Réglages ») ; la disposition au pas 5 |
 | EX-25 fenêtres par commande | ouvrir, fermer, placer (`preview.window.set`, `preview.panel.*`) ; pas de liste | en partie | pas 3 |
 | EX-26 Wayland | sans objet ici (macOS seul aujourd'hui) | pas encore | pas 8 et 9 (Linux) |
-| EX-27 point et virgule décimaux | le signe des formats régionaux du système, et le point toujours | suivi | `widgets/number.rs` |
+| EX-27 point et virgule décimaux | le signe des formats régionaux du système, et le point toujours ; jamais le signe de la langue de la fenêtre : une fenêtre en français sur une région qui écrit le point montre « 1.0 Gio » (précision du lot `issues-controle-github`, issue #120 : les essais de l'éditeur fixent la virgule, quelle que soit la région de la machine) | suivi | `widgets/number.rs`, `labels.rs` |
 | EX-28 expressions et affectations | `2*3`, `+=5` ; lettres et espaces refusés à la frappe, donc pas de racine | en partie | pas 5 (la racine tapée) |
 | EX-29 quitter valide, Échap abandonne partout | suivi dans tous les champs | suivi | `widgets/edit.rs` |
 | EX-30 grille de vignettes au clavier | grille de tuiles des modèles et du navigateur | suivi | `widgets/tile.rs` |

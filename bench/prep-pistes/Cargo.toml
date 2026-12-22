@@ -17,7 +17,7 @@ exclude = ["timed"]
 
 [dependencies]
 bench-runner = { path = "../shared" }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 # The levels of the cores and their caches, read at the start and written in the result
 # (DEC-148), as prep-reglages-lecture reads them. The version of DEC-108 and of the other benches
 # of P1.

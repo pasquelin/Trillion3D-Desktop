@@ -21,7 +21,7 @@ publish = false
 count-allocations = ["dep:stats_alloc"]
 
 [dependencies]
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 # The step of the clock, measured one way for every bench (bench/shared, `clock_step_ns`).
 bench-runner = { path = "../../shared" }
 # Thread classes, through a safe interface (the library chosen by `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).

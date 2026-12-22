@@ -17,7 +17,7 @@ publish = false
 [workspace]
 
 [dependencies]
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 # The step of the clock, measured one way for every bench (bench/shared, `clock_step_ns`).
 # Nothing else of the machine side is used here.
 bench-runner = { path = "../../shared" }

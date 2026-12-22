@@ -65,7 +65,7 @@ encore 1.99.1, voir « Écarts à la demande ») :
 | `crossbeam-queue` | 0.3.14 | défaut | MIT OR Apache-2.0 |
 | `crossbeam-utils` | 0.8.23 | défaut | MIT OR Apache-2.0 |
 | `stats_alloc` | 0.1.10 | défaut | MIT |
-| `serde_json` | 1.0.154 | défaut | MIT OR Apache-2.0 (écriture des résultats) |
+| `serde_json` | 1.0.157 | défaut | MIT OR Apache-2.0 (écriture des résultats) |
 | `forte` | 1.0.0-beta.2 | défaut | MIT OR Apache-2.0 (seconde passe, D2nd ; la dernière publiée sur crates.io le 2026-11-18, la même que le design a lue) |
 | `bevy_tasks` | 0.20.1 | `default-features = false`, `multi_threaded` | MIT OR Apache-2.0 (seconde passe, D2nd ; l'option qui lui donne ses threads) |
 | `st3` | 0.4.1 | défaut | MIT OR Apache-2.0 (seconde passe, C4 et C5 : la file de vol à capacité fixe) |

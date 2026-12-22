@@ -785,6 +785,11 @@ mod tests {
         launch
             .arguments
             .push(String::from("--set=task.panic.on_system=stop"));
+        // Two workers of service on every machine: the one that panics leaves under `stop`, and
+        // the pump of the test needs one that stays.
+        launch
+            .arguments
+            .push(String::from("--set=task.service_workers=2"));
         let engine = engine_of(&launch);
         settle();
         let before = messages_after(0, None).1.last;
