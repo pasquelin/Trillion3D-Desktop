@@ -109,7 +109,14 @@ pub(crate) fn seen() -> (bool, Vec<ProbedTask>) {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::NanoDuration;
+
     use super::*;
+    use crate::fixed::{TaskKind, TaskPayload};
+    use crate::participant::{AttachedRole, SchedulerConfig, TaskContext, TaskError};
+    use crate::queue::Band;
+    use crate::test_support::threadless_on_one_core;
+    use crate::threads::CoreOccupancy;
 
     thread_local! {
         /// The measures open on this thread.
@@ -125,13 +132,29 @@ mod tests {
         1
     }
 
-    /// A task posted out of a graph lets its panic through: the measure ends all the same, and
-    /// the panic comes back with its bytes.
+    fn panics(_: &TaskContext<'_>, _: TaskPayload) {
+        panic!("the task of the test panics")
+    }
+
+    static PANICS: TaskKind = TaskKind {
+        name: "test.posted_panics",
+        run: panics,
+    };
+
+    /// A task posted out of a graph lets its panic through to the thread that runs it: the measure
+    /// ends all the same, and the task is named with its bytes.
     #[test]
-    fn a_panic_never_crosses_the_measure() {
-        let (asked, made): (u64, std::thread::Result<()>) =
-            measured(counted, || panic!("the task of the test panics"));
-        assert!(made.is_err());
-        assert_eq!((asked, OPEN.get()), (1, 0));
+    fn a_panic_never_crosses_the_measure() -> Result<(), TaskError> {
+        assert!(install_allocation_probe(counted));
+        let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));
+        let role = AttachedRole::Participant("test");
+        let mut me = scheduler.attach_current_thread(role, CoreOccupancy::Sleeping)?;
+        scheduler.spawn_fixed(&PANICS, TaskPayload::default(), Band::Frame)?;
+        let pumped = catch_unwind(AssertUnwindSafe(|| me.pump(NanoDuration(u64::MAX))));
+        assert!(pumped.is_err(), "the panic of the task is lost");
+        assert_eq!(OPEN.get(), 0, "the panic left a measure open");
+        let named = seen().1.into_iter().find(|task| task.task == PANICS.name);
+        assert!(named.is_some_and(|task| (task.runs, task.bytes) == (1, 1)));
+        Ok(())
     }
 }

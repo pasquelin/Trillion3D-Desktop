@@ -103,9 +103,12 @@ Un thread dédié n'a pas d'arène : il n'exécute pas de tâche.
   chaque tâche de frame dans une portée de comptage par thread (`allocation-counter`,
   `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` §10) et note, dans une table fixe, le nom de chaque tâche qui a alloué et
   combien. Sans la feature, rien n'est compilé. Le programme de test lie `allocation-counter` et donne sa
-  mesure à l'ordonnanceur (`install_allocation_probe`) : lier cette crate remplace l'allocateur
-  global, donc `t3dd_tasks` ne la lie jamais. Une allocation d'un autre fil pendant une tâche
-  n'est jamais comptée pour cette tâche (#168). Une allocation que la tâche fait faire à un
+  mesure à l'ordonnanceur (`install_allocation_probe(measure: ThreadMeasure) -> bool` ; faux si une
+  mesure est déjà donnée) : lier cette crate remplace l'allocateur global, donc `t3dd_tasks` ne la
+  lie jamais. Le type public `ThreadMeasure` est `fn(&mut dyn FnMut()) -> u64` : la mesure joue le
+  travail une fois et rend les octets que le fil appelant, et lui seul, a demandés. Les mesures
+  s'imbriquent (une tâche jouée dans une autre) : `allocation-counter` en admet moins de 64 sur
+  un fil. Une allocation d'un autre fil pendant une tâche n'est jamais comptée pour cette tâche (#168). Une allocation que la tâche fait faire à un
   autre fil ne l'est pas non plus : `task.probe.status` le dit.
 
 ### 3.18 Mêmes résultats à 1, 2 ou 8 workers : le contrat de `WorkerLocal` et des sorties rangées
