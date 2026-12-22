@@ -352,7 +352,7 @@ mod tests {
         PANICS_READ_AT_MOST, a_worker_panics, a_worker_panics_in, wait_until,
     };
     use crate::service_only::test_host::{
-        TRIAL_PROGRAM, TestHost, end_told, host, host_of, trial_job,
+        TRIAL_PROGRAM, TestHost, end_told, host, host_of, host_on_project, trial_job,
     };
 
     /// Fixed (test): the budget of the writes of the stop, in milliseconds, twice
@@ -549,8 +549,14 @@ mod tests {
         use super::LotsAtTheStop as _;
         /// Fixed (test): the places of the queue, few enough to fill it.
         const PLACES: usize = 16;
-        let places = format!("--set=command.inbound_capacity={PLACES}");
-        let mut test = host(&["--set=setting.user_save_delay_ms=60000", places.as_str()]);
+        // The project gives it: a file of the project may set it, never the command line.
+        let project = format!(
+            "format = \"t3dd.settings.v1\"\n[values]\n\"command.inbound_capacity\" = {PLACES}\n"
+        );
+        let mut test = host_on_project(
+            &[(t3dd_settings::PROJECT_FILE, project.as_str())],
+            &["--set=setting.user_save_delay_ms=60000"],
+        );
         test.host.service_loop().lot();
         let commands = Arc::clone(test.host.commands());
         let mut person = t3dd_command::test_support::interface_person();

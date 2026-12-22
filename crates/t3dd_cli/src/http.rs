@@ -503,7 +503,10 @@ async fn drain(served: &Served) {
 
 /// Serves `stream` until its client ends it, or the server stops: then cut at once when no
 /// request of it was read whole, else ended once its answer is written.
-async fn serve_connection(stream: tokio::net::TcpStream, served: Served) {
+async fn serve_connection<S>(stream: S, served: Served)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let shared = Arc::clone(&served.shared);
     let idle = served.gate.settings.locked().idle_timeout();
     let rate = Arc::new(Mutex::new((Instant::now(), 0_u32)));
@@ -1529,6 +1532,80 @@ mod tests {
         assert!(gone, "a file or the port waits for the call");
         assert!(over.is_ok(), "the stop waits for the call");
         assert!(answer.contains(r#""status":"done""#), "{answer:?}");
+        Ok(())
+    }
+
+    /// The time a stop waits is the declared setting `command.stop_wait_max_ms`: its default when
+    /// nobody writes it, else the value written. Fault posed: a fixed time → the value written is
+    /// not taken.
+    #[test]
+    fn the_wait_of_the_stop_is_its_declared_setting() -> t3dd_base::test_support::Outcome {
+        /// Fixed (test): a value that is not the default.
+        const WRITTEN_MS: u32 = t3dd_command::settings::defaults::STOP_WAIT_MAX_MS + 1;
+        let sets = &[&t3dd_command::CORE_SET];
+        let of_nobody = test_gate(sets)?.local.stop_wait_max();
+        let written = test_gate_within(sets, Some(WRITTEN_MS))?
+            .local
+            .stop_wait_max();
+        let default_ms = u64::from(t3dd_command::settings::defaults::STOP_WAIT_MAX_MS);
+        assert!(default_ms > 0, "the stop waits by default");
+        assert_eq!(of_nobody, Duration::from_millis(default_ms));
+        assert_eq!(written, Duration::from_millis(u64::from(WRITTEN_MS)));
+        Ok(())
+    }
+
+    /// A client that never reads its answer, made and larger than what the connection holds, keeps
+    /// the stop for `command.stop_wait_max_ms`, then is cut: the server ends in every case. Faults
+    /// posed: the limit never looked at → the stop does not end; a connection whose answer is made
+    /// cut at once → the stop does not wait.
+    #[test]
+    fn a_client_that_never_reads_never_holds_the_end() -> t3dd_base::test_support::Outcome {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        /// Fixed (test): what the connection holds, far less than an answer, in bytes.
+        const HELD_BYTES: usize = 64;
+        /// Fixed (test): the wait of the stop, in milliseconds.
+        const WAIT_MS: u32 = 50;
+        let gate = test_gate_within(&[&t3dd_command::CORE_SET], Some(WAIT_MS))?;
+        *gate.settings.locked() = HttpSettings::idle_the_longest();
+        let served = served_to_a_reader(gate)?;
+        let shared = Arc::clone(&served.shared);
+        let said = format!(
+            "POST {COMMANDS_ROUTE}{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\n\r\n{{}}",
+            t3dd_command::COMMAND_LIST,
+            served.port,
+            served.token.to_text()
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (waited, left) = runtime.block_on(async {
+            let (mut client, stream) = tokio::io::duplex(HELD_BYTES);
+            let counted = Counted(Arc::clone(&shared));
+            let connection = served.clone();
+            tokio::spawn(async move {
+                let _counted = counted;
+                serve_connection(stream, connection).await;
+            });
+            client.write_all(said.as_bytes()).await?;
+            // The answer is made and its first byte is written; the client reads no more.
+            let mut first = [0_u8; 1];
+            client.read_exact(&mut first).await?;
+            shared.stopped.store(true, Ordering::Release);
+            shared.stopping.notify_waiters();
+            let began = Instant::now();
+            let ended =
+                tokio::time::timeout(t3dd_base::test_support::TEST_WAIT_LIMIT, drain(&served))
+                    .await;
+            let left = shared.connections.load(Ordering::Acquire);
+            drop(client);
+            io::Result::Ok((ended.is_ok().then(|| began.elapsed()), left))
+        })?;
+        let waited = waited.ok_or("the client holds the end of the server")?;
+        assert!(
+            waited >= Duration::from_millis(u64::from(WAIT_MS)),
+            "the client was not awaited: {waited:?}"
+        );
+        assert_eq!(left, 1, "the client still had its answer to read");
         Ok(())
     }
 
