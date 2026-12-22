@@ -751,8 +751,16 @@ chemin. Une mémoire de la carte écrite directement par le processeur existe qu
 20. **Une image qui n'a pas pu lire la scène** (tenue par un autre travail) le note. La scène demande alors
     une publication complète. Un pas refusé par l'anneau d'envoi fait la même demande : dès que
     l'anneau a grandi. Si une publication complète tient déjà dans l'anneau, elle se redemande de plus en plus
-    tard. Sinon, rien ne se redemande (R2.14 (e)).
+    tard. Sinon, rien ne se redemande (R2.14 (e)). Elle compte deux fiches
+    par instance du moment, et une par autre objet placé (une caméra, une lumière) de la dernière publication
+    complète.
 21. **La numérotation des changements vient du modèle.** Un maillage construit pendant une image change cette
     numérotation : l'image suivante le porte.
 22. **Le point de service ne prend le lot pour lui seul qu'après la fin de son image.** Avant, il le lit
     seulement. Une passe qui trouve le lot pris perd son image (`render.scene_not_there`).
+    Une image qui commence à cet instant peut donc se perdre une fois. L'image d'avant reste alors à l'écran.
+    Quand la tête d'une image a manqué la scène, la tête suivante règle le lot, pas le point de service.
+23. **Une image dont la tête a manqué la scène n'envoie aucun tableau.** La scène ne la suit pas : elle ne saurait
+    pas ce qui se perd avec elle. La sortie garde la fin de la dernière image qui a atteint la scène.
+    Si la carte n'a jamais eu les tableaux entiers, cette image se perd (`render.scene_replaced`) et l'image
+    d'avant reste.

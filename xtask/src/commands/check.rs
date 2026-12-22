@@ -507,9 +507,10 @@ fn failure_code(error: &Error) -> t3dd_base::ErrorCode {
     }
 }
 
-/// Fixed (standard): the error of the system for a file that is no program it runs: `ENOEXEC` of
-/// the systems of the Unix family, `ERROR_BAD_EXE_FORMAT` of Windows.
-const NOT_A_PROGRAM: i32 = if cfg!(windows) { 193 } else { 8 };
+/// Fixed (standard): the errors of the system for a file that is no program it runs: `ENOEXEC` of
+/// the systems of the Unix family; `ERROR_BAD_EXE_FORMAT` and `ERROR_EXE_MACHINE_TYPE_MISMATCH` of
+/// Windows, which answers the second for a file too short to be a program.
+const NOT_A_PROGRAM: &[i32] = if cfg!(windows) { &[193, 216] } else { &[8] };
 
 /// Whether `error`, met starting a program, is of the program itself: it is not there, or the
 /// system does not run it.
@@ -517,7 +518,9 @@ fn cannot_run(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory
-    ) || error.raw_os_error() == Some(NOT_A_PROGRAM)
+    ) || error
+        .raw_os_error()
+        .is_some_and(|code| NOT_A_PROGRAM.contains(&code))
 }
 
 /// Runs the ignored test `test` of the package `package` alone, with the arguments of Cargo
@@ -903,6 +906,20 @@ mod tests {
     fi
 "#;
 
+    /// The documentation tests run after a failure of the others, and the step still fails: one
+    /// failure hides no other.
+    #[test]
+    fn the_step_test_runs_the_documentation_tests_after_a_failure() -> Result<()> {
+        let failing = format!(
+            "cargo() {{\n    {SEALED}    [ \"$1 $2\" = 'nextest run' ] && return 1\n    echo \"ran $*\"\n}}\n"
+        );
+        let (ran, _) = step_with("test", &[], &failing)?;
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(said.contains("ran test --doc --no-fail-fast"), "{said}");
+        assert!(!ran.status.success(), "{ran:?}");
+        Ok(())
+    }
+
     /// The steps of the tests ask Cargo for `cargo-nextest`: missing, the step fails with the
     /// command that installs it; found, the tests run through it, then the documentation tests.
     #[test]
@@ -915,7 +932,10 @@ mod tests {
             said.contains("ran nextest run --no-tests=warn --workspace"),
             "{said}"
         );
-        assert!(said.contains("ran test --doc --workspace"), "{said}");
+        assert!(
+            said.contains("ran test --doc --no-fail-fast --workspace"),
+            "{said}"
+        );
         let missing = format!(
             "cargo() {{\n    {SEALED}    [ \"$1\" = nextest ] && return 101\n    echo \"ran $*\"\n}}\n"
         );
@@ -957,6 +977,8 @@ mod tests {
             let refused = String::from_utf8_lossy(&ran.stderr)
                 .contains("a test was skipped for another reason than no card at the floor");
             assert_eq!(refused, !passes, "`{line}`: {ran:?}");
+            let shown = String::from_utf8_lossy(&ran.stderr).contains(line);
+            assert!(shown, "`{line}` not shown: {ran:?}");
         }
         Ok(())
     }
@@ -981,7 +1003,9 @@ mod tests {
             "{said}"
         );
         assert!(
-            said.contains("ran test --doc --workspace --exclude xtask --features=a/b"),
+            said.contains(
+                "ran test --doc --no-fail-fast --workspace --exclude xtask --features=a/b"
+            ),
             "{said}"
         );
         Ok(())
@@ -1034,7 +1058,7 @@ mod tests {
             &format!("ran clippy {reached} --features=t3dd_alpha/fast,t3dd_beta/slow\n"),
             "ran nextest run --no-tests=warn --package t3dd_alpha --package t3dd_math \
              --package xtask\n",
-            "ran test --doc --package t3dd_alpha --package t3dd_math --package xtask\n",
+            "ran test --doc --no-fail-fast --package t3dd_alpha --package t3dd_math --package xtask\n",
             "ran nextest run --no-tests=warn --package t3dd_alpha --package t3dd_math \
              --package xtask --features=t3dd_alpha/fast -E package(=t3dd_alpha) + \
              package(=t3dd_math)\n",
@@ -1378,7 +1402,9 @@ mod tests {
         for kind in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
             assert!(cannot_run(&io::Error::from(kind)), "{kind}");
         }
-        assert!(cannot_run(&io::Error::from_raw_os_error(NOT_A_PROGRAM)));
+        for &code in NOT_A_PROGRAM {
+            assert!(cannot_run(&io::Error::from_raw_os_error(code)), "{code}");
+        }
         for kind in [io::ErrorKind::OutOfMemory, io::ErrorKind::WouldBlock] {
             assert!(!cannot_run(&io::Error::from(kind)), "{kind}");
         }

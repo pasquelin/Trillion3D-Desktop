@@ -61,8 +61,6 @@ pub struct BuildHost {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RunningBuild {
     pub(super) job: JobId,
-    /// Whether its end without its packages is said by an event.
-    pub(super) tells: bool,
     pub(super) done: u32,
     pub(super) total: u32,
 }
@@ -320,8 +318,8 @@ impl Serving {
             .unwrap_or_default()
     }
 
-    /// Takes the one place of a build for `job`, which says its failure by an event when `tells`.
-    pub(super) fn begin(&self, job: JobId, tells: bool) -> Result<(), BuildError> {
+    /// Takes the one place of a build for `job`.
+    pub(super) fn begin(&self, job: JobId) -> Result<(), BuildError> {
         let mut running = self.running.locked();
         if running.is_some() {
             return Err(BuildError::new(
@@ -331,7 +329,6 @@ impl Serving {
         }
         *running = Some(RunningBuild {
             job,
-            tells,
             done: 0,
             total: 0,
         });
@@ -348,16 +345,9 @@ impl Serving {
         }
     }
 
-    /// The build that runs made all it was asked: its end is no failure.
-    pub(super) fn succeeded(&self) {
-        if let Some(running) = self.running.locked().as_mut() {
-            running.tells = false;
-        }
-    }
-
-    /// Gives the place of the build back: the build that held it.
-    pub(super) fn end(&self) -> Option<RunningBuild> {
-        self.running.locked().take()
+    /// Gives the place of the build back.
+    pub(super) fn end(&self) {
+        *self.running.locked() = None;
     }
 }
 

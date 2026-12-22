@@ -259,12 +259,12 @@ impl EngineBuilder {
         let mut engine = match self.start() {
             Ok(engine) => engine,
             Err(refused) => {
-                eprintln!("{}", crate::error_text(&refused));
+                t3dd_base::say_error!("{}", crate::error_text(&refused));
                 return ExitCode::FAILURE;
             }
         };
         if let Err(failed) = engine.run() {
-            eprintln!("{}", crate::error_text(&failed));
+            t3dd_base::say_error!("{}", crate::error_text(&failed));
             let _report = engine.stop();
             return ExitCode::FAILURE;
         }

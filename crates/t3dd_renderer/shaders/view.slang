@@ -36,6 +36,9 @@ static const uint COUNT_DOUBLE_SIDED = 10;
 static const uint COUNT_MESH_PENDING = 11;
 static const uint COUNT_WORDS = 16;
 
+// Fixed (platform): the most groups on one axis of a dispatch, on every card.
+static const uint AXIS_GROUPS = 65535;
+
 // Fixed (format): the low bits of a pixel of the visibility buffer, the triangle in its meshlet;
 // above them, the rank of the meshlet in the list of the view.
 static const uint TRIANGLE_BITS = 7;

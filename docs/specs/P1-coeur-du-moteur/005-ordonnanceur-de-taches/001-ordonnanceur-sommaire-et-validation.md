@@ -658,7 +658,7 @@ Précisions écrites par les lots (amendement `001-les-dependances-propres-a-mac
 
 ## Amendements
 
-Les anciens amendements de cette spec (DEC-365) ne sont plus dans le dépôt. L'historique de git garde leur texte (commit `6e98e0341`). Leurs titres :
+Les anciens amendements de cette spec (DEC-365) ne sont plus dans le dépôt. Le commit `6e98e0341` les supprime ; son parent garde leur texte (`6e98e0341~1`). Leurs titres :
 
 - `001-les-dependances-propres-a-macos-et-le-mode-d-economie`
 - `002-ce-que-le-lot-l0-a-trouve`

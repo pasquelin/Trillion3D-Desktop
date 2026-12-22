@@ -29,8 +29,6 @@ struct CullInstancesPush
 
 // Fixed (format): the threads of a group, one per slot.
 static const uint GROUP_THREADS = 64;
-// Fixed (platform): the most groups on one axis of a dispatch, on every card.
-static const uint AXIS_GROUPS = 65535;
 // Fixed (format): the words of the record of an instance, and its flags.
 static const uint RECORD_MESH = 0;
 static const uint RECORD_LAYERS = 2;
@@ -41,8 +39,11 @@ static const uint FLAG_TWO_SIDED = 1 << 2;
 // Fixed (format): the bits of a distance.
 static const uint DISTANCE_BITS = 16;
 
-// The counts of a group, added to those of its view at once.
-static const uint TALLIES = 7;
+// Fixed (structure): the counts of a group, added to those of its view at once: the words of
+// `CullCounts` up to the frustum, then these two.
+static const uint TALLY_MESH_PENDING = COUNT_INSTANCES_FRUSTUM + 1;
+static const uint TALLY_DOUBLE_SIDED = TALLY_MESH_PENDING + 1;
+static const uint TALLIES = TALLY_DOUBLE_SIDED + 1;
 groupshared uint tallies[TALLIES];
 
 // What becomes of one slot: the word of the count that says it, `NONE` for a slot nobody holds.
@@ -99,10 +100,10 @@ uint test_slot(Words view, uint slot, out SeenInstance seen)
     return COUNT_INSTANCES_KEPT;
 }
 
-// Where the count `word` is in the tallies of a group.
+// Where the count `word`, the end of a slot, is in the tallies of a group.
 uint tally_of(uint word)
 {
-    return word <= COUNT_INSTANCES_FRUSTUM ? word : (word == COUNT_MESH_PENDING ? 5 : 6);
+    return word <= COUNT_INSTANCES_FRUSTUM ? word : TALLY_MESH_PENDING;
 }
 
 [shader("compute")]
@@ -138,7 +139,7 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
             uint flags = scene.block(slot)[scene.record_word(slot) + RECORD_FLAGS];
             if ((flags & FLAG_TWO_SIDED) != 0)
             {
-                InterlockedAdd(tallies[tally_of(COUNT_DOUBLE_SIDED)], 1);
+                InterlockedAdd(tallies[TALLY_DOUBLE_SIDED], 1);
             }
         }
     }
@@ -150,8 +151,8 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         counts.add(COUNT_INSTANCES_HIDDEN, tallies[COUNT_INSTANCES_HIDDEN]);
         counts.add(COUNT_INSTANCES_DISTANCE, tallies[COUNT_INSTANCES_DISTANCE]);
         counts.add(COUNT_INSTANCES_FRUSTUM, tallies[COUNT_INSTANCES_FRUSTUM]);
-        counts.add(COUNT_MESH_PENDING, tallies[tally_of(COUNT_MESH_PENDING)]);
-        counts.add(COUNT_DOUBLE_SIDED, tallies[tally_of(COUNT_DOUBLE_SIDED)]);
+        counts.add(COUNT_MESH_PENDING, tallies[TALLY_MESH_PENDING]);
+        counts.add(COUNT_DOUBLE_SIDED, tallies[TALLY_DOUBLE_SIDED]);
     }
 }
 

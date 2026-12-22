@@ -7,7 +7,7 @@ use t3dd_base::{ErrorCode, HasErrorCode as _, TrackId};
 use t3dd_geometry::{BuildParams, BuiltMesh, build_shape};
 use t3dd_module::{
     BackgroundContext, BackgroundDone, BackgroundEnd, BackgroundStep, BackgroundTicket,
-    BackgroundWork, JobPriority, JobTraits, ModuleOpener,
+    BackgroundWork, JobPriority, JobTraits,
 };
 
 use crate::scene::meshes::MeshWork;
@@ -81,9 +81,14 @@ impl Builds {
         self.waiting.len() + under_way
     }
 
-    /// Posts what waits. Whether some still do, no work under way being there to come back for them:
-    /// the table of the works was full, and each is a mesh to build all the same.
-    pub(super) fn post(&mut self, opener: &ModuleOpener, params: &BuildParams) -> bool {
+    /// Posts what waits by `spawn`, which gives no ticket when it refuses. Whether some still do, no
+    /// work under way being there to come back for them: the table of the works was full, and each is
+    /// a mesh to build all the same.
+    pub(super) fn post(
+        &mut self,
+        spawn: &mut dyn FnMut(Box<dyn BackgroundWork>, JobTraits) -> Option<BackgroundTicket>,
+        params: &BuildParams,
+    ) -> bool {
         while !self.waiting.is_empty() {
             let free = WORKS.saturating_sub(self.under_way.len());
             let taken: Vec<Asked> = self
@@ -104,12 +109,11 @@ impl Builds {
                 indivisible: false,
                 preparation: false,
             };
-            match opener.spawn_background(Box::new(work), traits) {
-                Ok(ticket) => self.under_way.push((ticket, taken)),
-                Err(_) => {
-                    self.waiting.extend(taken);
-                    break;
-                }
+            if let Some(ticket) = spawn(Box::new(work), traits) {
+                self.under_way.push((ticket, taken));
+            } else {
+                self.waiting.extend(taken);
+                break;
             }
         }
         !self.waiting.is_empty() && self.under_way.is_empty()
@@ -149,6 +153,47 @@ impl Builds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::component::MeshShape;
+    use crate::settings::{RenderMeshSettings, RenderMeshletSettings, build_params};
+
+    /// Works refused leave their meshes to ask again at the next point of service, which is asked
+    /// for when no work under way comes back for them. Fault to see failing: the meshes of the work
+    /// refused forgotten, or the point of service not asked.
+    #[test]
+    fn a_build_refused_is_asked_again() {
+        const MESHES: u32 = 9;
+        let params = build_params(
+            &RenderMeshletSettings::default(),
+            &RenderMeshSettings::default(),
+        );
+        let mut builds = Builds::default();
+        let works: Vec<MeshWork> = (0..MESHES)
+            .map(|mesh| MeshWork {
+                mesh,
+                shape: MeshShape::sphere(1.0),
+            })
+            .collect();
+        builds.ask(TrackId::MAIN, &works);
+        assert!(builds.post(&mut |_, _| None, &params), "asked again");
+        assert_eq!(builds.len(), works.len(), "none is lost");
+        // One work is taken, whose end comes back for the others.
+        let mut posted = 0;
+        let mut spawn_one = |_, _| {
+            posted += 1;
+            (posted == 1).then(|| t3dd_module::test_support::ticket(0, posted))
+        };
+        assert!(!builds.post(&mut spawn_one, &params));
+        assert_eq!(builds.len(), works.len());
+        assert!(!builds.waiting.is_empty());
+        let mut posted = 1;
+        let mut spawn = |_, _| {
+            posted += 1;
+            Some(t3dd_module::test_support::ticket(0, posted))
+        };
+        assert!(!builds.post(&mut spawn, &params));
+        assert!(builds.waiting.is_empty(), "all of them are under way");
+        assert_eq!(builds.len(), works.len());
+    }
 
     /// The meshes that wait are shared among the works that may be posted, none left over; no work
     /// free, none taken. Fault to see failing: the division rounded down, which leaves the last

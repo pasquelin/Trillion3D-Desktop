@@ -42,6 +42,8 @@ use crate::settings::ShaderPackageSettings;
 pub(crate) struct Loading {
     pub(crate) scheduler: Scheduler,
     pub(crate) host: ModuleHost,
+    /// The commands and the events of its modules.
+    pub(crate) commands: Arc<t3dd_command::Registry>,
     pub(crate) world: t3dd_ecs::World,
 }
 
@@ -60,7 +62,7 @@ impl Loading {
         let Ok(scheduler) = t3dd_tasks::test_support::test_scheduler(&topology) else {
             panic!("the scheduler of the test");
         };
-        let mut host = host_of_modules(&scheduler, modules, extra);
+        let (mut host, commands) = host_of_modules(&scheduler, modules, extra);
         host.open_first_loading(Box::new(SilentLoadingRelay));
         let Ok(world) =
             t3dd_ecs::test_support::test_world(t3dd_module::test_support::types_of(&host))
@@ -70,6 +72,7 @@ impl Loading {
         Self {
             scheduler,
             host,
+            commands,
             world,
         }
     }
@@ -143,7 +146,7 @@ fn package_folder(shaders: &TestShaders, name: &str) -> (TestFolder, Box<dyn Set
 
 /// A folder of the test that holds `package`, and the settings that name it as the folder of the
 /// packages of the module.
-fn folder_of(
+pub(crate) fn folder_of(
     package: &t3dd_shader_package::PackageBytes,
     name: &str,
 ) -> (TestFolder, Box<dyn SettingSetValue>) {
@@ -647,5 +650,34 @@ fn a_package_loaded_later_wakes_its_followers() {
         loading.serve_until(|_| WOKEN.load(Ordering::Relaxed) > before),
         "the follower is served"
     );
+    loading.end();
+}
+
+/// The folder of a package loaded, read again: its reading refused as before and counted, the
+/// package kept among no refusal, since nothing is to mend. Fault seen failing: a package that
+/// draws listed as refused.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_loaded_package_read_again_is_not_kept_refused() {
+    let Some(shaders) = TestShaders::read() else {
+        return;
+    };
+    let (folder, package) = package_folder(&shaders, "shader_read_again");
+    let mut loading = Loading::hosted(&[&GPU, &SHADER], vec![package]);
+    assert!(loading.serve_until_first_closed(), "the window closes");
+    assert_eq!(loading.state(|state| state.system.package_count()), 1);
+    {
+        let Ok(mut state) = loading.world.resource_mut::<ShaderState>() else {
+            panic!("the module shader is installed");
+        };
+        state.ask_load(folder.path().to_path_buf());
+    }
+    assert!(
+        loading.serve_until(|loading| {
+            loading.state(|state| state.system.counts().packages_refused) == 1
+        }),
+        "read again, and refused as loaded already"
+    );
+    assert!(loading.state(|state| state.refusals.last().is_none()));
     loading.end();
 }

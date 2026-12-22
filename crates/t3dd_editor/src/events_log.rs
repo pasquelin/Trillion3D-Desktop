@@ -239,7 +239,7 @@ impl EventsLog {
             if ended.recv_timeout(left) == Err(RecvTimeoutError::Disconnected) {
                 let _ = writer.join();
             } else {
-                eprintln!(
+                t3dd_base::say_error!(
                     "t3dd-editor: the journal of the events is not whole: its disk did not answer in time"
                 );
             }

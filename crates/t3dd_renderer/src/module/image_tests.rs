@@ -4,7 +4,6 @@
 use core::ops::Range;
 use std::sync::Arc;
 
-use t3dd_base::Nanos;
 use t3dd_base::test_support::{allocations_of, name_key, within_limit};
 use t3dd_frame::publish::TransformRecord;
 use t3dd_gpu::reference::ReferenceDevice;
@@ -185,13 +184,181 @@ fn a_head_that_misses_the_scene_is_published_again() {
         rig.settle();
         let before = rig.republished;
         let moved = rig.move_to(5, [0.0, 3.0, -8.0]);
-        let shared = Arc::clone(rig.shared());
-        let held = shared.scene.with(|_| rig.head(0, &[moved]));
-        assert_eq!(held, Some(()));
+        missed_head(&mut rig, &[moved]);
         assert_eq!(carried(&rig), 0, "the head did not reach the scene");
         let _ = rig.passes(0);
         rig.settle();
         assert_eq!(rig.republished, before + 1);
+    });
+}
+
+/// Whether the scene takes the image that carried its lot for one that left with everything.
+fn arrived(rig: &Rig) -> bool {
+    rig.with_scene(|scene| {
+        let link = &rig.shared().link;
+        link.lots.read(|lot| scene.has_arrived(lot, link))
+    })
+    .unwrap_or_else(|| panic!("nobody changes the lot"))
+}
+
+/// The head of an image of the first output, given `steps`, while the point of service holds the
+/// scene.
+fn missed_head(rig: &mut Rig, steps: &[Step]) {
+    let shared = Arc::clone(rig.shared());
+    assert_eq!(shared.scene.with(|_| rig.head(0, steps)), Some(()));
+}
+
+/// An image whose head missed the scene says nothing of the one that carried its lot, which left.
+/// Fault to see failing: the end of the last image read, whichever it is.
+#[test]
+fn an_image_that_missed_the_scene_leaves_the_one_before_arrived() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let moved = rig.move_to(5, [0.0, 3.0, -8.0]);
+        assert!(rig.image(0, &[moved]).is_some_and(ran));
+        assert!(arrived(&rig));
+        for _ in 0..2 {
+            // Begun, then lost: no pass is played for the second one.
+            missed_head(&mut rig, &[]);
+            assert!(arrived(&rig));
+        }
+        assert!(rig.passes(0).is_some_and(ran));
+        assert!(arrived(&rig));
+    });
+}
+
+/// The passes of an image whose head missed the scene read the lot of the one before: the point of
+/// service leaves it to the head of the next image. Fault to see failing: the lot taken alone as soon
+/// as the image that carried it is over.
+#[test]
+fn a_lot_read_by_an_image_that_missed_the_scene_is_left_to_the_next_head() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let moved = rig.move_to(5, [0.0, 3.0, -8.0]);
+        assert!(rig.image(0, &[moved]).is_some_and(ran));
+        missed_head(&mut rig, &[]);
+        assert_eq!(settled_during_a_pass(&rig), Some(Some(true)));
+        assert!(rig.passes(0).is_some_and(ran));
+        rig.head(0, &[]);
+        assert_eq!(carried(&rig), 0, "the card has it");
+    });
+}
+
+/// What a point of service answers while a pass reads the lot: `true` when it asked nothing of it.
+fn settled_during_a_pass(rig: &Rig) -> Option<Option<bool>> {
+    let shared = rig.shared();
+    shared.link.lots.read(|_| {
+        shared
+            .scene
+            .with(|scene| scene.settle_beside_the_images(&shared.link))
+    })
+}
+
+/// An image without a head, its output reading the scene no more, says nothing of the one that
+/// carried the lot. Fault to see failing: the end of any image begun since taken for that one's.
+#[test]
+fn an_image_without_a_head_is_not_taken_for_the_one_before() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let moved = rig.move_to(5, [0.0, 3.0, -8.0]);
+        assert!(rig.image(0, &[moved]).is_some_and(ran));
+        assert!(arrived(&rig));
+        assert!(rig.passes(0).is_some_and(ran));
+        assert!(!arrived(&rig), "how that one ended is not known any more");
+    });
+}
+
+/// The first image of larger arrays misses the scene: it would send none of them and read them all.
+/// It is given up, and the next one shows the whole world. Fault to see failing: arrays the card
+/// never had read by the passes.
+#[test]
+fn arrays_the_card_never_had_are_not_read() {
+    within_limit(|| {
+        const OBJECTS: u32 = 200;
+        // Fixed (test): the arrays asked, made, named, then declared.
+        const SERVICES: u32 = 8;
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let given = rig.given;
+        let steps: Vec<Step> = (8..OBJECTS)
+            .map(|index| rig.add(index, object(index)))
+            .collect();
+        rig.head(0, &steps);
+        for _ in 0..SERVICES {
+            rig.serve();
+        }
+        assert!(rig.given > given, "the larger arrays are declared");
+        let readable = |rig: &Rig| {
+            rig.with_scene(|scene| scene.card.declared().is_some_and(|held| held.is_readable()))
+        };
+        assert!(!readable(&rig));
+        missed_head(&mut rig, &[]);
+        assert!(rig.passes(0).is_some_and(|end| !ran(end)));
+        assert!(!readable(&rig));
+        rig.settle();
+        assert!(readable(&rig));
+    });
+}
+
+/// The image that carried the arrays lost, one whose head missed the scene reads the same lot: it
+/// sends none of them, and does not make the scene take them for arrived. Fault to see failing: any
+/// image begun since taken for the one that carried the lot, or the arrays sent by an image the
+/// scene does not follow.
+#[test]
+fn an_image_that_missed_the_scene_sends_nothing_of_it() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let waits = |rig: &Rig| rig.with_scene(|scene| scene.card.waits());
+        let added = rig.add(8, object(8));
+        // The head runs, the image never leaves.
+        rig.head(0, &[added]);
+        assert!(waits(&rig));
+        missed_head(&mut rig, &[]);
+        assert!(rig.passes(0).is_some_and(ran));
+        assert!(waits(&rig), "kept for an image the scene follows");
+        assert!(!arrived(&rig));
+        assert!(rig.image(0, &[]).is_some_and(ran));
+        assert!(!waits(&rig));
+        assert!(arrived(&rig));
+    });
+}
+
+/// A complete publication is as large as the world of now makes it: an instance named as moved and
+/// as added, a camera once. Fault to see failing: the instances counted once, and a publication the
+/// ring does not hold asked for ever; or the size of the last one kept once the world is smaller.
+#[test]
+fn a_complete_publication_is_as_large_as_the_world() {
+    within_limit(|| {
+        const OBJECTS: u32 = 8;
+        const CAMERA: u32 = 20;
+        const RECORD: u64 = 64;
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, OBJECTS);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let mut whole = rig.whole();
+        whole.added.clone_from(&whole.placements);
+        whole.placements.push(object(CAMERA).record(CAMERA));
+        rig.head(0, &[whole]);
+        let bytes = |rig: &Rig| rig.with_scene(|scene| scene.whole_bytes());
+        assert_eq!(bytes(&rig), (u64::from(OBJECTS) * 2 + 1) * RECORD);
+        let gone = rig.remove(0);
+        rig.head(0, &[gone]);
+        assert_eq!(bytes(&rig), (u64::from(OBJECTS - 1) * 2 + 1) * RECORD);
     });
 }
 
@@ -268,16 +435,7 @@ fn a_point_of_service_leaves_the_lot_to_the_passes() {
         rig.settle();
         let moved = rig.move_to(1, [0.0, 3.0, -8.0]);
         rig.head(0, &[moved]);
-        let shared = Arc::clone(rig.shared());
-        // As a pass that records.
-        let again = shared.link.lots.read(|_| {
-            shared.scene.with(|scene| {
-                scene
-                    .serve(&rig.device, &shared.link, 0, Nanos::default())
-                    .again
-            })
-        });
-        assert_eq!(again, Some(Some(false)));
+        assert_eq!(settled_during_a_pass(&rig), Some(Some(true)));
         assert!(rig.passes(0).is_some_and(ran));
     });
 }

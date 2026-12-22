@@ -28,4 +28,33 @@ ligne `rendu-L1`, et [R2.11 à R2.20](../014-rendu-de-la-scene/003-architecture.
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+### Ce qui est fait
+
+- **Le module `render`** (`crates/t3dd_renderer`) : manifeste, réglages, point de service, erreurs et événements.
+- **Le composant `RenderedMesh`** : sept formes de base, un maillage nommé, ou un asset. L'asset reste « non chargé » avant P4.
+- **La scène de la carte** : elle reste sur la carte. Le processeur n'envoie que les différences. La place grandit par blocs.
+- **Les maillages** : une tâche de fond les construit. Deux objets de même forme partagent un maillage.
+- **Les vues** : `Main` et `Editor`, en perspective ou orthographiques. Les vues d'une sortie partagent une élimination.
+- **L'image** : élimination des instances puis des paquets, tampon de visibilité, lumière simple `shade_plain`.
+- **La reprise** : un pas perdu, une tête d'image manquée ou une croissance refusée se redemandent. Rien n'attend la carte.
+- **Le changement d'appareil** : les vues suivent la sortie de leur fenêtre. Les anciennes images sont oubliées.
+- **Le pilotage** : commandes `render.*`, réglages `render.*`, page `Rendering` de l'éditeur, page d'aide en anglais.
+- **L'exemple** `examples/p3-premiere-scene` : un sol, vingt et une formes, une caméra qui tourne, une capture en PNG.
+
+### Comment c'est prouvé
+
+- Sans carte : `src/module/image_tests.rs`, `src/module/step_tests.rs` et les essais de chaque fichier. GitHub les lance.
+- Sur la carte : `src/module/sealed_tests/`, étape `sealed-draw`. GitHub ne la lance pas : une personne la lance sur un Mac.
+- L'image de comparaison vient d'un lancer de rayons du processeur, sans code commun avec le rendu.
+
+### Ce qui reste
+
+- Un seul groupe de tramage, opaque à une face. Les deux faces, le tri et le cône de faces arrière sont dans `rendu-L2`.
+- Un monde autre que le principal est refusé (`render.capability_missing`).
+- Aucun mobile n'est interpolé entre deux pas.
+- La largeur d'une grille de groupes (65 535) est écrite dans `t3dd_renderer` et dans `t3dd_gpu_kernels`. La réunir demande une constante publique de `t3dd_gpu`.
+- Défauts suivis par une issue : #171, #172, #176, #178, #180, #184.
+
+### Mesures
+
+Aucune. Ce lot ne publie aucun chiffre. Le premier banc du rendu, `bench/rendu-1m-instances`, est dans `rendu-L2`.

@@ -9,6 +9,9 @@
 //!
 //! Work package P3b, lot E1 (`editeur-composants`). Design: `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md`.
 
+// A line for the person goes by `t3dd_base::say!` and `say_error!`, which no closed stream stops.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 pub mod canvas;
 pub mod font;
 pub mod icons;

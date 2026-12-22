@@ -198,11 +198,11 @@ impl SignalRoute {
     /// holds the exit. No write here panics: a standard error that cannot be written (a terminal
     /// gone after `SIGHUP`) is passed over, here and in the drain.
     fn exit_now(&self, code: i32) -> ! {
-        use std::io::Write as _;
-        let _told = writeln!(
-            std::io::stderr(),
+        t3dd_base::say_error!(
             "error: the engine did not stop in time after a stop signal during its stop: it ends now"
         );
+        let most = std::time::Duration::from_millis(u64::from(self.last_drain_ms));
+        let until = std::time::Instant::now() + most;
         let (done, drained) = std::sync::mpsc::channel::<()>();
         let spawned = std::thread::Builder::new()
             .name(LAST_DRAIN_THREAD.to_owned())
@@ -211,10 +211,12 @@ impl SignalRoute {
                 let _sent = done.send(());
             });
         if spawned.is_ok() {
-            let _drained = drained.recv_timeout(std::time::Duration::from_millis(u64::from(
-                self.last_drain_ms,
-            )));
+            let _drained =
+                drained.recv_timeout(until.saturating_duration_since(std::time::Instant::now()));
         }
+        // The program may hold its stream of errors: its lines, those of the drain too, have what is
+        // left of the same time.
+        t3dd_base::settle_errors(until.saturating_duration_since(std::time::Instant::now()));
         std::process::exit(code)
     }
 }

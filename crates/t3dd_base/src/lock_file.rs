@@ -1,7 +1,8 @@
 //! A lock file held open, written once for every crate that holds one: how it is opened so that
-//! its name can be trusted, and whether its path still names it. A lock taken on a file that
-//! another holder removed, or made again, since its opening is the lock of no place. And whether a
-//! lock refused says that the disk keeps none, for every crate that locks a file.
+//! its name can be trusted, whether its path still names it, and in which order it is let go and
+//! removed. A lock taken on a file that another holder removed, or made again, since its opening is
+//! the lock of no place. And whether a lock refused says that the disk keeps none, for every crate
+//! that locks a file.
 
 use std::fs::{File, OpenOptions};
 use std::path::Path;
@@ -58,6 +59,21 @@ pub fn still_names(held: &File, path: &Path) -> std::io::Result<bool> {
 #[cfg(not(unix))]
 pub fn still_names(_held: &File, _path: &Path) -> std::io::Result<bool> {
     Ok(true)
+}
+
+/// Lets go of the lock file `held`, opened by [`share_lock_file`], whose file `remove` removes.
+/// Outside Windows it is removed first, while still held: who opens its path next meets a new
+/// file, never a lock about to go. On Windows it is closed first, as no handle lets it be removed
+/// while it is open; the removal is then refused while another holder has it open, and it is
+/// theirs.
+pub fn let_go_lock_file(held: File, remove: &mut dyn FnMut()) {
+    if cfg!(windows) {
+        drop(held);
+        remove();
+    } else {
+        remove();
+        drop(held);
+    }
 }
 
 /// Fixed (standard): `ENOLCK`, "no locks available", on Linux and Android: a file system that keeps
@@ -145,6 +161,42 @@ fn is_no_lock_code(error: &std::io::Error) -> bool {
 /// good that the disk keeps none.
 pub fn lock_want_may_pass(error: &std::io::Error) -> bool {
     cfg!(unix) && is_no_lock_code(error)
+}
+
+/// How a lock file is let go, on the systems that keep locks.
+#[cfg(all(test, any(unix, windows)))]
+mod letting_go_tests {
+    use super::*;
+
+    /// A lock file let go is removed, and never one that another holder has open without its path
+    /// saying so: on Unix the path of that one names it no more; on Windows its removal is refused,
+    /// and it stays under its name until its own holder lets it go. The fault (issue #77): on
+    /// Windows a lock opened as any file was removed under its holder, whose path was said to name
+    /// it still.
+    #[test]
+    fn a_lock_file_let_go_never_leaves_another_holder_believing_its_name() {
+        let folder = crate::test_support::TestFolder::new("lock-file-let-go");
+        let path = folder.path().join("lock");
+        let open = || {
+            let mut options = File::options();
+            options.create(true).write(true).truncate(false);
+            share_lock_file(&mut options);
+            options.open(&path)
+        };
+        let (Ok(first), Ok(second)) = (open(), open()) else {
+            panic!("the lock file is opened twice");
+        };
+        let mut removed = false;
+        let_go_lock_file(first, &mut || removed = std::fs::remove_file(&path).is_ok());
+        assert_eq!(removed, !cfg!(windows), "removed under its other holder");
+        assert_eq!(path.exists(), !removed);
+        assert!(matches!(still_names(&second, &path), Ok(named) if named != removed));
+        let_go_lock_file(second, &mut || {
+            // On Unix the first removal took it.
+            let _ = std::fs::remove_file(&path);
+        });
+        assert!(!path.exists(), "let go by its last holder");
+    }
 }
 
 #[cfg(all(test, unix))]

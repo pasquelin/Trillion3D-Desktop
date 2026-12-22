@@ -68,8 +68,8 @@ use crate::events::HostSorter;
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
-    FacadeTrack, JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld,
-    forget_posted_drain, lot_rate,
+    FacadeTrack, JournalWaker, Lent, LoopWaker, PlayerWaker, RegistryWaker, ServiceOnlyLoop,
+    ServiceOnlyWorld, forget_posted_drain, lot_rate,
 };
 use crate::settings::apply::{ChangedParts, FoundationInForce};
 use crate::settings::boundary::BOUNDARY_READER;
@@ -946,7 +946,7 @@ fn freeze(
     for refused in &refused_files {
         // The standard output belongs to the server: what the start says goes to the standard
         // error, and to the journal, which an agent reads.
-        eprintln!("warning: {}: {}", refused.path, refused.why);
+        t3dd_base::say_error!("warning: {}: {}", refused.path, refused.why);
         if refused.whole {
             t3dd_journal::journal!(
                 warn,
@@ -1620,6 +1620,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         reads_left: false,
         stopped_by: None,
         clock,
+        player_waker: Waker::from(Arc::new(PlayerWaker(Arc::clone(&waker)))),
         waker,
         energy,
         pressure,

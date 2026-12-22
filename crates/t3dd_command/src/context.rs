@@ -668,6 +668,13 @@ impl<'a> EditCtx<'a> {
             .map_or(crate::jobs::JobState::Finished, |prepared| prepared.outcome)
     }
 
+    /// The job of a prepared command this end is applied for, whose first step may never have
+    /// run: a job cancelled before it, or refused by its runner. `None` when no place was left
+    /// for it, and for the end of a command that is not prepared.
+    pub fn job(&self) -> Option<crate::ids::JobId> {
+        self.site.prepared.as_deref()?.job
+    }
+
     /// Whether the call is a dry run: the end applied poses nothing then.
     pub fn dry_run(&self) -> bool {
         self.site.dry_run
