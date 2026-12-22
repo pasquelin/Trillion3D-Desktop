@@ -7,7 +7,7 @@ moteur et n'entre dans aucune crate.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; questions Q-M1 à Q-M6 de `core.md` (`[à mesurer : banc préparatoire prep-maths]`) |
+| **Critères couverts** | aucun critère chiffré ; questions Q-M1 à Q-M6 de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`[à mesurer : banc préparatoire prep-maths]`) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; la rotation d'une série par `wide` seule (DEC-123) : voir « La rotation d'une série par `wide`, mesurée seule » |
 | **Sortie** | `bench/resultats/P1/prep-maths.json` ; pour la rotation seule, `bench/resultats/P1/prep-maths-rotation.json` ; sorties brutes (logs des builds, un JSON par lancement) dans `bench/resultats/brut/prep-maths/<date>/`, ignoré par git |
@@ -384,7 +384,7 @@ affines de glam.
   `apple-m1`. Il donne les médianes, leur rapport et le verdict de bruit ; il n'applique pas
   les règles de décision : c'est le design qui les lit. Elles n'ont plus de seuil relatif :
   celui de 1,5 fois est tombé avec DEC-123, celui de 10 % de Q-M4 avec DEC-130 (demande,
-  `core.md`) ; la plus rapide au-delà du bruit est prise, quelle que soit la taille du gain.
+  `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`) ; la plus rapide au-delà du bruit est prise, quelle que soit la taille du gain.
 - **Cadre de mesure : diffère de la demande.** La demande nomme `criterion` 0.8.2 ou `divan`
   0.1.21. Le banc a son propre chronométrage : `calibrate` et `measure` dans
   `kernels/src/main.rs`, les statistiques par `summarise` dans `src/main.rs`, sur le quantile
@@ -527,7 +527,7 @@ Elle se lit, ne se modifie jamais, et son code n'entre pas dans le dépôt.
 La licence que déclare `trillion3d-math` (`PolyForm-Noncommercial-1.0.0`) n'est pas dans la
 liste blanche de `deny.toml`. C'est le code du mainteneur, lu par un banc exclu du
 workspace, jamais dans le moteur ; sa mise à disposition du moteur se règle à la porte de
-`core.md`. Le contrôle des licences se fait avec le `deny.toml` de la racine, inchangé, et
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`. Le contrôle des licences se fait avec le `deny.toml` de la racine, inchangé, et
 une seule exclusion, nommée sur la ligne de commande (`cargo-deny` 0.21.0 l'offre :
 `--exclude`, qui retire le paquet et ce qui n'est tiré que par lui, ici `libm`, sous
 MIT) :
@@ -600,7 +600,7 @@ M4-rotate alternés échantillon par échantillon, dans un ordre mélangé à ch
 Trillion3D (`"question": "DEC-123"`, la plus rapide des formes admises) et face à glam
 (`Q-M3`), avec la règle du bruit du banc ; `ultraviolet`, mesuré aussi pour information,
 face à `wide` (`Q-M4`). Le banc ne tranche pas : la plus rapide hors du bruit est retenue par
-le design (`core.md` §3.11.3).
+le design (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/007-core-t3dd-math-ce-dont-le-moteur-a-b.md` §3.11.3).
 
 **La commande.** Depuis la racine, sur un commit, l'arbre propre :
 
@@ -705,7 +705,7 @@ Les chemins sous le dossier personnel y sont écrits `<home>` et le nom d'utilis
 ## Seuils
 
 Aucun seuil de critère. Les règles de décision sont celles de la demande et du design
-(`core.md`, Q-M1 à Q-M6) ; le banc donne les chiffres et le verdict de bruit, il ne
+(`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, Q-M1 à Q-M6) ; le banc donne les chiffres et le verdict de bruit, il ne
 tranche pas.
 
 ## Durée

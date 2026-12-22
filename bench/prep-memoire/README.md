@@ -8,7 +8,7 @@ sûr et les bibliothèques éprouvées sous `t3dd_alloc`, `t3dd_base`, `t3dd_col
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; questions Q-A1 à Q-A4, Q-B1 à Q-B3, Q-C1, Q-C2, Q-D1, Q-D2, Q-E1, Q-E2, Q-F1, Q-G1 de `core.md` (`[à mesurer : banc préparatoire prep-memoire]`) ; avec les deux compléments (DEC-129), Q-A2 au calme et Q-A3 bis |
+| **Critères couverts** | aucun critère chiffré ; questions Q-A1 à Q-A4, Q-B1 à Q-B3, Q-C1, Q-C2, Q-D1, Q-D2, Q-E1, Q-E2, Q-F1, Q-G1 de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (`[à mesurer : banc préparatoire prep-memoire]`) ; avec les deux compléments (DEC-129), Q-A2 au calme et Q-A3 bis |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (la première mesure, entière) ; les deux compléments : `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (voir « Les deux compléments ») ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-memoire.json` ; les compléments, `bench/resultats/P1/prep-memoire-suite.json` (`--output` pour un autre fichier ; aucun résultat n'en écrase un autre) ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, tous les échantillons) dans `bench/resultats/brut/prep-memoire/<date>/`, ignoré par git |
@@ -194,7 +194,7 @@ ce que le relevé a vu monter (pic − avant).
 Pourquoi deux modes en A5 : mimalloc ne purge que lorsqu'il est appelé (il n'a pas de thread
 de fond) ; un processus qui dort après la libération ne rendrait rien, quel que soit le délai
 de purge. Le moteur, lui, alloue à chaque frame : le mode `active` en est l'image, le mode
-`idle` dit ce qui se passe quand il s'endort (`frame.md` Q2).
+`idle` dit ce qui se passe quand il s'endort (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` Q2).
 
 Les comptes « par frame » de A3 au sens de `MEM-F11` (appels au système) ne se lisent pas
 sans outil du système ; le banc publie le temps par cycle, qui les contient, et l'empreinte.
@@ -378,7 +378,7 @@ toute la partie F est à remesurer (voir « Ce qui est à remesurer », en tête
 
 ### Partie G — anneau par thread ou file partagée
 
-Sur mimalloc 3. Des enregistrements de 128 octets (la taille du format du journal, `core.md`
+Sur mimalloc 3. Des enregistrements de 128 octets (la taille du format du journal, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-core-t3dd-journal-le-journal-du-moteu.md`
 §3.5 : une constante de la charge, le type étant dimensionné à la compilation) écrits par 1,
 4, 8 et 12 threads pendant 1 s, aussi vite que possible, et lus par un seul thread qui
 visite les files sans pause, puis les vide une fois tous les écrivains finis. Le lecteur
@@ -1042,7 +1042,7 @@ Recopiées de la demande ; le banc donne les chiffres, le design applique la rè
 | Q-B1 : bumpalo suffit-elle ? | « Q-B1 » (`ns_per_object` face à bumpalo) ; `readings` des allocations par frame | oui, sauf si une autre est **au moins 20 % plus rapide** par allocation **et** n'alloue rien dans le tas global en régime établi. (DEC-130 : plus rapide au-delà du bruit ; aucune ne l'est, sur aucune grandeur : verdict inchangé) |
 | Q-B2 : coût des arènes partagées | « Q-B1, Q-B2 » | information, aucun choix |
 | Q-B3 : arène face à la capacité gardée | « Q-B3 » | information, aucun choix |
-| Q-C1 : pool sûr chez nous ou `slotmap` ? | « Q-C1 » (témoin à plat face à `SlotMap` et `DenseSlotMap`) | chez nous si le témoin sûr est **à 10 % près** de `slotmap` sur la lecture et le parcours. (Tranchée par DEC-129, lue avec DEC-130 : chez nous ; chaque opération où `slotmap` est plus rapide au-delà du bruit se corrige, en reprenant au besoin son idée ; `bench/pool`, lot L9 de `core.md`, vérifie qu'il n'en reste aucune) |
+| Q-C1 : pool sûr chez nous ou `slotmap` ? | « Q-C1 » (témoin à plat face à `SlotMap` et `DenseSlotMap`) | chez nous si le témoin sûr est **à 10 % près** de `slotmap` sur la lecture et le parcours. (Tranchée par DEC-129, lue avec DEC-130 : chez nous ; chaque opération où `slotmap` est plus rapide au-delà du bruit se corrige, en reprenant au besoin son idée ; `bench/pool`, lot L9 de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, vérifie qu'il n'en reste aucune) |
 | Q-C2 : blocs face au plat ; coût d'une croissance | « Q-C2 », dont `worst_growing_insert_us` | les blocs restent si leur lecture et leur parcours sont **à 10 % près** de la forme à plat ; le pire temps d'une insertion qui fait grandir est publié pour les deux formes (D15). (DEC-130 : chaque forme gagne sur un point au-delà du bruit, la forme à plat en lecture et en parcours, les blocs à la croissance ; on combine : blocs par défaut, forme à plat au choix par pool ; même résultat que la première lecture) |
 | Q-D1 : quelle source de temps ? | « Q-D1 » ; `readings` de la monotonie et des threads | `std` sauf si `quanta` est **au moins 2 fois moins cher** par appel, monotone, sans thread de fond. (DEC-130 : moins cher au-delà du bruit ; il l'est de 13,4 fois : verdict inchangé) |
 | Q-D2 : coût d'une lecture de la pression | `readings` D2 | le défaut de `memory.pressure.poll_interval_ms` reste à 1 s si une lecture coûte **moins de 100 µs** ; sinon il devient l'intervalle qui ramène la lecture à 0,01 % d'un cœur ; les allocations par lecture sont publiées |
@@ -1169,7 +1169,7 @@ demande.
   face à l'allocateur du système ; seul `cap` enveloppe mimalloc 3.
 - **`stats_json` de mimalloc** : relu à la fin de chaque processus de A5 du build
   `mimalloc3` (`readings` A5, dans les notes de chaque cas), pour dire quels champs un build
-  sans statistiques de mimalloc remplit (information demandée par `core.md` §6.4).
+  sans statistiques de mimalloc remplit (information demandée par `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/013-core-vider-les-caches-du-moteur-sur-c.md` §6.4).
 - **`criterion` et `divan` ne sont pas employés** (voir « Protocole »).
 - **Les échantillons bruts ne sont pas dans le résultat committé** : A1 à A4 en produisent
   environ 230 000 par build d'allocateur (A3 et A4 : 1 000 cycles × 25 threads-cas ×

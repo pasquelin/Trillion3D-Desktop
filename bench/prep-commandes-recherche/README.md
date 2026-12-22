@@ -9,7 +9,7 @@ moteur et n'entre dans aucune crate : le classement qu'il mesure est une **boucl
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; la règle de T-PIL-6 du design (`commandes.md` §3.12.2, §8, §12) : la bonne commande dans les trois premiers résultats dans au moins 95 % des intentions, sur chacun des deux catalogues |
+| **Critères couverts** | aucun critère chiffré de `docs/regles/05-criteres-chiffres.md` ; la règle de T-PIL-6 du design (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §3.12.2, §8, §12) : la bonne commande dans les trois premiers résultats dans au moins 95 % des intentions, sur chacun des deux catalogues |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant |
 | **Sortie** | `bench/resultats/P1/prep-commandes-recherche.json` avec les réglages par défaut ; une variante prend un autre nom (voir « Nom du résultat ») ; sorties brutes (log du build, la charge donnée au programme mesuré `workload.json`, un JSON et un log par lancement, les séries fusionnées avec leurs échantillons) dans `bench/resultats/brut/prep-commandes-recherche/<date>/`, ignoré par git, à effacer dès le résultat versé (DEC-131) |
@@ -29,10 +29,10 @@ Pour 50 intentions écrites en mots courants, la bonne commande sort-elle dans l
 premiers** résultats d'une recherche lexicale (BM25 sur le nom et les textes d'une commande,
 avec une table de synonymes en anglais), dans au moins **95 %** des cas, soit **48 intentions
 sur 50**, sur le catalogue de P1 et sur un catalogue synthétique de 2 000 commandes qui le
-contient ? Sinon, **le classement** est amendé, jamais le mode `search` (`commandes.md`
+contient ? Sinon, **le classement** est amendé, jamais le mode `search` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 §3.12.2, §12).
 
-La demande mesure en deux temps (réponse de l'architecte à sa question 1, `commandes.md` §12) :
+La demande mesure en deux temps (réponse de l'architecte à sa question 1, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/017-commandes-plan-de-tests-et-de-mesures.md` §12) :
 **avant la porte**, le catalogue tiré des tables des designs et une boucle de référence BM25 ;
 **après `commandes-L9`**, le vrai `command.search` sur le vrai registre, dont le verdict compte.
 Ce banc écrit les deux : le premier tourne, le second est **bloqué** (DEC-142, voir « Ce qui est
@@ -100,8 +100,8 @@ ou les commandes justes (plusieurs quand plusieurs le sont : `raise shadow quali
 `setting.set`, `setting.user.set`, `setting.project.set`). Chaque commande juste est dans une
 table de commandes des designs ; la commande le vérifie et refuse une intention qui nomme une
 commande inconnue, en citant sa ligne dans le fichier. Réparties à peu près comme le
-catalogue : 11 sur `commandes.md`, 9 sur `core.md`, 8 sur `ecs.md`, 4 sur `frame.md`, 3 sur
-`ordonnanceur.md`, 7 sur `reglages.md`, 8 sur `scene.md` ; les deux exemples de la demande
+catalogue : 11 sur `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, 9 sur `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, 8 sur `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, 4 sur `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, 3 sur
+`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, 7 sur `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, 8 sur `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` ; les deux exemples de la demande
 (« move the crate », « raise shadow quality ») en sont.
 
 **Figées** : leur empreinte (FNV-1a sur 64 bits des octets du fichier, `d2e1a40b4aa4c045`) est
@@ -111,7 +111,7 @@ réglée après avoir vu des résultats) se donne par le même réglage, au mêm
 écrit (voir « Questions »).
 
 Le design veut les intentions écrites par « un agent qui n'écrit ni la table de synonymes ni le
-classement » (`commandes.md` §12, réponse à la question 2). **Écart** : l'auteur des intentions a
+classement » (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/017-commandes-plan-de-tests-et-de-mesures.md` §12, réponse à la question 2). **Écart** : l'auteur des intentions a
 aussi écrit le classement de référence de ce banc (`ranking/`), avec son découpage en mots (les
 suites de lettres et de chiffres, en minuscules), sans racinisation, sans mot écarté et avec un
 seul champ (le nom et le texte ensemble), ainsi que les résumés anglais. Pourquoi c'est tenu pour
@@ -124,8 +124,8 @@ dans les questions à l'architecte (question 6).
 ### Le catalogue réel
 
 Tiré, à chaque lancement, des tables « Commande ou requête » des sept designs de P1
-(`commandes.md`, `core.md`, `ecs.md`, `frame.md`, `ordonnanceur.md`, `reglages.md`,
-`scene.md`). Chaque design est un index et des parties : le réglage
+(`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
+`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`). Chaque design est un index et des parties : le réglage
 `T3DD_PREP_RECHERCHE_DESIGNS` nomme le dossier des parties de chacun (`docs/specs/P1-coeur-du-moteur/NNN-<x>/`, par
 défaut les sept), et le banc y lit la seule partie dont le nom finit par
 `-surface-de-commande.md`, celle de son §9, qui porte sa table ; un dossier qui n'en a aucune,
@@ -135,10 +135,10 @@ ou plusieurs, arrête le banc avec une erreur qui les nomme :
   accents graves, séparés par des espaces, des virgules ou des barres obliques) le texte des
   autres cellules ; la tête s'arrête au premier autre caractère (une note entre parenthèses, `:`
   devant un argument, `—` devant une ligne de sujets) ;
-- un nom déjà vu (une ligne qui reprend une commande, ou `history.*` repris par `scene.md`)
+- un nom déjà vu (une ligne qui reprend une commande, ou `history.*` repris par `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md`)
   reçoit ce texte en plus ;
 - une ligne sans nom en tête (sujets, sous-domaines réservés `world.cell.*`) ne donne rien ;
-  un nom hors de la grammaire de `commandes.md` §9.3 en tête de cellule arrête le banc ;
+  un nom hors de la grammaire de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md` §9.3 en tête de cellule arrête le banc ;
 - les barres échappées (`\|`) restent dans leur cellule ;
 - la table s'arrête à la première ligne qui ne commence pas par une barre : une ligne mal
   formée la couperait sans un mot. La dernière ligne lue de chaque table est donc écrite dans le
@@ -147,8 +147,8 @@ ou plusieurs, arrête le banc avec une erreur qui les nomme :
 
 Au commit de ce banc : **272 commandes** (59, 37, 37, 18, 13, 51, 63 nommées par design, des
 reprises comptées dans chacun). Ne sont pas dans le catalogue les commandes que seul un texte
-courant ou la table de `commandes.md` §9.2 cite (`project.validate`, les commandes `dev.*` de
-`workspace.md` hors `dev.math_*`). L'empreinte du catalogue et celle de chaque design lu sont
+courant ou la table de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md` §9.2 cite (`project.validate`, les commandes `dev.*` de
+`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` hors `dev.math_*`). L'empreinte du catalogue et celle de chaque design lu sont
 dans le résultat, avec la provenance de chaque commande, le design qui la nomme le premier
 (`real_catalogue.first_named_in`). Un design y est nommé par la partie lue, écrite avec `/` sur
 tout système (`designs[].file` et `real_catalogue.first_named_in`, par exemple
@@ -158,7 +158,7 @@ cette partie seule, pas sur son index ni sur ses autres parties.
 ### Les résumés anglais (`data/summaries.tsv`)
 
 Les designs sont écrits en français, les intentions et les vrais `summary` du registre en
-anglais (`commandes.md` §3.12, une ligne de 100 caractères au plus). Le catalogue « tel
+anglais (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md` §3.12, une ligne de 100 caractères au plus). Le catalogue « tel
 qu'écrit » ne donne donc à une intention anglaise que les noms, les arguments et les sujets :
 c'est la lecture littérale de la demande, publiée, mais elle ne dit pas ce que fera le registre.
 Le banc donne aussi chaque commande avec un résumé anglais d'une ligne, **écrit après le gel des
@@ -185,13 +185,13 @@ graine `T3DD_PREP_RECHERCHE_SEED` (20261119), jusqu'à `T3DD_PREP_RECHERCHE_SYNT
 (2 000) commandes, chaque nom nouveau (réponse de l'architecte à la question 3 : il contient le
 réel) :
 
-- 40 domaines : d'abord les 18 domaines que `commandes.md` §9.3 réserve aux modules à venir,
+- 40 domaines : d'abord les 18 domaines que `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md` §9.3 réserve aux modules à venir,
   dans son ordre (`anim`, `audio`, `npc`, `nav`, `crowd`, `debug`, `inspect`, `trace`, `replay`,
   `console`, `render`, `net`, `ui`, `effects`, `input`, `water`, `traffic`, `editor`), puis
   22 domaines des chantiers à venir du plan, en mots anglais courants (`physics`, `terrain`,
   `vegetation`…) ; aucun domaine du catalogue réel ;
 - 60 objets (`clip`, `bus`, `collider`, `tile`…) ;
-- les 52 verbes de `commandes.md` §9.3, chacun avec un résumé écrit d'après le sens que le
+- les 52 verbes de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md` §9.3, chacun avec un résumé écrit d'après le sens que le
   design lui donne (`list` : « List the {o} entries of the {d} module, page by page ») ;
 - 7 noms sur 10 en `domaine.objet.verbe`, 3 en `domaine.verbe_objet` ; tirage par SplitMix64.
 
@@ -212,7 +212,7 @@ est refusée d'emblée, avec cette capacité dans le message.
 Le réglage `T3DD_PREP_RECHERCHE_SYNONYMS` nomme un fichier : une ligne par couple, les mots
 courants, une tabulation, les mots qu'ils remplacent (`rename file⇥save as`) ; au moins
 un couple (une table vide est refusée, le message nomme le fichier) et au plus 4 096 (borne de
-`command.search.synonyms`, `commandes.md` §9.4). Quand les mots de gauche se suivent dans la
+`command.search.synonyms`, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md` §9.4). Quand les mots de gauche se suivent dans la
 requête, les mots de droite s'y ajoutent (chaque mot compté une fois). Le design veut la table
 écrite par quelqu'un qui n'a écrit ni les intentions ni le classement, après leur gel : elle
 n'existe pas.
@@ -287,8 +287,8 @@ avant le moindre build. Le résultat écrit les réglages effectifs (`bench_sett
 Les 95 % et les trois premiers sont **le critère de réussite du design**, pas un seuil entre
 deux options : DEC-130 ne les retire pas ; ils restent deux réglages nommés, à leur valeur du
 design par défaut. Ne sont pas des réglages : la longueur maximale d'un résumé (100
-caractères, contrat du catalogue, `commandes.md` §9.4), la borne de 4 096 couples (borne du
-design), la grammaire des noms (`commandes.md` §9.3) et celle du catalogue synthétique (données
+caractères, contrat du catalogue, `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/013-commandes-reglages.md` §9.4), la borne de 4 096 couples (borne du
+design), la grammaire des noms (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md` §9.3) et celle du catalogue synthétique (données
 du banc, fixées avant tout essai, leur empreinte publiée), et le nombre de tirages permis par
 commande synthétique demandée (64, `DRAWS_PER_COMMAND`) : il ne change aucun catalogue (les
 tirages sont une seule suite, fixée par la graine ; ce nombre dit seulement quand renoncer), et
@@ -367,7 +367,7 @@ de la table de synonymes ou sa raison d'être bloquée ; la réserve sur les ré
 
 | Métrique | Seuil | Source |
 |----------|-------|--------|
-| bonne commande dans les 3 premiers | au moins 95 % des intentions (48 sur 50), sur chacun des deux catalogues | `commandes.md` §3.12.2, §12 (T-PIL-6) |
+| bonne commande dans les 3 premiers | au moins 95 % des intentions (48 sur 50), sur chacun des deux catalogues | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §3.12.2, §12 (T-PIL-6) |
 | durée d'une recherche | aucun : pour information | la demande |
 
 ## Ce qui est bloqué, et pourquoi (DEC-142)
@@ -376,7 +376,7 @@ de la table de synonymes ou sa raison d'être bloquée ; la réserve sur les ré
 
 - **Le verdict sur le vrai `command.search`** (`verdict_on_command_search`) : le registre de
   commandes et `command.search` n'existent pas encore ; ils naissent avec les lots
-  `commandes-L1` à `commandes-L9`, après la porte de `commandes.md`. Débloqué par
+  `commandes-L1` à `commandes-L9`, après la porte de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`. Débloqué par
   `commandes-L9`, il cherchera les mêmes intentions (empreinte vérifiée) par `command.search
   {query, limit}` sur un hôte de P1, sur le vrai registre (son catalogue lu par
   `command.get_catalog`, empreinte écrite) et sur un registre d'essai qui y déclare aussi les
@@ -396,7 +396,7 @@ mesurée que sur la machine où le banc tourne, et ne vaut pour aucune autre (DE
 
 Estimée d'après l'essai à blanc, **non mesurée** (un essai n'est pas une mesure) : la commande
 et le programme mesuré (en `release`, LTO complet, ses dépendances déjà compilées par les autres
-bancs de `commandes.md` ou non) se sont construits en une dizaine de secondes ; puis viennent la
+bancs de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` ou non) se sont construits en une dizaine de secondes ; puis viennent la
 pause de 60 s, l'attente d'une machine calme (au plus 600 s), et la mesure elle-même, de l'ordre
 de quelques secondes (30 000 recherches de quelques microsecondes par série, trois lancements).
 Soit **environ 1 min 30 s sur une machine calme**, et au plus une douzaine de minutes si elle ne
@@ -431,7 +431,7 @@ se calme pas ; un premier build sans aucune dépendance compilée ajoute une à 
 - **La durée** comprend deux lectures de l'horloge, dont le coût est publié par `describe`
   (`clock_read_ns`), et dépend de la charge de la machine (DEC-103).
 
-## Questions pour l'architecte de `commandes.md`
+## Questions pour l'architecte de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 
 1. **Les résumés anglais** : faut-il les garder pour la partie avant la porte (écart à la
    demande, qui disait « tels qu'écrits »), et les faire réécrire par un agent qui n'a pas écrit
@@ -446,8 +446,8 @@ se calme pas ; un premier build sans aucune dépendance compilée ajoute une à 
    champ (BM25F), sens de la table (élargir la requête, ou les commandes) : le banc ne fait rien
    de tout cela ; ce sont des choix du classement, à écrire dans le design avant que la mesure
    les juge.
-5. **Le catalogue réel** : `project.validate` (cité seulement par `commandes.md` §9.2) et les
-   commandes `dev.*` de `workspace.md` doivent-elles en être ?
+5. **Le catalogue réel** : `project.validate` (cité seulement par `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/012-commandes-surface-de-commande.md` §9.2) et les
+   commandes `dev.*` de `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` doivent-elles en être ?
 6. **L'auteur du classement de référence** : le design veut les intentions écrites par un agent
    qui n'écrit ni la table ni le classement ; ici, le même agent a écrit les intentions et le
    classement de référence (formule publique, paramètres usuels, découpage en mots, ni racine ni
