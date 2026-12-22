@@ -105,7 +105,7 @@ pub enum SealedRead {
     /// in its table.
     OtherKey,
     /// The package, verified by the device.
-    Read(SealedShaders),
+    Read(Box<SealedShaders>),
 }
 
 /// The package of the sealed test shaders, verified by a device, and its artifacts.
@@ -185,7 +185,7 @@ impl SealedShaders {
             read_span,
             write_id,
         ] = artifacts.map(|bytes| (bytes, ranks.next().unwrap_or_default()));
-        SealedRead::Read(Self {
+        SealedRead::Read(Box::new(Self {
             package,
             triangle,
             depth_pair,
@@ -194,7 +194,7 @@ impl SealedShaders {
             read_span,
             write_id,
             names,
-        })
+        }))
     }
 
     /// The render pipeline of the triangle, which covers its whole target of `color` in the colour

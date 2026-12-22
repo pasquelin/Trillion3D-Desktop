@@ -36,7 +36,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{result_at_once, test_registry};
-use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
+use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EntityHandle, Query, ReflectedValues, Resource,
     ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, World, WorldId, component_set, system,
@@ -48,7 +48,7 @@ use t3dd_frame::publish::DISPLAY_SET_TYPES;
 use t3dd_frame::settings::PUBLISH_SETS;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::TrackState;
-use t3dd_math::WorldPosition;
+use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::SettingValue;
@@ -1477,6 +1477,86 @@ fn the_runs_are_read_by_command() {
             named.runs.iter().all(|run| run.track == track) && !named.runs.is_empty(),
             "the track named alone"
         );
+    });
+}
+
+/// The step the sheared child jumps at: well past the first steps, whose first publication is
+/// read before it.
+const SHEARED_HOP: u64 = 60;
+
+/// A parent stretched twice on its first axis, and its child turned an eighth of a turn under it,
+/// which jumps once, at `SHEARED_HOP`: the global placement of the child is sheared.
+fn add_sheared_child(world: &mut World) {
+    let global = GlobalPlacement::default();
+    let stretched = Placement {
+        scale: Vec3::from_array([2.0, 1.0, 1.0]),
+        ..Placement::default()
+    };
+    let turned = Placement {
+        rotation: Quat::from_axis_angle(
+            Vec3::from_array([0.0, 0.0, 1.0]),
+            core::f32::consts::FRAC_PI_4,
+        ),
+        ..Placement::default()
+    };
+    let Ok(parent) = world.create_now(&mut ReflectedValues(&[
+        (Placement::DECL, &stretched),
+        (GlobalPlacement::DECL, &global),
+    ])) else {
+        panic!("the stretched parent");
+    };
+    let child = world.create_now(&mut ReflectedValues(&[
+        (Placement::DECL, &turned),
+        (GlobalPlacement::DECL, &global),
+        (ParentLink::DECL, &ParentLink { parent }),
+        (Hop::DECL, &Hop { at: SHEARED_HOP }),
+    ]));
+    assert!(child.is_ok(), "the child under it");
+}
+
+#[test]
+fn status_counts_sheared_rows() {
+    within(|| {
+        // Two tracks: a scene whose child is sheared, and one without a sheared row. The child is
+        // published at the first step, then at its jump, and never again.
+        let (mut world, _, _) = scene(0);
+        add_sheared_child(&mut world);
+        let (mut rig, sheared, start, _master) =
+            rig_with_master(&FrameSettings::default(), world, &systems());
+        let (still, _, _) = scene(0);
+        let service = idle(&rig);
+        let (straight, _) = add_track_in(
+            &mut rig,
+            "suite.straight",
+            StepTemplate::ordinary(),
+            &systems(),
+            false,
+            service,
+            still,
+        );
+        let (board, reader) = StatusBoard::new();
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        let registry = test_registry(&[&FRAME_SET], vec![Box::new(reader) as _])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let counted = |track: TrackId| -> Option<u64> {
+            let status: FrameStatus = result_at_once(&registry, FrameStatusCommand::NAME, "{}");
+            status
+                .tracks
+                .iter()
+                .find(|entry| entry.track == u32::from(track.to_raw()))
+                .map(|entry| entry.counts.sheared_rows)
+        };
+        play(&mut rig, start, 0, SHEARED_HOP / 2);
+        assert_eq!(counted(sheared), Some(1), "its first step published it");
+        play(&mut rig, start, SHEARED_HOP / 2, SHEARED_HOP + 10);
+        assert_eq!(counted(sheared), Some(2), "its jump published it again");
+        play(&mut rig, start, SHEARED_HOP + 10, SHEARED_HOP + 20);
+        assert_eq!(
+            counted(sheared),
+            Some(2),
+            "nothing published, nothing counted"
+        );
+        assert_eq!(counted(straight), Some(0), "each track counts its own rows");
     });
 }
 

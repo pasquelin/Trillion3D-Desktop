@@ -1009,12 +1009,9 @@ fn refused_early(desc: &PipelineDesc<'_>, device: &GpuDevice) -> Option<GpuError
     }
     // An integer target holds bits, never a sum of two colours: on every realization.
     if let TargetShape::Fixed { colors, .. } = &desc.targets
-        && colors
-            .iter()
-            .zip(&desc.fixed.blend)
-            .any(|(color, target)| {
-                target.blend.is_some() && color.is_some_and(TextureFormat::is_integer)
-            })
+        && colors.iter().zip(&desc.fixed.blend).any(|(color, target)| {
+            target.blend.is_some() && color.is_some_and(TextureFormat::is_integer)
+        })
     {
         return Some(BLENDED_INTEGER_TARGET);
     }

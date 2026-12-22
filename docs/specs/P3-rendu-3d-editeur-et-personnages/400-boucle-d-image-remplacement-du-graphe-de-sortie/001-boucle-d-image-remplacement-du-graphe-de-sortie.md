@@ -1,7 +1,7 @@
 # 400 — `frame-graphe-remplace`
 
 - **Famille** : P3
-- **État** : PAS FAIT
+- **État** : FAIT (fusionné le 2026-12-22)
 - **Ce que c'est** : la demande F1 : `OutputBoard::replace_graph`, remplacement du graphe de sortie par le conducteur
 
 ## La ligne du plan, telle qu'écrite
@@ -41,4 +41,9 @@ Les essais sont en F1.19, le critère de fin en F1.20.
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Lot `frame-graphe-remplace`, fusionné le 2026-12-22.
+
+- **Fait** : `OutputBoard::replace_graph` : le conducteur remplace le graphe d'une sortie sans arrêter les images.
+- **Relecture complète et conformité** : faites par un relecteur neuf ; ses corrections sont dans le lot.
+- **Essais** : essais de `t3dd_frame` par l'auteur et le relecteur. Le scénario du banc décrit par l'issue #93 reste à faire.
+- **Contrôle** : les onze lots réunis compilent ensemble (`cargo check --workspace --all-targets`). Le contrôle complet n'a pas encore tourné : il passe après la fusion, et chaque échec reçoit une issue (choix du mainteneur, 2026-12-22).

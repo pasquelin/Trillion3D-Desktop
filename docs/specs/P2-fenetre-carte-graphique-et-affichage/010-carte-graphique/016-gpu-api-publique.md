@@ -399,7 +399,7 @@ que `graphe-sortie` (`crates/t3dd_render_graph/src/nodes.rs`) : le second part d
 | `a_half_float_image_is_exported_and_says_what_it_clamped` | le PNG et le compte | la fonction sRGB oubliée |
 
 **G-R3.17** **Critère de fin** : ces essais ; les étapes `sealed-draw`, `gpu-metal` et `bridge-alloc` ;
-`tools/check.sh --changed` ; le manuel ; relecture complète et conformité. Vulkan et Direct3D 12 réalisent
+`tools/check.sh --lot` ; le manuel ; relecture complète et conformité. Vulkan et Direct3D 12 réalisent
 `UploadView`, les deux limites et le format à leur lot de dessin ; d'ici là, chaque essai s'y dit « non joué ».
 
 **G-R3.18** **Précisions écrites par le lot, là où le texte est muet.**
@@ -413,8 +413,19 @@ que `graphe-sortie` (`crates/t3dd_render_graph/src/nodes.rs`) : le second part d
   région n'est pas ouverte. `PassContext::image_block` prend `&mut self`. Un bloc refusé à une passe met la passe
   en faute, même si son code l'oublie.
 - **`gpu.surface.export`** partage le chemin de `gpu.texture.export` : sa réponse gagne aussi `clamped`.
-- **Le bloc récrit.** Aucune fonction ne récrit aujourd'hui un bloc après son envoi. L'essai récrit donc le bloc
-  pendant que sa tranche est prêtée.
+- **Le bloc récrit.** La fonction promise (`rewrite_before_submit`, §3.20 demande 7 (a), P166) n'est pas encore écrite.
+  L'essai récrit donc le bloc pendant que sa tranche est prêtée. Ce lot ne l'ajoute pas : le tableau des lots la donne
+  à `metal-pont-L2` pour Metal.
+- **Un pipeline à cibles souples** (`TargetShape::Flexible`) ne dit pas ses formats : le refus du mélange (G-R3.9) ne
+  peut pas les lire. Metal refuse aujourd'hui tout pipeline de rendu de cette forme. Le lot qui l'acceptera contrôle le
+  mélange à l'encodage, sur le format des cibles de la passe.
+- **L'alignement d'un `UploadSpan` sous Metal** est de 16 octets. Un shader n'y lit donc pas directement un vecteur de
+  trois ou quatre valeurs de 64 bits, aligné sur 32.
+- **Les fichiers en plus de G-R3.15**, chacun par nécessité : `crates/t3dd_gpu/src/{backend,backend/submit}.rs` et
+  `crates/t3dd_gpu_metal/src/encode_draw.rs` (`check_clear`) ; `crates/t3dd_gpu/src/commands/surface.rs` (`clamped`) ;
+  `crates/t3dd_metal_bridge/src/lib.rs` (la plage d'une vue) ; `crates/t3dd_gpu_kernels/src/kernel/tests.rs` (les deux
+  limites) ; `crates/t3dd_shader/src/sealed_tests/{load,mod}.rs` (les deux shaders d'essai) ;
+  `docs/help/en/gpu-and-display/gpu-readback.md`.
 
 #### G6 : l'empreinte mémoire d'une ressource
 
@@ -497,4 +508,27 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
 | `a_refused_description_names_its_resource` | `render_graph.footprint_refused`, la ressource nommée | l'erreur avalée |
 
 **G6.12** **Critère de fin** : ces essais ; `a_form_with_a_transient_compiles_off_the_image` joué aussi sur Metal ;
-`tools/check.sh --changed` ; le manuel ; relecture complète et conformité.
+`tools/check.sh --lot` ; le manuel ; relecture complète et conformité.
+
+**G6.13** **Précisions du lot `gpu-empreinte`** (2026-12-21).
+
+1. **Une texture qu'aucun shader ne lit ni n'écrit n'a pas de vue.** Le graphe faisait une vue pour chaque texture.
+   Metal refuse la vue d'une texture sans usage de shader (`crates/t3dd_metal_bridge/src/memory.rs`). Une profondeur
+   seulement testée était donc refusée, même avec sa vraie taille. L'indice d'une telle texture est celui de la texture
+   neutre, comme pour une importation courante. Aucun usage n'est ajouté à la description.
+2. **La description est une seule fonction**, `CardDesc::of` (`graphs.rs`), pour la texture et pour le tampon. Elle tient
+   la place de `texture_desc` et de `buffer_desc` (G6.5) : la question et la création l'appellent toutes les deux.
+3. **Une question par ressource que la forme crée.** Une transitoire qu'aucune passe gardée ne touche n'est pas créée :
+   elle n'est pas demandée et ne pèse rien. Les couches d'un historique ont une seule description : une question.
+   Essai : `a_transient_of_a_culled_pass_is_not_asked` ; sa faute : chaque ressource demandée.
+4. **La compilation nomme la ressource.** La source rend le code de la carte ; la compilation, qui connaît le nom, en
+   fait `render_graph.footprint_refused`.
+5. **La fonction qui fait les sources** a un type public, `FootprintsOf`. `RenderGraphs::new` la reçoit.
+6. **Fichiers ajoutés à G6.10** : `crates/t3dd_render_graph/Cargo.toml` et `Cargo.lock` (`t3dd_gpu_metal`, dépendance
+   des essais seulement, sur macOS, pour jouer l'essai de G6.12 sur la carte) ; un commentaire de
+   `crates/t3dd_render_graph/src/bind.rs`.
+7. **`two_outputs_ask_their_own_device`** donne une taille de page à chaque appareil par la fonction de l'essai : la
+   référence rend la même empreinte sur tous ses appareils.
+8. **`neighbours_placed_by_their_footprint_keep_their_bytes`** est un cas de la suite de conformité : la référence et
+   chaque réalisation le jouent. Sa faute se voit sur la carte seulement : la référence garde chaque ressource dans des
+   octets à elle.

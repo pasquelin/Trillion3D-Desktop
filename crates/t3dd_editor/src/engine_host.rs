@@ -576,6 +576,21 @@ impl HostStart {
     /// once: the start goes on beside what the editor opens. At the opening: it allocates.
     pub(crate) fn begin(
         arguments: Vec<String>,
+        waits: (Duration, Duration),
+        follow: &'static [(
+            &'static SettingSetDecl,
+            &'static t3dd_reflect::TypeDesc,
+            Copier,
+        )],
+        hands: (Arc<HostWake>, ProgramCommands),
+    ) -> Self {
+        Self::begin_with(passed_sets(), arguments, waits, follow, hands)
+    }
+
+    /// [`Self::begin`], the host given the sets `sets` in place of [`passed_sets`].
+    pub(crate) fn begin_with(
+        sets: &'static [&'static SettingSetDecl],
+        arguments: Vec<String>,
         (bound, stop_wait): (Duration, Duration),
         follow: &'static [(
             &'static SettingSetDecl,
@@ -601,7 +616,7 @@ impl HostStart {
                     kind: HostKind::Editor,
                     profile: HostProfile::Development,
                     arguments,
-                    sets: passed_sets(),
+                    sets,
                     program,
                 };
                 let host = match start_declaring(launch, &MODULES, &DIRECTORY) {

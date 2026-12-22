@@ -4024,6 +4024,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_frame",
  "t3dd_gpu",
+ "t3dd_gpu_metal",
  "t3dd_gpu_module",
  "t3dd_module",
  "t3dd_profiling",

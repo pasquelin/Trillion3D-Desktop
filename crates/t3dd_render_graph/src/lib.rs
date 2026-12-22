@@ -59,8 +59,8 @@ pub use declare::{
 };
 pub use error::RenderGraphError;
 pub use graphs::{
-    ContributionSink, GraphBefore, GraphSettings, PolicyLine, RenderGraphs, RenderOutputId,
-    ServeReport, open_upload_regions,
+    ContributionSink, FootprintsOf, GraphBefore, GraphSettings, PolicyLine, RenderGraphs,
+    RenderOutputId, ServeReport, open_upload_regions,
 };
 pub use image::{ImageCounts, ImagePlan, PassDecision, PlanSwitches, SkipReason};
 pub use module::{MODULE, MODULE_NAME, RenderGraphModule, RenderGraphState};
@@ -168,5 +168,9 @@ pub mod codes {
         /// The plan took the kept tape of a pass back and the gathering no longer found it: a fault
         /// of the graph itself. The pass is recorded again at the next image.
         pub KEPT_TAPE_MISSING = "render_graph.kept_tape_missing";
+        /// The graphics card refused the description of a resource asked for its size in memory: a
+        /// size of zero, or too large, a format it does not take. The resource is named, with the
+        /// code of the card; the form in place stays.
+        pub FOOTPRINT_REFUSED = "render_graph.footprint_refused";
     }
 }

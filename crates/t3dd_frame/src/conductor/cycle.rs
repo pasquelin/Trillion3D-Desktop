@@ -197,6 +197,9 @@ struct TrackEntry {
     /// The sleeps it asked that the loop held awake: in lockstep before a step of its next
     /// turn, or while it owes a stage what it lost.
     sleeps_held: u64,
+    /// The rows its steps published sheared since its birth, as its last lot of steps brought
+    /// them (`TrackLot::sheared_rows`).
+    sheared_rows: u64,
     /// At a variable step, what its deadlines need of the images of the master, from its last
     /// lot of steps (`TrackLot::images_wanted`).
     images_wanted: ImagesWanted,
@@ -641,7 +644,7 @@ t3dd_base::define_choice_table!(pub(crate) StageEnd {
 /// The new names of stages a conductor may still put in the table of names of the process
 /// (`frame.output.names_limit`).
 struct StageNames {
-    left: u32,
+    new: t3dd_collections::NewNames,
     /// Whether a name not kept was said in the journal: the first one only.
     said: bool,
 }
@@ -652,23 +655,13 @@ impl StageNames {
     /// Off the frame.
     fn number(&mut self, name: NameKey) -> Option<u32> {
         let text = name.as_str();
-        if let Some(known) = t3dd_collections::find_name(text) {
-            return Some(known.raw());
-        }
-        let Some(left) = self.left.checked_sub(1) else {
-            self.say_not_kept(text, FrameOutputSettings::NAMES_LIMIT_NAME);
-            return None;
+        let why = match self.new.name(text) {
+            Ok(number) => return Some(number.raw()),
+            Err(t3dd_collections::NewNameError::NoneLeft) => FrameOutputSettings::NAMES_LIMIT_NAME,
+            Err(t3dd_collections::NewNameError::Refused(refused)) => refused.code().as_str(),
         };
-        match t3dd_collections::intern(text) {
-            Ok(number) => {
-                self.left = left;
-                Some(number.raw())
-            }
-            Err(refused) => {
-                self.say_not_kept(text, refused.code().as_str());
-                None
-            }
-        }
+        self.say_not_kept(text, why);
+        None
     }
 
     /// Says in the journal, once, that the name `name` is not kept, and why: the setting that
@@ -1797,7 +1790,7 @@ impl FrameConductor {
             graphs_to_release: Vec::new(),
             free_places: FreePlaces::default(),
             stage_names: StageNames {
-                left: settings.output_names_limit,
+                new: t3dd_collections::NewNames::at_most(settings.output_names_limit),
                 said: false,
             },
             stage_added: false,
@@ -3149,6 +3142,7 @@ impl FrameConductor {
             failed: [0; LotKind::TRACK_KINDS],
             steps: 0,
             sleeps_held: 0,
+            sheared_rows: 0,
             images_wanted: ImagesWanted::None,
             asleep_at_image: false,
             replay_wait: None,
@@ -4592,6 +4586,7 @@ impl FrameConductor {
             service_lots_refused: entry
                 .map_or(0, |entry| count_of(&entry.refused, LotKind::Service)),
             dated_entries: narrow(track.queue.len()),
+            sheared_rows: entry.map_or(0, |entry| entry.sheared_rows),
         }
     }
 
@@ -5834,6 +5829,7 @@ impl FrameConductor {
         // reload the clock no longer asks for leaves the values that waited for it running,
         // said reloaded.
         entry.awake_by = lot.awake_by;
+        entry.sheared_rows = lot.sheared_rows;
         if let Some(clock) = clock {
             let waits = entry.clock_waits;
             if follow_clock(

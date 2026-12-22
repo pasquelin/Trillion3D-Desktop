@@ -128,8 +128,9 @@ impl Rig {
 }
 
 /// `render_graph.status` says each device and its arena, each output with its shape key, its
-/// extent, its capacity and its counts, and the paths blocked by what they wait for. Fault seen
-/// failing: a status of counts only, the devices, the shape keys and the extents missing.
+/// extent, its capacity and its counts, and the paths blocked by what they wait for, the footprints
+/// no longer among them. Faults seen failing: a status of counts only, the devices, the shape keys
+/// and the extents missing; the footprints said blocked while the card gives them.
 #[test]
 fn status_says_devices_outputs_and_blocked_paths() {
     let mut rig = Rig::new(false, 2);
@@ -149,7 +150,7 @@ fn status_says_devices_outputs_and_blocked_paths() {
         status
             .blocked
             .iter()
-            .all(|path| !path.capability.is_empty())
+            .all(|path| !path.capability.is_empty() && !path.capability.contains("footprint"))
     );
 }
 

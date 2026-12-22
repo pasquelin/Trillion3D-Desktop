@@ -34,7 +34,7 @@ pub enum CardObject {
     Texture {
         /// The texture.
         texture: TextureId,
-        /// The index of its view.
+        /// The index of its view; that of the neutral texture when no shader reads or writes it.
         index: BindIndex,
     },
     /// A buffer.

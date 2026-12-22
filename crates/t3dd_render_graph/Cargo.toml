@@ -69,5 +69,10 @@ t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 # The counter of the allocations of one thread, for the tests that prove an image allocates nothing.
 allocation-counter = { workspace = true }
 
+# The realization of Metal, for the form with a transient depth played on the card
+# (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/016-gpu-api-publique.md` G6.12).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
+
 [lints]
 workspace = true

@@ -43,6 +43,7 @@ use crate::memory::kinds::{
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::memory::upload_bytes::UploadBytes;
+use crate::memory::upload_ring::VIEW_SETS;
 use crate::model::capability::{CapabilityProfile, GpuCapabilities, step_of_limit};
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
@@ -2127,9 +2128,15 @@ pub(crate) fn fill_the_retire_queue(device: &GpuDevice) {
     }
 }
 
-/// The two service points a change of the upload ring of `device` takes, asked to shrink when
-/// `shrink`: its buffer made, then the ring switched to it; and those the return of the buffer it
-/// left takes, on a card that passed it: its views emptied, then given back with it.
+/// The cases of the resource table of `device` its upload ring holds: two sets, one per region.
+fn ring_cases(device: &GpuDevice) -> u32 {
+    let ring = &device.objects.upload;
+    t3dd_base::saturated_u32(VIEW_SETS) * (ring.regions() + ring.background_regions())
+}
+
+/// The two service points of the upload ring of `device`, asked to shrink when `shrink`: those of a
+/// change, its buffer made then the ring switched to it; or those of the return of the buffer it
+/// left, on a card that passed it, its views emptied then given back with it.
 pub(crate) fn serve_ring_steps(device: &GpuDevice, shrink: bool) {
     for _ in 0..2 {
         device.serve_upload_ring(shrink);
@@ -2180,7 +2187,7 @@ fn a_view_destroyed_twice_never_reaches_the_next_owner() {
         .create_texture(&texture_desc(4), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     // Every case held but one, so that the next view takes the case of the one released.
-    let slots = device.objects.sizes.resource_slots;
+    let slots = device.objects.sizes.resource_slots - ring_cases(&device);
     let held: Vec<_> = (1..slots)
         .map(|_| view_of(&device, ViewResource::Texture(texture)))
         .collect();
@@ -2811,7 +2818,11 @@ fn the_cases_a_card_may_read_are_never_written() {
     for _ in 0..4 {
         device.serve_upload_ring(false);
     }
-    assert_eq!(case(before), held, "the case the card reads is never written");
+    assert_eq!(
+        case(before),
+        held,
+        "the case the card reads is never written"
+    );
     assert_eq!(ring.switched(), 1, "two buffers at most");
     // The card passed: the views leave with their buffer, then the ring grows into their cases.
     reference(&device).simulate_progress(main, in_flight);
@@ -4367,7 +4378,7 @@ fn every_table_fills_to_its_own_bound() {
             })
             .map(|_| ())
     });
-    assert_eq!(made, resource_slots);
+    assert_eq!(made + ring_cases(&device), resource_slots);
     full(refused, crate::GpuTableSettings::RESOURCE_SLOTS_NAME);
     let (made, refused) = fill(sampler_slots, || {
         device.create_sampler(&SamplerDesc::default()).map(|_| ())
@@ -4626,10 +4637,7 @@ fn a_destruction_the_layer_refuses_gives_its_place_back() {
             device.destroy(DeviceObject::Buffer(retiring)),
             Err(GpuError::AlreadyRetiring)
         );
-        assert_eq!(
-            device.destroy(views[0]),
-            Err(GpuError::AlreadyRetiring)
-        );
+        assert_eq!(device.destroy(views[0]), Err(GpuError::AlreadyRetiring));
         assert_eq!(
             device.destroy(DeviceObject::Buffer(gone)),
             Err(GpuError::StaleHandle { object: "buffer" })

@@ -610,10 +610,14 @@ call names another.
   graph: `system.list` gives them last, `in_graph` false.
 
 A system switched off plans nothing and never runs; the others run as usual, those ordered
-after it too: the answer names them in `followers`. A track does not fall asleep for it: a system
-that keeps its track awake still does so while it is off. It stays off when the graph is compiled again
-(a module turned on, off or reloaded), as long as the track still has a system of that name.
-Switched on again, it sees everything that changed since its last run, once.
+after it too: the answer names them in `followers`. It never keeps its track awake: neither a
+system that runs at every step nor the deadline of a `WakeAt` holds the track while the system is
+off, and the track falls asleep as if it did not have it. Another system that is on still keeps the
+track awake. It stays off when the graph is compiled again (a module turned on, off or reloaded),
+as long as the track still has a system of that name.
+
+`system.enable` wakes the track. The system sees everything that changed since its last run, once;
+a deadline that passed while it was off is served at once, once.
 
 While a new graph waits to be installed, `system.list` gives the systems of the graph in force,
 and a switch is refused with `command.unavailable`: call again at the next boundary. A new graph
