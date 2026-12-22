@@ -428,15 +428,22 @@ pub fn listed_sources(root: &Path, entries: &[String]) -> Result<Vec<(String, Pa
 }
 
 /// The sources [`listed_sources`] gives: the hash of its text and of what it takes in, the capabilities
-/// its head needs.
+/// their heads need.
 fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
     listed_sources(root, entries)?
         .into_iter()
         .map(|(shown, path, stem)| {
-            let bytes = fs::read(&path).map_err(Error::io("read", &path))?;
-            let needs = needs_of(&shown, &String::from_utf8_lossy(&bytes))?;
+            let closure = closure_of(root, &shown)?;
+            let mut needs = Vec::new();
+            for text in closure.texts() {
+                for need in needs_of(&shown, text)? {
+                    if !needs.contains(&need) {
+                        needs.push(need);
+                    }
+                }
+            }
             Ok(Source {
-                hash: source_hash(root, &shown)?,
+                hash: closure.hash(),
                 math: math_of(&path)?,
                 shown,
                 path,
@@ -615,12 +622,10 @@ fn refuse_shared_artifacts(made: &Path, sources: &[Source]) -> std::result::Resu
     Ok(())
 }
 
-/// The hash of the source `shown` of the repository `root` and of every file it takes in: a file
-/// included that changes makes another package.
-fn source_hash(root: &Path, shown: &str) -> Result<ContentHash> {
-    Closure::read(root, ".", [shown])
-        .map(|closure| closure.hash())
-        .map_err(|error| failed(error.to_string()))
+/// The source `shown` of the repository `root` with every file it takes in: a file included that
+/// changes makes another package.
+fn closure_of(root: &Path, shown: &str) -> Result<Closure> {
+    Closure::read(root, ".", [shown]).map_err(|error| failed(error.to_string()))
 }
 
 /// How the real numbers of the source `path` are reckoned, as the manifest beside it asks.
@@ -633,7 +638,10 @@ fn math_of(path: &Path) -> Result<MathMode> {
 /// package would say, and the next seal would take that package for the old text.
 fn refuse_changed_sources(root: &Path, sources: &[Source]) -> std::result::Result<(), SealError> {
     for source in sources {
-        let changed = source_hash(root, &source.shown).map_err(SealError::Sources)? != source.hash
+        let changed = closure_of(root, &source.shown)
+            .map_err(SealError::Sources)?
+            .hash()
+            != source.hash
             || math_of(&source.path).map_err(SealError::Sources)? != source.math;
         if changed {
             return Err(SealError::Sources(failed(format!(
