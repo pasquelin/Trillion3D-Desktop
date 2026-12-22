@@ -1522,7 +1522,7 @@ fn switched_off_then_on(
 #[test]
 fn a_module_switched_on_wakes_a_sleeping_track() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent, _) = watched(&project, &QUIET);
     driven(engine, lent, |lent| {
         switched_off_then_on(lent, "watcher", |_| Ok(()))
@@ -1592,7 +1592,7 @@ static SLOW_LIST: [&PresentModule; 1] = [&SLOW];
 #[test]
 fn a_preparation_ending_wakes_a_sleeping_track() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent) = started_with(builder(&project, &QUIET), &SLOW_LIST);
     SLOW_PREPARING.store(false, Ordering::Release);
     // Lowered as the guard falls, a driver that fails included: no preparation of the slow
@@ -1670,25 +1670,27 @@ const REST_WAITS_MOST: u64 = 2;
 /// for a lot of facts no test asked (`QUIET`, and the rests that keep their own sources on).
 const PROBE_OFF: &str = "--set=task.throttle.probe=off";
 
+/// The project of the tests that count waits, beside `QUIET`: the share of node S3 the whole
+/// nominal step, so that a suspended thread rarely splits a lot. The file holds it, for no
+/// argument may give the share of the lot of service.
+const QUIET_PROJECT: &str = "format = \"t3dd.settings.v1\"\n[values]\n\"frame.service.budget_fraction\" = 1\n\"module.install_budget_fraction\" = 1.0\n";
+
 /// The settings of the tests that count waits, which put out the wakes that do not come from a
 /// call (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (b)): the reading of the pressure not armed; each
 /// channel the host, the conductor, the scheduler, the host of the modules and the settings
 /// write, named, at the level `warning`, so that no record written at rest wakes the loop; the
 /// host of the modules at the level `error`, since it warns of a unit past its share
-/// (`module.service_overran`), which the system makes long when it suspends the thread; the share
-/// of node S3 the whole nominal step, so that a suspended thread rarely splits a lot; and the speed
-/// probe off, with it the measure of the ratio of the levels: their facts
+/// (`module.service_overran`), which the system makes long when it suspends the thread; and the
+/// speed probe off, with it the measure of the ratio of the levels: their facts
 /// (`cpu.throttled`, `cpu.level_ratio`) come back by the pump of the scheduler whenever the
 /// probe or the measure ends — on a loaded machine, seconds after the start, inside the window
 /// of a call —, and wake the conductor for a lot of facts the call never asked.
-const QUIET: [&str; 11] = [
+const QUIET: [&str; 9] = [
     "--set=memory.pressure.poll_interval_ms=0",
     PROBE_OFF,
     "--set=journal.level.engine=warning",
     "--set=journal.level.frame=warning",
     "--set=journal.level.module=error",
-    "--set=frame.service.budget_fraction=1",
-    "--set=module.install_budget_fraction=1.0",
     "--set=journal.level.task=warning",
     "--set=journal.level.setting=warning",
     "--set=journal.level.command=warning",
@@ -1999,7 +2001,7 @@ fn calls_of(
 #[test]
 fn a_waiting_call_costs_no_idle_lot() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent, _) = watched(&project, &QUIET);
     let calls = calls_of(
         "watcher",
@@ -2118,7 +2120,7 @@ static TICKING_LIST: [&PresentModule; 1] = [&TICKING];
 #[test]
 fn every_due_at_rest_is_served() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent) = started_with(builder(&project, &QUIET), &TICKING_LIST);
     driven(engine, lent, |lent| {
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
@@ -2215,7 +2217,7 @@ fn one_origin(first: t3dd_base::MonotonicClock, second: t3dd_base::MonotonicCloc
 fn every_clock_of_the_host_reads_one_origin() {
     let _alone = alone();
     for _ in 0..2 {
-        let project = Project::new(None);
+        let project = Project::new(Some(QUIET_PROJECT));
         let (engine, lent, _) = watched(&project, &QUIET);
         let host = PREPARED_ON
             .locked()
@@ -2293,7 +2295,7 @@ const SWITCHES_WITH_GRAPHS_BOUNDS: [(u64, u64, u64); 2] = [
 
 /// What the module `budgeted` of `present`, which forms the graphs, costs switched off then on.
 fn switches_with_graphs(present: &'static [&'static PresentModule]) -> CallCosts {
-    let project = Project::new(None);
+    let project = Project::new(Some(QUIET_PROJECT));
     let (engine, lent) = started_with(builder(&project, &QUIET), present);
     let calls = vec![
         (
