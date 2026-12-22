@@ -29,8 +29,6 @@ pub use error::ShaderError;
 use error::codes;
 pub use gate::LoadGate;
 pub use module::{MODULE, MODULE_NAME, ShaderModule, ShaderState};
-pub use recipe::{
-    AxisKind, AxisValues, Need, OwnerKey, PackageId, PipelineQuality, RecipeId, Resolved,
-};
+pub use recipe::{AxisKind, AxisValues, Need, PackageId, PipelineQuality, RecipeId, Resolved};
 pub use system::{RecipeDecl, ShaderSystem};
 pub use variants::{ListFill, VariantTable};

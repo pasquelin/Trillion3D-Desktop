@@ -24,7 +24,7 @@ use super::load::{
 };
 use crate::error::ShaderError;
 use crate::order::PrepareOrder;
-use crate::recipe::{AxisValues, Need, OwnerKey, PackageId, PipelineQuality, RecipeId};
+use crate::recipe::{AxisValues, Need, PackageId, PipelineQuality, RecipeId, owner_key};
 use crate::system::{AfterLoadPolicy, ShaderConfig, ShaderSystem, prepare_package, reread_package};
 use crate::variants::{UnforeseenFallback, UnforeseenQueue};
 
@@ -349,24 +349,38 @@ fn bytes_read_again_for_a_late_creation() {
         until_open(&mut system, device, host);
         system.mark_loading_done();
         assert_eq!(system.packages()[0].held_bytes, 0);
-        let Ok(fallback) =
-            system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3))
-        else {
+        let Ok(fallback) = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(3),
+        ) else {
             panic!("the late creation falls back");
         };
         assert_eq!(fallback.quality, PipelineQuality::Branching);
         let reread = system.take_reread();
         assert_eq!(reread, vec![(package, PathBuf::from(PATH))]);
         // Asked again while it is read: not read twice.
-        let _ = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3));
+        let _ = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(3),
+        );
         assert!(system.take_reread().is_empty());
         assert_eq!(
             system.restore_bytes(package, reread_package(bytes())),
             Ok(())
         );
-        let Ok(created) =
-            system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3))
-        else {
+        let Ok(created) = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(3),
+        ) else {
             panic!("the late creation is made from the bytes read again");
         };
         assert_eq!(created.quality, PipelineQuality::Specialized);
@@ -483,7 +497,13 @@ fn no_reading_again_under_never() {
         system.mark_loading_done();
         assert_eq!(system.packages()[0].held_bytes, 0);
         // A variant declared and not made: the policy refuses it, its fallback answers.
-        let _ = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3));
+        let _ = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(3),
+        );
         assert!(system.take_reread().is_empty());
         assert_eq!(system.counts().refused_after_load, 1);
     });
@@ -568,7 +588,7 @@ fn the_neutral_matter_bytes_are_read_again() {
         let _ = load(&mut system, device, drawn_shipped(shaders));
         until_open(&mut system, device, host);
         let drawn = recipe_of(&system, "test.drawn");
-        let asked = system.request(device, drawn, AxisValues(0), Need::OnDemand, OwnerKey(4));
+        let asked = system.request(device, drawn, AxisValues(0), Need::OnDemand, owner_key(4));
         assert_eq!(asked, Err(ShaderError::NotPrepared));
         assert_eq!(system.counts().failed, 0);
         let reread = system.take_reread();
@@ -601,7 +621,13 @@ fn a_refused_reading_again_is_not_asked_again() {
         until_open(&mut system, device, host);
         system.mark_loading_done();
         let ask = |system: &mut ShaderSystem| {
-            let _ = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3));
+            let _ = system.request(
+                device,
+                triangle,
+                AxisValues(1),
+                Need::OnDemand,
+                owner_key(3),
+            );
             system.take_reread().len()
         };
         assert_eq!(ask(&mut system), 1);
@@ -732,7 +758,7 @@ fn parked_creations_keep_to_the_limit() {
         // One parked, one still in the queue: the limit is one.
         assert_eq!(system.waiting(), (2, 0));
         // The longest first: the first recipe, parked; a request for it parks beside, uncounted.
-        let _ = system.request(device, first, AxisValues(0), Need::OnDemand, OwnerKey(4));
+        let _ = system.request(device, first, AxisValues(0), Need::OnDemand, owner_key(4));
         assert_eq!(system.waiting(), (2, 0));
         assert_eq!(
             system.restore_bytes(neutral, reread_package(neutral_bytes())),
@@ -847,12 +873,12 @@ fn the_gate_sees_a_failure_made_before_it() {
         let _ = failed_outside_gate(&mut system, device, host, triangle);
         assert_eq!((gate.pending(), gate.failed()), (0, 0));
         // The other value folds to the failed pipeline: the gate counts its failure once.
-        let shared = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(2));
+        let shared = system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(2));
         assert!(shared.is_ok(), "{shared:?}");
         assert_eq!(system.counts().deduplicated, 1);
         assert_eq!((gate.pending(), gate.failed()), (0, 1));
         // Asked again for the loading, the same failure is not counted twice.
-        let again = system.request(device, triangle, AxisValues(0), Need::ForLoad, OwnerKey(3));
+        let again = system.request(device, triangle, AxisValues(0), Need::ForLoad, owner_key(3));
         assert!(again.is_ok(), "{again:?}");
         assert_eq!((gate.pending(), gate.failed()), (0, 1));
         assert_eq!(gate.closings(), 1);
@@ -871,7 +897,7 @@ fn a_request_for_the_loading_sees_a_failure_made_before() {
         let gate = system.gate();
         let _ = failed_outside_gate(&mut system, device, host, triangle);
         assert_eq!(gate.failed(), 0);
-        let again = system.request(device, triangle, AxisValues(0), Need::ForLoad, OwnerKey(2));
+        let again = system.request(device, triangle, AxisValues(0), Need::ForLoad, owner_key(2));
         assert!(again.is_ok(), "{again:?}");
         assert_eq!((gate.pending(), gate.failed()), (0, 1));
     });
@@ -892,7 +918,13 @@ fn the_needs_count_the_pipelines_asked_of_the_layer() {
             loaded_triangle(&mut system, device, package_with(shaders, twins, inventory));
         assert_eq!(system.prepare_inventory(), 3);
         until_open(&mut system, device, host);
-        let asked = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(1));
+        let asked = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(1),
+        );
         assert!(asked.is_ok(), "{asked:?}");
         let counts = system.counts();
         assert_eq!((counts.created, counts.deduplicated), (2, 1));
@@ -958,7 +990,7 @@ fn failed_outside_gate(
     host: &mut dyn FnMut(),
     recipe: RecipeId,
 ) -> PipelineId {
-    let Ok(asked) = system.request(device, recipe, AxisValues(0), Need::OnDemand, OwnerKey(1))
+    let Ok(asked) = system.request(device, recipe, AxisValues(0), Need::OnDemand, owner_key(1))
     else {
         panic!("the recipe is asked");
     };
@@ -1011,7 +1043,7 @@ fn a_run_and_a_request_after_the_loading_make_one_pipeline() {
             let recipe = recipe_of(&system, "test.drawn");
             let gate = system.gate();
             let request = |system: &mut ShaderSystem| {
-                let _ = system.request(device, recipe, AxisValues(0), Need::OnDemand, OwnerKey(1));
+                let _ = system.request(device, recipe, AxisValues(0), Need::OnDemand, owner_key(1));
             };
             if !queue_first {
                 request(&mut system);
@@ -1061,7 +1093,7 @@ fn nothing_enters_the_gate_after_the_loading() {
         assert_eq!(system.configure(background, true), Ok(()));
         let gate = system.gate();
         for (values, need) in [(0, Need::OnDemand), (0, Need::ForLoad), (1, Need::ForLoad)] {
-            let asked = system.request(device, triangle, AxisValues(values), need, OwnerKey(1));
+            let asked = system.request(device, triangle, AxisValues(values), need, owner_key(1));
             assert!(asked.is_ok(), "{asked:?}");
         }
         assert_eq!(system.counts().created, 2);
@@ -1112,7 +1144,7 @@ fn a_shape_admitted_sees_a_failure_made_before() {
         let gate = system.gate();
         assert_eq!(gate.failed(), 0);
         assert_eq!(
-            system.admit_shape(device.id(), &[pipeline], OwnerKey(2)),
+            system.admit_shape(device.id(), &[pipeline], owner_key(2)),
             Ok(())
         );
         assert_eq!((gate.pending(), gate.failed()), (0, 1));
@@ -1196,7 +1228,7 @@ fn the_pause_holds_a_request_for_the_loading_after_it() {
         system.mark_loading_done();
         system.pause(true);
         let created = system.counts().created;
-        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(2));
+        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(2));
         assert!(asked.is_ok(), "{asked:?}");
         let _ = system.serve(device, &[], true);
         assert_eq!(
@@ -1238,7 +1270,7 @@ fn a_late_neutral_matter_never_made_hides_nothing() {
         let Some(made) = system.recipe_named("test.neutral_made") else {
             panic!("the first neutral matter is declared");
         };
-        let Ok(made) = system.request(device, made, AxisValues(0), Need::OnDemand, OwnerKey(1))
+        let Ok(made) = system.request(device, made, AxisValues(0), Need::OnDemand, owner_key(1))
         else {
             panic!("the first neutral matter is made");
         };
@@ -1266,7 +1298,7 @@ fn a_late_neutral_matter_never_made_hides_nothing() {
             (resolved.pipeline, resolved.quality),
             (made.pipeline, PipelineQuality::Neutral)
         );
-        let Ok(asked) = system.request(device, drawn, AxisValues(0), Need::OnDemand, OwnerKey(2))
+        let Ok(asked) = system.request(device, drawn, AxisValues(0), Need::OnDemand, owner_key(2))
         else {
             panic!("a request falls back to the neutral matter made");
         };
@@ -1373,7 +1405,7 @@ fn a_failed_neutral_matter_hides_nothing() {
         ) else {
             panic!("the recipes are declared");
         };
-        let Ok(ready) = system.request(device, ready, AxisValues(0), Need::OnDemand, OwnerKey(1))
+        let Ok(ready) = system.request(device, ready, AxisValues(0), Need::OnDemand, owner_key(1))
         else {
             panic!("the first neutral matter is made");
         };

@@ -291,7 +291,9 @@ mod tests {
     use t3dd_command::test_support::Heard;
 
     use super::{StopReport, write_pending_user_files};
-    use crate::engine_commands::{PANICS_READ_AT_MOST, a_worker_panics, wait_until};
+    use crate::engine_commands::{
+        PANICS_READ_AT_MOST, a_worker_panics, a_worker_panics_in, wait_until,
+    };
     use crate::service_only::test_host::{TestHost, host};
 
     /// Fixed (test): the budget of the writes of the stop, in milliseconds, twice
@@ -316,17 +318,19 @@ mod tests {
 
     /// A panic of a worker under `task.panic.on_system = stop` that comes during the stop of a
     /// host without a track — while the stop waits for a file of the player being written — is
-    /// read by the stop, told once, and fails the exit, though the server ended well. Fault
-    /// posed: the code of the exit decided by the loop alone, before the stop → a success.
+    /// read by the stop, told once, and fails the exit, though the server ended well; the file
+    /// is written all the same, though that worker was the only one of the service. Faults
+    /// posed: the code of the exit decided by the loop alone, before the stop → a success; the
+    /// last worker of service not replaced → the file never written.
     #[test]
     fn a_panic_during_the_stop_of_a_host_without_a_track_fails_the_exit() {
         let stop_budget = format!("--set=engine.stop.user_files_budget_ms={STOP_BUDGET_MS}");
         let mut test = host(&[
             "--set=task.panic.on_system=stop",
             "--set=setting.user_save_delay_ms=60000",
-            // The worker that panics leaves under `stop`: a second one, on every machine, ends the
-            // write of the file.
-            "--set=task.service_workers=2",
+            // One worker of service, which panics and leaves: the write of the file ends on the
+            // one that takes its place.
+            "--set=task.service_workers=1",
             &stop_budget,
         ]);
         test.host.service_loop().lot();
@@ -346,7 +350,7 @@ mod tests {
                 "the stop writes the file of the player",
                 TEST_WAIT_LIMIT,
             );
-            a_worker_panics(&scheduler, TEST_WAIT_LIMIT);
+            a_worker_panics_in(t3dd_tasks::Band::Service, &scheduler, TEST_WAIT_LIMIT);
             drop(scheduler);
             files.answer_later(false);
             let _ended = files.release();
