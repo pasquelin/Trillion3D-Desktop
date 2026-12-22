@@ -647,12 +647,14 @@ pub(crate) mod tests {
         const IMAGES: usize = 16;
         let mut rig = Rig::new();
         rig.put();
-        rig.fill_ring();
+        // Each image gives its region back: the ring is filled again before the next.
         for _ in 0..WARM {
+            rig.fill_ring();
             rig.play(true);
         }
         let mut total = 0;
         for _ in 0..IMAGES {
+            rig.fill_ring();
             total += allocations_of!(|| {
                 assert!(shown(rig.play(true)));
             });
