@@ -20,7 +20,7 @@ use t3dd_render_graph::{
     UseToken,
 };
 
-use crate::codes::{SCENE_NOT_THERE, SCENE_REPLACED};
+use crate::codes::{SCENE_NOT_ARRIVED, SCENE_NOT_THERE, SCENE_REPLACED};
 use crate::scene::array::CardArray;
 use crate::scene::at;
 use crate::scene::card::Generation;
@@ -89,6 +89,13 @@ fn share(items: &core::ops::Range<u32>, most: u32, units: &[StepUnit]) -> core::
 /// The refusal of a code of the render.
 fn refusal(code: ErrorCode) -> RecordFault {
     RecordFault { code }
+}
+
+/// Whether the fault `code` counts against the graph. Not arrays the card does not have yet: the
+/// next head that reaches the scene sends them. A graph older than its arrays counts: only another
+/// graph ends it.
+fn blames(code: ErrorCode) -> bool {
+    code != SCENE_NOT_ARRIVED
 }
 
 /// Reads the lot of the image, which must be written for arrays the pass of `generation` knows: a
@@ -194,6 +201,10 @@ impl UploadPass {
 }
 
 impl PassRecord for UploadPass {
+    fn blames(&self, code: ErrorCode) -> bool {
+        blames(code)
+    }
+
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
         if self.link.uploads() || (self.records.is_some() && has_work(&self.link)) {
             Stamp::ALWAYS
@@ -212,10 +223,9 @@ impl PassRecord for UploadPass {
         // An image whose head missed the scene sends nothing of it: the scene, which does not follow
         // it, would not know what is lost with it.
         let missed = self.images.has_missed();
-        // Arrays the card never had whole would be read empty: the image before stays. Asked by one
-        // part alone: two at once would find the arrays lent.
-        if missed && items.start == 0 && !self.generation.is_readable() {
-            return Err(refusal(SCENE_REPLACED));
+        // Arrays the card is not known to have had whole could be read empty: the image before stays.
+        if missed && !self.generation.is_readable() {
+            return Err(refusal(SCENE_NOT_ARRIVED));
         }
         let sent = if missed { 0 } else { arrays };
         for array in items.start..items.end.min(sent) {
@@ -480,6 +490,15 @@ mod tests {
         assert_eq!(read(GENERATION - 1, Some(RECORDS)), replaced);
         // Read in the ring: no buffer to pass.
         assert_eq!(read(GENERATION, None), Ok(()));
+    }
+
+    /// Arrays not there yet blame no graph; a graph older than them is blamed, or a window whose next
+    /// graph is refused would stay still without a word. Fault to see failing: both excused.
+    #[test]
+    fn a_graph_older_than_its_arrays_is_blamed() {
+        assert!(!blames(SCENE_NOT_ARRIVED));
+        assert!(blames(SCENE_REPLACED));
+        assert!(blames(SCENE_NOT_THERE));
     }
 
     /// The upload ring too short for a unit, its place in the buffer names no entity. Fault to see

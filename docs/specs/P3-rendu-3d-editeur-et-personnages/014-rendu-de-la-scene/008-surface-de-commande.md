@@ -72,7 +72,8 @@ capacité), `render.policy_unmeasured`, `render.module_not_chosen` ; `geometry.*
 - **Unité de `render.plain_light.exposure_ev`** : `count(stops)`, la forme d'un compte dans la liste fermée des unités.
 - **Codes ajoutés** : `render.unknown_output`, `render.views_full`, `render.view_invalid`,
   `render.unknown_hook`, `render.scene_not_there`, `render.scene_replaced`, `render.mesh_table_full`,
-  `render.mesh_build_lost`, `render.mesh_name_fingerprint` (un second nom de maillage de même empreinte).
+  `render.mesh_build_lost`, `render.mesh_name_fingerprint` (un second nom de maillage de même empreinte),
+  `render.scene_not_arrived` (la tête de l'image a manqué la scène avant l'arrivée des tableaux sur la carte).
 - **Événement ajouté** : `render.scene_republished`, quand la scène demande une publication complète.
 - `render.view.get` et `render.view.list` donnent `image_texture`, que `gpu.texture.export` accepte. Un script
   capture ainsi la vue avant `render.view.capture`.

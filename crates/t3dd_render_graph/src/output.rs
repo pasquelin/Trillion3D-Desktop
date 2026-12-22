@@ -108,8 +108,8 @@ pub enum ImageLoss {
     TapesLost,
     /// The list of another output was lent already.
     LendRefused,
-    /// A pass failed while the texture of a current import was replaced: the next image takes
-    /// the new one.
+    /// A pass failed while the texture of a current import was replaced, or for what it says is not
+    /// there yet (`PassRecord::blames`): a later image takes it.
     Retaken,
     /// It went to its end, but the card refused it or skipped a command of it whose object was
     /// destroyed after its recording: what it drew is not what its passes recorded. It proves no

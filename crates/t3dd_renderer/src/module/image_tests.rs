@@ -9,7 +9,7 @@ use t3dd_frame::publish::TransformRecord;
 use t3dd_gpu::reference::ReferenceDevice;
 use t3dd_gpu::{GpuDevice, QueueRole};
 use t3dd_render_graph::{
-    DeclaredResource, PassContext, PassDecision, PassRecord, PassSetBuilder, RecordFault,
+    DeclaredResource, ImageLoss, PassContext, PassDecision, PassRecord, PassSetBuilder, RecordFault,
 };
 
 use super::output::BoundView;
@@ -278,8 +278,9 @@ fn an_image_without_a_head_is_not_taken_for_the_one_before() {
 }
 
 /// The first image of larger arrays misses the scene: it would send none of them and read them all.
-/// It is given up, and the next one shows the whole world. Fault to see failing: arrays the card
-/// never had read by the passes.
+/// It is given up, and so is the next one that misses it too, without a blame of the graph, which
+/// two would end; then the whole world shows. Faults to see failing: arrays the card never had read
+/// by the passes, or their refusal counted as a fault of the graph.
 #[test]
 fn arrays_the_card_never_had_are_not_read() {
     within_limit(|| {
@@ -303,9 +304,12 @@ fn arrays_the_card_never_had_are_not_read() {
             rig.with_scene(|scene| scene.card.declared().is_some_and(|held| held.is_readable()))
         };
         assert!(!readable(&rig));
-        missed_head(&mut rig, &[]);
-        assert!(rig.passes(0).is_some_and(|end| !ran(end)));
-        assert!(!readable(&rig));
+        for _ in 0..2 {
+            missed_head(&mut rig, &[]);
+            let lost = rig.passes(0).and_then(|end| end.lost);
+            assert_eq!(lost, Some(ImageLoss::Retaken));
+            assert!(!readable(&rig));
+        }
         rig.settle();
         assert!(readable(&rig));
     });

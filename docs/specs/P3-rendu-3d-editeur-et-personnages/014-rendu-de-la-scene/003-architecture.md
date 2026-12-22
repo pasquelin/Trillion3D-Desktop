@@ -762,5 +762,6 @@ chemin. Une mémoire de la carte écrite directement par le processeur existe qu
     Quand la tête d'une image a manqué la scène, la tête suivante règle le lot, pas le point de service.
 23. **Une image dont la tête a manqué la scène n'envoie aucun tableau.** La scène ne la suit pas : elle ne saurait
     pas ce qui se perd avec elle. La sortie garde la fin de la dernière image qui a atteint la scène.
-    Si la carte n'a jamais eu les tableaux entiers, cette image se perd (`render.scene_replaced`) et l'image
-    d'avant reste.
+    Tant que la scène ne sait pas que la carte a eu les tableaux entiers, cette image se perd
+    (`render.scene_not_arrived`) et l'image d'avant reste. Cette perte ne compte pas contre le graphe : plusieurs
+    de suite ne le font pas abandonner.

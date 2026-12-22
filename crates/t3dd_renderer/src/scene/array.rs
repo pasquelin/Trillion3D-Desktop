@@ -6,6 +6,7 @@
 //! bytes written again would send nothing. The array therefore knows which ranges it wrote since
 //! the card last had everything, and writes those again after a loss, marked whatever they hold.
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use t3dd_alloc::MemoryAccount;
@@ -53,8 +54,6 @@ struct ArrayCopy {
     flying: bool,
     /// Whether a range is dirty.
     touched: bool,
-    /// Whether the card had everything once: its first content is there.
-    landed: bool,
     written: u64,
 }
 
@@ -165,6 +164,9 @@ pub struct CardArray {
     view: OnceLock<ViewId>,
     version: VersionCell,
     copy: Option<Lent<ArrayCopy>>,
+    /// Whether the card had everything once: its first content is there. Beside the copy: a pass
+    /// reads it while another holds the copy.
+    landed: AtomicBool,
 }
 
 impl CardArray {
@@ -208,8 +210,11 @@ impl CardArray {
                 (ranges.buffer(), Some((ranges, Vec::new())))
             }
         };
+        // Free ranges have no first content: each says itself whether it is there.
+        let landed = copy.as_ref().is_none_or(|(_, held)| held.is_empty());
         Ok(Self {
             buffer,
+            landed: AtomicBool::new(landed),
             bytes,
             view: OnceLock::new(),
             version: VersionCell::new(),
@@ -217,8 +222,6 @@ impl CardArray {
                 Lent::new(ArrayCopy {
                     ranges,
                     touched: !held.is_empty(),
-                    // Free ranges have no first content: each says itself whether it is there.
-                    landed: held.is_empty(),
                     held,
                     flying: false,
                     written: 0,
@@ -330,10 +333,7 @@ impl CardArray {
 
     /// Whether the card had the whole of it once.
     pub fn landed(&self) -> bool {
-        match &self.copy {
-            None => true,
-            Some(copy) => copy.with(|copy| copy.landed).unwrap_or(false),
-        }
+        self.landed.load(Ordering::Acquire)
     }
 
     /// Whether bytes wait to be sent; one lent at this instant is taken for one that waits.
@@ -396,7 +396,7 @@ impl CardArray {
                     held.dirty = false;
                 }
                 copy.touched = false;
-                copy.landed = true;
+                self.landed.store(true, Ordering::Release);
             }
         });
     }
@@ -442,18 +442,34 @@ mod tests {
 
     use super::*;
 
+    fn tag() -> ArrayTag {
+        ArrayTag {
+            account: t3dd_alloc::declare_account("render.tests.array")
+                .unwrap_or_else(|error| panic!("an account: {error:?}")),
+            name: t3dd_collections::intern("render.tests.array")
+                .unwrap_or_else(|error| panic!("a name: {error:?}")),
+        }
+    }
+
+    /// An array the card has says so while another holds it. Fault to see failing: one lent taken
+    /// for one that never arrived, and the image that reads it lost.
+    #[test]
+    fn an_array_lent_is_still_there() {
+        let device = open_reference_with(&DeviceOptions::default())
+            .unwrap_or_else(|error| panic!("the reference: {error}"));
+        let array = CardArray::new(&device, &tag(), RANGE_BYTES, Cut::Free { most: 1 })
+            .unwrap_or_else(|error| panic!("an array: {error}"));
+        assert!(array.landed());
+        assert_eq!(array.write(|_| array.landed()), Some(true));
+    }
+
     /// An array holds every range the processor writes, its last one too, whatever its bytes. Fault
     /// seen failing: the table of the scene, one short range, never sent, and nothing drawn.
     #[test]
     fn an_array_holds_all_its_ranges() {
         let device = open_reference_with(&DeviceOptions::default())
             .unwrap_or_else(|error| panic!("the reference: {error}"));
-        let tag = ArrayTag {
-            account: t3dd_alloc::declare_account("render.tests.array")
-                .unwrap_or_else(|error| panic!("an account: {error:?}")),
-            name: t3dd_collections::intern("render.tests.array")
-                .unwrap_or_else(|error| panic!("a name: {error:?}")),
-        };
+        let tag = tag();
         for bytes in [36, 256, RANGE_BYTES, 2 * RANGE_BYTES, 3 * RANGE_BYTES + 100] {
             let array = CardArray::new(&device, &tag, bytes, Cut::Even { bytes })
                 .unwrap_or_else(|error| panic!("{bytes} bytes: {error}"));
