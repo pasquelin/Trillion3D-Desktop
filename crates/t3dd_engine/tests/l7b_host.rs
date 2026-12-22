@@ -1675,16 +1675,17 @@ const PROBE_OFF: &str = "--set=task.throttle.probe=off";
 /// argument may give the share of the lot of service.
 const QUIET_PROJECT: &str = "format = \"t3dd.settings.v1\"\n[values]\n\"frame.service.budget_fraction\" = 1\n\"module.install_budget_fraction\" = 1.0\n";
 
-/// The settings of the tests that count waits, which put out the wakes that do not come from a
-/// call (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (b)): the reading of the pressure not armed; each
-/// channel the host, the conductor, the scheduler, the host of the modules and the settings
-/// write, named, at the level `warning`, so that no record written at rest wakes the loop; the
-/// host of the modules at the level `error`, since it warns of a unit past its share
-/// (`module.service_overran`), which the system makes long when it suspends the thread: these tests
-/// then see no other warning of that channel either; and the speed probe off, with it the measure of the ratio of the levels: their facts
-/// (`cpu.throttled`, `cpu.level_ratio`) come back by the pump of the scheduler whenever the
-/// probe or the measure ends — on a loaded machine, seconds after the start, inside the window
-/// of a call —, and wake the conductor for a lot of facts the call never asked.
+/// The settings of the tests that count waits, which put out the wakes that do not come from a call
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
+/// amendment 35 point 5 (b)): the reading of the pressure not armed; each channel the host, the
+/// conductor, the scheduler, the host of the modules and the settings write, named, at the level
+/// `warning`, so that no record written at rest wakes the loop; the host of the modules at the
+/// level `error`, since it warns of a unit past its share (`module.service_overran`), which the
+/// system makes long when it suspends the thread: these tests then see no other warning of that
+/// channel either; and the speed probe off, with it the measure of the ratio of the levels: their
+/// facts (`cpu.throttled`, `cpu.level_ratio`) come back by the pump of the scheduler whenever the
+/// probe or the measure ends — on a loaded machine, seconds after the start, inside the window of a
+/// call —, and wake the conductor for a lot of facts the call never asked.
 const QUIET: [&str; 9] = [
     "--set=memory.pressure.poll_interval_ms=0",
     PROBE_OFF,
