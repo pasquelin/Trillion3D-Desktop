@@ -5,7 +5,7 @@
 use std::path::Path;
 
 #[cfg(feature = "signing")]
-use toml_edit::{Document, Item, Value};
+use toml_edit::{Document, Item, TableLike, Value};
 
 #[cfg(feature = "signing")]
 use crate::BuildError;
@@ -62,13 +62,11 @@ impl MathMode {
         let name = source.file_name().and_then(|name| name.to_str());
         let entries = document
             .get("recipe")
-            .and_then(Item::as_array_of_tables)
             .into_iter()
-            .flatten()
-            .filter_map(|recipe| recipe.get("entries").and_then(Item::as_array))
-            .flatten()
-            .filter_map(Value::as_inline_table)
-            .filter(|entry| entry.get("source").and_then(Value::as_str) == name);
+            .flat_map(tables)
+            .filter_map(|recipe| recipe.get("entries"))
+            .flat_map(tables)
+            .filter(|entry| entry.get("source").and_then(Item::as_str) == name);
         let mut asked = Self::Fast;
         for entry in entries {
             let Some(word) = entry.get("math") else {
@@ -84,4 +82,20 @@ impl MathMode {
         }
         Ok(asked)
     }
+}
+
+/// The tables of `item`, `[[item]]` or a list of tables in line, as the build reads both.
+#[cfg(feature = "signing")]
+fn tables(item: &Item) -> Vec<&dyn TableLike> {
+    if let Some(tables) = item.as_array_of_tables() {
+        return tables
+            .iter()
+            .map(|table| -> &dyn TableLike { table })
+            .collect();
+    }
+    let values = item.as_array().into_iter().flatten();
+    values
+        .filter_map(Value::as_inline_table)
+        .map(|table| -> &dyn TableLike { table })
+        .collect()
 }

@@ -1,5 +1,6 @@
 //! What a build is asked, and what it answers.
 
+use core::fmt;
 use core::num::NonZeroU32;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -238,6 +239,12 @@ pub struct JobFailure {
     pub job: String,
     /// What it refuses, with the file and the line when the compiler says them.
     pub error: BuildError,
+}
+
+impl fmt::Display for JobFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.job, self.error)
+    }
 }
 
 /// A sealed package.

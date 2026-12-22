@@ -28,6 +28,9 @@ struct Way {
     values: Vec<Vec<f32>>,
 }
 
+/// Fixed (math): the nanoseconds of a second.
+const NANOS_PER_SECOND: f64 = 1e9;
+
 /// The largest gap between two series of values: relative above one, as it is under one; `None`
 /// when a value is not a number, or when they are not as many.
 fn largest_gap(one: &[f32], other: &[f32]) -> Option<f32> {
@@ -45,8 +48,9 @@ fn way(card: &Card, place: &Place, route: MetalRoute) -> Result<Way, String> {
     let mut refused = Map::new();
     let mut pipelines = Vec::new();
     for case in fields::TIMED_CASES {
-        pipelines.push(match built(place, case, route)? {
-            Ok(package) => Some(card.pipeline(&package, case)?),
+        let made = built(place, case, route)?.and_then(|package| card.pipeline(&package, case));
+        pipelines.push(match made {
+            Ok(pipeline) => Some(pipeline),
             Err(why) => {
                 refused.insert(case.to_owned(), json!(why));
                 None
@@ -126,26 +130,30 @@ pub fn run(reader: &ParamsReader<'_>) -> Result<Value, String> {
             };
             let time = card.compute(pipeline, push, elements, dispatches)?;
             if round >= warmup {
-                way.times[case].push(time.as_secs_f64() * 1e9 / f64::from(dispatches));
+                way.times[case].push(time.as_secs_f64() * NANOS_PER_SECOND / f64::from(dispatches));
             }
         }
         // One group filled: what a submission costs whatever it computes.
         let time = card.compute(fill, [GROUP, 0, target.rank, 0, 0, 0], GROUP, 1)?;
         if round >= warmup {
-            empty.push(time.as_secs_f64() * 1e9);
+            empty.push(time.as_secs_f64() * NANOS_PER_SECOND);
         }
     }
 
+    // The values of a case are compared with those of the first way that computes it.
+    let compared = |case: usize| ways.iter().find(|way| way.pipelines[case].is_some());
     let mut written = Vec::new();
     for way in &ways {
         let mut times = Map::new();
         let mut gaps = Map::new();
         for (case, name) in fields::TIMED_CASES.into_iter().enumerate() {
-            if way.pipelines[case].is_some() {
+            if way.pipelines[case].is_some()
+                && let Some(first) = compared(case)
+            {
                 times.insert(name.to_owned(), json!(way.times[case]));
                 gaps.insert(
                     name.to_owned(),
-                    json!(largest_gap(&ways[0].values[case], &way.values[case])),
+                    json!(largest_gap(&first.values[case], &way.values[case])),
                 );
             }
         }

@@ -6,7 +6,7 @@
 //! folder a team shares is read after it, and never written.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -27,7 +27,8 @@ const ENGINE_FOLDER: &str = "engine";
 /// holds them all.
 const FOLDER_DIGITS: usize = 2;
 
-/// Fixed (structure): the file an entry is written in before it is put in its place.
+/// Fixed (structure): the file an entry, or a file of the engine, is written in before it is put in
+/// its place.
 const FRESH_FILE: &str = "entry";
 
 /// Fixed (structure): the age past which a folder of work belongs to no job: a day, when the
@@ -130,15 +131,19 @@ impl JobCache {
     /// `shader_build.cache_failed`.
     pub(crate) fn put(&self, key: ContentHash, files: &[Vec<u8>]) -> Result<(), BuildError> {
         let path = entry_path(&self.dir, key);
+        self.publish(&path, &encode(files), "write the entry")
+    }
+
+    /// Puts `bytes` at `path` whole, by one renaming; a refusal says `action`.
+    fn publish(&self, path: &Path, bytes: &[u8], action: &str) -> Result<(), BuildError> {
         let folder = path.parent().unwrap_or(&self.dir);
         fs::create_dir_all(folder).map_err(failed("make the folder", folder))?;
         let work = self.work_folder()?;
         let fresh = work.join(FRESH_FILE);
-        let written = fs::File::create_new(&fresh)
-            .and_then(|mut file| file.write_all(&encode(files)))
-            .and_then(|()| fs::rename(&fresh, &path))
-            .map_err(failed("write the entry", &path));
-        // Empty once the entry is in its place; one that stays is swept by the trimming.
+        let written = fs::write(&fresh, bytes)
+            .and_then(|()| fs::rename(&fresh, path))
+            .map_err(failed(action, path));
+        // Empty once the file is in its place; one that stays is swept by the trimming.
         let _removed = fs::remove_dir_all(&work).is_ok();
         written
     }
@@ -179,14 +184,8 @@ impl JobCache {
         if fs::read_to_string(&path).is_ok_and(|held| held == text) {
             return Ok(folder);
         }
-        fs::create_dir_all(&folder).map_err(failed("make the folder", &folder))?;
-        let work = self.work_folder()?;
-        let fresh = work.join(FRESH_FILE);
-        let written = fs::write(&fresh, text)
-            .and_then(|()| fs::rename(&fresh, &path))
-            .map_err(failed("write", &path));
-        let _removed = fs::remove_dir_all(&work).is_ok();
-        written.map(|()| folder)
+        self.publish(&path, text.as_bytes(), "write")?;
+        Ok(folder)
     }
 
     /// Each entry of the own folder: when it was last used, its bytes, its path.

@@ -114,7 +114,7 @@ pub(super) struct Blocked {
     pub(super) why: String,
 }
 
-/// The APIs a build of this repository gives.
+/// Fixed (structure): the APIs a build of this repository gives.
 const APIS: [PackageApi; 3] = [
     PackageApi::Metal,
     PackageApi::Vulkan,
@@ -297,7 +297,12 @@ impl Serving {
             apis,
             profile,
             first: Vec::new(),
-            last_axes: self.last_axes(),
+            // Only the report of the packages says what an axis adds.
+            last_axes: if goal == BuildGoal::Packages {
+                self.last_axes()
+            } else {
+                BTreeMap::new()
+            },
             goal,
             options,
         }

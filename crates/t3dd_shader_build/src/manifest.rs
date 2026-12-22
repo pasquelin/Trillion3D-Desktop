@@ -129,6 +129,13 @@ pub struct RecipeSource {
     pub line: u32,
 }
 
+impl RecipeSource {
+    /// Whether one of its entry points is in the source `source`.
+    pub(crate) fn takes(&self, source: &str) -> bool {
+        self.entries.iter().any(|entry| entry.source == source)
+    }
+}
+
 /// A manifest read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -218,6 +225,21 @@ impl Manifest {
         self.shown
             .rsplit_once('/')
             .map_or(SHADERS_FOLDER, |(folder, _)| folder)
+    }
+
+    /// What its source `source` is said by: with its folder of shaders.
+    pub(crate) fn shown_source(&self, source: &str) -> String {
+        format!("{}/{source}", self.shown_folder())
+    }
+
+    /// The sources it names, those of its structures then those of its entry points: one is given
+    /// as many times as it is named.
+    pub(crate) fn sources(&self) -> impl Iterator<Item = &str> {
+        let entries = self.recipes.iter().flat_map(|recipe| &recipe.entries);
+        self.structures
+            .iter()
+            .map(|structure| structure.source.as_str())
+            .chain(entries.map(|entry| entry.source.as_str()))
     }
 
     /// The structure `name`.
@@ -482,9 +504,11 @@ fn read_source(row: &Row<'_>, key: &str) -> Result<String, BuildError> {
     let inside = Path::new(&source)
         .components()
         .all(|part| matches!(part, std::path::Component::Normal(_)));
-    if !inside || source.contains('\\') {
+    // A name that starts as an option would be one for the compiler.
+    if !inside || source.contains('\\') || source.starts_with('-') {
         return Err(row.refuse(format!(
-            "`{source}` is not a path inside the folder of the shaders, its parts separated by `/`"
+            "`{source}` is not a path inside the folder of the shaders, its parts separated by `/`, the \
+             first without a `-` before it"
         )));
     }
     Ok(source)
@@ -717,7 +741,7 @@ fn read_axis(row: &Row<'_>) -> Result<AxisDecl, BuildError> {
         return Err(row.refuse(format!("the axis `{name}` is the one the build adds")));
     }
     let values = row.whole("values", 0_u32)?;
-    if values < 2 {
+    if values < crate::variants::LEAST_VALUES {
         return Err(row.refuse(format!("the axis `{name}` has two values at least")));
     }
     let changes_interface = row.flag("changes_interface")?;

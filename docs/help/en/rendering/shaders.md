@@ -195,13 +195,8 @@ targets = { colors = ["bgra8_unorm"] }
 reorder them; `precise` keeps each operation as it is written.
 
 A source declares its block of pushed data, then includes the module of the engine, which holds every
-binding: a source never writes one.
-
-```hlsl
-struct CoverPush { uint texture; uint sampler; uint2 size; };
-#define T3DD_PUSH_BLOCK CoverPush
-#include "t3dd_binding.slang"
-```
+binding: a source never writes one. It writes the structure of its block (its indices, then its
+sizes), defines `T3DD_PUSH_BLOCK` as the name of that structure, then includes `t3dd_binding.slang`.
 
 The module gives `push`, `read_element`, `write_element`, `sample_texture`, `read_texel`,
 `read_uint_texel` (integers), `read_depth_texel` (a depth target), `write_texel` (from a
@@ -231,7 +226,7 @@ Events: `shader_build.finished`, `shader_build.failed`, `shader_build.job_timed_
 | `shader_build.job.deadline_ms` | 120,000 | how long a compiler may last before it is stopped with all it launched |
 | `shader_build.max_processes` | empty: the cores allowed | the compilers at once |
 | `shader_build.tools.slangc`, `spirv_cross`, `spirv_val`, `metal` | empty: looked for in the path of the system | the compilers |
-| `shader_build.slang_version` | `2026.24` | the version of `slangc` taken; another is refused |
+| `shader_build.slang_version` | `2026.24` | the version of `slangc` taken; another is refused (it comes from the releases of `shader-slang/slang`, under Apache-2.0 with the LLVM exception, and is never part of a game) |
 | `shader_build.key.release_seed` | empty | the file of the seed of the key of delivery |
 
 A refusal names its source, and its line when the compiler says it. Its code starts with
