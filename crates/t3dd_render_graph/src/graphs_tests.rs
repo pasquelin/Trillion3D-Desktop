@@ -4032,18 +4032,31 @@ fn an_imported_buffer_no_shader_touches_has_no_view_on_metal() {
     on_metal(only_the_imported_buffers_of_the_shaders_have_a_view);
 }
 
+/// A target of `device` that no shader touches, not even as it leaves, and a builder of a
+/// contribution that imports it.
+#[track_caller]
+fn drawn_import(device: &GpuDevice) -> (TextureId, PassSetBuilder, DeclaredTexture) {
+    let texture = made_for(device, TextureUsage::RENDER_TARGET);
+    let imported = ImportedTexture::Fixed {
+        texture,
+        version: VersionCell::new(),
+    };
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(name_key("import"), imported, Use::Undefined, Use::Color);
+    (texture, builder, out)
+}
+
 /// An import destroyed, which no shader touches, refuses the form as a view of it would, the
 /// output left without a form that names it. Fault seen failing: an import without a view never
 /// asked whether it is there.
 #[test]
 fn an_import_gone_is_refused_without_a_view() {
     let mut opened = Opened::sized(PLACES, WINDOW);
-    let window = Window::on(&opened.device);
-    let (mut builder, out) = window.builder();
+    let (texture, mut builder, out) = drawn_import(&opened.device);
     clear_pass(&mut builder, "clear", out, Clear::of(&opened.log));
     let destroyed = opened
         .device
-        .destroy(t3dd_gpu::DeviceObject::Texture(window.texture));
+        .destroy(t3dd_gpu::DeviceObject::Texture(texture));
     assert!(destroyed.is_ok());
     let id = opened.id;
     let named = first_use_named_by(&mut opened, id, declared(builder));
@@ -4065,12 +4078,7 @@ fn an_import_gone_is_refused_without_a_view() {
 #[test]
 fn an_import_asks_nothing_for_a_culled_pass() {
     let mut opened = Opened::sized(PLACES, WINDOW);
-    let imported = ImportedTexture::Fixed {
-        texture: made_for(&opened.device, TextureUsage::RENDER_TARGET),
-        version: VersionCell::new(),
-    };
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(name_key("import"), imported, Use::Undefined, Use::Color);
+    let (_, mut builder, out) = drawn_import(&opened.device);
     clear_pass(&mut builder, "clear", out, Clear::of(&opened.log));
     let unread = builder.texture(name_key("unread"), &whole(TextureFormat::Rgba8Unorm));
     let mut left_out = builder.pass(name_key("left_out"));
