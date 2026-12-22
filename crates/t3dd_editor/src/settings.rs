@@ -870,7 +870,7 @@ pub(crate) struct NavigationSettings {
     /// starts no gesture of the camera); never Control nor Command, which never take the flight.
     #[reflect(editor(title = "Key of the boost", category = "view"))]
     #[setting(default = BoostKey::Shift, machine = none,
-              origin = "trillion3d: the web editor holds Shift (shared/domain/shortcut.ts, commit 7a9fe9d0); here Shift or Option, as the design of the editor offers (editeur.md §9)",
+              origin = "trillion3d: the web editor holds Shift (shared/domain/shortcut.ts, commit 7a9fe9d0); here Shift or Option, as the design of the editor offers (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/014-editeur-gestes-commandes-et-menus.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) boost_key: BoostKey,
 
@@ -1032,28 +1032,28 @@ pub(crate) struct FullScreenSettings {
     /// header under it with the three buttons of the window on its line.
     #[reflect(editor(title = "Hold the head", category = "general"))]
     #[setting(default = true, machine = none,
-              origin = "reasoning: the ask of the maintainer (presentation.md 16.7)",
+              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) hold_head: bool,
 
     /// The band of the menu bar kept free where the system leaves none.
     #[reflect(editor(title = "Keep the band of the menu bar", category = "general"))]
     #[setting(default = true, machine = none,
-              origin = "reasoning: the ask of the maintainer (presentation.md 16.7)",
+              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) reserve_menu_band: bool,
 
     /// Close and zoom show their signs while the pointer is over the three buttons.
     #[reflect(editor(title = "Signs of the buttons", category = "general"))]
     #[setting(default = true, machine = none,
-              origin = "reasoning: the ask of the maintainer (presentation.md 16.7)",
+              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) hover_signs: bool,
 
     /// What the band is painted with: `black` or `header`.
     #[reflect(editor(title = "Fill of the band", category = "general"))]
     #[setting(default = BandFillChoice::Black, machine = none,
-              origin = "reasoning: the ask of the maintainer (presentation.md 16.7)",
+              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 7)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) band_fill: BandFillChoice,
 
@@ -1061,7 +1061,7 @@ pub(crate) struct FullScreenSettings {
     /// in milliseconds; past it, the exit is sent again.
     #[reflect(range(100..=5000), unit = "ms", editor(title = "Wait of an exit", category = "general"))]
     #[setting(default = 500, machine = none,
-              origin = "to_measure: a wide margin over the time the style of the window takes to lose the full screen, for a slower machine (presentation.md 16.17 (d)); the benches of the editor, step 1",
+              origin = "to_measure: a wide margin over the time the style of the window takes to lose the full screen, for a slower machine (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 17 (d)); the benches of the editor, step 1",
               scope = global, sources = "user, session", writer = player)]
     pub(crate) exit_answer_wait_ms: u64,
 
@@ -1069,7 +1069,7 @@ pub(crate) struct FullScreenSettings {
     /// milliseconds; 0, never.
     #[reflect(range(0..=10_000), unit = "ms", editor(title = "Span of the resends of an exit", category = "general"))]
     #[setting(default = 2000, machine = none,
-              origin = "reasoning: four resends at the default wait (presentation.md 16.17 (n))",
+              origin = "reasoning: four resends at the default wait (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 17 (n))",
               scope = global, sources = "user, session", writer = player)]
     pub(crate) exit_resend_span_ms: u64,
 }
@@ -1091,7 +1091,7 @@ pub(crate) struct SystemButtonsSettings {
     /// one going up, one coming down (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.6).
     #[reflect(range(0..=16), unit = "count(calls)", editor(title = "Calls of the pointer at the top", category = "general"))]
     #[setting(default = 2, machine = none,
-              origin = "reasoning: the rule of presentation.md 16.6, one call going up, one coming down",
+              origin = "reasoning: the rule of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 6, one call going up, one coming down",
               scope = global, sources = "user, session", writer = player)]
     pub(crate) pointer_recalls: u8,
 

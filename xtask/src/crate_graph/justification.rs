@@ -80,29 +80,29 @@ mod tests {
     fn finds_a_section_by_its_number_or_its_whole_heading() -> Result<()> {
         let directory = TemporaryDirectory::create("sections");
         directory.write(
-            "docs/design/sky.md",
+            "docs/specs/sky.md",
             "# Design\n\n## 3. Architecture\n\n### 3.6 Les modules d'un projet\n\ntext #3.7\n\n\
              ```toml\n# 3.8 a comment\n```\n",
         );
-        let absolute = format!("{}/docs/design/sky.md#3.6", directory.path().display());
+        let absolute = format!("{}/docs/specs/sky.md#3.6", directory.path().display());
         let mut sections = Sections::new(directory.path());
         for found in [
-            "docs/design/sky.md#3.6",
-            "docs/design/sky.md#3.6 Les modules d'un projet",
-            "docs/design/sky.md#3.",
-            "docs/design/sky.md#Design",
+            "docs/specs/sky.md#3.6",
+            "docs/specs/sky.md#3.6 Les modules d'un projet",
+            "docs/specs/sky.md#3.",
+            "docs/specs/sky.md#Design",
         ] {
             assert!(sections.exists(found), "{found}");
         }
         for missing in [
-            "docs/design/sky.md#3.7",
-            "docs/design/sky.md#3",
-            "docs/design/sky.md#",
-            "docs/design/sky.md",
-            "docs/design/sea.md#3.6",
+            "docs/specs/sky.md#3.7",
+            "docs/specs/sky.md#3",
+            "docs/specs/sky.md#",
+            "docs/specs/sky.md",
+            "docs/specs/sea.md#3.6",
             "#3.6",
-            "docs/design/sky.md#3.8",
-            "docs/../docs/design/sky.md#3.6",
+            "docs/specs/sky.md#3.8",
+            "docs/../docs/specs/sky.md#3.6",
             absolute.as_str(),
         ] {
             assert!(!sections.exists(missing), "{missing}");

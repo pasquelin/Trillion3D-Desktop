@@ -95,7 +95,7 @@ pub(crate) fn fixed_window(
 }
 
 /// The settings of the tests.
-fn settings() -> GraphSettings {
+pub(crate) fn settings() -> GraphSettings {
     GraphSettings {
         order: OrderMode::Memory,
         alias: true,
@@ -1031,6 +1031,8 @@ fn the_objects_of_a_form_stay_until_the_new_one_draws() {
         panic!("a graph of the new form");
     };
     assert_eq!(opened.facts().trial, TrialState::Waiting);
+    let in_force = |opened: &Opened| opened.graphs.form_in_force(id);
+    assert_eq!(in_force(&opened), Some(first.number()));
     // Taken, not exchanged: the old graph still draws.
     run_once(&mut me, slot);
     assert_eq!(opened.outcome().last().lost, None, "the old graph passes");
@@ -1039,6 +1041,8 @@ fn the_objects_of_a_form_stay_until_the_new_one_draws() {
     install_at(&opened.scheduler, slot, graph);
     assert_eq!(opened.graphs.graph_in_force(id), Ok(()));
     assert_eq!(opened.facts().trial, TrialState::OnTrial);
+    // Fault that turns it red: the newest form said, whether or not its graph draws.
+    assert_eq!(in_force(&opened), Some(opened.image().number()));
     assert!(
         alive(&opened.device, scene),
         "kept while the new form is tried"
@@ -3341,9 +3345,10 @@ fn four_forms_at_most_for_one_window() {
 }
 
 /// `an_arena_of_a_dead_device_is_never_used_again`: a device opened again under the number of one
-/// that ended has an arena of its own: its first form makes its heaps, on it, and draws. Fault
-/// seen failing: the arena found by the number alone, its heaps those of a card gone, its gate
-/// closed.
+/// that ended has an arena of its own: its first form makes its heaps, on it, and draws; that of
+/// the first is forgotten once it ends. The first is held past the opening of the second, as by a
+/// work that finishes: its arena is there to be found. Fault seen failing: the arena found by the
+/// number alone, its heaps those of the other card.
 #[test]
 fn an_arena_of_a_dead_device_is_never_used_again() {
     /// Fixed (test): the number the module `gpu` gives its device at each opening.
@@ -3363,13 +3368,16 @@ fn an_arena_of_a_dead_device_is_never_used_again() {
     );
     let set = contribution(&device, &opened.log, 1_000);
     assert!(opened.graphs.close_output(opened.id).is_ok());
-    // The first device ends: its last reference goes.
-    drop(core::mem::replace(&mut opened.device, Arc::clone(&device)));
+    let first = core::mem::replace(&mut opened.device, Arc::clone(&device));
     opened.deposit_set(id, set);
     opened.compiler = scheduler.graph_compiler();
     let report = opened.serve(1);
     assert_eq!((report.compiled, report.arenas), (1, 1), "heaps of its own");
     assert_eq!(live_heaps(&device), 1);
+    assert_eq!(opened.graphs.device_memory().count(), 2, "one per device");
+    // The first device ends: its last reference goes.
+    drop(first);
+    let _ = opened.serve(1);
     assert_eq!(
         opened.graphs.device_memory().count(),
         1,
@@ -3452,6 +3460,60 @@ fn the_owner_is_asked_when_there_is_something_for_it() {
     opened.deposit_set(id, window.refused_clear(&opened.log, "bad"));
     assert_eq!(opened.serve(3).failed, 1);
     assert!(owner.asked(), "a compilation refused");
+}
+
+/// A first compilation that ends without a form, interrupted or refused for good by the scheduler,
+/// is said: the output shows why, its owner is asked and an event leaves; a contribution deposited
+/// again compiles and clears it. Fault that turns it red: the end only counted (the owner waits
+/// for ever for a graph no one makes).
+#[test]
+fn a_compilation_without_a_form_is_said_to_the_owner() {
+    let (scheduler, device) = reference();
+    let owner = Owner::on(&scheduler);
+    let mut opened =
+        Opened::around_device((scheduler, device), graphs(PLACES), |graphs, on, log| {
+            let desc = OutputDesc {
+                owner: owner.service.clone(),
+                ..output_desc(on.0, on.1, "window", WINDOW)
+            };
+            open_desc(graphs, desc, hooks(log))
+        });
+    let error = crate::RenderGraphError::Refused {
+        code: crate::codes::COMPILE_INTERRUPTED,
+    };
+    let mut poster = FakePoster::default();
+    let ticket = opened.deposit_and_post(&mut poster);
+    let _ = (owner.asked(), opened.graphs.take_said().count());
+    opened.interrupt(&mut poster, ticket, 0);
+    assert!(owner.asked(), "its owner asked");
+    assert_eq!(opened.graphs.failure(opened.id), Some(error));
+    let said: Vec<_> = opened.graphs.take_said().collect();
+    assert_eq!(
+        said,
+        [crate::graphs::Said::Refused {
+            output: opened.id,
+            error
+        }]
+    );
+    opened.deposit(500);
+    assert_eq!(opened.serve(1).compiled, 1);
+    assert_eq!(opened.graphs.failure(opened.id), None);
+}
+
+/// Another extent asks the point of service of the module, the same one does not. Fault that turns
+/// it red: the word alone written (a window made larger draws its scene at the size before until
+/// something else asks the module).
+#[test]
+fn another_extent_asks_the_service_of_the_module() {
+    let mut opened = Opened::new(PLACES);
+    let module = Owner::on(&opened.scheduler);
+    opened.graphs.set_service(module.service.clone());
+    let _ = module.asked();
+    let extent = opened.extent();
+    extent.write(extent.read());
+    assert!(!module.asked(), "the same");
+    extent.write(extent.read().map(|side| side * 2));
+    assert!(module.asked(), "another");
 }
 
 /// A graph refused for good by the conductor lets its form go: the one in force stays, its words

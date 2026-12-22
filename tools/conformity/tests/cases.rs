@@ -273,14 +273,18 @@ fn a_refusal_of_rust_says_its_line() -> Result<(), String> {
 }
 
 /// The refusals of the gate say their lines: a crate of P0 outside the list and a crate listed
-/// twice, the line of their row (for a crate listed twice, the second); a manifest that says
-/// another work package, the line of its key (review of LT4, F2).
+/// twice, the line of their row (for a crate listed twice, the second); a design that does not
+/// exist, the line of the first row that names it; a manifest that says another work package,
+/// the line of its key (review of LT4, F2). A row without a design names none.
 #[test]
 fn the_refusals_of_the_gate_say_their_lines() -> Result<(), String> {
     let table = "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
                  t3dd_a\tP0\t1\t-\tlib\tA.\n\
                  t3dd_b\tP1\t1\tplans/b.md\tlib\tB.\n\
-                 t3dd_b\tP1\t1\tplans/b.md\tlib\tB.\n";
+                 t3dd_b\tP1\t1\tplans/b.md\tlib\tB.\n\
+                 t3dd_c\tP1\t1\tplans/absent.md\tlib\tC.\n\
+                 t3dd_d\tP1\t1\tplans/absent.md\tlib\tD.\n\
+                 t3dd_e\tP1\t1\t\tlib\tE.\n";
     let manifest = "[package]\nname = \"t3dd_b\"\n\n[package.metadata.t3dd]\n\
                     chantier = \"P2\"\ndesign = \"plans/b.md\"\n\n[lints]\nworkspace = true\n";
     let mut found = errors_of(
@@ -288,6 +292,7 @@ fn the_refusals_of_the_gate_say_their_lines() -> Result<(), String> {
         &[
             ("tools/crates.tsv", table),
             ("crates/t3dd_b/Cargo.toml", manifest),
+            ("plans/b.md", "# B\n"),
         ],
         Section::Gate,
     )?;
@@ -302,6 +307,7 @@ fn the_refusals_of_the_gate_say_their_lines() -> Result<(), String> {
                 5
             ),
             ("p0-not-exempt", "tools/crates.tsv".to_owned(), 2),
+            ("table-design-missing", "tools/crates.tsv".to_owned(), 5),
         ]
     );
     Ok(())

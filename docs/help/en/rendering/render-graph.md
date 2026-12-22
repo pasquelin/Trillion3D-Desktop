@@ -94,8 +94,10 @@ An image block is a small block of data of one image, the camera for one, declar
 
 A pass that reads a block is recorded at each image: its tape is not kept. When no shader can read the
 upload ring yet, just after the opening of the device, the image is lost, and the next one goes. When
-the card refuses the block of one pass, `ctx.image_block` gives nothing, and the pass is skipped with its
-group and counted, whatever its code gives back.
+the blocks of an image are larger than a region of the ring, the images are lost until the ring grew,
+which takes a few service points; so it is when a pass gives back the refusal of an upload too large.
+When the card refuses the block of one pass, `ctx.image_block` gives nothing, and the pass is skipped
+with its group and counted, whatever its code gives back.
 
 ### The nodes of the owner of an output
 
@@ -189,6 +191,13 @@ leaves. The graph before it keeps its memory until then.
   of the output.
 - A frame lost for a passing reason (the card had no room for it, an image replaced during the
   frame) does not count.
+- A command the card skips because it was recorded wrong counts as a fault of its pass. One on a
+  resource not resident yet does not count, and proves nothing.
+- A new graph that names a destroyed object, frame after frame, is given up too, one frame later. An
+  image its owner replaces while a window is dragged does not count.
+- A compilation that ends without a graph (`module.background.cancel`, an interruption) leaves the
+  graph in place and is said by `render_graph.compile_failed`, code
+  `render_graph.compile_interrupted`; an output without a graph fails.
 - A frame the card did not run whole (an image or a buffer destroyed after the frame was recorded)
   neither proves the new graph nor counts against it. The window shows it without the skipped
   commands, and the next frame records everything again.
@@ -204,7 +213,8 @@ The owner of the output drives the exchange: `take_ready_graph` gives it the new
 and `graph_before` asks for the graph before: it gives that graph, or says that there is none
 (`NoFormBefore`: the output fails), that the new graph was rejected already (`AlreadyRejected`), or
 that the number is not the one of the graph on trial (`NotOnTrial`). `outcome_handle` gives how the last frame ended and
-`gives_up` whether to go back.
+`gives_up` and
+`names_gone_objects` whether to go back; `loss_code` says why, by the most precise code known.
 
 ## During a loading
 
