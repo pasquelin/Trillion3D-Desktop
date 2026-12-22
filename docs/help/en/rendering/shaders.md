@@ -152,6 +152,93 @@ full table of the pipelines of the layer). Each is said at a point of service of
   writing is refused before it is read. The name of a recipe is one word, without a blank, and
   appears once in a package.
 
+## Building the shaders
+
+`t3dd_shader_build` compiles the shaders of the engine and of a project, written in Slang, into one
+sealed package per API. It is a part of the tools: no game holds it. The compilers run as separate
+processes, off any image, and no thread waits for them.
+
+- **A manifest beside the sources.** `shaders/manifest.toml`, at the root of a project or in the
+  folder of a crate, declares its recipes and the structures it shares with Rust. A key it does not
+  know is refused, so that a word misspelt never goes unseen.
+- **Nothing is compiled twice.** The result of each job is kept under a key made of the text of the
+  source and of all it includes, the compilers, their versions and their options.
+- **Rust and the shader read one structure.** `shader_build.bindings.generate` writes the Rust text
+  of the shared structures, `src/shaders/generated.rs`. `shader_build.check` fails when that text no
+  longer follows its sources.
+- **What costs is said.** An axis tells how many programs and pipelines it adds, and a recipe past
+  its budget fails the build.
+- **Sealed by a key.** A package of the profile `dev` is sealed by the key of the machine, made once
+  by `shader_build.key.create`; a package of the profile `release`, by the key of delivery.
+
+```toml
+[[structure]]
+name = "CoverPush"
+source = "cover.slang"
+push = true                     # the block of pushed data of a recipe
+indices = ["texture"]           # its fields that are indices of resources
+samplers = ["sampler"]          # its fields that are indices of samplers
+
+[[recipe]]
+name = "screen.cover"
+sort = "render"                 # render, mesh, compute or tile
+push = "CoverPush"
+entries = [
+    { stage = "vertex", source = "cover.slang", name = "cover" },
+    { stage = "fragment", source = "cover.slang", name = "paint", math = "precise" },
+]
+axes = [{ name = "profile", values = 4 }]
+targets = { colors = ["bgra8_unorm"] }
+```
+
+`math` says how an entry point reckons its real numbers: `fast`, the default, lets the compiler
+reorder them; `precise` keeps each operation as it is written.
+
+A source declares its block of pushed data, then includes the module of the engine, which holds every
+binding: a source never writes one. It writes the structure of its block (its indices, then its
+sizes), defines `T3DD_PUSH_BLOCK` as the name of that structure, then includes `t3dd_binding.slang`.
+
+The module gives `push`, `read_element`, `write_element`, `sample_texture`, `read_texel`,
+`read_uint_texel` (integers), `read_depth_texel` (a depth target), `write_texel` (from a
+computation) and `texture_size`; each takes the index of its resource.
+
+| Command | What it does |
+|---------|--------------|
+| `shader_build.run` | writes the packages, `target/t3dd-shaders/<profile>/<api>.t3dshaders`; `sources` are compiled first, `apis` empty takes each API whose compilers are here and says why the others are left (`blocked`), `profile` is `dev` or `release` |
+| `shader_build.check` | compiles and validates everything as for a delivery, compares the generated texts, and writes no package |
+| `shader_build.cancel` | stops the build and every compiler it launched |
+| `shader_build.status` | the compilers found, their versions and what is wrong with them, the APIs blocked, the cache, the build that runs |
+| `shader_build.source.list`, `shader_build.variants.list` | the sources; the recipes, their variants and what each axis costs |
+| `shader_build.bindings.generate` | writes the Rust text of the shared structures and of the recipes |
+| `shader_build.artifact.export` | writes the programs of one variant, one file per entry point; `values` are written `axis=value` |
+| `shader_build.job_cache.status`, `shader_build.job_cache.trim`, `shader_build.job_cache.clear` | the results kept: their bytes, brought back under their limit, forgotten |
+| `shader_build.key.create` | makes the key of the machine, once (a tool that signs only) |
+
+Events: `shader_build.finished`, `shader_build.failed`, `shader_build.job_timed_out`.
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `shader_build.language.default`, `shader_build.language.per_source` | `slang`, empty | the language of the sources, and of one source |
+| `shader_build.budget.programs_per_source`, `shader_build.budget.pipelines_per_recipe` | 256, 64 | the most programs and pipelines |
+| `shader_build.compile.optimization`, `shader_build.compile.debug_info` | empty: none and with in `dev`, speed and without in `release` | the level of the programs, and what a debugger reads |
+| `shader_build.job_cache.dir`, `shader_build.job_cache.shared_dir` | empty: the folder of caches of the person; none | where the results are kept; a folder read and never written |
+| `shader_build.job_cache.max_bytes` | empty: four times the last packages, from 16 MiB to 256 GiB | the most bytes kept |
+| `shader_build.job.deadline_ms` | 120,000 | how long a compiler may last before it is stopped with all it launched |
+| `shader_build.max_processes` | empty: the cores allowed | the compilers at once |
+| `shader_build.tools.slangc`, `spirv_cross`, `spirv_val`, `metal` | empty: looked for in the path of the system | the compilers |
+| `shader_build.slang_version` | `2026.24` | the version of `slangc` taken; another is refused (it comes from the releases of `shader-slang/slang`, under Apache-2.0 with the LLVM exception, and is never part of a game) |
+| `shader_build.key.release_seed` | empty | the file of the seed of the key of delivery |
+
+A refusal names its source, and its line when the compiler says it. Its code starts with
+`shader_build.`: `manifest_invalid`, `source_missing`, `budget_exceeded`, `push_block_shape`,
+`structure_shape`, `binding_outside_convention`, `unknown_capability`, `compile_failed`,
+`job_timed_out`, `tool_missing`, `api_blocked`, `language_blocked`, `release_key_missing`,
+`key_unreadable`, `signing_absent`, `already_running`, `cancelled`, `unknown_variant`, `file_exists`,
+`check_failed`, `cache_failed`, `not_serving`.
+
+Limits: Metal is built on a Mac only; Vulkan asks `spirv-val`; Direct3D 12 waits for its compiler.
+The capability `Int16` of SPIR-V is refused until a path of the engine names it.
+
 ## For the developers of the engine
 
 `crates/t3dd_shader_package/` (the format, its checked reading); `crates/t3dd_shader/src/`
@@ -169,3 +256,9 @@ published `table` and `variant_table` of a device), `VariantTable` (`get`, `fill
 An `OwnerKey` is made with `OwnerKey::new(head, number)`. The head names the module that owns the
 pipelines, and `t3dd_gpu::OwnerHead` is the one table of the heads: a new module that owns pipelines
 adds its line there. Two lines of the same value do not compile.
+
+`crates/t3dd_shader_build/`: `shaders/t3dd_binding.slang` (the bindings), `src/manifest.rs`,
+`src/job.rs` (`BuildJob`, moved by `advance` after a wake), `src/metal_chain.rs` (the ways to Metal,
+the only file that knows them), `src/spirv.rs`, `src/bindings.rs`, `src/signing/` (the option
+`signing`, never taken by the editor), `src/commands/`. The bench `bench/shaders-chaines-metal`
+chooses the way to Metal.

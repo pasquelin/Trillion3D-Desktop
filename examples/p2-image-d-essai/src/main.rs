@@ -411,12 +411,26 @@ enum Then {
     /// or every sender is gone: the main thread's once the window is done, or the module's as it
     /// stops. The sender of the module is taken out by the module before the order goes to its
     /// thread, which keeps none: the end of the main thread alone closes the way.
+    #[cfg_attr(
+        not(any(test, target_os = "macos")),
+        expect(
+            dead_code,
+            reason = "only a window lends the test pattern, under macOS alone"
+        )
+    )]
     Lend(Receiver<()>, Option<Sender<()>>),
 }
 
 /// What the module of the example says to the program.
 enum Told {
     /// The test pattern drawn and lent: the device it is on, and its texture.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            dead_code,
+            reason = "only a window lends the test pattern, under macOS alone"
+        )
+    )]
     Drawn(Weak<GpuDevice>, TextureId),
     /// The answer of `gpu.texture.export`, written in JSON, and whether it is done.
     Exported(String, bool),
@@ -426,6 +440,13 @@ enum Told {
     Over(Weak<GpuDevice>),
     /// The registry of the engine, given once the module is prepared when it is to lend the
     /// test pattern: the main thread asks the stop through it when nothing is lent in time.
+    #[cfg_attr(
+        not(any(test, target_os = "macos")),
+        expect(
+            dead_code,
+            reason = "only a window lends the test pattern, under macOS alone"
+        )
+    )]
     Commands(Arc<Registry>),
 }
 

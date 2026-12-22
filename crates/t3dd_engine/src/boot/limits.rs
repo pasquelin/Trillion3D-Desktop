@@ -5,6 +5,7 @@
 
 use t3dd_alloc::{FactOrigin, MachineMemoryFacts, PressurePoll, PressureWatcher};
 use t3dd_settings::fact_names::{CPU_QUOTA, MEMORY_ALLOWED_BYTES};
+use t3dd_settings::{FactSet, FactValue};
 use t3dd_topology::{CpuTopology, TopologyFact};
 
 /// Says each limit not known at the start of the host: a warning when its reading failed; an
@@ -71,6 +72,9 @@ pub(crate) struct MemoryWatcher {
     pub(crate) watcher: PressureWatcher,
     /// Why the last reading did not know the limit; `None`: it did.
     unknown: Option<&'static str>,
+    /// The allowed memory given at the launch (`--fact`, `setting.facts_override`): it wins over
+    /// every reading, those of the run included.
+    given_allowed: Option<u64>,
 }
 
 impl MemoryWatcher {
@@ -79,13 +83,27 @@ impl MemoryWatcher {
         Self {
             watcher,
             unknown: cause_of(memory.how_read.allowed),
+            given_allowed: None,
         }
+    }
+
+    /// Keeps the allowed memory `given` at the launch, when the facts given hold it.
+    pub(super) fn keeping_given(mut self, given: &FactSet) -> Self {
+        self.given_allowed = match given.get(MEMORY_ALLOWED_BYTES) {
+            FactValue::Unsigned(bytes) => Some(*bytes),
+            _ => None,
+        };
+        self
     }
 
     /// Reads the pressure and the allowed memory (`PressureWatcher::poll`).
     pub(crate) fn poll(&mut self, at_rest: bool) -> PressurePoll {
-        let poll = self.watcher.poll(at_rest);
+        let mut poll = self.watcher.poll(at_rest);
         self.follow(poll.allowed_origin);
+        if let Some(given) = self.given_allowed {
+            poll.allowed_bytes = given;
+            poll.allowed_changed = false;
+        }
         poll
     }
 
@@ -265,6 +283,31 @@ mod tests {
             say_quota(read_before, read);
             assert_eq!(said(before, QUOTA_CAUSE), count);
         }
+    }
+
+    /// The allowed memory given at the launch wins over the readings of the run: the machine that
+    /// runs the test never allows the one byte read at the start here, so each poll reads another
+    /// value. The fault: the first poll put the memory of the machine in place of the fact given.
+    #[test]
+    fn a_poll_keeps_the_allowed_memory_given_at_the_launch() {
+        const GIVEN: u64 = 64 * t3dd_base::GIB;
+        let memory = MachineMemoryFacts::given(16_384, 128, 1 << 34, 1);
+        let given = FactSet::new().with(MEMORY_ALLOWED_BYTES, FactValue::Unsigned(GIVEN));
+        let poll_with = |given: &FactSet| {
+            let watcher = PressureWatcher::new(
+                &values_for(&memory),
+                memory.total_bytes,
+                memory.allowed_bytes,
+            )
+            .unwrap_or_else(|refused| panic!("the defaults are taken: {refused}"));
+            MemoryWatcher::new(watcher, &memory)
+                .keeping_given(given)
+                .poll(false)
+        };
+        let read = poll_with(&FactSet::new());
+        assert!(read.allowed_changed, "{read:?}");
+        let kept = poll_with(&given);
+        assert_eq!((kept.allowed_changed, kept.allowed_bytes), (false, GIVEN));
     }
 
     /// The poll of a host says the limit its reading does not know: here the physical memory is

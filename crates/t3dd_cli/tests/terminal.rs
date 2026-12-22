@@ -337,6 +337,66 @@ fn the_bridge_of_mcp_serves_the_tools_commands() -> Outcome {
     Ok(())
 }
 
+/// The build of the shaders is served by the tool as its other commands are: the terminal lists the
+/// sources of the project the line names, the bridge of MCP calls the same command, and the manual
+/// of UTCP names it. Faults: its set left out of the program; the folder of the tool read instead
+/// of that of the project.
+#[test]
+fn the_build_of_the_shaders_is_served_on_the_three_surfaces() -> Outcome {
+    let folder = TestFolder::new("cli-terminal-shader-build");
+    let shaders = folder.path().join("project/shaders");
+    std::fs::create_dir_all(&shaders)?;
+    std::fs::write(shaders.join("fill.slang"), "// A source.\n")?;
+    std::fs::write(
+        shaders.join("manifest.toml"),
+        "[[structure]]\nname = \"Fill\"\nsource = \"fill.slang\"\n",
+    )?;
+    let words = ["shader_build", "source", "list", "--json"];
+    let output = t3dd(folder.path(), &words, b"")?;
+    assert_eq!(status(&output), Some(exit_status::DONE), "{output:?}");
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        envelope["result"]["sources"][0]["source"], "shaders/fill.slang",
+        "{envelope}"
+    );
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"command.call","arguments":{"name":"shader_build.source.list","args":{}}}}"#,
+        "\n"
+    );
+    let output = t3dd(folder.path(), &["mcp"], input.as_bytes())?;
+    let answered = String::from_utf8_lossy(&output.stdout);
+    let call = answered
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|message| message["id"] == 1)
+        .ok_or("no answer to the call")?;
+    let content = &call["result"]["structuredContent"];
+    assert!(content["status"].is_string(), "{call}");
+    assert_ne!(content["status"], "failed", "{call}");
+    let server = server(folder.path(), &[])?;
+    let (status, manual) = request(
+        &server.address,
+        &format!(
+            "GET /utcp HTTP/1.1\r\nAuthorization: Bearer {}",
+            server.token
+        ),
+        "",
+    )?;
+    assert!(status.contains("200"), "{status}");
+    let manual: Value = serde_json::from_str(&manual)?;
+    let named = manual["tools"].as_array().is_some_and(|tools| {
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "shader_build.source.list")
+    });
+    assert!(named, "the manual names the command");
+    Ok(())
+}
+
 /// Every command of the catalogue of the tool is a subcommand of the terminal, under its domain
 /// (§3.12.1); the other way, every subcommand a command of the catalogue or a word of the terminal,
 /// is checked inside the crate on the three compositions (`parity_terminal`).
