@@ -165,7 +165,7 @@ const CODES: Rate = Rate::whole(25);
 const STEPS: Rate = Rate::whole(120);
 
 /// Fixed (test): the image of the time code the call is dated by.
-const CODE_IMAGE: u8 = 5;
+const CODE_IMAGE: u16 = 5;
 
 /// A source of time codes that starts with the track, `CODES` images a second.
 struct Desk;

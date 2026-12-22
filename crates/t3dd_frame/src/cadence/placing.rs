@@ -279,7 +279,7 @@ mod tests {
     use t3dd_base::test_support::{allocations_of, name_key};
     use t3dd_base::{TickIndex, tick_at};
     use t3dd_settings::test_support::project_swap;
-    use t3dd_settings::{PublishTarget, SettingValue};
+    use t3dd_settings::{PublishTarget, SettingValue, SettingsPublisher};
 
     /// The rate of the steps.
     const STEPS: Rate = Rate::whole(120);
