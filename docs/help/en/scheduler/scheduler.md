@@ -261,11 +261,16 @@ Only a panic of your code is taken up. A panic of the scheduler itself, or one i
 scheduler cannot yet clean after (the destructor of a graph replaced),
 is not: the worker gives its place back and leaves, and the scheduler counts one worker less.
 Under `task.panic.on_system = "stop"`, no panic is taken up: every worker that catches one
-leaves. When the worker that leaves so was the last one of the service, a new worker takes its
+leaves.
+
+In both cases, when the worker that leaves was the last one of the service, a new worker takes its
 place at once: the work of the service that waits still ends, such as the player's file the stop
 writes, even with `task.service_workers = 1`. A worker that panics before it played anything is
-not replaced, so that a fault every worker meets never makes threads without end. The journal says
-both. Each panic caught is counted, always, in `worker_panics` — `application` and `engine`
+not replaced, so that a fault every worker meets never makes threads without end. The system may
+also refuse the new thread. The service then has no worker, and its work waits. The journal says
+each of these cases, the last two as errors.
+
+Each panic caught is counted, always, in `worker_panics` — `application` and `engine`
 — per worker in `task.worker.list` and summed in `task.status`, and told by the topic
 `task.worker_panicked` (its place, family, origin, the head of its message, and the count so
 far).
