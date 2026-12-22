@@ -853,7 +853,7 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
 }
 
 /// What the other runs whole within, in a round of `sleep_met_at`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 enum Within {
     /// The sleep, within the boundary of its step.
     Boundary,
@@ -951,10 +951,13 @@ fn sleep_met_at(point: SleepPoint, within: Within, listed: bool) -> Outcome {
     Ok(())
 }
 
-/// The rounds of the sleeps and boundaries left to threads of their own, and in each round the
-/// sleepers of a track and how often each falls asleep.
+/// The rounds of the sleeps and boundaries left to threads of their own.
 const THREAD_ROUNDS: usize = 25;
+
+/// The sleepers of each track in those rounds.
 const THREAD_SLEEPERS: usize = 8;
+
+/// How often each of them falls asleep in a round.
 const THREAD_SLEEPS: usize = 32;
 
 /// The sleeps of two tracks on threads of their own while both tracks step: once they are made, a
