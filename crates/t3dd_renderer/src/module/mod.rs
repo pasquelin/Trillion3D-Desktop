@@ -48,7 +48,7 @@ use t3dd_settings::{FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetVal
 use t3dd_shader::ShaderState;
 
 use crate::commands;
-use crate::component::RenderedMesh;
+use crate::component::{RENDER_COMPONENTS, RenderedMesh};
 use crate::error::RenderError;
 use crate::module::builds::{Builds, Built};
 use crate::module::output::{BoundView, DrawnOutput, HeadParts, LeavingWorld, Making, OutputPlace};
@@ -117,6 +117,7 @@ impl ModuleDefinition for RenderModuleDefinition {
             declared.settings(set);
         }
         declared.error_codes(&crate::codes::LIST);
+        declared.components(&RENDER_COMPONENTS);
         declared.resources(&RENDER_RESOURCES);
         declared.commands(&commands::SET);
         declared.system(&EXTRACT_RENDERED_MESHES);

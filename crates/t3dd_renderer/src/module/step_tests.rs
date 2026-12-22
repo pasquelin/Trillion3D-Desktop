@@ -33,20 +33,17 @@ use t3dd_frame::publish::{
 use t3dd_frame::settings::PUBLISH_SETS;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
 use t3dd_math::WorldPosition;
+use t3dd_module::ModuleDefinition as _;
 use t3dd_settings::SettingSetDecl;
 use t3dd_tasks::ExclusiveOutcome;
 
 use super::MODULE_NAME;
 use super::rig::{Rig as Images, Rules};
-use crate::component::{
-    DrawFlags, LodChoice, MeshShape, MeshSource, RENDER_COMPONENTS, RenderedMesh,
-};
+use crate::component::{DrawFlags, LodChoice, MeshShape, MeshSource, RenderedMesh};
 use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{self, Rig, TestStage, graph_of};
 use crate::scene::delta::DeltaKind;
-use crate::scene::extract::{
-    AddedPlacements, DrawDeltas, EXTRACT_RENDERED_MESHES, PublishedRows, RENDER_RESOURCES,
-};
+use crate::scene::extract::{AddedPlacements, DrawDeltas, EXTRACT_RENDERED_MESHES, PublishedRows};
 use crate::scene::intake::SceneChannels;
 use crate::shaders::generated::DrawDelta;
 use crate::view::camera::{CameraPlace, Projection};
@@ -170,8 +167,17 @@ fn play(drawn: u32) -> (Play, Vec<EntityHandle>) {
     let mut types = TypeRegistry::new();
     types.declare_resources(&SPATIAL_RESOURCES);
     types.declare(&DISPLAY_SET_TYPES);
-    types.declare(&RENDER_COMPONENTS);
-    types.declare_resources(&RENDER_RESOURCES);
+    // As the facade does, from what the module declares: a type its systems name and it does not
+    // declare is refused here as in a game.
+    let module = super::MODULE
+        .declare()
+        .unwrap_or_else(|error| panic!("the declaration of the module: {error}"));
+    for set in module.component_sets() {
+        types.declare(set);
+    }
+    for set in module.resource_sets() {
+        types.declare_resources(set);
+    }
     types.declare_resources(&STEP_RESOURCES);
     let mut world = l2_common::world_of(&types, &l2_common::facts::test_rules());
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =
