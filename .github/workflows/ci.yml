@@ -220,7 +220,7 @@ jobs:
         run: tools/check.sh bridge-alloc
       # The sealed tests of drawing, which read the package of the test shaders the tooling seals
       # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6): macOS only, the one system with Metal.
-      # The hosted machines have no slangc nor graphics card: the step says why and passes; the
+      # The hosted machines have no slangc nor graphics card: the step says why and is skipped; the
       # proof is held by the full check on the machine of measure.
       - name: Sealed tests of drawing
         if: runner.os == 'macOS'
