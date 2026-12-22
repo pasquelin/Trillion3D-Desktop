@@ -2267,6 +2267,7 @@ dependencies = [
 name = "p1-simulation"
 version = "0.0.0"
 dependencies = [
+ "allocation-counter",
  "libc",
  "serde_json",
  "t3dd_alloc",

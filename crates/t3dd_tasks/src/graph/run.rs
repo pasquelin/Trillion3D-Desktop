@@ -1423,19 +1423,18 @@ impl<'a> Exec<'a> {
                 .is_multiple_of(self.tunables.cost_sample_period.load(Ordering::Relaxed))
         };
         // A zone per batch, named after its node (§3.17): nothing without instrumentation.
-        // What it allocates is the scheduler's, outside every window of the probe.
+        // What it allocates is the scheduler's, outside every measure of the probe.
         let zone = crate::probe::outside(|| {
             let zone = t3dd_profiling::cpu_zone!("task.batch");
             zone.attach_text(spec.name);
             zone
         });
-        #[cfg(feature = "allocation-probe")]
-        let probed = crate::probe::open();
-        let began = timed.then(|| shared.clock.now());
-        let result = std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, start..end)));
-        let took = began.map(|began| shared.clock.now().saturating_since(began));
-        #[cfg(feature = "allocation-probe")]
-        crate::probe::close(probed, spec.name);
+        let (result, took) = crate::probe::probed(spec.name, || {
+            let began = timed.then(|| shared.clock.now());
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, start..end)));
+            let took = began.map(|began| shared.clock.now().saturating_since(began));
+            (result, took)
+        });
         crate::probe::outside(|| drop(zone));
         if let Some(state) = self.body.state.get(node as usize) {
             state.batches.fetch_add(1, Ordering::Relaxed);
@@ -1580,50 +1579,50 @@ impl<'a> Exec<'a> {
         };
         let ctx = self.node_context(node, spec.band, place, scratch);
         // A zone per exclusive node, named after it (§3.17): nothing without instrumentation.
-        // What it allocates is the scheduler's, outside every window of the probe.
+        // What it allocates is the scheduler's, outside every measure of the probe.
         let zone = crate::probe::outside(|| {
             let zone = t3dd_profiling::cpu_zone!("task.exclusive");
             zone.attach_text(spec.name);
             zone
         });
         let has_input = self.state.run.port.load(Ordering::Relaxed) != NO_PORT;
-        #[cfg(feature = "allocation-probe")]
-        let probed = crate::probe::open();
-        // Timed only while `task.node_timing` is on, as the run read it at its start: two
-        // reads of the clock, none otherwise, inside the zone and the window of the probe.
-        let began = self
-            .state
-            .run
-            .timed
-            .load(Ordering::Relaxed)
-            .then(|| self.shared.clock.now());
-        let result = if has_input {
-            // One take and one return: the input comes back whatever the node did.
-            self.state.input.pop().map(|mut input| {
-                let result =
-                    std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, input.as_mut())));
-                if let Err(back) = self.state.input.push(input) {
-                    drop(back);
-                }
-                result
-            })
-        } else {
-            let mut none = NoInput;
-            Some(std::panic::catch_unwind(AssertUnwindSafe(|| {
-                task.run(&ctx, &mut none)
-            })))
-        };
-        // The time, then the window and the zone, cover the task alone, not what its outcome
-        // asks: the time counts neither the zone nor the window. A node that found its input
-        // taken never ran: it keeps no time.
-        if result.is_some()
-            && let (Some(began), Some(state)) = (began, body.state.get(node as usize))
-        {
-            let took = self.shared.clock.now().saturating_since(began);
-            state.run_ns.fetch_add(took.0, Ordering::Relaxed);
-        }
-        #[cfg(feature = "allocation-probe")]
-        crate::probe::close(probed, spec.name);
+        let result = crate::probe::probed(spec.name, || {
+            // Timed only while `task.node_timing` is on, as the run read it at its start: two
+            // reads of the clock, none otherwise, inside the zone and the measure of the probe.
+            let began = self
+                .state
+                .run
+                .timed
+                .load(Ordering::Relaxed)
+                .then(|| self.shared.clock.now());
+            let result = if has_input {
+                // One take and one return: the input comes back whatever the node did.
+                self.state.input.pop().map(|mut input| {
+                    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        task.run(&ctx, input.as_mut())
+                    }));
+                    if let Err(back) = self.state.input.push(input) {
+                        drop(back);
+                    }
+                    result
+                })
+            } else {
+                let mut none = NoInput;
+                Some(std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    task.run(&ctx, &mut none)
+                })))
+            };
+            // The time, then the measure and the zone, cover the task alone, not what its outcome
+            // asks: the time counts neither the zone nor the measure. A node that found its input
+            // taken never ran: it keeps no time.
+            if result.is_some()
+                && let (Some(began), Some(state)) = (began, body.state.get(node as usize))
+            {
+                let took = self.shared.clock.now().saturating_since(began);
+                state.run_ns.fetch_add(took.0, Ordering::Relaxed);
+            }
+            result
+        });
         crate::probe::outside(|| drop(zone));
         let is_final = body.final_node == Some(node);
         let outcome = match result {

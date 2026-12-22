@@ -1,83 +1,88 @@
-//! The probe itself, built only with the option `allocation-probe`: the windows around the
-//! tasks, the counting allocator the program gave, and the tasks seen allocating. A file of its
-//! own, named in `tools/hors-livre.tsv`, so that the check of the shipped builds tells it.
+//! The probe itself, built only with the option `allocation-probe`: the measure around the
+//! tasks, which the program gave, and the tasks seen allocating. A file of its own, named in
+//! `tools/hors-livre.tsv`, so that the check of the shipped builds tells it.
 
 use core::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Mutex, OnceLock};
 
-use t3dd_alloc::counting::{AllocationWindow, CountingAllocator};
 use t3dd_base::sync::MutexThroughPoison;
 
 use super::ProbedTask;
 
+/// Runs the work it is given, once, and answers the bytes the calling thread, and it alone,
+/// asked of the heap meanwhile. A measure may run inside another, whose answer then holds its
+/// bytes too.
+pub type ThreadMeasure = fn(&mut dyn FnMut()) -> u64;
+
 thread_local! {
-    /// The bytes the windows closed on this thread spanned, from the first: a window
-    /// takes off what the windows inside it spanned, their notes with them.
-    static SPANNED: Cell<usize> = const { Cell::new(0) };
+    /// The bytes measured apart on this thread, inside the task it runs: those of the tasks run
+    /// inside it, their notes with them, and those of the scheduler (`outside`).
+    static APART: Cell<u64> = const { Cell::new(0) };
 }
 
-/// The window around one task: the count of the process when it opened, and what the
-/// windows of this thread had spanned then.
-pub(crate) struct TaskWindow {
-    window: AllocationWindow,
-    spanned_before: usize,
-}
-
-/// The counting allocator of the program, given once.
-static ALLOCATOR: OnceLock<&'static CountingAllocator> = OnceLock::new();
+/// The measure of the program, given once.
+static MEASURE: OnceLock<ThreadMeasure> = OnceLock::new();
 
 /// The tasks seen allocating: written only when a task allocated, on that path of
 /// diagnosis; read by the command.
 static SEEN: Mutex<Vec<ProbedTask>> = Mutex::new(Vec::new());
 
-/// Gives the probe the counting allocator the program installed
-/// (`t3dd_alloc::install_counting_allocator!`). Whether it was the first: a second is
-/// refused, the first stays.
-pub fn install_allocation_probe(allocator: &'static CountingAllocator) -> bool {
-    ALLOCATOR.set(allocator).is_ok()
+/// Gives the probe the measure of the program: `allocation_counter::measure`, whose
+/// `bytes_total` it answers. Whether it was the first: a second is refused, the first stays.
+///
+/// The measure must run the work it is given: a task it does not run panics.
+pub fn install_allocation_probe(measure: ThreadMeasure) -> bool {
+    MEASURE.set(measure).is_ok()
 }
 
-/// The window around a task, when the probe counts.
+/// Runs `body`, the task `name`, inside the measure of this thread, when the probe counts: a
+/// task that asked for more than what was measured apart inside it is named, with its own
+/// bytes. A panic of `body` goes on once the task is counted.
 #[inline]
-pub(crate) fn open() -> Option<TaskWindow> {
-    let allocator = ALLOCATOR.get().copied()?;
-    Some(TaskWindow {
-        spanned_before: SPANNED.get(),
-        window: AllocationWindow::open(allocator),
-    })
-}
-
-/// The window of the task `name` closed: when the count moved by more than the windows
-/// inside it spanned, the task is named, with its own bytes.
-#[inline]
-pub(crate) fn close(window: Option<TaskWindow>, name: &'static str) {
-    let Some(TaskWindow {
-        window,
-        spanned_before,
-    }) = window
-    else {
-        return;
+pub(crate) fn probed<T>(name: &'static str, body: impl FnOnce() -> T) -> T {
+    let Some(measure) = MEASURE.get().copied() else {
+        return body();
     };
-    let inside = SPANNED.get().wrapping_sub(spanned_before);
-    let own = window.allocated_bytes().saturating_sub(inside);
-    if own > 0 {
-        record(name, u64::try_from(own).unwrap_or(u64::MAX));
-    }
-    // All this window spanned, its note with it, is not the own of a window around it.
-    SPANNED.set(spanned_before.wrapping_add(window.allocated_bytes()));
+    let apart_before = APART.replace(0);
+    let (asked, made) = measured(measure, body);
+    let own = asked.saturating_sub(APART.get());
+    let noted = if own > 0 {
+        measured(measure, || record(name, own)).0
+    } else {
+        0
+    };
+    // All this task asked for, its note with it, is not the own of a task around it.
+    APART.set(apart_before.saturating_add(asked).saturating_add(noted));
+    made.unwrap_or_else(|panic| resume_unwind(panic))
 }
 
 /// Runs `body`, whose allocations are the scheduler's and no task's (a zone of the
-/// profiler): taken off every window open on this thread.
+/// profiler): taken off the task this thread runs.
 #[inline]
 pub(crate) fn outside<T>(body: impl FnOnce() -> T) -> T {
-    let Some(allocator) = ALLOCATOR.get().copied() else {
+    let Some(measure) = MEASURE.get().copied() else {
         return body();
     };
-    let window = AllocationWindow::open(allocator);
-    let made = body();
-    SPANNED.set(SPANNED.get().wrapping_add(window.allocated_bytes()));
-    made
+    let (asked, made) = measured(measure, body);
+    APART.set(APART.get().saturating_add(asked));
+    made.unwrap_or_else(|panic| resume_unwind(panic))
+}
+
+/// The bytes `measure` saw this thread ask for while `body` ran, and what `body` made. Its
+/// panic is caught inside the measure, which always ends.
+fn measured<T>(measure: ThreadMeasure, body: impl FnOnce() -> T) -> (u64, std::thread::Result<T>) {
+    let mut body = Some(body);
+    let mut made = None;
+    let asked = measure(&mut || {
+        if let Some(body) = body.take() {
+            made = Some(catch_unwind(AssertUnwindSafe(body)));
+        }
+    });
+    let Some(made) = made else {
+        panic!("the measure given to the probe of allocation did not run the task");
+    };
+    (asked, made)
 }
 
 /// Notes that `name` allocated `bytes`.
@@ -98,5 +103,5 @@ fn record(name: &'static str, bytes: u64) {
 
 /// Whether the probe counts, and the tasks seen.
 pub(crate) fn seen() -> (bool, Vec<ProbedTask>) {
-    (ALLOCATOR.get().is_some(), SEEN.locked().clone())
+    (MEASURE.get().is_some(), SEEN.locked().clone())
 }

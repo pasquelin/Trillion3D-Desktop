@@ -990,7 +990,7 @@ name, its reason.
 
 | Kind | Name | What it says |
 |------|------|--------------|
-| `option` | `<crate>/<option>`, or `*/<option>` for every crate | an option of the tests: only a declaration of `[dev-dependencies]` turns it on, or another option of the tests, of the same crate (`conformance = ["reference-backend"]`) or of a crate that depends on it (`allocation-probe = ["t3dd_alloc/counting"]`); never a declaration of `[dependencies]` or `[build-dependencies]`, nor another feature, `default` among them |
+| `option` | `<crate>/<option>`, or `*/<option>` for every crate | an option of the tests: only a declaration of `[dev-dependencies]` turns it on, or another option of the tests, of the same crate (`conformance = ["reference-backend"]`) or of a crate that depends on it (`reference-backend = ["t3dd_gpu/reference-backend"]`); never a declaration of `[dependencies]` or `[build-dependencies]`, nor another feature, `default` among them |
 | `module` | `<crate>/<name>`, or `*/<name>` for every crate | a module of aids: a file `<name>.rs`, or a file under a folder `<name>/`, under the folder of that crate (or, for a file under no crate, such as one a build script made, of any crate), compiled into a shipped program is refused by `dev.shipped_build.check` |
 | `allowed` | `<crate that asks>><crate>/<option>` | an exception: that crate may turn the option on outside the tests; today only the test pattern, shipped on purpose, drawn on the reference backend |
 | `tool` | `<crate>` | a program of the tooling, never shipped |

@@ -1,8 +1,8 @@
 //! The module of the game in the engine of the example (`world_demo`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md
 //! amendment 44 point 9): its game action `demo.move` is in the registry of the host, and, once
-//! the swarm has its size, no task of its systems allocates. The counting allocator of `t3dd_alloc`
-//! is given to the probe of the scheduler once warmed up, the image played on one participant
-//! (`task.frame_workers` at 1), as the probe asks; the services of the background are turned off
+//! the swarm has its size, no task of its systems allocates. The measure by thread of
+//! `allocation-counter` is given to the probe of the scheduler once warmed up, the image played by
+//! one worker of the frame (`task.frame_workers` at 1); the services of the background are turned off
 //! by setting, as the guards of C-2 turn them off. The tasks of the engine are the business of
 //! `alloc_frame.rs` and `alloc_per_task.rs`: this program judges the systems of the game. A module
 //! of the tests counts the movers of the world at each service, so that the swarm is seen to run:
@@ -27,8 +27,6 @@ use t3dd_module::{
 use self::common::{
     Folder, PASSED, Served, answer, ask_stop, nothing_at_stop, present, run_to_its_stop, started,
 };
-
-t3dd_alloc::install_counting_allocator!();
 
 /// Fixed (test): the images run before the probe counts, past the start, the first image and the
 /// span of the first movers (`demo.lifespan_steps` as the launch sets it).
@@ -138,7 +136,7 @@ static SERVICES: AtomicU32 = AtomicU32::new(0);
 /// `command.describe` says of `demo.move`.
 static SAID: Mutex<Option<(serde_json::Value, serde_json::Value)>> = Mutex::new(None);
 
-/// At each service: gives the probe the counting allocator once warmed up; once every image is
+/// At each service: gives the probe its measure once warmed up; once every image is
 /// counted, reads what the probe saw, then the description of the game action, and switches the
 /// module of the game off (`module.disable`); once the watch counts no mover, or `STOP_WAIT`
 /// services after, asks the stop.
@@ -146,7 +144,9 @@ fn count(commands: &Registry) {
     let service = SERVICES.fetch_add(1, Ordering::Relaxed);
     let switched = WARM_UP + MEASURED;
     if service == WARM_UP {
-        assert!(t3dd_tasks::install_allocation_probe(&COUNTING_ALLOCATOR));
+        assert!(t3dd_tasks::install_allocation_probe(|work| {
+            allocation_counter::measure(work).bytes_total
+        }));
     } else if service == switched {
         let status = answer(commands, "task.probe.status", "{}");
         let described = answer(commands, "command.describe", r#"{"name": "demo.move"}"#);

@@ -1,13 +1,15 @@
 //! The probe of allocation per task (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/006-ordonnanceur-suivre-le-materiel-en-marche-de.md §3.17, amendment 25 point
 //! 11), under the option `allocation-probe`: the graph is played on one participant, the
-//! calling thread; the probe reads the count of the process before and after each task and
-//! names the task whose count moved. A task that allocates on purpose is named; a task that
-//! allocates nothing is not, nor a task inside which another ran on the spot and allocated.
+//! calling thread; the probe runs each task inside the measure by thread of
+//! `allocation-counter`. A task that allocates on purpose is named; a task that allocates nothing
+//! is not, nor a task inside which another ran on the spot and allocated, nor a task during which
+//! another thread allocated.
 
 mod l5_common;
 mod l5_graphs;
 
 use core::ops::Range;
+use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use t3dd_tasks::{
@@ -23,8 +25,6 @@ use t3dd_base::test_support::TEST_MODULE;
 use t3dd_command::test_support::result_at_once;
 use t3dd_tasks::TaskProbeStatusCommand;
 use t3dd_tasks::test_support::test_config;
-
-t3dd_alloc::install_counting_allocator!();
 
 /// The bytes a task that allocates asks at each run.
 const ASKED: usize = 4_096;
@@ -89,6 +89,41 @@ impl FrameTask for Parent {
     }
 }
 
+/// Whose turn it is between the task of `Overlapped` and the other thread: the task has not begun.
+const BEFORE: u32 = 0;
+/// The task runs, and waits for the other thread to allocate.
+const RUNNING: u32 = 1;
+/// The other thread allocated.
+const ALLOCATED: u32 = 2;
+
+/// The turn.
+static TURN: AtomicU32 = AtomicU32::new(BEFORE);
+
+/// Waits for `turn`, allocating nothing; the test is bounded as a whole (`within`).
+fn wait_for(turn: u32) {
+    while TURN.load(Ordering::Acquire) != turn {
+        std::thread::yield_now();
+    }
+}
+
+/// A system that allocates nothing, and during which another thread allocates.
+struct Overlapped;
+
+impl FrameTask for Overlapped {
+    fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: 1,
+            rows: None,
+        }
+    }
+
+    fn run(&self, _ctx: &TaskContext<'_>, _blocks: Range<u32>) -> Result<(), TaskFault> {
+        TURN.store(RUNNING, Ordering::Release);
+        wait_for(ALLOCATED);
+        Ok(())
+    }
+}
+
 /// A scheduler of `config` without any worker: the calling thread, attached, is the one
 /// participant; the probe counts.
 fn alone(config: SchedulerConfig) -> Arc<Scheduler> {
@@ -125,14 +160,17 @@ fn probe_status(scheduler: &Arc<Scheduler>) -> ProbeStatus {
     status
 }
 
-/// The probe counts the whole process: both cases are played in one test, one after the
-/// other, so that no other test of the program allocates during their tasks.
+/// The measure is given once to the program and the tasks seen are its own: the cases are played
+/// in one test, one after the other.
 #[test]
 fn the_probe_names_the_tasks_that_allocate() {
     within(|| {
-        assert!(install_allocation_probe(&COUNTING_ALLOCATOR));
+        assert!(install_allocation_probe(|work| {
+            allocation_counter::measure(work).bytes_total
+        }));
         a_task_that_allocates_is_named();
         a_task_run_inside_another_is_counted_for_itself();
+        an_allocation_of_another_thread_is_not_the_task_s();
     });
 }
 
@@ -209,6 +247,33 @@ fn a_task_run_inside_another_is_counted_for_itself() {
     assert!(
         status.tasks.iter().all(|task| task.task != "test.parent"),
         "the task around them allocated nothing of its own: {:?}",
+        status.tasks
+    );
+}
+
+/// The order is forced: the other thread allocates once the task runs, and the task ends after.
+fn an_allocation_of_another_thread_is_not_the_task_s() {
+    let scheduler = alone(test_config());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            wait_for(RUNNING);
+            drop(std::hint::black_box(vec![1_u8; ASKED]));
+            TURN.store(ALLOCATED, Ordering::Release);
+        });
+        let node = NodeSpec::new(
+            "test.overlapped",
+            TEST_MODULE,
+            NodeKind::Parallel(Box::new(Overlapped)),
+        );
+        play(&scheduler, GraphSpec::new("test.overlap", vec![node]), 1);
+    });
+    let status = probe_status(&scheduler);
+    assert!(
+        status
+            .tasks
+            .iter()
+            .all(|task| task.task != "test.overlapped"),
+        "the allocation of another thread is counted for the task: {:?}",
         status.tasks
     );
 }
