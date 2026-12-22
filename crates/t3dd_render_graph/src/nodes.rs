@@ -15,19 +15,22 @@
 
 use core::cell::Cell;
 use core::num::NonZeroUsize;
+use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::panic::{catch_unwind, resume_unwind};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NameKey};
 use t3dd_collections::{BoundedQueue, FixedRecord, RingRead, RingReader, SequencedRing};
 use t3dd_gpu::{
-    BindIndex, CommandTape, GpuDevice, ImageAccess, ImageTape, ImageTapesSlot, KeptTape,
-    LendTapesTask, NativeEncodeTask, PassHeader, PassKind, PassRegion, QueueRole, RenderPassDesc,
-    SubmitTask, TakeBackTapesTask, TimingLabel, UploadSpan,
+    BindIndex, CommandTape, GpuDevice, ImageAccess, ImageTape, ImageTapes, ImageTapesSlot,
+    KeptTape, LendTapesTask, NativeEncodeTask, PassHeader, PassKind, PassRegion, QueueRole,
+    RenderPassDesc, SubmitTask, TakeBackTapesTask, TimingLabel, UploadSpan,
 };
 use t3dd_tasks::{
     BlockOutput, BoundGraph, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphCompiler, GraphSpec,
-    NodeKind, NodeSpec, OrderConstraint, PlanInput, RunInput, TaskContext, TaskFault, WorkPlan,
+    NodeCatch, NodeKind, NodeSpec, OrderConstraint, PlanInput, RunInput, TaskContext, TaskFault,
+    WorkPlan,
 };
 
 use t3dd_module::ServiceRequester;
@@ -257,6 +260,8 @@ pub struct OutputImage {
     images_in_flight: u32,
     neutral: NeutralObjects,
     state: BoundedQueue<Box<ImageState>>,
+    /// The panics of the code of the passes as they record.
+    pass_panics: NodeCatch,
     /// The tape each unit recorded, or why it has none; nothing when the device ends.
     tapes: BlockOutput<Option<Result<CommandTape, ErrorCode>>>,
     /// The first pass at fault since the last point of service, written by the gathering, taken
@@ -463,6 +468,7 @@ impl OutputImage {
             images_in_flight: parts.images_in_flight.max(1),
             neutral: parts.neutral,
             state,
+            pass_panics: NodeCatch::new(),
             tapes: BlockOutput::with_capacity(units, || None),
             fault: BoundedQueue::new(NonZeroUsize::MIN),
             units: (0..units).map(|_| AtomicU64::new(0)).collect(),
@@ -565,9 +571,13 @@ impl OutputImage {
         self.timing_images
     }
 
-    /// Says the image played by a test left, as the nodes of the card do.
-    #[cfg(test)]
+    /// Says the image played by a test left, as the nodes of the card do: its list emptied, its
+    /// kept tapes back at their places.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) fn played_out(&self) {
+        if let Some(list) = self.slot.take_for_new_image() {
+            self.slot.put(list);
+        }
         self.outcome.tapes().taken_back_for_tests(None);
     }
 
@@ -602,6 +612,21 @@ impl OutputImage {
         let _ = self.with_state(|state| state.reused.fill_with(|| None));
     }
 
+    /// The draws of the kept tapes the plan took back, before the gathering.
+    #[cfg(test)]
+    pub(crate) fn taken_back_draws(&self) -> usize {
+        let draws = |state: &mut ImageState| {
+            state
+                .reused
+                .iter()
+                .flatten()
+                .flat_map(|kept| kept.tape().read())
+                .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::Draw)
+                .count()
+        };
+        self.with_state(draws).unwrap_or(0)
+    }
+
     /// The cuts the tape of the unit `block` of this image poses, read in place.
     #[cfg(test)]
     pub(crate) fn tape_cuts(&self, block: u32) -> Vec<t3dd_gpu::SyncCut> {
@@ -619,7 +644,7 @@ impl OutputImage {
     }
 
     /// The units to record at this image.
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) fn unit_count(&self) -> u32 {
         self.unit_count.load(Ordering::Acquire)
     }
@@ -809,10 +834,35 @@ impl OutputImage {
     /// Runs `work` on the state of the images, taken for the time of it; `None` when another
     /// holds it (an image runs).
     fn with_state<R>(&self, work: impl FnOnce(&mut ImageState) -> R) -> Option<R> {
-        let mut state = self.state.pop()?;
-        let result = work(&mut state);
-        let _ = self.state.push(state);
-        Some(result)
+        let state = self.state.pop()?;
+        Some(put_back(
+            state,
+            |state| work(state),
+            |state| {
+                let _ = self.state.push(state);
+            },
+        ))
+    }
+
+    /// Runs `node`, an exclusive node of the graph, `what`: its panic loses the image and fails its
+    /// run, which its form is blamed for.
+    fn node_caught(
+        &self,
+        panics: &NodeCatch,
+        what: &str,
+        node: &mut dyn FnMut() -> ExclusiveOutcome,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let mut outcome = ExclusiveOutcome::EndRun;
+        panics
+            .once(
+                crate::codes::NODE_PANICKED,
+                format_args!("`{what}`"),
+                &mut || outcome = node(),
+            )
+            .inspect_err(|_| {
+                self.lose(ImageLoss::Interrupted);
+            })?;
+        Ok(outcome)
     }
 
     /// Counts the image lost, says why, and ends its run.
@@ -838,8 +888,13 @@ impl OutputImage {
         self.current.settle(ran.then_some(last));
         // An image planned that never left recorded nothing on the card: what the tables say
         // unchanged was never drawn.
-        if core::mem::take(&mut state.planned) && !ran {
-            state.plan.forget_all();
+        if core::mem::take(&mut state.planned) {
+            if !ran {
+                state.plan.forget_all();
+            } else if self.takes_over.load(Ordering::Relaxed) > 0 {
+                // The facts of that image still, none of this one being written yet.
+                self.took_over(state, &self.facts());
+            }
         }
         state.images += 1;
         let number = image.unwrap_or(state.images);
@@ -870,6 +925,8 @@ impl OutputImage {
         if device.claim_image_cases(region).is_err() {
             return unclaim();
         }
+        self.region.store(region, Ordering::Release);
+        let _held = RegionOfAPanic(self);
         // The head of the image: the slice of its image blocks, taken from the upload ring of its
         // region, each block written by its author or by the lock of the owner: nothing written
         // here. A slice no shader reads yet (the views of the ring not written) loses the image, as a
@@ -910,7 +967,6 @@ impl OutputImage {
         let asked = self.extent.read();
         let extent = [asked[0].min(capacity[0]), asked[1].min(capacity[1])];
         self.image.store(number, Ordering::Release);
-        self.region.store(region, Ordering::Release);
         self.real_extent
             .store(t3dd_base::word_of_pair(extent), Ordering::Release);
         let facts = self.facts();
@@ -1055,13 +1111,15 @@ impl OutputImage {
             .map_or(u64::MAX, |word| word.load(Ordering::Relaxed));
         let (position, unit, units) = ImagePlan::unit_of(word);
         let tape = device.ok_or(crate::codes::DEVICE_ENDED).and_then(|device| {
-            self.record_pass(
-                device,
-                facts,
-                usize::try_from(position).unwrap_or(usize::MAX),
-                unit,
-                units,
-            )
+            let position = usize::try_from(position).unwrap_or(usize::MAX);
+            let mut recorded = Err(crate::codes::PASS_PANICKED);
+            // Its fault is the one written before its code runs.
+            let _ = self.pass_panics.caught(
+                crate::codes::PASS_PANICKED,
+                format_args!("the recording of a pass"),
+                &mut || recorded = self.record_pass(device, facts, position, unit, units),
+            );
+            recorded
         });
         if let (Ok(tape), Some(words)) = (
             tape.as_ref(),
@@ -1210,6 +1268,7 @@ impl OutputImage {
     /// the graph.
     pub(crate) fn gather(&self) -> ExclusiveOutcome {
         let watch = t3dd_base::ThreadStopwatch::start();
+        let _held = RegionOfAPanic(self);
         self.with_state(|state| {
             let outcome = self.gather_with(state);
             if outcome == ExclusiveOutcome::Continue {
@@ -1342,17 +1401,25 @@ impl OutputImage {
 
     /// The gathering, its state held.
     fn gather_with(&self, state: &mut ImageState) -> ExclusiveOutcome {
-        let Some(mut list) = self.slot.take_for_new_image() else {
+        let Some(list) = self.slot.take_for_new_image() else {
             return self.lose(if self.access.enter().is_none() {
                 ImageLoss::DeviceEnded
             } else {
                 ImageLoss::TapesLost
             });
         };
+        put_back(
+            list,
+            |list| self.gather_into(state, list),
+            |list| self.slot.put(list),
+        )
+    }
+
+    /// `gather_with`, into the list of the image.
+    fn gather_into(&self, state: &mut ImageState, list: &mut ImageTapes) -> ExclusiveOutcome {
         if let Some(head) = state.head.take()
             && list.push(ImageTape::Recorded(head)).is_err()
         {
-            self.slot.put(list);
             return self.lose(self.fault_loss(true));
         }
         let facts = self.facts();
@@ -1367,6 +1434,16 @@ impl OutputImage {
             let decision = state.plan.decision(position);
             if matches!(decision, Some(PassDecision::Skip(_)) | None) {
                 continue;
+            }
+            if decision == Some(PassDecision::Record) {
+                // The tapes of an older encoding give their places to the new ones: left there,
+                // they would come back for the new encoding at the next image. Here, once the list
+                // is taken: that of an image lost gave its kept tapes back to their places.
+                for unit in 0..pass.max_units {
+                    if let Some(place) = ImagePlan::kept_place(&self.form, position, &facts, unit) {
+                        drop(self.slot.take_kept(place));
+                    }
+                }
             }
             for unit in 0..state.plan.units_of(position) {
                 let place =
@@ -1412,7 +1489,7 @@ impl OutputImage {
                 };
                 let pushed = match tape {
                     Gathered::Kept(kept) => {
-                        self.pushed(pass, self.slot.push_kept(&mut list, place, kept).is_ok())
+                        self.pushed(pass, self.slot.push_kept(list, place, kept).is_ok())
                     }
                     Gathered::Recorded(tape) => {
                         let reads_block = self
@@ -1429,10 +1506,8 @@ impl OutputImage {
                             && !self.current.takes_a_first_entry(position);
                         if keeps {
                             match tape.keep() {
-                                Ok(kept) => self.pushed(
-                                    pass,
-                                    self.slot.push_kept(&mut list, place, kept).is_ok(),
-                                ),
+                                Ok(kept) => self
+                                    .pushed(pass, self.slot.push_kept(list, place, kept).is_ok()),
                                 Err(error) => {
                                     OutputCounts::add(&self.counts.keep_refused, 1);
                                     self.note_fault(pass.name, error.code());
@@ -1455,7 +1530,6 @@ impl OutputImage {
                 }
             }
         }
-        self.slot.put(list);
         if lost {
             return self.lose(self.fault_loss(blames));
         }
@@ -1463,9 +1537,6 @@ impl OutputImage {
             Self::submitted(state, position)
         });
         self.outcome.gathered();
-        if self.takes_over.load(Ordering::Relaxed) > 0 {
-            self.took_over(state, &facts);
-        }
         ExclusiveOutcome::Continue
     }
 
@@ -1498,8 +1569,10 @@ impl OutputImage {
             && !state.broken.get(position).copied().unwrap_or(true)
     }
 
-    /// Clears the cases that took the heaps of the form before over at the image `facts`, now
-    /// submitted: each pass recorded and not broken. Off once none is left.
+    /// Clears the cases that took the heaps of the form before over at the image `facts`, which left
+    /// for the card: each pass recorded and not broken. By the plan of the next image, which reads
+    /// how that one ended: lost after its gathering, its cuts never ran, and are due again. Off once
+    /// none is left.
     fn took_over(&self, state: &ImageState, facts: &ImageFacts) {
         for (position, pass) in self.form.passes.iter().enumerate() {
             if Self::submitted(state, position)
@@ -1513,6 +1586,27 @@ impl OutputImage {
     }
 }
 
+/// The region of the upload ring an image claimed, given back when a panic of the node that holds
+/// this goes on past it: its image is lost, and nothing of it leaves.
+struct RegionOfAPanic<'a>(&'a OutputImage);
+
+impl Drop for RegionOfAPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.give_region_back();
+        }
+    }
+}
+
+/// Runs `work` on `held`, then gives it back by `back`, whatever way `work` ends: a panic of a node
+/// goes on after it, and costs its image, not what the next one needs.
+fn put_back<T, R>(mut held: T, work: impl FnOnce(&mut T) -> R, back: impl FnOnce(T)) -> R {
+    // Unwind safe: the next image starts what it reads of `held` again.
+    let result = catch_unwind(AssertUnwindSafe(|| work(&mut held)));
+    back(held);
+    result.unwrap_or_else(|panic| resume_unwind(panic))
+}
+
 /// A tape of a pass on its way into the list.
 enum Gathered {
     Recorded(CommandTape),
@@ -1520,7 +1614,7 @@ enum Gathered {
 }
 
 /// The node of the plan.
-struct PlanImageTask(Arc<OutputImage>);
+struct PlanImageTask(Arc<OutputImage>, NodeCatch);
 
 impl ExclusiveTask for PlanImageTask {
     fn run(
@@ -1533,7 +1627,8 @@ impl ExclusiveTask for PlanImageTask {
             .as_any_mut()
             .downcast_mut::<t3dd_frame::conductor::ImageInput>()
             .map(|input| input.image.0);
-        Ok(self.0.plan(image))
+        self.0
+            .node_caught(&self.1, NODE_NAMES[0], &mut || self.0.plan(image))
     }
 }
 
@@ -1542,6 +1637,7 @@ struct RecordPassesTask(Arc<OutputImage>);
 
 impl FrameTask for RecordPassesTask {
     fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        self.0.pass_panics.begin();
         WorkPlan {
             blocks: self.0.unit_count.load(Ordering::Acquire),
             rows: None,
@@ -1561,7 +1657,7 @@ impl FrameTask for RecordPassesTask {
 }
 
 /// The node of the gathering.
-struct GatherTapesTask(Arc<OutputImage>);
+struct GatherTapesTask(Arc<OutputImage>, NodeCatch);
 
 impl ExclusiveTask for GatherTapesTask {
     fn run(
@@ -1570,7 +1666,8 @@ impl ExclusiveTask for GatherTapesTask {
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let _zone = t3dd_profiling::cpu_zone!("render_graph.gather");
-        Ok(self.0.gather())
+        self.0
+            .node_caught(&self.1, NODE_NAMES[2], &mut || self.0.gather())
     }
 }
 
@@ -1591,7 +1688,10 @@ pub fn image_graph(
     let exclusive =
         |name, task: Box<dyn ExclusiveTask>| NodeSpec::new(name, module, NodeKind::Exclusive(task));
     let mut nodes = hooks.head(image);
-    nodes.push(exclusive(plan, Box::new(PlanImageTask(Arc::clone(image)))));
+    nodes.push(exclusive(
+        plan,
+        Box::new(PlanImageTask(Arc::clone(image), NodeCatch::new())),
+    ));
     nodes.push(NodeSpec::new(
         record,
         module,
@@ -1599,7 +1699,7 @@ pub fn image_graph(
     ));
     nodes.push(exclusive(
         gather,
-        Box::new(GatherTapesTask(Arc::clone(image))),
+        Box::new(GatherTapesTask(Arc::clone(image), NodeCatch::new())),
     ));
     nodes.push(exclusive(
         lend,

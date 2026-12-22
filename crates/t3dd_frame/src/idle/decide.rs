@@ -32,6 +32,8 @@ pub(crate) struct AwakeSystems {
     modules: Vec<AwakeModule>,
     /// Each of them, in the order they were placed.
     systems: Vec<AwakeSystem>,
+    /// Who brings the systems placed in its graph, whatever wakes them: the core, then each module.
+    bringers: Vec<Bringer>,
     /// The systems stopped or started since the assembly: what `AwakeBy` was filled at.
     changes: AtomicU32,
 }
@@ -47,9 +49,21 @@ impl Default for AwakeSystems {
             core_on: AtomicU32::new(0),
             modules: Vec::new(),
             systems: Vec::new(),
+            bringers: Vec::new(),
             changes: AtomicU32::new(0),
         }
     }
+}
+
+/// The core, or a module, with a system in a graph of steps.
+#[derive(Debug)]
+struct Bringer {
+    /// The name of the module, none for the core.
+    module: Option<&'static str>,
+    /// The flag of presence of the module, none for the core, always there.
+    presence: Option<ModulePresence>,
+    /// Whether it was there at the last look (`AwakeSystems::came_in`).
+    seen: AtomicBool,
 }
 
 /// A module of systems that keep their track awake.
@@ -116,12 +130,21 @@ impl AwakeSystems {
         rank: NodeRank,
         presence: Option<&ModulePresence>,
     ) {
-        if built.left_out()
-            || matches!(
-                built.activation,
-                Activation::OnChange | Activation::AtDeadline
-            )
-        {
+        if built.left_out() {
+            return;
+        }
+        let brings = presence.map(|_| built.module);
+        if !self.bringers.iter().any(|by| by.module == brings) {
+            self.bringers.push(Bringer {
+                module: brings,
+                presence: presence.cloned(),
+                seen: AtomicBool::new(false),
+            });
+        }
+        if matches!(
+            built.activation,
+            Activation::OnChange | Activation::AtDeadline
+        ) {
             return;
         }
         if let Some(placed) = self
@@ -224,6 +247,23 @@ impl AwakeSystems {
             }
         }
         bits
+    }
+
+    /// Whether the graph is new, or a module with a system in it came in, since the last look: a
+    /// system that never ran runs at the next step, whatever wakes it after. Looked at when the
+    /// track is to sleep, and at the return of each lot of service. At most two atomic
+    /// reads and one write per module; no allocation.
+    pub(crate) fn came_in(&self) -> bool {
+        let mut came = false;
+        for bringer in &self.bringers {
+            let here = bringer
+                .presence
+                .as_ref()
+                .is_none_or(ModulePresence::is_present);
+            came |= here && !bringer.seen.load(Ordering::Relaxed);
+            bringer.seen.store(here, Ordering::Relaxed);
+        }
+        came
     }
 
     /// Fills `by`, taken under this graph with the modules present as `present` says, unless it
@@ -357,7 +397,7 @@ impl SleepRule {
     /// their deadlines keep it awake while they are suspended. What was read goes with `lot`, for
     /// the conductor, which wakes the track asleep when it changed since
     /// (`Scheduler::suspensions_moved`). A change ends the steps `frame.idle.verify` watches: it
-    /// would have woken the track. Two atomic loads per step while nothing changes; no allocation.
+    /// would have woken the track. Four atomic loads per step while nothing changes; no allocation.
     pub(crate) fn follow_suspensions(
         &self,
         ctx: &TaskContext<'_>,
@@ -458,6 +498,10 @@ impl SleepRule {
                 None => SleepRequest::Indefinitely,
             }
         };
+        if request != SleepRequest::Awake {
+            // Every system here had its step: only one that comes in later wakes the track.
+            let _ = self.awake.came_in();
+        }
         if switches & VERIFY == 0 {
             return Some(request);
         }
@@ -935,6 +979,39 @@ mod tests {
                 (3, 2)
             ]
         );
+        Ok(())
+    }
+
+    #[system(module = "one")]
+    fn on_change() {}
+
+    /// What came in since the last look: a graph just assembled, then a module each time it comes,
+    /// never one that stays or goes; a system woken by a change alone counts, and the reading
+    /// allocates nothing.
+    #[test]
+    fn a_look_says_once_what_came_in() -> Outcome {
+        let world = world(0)?;
+        let presence = ModulePresence::new_absent();
+        let module = assembled(&world, &presence, &[&ON_CHANGE])?;
+        assert_eq!(module.present(), 0, "it keeps nothing awake");
+        let mut seen = [true; 6];
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            seen[0] = module.came_in();
+            presence.set_present();
+            seen[1] = module.came_in();
+            seen[2] = module.came_in();
+            presence.set_absent();
+            seen[3] = module.came_in();
+            presence.set_present();
+            seen[4] = module.came_in();
+            seen[5] = module.came_in();
+        });
+        assert_eq!(counted, 0);
+        assert_eq!(seen, [false, true, false, false, true, false]);
+        let mut core = AwakeSystems::default();
+        let setup = SystemSetup::new(world.id(), world.types(), NodeRank(0));
+        core.note(&ON_CHANGE.build_for(&setup)?, NodeRank(0), None);
+        assert_eq!([core.came_in(), core.came_in()], [true, false]);
         Ok(())
     }
 

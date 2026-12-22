@@ -7,7 +7,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -162,6 +162,17 @@ pub(crate) fn artifact_of(message: &Value) -> Result<Option<Artifact<'_>>> {
 /// Name of the log of the build that lists the units of a measure.
 const PRIMING_STEP: &str = "priming";
 
+/// Waits, on the thread that watches a build, until the longest time given is past or the
+/// receiver is told that the build ended: whether the time passed first. The clock of the
+/// limit of a trial: [`limit_passes`] outside the tests, which give one that passes when the
+/// build has done what they look at.
+pub(super) type LimitClock<'a> = &'a (dyn Fn(Duration, &Receiver<()>) -> bool + Sync);
+
+/// The [`LimitClock`] of the machine.
+pub(super) fn limit_passes(limit: Duration, ended: &Receiver<()>) -> bool {
+    matches!(ended.recv_timeout(limit), Err(RecvTimeoutError::Timeout))
+}
+
 /// Runs the builds of a measure.
 pub(super) struct Builder<'a> {
     /// Where the measure works.
@@ -170,6 +181,8 @@ pub(super) struct Builder<'a> {
     pub(super) options: &'a Options,
     /// The Cargo that runs the builds.
     pub(super) cargo: &'a OsStr,
+    /// The clock of the limit of a trial.
+    pub(super) limit_clock: LimitClock<'a>,
 }
 
 impl Builder<'_> {
@@ -244,6 +257,7 @@ impl Builder<'_> {
         told.args(command.get_args());
         let start = Instant::now();
         let child = TreeHeld::launch_held(command);
+        let limit = limit.map(|longest| (longest, self.limit_clock));
         let tries = Tries {
             attempts: self.options.stop_reads,
             pause: self.options.stop_read_pause,
@@ -263,7 +277,7 @@ impl Builder<'_> {
         if stopped {
             return Err(Error::TrialTimedOut {
                 build: step.replace('-', " "),
-                seconds: limit.map_or(0, |limit| limit.as_secs()),
+                seconds: limit.map_or(0, |(longest, _)| longest.as_secs()),
             });
         }
         if !status.success() {
@@ -755,9 +769,10 @@ fn stop(
 ) {
 }
 
-/// Waits for `build` to end; with a `limit`, stops it once the limit is past, each reading of the
-/// processes tried as `tries` says, in `rounds` rounds at most on Windows. Gives its status,
-/// whether it was stopped, and when it ended, read before the watch of the limit is joined.
+/// Waits for `build` to end; with a `limit`, its longest time and the clock that says when it is
+/// past, stops it once it is, each reading of the processes tried as `tries` says, in `rounds`
+/// rounds at most on Windows. Gives its status, whether it was stopped, and when it ended, read
+/// before the watch of the limit is joined.
 ///
 /// Under Unix, the end of the build is waited for without taking it back by the one wait of the
 /// repository (`t3dd_process_transport::TreeHeld::wait_unreaped`), which on macOS, where the system
@@ -769,17 +784,20 @@ fn stop(
 /// build open and its number is its own anyway.
 fn wait_within(
     mut build: TreeHeld,
-    limit: Option<Duration>,
+    limit: Option<(Duration, LimitClock<'_>)>,
     tries: Tries,
     rounds: NonZeroU32,
     #[cfg(unix)] frozen_poll: Duration,
 ) -> io::Result<Waited> {
     let id = build.id();
     let (ended, ending) = mpsc::channel::<()>();
-    let watch = limit.map(|limit| {
-        let tree = build.ender();
-        thread::spawn(move || match ending.recv_timeout(limit) {
-            Err(RecvTimeoutError::Timeout) => {
+    thread::scope(|scope| {
+        let watch = limit.map(|(longest, passes)| {
+            let tree = build.ender();
+            scope.spawn(move || {
+                if !passes(longest, &ending) {
+                    return false;
+                }
                 // Waited for once the waiting thread said so, or once it is gone.
                 let mut waited = || !matches!(ending.try_recv(), Err(TryRecvError::Empty));
                 stop(id, tries, rounds, &mut waited, &mut || {
@@ -787,28 +805,27 @@ fn wait_within(
                     let _ended = tree.end_all();
                 });
                 true
-            }
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => false,
+            })
+        });
+        #[cfg(unix)]
+        let held = build.wait_unreaped(frozen_poll).is_ok();
+        #[cfg(not(unix))]
+        let held = false;
+        let taken_back_first = (!held).then(|| build.take_back());
+        let ended_at = Instant::now();
+        // The watch is told the build ended; it may have stopped it just before. Without a watch,
+        // no one listens.
+        let _ = ended.send(());
+        let stopped = watch.is_some_and(|watch| watch.join().unwrap_or(false));
+        let status = match taken_back_first {
+            Some(status) => status,
+            None => build.take_back(),
+        };
+        status.map(|status| Waited {
+            stopped: ended_by_its_stop(stopped, status),
+            status,
+            ended: ended_at,
         })
-    });
-    #[cfg(unix)]
-    let held = build.wait_unreaped(frozen_poll).is_ok();
-    #[cfg(not(unix))]
-    let held = false;
-    let taken_back_first = (!held).then(|| build.take_back());
-    let ended_at = Instant::now();
-    // The watch is told the build ended; it may have stopped it just before. Without a watch,
-    // no one listens.
-    let _ = ended.send(());
-    let stopped = watch.is_some_and(|watch| watch.join().unwrap_or(false));
-    let status = match taken_back_first {
-        Some(status) => status,
-        None => build.take_back(),
-    };
-    status.map(|status| Waited {
-        stopped: ended_by_its_stop(stopped, status),
-        status,
-        ended: ended_at,
     })
 }
 
@@ -1678,10 +1695,11 @@ mod tests {
     const PAUSE_OF_THE_TEST_MS: u64 = 20;
 
     /// What `run` gives with a builder of the workspace of the tests, its directory of logs
-    /// made, for a test that runs commands through it.
+    /// made, for a test that runs commands through it, the limit of a build told by `limit_clock`.
     fn builder_in<T>(
         directory: &TemporaryDirectory,
         options: &Options,
+        limit_clock: LimitClock<'_>,
         run: impl FnOnce(&Builder<'_>) -> T,
     ) -> Result<T> {
         let workspace = crate::build_time::fixture::described(directory)?;
@@ -1691,6 +1709,7 @@ mod tests {
             layout: &layout,
             options,
             cargo: OsStr::new(process::CARGO_PROGRAM),
+            limit_clock,
         };
         Ok(run(&builder))
     }
@@ -1701,68 +1720,80 @@ mod tests {
     /// (`t3dd_process_transport` tests that a stop of the tool ends that group). Faults seen
     /// failing: the orphan left out of the tree by its parent; the build in the group of the tool.
     ///
-    /// Robust under load, by conditions rather than durations (M. Fowler, « Eradicating
-    /// Non-Determinism in Tests », martinfowler.com/articles/nonDeterminism.html): the child is
-    /// waited for until it is gone, with a bound far above any passing wait; and a stand-in
-    /// stopped before it said its group and its child proves nothing: it is run again with a
-    /// limit twice as long (`test_support::with_doubling_limit`).
+    /// No speed of the machine changes it: the clock of the limit is the test's, and passes once
+    /// the stand-in has said its group, the orphan and its child
+    /// (`test_support::limit_past_once_there`); the end of a process is waited for until it is
+    /// gone, a condition (M. Fowler, « Eradicating Non-Determinism in Tests »,
+    /// martinfowler.com/articles/nonDeterminism.html).
     #[test]
     #[cfg(unix)]
     fn a_build_past_its_limit_is_stopped_with_what_it_started() -> Result<()> {
-        test_support::with_doubling_limit(|limit| {
-            let directory = TemporaryDirectory::create("stop-tree");
-            let group_file = directory.path().join("group");
-            let child_file = directory.path().join("child");
-            let child_part = directory.path().join("child.part");
-            let orphan_file = directory.path().join("orphan");
-            let orphan_part = directory.path().join("orphan.part");
-            let mut child = test_support::StopsWhenDropped(vec![child_file.clone(), child_part]);
-            let mut orphan = test_support::StopsWhenDropped(vec![orphan_file.clone(), orphan_part]);
-            let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
-            let outcome = builder_in(&directory, &options, |builder| {
-                // A stand-in for Cargo: says its group; a shell of its own starts a process far
-                // longer than the limit, says its number and ends, which leaves that process no
-                // parent of the tree; then it starts a child as long, says its number, and waits.
-                // Each file is written whole, then renamed: one there is one said entirely.
-                let mut command = Command::new("sh");
-                command
-                    .arg("-c")
-                    .arg(format!(
-                        "ps -o pgid= -p $$ > \"$1.part\"; mv \"$1.part\" \"$1\"; \
-                         (sleep {seconds} & echo $! > \"$3.part\"; mv \"$3.part\" \"$3\"); \
-                         sleep {seconds} & echo $! > \"$2.part\"; mv \"$2.part\" \"$2\"; wait",
-                        seconds = test_support::LEFT_RUNNING_SECONDS
-                    ))
-                    .arg("stand-in")
-                    .arg(&group_file)
-                    .arg(&child_file)
-                    .arg(&orphan_file)
-                    .stdin(Stdio::null());
-                builder.run("trial-1", command, Some(Duration::from_secs(limit)))
-            })?;
-            assert!(
-                matches!(outcome, Err(Error::TrialTimedOut { .. })),
-                "{outcome:?}"
-            );
-            let said = child_file.exists();
-            // A child it started, stopped with it, is gone; then its number, maybe another's
-            // already, is not stopped.
-            if let Err(still) = child.waits_gone(test_support::LEFT_RUNNING_END_WAIT) {
-                panic!("the child of the stand-in ({still}) still runs");
-            }
-            if let Err(still) = orphan.waits_gone(test_support::LEFT_RUNNING_END_WAIT) {
-                panic!("the process whose parent ended ({still}) still runs");
-            }
-            if !said {
-                // Stopped before it said its child: too slow a machine for this limit.
-                return Ok(None);
-            }
-            // In a group of its own: the end of the group never reaches the tool.
-            let group =
-                fs::read_to_string(&group_file).map_err(Error::io(action::READ, &group_file))?;
-            assert_ne!(Some(group.trim().to_owned()), group_of(std::process::id()));
-            Ok(Some(()))
-        })
+        let directory = TemporaryDirectory::create("stop-tree");
+        let group_file = directory.path().join("group");
+        let child_file = directory.path().join("child");
+        let child_part = directory.path().join("child.part");
+        let orphan_file = directory.path().join("orphan");
+        let orphan_part = directory.path().join("orphan.part");
+        let mut child = test_support::StopsWhenDropped(vec![child_file.clone(), child_part]);
+        let mut orphan = test_support::StopsWhenDropped(vec![orphan_file.clone(), orphan_part]);
+        let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
+        // The child is the last thing the stand-in says.
+        let clock = |_: Duration, ended: &Receiver<()>| {
+            test_support::limit_past_once_there(&child_file, ended)
+        };
+        let outcome = builder_in(&directory, &options, &clock, |builder| {
+            // A stand-in for Cargo: says its group; a shell of its own starts a process that
+            // sleeps long, says its number and ends, which leaves that process no parent of the
+            // tree; then it starts a child as long, says its number, and waits. Each file is
+            // written whole, then renamed: one there is one said entirely.
+            let mut command = Command::new("sh");
+            command
+                .arg("-c")
+                .arg(format!(
+                    "ps -o pgid= -p $$ > \"$1.part\"; mv \"$1.part\" \"$1\"; \
+                     (sleep {seconds} & echo $! > \"$3.part\"; mv \"$3.part\" \"$3\"); \
+                     sleep {seconds} & echo $! > \"$2.part\"; mv \"$2.part\" \"$2\"; wait",
+                    seconds = test_support::LEFT_RUNNING_SECONDS
+                ))
+                .arg("stand-in")
+                .arg(&group_file)
+                .arg(&child_file)
+                .arg(&orphan_file)
+                .stdin(Stdio::null());
+            builder.run("trial-1", command, Some(Duration::ZERO))
+        })?;
+        assert!(
+            matches!(outcome, Err(Error::TrialTimedOut { .. })),
+            "{outcome:?}"
+        );
+        // What it started, stopped with it, is gone; then its number, maybe another's already, is
+        // not stopped.
+        if let Err(still) = child.waits_gone(test_support::LEFT_RUNNING_END_WAIT) {
+            panic!("the child of the stand-in ({still}) still runs");
+        }
+        if let Err(still) = orphan.waits_gone(test_support::LEFT_RUNNING_END_WAIT) {
+            panic!("the process whose parent ended ({still}) still runs");
+        }
+        // In a group of its own: the end of the group never reaches the tool.
+        let group =
+            fs::read_to_string(&group_file).map_err(Error::io(action::READ, &group_file))?;
+        assert_ne!(Some(group.trim().to_owned()), group_of(std::process::id()));
+        Ok(())
+    }
+
+    /// The clock of the machine: the limit passes, never before its time, while the build runs;
+    /// it does not when the build ends first, said or gone, however far the limit is.
+    #[test]
+    fn the_limit_passes_only_while_the_build_runs() {
+        let (ended, ending) = mpsc::channel();
+        let limit = Duration::from_millis(1);
+        let started = Instant::now();
+        assert!(limit_passes(limit, &ending));
+        assert!(started.elapsed() >= limit);
+        assert_eq!(ended.send(()), Ok(()));
+        assert!(!limit_passes(Duration::MAX, &ending));
+        drop(ended);
+        assert!(!limit_passes(Duration::MAX, &ending));
     }
 
     /// The wait for the end of a timed build without taking it back is the one of the repository,
@@ -1816,7 +1847,9 @@ mod tests {
         let elsewhere = TemporaryDirectory::create("measured-command-builds");
         let mut options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
         options.build_directory = Some(elsewhere.path().join("b"));
-        let line = builder_in(&directory, &options, |builder| builder.command_line(None))??;
+        let line = builder_in(&directory, &options, &limit_passes, |builder| {
+            builder.command_line(None)
+        })??;
         assert!(line.starts_with("cargo build "), "{line}");
         assert!(line.contains("\"${TMPDIR"), "{line}");
         assert!(
@@ -1997,7 +2030,7 @@ mod tests {
     fn a_configuration_that_silences_cargo_does_not_silence_the_measure() -> Result<()> {
         let directory = TemporaryDirectory::create("speaking");
         let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
-        let set = builder_in(&directory, &options, |builder| {
+        let set = builder_in(&directory, &options, &limit_passes, |builder| {
             builder.command().map(|command| {
                 command
                     .get_envs()

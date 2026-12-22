@@ -93,6 +93,33 @@ struct Scratch {
     declared: DeclaredScratch,
 }
 
+/// The scratch of a queue, held by its submission, given back as this falls, a panic of the submission
+/// included: lost, the queue would be busy for ever, and every image after it.
+struct HeldScratch<'d> {
+    batches: &'d Batches,
+    cell: &'d ArrayQueue<Scratch>,
+    /// `Some` until this falls.
+    scratch: Option<Scratch>,
+}
+
+impl Drop for HeldScratch<'_> {
+    fn drop(&mut self) {
+        let Some(mut scratch) = self.scratch.take() else {
+            return;
+        };
+        // Empty but after a panic. The card may hold what was submitted: each batch dies by its own
+        // end, its parts never given back to its pool.
+        scratch.batches.clear();
+        scratch.pools.clear();
+        scratch.spent.clear();
+        for case in scratch.cases.drain(..) {
+            self.batches.end(case);
+        }
+        // Taken from this queue of one place: it goes back.
+        let _ = self.cell.push(scratch);
+    }
+}
+
 /// The flat form of the declared entry of one submission, as the boundary takes it.
 #[derive(Debug, Default)]
 struct DeclaredScratch {
@@ -142,6 +169,9 @@ pub(crate) struct Batches {
     /// The cuts a tape begins with the realization wrote, for the tests.
     #[cfg(test)]
     pub(crate) head_cuts: core::sync::atomic::AtomicU64,
+    /// For the tests: the next submission panics, its batches taken out of their cases.
+    #[cfg(test)]
+    pub(crate) panics_next: AtomicBool,
 }
 
 impl Batches {
@@ -190,6 +220,8 @@ impl Batches {
                 .collect(),
             #[cfg(test)]
             head_cuts: core::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            panics_next: AtomicBool::new(false),
         }
     }
 
@@ -1354,11 +1386,14 @@ impl SubmitBackend for MetalDevice {
             .scratch
             .get(widen(queue.0))
             .ok_or(GpuError::UnknownQueue { queue: queue.0 })?;
-        let mut scratch = cell.pop().ok_or(GpuError::QueueBusy)?;
-        let submitted = self.submit_with(queue, batches, waits, &mut scratch);
-        // Taken from this queue of one place: it goes back.
-        let _ = cell.push(scratch);
-        submitted
+        let scratch = cell.pop().ok_or(GpuError::QueueBusy)?;
+        let mut held = HeldScratch {
+            batches: self.batches(),
+            cell,
+            scratch: Some(scratch),
+        };
+        let scratch = held.scratch.as_mut().ok_or(GpuError::QueueBusy)?;
+        self.submit_with(queue, batches, waits, scratch)
     }
 
     fn discard(&self, batches: &mut BatchList) -> Result<(), GpuError> {
@@ -1547,7 +1582,7 @@ impl MetalDevice {
         let too_many = GpuError::InvalidDescription {
             reason: "a declared entry beyond the places of its queue",
         };
-        for (pass, uses, cuts) in declared.each_pass() {
+        for (pass, uses, cuts, _) in declared.each_pass() {
             if out.passes.len() == out.passes.capacity()
                 || out.accesses.len() + uses.len() > out.accesses.capacity()
                 || out.cuts.len() + cuts.len() > out.cuts.capacity()
@@ -1666,6 +1701,11 @@ impl MetalDevice {
                 scratch.cases.push(case);
             }
         }
+        #[cfg(test)]
+        assert!(
+            !self.batches().panics_next.swap(false, Ordering::AcqRel),
+            "a panic of the test"
+        );
         // A list without a batch signals its value after its waits: an empty batch carries it.
         let carrier = scratch.batches.is_empty();
         if carrier {

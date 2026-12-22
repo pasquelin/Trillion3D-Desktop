@@ -11,6 +11,7 @@ use t3dd_shader_package::format::*;
 use t3dd_shader_package::write_package;
 
 use super::*;
+use crate::recipe::owner_key;
 use crate::variants::UnforeseenQueue;
 
 /// The structure the tests say compiled in the game.
@@ -143,10 +144,12 @@ fn unknown_pipeline_in_a_shape_is_refused() {
     let mut system = system();
     let foreign = PipelineId::from_raw(handle_at(7));
     assert_eq!(
-        system.admit_shape(DeviceId(0), &[foreign], OwnerKey(42)),
-        Err(ShaderError::UnknownPipeline { owner: 42 })
+        system.admit_shape(DeviceId(0), &[foreign], owner_key(42)),
+        Err(ShaderError::UnknownPipeline {
+            owner: owner_key(42).word()
+        })
     );
-    assert_eq!(system.admit_shape(DeviceId(0), &[], OwnerKey(42)), Ok(()));
+    assert_eq!(system.admit_shape(DeviceId(0), &[], owner_key(42)), Ok(()));
     assert_eq!(system.gate().pending(), 0);
 }
 
@@ -188,10 +191,10 @@ fn a_device_not_served_is_refused_and_holds_nothing() {
     system.serve_device(served.id());
     let recipe = RecipeId::from_raw(handle_at(0));
     assert_eq!(
-        system.request(&other, recipe, AxisValues(0), Need::ForLoad, OwnerKey(1)),
+        system.request(&other, recipe, AxisValues(0), Need::ForLoad, owner_key(1)),
         Err(ShaderError::NoDevice)
     );
-    assert_eq!(system.release(other.id(), OwnerKey(1)), 0);
+    assert_eq!(system.release(other.id(), owner_key(1)), 0);
     system.gate().enter();
     assert_eq!(system.load_gate(served.id()).pending(), 1);
     let idle = system.load_gate(other.id());
@@ -208,7 +211,7 @@ fn unknown_recipe_and_package_are_refused() {
     let mut system = system();
     let recipe = RecipeId::from_raw(handle_at(0));
     assert_eq!(
-        system.request(&device, recipe, AxisValues(0), Need::ForLoad, OwnerKey(1)),
+        system.request(&device, recipe, AxisValues(0), Need::ForLoad, owner_key(1)),
         Err(ShaderError::UnknownRecipe)
     );
     assert_eq!(

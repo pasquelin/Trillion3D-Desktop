@@ -129,6 +129,8 @@ pub use commands::status::{ModuleDevices, module_device, module_devices};
 pub use device::GpuDevice;
 pub use encode::{ImageTape, ImageTapes, NativeEncodeTask};
 pub use handle_table::{HandleTable, Resolved};
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub use image_gate::CardStep;
 pub use image_gate::{
     DeviceId, ImageAccess, ImageShortfall, ImageTapesOutcome, ImageTapesReport, ImageTapesSlot,
     ImageUse, LendTapesTask, TakeBackTapesTask,
@@ -165,7 +167,9 @@ pub use pipeline::desc::{
     TargetShape, VerifiedPackage,
 };
 pub use pipeline::key::{DynamicStates, PipelineKey};
-pub use pipeline::shape_list::{SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased};
+pub use pipeline::shape_list::{
+    OwnerHead, OwnerKey, SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased,
+};
 pub use pipeline::state::{PipelineCountsReading, PipelineEnds, PipelineState};
 pub use queue::timeline::TimelinePoint;
 pub use queue::{QueueMap, QueueRole, QueueService};

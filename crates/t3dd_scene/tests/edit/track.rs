@@ -518,6 +518,56 @@ fn an_edit_during_an_undo_changes_nothing() -> Outcome {
     Ok(())
 }
 
+/// A batch all or nothing put back leaves the document able to redo what was undone before it, as
+/// the history says; one that ends well does not.
+#[test]
+fn a_batch_put_back_leaves_the_document_able_to_redo() -> Outcome {
+    const WEIGH: &str = "test.crate.mass.set";
+    let weigh = |document: &str, mass: f32| {
+        format!(
+            r#"{{"document": "{document}", "second": false, "along": false, "label": "", "mass": {mass}}}"#
+        )
+    };
+    for fails in [true, false] {
+        let mut bench = Bench::open()?;
+        let edited = bench.call(WEIGH, &weigh("1v1", 7.5))?;
+        assert_eq!(edited.status, Status::Done, "{:?}", edited.error);
+        let undone = bench.call("history.undo", r#"{"document": "1v1"}"#)?;
+        assert_eq!(undone.status, Status::Done, "{:?}", undone.error);
+        // The last step names a document that is not open, when the batch must fail.
+        let last = if fails { "9v9" } else { "1v1" };
+        let steps = [("1v1", 3.0), ("1v1", 4.0), (last, 5.0)]
+            .map(|(document, mass)| {
+                format!(
+                    r#"{{"name": "{WEIGH}", "args": {}}}"#,
+                    weigh(document, mass)
+                )
+            })
+            .join(", ");
+        let batch = format!(r#"{{"atomic": true, "steps": [{steps}]}}"#);
+        let answer = bench.call("command.run_batch", &batch)?;
+        let redone = bench.call("history.redo", r#"{"document": "1v1"}"#)?;
+        // The world follows the undos and the redos at the next edit.
+        bench.call(WEIGH, &weigh("1v1", 0.0))?;
+        let undone = bench.call("history.undo", r#"{"document": "1v1"}"#)?;
+        assert_eq!(undone.status, Status::Done, "{:?}", undone.error);
+        bench.call(
+            WEIGH,
+            r#"{"document": "1v1", "second": true, "along": false, "label": "", "mass": 1.0}"#,
+        )?;
+        if fails {
+            assert_eq!(answer.status, Status::Failed, "{answer:?}");
+            assert_eq!(redone.status, Status::Done, "{:?}", redone.error);
+            assert_eq!(bench.world_mass(CRATE)?, 7.5);
+        } else {
+            assert_eq!(answer.status, Status::Done, "{:?}", answer.error);
+            assert_eq!(redone.status, Status::Unchanged, "{redone:?}");
+            assert_eq!(bench.world_mass(CRATE)?, 5.0);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn the_same_value_again_walks_no_projection() -> Outcome {
     let mut bench = Bench::open()?;

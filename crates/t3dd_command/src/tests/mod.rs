@@ -231,6 +231,8 @@ pub(crate) struct TestDocument {
 }
 
 impl DocumentAccess for TestDocument {
+    // Its entries hold their own redo.
+    fn follow_batch(&mut self, _moment: crate::BatchMoment) {}
     fn revision(&self) -> Revision {
         Revision(self.revision)
     }

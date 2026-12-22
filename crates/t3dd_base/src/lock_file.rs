@@ -32,6 +32,16 @@ pub fn share_lock_file(_options: &mut OpenOptions) {}
 /// same. A path that names nothing answers `false`; an error of the system that reads either is
 /// given back.
 #[cfg(unix)]
+#[cfg_attr(
+    all(
+        t3dd_web_analysis,
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ),
+    expect(
+        clippy::disallowed_methods,
+        reason = "the lock files of the host side: never compiled for the browser"
+    )
+)]
 pub fn still_names(held: &File, path: &Path) -> std::io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     let mine = held.metadata()?;

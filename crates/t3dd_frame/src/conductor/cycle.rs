@@ -51,7 +51,7 @@ use super::service::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
 use super::waiter_choice::WaitChange;
 use crate::cadence::DELAY_WINDOW;
-use crate::clock::{ClockMode, Due, LotPlan, StepMode};
+use crate::clock::{CatchupLimits, ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::commands::{
     ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, StepSystems, TouchedMarks,
@@ -175,10 +175,10 @@ struct TrackEntry {
     variable_image: u64,
     blocked: Blocked,
     left_over_half: bool,
-    /// In lockstep, the raised `max_pending_ticks` and the ring reserved for it when a stage
-    /// was added, off the steady state: it takes the place of the ring once every slot of
-    /// that one is home.
-    pending_raise: Option<(u32, FrameRing)>,
+    /// The bounds of catching up that wait for a ring, and the ring reserved for their
+    /// `max_pending_ticks`, raised by lockstep when a stage was added or read from the settings
+    /// of the track: they take their place together once every slot of the ring is home.
+    pending_raise: Option<(CatchupLimits, FrameRing)>,
     /// The rings it replaced, the one it ran and the one reserved that waited, kept until the
     /// next reload of its clock or the next change off the frame drops them. Its room, the rings
     /// one reload retires, is reserved when the track is added: never grown in a cycle.
@@ -333,6 +333,15 @@ impl TrackEntry {
     #[inline]
     fn step_refusal(&self) -> Option<ErrorCode> {
         self.step_kept.as_ref().map(|(_, code)| *code)
+    }
+
+    /// The bounds of catching up its track will run, `running` being those in force: those that
+    /// wait with the ring reserved, when one waits.
+    #[inline]
+    fn limits_to_run(&self, running: CatchupLimits) -> CatchupLimits {
+        self.pending_raise
+            .as_ref()
+            .map_or(running, |(waiting, _)| *waiting)
     }
 
     /// The graph of steps refused that `lot`, back or not left, was to let go and did not (node S6
@@ -2834,7 +2843,9 @@ impl FrameConductor {
     /// lockstep that does not play (paused, asleep without a deadline) paces nothing: with none
     /// playing, the phase master follows its own cadence, and its next image bounds the sleep.
     /// One asleep until a deadline paces as if it played: only the turns, or the images, wake it.
-    fn paced(&self) -> Paced {
+    /// One awake whose systems suspended changed since its last step wants the next image: a system
+    /// resumed runs at the step played there, which decides again.
+    fn paced(&mut self, scheduler: &Scheduler) -> Paced {
         let mut paced = Paced {
             lockstep: false,
             turns: false,
@@ -2859,13 +2870,21 @@ impl FrameConductor {
             // A deadline in simulated time is reached at an instant only in real time; under a
             // source, each variable step lasts the nominal step: each image plays one of the
             // steps before it.
-            match self.entry(id).map(|entry| entry.images_wanted) {
-                Some(ImagesWanted::At(sim)) if track.clock.mode() == ClockMode::Realtime => {
+            let Some(entry) = entry_in(&mut self.entries, id) else {
+                continue;
+            };
+            match entry.images_wanted {
+                ImagesWanted::At(sim) if track.clock.mode() == ClockMode::Realtime => {
                     paced.images_at = earlier(paced.images_at, track.clock.variable_reach(sim));
                 }
-                Some(ImagesWanted::Each | ImagesWanted::At(_)) => paced.images = true,
-                Some(ImagesWanted::None) | None => {}
+                ImagesWanted::Each | ImagesWanted::At(_) => paced.images = true,
+                ImagesWanted::None => {}
             }
+            paced.images = paced.images
+                || (track.state == TrackState::Awake
+                    && track_lot(&mut entry.carrier)
+                        .and_then(|lot| lot.suspensions)
+                        .is_some_and(|seen| scheduler.suspensions_moved(seen)));
         }
         let beating = self
             .source
@@ -4361,25 +4380,22 @@ impl FrameConductor {
             if dropped {
                 mark_clock_fresh(entry, &mut self.clock_fresh);
             }
-            // The steps pending it will run: those of a ring that waits, when one does.
-            let running = track.clock.limits().max_pending_ticks;
-            let pending = entry
-                .pending_raise
-                .as_ref()
-                .map_or(running, |(raised, _)| *raised);
-            if substeps <= pending {
+            let running = track.clock.limits();
+            let mut limits = entry.limits_to_run(running);
+            if substeps <= limits.max_pending_ticks {
                 continue;
             }
             let raised = usize::try_from(substeps).unwrap_or(usize::MAX);
             // A ring that lives has its slots checked: the same count is never refused.
             let ring = FrameRing::new(id, entry.ring.slots(), raised, order)?;
-            if let Some((_, replaced)) = entry.pending_raise.replace((substeps, ring)) {
+            limits.max_pending_ticks = substeps;
+            if let Some((_, replaced)) = entry.pending_raise.replace((limits, ring)) {
                 entry.old_rings.push(replaced);
             }
             let placed = take_raised_ring(track, entry);
             // Replaced here, off the frame: the old rings go at once.
             entry.old_rings.clear();
-            journal_raise(running, substeps, placed);
+            journal_raise(running.max_pending_ticks, substeps, placed);
             if placed && entry.clock_reload.is_none() {
                 say_reloaded(id, entry, &mut self.reloaded);
             }
@@ -5186,7 +5202,7 @@ impl FrameConductor {
         }
         self.follow_source(now);
         // Read after the beats: a source lost at this cycle no longer paces the images.
-        let paced = self.paced();
+        let paced = self.paced(scheduler);
         if paced.turns != self.master_kept {
             // The first track in lockstep, or the last one out of it: the phase master stops
             // skipping steps, or may skip them again.
@@ -6289,6 +6305,16 @@ impl FrameConductor {
             );
             self.rest.moved(before, sim.state);
         }
+        // A module switched on, or a graph installed: its systems run a first time at the next
+        // step, as on a track that never slept, and nothing else is there to wake it. At a variable
+        // step, that step waits for an image, which a master that draws on demand makes only if
+        // asked. Paused, the track plays that step once resumed.
+        if !matches!(sim.state, TrackState::Paused { .. }) && StepSystems::came_in(&lot.world) {
+            self.rest.wake(sim, now);
+            if wakes_with_images(&sim.clock) {
+                entry.images_wanted = ImagesWanted::Each;
+            }
+        }
         entry.carrier = Some(back.input);
         if authority != entry.authority_told {
             entry.authority_told = authority;
@@ -6707,9 +6733,9 @@ impl FrameConductor {
         }
         entry.clock_reload = None;
         status.events.clock_reloads += 1;
-        let mut limits = reload.limits;
+        let limits = reload.limits;
         let running = sim.clock.limits().max_pending_ticks;
-        let wanted = reload.limits.max_pending_ticks;
+        let wanted = limits.max_pending_ticks;
         let replaced = match ring {
             // A ring for the steps pending wanted: it waits to take the place of the ring.
             Some(mut ring) => {
@@ -6719,7 +6745,7 @@ impl FrameConductor {
                 if ring.order() != order {
                     ring.reorder(order, &[]);
                 }
-                entry.pending_raise.replace((wanted, ring))
+                entry.pending_raise.replace((limits, ring))
             }
             // The steps pending the ring runs: a ring that waited is no longer wanted.
             None if wanted == running => entry.pending_raise.take(),
@@ -6729,11 +6755,24 @@ impl FrameConductor {
         if let Some((_, replaced)) = replaced {
             entry.old_rings.push(replaced);
         }
-        if entry.pending_raise.is_some() {
-            // The steps pending stay those the ring before holds until it is replaced.
-            limits.max_pending_ticks = running;
+        match entry.pending_raise.as_mut() {
+            // The steps of a lot and the steps pending stay those of the ring before until it is
+            // replaced: the ones wanted wait with the ring reserved. The lag kept is in
+            // force at once, with the rate it was worked out for: the ring that runs still bounds
+            // the steps pending.
+            Some((waiting, _)) => {
+                *waiting = CatchupLimits {
+                    max_pending_ticks: waiting.max_pending_ticks,
+                    ..limits
+                };
+                let running = sim.clock.limits();
+                sim.clock.reload_limits(CatchupLimits {
+                    max_backlog_ticks: limits.max_backlog_ticks,
+                    ..running
+                });
+            }
+            None => sim.clock.reload_limits(limits),
         }
-        sim.clock.reload_limits(limits);
         if reload.rate != sim.clock.rate() {
             // The rate changes: the first step not played is the first at the new rate, from a
             // new anchor; an asleep track leaves its sleep first.
@@ -8219,7 +8258,7 @@ impl FrameConductor {
                 return StepsLaunch::Nothing;
             };
             (lot_rejoin, lot_waits) = (rejoin, wait);
-            Some(slot.anchored(sim.clock.real_anchor()))
+            Some(slot.anchored(sim.clock.real_pace()))
         } else {
             if due && pending >= sim.clock.limits().max_pending_ticks {
                 if entry.blocked != Blocked::Room {
@@ -8279,8 +8318,7 @@ impl FrameConductor {
             entry.ring.ready_joins(plan.end(), &mut lot.reserves);
         }
         if let Some(history) = lot.history.as_mut() {
-            let due = (sim.clock.mode() == ClockMode::Realtime)
-                .then(|| (sim.clock.real_anchor(), sim.clock.anchor()));
+            let due = sim.clock.real_pace().map(|real| (real, sim.clock.anchor()));
             history.begin_lot(plan.ticks, sim.steps_slept(), due);
         }
         // A resume from a pause goes with the first lot that plays a step, where node 10 ends
@@ -9440,21 +9478,19 @@ fn journal_raise(asked: u32, raised: u32, now: bool) {
 }
 
 /// Gives `entry` the ring reserved for its new `max_pending_ticks` — raised by lockstep, or
-/// read from the settings of the track — and the clock that bound, once every slot of its ring
-/// is home; before, nothing. Whether it was put in place.
+/// read from the settings of the track — and the clock the bounds that waited with it, once every
+/// slot of its ring is home; before, nothing. Whether it was put in place.
 fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) -> bool {
     if entry.pending_raise.is_none() || entry.ring.free_slots() != entry.ring.slots() {
         return false;
     }
-    let Some((raised, mut ring)) = entry.pending_raise.take() else {
+    let Some((limits, mut ring)) = entry.pending_raise.take() else {
         return false;
     };
     // The boxes of the copies of the settings, and the stages passed with the copies they hold.
     ring.take_settings_from(&mut entry.ring);
     let replaced = core::mem::replace(&mut entry.ring, ring);
     entry.old_rings.push(replaced);
-    let mut limits = sim.clock.limits();
-    limits.max_pending_ticks = raised;
     sim.clock.reload_limits(limits);
     true
 }
@@ -9672,13 +9708,8 @@ fn follow_clock(
         sim.clock.set_speed(wanted.speed, now);
     }
     sim.clock.set_variable_bounds(wanted.variable);
-    // The steps pending the track will run: those of the ring reserved that waits to take the
-    // place of its ring, when one waits.
-    let mut limits = sim.clock.limits();
-    let running = limits.max_pending_ticks;
-    if let Some((raised, _)) = &entry.pending_raise {
-        limits.max_pending_ticks = *raised;
-    }
+    let running = sim.clock.limits();
+    let limits = entry.limits_to_run(running);
     let rate_moved = rate != sim.clock.rate();
     if wanted.limits == limits
         && wanted.lockstep_substeps == sim.clock.lockstep_substeps()
@@ -9695,7 +9726,7 @@ fn follow_clock(
         facts: rate_moved || wanted.limits.max_backlog_ticks != limits.max_backlog_ticks,
         // A ring of another size than the one it runs and the one that waits: the same size is
         // never asked again.
-        ring: (pending != running && pending != limits.max_pending_ticks)
+        ring: (pending != running.max_pending_ticks && pending != limits.max_pending_ticks)
             .then_some((entry.ring.slots(), order)),
         done: false,
     });
@@ -9756,7 +9787,7 @@ mod tests {
     use crate::conductor::{NoServices, ParkWaiter, StageState};
     use crate::test_support::NeverDueStage;
     use crate::track::TrackRole;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
     /// The step mode asked follows its setting in lockstep too: a variable step asked again is
@@ -10018,17 +10049,18 @@ mod tests {
         Ok(())
     }
 
-    /// A wait that asks the loop to stop in its first sleep, as another thread does while the
-    /// conductor sleeps, and is woken by it; then waits as the wait it wraps.
-    struct StopsInItsSleep {
+    /// A wait that calls `first` in its first sleep, with the deadline that sleep is given, and
+    /// comes back at once, as woken: the time never passes in it. It then waits as the wait it
+    /// wraps.
+    struct WokenInItsFirstSleep<F> {
         inner: Box<dyn ConductorWaiter>,
-        stop: Option<ConductorStop>,
+        first: Option<F>,
     }
 
-    impl ConductorWaiter for StopsInItsSleep {
+    impl<F: FnOnce(Option<Nanos>) + Send> ConductorWaiter for WokenInItsFirstSleep<F> {
         fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-            if let Some(stop) = self.stop.take() {
-                stop.request();
+            if let Some(first) = self.first.take() {
+                first(deadline);
                 return WakeCause::Woken;
             }
             self.inner.wait_until(deadline)
@@ -10059,9 +10091,10 @@ mod tests {
             NonZeroUsize::MIN,
         ));
         let wrapped = core::mem::replace(&mut conductor.waiter, placeholder);
-        conductor.waiter = Box::new(StopsInItsSleep {
+        // Asked in the sleep, as another thread does while the conductor sleeps.
+        conductor.waiter = Box::new(WokenInItsFirstSleep {
             inner: wrapped,
-            stop: Some(stop),
+            first: Some(move |_: Option<Nanos>| stop.request()),
         });
         let mut services = NoServices;
         let _ = conductor.run(&scheduler, &mut services)?;
@@ -10075,6 +10108,58 @@ mod tests {
             status.waits + status.tally.sleeps_skipped,
             "no cycle after the sleep the stop came in: {status:?}"
         );
+        conductor.close(&scheduler, &mut services)?;
+        Ok(())
+    }
+
+    /// A facade that wants its next cycle by an instant.
+    struct WantsACycleAt(Nanos);
+
+    impl ServiceSource for WantsACycleAt {
+        fn pending(&self, _track: TrackId) -> ServiceDemand {
+            ServiceDemand::NONE
+        }
+
+        fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+            ServiceBundle::new(track, demand)
+        }
+
+        fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+        fn at_cycle_end(&mut self, _now: Nanos) -> Option<Nanos> {
+            Some(self.0)
+        }
+    }
+
+    /// The loop gives its wait the very instant asked of it: a loop that adds to it between its
+    /// cycle and its wait, late by its own fault at each due, is seen here, without a bound on the
+    /// time of the machine. How late the wait itself comes back is not looked at.
+    #[test]
+    fn the_wait_is_given_the_very_deadline_of_the_cycle() -> Outcome {
+        let (scheduler, mut conductor) = conductor_alone()?;
+        let stop = conductor.stop_handle();
+        // The deadline given, 0 for none.
+        let given = Arc::new(AtomicU64::new(0));
+        let kept = Arc::clone(&given);
+        conductor.waiter = Box::new(WokenInItsFirstSleep {
+            inner: Box::new(ParkWaiter::new(
+                scheduler.clock(),
+                NanoDuration(0),
+                NonZeroUsize::MIN,
+            )),
+            first: Some(move |deadline: Option<Nanos>| {
+                kept.store(deadline.map_or(0, |due| due.0), Ordering::Relaxed);
+                stop.request();
+            }),
+        });
+        let due = scheduler
+            .clock()
+            .now()
+            .saturating_add(NanoDuration::from_duration(FAR));
+        let mut services = WantsACycleAt(due);
+        let _ = conductor.run(&scheduler, &mut services)?;
+        assert_eq!(conductor.status().waits, 1, "the loop waited once");
+        assert_eq!(given.load(Ordering::Relaxed), due.0, "the deadline given");
         conductor.close(&scheduler, &mut services)?;
         Ok(())
     }

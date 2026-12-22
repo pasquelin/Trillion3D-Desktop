@@ -11,6 +11,9 @@
 mod l2_common;
 mod l4_common;
 
+#[path = "l4_cadence/display_change.rs"]
+mod display_change;
+
 use core::num::NonZeroU32;
 use t3dd_base::test_support::allocations_of;
 
@@ -304,7 +307,7 @@ const TAKEN_NS: u64 = 1_500_000;
 fn slot_of_step(tick: u64, case: &mut FrameBuffer<TransformRecord>) -> FrameSlot {
     let mut slot = FrameSlot::new(TrackId::MAIN, 4);
     slot.restart(TickIndex(tick));
-    slot.publication_mut().set_real_anchor(anchor());
+    slot.publication_mut().set_real_anchor(Some(anchor()));
     let record = member_record(0, 0, [0.0; 3], Quat::IDENTITY);
     close_step(&mut slot, case, step_clock(tick), [record]);
     slot
@@ -604,9 +607,9 @@ fn each_step_keeps_the_anchor_of_its_lot() {
         real: Nanos(5_000_000),
         ..anchor()
     };
-    slot.publication_mut().set_real_anchor(first);
+    slot.publication_mut().set_real_anchor(Some(first));
     assert!(slot.close_tick(step_clock(0)).is_ok());
-    slot.publication_mut().set_real_anchor(second);
+    slot.publication_mut().set_real_anchor(Some(second));
     assert!(slot.close_tick(step_clock(1)).is_ok());
     let anchors: Vec<_> = slot.steps().map(|step| step.real).collect();
     assert_eq!(anchors, [Some(first), Some(second)]);
@@ -648,7 +651,7 @@ fn cadence_allocates_nothing_once_warm() {
     let alloc = allocations_of!(|| {
         for image in 0..1_000_u64 {
             slot.restart(TickIndex(tick));
-            slot.publication_mut().set_real_anchor(anchor());
+            slot.publication_mut().set_real_anchor(Some(anchor()));
             for _ in 0..2 {
                 assert!(slot.close_tick(step_clock(tick)).is_ok());
                 tick += 1;

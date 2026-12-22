@@ -24,7 +24,7 @@ use super::load::{
 };
 use crate::error::ShaderError;
 use crate::order::PrepareOrder;
-use crate::recipe::{AxisValues, Need, OwnerKey, PackageId, PipelineQuality, RecipeId};
+use crate::recipe::{AxisValues, Need, PackageId, PipelineQuality, RecipeId, owner_key};
 use crate::system::{AfterLoadPolicy, ShaderConfig, ShaderSystem, prepare_package, reread_package};
 use crate::variants::{UnforeseenFallback, UnforeseenQueue};
 
@@ -158,7 +158,7 @@ pub(super) fn on_device_with(
 
 /// `on_device_with`, the test given what starts a job on the one worker of service, which makes
 /// the creations.
-fn on_device_spawning(
+pub(super) fn on_device_spawning(
     extra: Vec<Box<dyn t3dd_settings::SettingSetValue>>,
     test: impl FnOnce(&TestShaders, &GpuDevice, &mut dyn FnMut(), &JobSpawner),
 ) {
@@ -196,14 +196,19 @@ fn on_device_spawning(
 /// The one worker of service of a test, which makes the creations, kept from them once `hold` is
 /// called, until `go` is raised: a creation asked meanwhile stays pending.
 #[derive(Clone, Default)]
-struct HeldWorker {
+pub(super) struct HeldWorker {
     held: Arc<AtomicBool>,
     go: Arc<AtomicBool>,
 }
 
 impl HeldWorker {
+    /// What lets the worker go once dropped, the test failed or not.
+    pub(super) fn let_go(&self) -> Lift<'_> {
+        Lift::releasing(&self.go)
+    }
+
     /// Holds the worker, and waits until it is.
-    fn hold(&self, spawner: &JobSpawner) {
+    pub(super) fn hold(&self, spawner: &JobSpawner) {
         let posted = spawner.spawn_job(
             Box::new(self.clone()),
             JobTraits {
@@ -268,11 +273,15 @@ pub(super) fn until_open(system: &mut ShaderSystem, device: &GpuDevice, host: &m
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn unloading_leaves_the_queue_and_the_gate() {
-    on_device(|shaders, device, host| {
+    on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
+        let worker = HeldWorker::default();
+        let let_go = worker.let_go();
         let mut system = system_of(config());
         let package = load(&mut system, device, package_of(shaders));
         assert_eq!(system.prepare_inventory(), 3);
         let gate = system.gate();
+        // The first creation in flight until the package is unloaded, its worker held.
+        worker.hold(spawner);
         let _ = system.serve(device, &[], true);
         assert_eq!(system.waiting(), (2, 1));
         system.pause(true);
@@ -284,6 +293,7 @@ fn unloading_leaves_the_queue_and_the_gate() {
         assert_eq!(system.waiting(), (0, 0));
         assert!(gate.is_open());
         assert_eq!(gate.failed(), 0);
+        drop(let_go);
         system.pause(false);
         let _ = load(&mut system, device, package_of(shaders));
         assert_eq!(system.prepare_inventory(), 3);
@@ -339,24 +349,38 @@ fn bytes_read_again_for_a_late_creation() {
         until_open(&mut system, device, host);
         system.mark_loading_done();
         assert_eq!(system.packages()[0].held_bytes, 0);
-        let Ok(fallback) =
-            system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3))
-        else {
+        let Ok(fallback) = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(3),
+        ) else {
             panic!("the late creation falls back");
         };
         assert_eq!(fallback.quality, PipelineQuality::Branching);
         let reread = system.take_reread();
         assert_eq!(reread, vec![(package, PathBuf::from(PATH))]);
         // Asked again while it is read: not read twice.
-        let _ = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3));
+        let _ = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(3),
+        );
         assert!(system.take_reread().is_empty());
         assert_eq!(
             system.restore_bytes(package, reread_package(bytes())),
             Ok(())
         );
-        let Ok(created) =
-            system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3))
-        else {
+        let Ok(created) = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(3),
+        ) else {
             panic!("the late creation is made from the bytes read again");
         };
         assert_eq!(created.quality, PipelineQuality::Specialized);
@@ -473,7 +497,13 @@ fn no_reading_again_under_never() {
         system.mark_loading_done();
         assert_eq!(system.packages()[0].held_bytes, 0);
         // A variant declared and not made: the policy refuses it, its fallback answers.
-        let _ = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3));
+        let _ = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(3),
+        );
         assert!(system.take_reread().is_empty());
         assert_eq!(system.counts().refused_after_load, 1);
     });
@@ -558,7 +588,7 @@ fn the_neutral_matter_bytes_are_read_again() {
         let _ = load(&mut system, device, drawn_shipped(shaders));
         until_open(&mut system, device, host);
         let drawn = recipe_of(&system, "test.drawn");
-        let asked = system.request(device, drawn, AxisValues(0), Need::OnDemand, OwnerKey(4));
+        let asked = system.request(device, drawn, AxisValues(0), Need::OnDemand, owner_key(4));
         assert_eq!(asked, Err(ShaderError::NotPrepared));
         assert_eq!(system.counts().failed, 0);
         let reread = system.take_reread();
@@ -591,7 +621,13 @@ fn a_refused_reading_again_is_not_asked_again() {
         until_open(&mut system, device, host);
         system.mark_loading_done();
         let ask = |system: &mut ShaderSystem| {
-            let _ = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3));
+            let _ = system.request(
+                device,
+                triangle,
+                AxisValues(1),
+                Need::OnDemand,
+                owner_key(3),
+            );
             system.take_reread().len()
         };
         assert_eq!(ask(&mut system), 1);
@@ -677,7 +713,9 @@ fn a_queued_creation_waits_for_its_neutral_matter() {
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn parked_creations_keep_to_the_limit() {
-    on_device(|shaders, device, host| {
+    on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
+        let worker = HeldWorker::default();
+        let let_go = worker.let_go();
         let mut system = system_of(ShaderConfig {
             keep_bytes: Some(false),
             ..config()
@@ -720,15 +758,18 @@ fn parked_creations_keep_to_the_limit() {
         // One parked, one still in the queue: the limit is one.
         assert_eq!(system.waiting(), (2, 0));
         // The longest first: the first recipe, parked; a request for it parks beside, uncounted.
-        let _ = system.request(device, first, AxisValues(0), Need::OnDemand, OwnerKey(4));
+        let _ = system.request(device, first, AxisValues(0), Need::OnDemand, owner_key(4));
         assert_eq!(system.waiting(), (2, 0));
         assert_eq!(
             system.restore_bytes(neutral, reread_package(neutral_bytes())),
             Ok(())
         );
+        // The first creation in flight while it is counted, its worker held.
+        worker.hold(spawner);
         let _ = system.serve(device, &[], true);
         let (_, in_flight) = system.waiting();
         assert_eq!(in_flight, 1, "one place in flight, the others wait");
+        drop(let_go);
         let settled = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             host();
             let _ = system.serve(device, &[], true);
@@ -832,12 +873,12 @@ fn the_gate_sees_a_failure_made_before_it() {
         let _ = failed_outside_gate(&mut system, device, host, triangle);
         assert_eq!((gate.pending(), gate.failed()), (0, 0));
         // The other value folds to the failed pipeline: the gate counts its failure once.
-        let shared = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(2));
+        let shared = system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(2));
         assert!(shared.is_ok(), "{shared:?}");
         assert_eq!(system.counts().deduplicated, 1);
         assert_eq!((gate.pending(), gate.failed()), (0, 1));
         // Asked again for the loading, the same failure is not counted twice.
-        let again = system.request(device, triangle, AxisValues(0), Need::ForLoad, OwnerKey(3));
+        let again = system.request(device, triangle, AxisValues(0), Need::ForLoad, owner_key(3));
         assert!(again.is_ok(), "{again:?}");
         assert_eq!((gate.pending(), gate.failed()), (0, 1));
         assert_eq!(gate.closings(), 1);
@@ -856,7 +897,7 @@ fn a_request_for_the_loading_sees_a_failure_made_before() {
         let gate = system.gate();
         let _ = failed_outside_gate(&mut system, device, host, triangle);
         assert_eq!(gate.failed(), 0);
-        let again = system.request(device, triangle, AxisValues(0), Need::ForLoad, OwnerKey(2));
+        let again = system.request(device, triangle, AxisValues(0), Need::ForLoad, owner_key(2));
         assert!(again.is_ok(), "{again:?}");
         assert_eq!((gate.pending(), gate.failed()), (0, 1));
     });
@@ -877,7 +918,13 @@ fn the_needs_count_the_pipelines_asked_of_the_layer() {
             loaded_triangle(&mut system, device, package_with(shaders, twins, inventory));
         assert_eq!(system.prepare_inventory(), 3);
         until_open(&mut system, device, host);
-        let asked = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(1));
+        let asked = system.request(
+            device,
+            triangle,
+            AxisValues(1),
+            Need::OnDemand,
+            owner_key(1),
+        );
         assert!(asked.is_ok(), "{asked:?}");
         let counts = system.counts();
         assert_eq!((counts.created, counts.deduplicated), (2, 1));
@@ -943,7 +990,7 @@ fn failed_outside_gate(
     host: &mut dyn FnMut(),
     recipe: RecipeId,
 ) -> PipelineId {
-    let Ok(asked) = system.request(device, recipe, AxisValues(0), Need::OnDemand, OwnerKey(1))
+    let Ok(asked) = system.request(device, recipe, AxisValues(0), Need::OnDemand, owner_key(1))
     else {
         panic!("the recipe is asked");
     };
@@ -996,7 +1043,7 @@ fn a_run_and_a_request_after_the_loading_make_one_pipeline() {
             let recipe = recipe_of(&system, "test.drawn");
             let gate = system.gate();
             let request = |system: &mut ShaderSystem| {
-                let _ = system.request(device, recipe, AxisValues(0), Need::OnDemand, OwnerKey(1));
+                let _ = system.request(device, recipe, AxisValues(0), Need::OnDemand, owner_key(1));
             };
             if !queue_first {
                 request(&mut system);
@@ -1046,7 +1093,7 @@ fn nothing_enters_the_gate_after_the_loading() {
         assert_eq!(system.configure(background, true), Ok(()));
         let gate = system.gate();
         for (values, need) in [(0, Need::OnDemand), (0, Need::ForLoad), (1, Need::ForLoad)] {
-            let asked = system.request(device, triangle, AxisValues(values), need, OwnerKey(1));
+            let asked = system.request(device, triangle, AxisValues(values), need, owner_key(1));
             assert!(asked.is_ok(), "{asked:?}");
         }
         assert_eq!(system.counts().created, 2);
@@ -1097,7 +1144,7 @@ fn a_shape_admitted_sees_a_failure_made_before() {
         let gate = system.gate();
         assert_eq!(gate.failed(), 0);
         assert_eq!(
-            system.admit_shape(device.id(), &[pipeline], OwnerKey(2)),
+            system.admit_shape(device.id(), &[pipeline], owner_key(2)),
             Ok(())
         );
         assert_eq!((gate.pending(), gate.failed()), (0, 1));
@@ -1120,7 +1167,7 @@ fn an_unloading_keeps_asked_equal_to_ended() {
     ] {
         on_device_spawning(Vec::new(), |shaders, device, _host, spawner| {
             let worker = HeldWorker::default();
-            let _let_go = Lift::releasing(&worker.go);
+            let _let_go = worker.let_go();
             let mut system = system_of(config());
             let package = load(&mut system, device, package_of(shaders));
             assert_eq!(system.prepare_inventory(), 3);
@@ -1181,7 +1228,7 @@ fn the_pause_holds_a_request_for_the_loading_after_it() {
         system.mark_loading_done();
         system.pause(true);
         let created = system.counts().created;
-        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(2));
+        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(2));
         assert!(asked.is_ok(), "{asked:?}");
         let _ = system.serve(device, &[], true);
         assert_eq!(
@@ -1223,7 +1270,7 @@ fn a_late_neutral_matter_never_made_hides_nothing() {
         let Some(made) = system.recipe_named("test.neutral_made") else {
             panic!("the first neutral matter is declared");
         };
-        let Ok(made) = system.request(device, made, AxisValues(0), Need::OnDemand, OwnerKey(1))
+        let Ok(made) = system.request(device, made, AxisValues(0), Need::OnDemand, owner_key(1))
         else {
             panic!("the first neutral matter is made");
         };
@@ -1251,7 +1298,7 @@ fn a_late_neutral_matter_never_made_hides_nothing() {
             (resolved.pipeline, resolved.quality),
             (made.pipeline, PipelineQuality::Neutral)
         );
-        let Ok(asked) = system.request(device, drawn, AxisValues(0), Need::OnDemand, OwnerKey(2))
+        let Ok(asked) = system.request(device, drawn, AxisValues(0), Need::OnDemand, owner_key(2))
         else {
             panic!("a request falls back to the neutral matter made");
         };
@@ -1358,7 +1405,7 @@ fn a_failed_neutral_matter_hides_nothing() {
         ) else {
             panic!("the recipes are declared");
         };
-        let Ok(ready) = system.request(device, ready, AxisValues(0), Need::OnDemand, OwnerKey(1))
+        let Ok(ready) = system.request(device, ready, AxisValues(0), Need::OnDemand, owner_key(1))
         else {
             panic!("the first neutral matter is made");
         };
@@ -1432,7 +1479,9 @@ fn a_run_after_the_loading_reads_its_bytes_again() {
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn the_fallbacks_count_against_the_limit() {
-    on_device(|shaders, device, host| {
+    on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
+        let worker = HeldWorker::default();
+        let let_go = worker.let_go();
         let mut system = system_of(ShaderConfig {
             in_flight: 2,
             ..config()
@@ -1456,12 +1505,15 @@ fn the_fallbacks_count_against_the_limit() {
             ),
         );
         assert_eq!(system.prepare_inventory(), 2);
+        // The kernel in flight while the counts are read, its worker held.
+        worker.hold(spawner);
         let _ = system.serve(device, &[], true);
         assert_eq!(
             system.waiting(),
             (1, 1),
             "the drawn variant waits for its places"
         );
+        drop(let_go);
         until_open(&mut system, device, host);
         // The variant with branches of the drawn recipe shares the neutral matter's pipeline.
         assert_eq!(system.counts().ready, 3);

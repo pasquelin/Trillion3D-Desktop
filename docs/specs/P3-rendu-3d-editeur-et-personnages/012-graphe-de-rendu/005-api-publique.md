@@ -251,7 +251,9 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    vide pour elle. Une unité qui la touche recopie ses coupures, ses accès et ses cibles dans une place à
    elle (`BlockOutput`, à la taille connue à la compilation), puis y écrit la texture : ni allocation, ni
    verrou, et rien pour les autres passes. (d) Sa **version** est son compte de publications : une
-   publication fait réenregistrer les passes qui la touchent, lues ou écrites. (e) Usages permis : copie
+   publication fait tourner de nouveau les passes qui la touchent, lues ou écrites. Elles s'enregistrent si la
+   texture, sa taille ou son format change ; la même texture publiée de nouveau reprend leur bande (§3.13,
+   la clé d'encodage, précision du 2026-12-22). (e) Usages permis : copie
    (source, destination) et cible de couleur. Un usage par un shader est refusé à la compilation
    (`render_graph.current_import_use`, la passe et la ressource nommées) : il demande une vue, que la
    cellule ne porte pas. (f) `FirstEntry::WithoutContent` : la première image d'une texture part d'une
@@ -388,4 +390,20 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    `render_graph.compile_interrupted`, le possesseur est réveillé et `render_graph.compile_failed` part. La forme en place
    reste. Le module ne le dit pas quand il annule lui-même pour une demande plus neuve, ni quand la fenêtre de chargement
    relance la compilation (R2.4). (t) *L'étendue écrite* (`OutputExtent::write`) demande le service du module si elle
-   change : sans cela, une fenêtre agrandie garderait la capacité d'avant jusqu'à une autre demande
+   change : sans cela, une fenêtre agrandie garderait la capacité d'avant jusqu'à une autre demande.
+   (u) *Panique d'un nœud* (2026-12-22, #111) : chaque nœud du graphe d'une image arrête sa panique
+   (`t3dd_tasks::NodeCatch`). Laissée au nœud, elle le suspendrait pour toujours, et la fenêtre resterait figée
+   sans un mot.
+
+   | Où | Ce que devient la panique | Perte |
+   |---|---|---|
+   | le code d'une passe, à l'enregistrement | faute de la passe, `render_graph.pass_panicked` | `PassFault` |
+   | le plan (`stamp` et `due` compris), le rassemblement | le tour échoue, `render_graph.node_panicked` | `Interrupted` |
+   | le prêt, l'encodage, la soumission, la reprise | le tour échoue, `gpu.node_panicked` | `Interrupted` |
+
+   Chacune compte contre la forme. L'état du plan, la liste des bandes et la région de l'anneau d'envoi reviennent à leur place : l'image
+   suivante tourne. La liste revient aussi : l'image d'une autre sortie tourne. Une forme neuve reprend les octets
+   de la forme d'avant à une image **partie** seulement : une image perdue après le rassemblement laisse la
+   reprise à faire. La reprise ne tourne pas après une panique : elle ne lit donc jamais le résultat de l'image
+   d'avant. `loss_code` rend le code de la passe ; pour un nœud, `frame.stage_failed` dit le code et le journal
+   (canal `task`) dit le texte, une fois par série. Essai `a_panic_of_a_pass_loses_its_images_alone`

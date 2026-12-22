@@ -11,9 +11,11 @@ use t3dd_frame::conductor::WakeHandle;
 use t3dd_gpu::{GpuError, GpuHandleSettings, PipelineFallbacks, PipelineId, PipelineState};
 
 use super::load::{package_of, package_value, package_with, shipped, test_recipes, written};
-use super::system::{config, load, on_device, on_device_with, system_of, until_open};
+use super::system::{
+    HeldWorker, config, load, on_device, on_device_spawning, on_device_with, system_of, until_open,
+};
 use crate::error::ShaderError;
-use crate::recipe::{AxisValues, Need, OwnerKey, PipelineQuality};
+use crate::recipe::{AxisValues, Need, PipelineQuality, owner_key};
 use crate::system::ShaderSystem;
 
 /// `shader_gate_opens_without_polling` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1, `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md` amendment
@@ -24,15 +26,20 @@ use crate::system::ShaderSystem;
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn shader_gate_opens_without_polling() {
-    on_device(|shaders, device, host| {
+    on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
+        let worker = HeldWorker::default();
+        let let_go = worker.let_go();
         let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
         let mut system = system_of(config());
         let _ = load(&mut system, device, package_of(shaders));
         assert_eq!(system.prepare_inventory(), 3);
         let gate = system.gate();
-        // The first creation handed to the layer (one in flight at most).
+        // The first creation handed to the layer (one in flight at most), its worker held: the
+        // point of service that asks it never reads its end.
+        worker.hold(spawner);
         let _ = system.serve(device, &[], false);
         assert_eq!(system.waiting(), (2, 1));
+        drop(let_go);
         // Made by the works of the module gpu, its end in the ring of the watcher.
         let made = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             host();
@@ -159,7 +166,7 @@ fn a_full_table_of_the_layer_waits_for_a_place() {
             panic!("the triangle is declared");
         };
         assert_eq!(
-            system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1)),
+            system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1)),
             Err(ShaderError::PipelinesFull)
         );
         assert_eq!(system.waiting(), (3, 0));
@@ -183,7 +190,7 @@ fn a_full_table_of_the_layer_waits_for_a_place() {
         assert_eq!(system.pipelines().count(), 3);
         assert!(!system.awaits_room());
         // The request parked is answered by the pipeline made.
-        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1));
+        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1));
         assert_eq!(
             asked.map(|resolved| resolved.quality),
             Ok(PipelineQuality::Specialized)
@@ -210,7 +217,7 @@ fn a_table_smaller_than_the_inventory_ends_the_loading() {
             panic!("the triangle is declared");
         };
         assert_eq!(
-            system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1)),
+            system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1)),
             Err(ShaderError::PipelinesFull)
         );
         assert_eq!(system.parked_count(), 1);
@@ -252,7 +259,7 @@ fn trim_gives_back_unowned_pipelines() {
             panic!("the triangle is declared");
         };
         // The variant 1, asked during the loading, by a content that lets it go later.
-        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1));
+        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1));
         let Ok(asked) = asked else {
             panic!("the variant 1 is asked: {asked:?}");
         };
@@ -263,7 +270,7 @@ fn trim_gives_back_unowned_pipelines() {
         let released = device.pipeline_counts().released;
         // Owned, it stays.
         assert_eq!(system.trim(), 0);
-        assert_eq!(system.release(device.id(), OwnerKey(1)), 1);
+        assert_eq!(system.release(device.id(), owner_key(1)), 1);
         // No content asks it: forgotten by the module, still drawn until a table without it.
         assert_eq!(system.trim(), 1);
         assert_eq!(system.pipelines().count(), made - 1);
@@ -390,7 +397,9 @@ fn second_package(shaders: &super::TestShaders) -> t3dd_shader_package::PackageB
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn a_place_freed_by_a_failed_pipeline_is_taken_at_once() {
-    on_device_with(lowest_table(), |shaders, device, host| {
+    on_device_spawning(lowest_table(), |shaders, device, host, spawner| {
+        let worker = HeldWorker::default();
+        let _let_go = worker.let_go();
         let mut system = system_of(config());
         // A package whose triangle the layer refuses before any call (its pushed data past the
         // device), each refusal holding a place; its kernel is made.
@@ -414,7 +423,7 @@ fn a_place_freed_by_a_failed_pipeline_is_taken_at_once() {
             panic!("the triangle of the second package is declared");
         };
         assert_eq!(
-            system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1)),
+            system.request(device, triangle, AxisValues(1), Need::ForLoad, owner_key(1)),
             Err(ShaderError::PipelinesFull)
         );
         assert!(system.awaits_room());
@@ -422,6 +431,8 @@ fn a_place_freed_by_a_failed_pipeline_is_taken_at_once() {
         assert_eq!(system.unload_package(first), Ok(()));
         let (_, _, _, build) = system.table_builder();
         system.table_published(build);
+        // What is asked stays in flight while it is counted, its worker held.
+        worker.hold(spawner);
         let _ = system.serve(device, &[], false);
         assert_eq!(system.counts().failed_for_room, 0);
         // The head of the queue asked with its fallback: the two places freed taken.

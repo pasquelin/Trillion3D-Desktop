@@ -9,7 +9,6 @@
 | 234 | [Shaders : banc chaîne vers Metal](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) |
 | 235 | [Shaders : Slang compilés pour Metal](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) |
 | 236 | [Graphe de rendu : sortie](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) |
-| 237 | [Affichage : passe finale en SDR](P3-rendu-3d-editeur-et-personnages/335-affichage-passe-finale-en-sdr) |
 | 238 | [Rendu : première image 3D](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) |
 | 240 | [Rendu de base, deuxième partie](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) |
 | 405 | [Fenêtre : en-tête et boutons du système](P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete) |

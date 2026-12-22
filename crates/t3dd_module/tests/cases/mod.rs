@@ -19,6 +19,7 @@ pub mod install_values;
 pub mod keep;
 pub mod launch;
 pub mod loading;
+pub mod module_change;
 pub mod offers;
 pub mod opener;
 pub mod panics;

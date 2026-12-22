@@ -22,7 +22,7 @@ use t3dd_base::test_support::{Lift, TEST_RUN_LIMIT, TEST_WAIT_LIMIT, until_withi
 
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings};
 use t3dd_frame::idle::drains_refused;
-use t3dd_journal::{JournalEntry, JournalGap, RecordObserver, any_ring_pending, journal};
+use t3dd_journal::{JournalEntry, JournalGap, RecordObserver, journal};
 use t3dd_tasks::{Band, Choice, Count, TaskContext, TaskKind, TaskPayload};
 
 use l2_common::{Rig, config, wait_for, within};
@@ -38,6 +38,10 @@ const QUEUE_SLOTS: u32 = 4 * FIXED_SLOTS;
 /// The text of the record whose drain writes another one, after its cut.
 const TRIGGER: &str = "the record the drain answers";
 
+/// The text of the record the drain answers with: written after its cut, it waits for the next
+/// drain.
+const ANSWER: &str = "written by the drain, after its cut";
+
 /// The tasks that hold a place of the reserve may end, one each.
 static TOKENS: AtomicU32 = AtomicU32::new(0);
 /// Every task that holds a place ends.
@@ -46,10 +50,13 @@ static ALL_RELEASED: AtomicBool = AtomicBool::new(false);
 static ENDED: AtomicU32 = AtomicU32::new(0);
 /// The drain answered the trigger.
 static ANSWERED: AtomicBool = AtomicBool::new(false);
-/// No ring held a record any more once a drain was refused.
-static DRAINED: AtomicBool = AtomicBool::new(false);
-/// The count of refused drains the last thread that wakes the loop was made for.
-static HELPED_AT: AtomicU64 = AtomicU64::new(0);
+/// A drain took the answer. Said by the observer of the records, never read off the marks of the
+/// rings (`any_ring_pending`): the end of a thread marks its ring too, and wakes nobody, so that a
+/// thread the test made to wake the loop, ending after the last drain, leaves its empty ring
+/// marked for ever.
+static ANSWER_DRAINED: AtomicBool = AtomicBool::new(false);
+/// The refused drains the test already acted on.
+static REFUSED_SEEN: AtomicU64 = AtomicU64::new(0);
 
 /// Holds its place in the reserve of tasks until a token or the release of all lets it end: the
 /// release of all is raised by the guard of the test (`Lift`) as it falls, whatever way the test
@@ -76,26 +83,39 @@ static HOLD: TaskKind = TaskKind {
 };
 
 /// The observer of the records, called by the drain: at the trigger, it writes a record from
-/// the drain's own thread, after the cut of that drain, which stays pending once it ends.
+/// the drain's own thread, after the cut of that drain, which stays pending once it ends; at
+/// that record, it says that a drain took it.
 struct AfterTheCut;
 
 impl RecordObserver for AfterTheCut {
     fn record(&self, entry: &JournalEntry<'_>) {
         let mut message = String::new();
-        if entry.write_message(&mut message).is_ok()
-            && message.contains(TRIGGER)
-            && !ANSWERED.swap(true, Ordering::AcqRel)
-        {
-            journal!(info, "test.rest", "written by the drain, after its cut");
+        if entry.write_message(&mut message).is_err() {
+            return;
+        }
+        if message.contains(TRIGGER) && !ANSWERED.swap(true, Ordering::AcqRel) {
+            journal!(info, "test.rest", "{}", ANSWER);
+        } else if message.contains(ANSWER) {
+            ANSWER_DRAINED.store(true, Ordering::Release);
         }
     }
 
     fn gap(&self, _: &JournalGap) {}
 }
 
+/// Wakes the loop as the log does, by the first record of a new ring: that of a thread of its
+/// own.
+fn wake_by_a_record() {
+    let _ = std::thread::spawn(|| {
+        journal!(info, "test.rest", "a record of a thread of its own");
+    })
+    .join();
+}
+
 /// The test wrote the trigger.
 const TRIGGERED: u8 = 1;
-/// A drain was refused since: every place of the reserve is let go.
+/// A drain answered and a refusal was counted, its next one's unless the loop's own came first:
+/// every place of the reserve is let go.
 const RELEASED: u8 = 2;
 
 #[test]
@@ -129,11 +149,13 @@ fn a_refused_rest_drain_wakes_the_loop() {
         TOKENS.store(1, Ordering::Release);
         wait_for("a place let go", || ENDED.load(Ordering::Acquire) == 1);
         drain_everything(Instant::now(), TEST_WAIT_LIMIT);
-        let refused_before = drains_refused();
+        REFUSED_SEEN.store(drains_refused(), Ordering::Release);
         let deadlines_before = rig.conductor.status().tally.wakes_at_deadline;
         let phase = Arc::new(AtomicU8::new(0));
         let seen = Arc::clone(&phase);
         rig.run_until(TEST_WAIT_LIMIT, move || {
+            let refused = drains_refused();
+            let refused_seen = REFUSED_SEEN.load(Ordering::Acquire);
             match seen.load(Ordering::Acquire) {
                 0 => {
                     journal!(info, "test.rest", "{}", TRIGGER);
@@ -141,30 +163,31 @@ fn a_refused_rest_drain_wakes_the_loop() {
                     false
                 }
                 TRIGGERED => {
-                    if drains_refused() > refused_before {
-                        ALL_RELEASED.store(true, Ordering::Release);
-                        seen.store(RELEASED, Ordering::Release);
+                    if refused > refused_seen {
+                        // One refusal at a look: one of the loop counted since, behind the
+                        // drain's, is answered at the next.
+                        REFUSED_SEEN.store(refused_seen + 1, Ordering::Release);
+                        if ANSWERED.load(Ordering::Acquire) {
+                            ALL_RELEASED.store(true, Ordering::Release);
+                            seen.store(RELEASED, Ordering::Release);
+                        } else {
+                            // Refused to the loop, before any drain: the task that ended had not
+                            // given its place back yet. The loop waits for a wake.
+                            wake_by_a_record();
+                        }
                     }
                     false
                 }
                 // The record the refused drain left is drained by the loop, which it woke. Woken
                 // while the reserve was still full, the loop's own drain was refused too, and the
                 // loop waits for a wake, the wake of the log armed before that refusal was counted:
-                // a thread made for each refusal counted since the last one writes into its new
-                // ring and wakes it; a look after a drain sees the rings drained, and makes none.
+                // one record for each refusal counted since wakes it.
                 _ => {
-                    let refused = drains_refused();
-                    if refused > refused_before + 1
-                        && HELPED_AT.fetch_max(refused, Ordering::AcqRel) < refused
-                    {
-                        let _ = std::thread::spawn(|| {
-                            journal!(info, "test.rest", "a record of a thread of its own");
-                        })
-                        .join();
+                    if refused > refused_seen {
+                        REFUSED_SEEN.store(refused, Ordering::Release);
+                        wake_by_a_record();
                     }
-                    let drained = !any_ring_pending();
-                    DRAINED.fetch_or(drained, Ordering::AcqRel);
-                    drained
+                    ANSWER_DRAINED.load(Ordering::Acquire)
                 }
             }
         });
@@ -175,7 +198,7 @@ fn a_refused_rest_drain_wakes_the_loop() {
             "no drain was refused"
         );
         assert!(
-            DRAINED.load(Ordering::Acquire),
+            ANSWER_DRAINED.load(Ordering::Acquire),
             "a record stayed unwritten: the refused drain did not wake the loop"
         );
         // Out of its rest by the refusal, never by a deadline: it had none.

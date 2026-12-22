@@ -376,6 +376,8 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Before the first thread and the first event: none of them pays for the start.
+    t3dd_profiling::start_client();
     // The host of the engine, started first, on its thread: it reads the machine and the files of
     // the project while the loop, the journal and the window open; joined before the first image
     // (`009-editeur`). The command line is one of the

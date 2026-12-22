@@ -61,7 +61,7 @@ impl GpuDevice {
     pub fn create_buffer(&self, desc: &BufferDesc, at: Option<Placement>) -> Result<BufferId, GpuError>;  // placed: nameable at once; own allocation under Metal: nameable once buffer_state (texture_state) says Ready (after the next service point); a command naming it earlier is skipped and counted (gpu.not_resident_yet), a buffer view on it is refused (see create_view), and the next image is requested (ImageRequestHandle::request_all of `002-boucle-d-image` A2 line 11, `002-boucle-d-image` A3 line 5)
     pub fn create_texture(&self, desc: &TextureDesc, at: Option<Placement>) -> Result<TextureId, GpuError>;  // same residency rule as create_buffer; a view on it reserves its case, which holds the neutral texture until the service point
     pub fn create_view(&self, view: &ViewDesc) -> Result<ViewId, GpuError>;          // gpu.table_full when full; a buffer view on a buffer whose buffer_state is AwaitingResidency: GpuError::NotResidentYet (gpu.not_resident_yet), nothing taken; make the view again once buffer_state says Ready, an image later (`002-boucle-d-image` A8 line 9, its touch-ups line 18)
-    pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<SamplerId, GpuError>;
+    pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<SamplerId, GpuError>;   // the live sampler of an equal description, one more use taken; one destroy per use (§3.7)
     pub fn create_heap(&self, desc: &HeapDesc) -> Result<HeapId, GpuError>;
     pub fn buffer_state(&self, id: BufferId) -> ResourceState;    // one atomic read through DeviceBackend::is_ready (`002-boucle-d-image` A2 line 11)
     pub fn texture_state(&self, id: TextureId) -> ResourceState;  // same
@@ -447,8 +447,8 @@ changement : l'anneau ne grandissait jamais et `gpu.memory.trim` ne le réduisai
   d'avant. Le point de service lit alors ce qu'elle a refusé. Le graphe l'appelle quand il perd
   une image déjà réservée : ses blocs refusés, son plan interrompu, une passe en faute. Sans cela, un envoi refusé à chaque image
   tiendrait toutes les régions, et l'anneau ne grandirait jamais.
-- **Limite dite.** Une image arrêtée par une panique d'une passe, ou entre le rassemblement de ses bandes et sa
-  soumission, garde sa région prise jusqu'au prochain tour de cette région. Le changement attend ce tour.
+- **Une image arrêtée par une panique** rend aussi sa région (#111, 2026-12-22). Une région que la carte
+  lit peut-être attend d'abord la preuve de sa fin (« Une panique d'un nœud de la carte », §3.10).
 - **Écarté : n'ouvrir que la région de l'image suivante.** Cette région serait encore ouverte à chaque point de
   service, et un point de service manqué perdrait une image.
 

@@ -34,6 +34,7 @@ mod group;
 mod history;
 mod holder;
 mod idle_check;
+mod promised;
 mod replay_hold;
 mod topics;
 mod track_alone;

@@ -1293,7 +1293,9 @@ fn a_stage_that_leaves_asks_no_image_while_the_main_lot_is_out() {
         rig.ask_service(track);
         rig.cycle(Nanos(start + 2 * MS));
         drop(shots_held);
-        wait_for("its image ended", || shots.done() == 1);
+        // Its lot back in the port, not its drawing ended: the lot comes back only after, and the
+        // cycles below take it back.
+        wait_for("its image home", || rig.conductor.lots_back() == 1);
         for ms in 3..10 {
             rig.cycle(Nanos(start + ms * MS));
         }

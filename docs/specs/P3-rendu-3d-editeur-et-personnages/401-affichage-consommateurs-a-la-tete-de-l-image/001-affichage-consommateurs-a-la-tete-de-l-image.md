@@ -1,7 +1,7 @@
 # 401 — `present-consommateurs`
 
 - **Famille** : P3
-- **État** : PAS FAIT
+- **État** : FAIT, fusionné le 2026-12-22
 - **Ce que c'est** : les mouvements pris à la tête de l'image
 
 ## La ligne du plan, telle qu'écrite

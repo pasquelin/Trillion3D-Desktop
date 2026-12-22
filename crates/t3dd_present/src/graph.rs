@@ -7,13 +7,16 @@
 //! once per image from their cells: a texture changed compiles nothing. Another module adds its
 //! own passes to the window by a contribution of its own (`OutputRecord::graph`).
 //!
+//! **One writer per image.** A form that carries the import `DRAWN_OUTPUT` is filled by the pass
+//! of another module: the head of each image says so, the copy is then not due, and the notice
+//! reads the content of that import. A form without it copies again, nothing asked.
+//!
 //! **The follow-up**, at the point of service of the module, off the image: the first graph goes
 //! with the stage; each one after it replaces the one in place between two images, one at a time,
 //! the newest form waiting in the graph of rendering. A form whose images are lost gives way to
 //! the last one that drew.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{ErrorCode, FrameIndex, HasErrorCode, NameKey};
@@ -29,11 +32,12 @@ use t3dd_render_graph::{
     TextureCell, Use, UseToken,
 };
 use t3dd_tasks::{
-    BoundGraph, ExclusiveOutcome, ExclusiveTask, GraphCompiler, NodeKind, NodeSpec, RunInput,
-    TaskContext, TaskFault,
+    BoundGraph, ExclusiveOutcome, ExclusiveTask, GraphCompiler, NodeCatch, NodeKind, NodeSpec,
+    RunInput, TaskContext, TaskFault,
 };
 
 use crate::counters::{LostReason, OutputCounters};
+use crate::final_pass::DRAWN_OUTPUT;
 use crate::module::PRESENT_CHANNEL;
 use crate::stage::{ImageSubmitted, OutputShared};
 
@@ -50,7 +54,7 @@ const OUTPUT_PREFIX: &str = "present_window_";
 /// contributions of the other modules take other numbers.
 const OUTPUT_CONTRIBUTION: ContributionId = ContributionId(0);
 /// Fixed (format): the rank of that contribution, before every other: the image shown is copied
-/// first, what a module draws over the output comes after.
+/// first; a module that draws the output itself takes the place of that copy.
 const OUTPUT_RANK: u16 = 0;
 
 /// Fixed (format): the name of the pass that copies the image shown into the output, as
@@ -70,8 +74,8 @@ const OUTPUT_IMPORT: NameKey = match NameKey::new("present_output") {
     Err(_) => panic!("`present_output` is a name key"),
 };
 
-/// Fixed (format): the stamp of the copy: it depends on its two textures alone, whose
-/// publications the graph follows.
+/// Fixed (format): the stamp of the copy: it depends on its two textures alone, which the graph
+/// follows.
 const COPY_STAMP: Stamp = Stamp(0);
 
 /// Fixed (structure): the views of a window: one.
@@ -100,9 +104,10 @@ impl OutputHooks for PresentHooks {
             ROOT_NODE,
             Box::new(RootTask {
                 shared: Arc::clone(&self.shared),
+                drawn: image.content_slot(DRAWN_OUTPUT).is_some(),
                 form: image.number(),
-                panic_said: AtomicBool::new(false),
-                consumer_said: AtomicBool::new(false),
+                panics: NodeCatch::new(),
+                consumer_panics: NodeCatch::new(),
             }),
         )]
     }
@@ -119,9 +124,11 @@ impl OutputHooks for PresentHooks {
             NOTICE_NODE,
             Box::new(NoticeTask {
                 shared: Arc::clone(&self.shared),
-                slot: image.content_slot(OUTPUT_IMPORT),
+                slot: image
+                    .content_slot(DRAWN_OUTPUT)
+                    .or_else(|| image.content_slot(OUTPUT_IMPORT)),
                 image: Arc::clone(image),
-                panic_said: AtomicBool::new(false),
+                panics: NodeCatch::new(),
             }),
         )]
     }
@@ -132,56 +139,35 @@ fn exclusive(name: &'static str, task: Box<dyn ExclusiveTask>) -> NodeSpec {
     NodeSpec::new(name, crate::MODULE_NAME, NodeKind::Exclusive(task))
 }
 
-/// Runs `body`, what the node `what` of the module does, and turns its panic into the fault
-/// `present.node_panicked`, counted against the form `form` its graph draws: let out of the node,
-/// it would suspend it for good, and the window would show nothing more without a word, or stop the
-/// host; it costs its image alone. The journal says it once a series, `said` holding whether it did
-/// since the last image without one.
+/// Runs `body`, a part of a node of the module that `what` names, and turns its panic into the fault
+/// `code` (`NodeCatch`): it costs its image alone. The journal says it once a series of images.
 ///
 /// # Errors
 ///
 /// `code`, when `body` panicked.
 fn caught<T>(
     shared: &OutputShared,
-    said: &AtomicBool,
+    panics: &NodeCatch,
     (what, code): (&str, ErrorCode),
     body: impl FnOnce() -> T,
 ) -> Result<T, TaskFault> {
-    // Unwind safe: the image is lost, and nothing `body` wrote of it is read after.
-    let panic = match catch_unwind(AssertUnwindSafe(body)) {
-        Ok(done) => {
-            // Read first: no write of the word at each image.
-            if said.load(Ordering::Relaxed) {
-                said.store(false, Ordering::Relaxed);
-            }
-            return Ok(done);
-        }
-        Err(panic) => panic,
-    };
-    if !said.swap(true, Ordering::Relaxed) {
-        t3dd_journal::journal!(
-            error,
-            PRESENT_CHANNEL,
-            "{} of the window {} panicked, the image {} is lost: {}",
-            what,
-            shared.window().raw(),
-            shared.image.load(Ordering::Relaxed),
-            t3dd_base::panic_text(panic.as_ref())
-        );
-    }
-    Err(TaskFault { code })
+    let what = format_args!("{what} of the window {}", shared.window().raw());
+    let (mut body, mut done) = (Some(body), None);
+    panics.once(code, what, &mut || done = body.take().map(|body| body()))?;
+    // Always there: `once` runs it once, or gives its fault.
+    done.ok_or(TaskFault { code })
 }
 
 /// `caught` for the node `what` of the module, whose panic counts against the form `form` its graph
 /// draws.
 fn node_caught<T>(
     shared: &OutputShared,
-    said: &AtomicBool,
+    panics: &NodeCatch,
     form: u64,
     what: &str,
     body: impl FnOnce() -> T,
 ) -> Result<T, TaskFault> {
-    let ended = caught(shared, said, (what, crate::codes::NODE_PANICKED), body);
+    let ended = caught(shared, panics, (what, crate::codes::NODE_PANICKED), body);
     if ended.is_err() {
         shared.panicked.store(form, Ordering::Relaxed);
     }
@@ -194,12 +180,14 @@ fn node_caught<T>(
 /// presented late (`ImageInput::late_mut`) are written between the note and the place.
 struct RootTask {
     shared: Arc<OutputShared>,
+    /// Whether a pass of another module fills the output in this form.
+    drawn: bool,
     /// The number of its form.
     form: u64,
-    /// Whether its panic was said (`node_caught`).
-    panic_said: AtomicBool,
-    /// Whether the panic of a consumer was said (`caught`).
-    consumer_said: AtomicBool,
+    /// Its panics (`node_caught`).
+    panics: NodeCatch,
+    /// Those of its consumers (`caught`).
+    consumer_panics: NodeCatch,
 }
 
 impl RootTask {
@@ -213,14 +201,15 @@ impl RootTask {
     /// image is lost.
     fn place_and_feed(&self, input: &mut ImageInput) -> Result<(), TaskFault> {
         let shared = &self.shared;
-        let instant = node_caught(shared, &self.panic_said, self.form, ROOT_NODE, || {
+        let instant = node_caught(shared, &self.panics, self.form, ROOT_NODE, || {
             input.apply_settings();
             shared.image.store(input.image.0, Ordering::Relaxed);
+            shared.note_drawn(self.drawn);
             input.place_image()
         })?;
         caught(
             shared,
-            &self.consumer_said,
+            &self.consumer_panics,
             ("a consumer", crate::codes::CONSUMER_PANICKED),
             || input.feed_consumers(instant),
         )?;
@@ -263,8 +252,8 @@ struct NoticeTask {
     image: Arc<OutputImage>,
     /// The output of the window in that form; `None` when no pass of it names the output.
     slot: Option<ContentSlot>,
-    /// Whether its panic was said (`node_caught`).
-    panic_said: AtomicBool,
+    /// Its panics (`node_caught`).
+    panics: NodeCatch,
 }
 
 impl NoticeTask {
@@ -284,12 +273,14 @@ impl NoticeTask {
         }
         #[cfg(test)]
         shared.notice_panic_for_tests();
+        let shown = self
+            .slot
+            .filter(|slot| self.image.holds_content(*slot))
+            .and_then(|slot| self.image.texture_read(slot));
+        shared.note_content(shown.is_some());
         let notice = ImageSubmitted {
             image: FrameIndex(shared.image.load(Ordering::Relaxed)),
-            shown: self
-                .slot
-                .filter(|slot| self.image.holds_content(*slot))
-                .and_then(|slot| self.image.texture_read(slot)),
+            shown,
         };
         if shared.push_notice(notice) {
             shared.wake();
@@ -307,7 +298,7 @@ impl ExclusiveTask for NoticeTask {
     ) -> Result<ExclusiveOutcome, TaskFault> {
         node_caught(
             &self.shared,
-            &self.panic_said,
+            &self.panics,
             self.image.number(),
             NOTICE_NODE,
             || self.notice(),
@@ -340,8 +331,12 @@ impl PassRecord for ShownCopy {
     }
 
     /// Due when both textures are there, of one format: the rule of a copy. An image shown of
-    /// another format is counted, and nothing is presented for it.
+    /// another format is counted, and nothing is presented for it. Never due in a form another
+    /// module fills: one writer per image.
     fn due(&self, _image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
+        if self.shared.drawn_by_a_pass() {
+            return false;
+        }
         let (Some(shown), Some(output)) = (
             current.get(self.shown.import),
             current.get(self.output.import),

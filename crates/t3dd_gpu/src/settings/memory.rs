@@ -71,9 +71,8 @@ pub struct GpuFlightSettings {
 pub(crate) const RESOURCE_SLOTS_LOWEST: u32 = 1_024;
 /// Setting bound (gpu.table.resource_slots): the most cases of the resource table.
 pub(crate) const RESOURCE_SLOTS_HIGHEST: u32 = 16_777_216;
-/// The lower bound of `gpu.table.sampler_slots`, written once with the boundaries
-/// (`t3dd_gpu_words`).
-pub use t3dd_gpu_words::SAMPLER_SLOTS_LOWEST;
+/// Setting bound (gpu.table.sampler_slots): the fewest cases of the sampler table.
+pub const SAMPLER_SLOTS_LOWEST: u32 = 16;
 /// Setting bound (gpu.table.sampler_slots): the most cases of the sampler table.
 pub(crate) const SAMPLER_SLOTS_HIGHEST: u32 = 1_048_576;
 /// Setting bound (gpu.table.memory_permille): the least share of the budget.
@@ -96,14 +95,23 @@ pub struct GpuTableSettings {
               takes_effect = reload(module, reason = "the table is made at the opening and never grows"))]
     pub resource_slots: Option<u32>,
 
-    /// The cases of the sampler table. Empty: the rule, the device's limit, applied at the
-    /// opening.
+    /// The cases of the sampler table. Empty: the rule, the smaller of the device's limit and of
+    /// `gpu.table.sampler_slots_ceiling`, applied at the opening.
     #[reflect(range(SAMPLER_SLOTS_LOWEST..=SAMPLER_SLOTS_HIGHEST), unit = "count(slots)")]
     #[setting(default = None, machine = none,
-              origin = "reasoning: empty is the rule, the limit read, applied at the opening",
+              origin = "reasoning: empty is the rule, the smaller of the limit read and of the ceiling, applied at the opening",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the table is made at the opening and never grows"))]
     pub sampler_slots: Option<u32>,
+
+    /// The most cases the rule of `gpu.table.sampler_slots` gives, whatever a card holds; a size
+    /// set there passes it.
+    #[reflect(range(SAMPLER_SLOTS_LOWEST..=SAMPLER_SLOTS_HIGHEST), unit = "count(slots)")]
+    #[setting(default = 2_048, machine = none,
+              origin = "standard: the most samplers a table of Direct3D 12 shows its shaders; equal descriptions share one case, so that a game takes a few",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the table is made at the opening and never grows"))]
+    pub sampler_slots_ceiling: u32,
 
     /// The share of the budget the resource table may take, in thousandths.
     #[reflect(range(TABLE_PERMILLE_LOWEST..=TABLE_PERMILLE_HIGHEST), unit = "count(permille)")]
@@ -620,11 +628,16 @@ impl ObjectOptions {
                     })
             },
         )?;
+        let sampler_ceiling = within(
+            GpuTableSettings::SAMPLER_SLOTS_CEILING,
+            GpuTableSettings::SAMPLER_SLOTS_CEILING_RANGE,
+            table.sampler_slots_ceiling,
+        )?;
         let sampler_slots_asked = set_or_rule(
             GpuTableSettings::SAMPLER_SLOTS,
             GpuTableSettings::SAMPLER_SLOTS_RANGE,
             table.sampler_slots,
-            || limits.sampler_slots,
+            || limits.sampler_slots.min(sampler_ceiling),
         )?;
         let heap = &self.heap;
         let blocks_per_budget = within(

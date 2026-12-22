@@ -168,6 +168,13 @@ pub mod codes {
         /// The plan took the kept tape of a pass back and the gathering no longer found it: a fault
         /// of the graph itself. The pass is recorded again at the next image.
         pub KEPT_TAPE_MISSING = "render_graph.kept_tape_missing";
+        /// The code of a pass panicked as it recorded: the pass is at fault as if it had refused, and
+        /// recorded again at the next image. The journal, channel `task`, says the text of the panic.
+        pub PASS_PANICKED = "render_graph.pass_panicked";
+        /// A node of the graph of an image panicked, or the code of a pass asked for its stamp or
+        /// whether it is due: the image is lost, and counts against its form. The journal, channel
+        /// `task`, says the text of the panic.
+        pub NODE_PANICKED = "render_graph.node_panicked";
         /// The graphics card refused the description of a resource asked for its size in memory: a
         /// size of zero, or too large, a format it does not take. The resource is named, with the
         /// code of the card; the form in place stays.

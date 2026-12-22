@@ -542,14 +542,23 @@ pub(crate) fn spawn_worker(
         published,
         born_under: super::posed_class_here().filter(|posed| posed.priority() < class.priority()),
     };
-    let spawned = shared
-        .provider
-        .spawn(&name, stack, Box::new(move || worker_main(&owned, start)));
+    // The stop read again behind the barrier of `take_place`, facing the stop, which writes
+    // itself, a barrier, then looks at the places (`write_stop`): it sees this place taken, or it
+    // is seen here and no thread is made. No worker is born behind a stop that said all had left.
+    let spawned = if shared.stopping.load(Ordering::Acquire) {
+        Err(super::TaskError::Stopping)
+    } else {
+        shared
+            .provider
+            .spawn(&name, stack, Box::new(move || worker_main(&owned, start)))
+    };
     if let Err(error) = spawned {
         give_back_place(shared, place, enlisted.at);
         if waited {
             shared.waited_live.fetch_sub(1, Ordering::AcqRel);
         }
+        // A stop that saw the place taken may wait for it.
+        super::scheduler::wake_waiter(shared);
         return Err(error);
     }
     Ok(())
@@ -795,7 +804,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let mut seeker = (!start.waited).then(|| super::Seeker::new(place, slot.occupant()));
     let mut turns = Turns {
         joined_epoch: 0,
-        marks: Marks::NONE,
+        marks: Marks::BORN,
         waited_free: false,
         waited_entered: false,
         pinned,
@@ -842,6 +851,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             );
             drop(arena);
             drop(stage);
+            if family == Family::Service && !start.waited {
+                let played = !turns.marks.played_nothing();
+                super::scheduler::SchedulerControl::of(shared).replace_last_of_service(played);
+            }
             std::panic::resume_unwind(payload);
         }
     }
@@ -906,21 +919,26 @@ struct Turns<'a> {
     life: Life<'a>,
 }
 
-/// The two marks the first task of a turn settles — whether the worker counts as searching, and
-/// whether it left the role of keeper of time when it woke —, kept in one byte: that task reads
-/// both with one load, and writes nothing when neither is posed, though they live outside the
-/// frontier, in memory.
+/// The marks the first task of a turn settles — whether the worker counts as searching, whether
+/// it left the role of keeper of time when it woke, and whether it played nothing since its
+/// birth —, kept in one byte: that task reads them with one load, and writes nothing when none is
+/// posed, though they live outside the frontier, in memory.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Marks(u8);
 
 impl Marks {
-    /// Neither mark.
+    /// No mark.
     const NONE: Self = Self(0);
+    /// The marks of a worker at its birth: it played nothing yet.
+    const BORN: Self = Self(Self::PLAYED_NOTHING);
     /// Fixed (structure): the bit of the mark « it counts as searching ».
     const SEARCHING: u8 = 1;
     /// Fixed (structure): the bit of the mark « it kept time in its last sleep and left the role
     /// when it woke ».
     const LEFT_KEEPER: u8 = 2;
+    /// Fixed (structure): the bit of the mark « it played no task and no deadline since its
+    /// birth ».
+    const PLAYED_NOTHING: u8 = 4;
 
     /// Whether it counts as searching.
     fn searching(self) -> bool {
@@ -930,6 +948,11 @@ impl Marks {
     /// Whether it left the role of keeper.
     fn left_keeper(self) -> bool {
         self.0 & Self::LEFT_KEEPER != 0
+    }
+
+    /// Whether it played no task and no deadline since its birth.
+    fn played_nothing(self) -> bool {
+        self.0 & Self::PLAYED_NOTHING != 0
     }
 
     /// Poses or takes off the mark « it counts as searching ».
@@ -1178,18 +1201,17 @@ fn run_turns(
             // left that nobody keeps — one it posed itself without a wake, after what was due,
             // as well — and only if it is not counted as searching at this moment: counted,
             // the chain of wakes sees to it (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 3, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 1).
-            // Settled at the first task of the turn: the next ones read none of it; with neither
-            // mark posed, one read and nothing written. Both are taken off before any call.
+            // Settled at the first task of the turn: the next ones read none of it; with no
+            // mark posed, one read and nothing written. All are taken off before any call.
             if turns.marks != Marks::NONE {
                 let marks = core::mem::replace(&mut turns.marks, Marks::NONE);
                 if marks.searching() {
                     // The last searcher found work: it wakes the next, and the rise in load
                     // follows the work.
                     stop_searching(shared, family, place, StopSearch::Found);
-                } else {
-                    // A mark is posed, and not the searching one: the role of keeper was left,
-                    // which only a worker of service takes (`park`). Nothing more to test.
-                    debug_assert!(marks.left_keeper() && family == Family::Service);
+                } else if marks.left_keeper() {
+                    // Only a worker of service takes the role of keeper (`park`).
+                    debug_assert!(family == Family::Service);
                     hand_over_time(shared, place, false);
                 }
             }
@@ -1307,6 +1329,7 @@ fn run_turns(
             break;
         }
         if let Some((kind, payload)) = rest.due {
+            turns.marks.set(Marks::PLAYED_NOTHING, false);
             // Its own pose of the next deadline wakes nobody: it sees it when it sleeps again,
             // or hands the role over when it takes work (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 1). The mark is
             // taken off as its guard falls, a panic of the timer included.
@@ -2392,14 +2415,19 @@ pub(super) mod tests {
     /// The tests that pose a fault of the engine, one at a time.
     static FAULTS_ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Tests only: the code of the crate panics here, out of every guard, once, when a test
-    /// posed the fault for this scheduler.
+    /// Whether the fault stays posed: every worker panics at each turn, until the test takes it
+    /// off.
+    static ENGINE_FAULT_STAYS: AtomicBool = AtomicBool::new(false);
+
+    /// Tests only: the code of the crate panics here, out of every guard, when a test posed the
+    /// fault for this scheduler: once, or at each turn while it stays.
     pub(crate) fn engine_fault(shared: &crate::participant::Shared) {
         let at = core::ptr::from_ref(shared).addr();
         if ENGINE_FAULT.load(Ordering::Relaxed) == at
-            && ENGINE_FAULT
-                .compare_exchange(at, 0, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
+            && (ENGINE_FAULT_STAYS.load(Ordering::Acquire)
+                || ENGINE_FAULT
+                    .compare_exchange(at, 0, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok())
         {
             panic!("a fault of the engine posed by a test");
         }
@@ -2626,6 +2654,79 @@ pub(super) mod tests {
         assert_eq!(usize::try_from(at).ok(), Some(place));
         let (_, origin) = crate::diagnostics::panic_kind_parts(kind);
         assert_eq!(origin, 0, "the origin: the application");
+        Ok(())
+    }
+
+    /// Under `task.panic.on_system = stop`, the one worker of service panics twice in a row: each
+    /// time it leaves, and a new one plays the work of the service that waits, which the stop of
+    /// a host may await. Fault posed: nobody takes its place → the work is never played.
+    #[test]
+    fn the_last_worker_of_service_lost_to_a_panic_is_replaced() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        config.graph.panic_on_system = crate::graph::PanicPolicy::Stop;
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let service = |run: Box<dyn FnOnce(&TaskContext<'_>) + Send>| {
+            scheduler.spawn_boxed(Band::Service, crate::fixed::TaskTraits::default(), run)
+        };
+        for panics in 1..=2 {
+            service(Box::new(|_| {
+                panic!("a task of the service panics under stop")
+            }))?;
+            let played = std::sync::Arc::new(AtomicBool::new(false));
+            let mark = std::sync::Arc::clone(&played);
+            service(Box::new(move |_| mark.store(true, Ordering::Release)))?;
+            assert!(
+                until(|| played.load(Ordering::Acquire)),
+                "the work of the service waits for a worker after the panic {panics}"
+            );
+            assert_eq!(scheduler.status().worker_panics_application, panics);
+        }
+        assert_eq!(scheduler.shared.workers_of(Family::Service), 1);
+        Ok(())
+    }
+
+    /// A fault of the engine that every worker of service meets before it plays anything ends the
+    /// replacements: the worker that played a task is replaced, the one born in its place, which
+    /// played nothing, is not. Fault posed: every last worker replaced → workers are born and
+    /// panic without end, and their threads never leave the state of the scheduler.
+    #[test]
+    fn a_worker_of_service_that_played_nothing_is_not_replaced() -> Result<(), TaskError> {
+        let _alone = FAULTS_ALONE.locked();
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(0, 1), &topology)?;
+        let shared = &scheduler.shared;
+        let service = || {
+            scheduler.spawn_boxed(
+                Band::Service,
+                crate::fixed::TaskTraits::default(),
+                Box::new(|_| {}),
+            )
+        };
+        let played = service()?;
+        // The timekeeper in its place too: it took its own hold of the state, counted below.
+        assert!(until(|| scheduler.is_finished(played)
+            && crate::participant::service_asleep(&scheduler)
+            && scheduler.shared.sleep.timekeeper_place().is_some()));
+        // The thread of a worker at work holds the state of the scheduler twice, until its last
+        // acts; one born and not begun, once. Births without end thus never go two holds under
+        // this count.
+        let holds = std::sync::Arc::strong_count(shared);
+        ENGINE_FAULT_STAYS.store(true, Ordering::Release);
+        ENGINE_FAULT.store(core::ptr::from_ref(&**shared).addr(), Ordering::Release);
+        let waits = service();
+        let ended = until(|| {
+            scheduler.status().worker_panics_engine >= 2
+                && std::sync::Arc::strong_count(shared) + 2 <= holds
+        });
+        // Taken off before anything may fail: the other tests pose a fault that comes once.
+        ENGINE_FAULT.store(0, Ordering::Release);
+        ENGINE_FAULT_STAYS.store(false, Ordering::Release);
+        assert!(ended, "workers of service are born and panic without end");
+        assert_eq!(scheduler.status().worker_panics_engine, 2);
+        assert_eq!(shared.workers_of(Family::Service), 0);
+        assert!(!scheduler.is_finished(waits?));
+        assert_eq!(scheduler.stop().workers_left, 0);
         Ok(())
     }
 
@@ -5132,8 +5233,18 @@ mod waited_tests {
             Box::new(Probe::new("test.waited", 1, &log)),
             JobPriority::Interactive,
         )?;
+        // The thread that changes the class looks again only once the worker it woke is asleep
+        // again, more often than the bound below. The fault: it woke that worker each time.
+        shared
+            .waited_test
+            .asleep_again_waits
+            .store(4, Ordering::Release);
         config.waited_class = ThreadClass::Standard;
         scheduler.apply(&config, &topology)?;
+        shared
+            .waited_test
+            .asleep_again_waits
+            .store(0, Ordering::Release);
         assert!(until(|| {
             waited_listed(&scheduler)
                 .is_some_and(|record| record.requested == ThreadClass::Standard)

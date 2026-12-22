@@ -24,7 +24,7 @@ use std::sync::{Arc, Weak};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NS_PER_MS, Nanos};
 use t3dd_ecs::{Resource, ResourceSet, RoomToFree};
-use t3dd_gpu::{DeviceId, GpuDevice, PipelineEnds, PipelineId};
+use t3dd_gpu::{DeviceId, GpuDevice, OwnerKey, PipelineEnds, PipelineId};
 use t3dd_module::{
     BackgroundContext, BackgroundDone, BackgroundEnd, BackgroundStep, BackgroundTicket,
     BackgroundWork, HeldResource, JobPriority, JobTraits, ModuleDeclarations, ModuleDefinition,
@@ -121,6 +121,9 @@ pub struct ShaderState {
     /// of service.
     #[reflect(skip)]
     unloaded: Vec<PackageId>,
+    /// The modules asked each time a package is loaded, by the owner of their pipelines.
+    #[reflect(skip)]
+    package_followers: Vec<(OwnerKey, ServiceRequester)>,
 }
 
 impl core::fmt::Debug for ShaderState {
@@ -137,6 +140,21 @@ impl ShaderState {
     pub(crate) fn ask_load(&mut self, path: PathBuf) {
         self.asked.push_back(Asked::load(path));
         self.service.request();
+    }
+
+    /// Asks the service of `follower` each time a package is loaded, so that the module which owns
+    /// the pipelines of `owner` asks again those no package gave. Given again, a new life takes the
+    /// place of the one before; a life that ended is asked nothing. Off the image.
+    pub fn follow_packages(&mut self, owner: OwnerKey, follower: ServiceRequester) {
+        self.package_followers.retain(|(held, _)| *held != owner);
+        self.package_followers.push((owner, follower));
+    }
+
+    /// Asks every module that follows the packages: one was loaded.
+    fn ask_package_followers(&self) {
+        for (_, follower) in &self.package_followers {
+            follower.request();
+        }
     }
 
     /// Asks a point of service: a command that changed what the module serves.
@@ -261,6 +279,7 @@ impl ModuleDefinition for ShaderModule {
                 service,
                 device: None,
                 unloaded: Vec::new(),
+                package_followers: Vec::new(),
             },
             opener: context.opener().clone(),
             clock: context.clock(),
@@ -891,6 +910,7 @@ impl Running {
                     0,
                 ]);
                 let _ = state.system.prepare_package_inventory(package);
+                state.ask_package_followers();
             }
             // Counted by `load_package`.
             Err(error) => self.emitters.refused(&error),

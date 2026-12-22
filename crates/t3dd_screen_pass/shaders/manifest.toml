@@ -1,0 +1,45 @@
+# The recipes of the final pass and the block it shares with Rust, which
+# `shader_build.bindings.generate` turns into `src/shaders/generated.rs`.
+
+[[structure]]
+name = "FinalPassPush"
+source = "final_pass.slang"
+push = true
+indices = ["source"]
+samplers = ["sampler"]
+
+# An output of the standard range, in each format one may take.
+[[recipe]]
+name = "screen_pass.final_bgra8"
+sort = "render"
+push = "FinalPassPush"
+entries = [
+    { stage = "vertex", source = "final_pass.slang", name = "final_vertex" },
+    { stage = "fragment", source = "final_pass.slang", name = "final_fragment" },
+]
+targets = { colors = ["bgra8_unorm"] }
+
+[[recipe]]
+name = "screen_pass.final_rgba8"
+sort = "render"
+push = "FinalPassPush"
+entries = [
+    { stage = "vertex", source = "final_pass.slang", name = "final_vertex" },
+    { stage = "fragment", source = "final_pass.slang", name = "final_fragment" },
+]
+targets = { colors = ["rgba8_unorm"] }
+
+# The four profiles, tried off screen: no window takes a half float target, so that no shipped game
+# creates them. No profile stands for another: the axis changes the interface,
+# so that the build adds no program with branches.
+[[recipe]]
+name = "screen_pass.final_rgba16f"
+sort = "render"
+push = "FinalPassPush"
+entries = [
+    { stage = "vertex", source = "final_pass.slang", name = "final_vertex" },
+    { stage = "fragment", source = "final_pass.slang", name = "final_fragment" },
+]
+development_only = true
+axes = [{ name = "profile", values = 4, changes_interface = true }]
+targets = { colors = ["rgba16_float"] }

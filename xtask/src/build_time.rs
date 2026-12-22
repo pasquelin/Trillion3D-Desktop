@@ -69,7 +69,7 @@ use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use self::builder::{Builder, Unit, Watch};
+use self::builder::{Builder, LimitClock, Unit, Watch};
 pub(crate) use self::builder::{COLOR_OPTION, TARGET_DIRECTORY_OPTION, silences_cargo};
 use self::conditions::Conditions;
 pub use self::fresh::Seed;
@@ -484,6 +484,17 @@ pub fn run_planned(
     cargo: &OsStr,
     progress: &mut Progress<'_>,
 ) -> Result<Value> {
+    run_timed_by(&builder::limit_passes, planned, options, cargo, progress)
+}
+
+/// [`run_planned`], the limit of a trial told by `limit_clock`.
+fn run_timed_by(
+    limit_clock: LimitClock<'_>,
+    planned: Planned,
+    options: &Options,
+    cargo: &OsStr,
+    progress: &mut Progress<'_>,
+) -> Result<Value> {
     let Planned {
         workspace,
         protocol,
@@ -506,6 +517,7 @@ pub fn run_planned(
         layout: &layout,
         options,
         cargo,
+        limit_clock,
     };
     let home = env::home_dir();
     let measured = measure(&builder, &workspace, &protocol, progress).and_then(|outcome| {
@@ -904,6 +916,8 @@ fn incremental(
 mod tests {
     use std::env;
     use std::path::MAIN_SEPARATOR_STR;
+    #[cfg(unix)]
+    use std::sync::mpsc::Receiver;
 
     use super::fixture::{LEAF_SOURCE, fixture, options};
     use super::layout::TARGET_DIRECTORY;
@@ -928,12 +942,22 @@ mod tests {
         directory: &TemporaryDirectory,
         options: &Options,
     ) -> (Result<Value>, Vec<ProgressEvent>) {
+        measure_timed_by(&builder::limit_passes, directory, options)
+    }
+
+    /// [`measure_saying`], the limit of a trial told by `limit_clock`.
+    fn measure_timed_by(
+        limit_clock: LimitClock<'_>,
+        directory: &TemporaryDirectory,
+        options: &Options,
+    ) -> (Result<Value>, Vec<ProgressEvent>) {
         let mut lines = Vec::new();
         let mut said = Vec::new();
         let mut events = |event| said.push(event);
         // Not alone on the machine: the tests run side by side, each in its workspace.
         let result = check(options, directory.path()).and_then(|planned| {
-            run_planned(
+            run_timed_by(
+                limit_clock,
                 planned,
                 options,
                 &process::cargo_program(),
@@ -1383,6 +1407,7 @@ mod tests {
             layout: &layout,
             options: &options,
             cargo: &cargo,
+            limit_clock: &builder::limit_passes,
         };
         let outcome = Outcome {
             thermal_state: (None, None),
@@ -1777,68 +1802,63 @@ mod tests {
     /// A trial past its longest time is stopped, gives no figure, and the measure does not
     /// wait for what it started: the build script it left sleeping is gone and never woke.
     ///
-    /// Proved by what the stopped build script left, not by a duration on the wall clock: a
-    /// bound on the time of the whole measure also counts the priming build and the start of
-    /// every process, which a loaded machine stretches (75.8 s against a bound of 60 s, at a
-    /// load near 130). The script writes its number when it starts sleeping, and a mark when it
-    /// wakes; the test waits for the process to be gone, a condition rather than a duration
-    /// (the polling of a condition with a high bound rather than a bare sleep: M. Fowler,
-    /// « Eradicating Non-Determinism in Tests », martinfowler.com/articles/nonDeterminism.html;
-    /// the same as `await().atMost(…).until(…)` of Awaitility, github.com/awaitility/awaitility).
-    /// An injected clock does not apply: the limit is a real timer on a real process tree.
-    ///
-    /// A trial stopped before the script said its number proves nothing of what the measure
-    /// waits for: the test runs again, on a new fixture, with a limit twice as long
-    /// (`test_support::with_doubling_limit`).
+    /// No speed of the machine changes it: the clock of the limit is the test's, and passes once
+    /// the script has said that it sleeps (`test_support::limit_past_once_there`), however long
+    /// the build took to reach it. What is proved is what the script left: its number, written when
+    /// it starts sleeping, of a process gone, and no mark of a wake. The end of the process is
+    /// waited for by a condition (M. Fowler, « Eradicating Non-Determinism in Tests »,
+    /// martinfowler.com/articles/nonDeterminism.html).
     #[cfg(unix)]
     #[test]
     fn a_trial_past_its_longest_time_is_stopped_and_gives_no_figure() -> Result<()> {
-        test_support::with_doubling_limit(|limit| {
-            let directory = fixture("timeout")?;
-            // The build script of `base` returns at once the first time it runs, for the priming
-            // build, then, run again by the cold trial, says its number and sleeps far past the
-            // limit; it marks that it woke, which a stopped script never does.
-            let marker = directory.path().join("base-built-once");
-            let sleeping = directory.path().join("base-sleeping");
-            let part = sleeping.with_extension("part");
-            let woke = directory.path().join("base-woke");
-            let mut sleeper = test_support::StopsWhenDropped(vec![sleeping.clone(), part.clone()]);
-            directory.write(
-                "crates/base/build.rs",
-                &format!(
-                    "fn main() {{\n    let marker = std::path::Path::new({marker:?});\n    \
-                     if marker.exists() {{\n        \
-                     let part = std::path::Path::new({part:?});\n        \
-                     let _ = std::fs::write(part, std::process::id().to_string());\n        \
-                     let _ = std::fs::rename(part, {sleeping:?});\n        \
-                     std::thread::sleep(std::time::Duration::from_secs({}));\n        \
-                     let _ = std::fs::write({woke:?}, \"\");\n    }} else {{\n        \
-                     let _ = std::fs::write(marker, \"\");\n    }}\n}}\n",
-                    test_support::LEFT_RUNNING_SECONDS
-                ),
-            );
-            test_support::commit(&directory)?;
-            let mut options = options(Measure::Cold)?;
-            options.trial_timeout = NonZeroU64::new(limit);
-            match measure(&directory, &options) {
-                Err(Error::TrialTimedOut { build, seconds }) => {
-                    assert_eq!((build.as_str(), seconds), ("trial 1", limit));
-                }
-                other => panic!("expected a trial stopped, got {other:?}"),
+        let directory = fixture("timeout")?;
+        // The build script of `base` returns at once the first time it runs, for the priming
+        // build, then, run again by the cold trial, says its number and sleeps; it marks that it
+        // woke, which a stopped script never does.
+        let marker = directory.path().join("base-built-once");
+        let sleeping = directory.path().join("base-sleeping");
+        let part = sleeping.with_extension("part");
+        let woke = directory.path().join("base-woke");
+        let mut sleeper = test_support::StopsWhenDropped(vec![sleeping.clone(), part.clone()]);
+        directory.write(
+            "crates/base/build.rs",
+            &format!(
+                "fn main() {{\n    let marker = std::path::Path::new({marker:?});\n    \
+                 if marker.exists() {{\n        \
+                 let part = std::path::Path::new({part:?});\n        \
+                 let _ = std::fs::write(part, std::process::id().to_string());\n        \
+                 let _ = std::fs::rename(part, {sleeping:?});\n        \
+                 std::thread::sleep(std::time::Duration::from_secs({}));\n        \
+                 let _ = std::fs::write({woke:?}, \"\");\n    }} else {{\n        \
+                 let _ = std::fs::write(marker, \"\");\n    }}\n}}\n",
+                test_support::LEFT_RUNNING_SECONDS
+            ),
+        );
+        test_support::commit(&directory)?;
+        let mut options = options(Measure::Cold)?;
+        let limit = 7;
+        options.trial_timeout = NonZeroU64::new(limit);
+        // The limit passes only when it is the one of the options.
+        let clock = |longest: Duration, ended: &Receiver<()>| {
+            longest == Duration::from_secs(limit)
+                && test_support::limit_past_once_there(&sleeping, ended)
+        };
+        match measure_timed_by(&clock, &directory, &options).0 {
+            Err(Error::TrialTimedOut { build, seconds }) => {
+                assert_eq!((build.as_str(), seconds), ("trial 1", limit));
             }
-            // Stopped, with what it started: the build script, if the trial reached it, is gone
-            // without having woken; then its number, maybe another's already, is not stopped.
-            let said = sleeping.exists();
-            if let Err(started) = sleeper.waits_gone(test_support::LEFT_RUNNING_END_WAIT) {
-                panic!("the build script stopped with its trial ({started}) still runs");
-            }
-            assert!(
-                !woke.exists(),
-                "the build script stopped with its trial woke"
-            );
-            // Stopped before the script said its number: too slow a machine for this limit.
-            Ok(said.then_some(()))
-        })
+            other => panic!("expected a trial stopped, got {other:?}"),
+        }
+        // Stopped, with what it started: the build script is gone without having woken; then its
+        // number, maybe another's already, is not stopped.
+        if let Err(started) = sleeper.waits_gone(test_support::LEFT_RUNNING_END_WAIT) {
+            panic!("the build script stopped with its trial ({started}) still runs");
+        }
+        assert!(
+            !woke.exists(),
+            "the build script stopped with its trial woke"
+        );
+        Ok(())
     }
 
     /// A member of an in-memory workspace under `/w`, built as a library, depending on the

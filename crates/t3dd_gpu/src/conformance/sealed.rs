@@ -40,6 +40,8 @@ const KERNELS_FILE: &str = "write_args.metallib";
 const READ_TEXELS_FILE: &str = "read_texels.metallib";
 /// Fixed (format): the file of the artifact of the kernel that reads the upload ring.
 const READ_SPAN_FILE: &str = "read_span.metallib";
+/// Fixed (format): the file of the artifact that reads through a sampler.
+const SAMPLE_CASE_FILE: &str = "sample_case.metallib";
 /// Fixed (format): the file of the artifact of the triangle that writes an integer.
 const WRITE_ID_FILE: &str = "write_id.metallib";
 /// Fixed (format): the functions of the triangle, of vertices and of fragments.
@@ -48,6 +50,8 @@ const TRIANGLE_ENTRIES: [&str; 2] = ["triangle_vertex", "triangle_fragment"];
 const DEPTH_PAIR_ENTRIES: [&str; 2] = ["depth_pair_vertex", "depth_pair_fragment"];
 /// Fixed (format): the functions of the triangle that writes an integer.
 const WRITE_ID_ENTRIES: [&str; 2] = ["write_id_vertex", "write_id_fragment"];
+/// Fixed (format): the functions of the texture stretched over a target.
+const STRETCH_ENTRIES: [&str; 2] = ["stretch_vertex", "stretch_fragment"];
 /// Fixed (format): the bytes of the block of pushed data the triangle reads, one colour of four
 /// floats.
 pub const TRIANGLE_PUSH_BYTES: u32 = 16;
@@ -77,6 +81,11 @@ pub enum SealedKernel {
     /// of the group, in the region of the upload ring whose case its second pushed word names;
     /// written at its third pushed word, in words, and that index.
     ReadSpan,
+    /// Reads, for each group it runs, the texture whose case its second pushed word names through
+    /// the sampler whose case its third names, at a start and a step along each axis pushed after
+    /// the case it writes; writes the first channel, scaled to 0..255, and the second above it, at
+    /// its fourth pushed word and the index of the group, rows as wide as its first.
+    SampleCase,
 }
 
 impl SealedKernel {
@@ -87,6 +96,7 @@ impl SealedKernel {
             Self::MarkGroups => "mark_groups",
             Self::ReadTexels => "read_texels",
             Self::ReadSpan => "read_span",
+            Self::SampleCase => "sample_case",
         }
     }
 }
@@ -116,6 +126,7 @@ pub struct SealedShaders {
     kernels: (Vec<u8>, u32),
     read_texels: (Vec<u8>, u32),
     read_span: (Vec<u8>, u32),
+    sample_case: (Vec<u8>, u32),
     write_id: (Vec<u8>, u32),
     names: Names,
 }
@@ -130,6 +141,9 @@ struct Names {
     mark_groups: NameId,
     read_texels: NameId,
     read_span: NameId,
+    sample_case: NameId,
+    /// Of vertices, then of fragments.
+    stretch: (NameId, NameId),
     /// Of vertices, then of fragments.
     write_id: (NameId, NameId),
 }
@@ -152,6 +166,7 @@ impl SealedShaders {
                     read(KERNELS_FILE)?,
                     read(READ_TEXELS_FILE)?,
                     read(READ_SPAN_FILE)?,
+                    read(SAMPLE_CASE_FILE)?,
                     read(WRITE_ID_FILE)?,
                 ],
             ))
@@ -183,6 +198,7 @@ impl SealedShaders {
             kernels,
             read_texels,
             read_span,
+            sample_case,
             write_id,
         ] = artifacts.map(|bytes| (bytes, ranks.next().unwrap_or_default()));
         SealedRead::Read(Box::new(Self {
@@ -192,6 +208,7 @@ impl SealedShaders {
             kernels,
             read_texels,
             read_span,
+            sample_case,
             write_id,
             names,
         }))
@@ -246,6 +263,24 @@ impl SealedShaders {
         )
     }
 
+    /// The render pipeline of the texture stretched over its whole target of `color`: its first two
+    /// pushed words the cases of the texture and of the sampler, the next two the texels of the
+    /// target ([`KERNEL_PUSH_BYTES`]); named `name`, counted in `account`.
+    pub fn stretch(
+        &self,
+        color: TextureFormat,
+        name: NameId,
+        account: MemoryAccount,
+    ) -> PipelineDesc<'_> {
+        let (vertex, fragment) = self.names.stretch;
+        self.render(
+            (&self.sample_case, vertex, fragment),
+            (color, None),
+            None,
+            (KERNEL_PUSH_BYTES, name, account),
+        )
+    }
+
     /// The compute pipeline of `kernel`, one thread a group, its block of pushed data of
     /// [`KERNEL_PUSH_BYTES`].
     pub fn kernel(
@@ -259,8 +294,9 @@ impl SealedShaders {
             SealedKernel::MarkGroups => (&self.kernels, self.names.mark_groups),
             SealedKernel::ReadTexels => (&self.read_texels, self.names.read_texels),
             SealedKernel::ReadSpan => (&self.read_span, self.names.read_span),
+            SealedKernel::SampleCase => (&self.sample_case, self.names.sample_case),
         };
-        Self::desc(
+        desc(
             PipelineKind::Compute {
                 kernel: StageEntry {
                     artifact: self.artifact(artifact),
@@ -282,60 +318,12 @@ impl SealedShaders {
         depth: Option<DepthState>,
         (push_bytes, name, account): (u32, NameId, MemoryAccount),
     ) -> PipelineDesc<'a> {
-        let artifact = self.artifact(artifact);
-        let mut colors = [None; TARGET_SHAPE_COLORS];
-        colors[0] = Some(color);
-        Self::desc(
-            PipelineKind::Render {
-                vertex: StageEntry {
-                    artifact,
-                    entry: vertex,
-                },
-                fragment: Some(StageEntry {
-                    artifact,
-                    entry: fragment,
-                }),
-            },
-            (
-                TargetShape::Fixed {
-                    colors,
-                    depth: depth_format,
-                },
-                depth,
-            ),
+        render_desc(
+            (self.artifact(artifact), vertex, fragment),
+            (color, depth_format),
+            depth,
             (push_bytes, name, account),
         )
-    }
-
-    /// The pipeline of `kind`, for `targets`: no constant, every channel written, no fallback.
-    fn desc<'a>(
-        kind: PipelineKind<'a>,
-        (targets, depth): (TargetShape, Option<DepthState>),
-        (push_bytes, name, account): (u32, NameId, MemoryAccount),
-    ) -> PipelineDesc<'a> {
-        PipelineDesc {
-            name,
-            kind,
-            constants: &[],
-            fixed: FixedState {
-                raster: RasterState::default(),
-                depth,
-                stencil: None,
-                blend: [TargetBlend {
-                    blend: None,
-                    write_mask: WRITE_ALL,
-                }; TARGET_SHAPE_COLORS],
-                topology: PrimitiveKind::Triangles,
-                samples: 1,
-                alpha_to_coverage: false,
-            },
-            targets,
-            push_bytes,
-            reads: PipelineReads::default(),
-            pieces: PieceUse::Whole,
-            fallbacks: PipelineFallbacks::default(),
-            account,
-        }
     }
 
     /// `artifact`, sealed by the package.
@@ -348,6 +336,69 @@ impl SealedShaders {
     }
 }
 
+/// A render pipeline of the functions `vertex` and `fragment` of `artifact`, for a target of colour
+/// and one of depth, tested by `depth`.
+pub(super) fn render_desc<'a>(
+    (artifact, vertex, fragment): (SealedArtifact<'a>, NameId, NameId),
+    (color, depth_format): (TextureFormat, Option<TextureFormat>),
+    depth: Option<DepthState>,
+    (push_bytes, name, account): (u32, NameId, MemoryAccount),
+) -> PipelineDesc<'a> {
+    let mut colors = [None; TARGET_SHAPE_COLORS];
+    colors[0] = Some(color);
+    desc(
+        PipelineKind::Render {
+            vertex: StageEntry {
+                artifact,
+                entry: vertex,
+            },
+            fragment: Some(StageEntry {
+                artifact,
+                entry: fragment,
+            }),
+        },
+        (
+            TargetShape::Fixed {
+                colors,
+                depth: depth_format,
+            },
+            depth,
+        ),
+        (push_bytes, name, account),
+    )
+}
+
+/// The pipeline of `kind`, for `targets`: no constant, every channel written, no fallback.
+fn desc<'a>(
+    kind: PipelineKind<'a>,
+    (targets, depth): (TargetShape, Option<DepthState>),
+    (push_bytes, name, account): (u32, NameId, MemoryAccount),
+) -> PipelineDesc<'a> {
+    PipelineDesc {
+        name,
+        kind,
+        constants: &[],
+        fixed: FixedState {
+            raster: RasterState::default(),
+            depth,
+            stencil: None,
+            blend: [TargetBlend {
+                blend: None,
+                write_mask: WRITE_ALL,
+            }; TARGET_SHAPE_COLORS],
+            topology: PrimitiveKind::Triangles,
+            samples: 1,
+            alpha_to_coverage: false,
+        },
+        targets,
+        push_bytes,
+        reads: PipelineReads::default(),
+        pieces: PieceUse::Whole,
+        fallbacks: PipelineFallbacks::default(),
+        account,
+    }
+}
+
 impl Names {
     /// Every function of the package, interned; `None` when the table of names refuses one.
     fn interned() -> Option<Self> {
@@ -355,6 +406,7 @@ impl Names {
         let [triangle_vertex, triangle_fragment] = TRIANGLE_ENTRIES;
         let [pair_vertex, pair_fragment] = DEPTH_PAIR_ENTRIES;
         let [id_vertex, id_fragment] = WRITE_ID_ENTRIES;
+        let [stretch_vertex, stretch_fragment] = STRETCH_ENTRIES;
         Some(Self {
             triangle: (name(triangle_vertex)?, name(triangle_fragment)?),
             depth_pair: (name(pair_vertex)?, name(pair_fragment)?),
@@ -362,6 +414,8 @@ impl Names {
             mark_groups: name(SealedKernel::MarkGroups.function())?,
             read_texels: name(SealedKernel::ReadTexels.function())?,
             read_span: name(SealedKernel::ReadSpan.function())?,
+            sample_case: name(SealedKernel::SampleCase.function())?,
+            stretch: (name(stretch_vertex)?, name(stretch_fragment)?),
             write_id: (name(id_vertex)?, name(id_fragment)?),
         })
     }
