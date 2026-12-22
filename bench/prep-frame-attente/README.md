@@ -108,7 +108,7 @@ annulée n'entre dans leur latence. B2 garde `recv_timeout`, que la demande impo
 |--------|---------|----|----------------------------------------------|
 | `spin_sleep` | 1.3.3 | `timed/` (W4) | Apache-2.0 ; sous Windows seulement : `windows-sys` 0.61.2, `windows-link` 0.2.1 (MIT OR Apache-2.0) |
 | `cpu-time` | 1.0.0 | `timed/` (temps CPU d'un thread : A ; du processus : C) | MIT/Apache-2.0 ; `libc` 0.2.191 (MIT OR Apache-2.0) ; sous Windows seulement : `winapi` 0.3.9 et ses deux paquets d'appoint (MIT/Apache-2.0) |
-| `serde_json` | 1.0.154 | les deux projets | MIT OR Apache-2.0 (et ses dépendances, déjà admises) |
+| `serde_json` | 1.0.157 | les deux projets | MIT OR Apache-2.0 (et ses dépendances, déjà admises) |
 | `gdt-cpus` | 0.2606.1 | `timed/` (la classe du thread qui attend, partie A, quand un réglage la demande) | MIT OR Apache-2.0 ; `raw-cpuid` 11.6.0 (MIT), `bitflags` 2.13.2 (MIT OR Apache-2.0) ; sous Windows seulement : `windows` 0.62.2 et ses paquets (MIT OR Apache-2.0) |
 | `objc2-foundation`, `objc2` | 0.3.2, 0.6.5 | `timed/`, sous macOS seulement (la classe relue, `NSThread`) | MIT ; `objc2-encode` 4.1.0 (MIT) |
 | `bench-runner` | `bench/shared/` | la commande ; `timed/`, pour la règle du bruit et le pas de l'horloge (`noise_gap`, `clock_step_ns`) | celle du dépôt |

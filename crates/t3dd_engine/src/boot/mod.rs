@@ -1465,9 +1465,10 @@ fn common_start(
         FactValue::Unsigned(bytes) => Some(*bytes),
         _ => machine.memory.total_bytes,
     };
-    let watcher = PressureWatcher::new(&memory_values, total, memory_facts.allowed_bytes)
+    // Against the memory read, never the one given: a change is one of the readings.
+    let watcher = PressureWatcher::new(&memory_values, total, machine.memory.allowed_bytes)
         .map_err(|refused| error::part("the watcher of the pressure", &refused))?;
-    let pressure = MemoryWatcher::new(watcher, &machine.memory);
+    let pressure = MemoryWatcher::new(watcher, &machine.memory).keeping_given(&machine.given);
     let next_pressure =
         (memory_values.pressure_poll_interval_ms != PRESSURE_READING_OFF).then(|| clock.now());
     let record = commands.open_global_record();

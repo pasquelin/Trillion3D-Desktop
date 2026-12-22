@@ -39,6 +39,8 @@ mod integer;
 mod json_file;
 mod label;
 // A lock file held open: how it is opened, and whether its path still names it, written once.
+// Absent from the web: a page has no file, and its storage goes through the storage backend.
+#[cfg(not(target_family = "wasm"))]
 mod lock_file;
 mod message;
 pub mod mix;
@@ -96,6 +98,7 @@ pub use label::{
 };
 #[cfg(windows)]
 pub use lock_file::LOCK_FILE_SHARING;
+#[cfg(not(target_family = "wasm"))]
 pub use lock_file::{
     NO_LOCK_ERRORS, keeps_no_lock, lock_want_may_pass, share_lock_file, still_names,
 };

@@ -82,3 +82,5 @@ d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-som
 Chaque règle porte un identifiant stable `Rk.n`, cité par les autres parties.
 
 **R3.16** **Fichiers touchés hors de la ligne, admis par l'agent qui conduit** : `Cargo.lock` (les dépendances de `rkyv`, et celles de `t3dd_shader`) ; `docs/regles/16-decoupage-en-crates.md`, régénéré par `cargo xtask call dev.crate_map.generate` ; la ligne de `passed_sets` et la dépendance de `crates/t3dd_editor/Cargo.toml` (R3.12). ; **la ligne de la page dans `docs/help/en/README.md`** (fichier commun, accordée) et **le commentaire au-dessus de `passed_sets`** (`crates/t3dd_editor/src/engine_host.rs`, accordé avec la ligne : il cite désormais les réglages des shaders) ; dans `tools/check.sh`, les deux lignes `sealed_*` et leur commentaire.
+
+**R6.13** **Fichiers de `shader-build-L1` hors de sa ligne** : `bench/shaders-chaines-metal/**` et sa ligne dans `bench/README.md` (la mesure demandée par le mainteneur, R6.6), et la page `docs/help/en/rendering/shaders.md`.
