@@ -9,7 +9,10 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{allocations_of, name_key};
 use t3dd_base::{ModuleName, MonotonicClock};
-use t3dd_gpu::{GpuDevice, LoadAction, StoreAction, TextureFormat, TextureId};
+use t3dd_gpu::{
+    BindIndex, BufferDesc, BufferId, BufferUsage, GpuDevice, LoadAction, MemoryKind, StoreAction,
+    TextureDesc, TextureFormat, TextureId, TextureUsage,
+};
 use t3dd_module::BackgroundTicket;
 use t3dd_tasks::{AttachedThread, BoundGraph, GraphCompiler, GraphSlot, Scheduler};
 
@@ -18,8 +21,8 @@ use crate::compile_work::fake::{FakePoster, serve_through};
 use crate::compile_work::{CompileEnd, CompileWork};
 use crate::current::{CurrentTexture, FirstEntry, TextureCell};
 use crate::declare::{
-    ContributionId, DeclaredBufferDesc, DeclaredTexture, DeclaredTextureDesc, Extent,
-    ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use, UseToken,
+    ContributionId, DeclaredBufferDesc, DeclaredResource, DeclaredTexture, DeclaredTextureDesc,
+    Extent, ImportedBuffer, ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use, UseToken,
 };
 use crate::error::RenderGraphError;
 use crate::graphs::{
@@ -29,7 +32,7 @@ use crate::graphs::{
 use crate::nodes::OutputImage;
 use crate::nodes_tests::{Clear, Hooks, Log, reference, run_once, target};
 use crate::output::{ImageLoss, OutputDesc, OutputExtent, OutputHooks, OutputOutcome};
-use crate::record::{ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
+use crate::record::{Bound, ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
 use crate::test_kit::{
     Nothing, Owner, SWITCHES, ShownWindow, attach, clear_pass, copy_pass, declared, install,
     install_at, owner_service, position, reserve, scaled, test_account, test_name, texel_bytes,
@@ -629,8 +632,8 @@ fn attached_with_slot(scheduler: &Scheduler) -> (AttachedThread, GraphSlot) {
 fn first_texture(image: &OutputImage, case: u32) -> Option<TextureId> {
     image.bound().case(0, case).and_then(|case| {
         case.bound.iter().find_map(|bound| match bound {
-            crate::record::Bound::Texture { texture, .. } => Some(*texture),
-            crate::record::Bound::Buffer { .. } => None,
+            Bound::Texture { texture, .. } => Some(*texture),
+            Bound::Buffer { .. } => None,
         })
     })
 }
@@ -894,8 +897,7 @@ fn a_token_of_another_contribution_resolves_to_nothing() {
             .unwrap_or_else(|| panic!("the case of the pass {position}"));
         assert!(
             case.bound.iter().all(|bound| match bound {
-                crate::record::Bound::Texture { index, .. }
-                | crate::record::Bound::Buffer { index, .. } =>
+                Bound::Texture { index, .. } | Bound::Buffer { index, .. } =>
                     *index != neutral.texture_index && *index != neutral.buffer_index,
             }),
             "the neutral objects are none of the form's: pass {position}"
@@ -2257,11 +2259,11 @@ fn compilation_never_stalls_the_image() {
     assert_eq!(read(&old.counts.images_lost), 0);
     let held = old.bound().case(0, 0).is_some_and(|case| {
         case.bound.iter().all(|bound| match bound {
-            crate::record::Bound::Texture { texture, .. } => opened
+            Bound::Texture { texture, .. } => opened
                 .device
                 .resource(t3dd_gpu::DeviceObject::Texture(*texture))
                 .is_none_or(|entry| !entry.retiring),
-            crate::record::Bound::Buffer { .. } => true,
+            Bound::Buffer { .. } => true,
         })
     });
     assert!(held, "the objects of the old form held");
@@ -3747,11 +3749,11 @@ fn a_form_with_a_transient_compiles_off_the_image() {
     a_transient_depth_comes_into_service(reference());
 }
 
-/// The same on the card, through Metal. Faults seen failing: a source without footprints; a view
-/// asked for the depth no shader reads, which Metal refuses.
+/// Plays `test` on the card through Metal; says it, and plays nothing, on a machine without an
+/// adapter at the floor.
 #[cfg(target_os = "macos")]
-#[test]
-fn a_form_with_a_transient_compiles_off_the_image_on_metal() {
+#[track_caller]
+fn on_metal(test: impl FnOnce((Scheduler, Arc<GpuDevice>))) {
     use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
@@ -3766,10 +3768,411 @@ fn a_form_with_a_transient_compiles_off_the_image_on_metal() {
         },
     );
     match watched {
-        Ok(Some(pair)) => a_transient_depth_comes_into_service(pair),
+        Ok(Some(pair)) => test(pair),
         Ok(None) => eprintln!("{NO_ADAPTER_AT_THE_FLOOR}"),
         Err(refusal) => panic!("the device of Metal: {refusal}"),
     }
+}
+
+/// The same on the card, through Metal. Faults seen failing: a source without footprints; a view
+/// asked for the depth no shader reads, which Metal refuses.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_form_with_a_transient_compiles_off_the_image_on_metal() {
+    on_metal(a_transient_depth_comes_into_service);
+}
+
+/// What an import is named by in its form: the view a shader reads or writes it through, or the
+/// neutral object of its kind, for want of a view.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NamedBy {
+    View,
+    Neutral,
+}
+
+/// What the first use of the first pass of `set` is named by at two images, once `set` is
+/// deposited on the output `id` and compiled; else the refusal of the form.
+#[track_caller]
+fn first_use_named_by(
+    opened: &mut Opened,
+    id: RenderOutputId,
+    set: PassSet,
+) -> Result<[NamedBy; 2], Option<RenderGraphError>> {
+    opened.deposit_set(id, set);
+    opened.serve(0);
+    let Some(image) = opened.image_held(id) else {
+        return Err(opened.graphs.failure(id));
+    };
+    let neutral = image.neutral();
+    Ok([0, 1].map(|case| {
+        let case = image.bound().case(0, case);
+        let (index, unread) = match case.and_then(|case| case.bound.first().copied()) {
+            Some(Bound::Texture { index, .. }) => (index, neutral.texture_index),
+            Some(Bound::Buffer { index, .. }) => (index, neutral.buffer_index),
+            None => panic!("a use of the first pass"),
+        };
+        if index == unread {
+            NamedBy::Neutral
+        } else {
+            NamedBy::View
+        }
+    }))
+}
+
+/// A texture of `device` made for `usage` alone.
+#[track_caller]
+fn made_for(device: &GpuDevice, usage: TextureUsage) -> TextureId {
+    let (account, name) = (test_account(), test_name("render_graph.tests.import"));
+    let desc = TextureDesc::one_level(TARGET, TextureFormat::Rgba8Unorm, usage, account, name);
+    device
+        .create_texture(&desc, None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"))
+}
+
+/// On the device of `pair`, imports made for one use alone, each in an output of its own: a form
+/// comes into place for each, and only an import a shader reads or writes has a view.
+#[track_caller]
+fn only_the_imports_of_the_shaders_have_a_view(pair: (Scheduler, Arc<GpuDevice>)) {
+    let mut opened = Opened::around_device(pair, graphs_on_devices(), |graphs, on, log| {
+        open(graphs, on, "window", WINDOW, log)
+    });
+    let mut named = Vec::new();
+    for (name, usage, varying, leave) in [
+        ("drawn", TextureUsage::RENDER_TARGET, false, Use::Color),
+        (
+            "drawn_varying",
+            TextureUsage::RENDER_TARGET,
+            true,
+            Use::Color,
+        ),
+        (
+            "copied",
+            TextureUsage::COPY_DESTINATION,
+            false,
+            Use::CopyDest,
+        ),
+        (
+            "written",
+            TextureUsage::SHADER_WRITE,
+            false,
+            Use::StorageWrite(ReadStage::Compute),
+        ),
+        (
+            "read",
+            TextureUsage::RENDER_TARGET.with(TextureUsage::SHADER_READ),
+            false,
+            Use::Sampled(ReadStage::Fragment),
+        ),
+    ] {
+        let id = opened.open(name);
+        let made = || made_for(&opened.device, usage);
+        let imported = if varying {
+            ImportedTexture::Varying(vec![made(), made()])
+        } else {
+            ImportedTexture::Fixed {
+                texture: made(),
+                version: VersionCell::new(),
+            }
+        };
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let import = builder.import_texture(name_key("import"), imported, Use::Undefined, leave);
+        let mut pass = builder.pass(name_key("fill"));
+        match leave {
+            Use::CopyDest => {
+                pass.copy_to(DeclaredResource::Texture(import));
+            }
+            Use::StorageWrite(stage) => {
+                pass.storage_write(import, stage, None);
+            }
+            _ => {
+                pass.color(import, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+            }
+        }
+        pass.record(Box::new(Nothing));
+        named.push((name, first_use_named_by(&mut opened, id, declared(builder))));
+    }
+    let expected = [
+        ("drawn", NamedBy::Neutral),
+        ("drawn_varying", NamedBy::Neutral),
+        ("copied", NamedBy::Neutral),
+        ("written", NamedBy::View),
+        ("read", NamedBy::View),
+    ];
+    assert_eq!(named, expected.map(|(name, by)| (name, Ok([by; 2]))));
+}
+
+/// An import has a view when a shader reads or writes it, and only then. Fault seen failing: a
+/// view made for every import.
+#[test]
+fn an_import_no_shader_touches_has_no_view() {
+    only_the_imports_of_the_shaders_have_a_view(reference());
+}
+
+/// The same on the card, through Metal, which refuses the form instead. Faults seen failing: a
+/// view made for every import; a view that reads for an import a shader only writes.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_import_no_shader_touches_has_no_view_on_metal() {
+    on_metal(only_the_imports_of_the_shaders_have_a_view);
+}
+
+/// Fixed (test): the bytes of the imported buffers, room for the arguments of a command.
+const IMPORTED_BYTES: u64 = 256;
+
+/// A buffer of `device` made for `usage` alone.
+#[track_caller]
+fn buffer_made_for(device: &GpuDevice, usage: BufferUsage) -> BufferId {
+    let desc = BufferDesc {
+        bytes: IMPORTED_BYTES,
+        kind: MemoryKind::Device,
+        usage,
+        account: test_account(),
+        name: test_name("render_graph.tests.import"),
+    };
+    device
+        .create_buffer(&desc, None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"))
+}
+
+/// On the device of `pair`, buffers imported for one use alone, each in an output of its own: a
+/// form comes into place for each, and only a buffer a shader reads or writes has a view.
+#[track_caller]
+fn only_the_imported_buffers_of_the_shaders_have_a_view(pair: (Scheduler, Arc<GpuDevice>)) {
+    let mut opened = Opened::around_device(pair, graphs_on_devices(), |graphs, on, log| {
+        open(graphs, on, "window", WINDOW, log)
+    });
+    let written = Use::StorageWrite(ReadStage::Compute);
+    let read = Use::StorageRead(ReadStage::Fragment);
+    let mut named = Vec::new();
+    for (name, usage, varying, import_use) in [
+        ("written", BufferUsage::SHADER_WRITE, false, written),
+        (
+            "copied",
+            BufferUsage::COPY_DESTINATION,
+            false,
+            Use::CopyDest,
+        ),
+        ("arguments", BufferUsage::INDIRECT, false, Use::IndirectArgs),
+        (
+            "arguments_varying",
+            BufferUsage::INDIRECT,
+            true,
+            Use::IndirectArgs,
+        ),
+        ("read", BufferUsage::SHADER_READ, false, read),
+        (
+            "vertices",
+            BufferUsage::SHADER_READ,
+            false,
+            Use::VertexIndex,
+        ),
+    ] {
+        let id = opened.open(name);
+        let made = || buffer_made_for(&opened.device, usage);
+        let imported = if varying {
+            ImportedBuffer::Varying(vec![made(), made()])
+        } else {
+            ImportedBuffer::Fixed {
+                buffer: made(),
+                version: VersionCell::new(),
+            }
+        };
+        // What the module `gpu` plays: the buffers are resident, a view of them may be made.
+        assert!(t3dd_gpu::conformance::service_point(&opened.device).is_ok());
+        let (mut builder, out) = Window::on(&opened.device).builder();
+        let import = builder.import_buffer(name_key("import"), imported, import_use, import_use);
+        let mut pass = builder.pass(name_key("play"));
+        match import_use {
+            Use::StorageWrite(stage) => {
+                pass.storage_write_buffer(import, stage);
+            }
+            Use::CopyDest => {
+                pass.copy_to(DeclaredResource::Buffer(import));
+            }
+            Use::IndirectArgs => {
+                pass.indirect_args(import);
+            }
+            Use::VertexIndex => {
+                pass.vertex_or_index(import);
+            }
+            _ => {
+                pass.storage_read_buffer(import, ReadStage::Fragment);
+            }
+        }
+        // A pass that only reads the import draws into the window, or it is left out.
+        if !matches!(import_use, Use::StorageWrite(_) | Use::CopyDest) {
+            pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        }
+        pass.record(Box::new(Nothing));
+        named.push((name, first_use_named_by(&mut opened, id, declared(builder))));
+    }
+    let expected = [
+        ("written", NamedBy::View),
+        ("copied", NamedBy::Neutral),
+        ("arguments", NamedBy::Neutral),
+        ("arguments_varying", NamedBy::Neutral),
+        ("read", NamedBy::View),
+        ("vertices", NamedBy::View),
+    ];
+    assert_eq!(named, expected.map(|(name, by)| (name, Ok([by; 2]))));
+}
+
+/// An imported buffer has a view when a shader reads or writes it, and only then. Fault seen
+/// failing: a view made for every imported buffer.
+#[test]
+fn an_imported_buffer_no_shader_touches_has_no_view() {
+    only_the_imported_buffers_of_the_shaders_have_a_view(reference());
+}
+
+/// The same on the card, through Metal, which refuses the form instead. Faults seen failing: a
+/// view made for every imported buffer; a view that reads for a buffer a shader only writes.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_imported_buffer_no_shader_touches_has_no_view_on_metal() {
+    on_metal(only_the_imported_buffers_of_the_shaders_have_a_view);
+}
+
+/// An import destroyed, which no shader touches, refuses the form as a view of it would, the
+/// output left without a form that names it. Fault seen failing: an import without a view never
+/// asked whether it is there.
+#[test]
+fn an_import_gone_is_refused_without_a_view() {
+    let mut opened = Opened::sized(PLACES, WINDOW);
+    let window = Window::on(&opened.device);
+    let (mut builder, out) = window.builder();
+    clear_pass(&mut builder, "clear", out, Clear::of(&opened.log));
+    let destroyed = opened
+        .device
+        .destroy(t3dd_gpu::DeviceObject::Texture(window.texture));
+    assert!(destroyed.is_ok());
+    let id = opened.id;
+    let named = first_use_named_by(&mut opened, id, declared(builder));
+    let Err(Some(RenderGraphError::Refused { code })) = named else {
+        panic!("a destroyed import taken: {named:?}");
+    };
+    assert!(
+        [
+            t3dd_gpu::codes::STALE_HANDLE,
+            t3dd_gpu::codes::USE_AFTER_DESTROY
+        ]
+        .contains(&code),
+        "{code:?}"
+    );
+}
+
+/// A pass left out of the form asks nothing of an import: a target drawn into, which only a pass
+/// left out samples, has no view. Fault seen failing: the uses of every pass declared summed.
+#[test]
+fn an_import_asks_nothing_for_a_culled_pass() {
+    let mut opened = Opened::sized(PLACES, WINDOW);
+    let imported = ImportedTexture::Fixed {
+        texture: made_for(&opened.device, TextureUsage::RENDER_TARGET),
+        version: VersionCell::new(),
+    };
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(name_key("import"), imported, Use::Undefined, Use::Color);
+    clear_pass(&mut builder, "clear", out, Clear::of(&opened.log));
+    let unread = builder.texture(name_key("unread"), &whole(TextureFormat::Rgba8Unorm));
+    let mut left_out = builder.pass(name_key("left_out"));
+    left_out.sample(out, ReadStage::Fragment, None);
+    left_out.color(unread, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    left_out.record(Box::new(Nothing));
+    let id = opened.id;
+    assert_eq!(
+        first_use_named_by(&mut opened, id, declared(builder)),
+        Ok([NamedBy::Neutral; 2])
+    );
+}
+
+/// An import made without the use of a read, which the passes write then read, is refused by
+/// Metal. Fault seen failing: the view that writes asked alone.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_import_read_without_its_use_is_refused_on_metal() {
+    on_metal(|pair| {
+        let mut opened = Opened::around_device(pair, graphs_on_devices(), |graphs, on, log| {
+            open(graphs, on, "window", WINDOW, log)
+        });
+        let imported = ImportedTexture::Fixed {
+            texture: made_for(&opened.device, TextureUsage::SHADER_WRITE),
+            version: VersionCell::new(),
+        };
+        let (mut builder, out) = Window::on(&opened.device).builder();
+        let written = Use::StorageWrite(ReadStage::Compute);
+        let import = builder.import_texture(name_key("import"), imported, Use::Undefined, written);
+        let mut write = builder.pass(name_key("write"));
+        write.storage_write(import, ReadStage::Compute, None);
+        write.record(Box::new(Nothing));
+        let mut read = builder.pass(name_key("read"));
+        read.sample(import, ReadStage::Fragment, None);
+        read.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        read.record(Box::new(Nothing));
+        let id = opened.id;
+        assert_eq!(
+            first_use_named_by(&mut opened, id, declared(builder)),
+            Err(Some(RenderGraphError::Refused {
+                code: t3dd_gpu::codes::USAGE_MISMATCH
+            }))
+        );
+    });
+}
+
+/// A pass that asks the index of each of its two buffers, and notes them.
+struct AsksIndices {
+    buffers: [crate::declare::BufferRead; 2],
+    given: Arc<Mutex<Option<[BindIndex; 2]>>>,
+}
+
+impl PassRecord for AsksIndices {
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        *self.given.locked() = Some(self.buffers.map(|read| ctx.bind(read.token())));
+        Ok(())
+    }
+}
+
+/// A pass that asks the index of the arguments of its indirect commands, which no shader reads, is
+/// given the neutral buffer and counted; the index of its vertices is its own, not counted. Fault
+/// seen failing: the neutral index given without a count.
+#[test]
+fn an_index_asked_without_a_use_of_the_shaders_is_counted() {
+    let mut opened = Opened::sized(PLACES, WINDOW);
+    let (mut builder, out) = Window::on(&opened.device).builder();
+    let mut import = |name, usage, used| {
+        let imported = ImportedBuffer::Fixed {
+            buffer: buffer_made_for(&opened.device, usage),
+            version: VersionCell::new(),
+        };
+        builder.import_buffer(name_key(name), imported, used, used)
+    };
+    let arguments = import("arguments", BufferUsage::INDIRECT, Use::IndirectArgs);
+    let vertices = import("vertices", BufferUsage::SHADER_READ, Use::VertexIndex);
+    assert!(t3dd_gpu::conformance::service_point(&opened.device).is_ok());
+    let given = Arc::new(Mutex::new(None));
+    let mut pass = builder.pass(name_key("draw"));
+    let buffers = [
+        pass.indirect_args(arguments),
+        pass.vertex_or_index(vertices),
+    ];
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(AsksIndices {
+        buffers,
+        given: Arc::clone(&given),
+    }));
+    opened.deposit_set(opened.id, declared(builder));
+    opened.compile_once();
+    let (mut me, slot) = opened.install_ready();
+    let image = opened.image();
+    run_once(&mut me, slot);
+    let neutral = image.neutral().buffer_index;
+    let asked = given
+        .locked()
+        .map(|asked| asked.map(|index| index == neutral));
+    assert_eq!(asked, Some([true, false]));
+    assert_eq!(image.counts.tokens_refused.load(Ordering::Relaxed), 1);
 }
 
 /// Each resource the form makes is asked for its footprint once, by the very description it is
