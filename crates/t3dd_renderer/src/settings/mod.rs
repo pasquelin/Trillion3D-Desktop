@@ -40,6 +40,49 @@ pub struct RenderSceneSettings {
               origin = "reasoning: as many as a block; to measure by the bursts of bench/rendu-1m-instances",
               sources = "project", writer = author)]
     pub waiting_capacity: u32,
+
+    /// The first wait before what the memory of the card or the upload ring refused is asked again:
+    /// each one lasts twice the one before.
+    #[reflect(range(1..=60_000), unit = "ms")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: a few images, so that a passing refusal is not seen",
+              sources = "project, platform, user, session", writer = author)]
+    pub retry_least_ms: u32,
+
+    /// The longest of these waits; the first one when it is under it.
+    #[reflect(range(1..=600_000), unit = "ms")]
+    #[setting(default = 4_000, machine = none,
+              origin = "reasoning: what another module gives back is seen within a few seconds, arrays made for nothing stay rare",
+              sources = "project, platform, user, session", writer = author)]
+    pub retry_most_ms: u32,
+}
+
+/// The settings `render.cull.*`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "render.cull_settings", version = 1, default)]
+#[settings(domain = "render.cull", group = none)]
+pub struct RenderCullSettings {
+    /// The room of the list of the visible meshlets of a view: those past it are counted, not drawn.
+    /// Empty (`{}` in a file, `null` in JSON): the rule, the meshlets of every instance of the scene,
+    /// within what a pixel can name, which grows alone.
+    #[reflect(range(1_024..=33_554_432), unit = "count(meshlets)")]
+    #[setting(default = None, machine = none,
+              origin = "reasoning: empty is the rule, every meshlet of the scene has its place",
+              sources = "project, platform, user, session", writer = author)]
+    pub visible_capacity: Option<u32>,
+}
+
+/// The settings `render.stats.*`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "render.stats_settings", version = 1, default)]
+#[settings(domain = "render.stats", group = none)]
+pub struct RenderStatsSettings {
+    /// How long the counts of the images of a view are kept; those of its last image always are.
+    #[reflect(range(0..=60_000), unit = "ms")]
+    #[setting(default = 2_000, machine = none,
+              origin = "reasoning: several points of service and the late readings of the card, at any rate of images",
+              sources = "project, platform, user, session", writer = author)]
+    pub history_ms: u32,
 }
 
 /// The settings `render.meshlet.*`.
@@ -164,6 +207,8 @@ pub struct RenderPlainLightSettings {
 /// The sets of settings of the module.
 pub static SETTING_SETS: &[&SettingSetDecl] = &[
     RenderSceneSettings::DECL,
+    RenderCullSettings::DECL,
+    RenderStatsSettings::DECL,
     RenderMeshletSettings::DECL,
     RenderMeshSettings::DECL,
     RenderViewSettings::DECL,
@@ -192,6 +237,15 @@ mod tests {
 
     use super::*;
     use crate::component::MeshShape;
+    use crate::cull::{LEAST_VISIBLE, MOST_VISIBLE};
+
+    /// The bounds declared for the list of the visible meshlets are those of its format. Fault to see
+    /// failing: a bound past what a pixel can name.
+    #[test]
+    fn the_bounds_of_the_visible_list_are_those_of_its_format() {
+        assert_eq!((LEAST_VISIBLE, MOST_VISIBLE), (1_024, 33_554_432));
+        assert_eq!(RenderCullSettings::default().visible_capacity, None);
+    }
 
     /// The settings as declared build a shape. Fault to see failing: the triangles given for the
     /// vertices.

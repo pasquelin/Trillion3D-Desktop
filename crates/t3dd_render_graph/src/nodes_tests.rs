@@ -1700,23 +1700,30 @@ fn the_output_enters_its_first_image_without_content() {
     assert_eq!(entry(&second, true), next);
 }
 
-/// A pass that fails by the code it holds.
-struct FailsBy(t3dd_base::ErrorCode);
+/// A pass that fails by the code it holds, which `blames` its form or not.
+struct FailsBy {
+    code: t3dd_base::ErrorCode,
+    blames: bool,
+}
 
 impl PassRecord for FailsBy {
+    fn blames(&self, _code: t3dd_base::ErrorCode) -> bool {
+        self.blames
+    }
+
     fn record(
         &self,
         _ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
-        Err(RecordFault { code: self.0 })
+        Err(RecordFault { code: self.code })
     }
 }
 
-/// How the images of a clear of a current texture end, its pass failing by `code`, `touched` or
+/// How the images of a clear of a current texture end, its pass failing as `fails`, `touched` or
 /// another cell of the form published again during each: the loss of each, then the row of those
 /// that blame the form.
-fn losses_of(code: t3dd_base::ErrorCode, touched: bool) -> (Vec<Option<ImageLoss>>, u32) {
+fn losses_by(fails: FailsBy, touched: bool) -> (Vec<Option<ImageLoss>>, u32) {
     use crate::current::{FirstEntry, TextureCell};
     let (_scheduler, device) = reference();
     let mut builder = PassSetBuilder::new(crate::declare::ContributionId(1), 0);
@@ -1729,7 +1736,7 @@ fn losses_of(code: t3dd_base::ErrorCode, touched: bool) -> (Vec<Option<ImageLoss
         (cell, import)
     });
     let [(output, target), (other, beside)] = cells;
-    clear_pass(&mut builder, "clear", target, Box::new(FailsBy(code)));
+    clear_pass(&mut builder, "clear", target, Box::new(fails));
     clear_pass(&mut builder, "beside", beside, Box::new(Quiet));
     let outcome = OutputOutcome::new(LOST_IMAGES);
     let api = device.capabilities().profile().column;
@@ -1753,6 +1760,23 @@ fn losses_of(code: t3dd_base::ErrorCode, touched: bool) -> (Vec<Option<ImageLoss
         })
         .collect();
     (losses, outcome.lost_images())
+}
+
+/// The same, the pass written as most are: every fault of it blames its form.
+fn losses_of(code: t3dd_base::ErrorCode, touched: bool) -> (Vec<Option<ImageLoss>>, u32) {
+    losses_by(FailsBy { code, blames: true }, touched)
+}
+
+/// A pass that says a fault passing loses its images without a blame, however often. Fault to see
+/// failing: the word of the pass not asked, a form that is right given up.
+#[test]
+fn a_fault_its_pass_says_passing_blames_no_form() {
+    let fails = FailsBy {
+        code: crate::codes::UNKNOWN_RESOURCE,
+        blames: false,
+    };
+    let passing = (vec![Some(ImageLoss::Retaken); 3], 0);
+    assert_eq!(losses_by(fails, false), passing);
 }
 
 /// A pass whose texture was replaced during the image, and which the card refuses for an object

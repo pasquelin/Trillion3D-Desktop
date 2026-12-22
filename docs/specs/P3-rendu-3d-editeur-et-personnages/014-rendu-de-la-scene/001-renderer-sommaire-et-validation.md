@@ -591,6 +591,10 @@ Les règles venues des anciens amendements sont écrites dans le texte des parti
 
 L'agent qui conduit a validé ces règles (DEC-233) ; la géométrie dense répond à DEC-319 et tranche la question 8 du §13.4 ; plusieurs choix ont été faits en son absence (DEC-090), écrits aux points 4.2, 4.4, 4.7, 4.8, 12 et 19 de la géométrie dense. L'amendement 4 repose sur DEC-318.
 
+## Choix du mainteneur
+
+- « Tout libérer » (questionnaire, 2026-12-22) : sans vue, la scène ne prend ni temps ni mémoire sur la carte. Rouvrir une vue demande un envoi complet, donc une courte attente (partie 003, §3.2).
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

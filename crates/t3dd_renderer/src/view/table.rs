@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use t3dd_base::RawHandle;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_gpu::{BindIndex, TextureId};
+use t3dd_frame::conductor::OutputId;
+use t3dd_gpu::{BindIndex, EXTENT_AXES, TextureId};
 use t3dd_module::ServiceRequester;
 use t3dd_render_graph::{OutputExtent, RenderOutputId};
 
@@ -126,6 +127,25 @@ struct Place {
     desc: Option<ViewDesc>,
 }
 
+/// The size a view is drawn at, and that of its output, width then height, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ViewSizes {
+    pub(crate) drawn: [u32; EXTENT_AXES],
+    pub(crate) output: [u32; EXTENT_AXES],
+}
+
+/// An output of the graph that no window shows: the module that opened it adds its stage and draws
+/// its images, for a capture, a bench or a machine without a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OffscreenOutput {
+    /// The output, as `RenderGraphs::open_output` named it.
+    pub graph: RenderOutputId,
+    /// Its stage and the generation of its place, as `StageState::Added` gave them; `None` while the
+    /// conductor has not added it: its first graph, which goes with the stage, is made of the passes
+    /// of its views.
+    pub stage: Option<(OutputId, u32)>,
+}
+
 /// The views open, by place.
 #[derive(Debug)]
 pub(crate) struct ViewTable {
@@ -136,6 +156,8 @@ pub(crate) struct ViewTable {
     version: u64,
     /// The outputs open at the last point of service, and their sizes.
     outputs: Vec<(RenderOutputId, OutputExtent)>,
+    /// The outputs no window shows.
+    offscreen: Vec<OffscreenOutput>,
 }
 
 impl ViewTable {
@@ -146,7 +168,23 @@ impl ViewTable {
             most: VIEW_PLACES,
             version: 0,
             outputs: Vec::new(),
+            offscreen: Vec::new(),
         }
+    }
+
+    /// The outputs no window shows.
+    pub(crate) fn offscreen(&self) -> &[OffscreenOutput] {
+        &self.offscreen
+    }
+
+    /// `output` is as it says from now on, known before or not.
+    fn set_offscreen(&mut self, output: OffscreenOutput) {
+        self.remove_offscreen(output.graph);
+        self.offscreen.push(output);
+    }
+
+    fn remove_offscreen(&mut self, graph: RenderOutputId) {
+        self.offscreen.retain(|held| held.graph != graph);
     }
 
     /// The outputs open now.
@@ -178,6 +216,20 @@ impl ViewTable {
             return Err(RenderError::ViewOverCapacity);
         }
         Ok(())
+    }
+
+    /// The size `desc` is drawn at, and that of its output, which holds its textures; `None` while
+    /// its output is not open.
+    pub(crate) fn sizes(&self, desc: &ViewDesc) -> Option<ViewSizes> {
+        let (_, extent) = self
+            .outputs
+            .iter()
+            .find(|(output, _)| *output == desc.output)?;
+        let output = extent.read();
+        Some(ViewSizes {
+            drawn: desc.extent.within(output),
+            output,
+        })
     }
 
     /// The views open.
@@ -403,10 +455,33 @@ impl RenderViews {
         Ok(())
     }
 
+    /// Draws the views of `output`, which no window shows: said once it is open, and again once its
+    /// stage is added. Applied at the next point of service.
+    pub fn set_offscreen(&self, output: OffscreenOutput) {
+        self.board.with(|table| table.set_offscreen(output));
+        self.ask();
+    }
+
+    /// Draws no more in the output `graph`, which `set_offscreen` said: its views are closed at the
+    /// next point of service. Nothing for one never said.
+    pub fn remove_offscreen(&self, graph: RenderOutputId) {
+        self.board.with(|table| table.remove_offscreen(graph));
+        self.ask();
+    }
+
     /// The image of a view; `None` before its first one, and once it is closed. From any thread,
     /// without a lock.
     pub fn image(&self, view: ViewOutputId) -> Option<ViewImage> {
         self.board.image(view)
+    }
+
+    /// The size a view is drawn at, width then height, in pixels: from the corner of its textures,
+    /// which may be larger. `None` while its output is not open, and once it is closed.
+    pub fn drawn_extent(&self, view: ViewOutputId) -> Option<[u32; EXTENT_AXES]> {
+        self.board.with(|table| {
+            let desc = table.get(view).ok()?;
+            Some(table.sizes(desc)?.drawn)
+        })
     }
 
     /// The texture the last image of a view was written in, to write it to a file
@@ -576,6 +651,25 @@ mod tests {
         };
         assert_eq!(board.set(view, &size), Err(RenderError::ViewOverCapacity));
         Ok(())
+    }
+
+    /// An output no window shows is known once, its stage said after it. Fault to see failing: the
+    /// second word pushed beside the first.
+    #[test]
+    fn an_offscreen_output_is_known_once() {
+        let mut table = ViewTable::new();
+        let graph = t3dd_render_graph::test_support::output_id(3);
+        let opened = OffscreenOutput { graph, stage: None };
+        table.set_offscreen(opened);
+        assert_eq!(table.offscreen(), [opened]);
+        let added = OffscreenOutput {
+            stage: Some((OutputId::from_raw(1), 4)),
+            ..opened
+        };
+        table.set_offscreen(added);
+        assert_eq!(table.offscreen(), [added]);
+        table.remove_offscreen(graph);
+        assert_eq!(table.offscreen(), []);
     }
 
     /// The views of an output made again follow it, and those of a window gone are closed, no other.

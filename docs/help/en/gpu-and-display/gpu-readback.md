@@ -145,13 +145,18 @@ queue may not be read.
 
 ## Writing a texture into a file
 
-`gpu.texture.export` takes the texture, the path of the file, its format (`png`, the default)
-and the level and layer to write:
+`gpu.texture.export` takes the texture, the path of the file, its format (`png`, the default),
+the level and layer to write, and `region`, the texels to write; without it, the whole level:
 
 ```json
 {"handle": "texture:3v2", "path": "project:captures/frame.png"}
 {"handle": "texture:3v2", "path": "captures/level1.png", "mip": 1}
+{"handle": "texture:3v2", "path": "captures/view.png", "region": {"width": 1280, "height": 720}}
 ```
+
+The texture of a view is larger than its image, which covers its top left corner
+(`render_graph.extent.headroom_permille`): `region` writes the image alone, at the `drawn_px` that
+`render.view.get` says. A region outside the level is refused (`gpu.out_of_bounds`).
 
 A path is `<root>:<path>`, or a path inside the project. The answer gives the path written,
 the width and the height of the image, the bytes of the file and the hash of its content. A

@@ -26,6 +26,11 @@
 //! In a build for development the panel of measures (`debug_panel`) is over the image; the command
 //! `debug_panel.visibility.set` hides it and shows it again (`docs/help/en/tools/debug-panel.md`).
 //!
+//! Without a window (`--set module.window.initial_state=off`), the device opens off screen
+//! (`gpu.headless = offscreen`, its default in development) and the scene is drawn in an output no
+//! surface shows, of `first_scene.offscreen_width` by `first_scene.offscreen_height` pixels: the way
+//! of a capture on a machine without a screen.
+//!
 //! The packages of shaders of `render` and of `screen_pass` are read from the folder
 //! `shader.package.dir` names, in the settings of the project alone. They are sealed by the key of
 //! the machine: a program built without its public key refuses them, and its window stays empty.
@@ -36,7 +41,8 @@
 //! t3dd shader_build key create                          # gives the public key of the machine
 //! T3DD_GPU_SHADER_TRUST_KEY=<public key> cargo run -p p3-premiere-scene \
 //!     --features t3dd-development -- --project <folder> [--set first_scene.turn_s=20] \
-//!     [--set first_scene.capture=captures/first-scene.png]
+//!     [--set first_scene.capture=captures/first-scene.png] \
+//!     [--set module.window.initial_state=off]
 //! ```
 //!
 //! `<folder>/settings/project.toml` holds:
@@ -48,9 +54,12 @@
 //! "shader.package.dir" = "<the path of target/t3dd-shaders/dev>"
 //! ```
 
+mod offscreen;
+
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use crate::offscreen::{Offscreen, OffscreenRules};
 use p3_premiere_scene::{Orbit, objects};
 use t3dd_base::{
     EngineError, ErrorCode, HasErrorCode, HostKind, HostProfile, HostSet, ModuleName,
@@ -68,7 +77,7 @@ use t3dd_ecs::{
 };
 use t3dd_engine::EngineBuilder;
 use t3dd_frame::clock::SimClock;
-use t3dd_gpu::TextureId;
+use t3dd_gpu::{EXTENT_AXES, TextureId};
 use t3dd_journal::JournalLevel;
 use t3dd_module::{
     BuildMark, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
@@ -78,6 +87,7 @@ use t3dd_module::{
 use t3dd_platform::WindowId;
 use t3dd_present::{OutputFollow, PresentShared};
 use t3dd_reflect::{Reflect, value_as};
+use t3dd_render_graph::RenderOutputId;
 use t3dd_renderer::component::RenderedMesh;
 use t3dd_renderer::{
     ALL_LAYERS, CameraSource, Projection, RenderModule, ViewDesc, ViewExtent, ViewKind,
@@ -133,6 +143,15 @@ pub const LOOK_MOST_MS: u32 = 60_000;
 pub const CAPTURE_WAIT_LEAST_MS: u32 = 1_000;
 /// Setting bound (first_scene.capture_wait_ms): the most, an hour.
 pub const CAPTURE_WAIT_MOST_MS: u32 = 3_600_000;
+/// Setting bound (first_scene.offscreen_width, first_scene.offscreen_height): the least side.
+pub const OFFSCREEN_LEAST_PX: u32 = 1;
+/// Setting bound (first_scene.offscreen_width, first_scene.offscreen_height): the largest side of a
+/// texture of the cards of today.
+pub const OFFSCREEN_MOST_PX: u32 = 16_384;
+/// Setting bound (first_scene.offscreen_image_ms): the least time between two images.
+pub const OFFSCREEN_IMAGE_LEAST_MS: u32 = 1;
+/// Setting bound (first_scene.offscreen_image_ms): the most, a minute.
+pub const OFFSCREEN_IMAGE_MOST_MS: u32 = 60_000;
 /// Setting bound (first_scene.capture): the longest path, in bytes.
 pub const CAPTURE_BYTES_MOST: u32 = 1_024;
 /// Setting bound (first_scene.capture): no path writes no file.
@@ -200,6 +219,30 @@ pub struct FirstSceneSettings {
               sources = "project, user, session", writer = author,
               takes_effect = reload(module, reason = "the wait begins as the module starts"))]
     pub capture_wait_ms: u32,
+
+    /// The width of the image drawn without a window.
+    #[reflect(range(OFFSCREEN_LEAST_PX..=OFFSCREEN_MOST_PX), unit = "px")]
+    #[setting(default = 1_280, machine = none,
+              origin = "reasoning: an image a person reads whole on any screen",
+              sources = "project, user, session", writer = author,
+              takes_effect = reload(module, reason = "the output is opened once, as the module starts"))]
+    pub offscreen_width: u32,
+
+    /// The height of the image drawn without a window.
+    #[reflect(range(OFFSCREEN_LEAST_PX..=OFFSCREEN_MOST_PX), unit = "px")]
+    #[setting(default = 720, machine = none,
+              origin = "reasoning: an image a person reads whole on any screen",
+              sources = "project, user, session", writer = author,
+              takes_effect = reload(module, reason = "the output is opened once, as the module starts"))]
+    pub offscreen_height: u32,
+
+    /// The least time between two images drawn without a window: no screen gives them a cadence.
+    #[reflect(range(OFFSCREEN_IMAGE_LEAST_MS..=OFFSCREEN_IMAGE_MOST_MS), unit = "ms")]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: the period of a common screen, 60 images a second",
+              sources = "project, user, session", writer = author,
+              takes_effect = reload(module, reason = "the output is opened once, as the module starts"))]
+    pub offscreen_image_ms: u32,
 }
 
 /// The entity the systems of the example move around the scene.
@@ -400,6 +443,7 @@ impl PreparedModule for Prepared {
             clock: self.clock,
             scene,
             window_asked: false,
+            offscreen: None,
             present: None,
             view: None,
             said: None,
@@ -417,6 +461,15 @@ enum Capture {
     /// The command that writes the texture runs: the source of its call, to which its answer comes
     /// apart, never among those of the clients of `link`.
     Writing(Box<LocalSource>, TextureId),
+}
+
+/// Where the view of the scene is shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Shown {
+    /// In a window.
+    Window(WindowId),
+    /// In the output no window shows.
+    Offscreen(RenderOutputId),
 }
 
 /// Asks the service of the module when an answer comes to its source.
@@ -437,10 +490,12 @@ struct Running {
     /// The entities of the scene, the camera last.
     scene: Vec<EntityHandle>,
     window_asked: bool,
+    /// The output the scene is drawn in without the module `window`.
+    offscreen: Option<Offscreen>,
     /// The outputs of `present`, and the lease of who follows them.
     present: Option<(Arc<PresentShared>, OutputFollow)>,
-    /// The view of the scene and the window it is shown in.
-    view: Option<(ViewOutputId, WindowId)>,
+    /// The view of the scene and where it is shown.
+    view: Option<(ViewOutputId, Shown)>,
     /// The refusal of the view said last: said again only when it changes.
     said: Option<ErrorCode>,
     capture: Option<Capture>,
@@ -492,14 +547,56 @@ impl Running {
         });
     }
 
-    /// Opens the view of the scene on the first output there is, once for a window: its window gone,
-    /// the next one shows the scene.
-    fn open_view(&mut self, world: &World) {
-        let Some((present, _)) = self.present.as_ref() else {
-            return;
+    /// The size of the output without a window, and the time between its images.
+    fn offscreen_rules(&self) -> OffscreenRules {
+        let extent: [u32; EXTENT_AXES] = [
+            self.settings.offscreen_width,
+            self.settings.offscreen_height,
+        ];
+        OffscreenRules {
+            extent,
+            period: NanoDuration::from_millis(u64::from(self.settings.offscreen_image_ms)),
+        }
+    }
+
+    /// Follows the output no window shows, when there is one. The output, and whether to come back.
+    fn serve_offscreen(&mut self, ctx: &mut ServiceContext<'_>) -> (Option<RenderOutputId>, bool) {
+        let rules = self.offscreen_rules();
+        let service = self.opener.service_requester();
+        let Some(offscreen) = &mut self.offscreen else {
+            return (None, false);
         };
-        if let Some((view, window)) = self.view {
-            if present.outputs().iter().any(|held| held.window == window) {
+        let served = offscreen.serve(ctx, &rules, &service);
+        if let Some(code) = served.failure {
+            eprintln!("the scene is not drawn: {}", code.as_str());
+            t3dd_journal::journal!(
+                warn,
+                CHANNEL,
+                "the output without a window draws no more ({})",
+                code.as_str()
+            );
+        }
+        (served.output, served.awaits)
+    }
+
+    /// Opens the view of the scene on the output without a window, `offscreen`, or on the first one
+    /// there is, once for each: its window gone, the next one shows the scene.
+    fn open_view(&mut self, world: &World, offscreen: Option<RenderOutputId>) {
+        let windows: Vec<(WindowId, Option<RenderOutputId>)> = self
+            .present
+            .iter()
+            .flat_map(|(present, _)| {
+                let outputs = present.outputs();
+                let held = outputs.iter().map(|held| (held.window, held.graph));
+                held.collect::<Vec<_>>()
+            })
+            .collect();
+        if let Some((view, shown)) = self.view {
+            let there = match shown {
+                Shown::Window(window) => windows.iter().any(|(held, _)| *held == window),
+                Shown::Offscreen(output) => offscreen == Some(output),
+            };
+            if there {
                 return;
             }
             self.view = None;
@@ -508,11 +605,14 @@ impl Running {
                 let _ = views.close_view(view);
             }
         }
-        let first = present
-            .outputs()
-            .iter()
-            .find_map(|held| held.graph.map(|graph| (graph, held.window)));
-        let Some((output, window)) = first else {
+        let first = offscreen
+            .map(|output| (output, Shown::Offscreen(output)))
+            .or_else(|| {
+                windows
+                    .iter()
+                    .find_map(|(window, graph)| Some(((*graph)?, Shown::Window(*window))))
+            });
+        let Some((output, shown)) = first else {
             return;
         };
         let (Some(views), Some(camera), Ok(name)) = (
@@ -534,7 +634,7 @@ impl Running {
             rules: ViewRules::default(),
         });
         match opened {
-            Ok(view) => self.view = Some((view, window)),
+            Ok(view) => self.view = Some((view, shown)),
             Err(error) => {
                 // Asked again at the next change of the outputs.
                 if self.said.replace(error.code()) != Some(error.code()) {
@@ -549,11 +649,11 @@ impl Running {
         }
     }
 
-    /// The texture of the image of the view, once it holds the whole scene.
-    fn whole_image(&self, world: &World) -> Option<TextureId> {
+    /// The texture of the image of the view and the size drawn in it, once it holds the whole scene.
+    fn whole_image(&self, world: &World) -> Option<(TextureId, [u32; EXTENT_AXES])> {
         let (view, _) = self.view?;
         let render = world.resource::<RenderModule>().ok()?;
-        let read = render.counts().iter().find(|held| held.view == view)?;
+        let read = render.counts().find(|held| held.view == view)?;
         let counts = read.counts;
         // The camera is the only entity without a mesh.
         let drawn = counts
@@ -563,7 +663,11 @@ impl Running {
         let whole = drawn + 1 == self.scene.len()
             && counts.mesh_pending == 0
             && counts.meshlets_overflow == 0;
-        whole.then(|| render.views().texture(view)).flatten()
+        let views = render.views();
+        views
+            .texture(view)
+            .zip(views.drawn_extent(view))
+            .filter(|_| whole)
     }
 
     /// Writes the image once the whole scene is in it, then stops the engine; stops it without a file
@@ -577,7 +681,7 @@ impl Running {
         self.capture = match capture {
             Capture::Awaited => match self.whole_image(world) {
                 None => Some(Capture::Awaited),
-                Some(texture) => self.write(texture),
+                Some((texture, size)) => self.write(texture, size),
             },
             Capture::Writing(source, texture) => self.answered(source, texture, world),
         };
@@ -603,15 +707,15 @@ impl Running {
         });
     }
 
-    /// Asks the file of `texture`. What is left to wait for; nothing when it is refused, which is
+    /// Asks the file of the image of `texture`, drawn at `size`: the texture is larger, the margin past
+    /// the image holds nothing of the scene. What is left to wait for; nothing when it is refused, which is
     /// said.
-    fn write(&self, texture: TextureId) -> Option<Capture> {
+    fn write(&self, texture: TextureId, [width, height]: [u32; EXTENT_AXES]) -> Option<Capture> {
         let raw = texture.raw();
-        let args = format!(
-            r#"{{"handle":"texture:{}v{}","path":"project:{}"}}"#,
-            raw.index(),
-            raw.generation(),
-            json_text(&self.settings.capture)
+        let args = export_args(
+            &format!("texture:{}v{}", raw.index(), raw.generation()),
+            &self.settings.capture,
+            [width, height],
         );
         let mut source = match self.commands.open_local_source(
             CallOrigin::Local,
@@ -649,7 +753,8 @@ impl Running {
     ) -> Option<Capture> {
         while let Some(envelope) = source.next_answer(&self.commands) {
             if envelope.status != Status::Pending {
-                if envelope.status == Status::Failed && self.whole_image(world) != Some(texture) {
+                let shown = self.whole_image(world).map(|(texture, _)| texture);
+                if envelope.status == Status::Failed && shown != Some(texture) {
                     return Some(Capture::Awaited);
                 }
                 self.say_image(&envelope);
@@ -666,6 +771,15 @@ impl Running {
         eprintln!("the image of the scene: {answer}");
         t3dd_journal::journal!(info, CHANNEL, "the image of the scene: {}", answer);
     }
+}
+
+/// The arguments of the command that writes the image of `size` pixels in the corner of the texture
+/// `handle` to the file `path` of the project.
+fn export_args(handle: &str, path: &str, [width, height]: [u32; EXTENT_AXES]) -> String {
+    format!(
+        r#"{{"handle":"{handle}","path":"project:{}","region":{{"x":0,"y":0,"width":{width},"height":{height}}}}}"#,
+        json_text(path)
+    )
 }
 
 /// `text` as the inside of a string of JSON.
@@ -700,13 +814,23 @@ impl RunningModule for Running {
     }
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
-        if !self.window_asked && t3dd_platform::window_client(ctx.world).is_some() {
+        if !self.window_asked {
             self.window_asked = true;
-            let _ = self.call(CREATE_WINDOW, "{}");
+            if t3dd_platform::window_client(ctx.world).is_some() {
+                let _ = self.call(CREATE_WINDOW, "{}");
+            } else {
+                // The module `window` starts before this one: absent here, it is off.
+                self.offscreen = Some(Offscreen::default());
+            }
         }
         self.follow_present(ctx.world);
-        self.open_view(ctx.world);
+        let (offscreen, awaits) = self.serve_offscreen(ctx);
+        self.open_view(ctx.world, offscreen);
         self.serve_capture(ctx.world);
+        if awaits && self.next_look.is_none() {
+            let look = NanoDuration::from_millis(u64::from(self.settings.look_ms));
+            self.next_look = Some(self.clock.now().saturating_add(look));
+        }
     }
 
     fn service_due(&self) -> Option<Nanos> {
@@ -714,7 +838,10 @@ impl RunningModule for Running {
     }
 
     /// Closes the view and takes the scene out, so that a module switched off leaves nothing of it.
-    fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
+    fn stop(mut self: Box<Self>, context: &mut StopContext<'_>) {
+        if let Some(offscreen) = &mut self.offscreen {
+            offscreen.close(context.world());
+        }
         if let Some((view, _)) = self.view
             && let Some(views) = t3dd_renderer::render_views(context.world())
         {
@@ -945,6 +1072,16 @@ mod tests {
         assert!((x.hypot(z) - f64::from(still.radius_m)).abs() < 1.0e-6);
         assert_eq!(y, f64::from(still.height_m));
         Ok(())
+    }
+
+    /// The file holds the image drawn, not the margin of its texture. Fault to see failing: the
+    /// region left out.
+    #[test]
+    fn the_file_holds_the_image_drawn() {
+        assert_eq!(
+            export_args("texture:3v1", "a.png", [1_280, 720]),
+            r#"{"handle":"texture:3v1","path":"project:a.png","region":{"x":0,"y":0,"width":1280,"height":720}}"#
+        );
     }
 
     /// A path with a quote stays one value. Fault to see failing: the quote that ends the text.

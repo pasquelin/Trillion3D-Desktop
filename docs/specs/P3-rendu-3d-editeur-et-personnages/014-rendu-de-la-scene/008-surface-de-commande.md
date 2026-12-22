@@ -66,13 +66,22 @@ capacité), `render.policy_unmeasured`, `render.module_not_chosen` ; `geometry.*
 #### Précisions de réalisation des commandes (`rendu-L1`)
 
 - **Écrites** : `render.status`, `render.scene.get`, `render.mesh.list`, `render.cull.read`,
-  `render.view.open`, `render.view.set`, `render.view.close`, `render.view.get`, `render.view.list`.
+  `render.view.open`, `render.view.set`, `render.view.close`, `render.view.get`, `render.view.list`. Quatre
+  d'entre elles ne rendent pas encore toute leur ligne du tableau. Le lot nommé apporte le reste :
+
+  | Commande | Ce qu'elle rend déjà, en plus des comptes | Ce qui reste | Lot |
+  |----------|-------------------------------------------|--------------|-----|
+  | `render.status` | l'état de chaque pipeline, les chemins retenus et leur raison, `policy` (`unmeasured`), `changes_applied`, `waiting`, `mesh_pending`, `overflow`, les passes toujours enregistrées | la table mesurée (`RenderPolicy`) ; les mobiles | `rendu-L2` ; `rendu-mobiles` |
+  | `render.scene.get` | `triangles`, `visible_capacity`, `sent_bytes` (la dernière image), la mémoire par tableau | les parts immobile et mobile des instances | `rendu-mobiles` |
+  | `render.view.get` | `resources` (textures et listes, leur place, leurs octets), `drawn_px` | le coût de la dernière image par passe | `rendu-L2`, avec `render.stats.read` ; il attend les temps de la carte (`metal-L2`, #179) |
+  | `render.cull.read` | `images?` : les dernières images, la plus récente d'abord ; une seule sans cet argument | les blocs ; les comptes par phase | `rendu-blocs` ; `rendu-occlusion` |
 - **Nom de la lecture de l'élimination** : `render.cull.read`. Le dernier mot d'une commande est un verbe de la
   liste fermée (`t3dd_command::grammar::VERBS`) ; « stats » n'en est pas un, et la compilation le refuse.
 - **Unité de `render.plain_light.exposure_ev`** : `count(stops)`, la forme d'un compte dans la liste fermée des unités.
 - **Codes ajoutés** : `render.unknown_output`, `render.views_full`, `render.view_invalid`,
   `render.unknown_hook`, `render.scene_not_there`, `render.scene_replaced`, `render.mesh_table_full`,
-  `render.mesh_build_lost`, `render.mesh_name_fingerprint` (un second nom de maillage de même empreinte).
+  `render.mesh_build_lost`, `render.mesh_name_fingerprint` (un second nom de maillage de même empreinte),
+  `render.scene_not_arrived` (la tête de l'image a manqué la scène avant l'arrivée des tableaux sur la carte).
 - **Événement ajouté** : `render.scene_republished`, quand la scène demande une publication complète.
 - `render.view.get` et `render.view.list` donnent `image_texture`, que `gpu.texture.export` accepte. Un script
   capture ainsi la vue avant `render.view.capture`.
@@ -89,6 +98,8 @@ valeur écrite est le point de départ, le banc nommé la fixe.
 | `render.scene.headroom_permille` | entier | 250 ; à mesurer (rafales d'ajouts du banc) | 0 à 4 000 | ‰ du vivant | projet | immédiat (point de service) | — |
 | `render.scene.upload_unit_slots` | entier | 4 096 (un bloc de places) ; à mesurer (taille d'unité de `scene_upload` où le parallélisme gagne) | 256 à 65 536 | places | moteur | immédiat | — |
 | `render.scene.waiting_capacity` | entier | 4 096 ; à mesurer | 0 à 10⁶ | places | projet | immédiat (point de service) | — |
+| `render.scene.retry_least_ms` | entier | 100 ; quelques images : un refus passager ne se voit pas | 1 à 60 000 | ms | projet, plateforme, utilisateur, session | immédiat (point de service) | — |
+| `render.scene.retry_most_ms` | entier | 4 000 ; la place rendue par un autre module se voit en quelques secondes ; au moins la première attente | 1 à 600 000 | ms | projet, plateforme, utilisateur, session | immédiat (point de service) | — |
 | `render.movers.capacity` | entier | règle : 1 % des places vivantes, au moins 1 024 ; grandit seule | 0 à 2³² − 2 | cases | projet | immédiat (point de service) | — |
 | `render.movers.states` | entier ou `auto` | `auto` : le nombre de pas par image de la sortie la plus lente, plus deux, au moins 3 ; règle : le τ de chaque vue et le τ de son image d'avant tombent entre deux états gardés (§3.6) | 3 à 64 | états | moteur | point de service (la réserve est refaite) | — |
 | `render.cull.occlusion` | booléen | vrai ; à confirmer par `bench/rendu-occlusion` (Bevy : pas plus rapide partout) | — | — | projet, vue | immédiat | une valeur par niveau |
@@ -97,7 +108,7 @@ valeur écrite est le point de départ, le banc nommé la fixe.
 | `render.cull.block_levels_from` | entier | 65 536 ; à mesurer | 1 024 à 2²⁴ | blocs | moteur | point de service | — |
 | `render.cull.still_after_steps` | entier | 120 ; à mesurer (rangements par seconde contre blocs marqués) | 1 à 10⁶ | pas | projet | immédiat | — |
 | `render.cull.meshlet_bits_budget_mib` | entier | règle : 1 % de `gpu.memory.budget_bytes` | 0 à 4 096 | Mio | appareil | point de service | une valeur par niveau |
-| `render.cull.visible_capacity` | entier | la règle de la liste visible (§3.14) : avant `rendu-niveaux`, les paquets de toutes les instances de la scène ; ensuite, un paquet pour 8 pixels de la plus grande vue (règle de départ : un paquet couvre en moyenne plusieurs pixels quand l'erreur est sous le pixel ; à mesurer par `bench/rendu-1m-instances` et la mire `object-detail`) ; bornée par `B` ; grandit seule au point de service | 2¹⁰ à `B` (2²⁵ au défaut de 124 triangles, 2²⁶ à 64) | paquets | vue | point de service | — |
+| `render.cull.visible_capacity` | entier facultatif | vide : la règle de la liste visible (§3.14) : avant `rendu-niveaux`, les paquets de toutes les instances de la scène ; ensuite, un paquet pour 8 pixels de la plus grande vue (règle de départ : un paquet couvre en moyenne plusieurs pixels quand l'erreur est sous le pixel ; à mesurer par `bench/rendu-1m-instances` et la mire `object-detail`) ; bornée par `B` ; grandit seule au point de service | 2¹⁰ à `B` (2²⁵ au défaut de 124 triangles, 2²⁶ à 64 ; `rendu-L1` s'arrête à 2²⁵, §3.14) | paquets | projet, plateforme, utilisateur, session ; la vue avec `rendu-L2` | point de service | — |
 | `render.cull.occlusion_texels` | choix (2, 4, 8) | 2 ; à mesurer (`bench/rendu-occlusion` : temps du test contre paquets éliminés en plus) | 2 à 8 | cases par côté | projet, appareil | recompilation en fond | — |
 | `render.cull.backface_cone` | booléen | vrai ; provenance : un test conservateur (le cône borne les normales du paquet), qui ne retire jamais un triangle visible ; le gain se mesure par `bench/geometrie-paquets` (partie « sur la carte ») | — | — | projet | immédiat | — |
 | `render.cull.small_meshlets` | booléen | vrai ; provenance : la règle « aucun centre de pixel couvert », dans le respect de la gigue (§3.10, leçon de Trillion3D), conservatrice ; gain mesuré par `bench/rendu-1m-instances` | — | — | projet | immédiat | — |
@@ -131,7 +142,7 @@ valeur écrite est le point de départ, le banc nommé la fixe.
 | `render.lod.reduction_permille` | entier | 500 ; à mesurer | 100 à 900 | ‰ des triangles | projet | rechargement | — |
 | `render.lod.thin_part_weight` | flottant | 1,0 : la disparition d'une partie mince coûte autant d'erreur que l'aire qu'elle couvrait (même unité que l'erreur géométrique de la quadrique), point de départ raisonné ; ajusté sur le corpus des cas minces de Trillion3D (leçon D-4) par `geometrie-niveaux` | 0 à 100 | — | projet | rechargement | — |
 | `render.view.always_on` (`render_diag`) | booléen | faux ; un diagnostic : aucune passe d'une vue n'est éteinte (§3.17), pour lever un doute sur un interrupteur | — | — | vue | immédiat | — |
-| `render.stats.history_ms` | entier | 2 000 ; provenance : de l'ordre de deux secondes, assez pour couvrir plusieurs points de service et les lectures différées de la carte (plusieurs images de retard) à toute cadence ; à revoir sur l'usage du panneau « Rendu » | 0 à 60 000 | ms | moteur | immédiat | — |
+| `render.stats.history_ms` | entier | 2 000 ; provenance : de l'ordre de deux secondes, assez pour couvrir plusieurs points de service et les lectures différées de la carte (plusieurs images de retard) à toute cadence ; à revoir sur l'usage du panneau « Rendu » | 0 à 60 000 | ms | projet, plateforme, utilisateur, session | immédiat | — |
 | `render.dense.min_triangles` (géométrie dense, `rendu-hierarchie`) | entier | 16 384 ; en deçà, une centaine de paquets, le choix objet par objet suffit ; à mesurer (`bench/rendu-dense`, scène « beaucoup d'instances ») | 0 à 2³² − 1 | triangles | projet | rechargement (reconstruction en fond) | — |
 | `render.dense.group_target` (géométrie dense, `rendu-hierarchie`) | entier | 16 ; indice publié : `partition_size` 16 de l'en-tête `clusterlod` (meshoptimizer, MIT) ; à mesurer | 2 à 64 | paquets | projet | rechargement | — |
 | `render.dense.stall_permille` (géométrie dense, `rendu-hierarchie`) | entier | 850 ; indice publié : `simplify_threshold` 0,85 de `clusterlod` ; à mesurer | 500 à 1 000 | ‰ | projet | rechargement | — |
@@ -182,7 +193,7 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 | taille de `DrawDelta` | 64 octets | format du canal, généré d'une source (§3.4 : la somme de ses champs) |
 | taille de la fiche fixe (`InstanceRecord`) | 32 octets | format de la carte, généré d'une source (§3.5) ; c'est elle qu'un changement de matière ou de maillage envoie |
 | taille de `TransformRecord` | 64 octets | format de `frame.md` |
-| répartition des bits de la charge utile | déduite de `render.meshlet.max_triangles` | invariant de structure déduit d'un réglage, dit à la compilation de la vue |
+| répartition des bits de la charge utile | déduite de `render.meshlet.max_triangles` ; 7 bits fixes jusqu'à `rendu-chemins` (§3.14) | invariant de structure déduit d'un réglage, dit à la compilation de la vue |
 | « aucun groupe », `NO_GROUP` (géométrie dense) | `u32::MAX` | invariant de structure du champ `group` de l'en-tête et des origines |
 | tailles de `MeshletGroup` et de `TreeNode`, répartition d'une référence (géométrie dense) | 32, 48 octets ; 16 bits | formats générés d'une source, versionnés par `MESHLET_FORMAT_VERSION` |
 

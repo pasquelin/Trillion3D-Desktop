@@ -8,12 +8,14 @@ use crate::component::MeshShape;
 use crate::pipelines::LineState;
 use crate::scene::delta::{MeshKey, SourceKind};
 use crate::scene::meshes::MeshState;
-use crate::state::{MeshReport, OutputDrawing, OutputReport};
+use crate::state::{MeshReport, OutputDrawing, OutputReport, SceneReport};
 use crate::view::camera::Projection;
+use crate::view::culling::{VISIBLE_INSTANCE_BYTES, VISIBLE_MESHLET_BYTES};
 use crate::view::desc::{ViewDesc, ViewExtent, ViewKind, ViewOutputId, ViewRules};
 use crate::view::hooks::{SectionHooks, ViewSection};
 use crate::view::passes::names;
-use crate::view::table::ViewImage;
+use crate::view::resources::VIEW_TEXTURES;
+use crate::view::table::{ViewImage, ViewSizes};
 
 /// Fixed (format): the longest identifier a command takes, in bytes: that of a stable identity is
 /// under it.
@@ -53,6 +55,9 @@ impl PipelineEntry {
     }
 }
 
+/// Fixed (format): the word of a choice no measure decided.
+const UNMEASURED: &str = "unmeasured";
+
 /// A choice among several ways to draw, and why it was made.
 #[t3dd_command::command_result]
 #[reflect(name = "render.path_entry", default)]
@@ -64,6 +69,8 @@ pub(crate) struct PathEntry {
     pub path: String,
     /// Why.
     pub reason: String,
+    /// How it was decided: `unmeasured`, no time of this graphics card compared yet.
+    pub policy: String,
 }
 
 impl PathEntry {
@@ -86,6 +93,7 @@ impl PathEntry {
             choice: choice.to_owned(),
             path: path.to_owned(),
             reason: reason.to_owned(),
+            policy: UNMEASURED.to_owned(),
         })
         .into()
     }
@@ -150,6 +158,8 @@ pub(crate) struct StatusResult {
     pub waiting: u64,
     /// Those whose mesh is not on the card yet.
     pub mesh_pending: u64,
+    /// The instances added, changed or removed that the last image applied.
+    pub changes_applied: u64,
     /// The meshes being built in the background.
     pub meshes_building: u32,
     /// The meshlets the last images had no room for.
@@ -185,6 +195,8 @@ pub(crate) struct MeshEntry {
     pub cause: Option<String>,
     /// The meshlets of its finest level.
     pub meshlets: u32,
+    /// The triangles of its finest level.
+    pub triangles: u32,
     /// The instances that name it.
     pub users: u32,
 }
@@ -223,6 +235,7 @@ impl MeshEntry {
             state: state.to_owned(),
             cause,
             meshlets: report.meshlets,
+            triangles: report.triangles,
             users: report.users,
         }
     }
@@ -327,6 +340,54 @@ pub(crate) struct SectionEntry {
     pub hooks: Vec<u64>,
 }
 
+/// What a view draws in.
+#[t3dd_command::command_result]
+#[reflect(name = "render.view_resource_entry", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ViewResourceEntry {
+    /// Its name.
+    pub resource: String,
+    /// The format of a texture; absent for a list.
+    pub format: Option<String>,
+    /// The elements it has room for: pixels, instances or meshlets.
+    pub capacity: u64,
+    /// The bytes they take, without what the graph keeps around them.
+    pub bytes: u64,
+}
+
+impl ViewResourceEntry {
+    /// The textures of a view drawn at `sizes`, then its parts of the lists of `scene`; those whose
+    /// output or scene is not there yet are left out.
+    pub(crate) fn all(sizes: Option<ViewSizes>, scene: Option<&SceneReport>) -> Vec<Self> {
+        let textures = sizes.into_iter().flat_map(|sizes| {
+            let pixels: u64 = sizes.output.map(u64::from).iter().product();
+            VIEW_TEXTURES.map(|(name, format)| Self {
+                resource: name.as_str().to_owned(),
+                format: Some(format!("{format:?}")),
+                capacity: pixels,
+                bytes: pixels * format.texel_bytes(),
+            })
+        });
+        let lists = scene.into_iter().flat_map(|scene| {
+            [
+                (names::INSTANCES, scene.capacity, VISIBLE_INSTANCE_BYTES),
+                (
+                    names::MESHLETS,
+                    scene.visible_capacity,
+                    VISIBLE_MESHLET_BYTES,
+                ),
+            ]
+            .map(|(name, capacity, bytes)| Self {
+                resource: name.as_str().to_owned(),
+                format: None,
+                capacity: capacity.into(),
+                bytes: u64::from(capacity) * bytes,
+            })
+        });
+        textures.chain(lists).collect()
+    }
+}
+
 /// A view.
 #[t3dd_command::command_result]
 #[reflect(name = "render.view_entry", default)]
@@ -348,6 +409,11 @@ pub(crate) struct ViewEntry {
     pub projection: Projection,
     /// The size asked, width then height; absent when it follows its output.
     pub extent_px: Option<Vec<u32>>,
+    /// The size it is drawn at, width then height: the part of its texture that shows it. Absent
+    /// while its output is not open.
+    pub drawn_px: Option<Vec<u32>>,
+    /// What it draws in, each the size of its output or its part of a list of the scene.
+    pub resources: Vec<ViewResourceEntry>,
     /// The layers it shows.
     pub layers: u32,
     /// Its rules.
@@ -373,10 +439,10 @@ pub(crate) struct ViewListResult {
 
 impl ViewEntry {
     pub(crate) fn of(
-        view: ViewOutputId,
-        desc: &ViewDesc,
+        (view, desc): (ViewOutputId, &ViewDesc),
         (image, texture): (Option<ViewImage>, Option<TextureId>),
         hooks: &SectionHooks,
+        (sizes, scene): (Option<ViewSizes>, Option<&SceneReport>),
     ) -> Self {
         let sections = ViewSection::ALL.map(|section| SectionEntry {
             section: section.name().to_owned(),
@@ -398,6 +464,8 @@ impl ViewEntry {
                 ViewExtent::Output => None,
                 ViewExtent::Pixels(sides) => Some(sides.into()),
             },
+            drawn_px: sizes.map(|sizes| sizes.drawn.into()),
+            resources: ViewResourceEntry::all(sizes, scene),
             layers: desc.layers,
             rules: desc.rules,
             sections: sections.into(),
@@ -425,6 +493,20 @@ mod tests {
         );
         assert_eq!(extent_of(Some(&[640])), None);
         assert_eq!(extent_of(None), None);
+    }
+
+    /// A view smaller than its output is drawn in textures of the size of the output, and says both.
+    /// Fault to see failing: the bytes of the size drawn.
+    #[test]
+    fn a_view_says_what_it_draws_in() {
+        let output = [64, 32];
+        let drawn = ViewExtent::Pixels([16, 100]).within(output);
+        assert_eq!(drawn, [16, 32]);
+        let all = ViewResourceEntry::all(Some(ViewSizes { drawn, output }), None);
+        let bytes: Vec<u64> = all.iter().map(|held| held.bytes).collect();
+        assert_eq!(bytes, [2_048 * 4, 2_048 * 4, 2_048 * 8]);
+        assert_eq!(all[0].format.as_deref(), Some("R32Uint"));
+        assert!(ViewResourceEntry::all(None, None).is_empty());
     }
 
     /// Each shape is said by its own name. Fault to see failing: every shape said `shape`.

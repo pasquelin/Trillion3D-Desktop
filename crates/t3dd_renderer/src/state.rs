@@ -2,7 +2,9 @@
 //! commands read, as the last point of service noted it. A command never waits for the head of an
 //! image nor for the card.
 
-use t3dd_base::{ErrorCode, TrackId};
+use std::collections::VecDeque;
+
+use t3dd_base::{ErrorCode, NanoDuration, Nanos, TrackId};
 use t3dd_ecs::Resource;
 use t3dd_gpu::DeviceId;
 use t3dd_reflect::Reflect;
@@ -38,6 +40,14 @@ pub struct SceneReport {
     pub meshes: u32,
     /// The meshlets of the meshes on the card.
     pub meshlets: u64,
+    /// Their triangles, each mesh once.
+    pub triangles: u64,
+    /// The visible meshlets a view has room for.
+    pub visible_capacity: u32,
+    /// The changes the last image applied: instances added, changed or removed.
+    pub changes_applied: u64,
+    /// The bytes the last image put in the upload ring for the scene.
+    pub sent_bytes: u64,
     /// The bytes, by array.
     pub memory: SceneMemory,
     /// The bytes of the geometry on the card.
@@ -55,9 +65,8 @@ pub struct SceneReport {
 }
 
 impl SceneReport {
-    /// The report of `scene`, that of `world` on `device`, its meshes on the card of `meshlets`
-    /// meshlets.
-    pub fn of(device: DeviceId, world: TrackId, scene: &DeviceScene, meshlets: u64) -> Self {
+    /// The report of `scene`, that of `world` on `device`: what it says of itself, the rest at zero.
+    pub fn of(device: DeviceId, world: TrackId, scene: &DeviceScene) -> Self {
         let model = &scene.model;
         Self {
             device,
@@ -67,7 +76,11 @@ impl SceneReport {
             mesh_pending: model.mesh_pending(),
             capacity: model.capacity(),
             meshes: model.meshes().len(),
-            meshlets,
+            meshlets: 0,
+            triangles: 0,
+            visible_capacity: 0,
+            changes_applied: scene.changes_of_the_image(),
+            sent_bytes: 0,
             memory: model.memory(),
             geometry_bytes: scene.card.geometry_bytes(),
             facts: model.facts(),
@@ -91,18 +104,53 @@ pub struct ViewCounts {
     pub counts: CullCounts,
 }
 
-/// The counts of the views that drew an image, one per view.
+/// The counts of the images of one view, the newest first, each with when it was read.
+type CountsHistory = VecDeque<(Nanos, ViewCounts)>;
+
+/// The counts of the views that drew an image.
 #[derive(Debug, Default)]
-struct CountsBook(Vec<ViewCounts>);
+pub(crate) struct CountsBook(Vec<CountsHistory>);
 
 impl CountsBook {
-    /// Notes `next`: an older image never replaces a newer one.
-    fn note(&mut self, next: ViewCounts) {
-        match self.0.iter_mut().find(|held| held.view == next.view) {
-            Some(held) if held.image <= next.image => *held = next,
-            Some(_) => {}
-            None => self.0.push(next),
+    /// Notes `next`, read at `now`, in the place of its image, and lets go what was read more than
+    /// `kept` ago, the newest image left out. Whether it is the newest and begins to leave meshlets
+    /// out for want of room: said then, not at each image.
+    pub(crate) fn note(&mut self, next: ViewCounts, (now, kept): (Nanos, NanoDuration)) -> bool {
+        let known = self.0.iter().position(|images| {
+            images
+                .front()
+                .is_some_and(|(_, held)| held.view == next.view)
+        });
+        let rank = known.unwrap_or_else(|| {
+            self.0.push(CountsHistory::new());
+            self.0.len() - 1
+        });
+        let images = &mut self.0[rank];
+        // A late reading of an old image never hides a newer one.
+        let place = images
+            .iter()
+            .position(|(_, held)| held.image <= next.image)
+            .unwrap_or(images.len());
+        let overflowed = images
+            .front()
+            .is_some_and(|(_, held)| held.counts.meshlets_overflow > 0);
+        match images.get_mut(place) {
+            Some((_, held)) if held.image == next.image => *held = next,
+            _ => images.insert(place, (now, next)),
         }
+        while images.len() > 1
+            && images
+                .back()
+                .is_some_and(|(read, _)| read.saturating_add(kept) < now)
+        {
+            images.pop_back();
+        }
+        place == 0 && next.counts.meshlets_overflow > 0 && !overflowed
+    }
+
+    /// The last image of each view.
+    fn newest(&self) -> impl Iterator<Item = &ViewCounts> {
+        self.0.iter().filter_map(|images| Some(&images.front()?.1))
     }
 }
 
@@ -117,6 +165,8 @@ pub struct MeshReport {
     pub state: MeshState,
     /// The meshlets of its finest level; zero before it is on the card.
     pub meshlets: u32,
+    /// Its triangles; zero before it is on the card.
+    pub triangles: u32,
     /// The instances that name it.
     pub users: u32,
 }
@@ -129,6 +179,7 @@ impl MeshReport {
             key: entry.key,
             state: entry.state,
             meshlets: entry.record.meshlet_count,
+            triangles: entry.triangles,
             users: entry.users,
         }
     }
@@ -268,14 +319,17 @@ impl RenderModule {
         self.report = report;
     }
 
-    /// Notes the counts of a view. Off the image.
-    pub(crate) fn note_view(&mut self, counts: ViewCounts) {
-        self.counts.note(counts);
+    /// Notes the counts of a view, read at the instant and kept for the time `when` gives. Off the image.
+    /// Whether it begins to leave meshlets out for want of room.
+    pub(crate) fn note_view(&mut self, counts: ViewCounts, when: (Nanos, NanoDuration)) -> bool {
+        self.counts.note(counts, when)
     }
 
     /// Keeps the counts of the views `open` says open.
     pub(crate) fn keep_views(&mut self, open: impl Fn(ViewOutputId) -> bool) {
-        self.counts.0.retain(|held| open(held.view));
+        self.counts
+            .0
+            .retain(|images| images.front().is_some_and(|(_, held)| open(held.view)));
     }
 
     /// The scenes, by device and world.
@@ -288,9 +342,17 @@ impl RenderModule {
         &self.meshes
     }
 
-    /// The counts of the views that drew an image.
-    pub fn counts(&self) -> &[ViewCounts] {
-        &self.counts.0
+    /// The counts of the last image of each view that drew one.
+    pub fn counts(&self) -> impl Iterator<Item = &ViewCounts> {
+        self.counts.newest()
+    }
+
+    /// The counts of the last `images` images of each view, the newest first, as many as are kept.
+    pub fn last_counts(&self, images: usize) -> impl Iterator<Item = &ViewCounts> {
+        self.counts
+            .0
+            .iter()
+            .flat_map(move |held| held.iter().take(images).map(|(_, counts)| counts))
     }
 
     /// What the module says of itself.
@@ -316,23 +378,59 @@ mod tests {
 
     use super::*;
 
-    /// A late reading of an old image never hides a newer one. Fault to see failing: the numbers of
-    /// the images not compared.
-    #[test]
-    fn the_newest_counts_of_a_view_stay() {
-        let view = ViewOutputId::from_raw(RawHandle::new(0, NonZeroU32::MIN));
-        let of = |image, instances_kept| ViewCounts {
-            view,
+    /// Fixed (test): how long the counts are kept.
+    const KEPT: NanoDuration = NanoDuration(10);
+
+    /// The image `image` of a view, which left `meshlets_overflow` meshlets out.
+    fn counted(image: u64, meshlets_overflow: u32) -> ViewCounts {
+        ViewCounts {
+            view: ViewOutputId::from_raw(RawHandle::new(0, NonZeroU32::MIN)),
             image,
             counts: CullCounts {
-                instances_kept,
+                meshlets_overflow,
                 ..CullCounts::default()
             },
-        };
+        }
+    }
+
+    /// A late reading of an old image never hides a newer one: it takes its place after it. Fault to
+    /// see failing: the numbers of the images not compared.
+    #[test]
+    fn the_newest_counts_of_a_view_stay() {
         let mut book = CountsBook::default();
-        book.note(of(4, 4));
-        book.note(of(6, 6));
-        book.note(of(5, 5));
-        assert_eq!(book.0, [of(6, 6)]);
+        for image in [4, 6, 5] {
+            let _ = book.note(counted(image, 0), (Nanos(0), KEPT));
+        }
+        assert_eq!(book.newest().collect::<Vec<_>>(), [&counted(6, 0)]);
+        let images: Vec<u64> = book.0[0].iter().map(|(_, held)| held.image).collect();
+        assert_eq!(images, [6, 5, 4]);
+    }
+
+    /// The counts leave after the time of the setting, those of the last image never. Fault to see
+    /// failing: the images kept without end.
+    #[test]
+    fn the_counts_kept_leave_after_their_time() {
+        let mut book = CountsBook::default();
+        for (image, now) in [(1, 0), (2, 5), (3, 12)] {
+            let _ = book.note(counted(image, 0), (Nanos(now), KEPT));
+        }
+        assert_eq!(book.0[0].len(), 2);
+        let _ = book.note(counted(4, 0), (Nanos(1_000), KEPT));
+        assert_eq!(book.0[0].len(), 1);
+        assert_eq!(
+            book.newest().map(|held| held.image).collect::<Vec<_>>(),
+            [4]
+        );
+    }
+
+    /// A list too short is said as it begins, once however many images last so, and again after one
+    /// that had room. Fault to see failing: said at each image.
+    #[test]
+    fn an_overflow_is_said_once_as_it_begins() {
+        let mut book = CountsBook::default();
+        let said: Vec<bool> = [(1, 0), (2, 7), (3, 7), (4, 9), (5, 0), (6, 1)]
+            .map(|(image, over)| book.note(counted(image, over), (Nanos(image), KEPT)))
+            .into();
+        assert_eq!(said, [false, true, false, false, false, true]);
     }
 }

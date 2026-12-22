@@ -20,7 +20,7 @@ use t3dd_render_graph::{
     UseToken,
 };
 
-use crate::codes::{SCENE_NOT_THERE, SCENE_REPLACED};
+use crate::codes::{SCENE_NOT_ARRIVED, SCENE_NOT_THERE, SCENE_REPLACED};
 use crate::scene::array::CardArray;
 use crate::scene::at;
 use crate::scene::card::Generation;
@@ -91,6 +91,33 @@ fn refusal(code: ErrorCode) -> RecordFault {
     RecordFault { code }
 }
 
+/// Which contribution of its output a pass belongs to.
+struct Rank {
+    /// The images of the output, which count the contributions given.
+    images: Arc<ImagesMade>,
+    /// Its number, from one.
+    own: u64,
+}
+
+impl Rank {
+    /// The one being declared, which follows those given.
+    fn next(images: &Arc<ImagesMade>) -> Self {
+        Self {
+            images: Arc::clone(images),
+            own: images.given().saturating_add(1),
+        }
+    }
+
+    /// Whether the fault `code` counts against the graph. Not arrays the card does not have yet: the
+    /// next head that reaches the scene sends them. Nor arrays newer than the graph once the
+    /// contribution that knows them is given: it compiles, however long that takes, and the graph
+    /// itself says a compilation it refuses. Without one, only a blame ends it.
+    fn blames(&self, code: ErrorCode) -> bool {
+        let followed = self.images.given() > self.own;
+        code != SCENE_NOT_ARRIVED && !(code == SCENE_REPLACED && followed)
+    }
+}
+
 /// Reads the lot of the image, which must be written for arrays the pass of `generation` knows: a
 /// contribution declared with older ones, or with a buffer of `room` records the lot passes, shows
 /// the image before, until the graph takes the one that follows. The lot stays: nothing is lost.
@@ -108,6 +135,11 @@ fn with_lot(
         work(lot)
     });
     done.unwrap_or(Err(refusal(SCENE_NOT_THERE)))
+}
+
+/// Counts in `link` the bytes put in the upload ring.
+fn note_sent(link: &SceneLink, bytes: usize) {
+    link.note_sent(t3dd_base::saturated_u64(bytes));
 }
 
 /// `bytes` put in the upload ring; `None` when it has no room left.
@@ -158,8 +190,7 @@ fn send_unit(
 /// The arrays sent, by differences; where the memory is not shared, the records of the steps too.
 struct UploadPass {
     link: Arc<SceneLink>,
-    /// The images of the output.
-    images: Arc<ImagesMade>,
+    rank: Rank,
     generation: Arc<Generation>,
     arrays: Box<[Arc<CardArray>]>,
     /// The units the pass declares, and the buffer of the records, where the memory is not shared.
@@ -184,7 +215,9 @@ impl UploadPass {
                 let bytes = bytemuck::cast_slice(lot.records_of(unit));
                 let to_offset =
                     u64::from(unit.first) * t3dd_base::saturated_u64(TRANSFORM_RECORD_BYTES);
-                if !send_unit(ctx.recorder(), bytes, (to, to_offset))? {
+                if send_unit(ctx.recorder(), bytes, (to, to_offset))? {
+                    note_sent(&self.link, bytes.len());
+                } else {
                     self.link.note_refused(unit.count);
                 }
             }
@@ -194,6 +227,10 @@ impl UploadPass {
 }
 
 impl PassRecord for UploadPass {
+    fn blames(&self, code: ErrorCode) -> bool {
+        self.rank.blames(code)
+    }
+
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
         if self.link.uploads() || (self.records.is_some() && has_work(&self.link)) {
             Stamp::ALWAYS
@@ -211,16 +248,16 @@ impl PassRecord for UploadPass {
         let arrays = t3dd_base::saturated_u32(self.arrays.len());
         // An image whose head missed the scene sends nothing of it: the scene, which does not follow
         // it, would not know what is lost with it.
-        let missed = self.images.has_missed();
-        // Arrays the card never had whole would be read empty: the image before stays. Asked by one
-        // part alone: two at once would find the arrays lent.
-        if missed && items.start == 0 && !self.generation.is_readable() {
-            return Err(refusal(SCENE_REPLACED));
+        let missed = self.rank.images.has_missed();
+        // Arrays the card is not known to have had whole could be read empty: the image before stays.
+        if missed && !self.generation.is_readable() {
+            return Err(refusal(SCENE_NOT_ARRIVED));
         }
         let sent = if missed { 0 } else { arrays };
         for array in items.start..items.end.min(sent) {
             if let Some(array) = self.arrays.get(at(array)) {
-                array.send(ctx.recorder()).map_err(fault)?;
+                self.link
+                    .note_sent(array.send(ctx.recorder()).map_err(fault)?);
             }
         }
         match self.records {
@@ -242,6 +279,7 @@ fn has_work(link: &SceneLink) -> bool {
 /// The placements of the steps written over the last state of the instances.
 struct ApplyPass {
     link: Arc<SceneLink>,
+    rank: Rank,
     generation: Arc<Generation>,
     pipelines: ScenePipelines,
     units: u32,
@@ -291,6 +329,7 @@ impl ApplyPass {
         // Without them an instance would show where another one was: the image is given up rather.
         let range = put_in_ring(ctx.recorder(), bytemuck::cast_slice(moves))?
             .ok_or_else(|| refusal(t3dd_gpu::codes::UPLOAD_FULL))?;
+        note_sent(&self.link, size_of_val(moves));
         let span = Self::in_ring(ctx, &range)?;
         let count = t3dd_base::saturated_u32(moves.len());
         self.dispatch(ctx, self.pipelines.apply_moves, span, count)
@@ -309,7 +348,10 @@ impl ApplyPass {
                 [ctx.bind(buffer.token()).0, unit.first * words]
             }
             None => match put_in_ring(ctx.recorder(), bytemuck::cast_slice(records))? {
-                Some(range) => Self::in_ring(ctx, &range)?,
+                Some(range) => {
+                    note_sent(&self.link, size_of_val(records));
+                    Self::in_ring(ctx, &range)?
+                }
                 None => {
                     self.link.note_refused(unit.count);
                     return Ok(());
@@ -321,6 +363,10 @@ impl ApplyPass {
 }
 
 impl PassRecord for ApplyPass {
+    fn blames(&self, code: ErrorCode) -> bool {
+        self.rank.blames(code)
+    }
+
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
         // Recorded with the arrays too: it says the image carried them.
         if self.link.uploads() || has_work(&self.link) {
@@ -417,7 +463,7 @@ pub fn declare_scene(
     pass.splittable(count + written.map_or(0, |(units, _)| units));
     pass.record(Box::new(UploadPass {
         link: Arc::clone(link),
-        images: Arc::clone(images),
+        rank: Rank::next(images),
         generation: Arc::clone(generation),
         arrays,
         records: written,
@@ -435,6 +481,7 @@ pub fn declare_scene(
     let records = records.map(|records| pass.storage_read_buffer(records, COMPUTE));
     pass.record(Box::new(ApplyPass {
         link: Arc::clone(link),
+        rank: Rank::next(images),
         generation: Arc::clone(generation),
         pipelines: *pipelines,
         units,
@@ -480,6 +527,22 @@ mod tests {
         assert_eq!(read(GENERATION - 1, Some(RECORDS)), replaced);
         // Read in the ring: no buffer to pass.
         assert_eq!(read(GENERATION, None), Ok(()));
+    }
+
+    /// Arrays not there yet blame no graph; a graph older than them is blamed until the contribution
+    /// that follows is given, or a window nothing follows would stay still without a word. Fault to
+    /// see failing: the graph excused though nothing follows it.
+    #[test]
+    fn a_graph_older_than_its_arrays_is_blamed() {
+        let images = Arc::new(ImagesMade::default());
+        let rank = Rank::next(&images);
+        for followed in [false, true] {
+            // Its own contribution, then the next one.
+            images.note_given();
+            assert!(!rank.blames(SCENE_NOT_ARRIVED));
+            assert_eq!(rank.blames(SCENE_REPLACED), !followed);
+            assert!(rank.blames(SCENE_NOT_THERE));
+        }
     }
 
     /// The upload ring too short for a unit, its place in the buffer names no entity. Fault to see

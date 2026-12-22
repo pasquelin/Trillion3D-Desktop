@@ -22,9 +22,9 @@ ligne `rendu-L1`, et [R2.11 à R2.20](../014-rendu-de-la-scene/003-architecture.
 
 - Fusionnés : `geometrie-L1`, `graphe-L1`, `gpu-L5`, `gpu-L6`, `gpu-L7`, `metal-pont-dessin`, `metal-dessin`, `shader-L1`,
   `frame-consommateurs`, `frame-canaux-modules`, `porte-chargement-modules`.
-- Pas fusionnés : `frame-graphe-remplace` (400), `graphe-sortie` (345), `bench-prep-shaders-metal` (324),
-  `shader-build-L1` (332), `present-consommateurs` (401), `present-passe-finale` (335).
-- Sans dossier ni ligne au plan : `gpu-besoins-du-rendu` (G-R3) et `gpu-empreinte` (G6).
+- Fusionnés depuis, le 2026-12-22 : `frame-graphe-remplace` (400), `present-consommateurs` (401),
+  `present-passe-finale` (335). `gpu-besoins-du-rendu` (G-R3) et `gpu-empreinte` (G6) le sont aussi, sans dossier.
+- Encore une ligne au plan : `graphe-sortie` (345), `bench-prep-shaders-metal` (324), `shader-build-L1` (332).
 
 ## Rapport
 
@@ -36,10 +36,10 @@ ligne `rendu-L1`, et [R2.11 à R2.20](../014-rendu-de-la-scene/003-architecture.
 - **Les maillages** : une tâche de fond les construit. Deux objets de même forme partagent un maillage.
 - **Les vues** : `Main` et `Editor`, en perspective ou orthographiques. Les vues d'une sortie partagent une élimination.
 - **L'image** : élimination des instances puis des paquets, tampon de visibilité, lumière simple `shade_plain`.
-- **La reprise** : un pas perdu, une tête d'image manquée ou une croissance refusée se redemandent. Rien n'attend la carte.
+- **La reprise** : une tête d'image manquée ou une croissance refusée se redemandent. Un pas perdu se redemande aussi, sauf si l'anneau d'envoi ne peut pas grandir pour une publication complète (#196). Rien n'attend la carte.
 - **Le changement d'appareil** : les vues suivent la sortie de leur fenêtre. Les anciennes images sont oubliées.
 - **Le pilotage** : commandes `render.*`, réglages `render.*`, page `Rendering` de l'éditeur, page d'aide en anglais.
-- **L'exemple** `examples/p3-premiere-scene` : un sol, vingt et une formes, une caméra qui tourne, une capture en PNG.
+- **L'exemple** `examples/p3-premiere-scene` : un sol, vingt et une formes, une caméra qui tourne, une capture en PNG. Il se lance aussi sans fenêtre, sans surface d'affichage.
 
 ### Comment c'est prouvé
 
@@ -47,13 +47,23 @@ ligne `rendu-L1`, et [R2.11 à R2.20](../014-rendu-de-la-scene/003-architecture.
 - Sur la carte : `src/module/sealed_tests/`, étape `sealed-draw`. GitHub ne la lance pas : une personne la lance sur un Mac.
 - L'image de comparaison vient d'un lancer de rayons du processeur, sans code commun avec le rendu.
 
+### Le critère de fin
+
+- Étape `sealed-draw` : 127 essais réussis sur la vraie carte, aucun échec, le 2026-12-22, sur `cee175d1f`.
+- Images enregistrées de la première scène : 25 avec une image en vol, 25 avec deux. Aucune n'est noire.
+- Tête finale du lot : à compléter (tête, date, nombre d'essais de `sealed-draw`, capture sans fenêtre).
+- La capture n'égalait pas la référence : le PNG contenait la marge de la texture (#176). La capture écrit
+  maintenant la seule partie dessinée (`region` de `gpu.texture.export`). La comparaison sur la carte reste à refaire.
+
 ### Ce qui reste
 
 - Un seul groupe de tramage, opaque à une face. Les deux faces, le tri et le cône de faces arrière sont dans `rendu-L2`.
 - Un monde autre que le principal est refusé (`render.capability_missing`).
 - Aucun mobile n'est interpolé entre deux pas.
 - La largeur d'une grille de groupes (65 535) est écrite dans `t3dd_renderer` et dans `t3dd_gpu_kernels`. La réunir demande une constante publique de `t3dd_gpu`.
-- Défauts suivis par une issue : #171, #172, #176, #178, #180, #184.
+- Le numéro de triangle prend toujours 7 bits dans le tampon de visibilité. `rendu-chemins` le déduira du réglage.
+- Quatre commandes rendent une partie de leur ligne. La partie 008 nomme le lot de chaque reste.
+- Défauts suivis par une issue : #171, #172, #176 (corrigé ici, à fermer après la fusion), #178, #179, #180, #184, #196.
 
 ### Mesures
 

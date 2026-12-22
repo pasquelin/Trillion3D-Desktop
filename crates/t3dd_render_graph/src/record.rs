@@ -98,6 +98,14 @@ pub trait PassRecord: Send + Sync + 'static {
         true
     }
 
+    /// Whether a fault `code` of its recording counts against the form. Not for what an image finds
+    /// not there yet and a later one finds: it loses its image alone. Asked of a fault only. Not
+    /// written by its author: every fault counts.
+    fn blames(&self, code: ErrorCode) -> bool {
+        let _ = code;
+        true
+    }
+
     /// Records the commands of one unit: `items`, a range of the items of a pass cut into units,
     /// or the whole pass.
     ///

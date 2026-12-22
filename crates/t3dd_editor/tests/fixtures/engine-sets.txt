@@ -154,10 +154,12 @@ carried present.output_settings
 carried profiling.settings
 carried reflect.pattern_settings
 carried reflect.settings
+carried render.cull_settings
 carried render.mesh_settings
 carried render.meshlet_settings
 carried render.plain_light_settings
 carried render.scene_settings
+carried render.stats_settings
 carried render.view_settings
 carried render.views_settings
 carried render_graph.alias_settings

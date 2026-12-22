@@ -23,8 +23,8 @@ pub enum LostReason {
     NoticeRingFull,
     /// A headset image whose retries after `gpu.queue_busy` reached their bound.
     RuntimeQueueBusy,
-    /// An image of the device was already lent: a fault of construction, counted, never the
-    /// ordinary case.
+    /// An image of the device was already lent, a fault of construction; or what a pass reads was
+    /// replaced during the image, or was not there yet: the next one takes it.
     ImageOverlap,
     /// The device of the output was closing: the output is rebuilt at the next service point.
     DeviceEnded,

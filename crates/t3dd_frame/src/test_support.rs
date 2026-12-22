@@ -1,16 +1,24 @@
 //! What the tests of the crate and its programs of tests share, and nothing the crate ships:
 //! declared by `lib.rs` under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
 //! (docs/regles/07-conventions-rust.md): the declaration of a family of the tests, a stage
-//! drawn only when the system asks it, and a stage never due (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 47); for the
+//! drawn only when the system asks it, a lot of steps a test plays on its own thread, and a stage never
+//! due (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 47); for the
 //! tests of the crate alone, the one channel of a fresh registry they publish into.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use t3dd_base::{NameKey, Nanos, Rate};
+use t3dd_base::{NameKey, Nanos, Rate, TickIndex, TrackId};
+use t3dd_ecs::World;
 use t3dd_settings::PublishedCopies;
 
-use crate::conductor::{ImageReport, ImageRequest, OutputRedraw, OutputStage, WakeHandle};
+use crate::clock::{RateAnchor, SimStep};
+use crate::conductor::{
+    FrameSettings, ImageReport, ImageRequest, LotKind, OutputRedraw, OutputStage, TrackLot,
+    WakeHandle,
+};
+use crate::ring::{FrameRing, FrameSlot, RingOrder};
+use crate::step::TrackBoundary;
 
 #[cfg(test)]
 use crate::publish::{ChannelRegistry, PublishChannel};
@@ -18,7 +26,62 @@ use crate::publish::{ChannelRegistry, PublishChannel};
 use crate::family::{
     FAMILY_BUDGET_DEFAULT_PERMILLE, Families, FamilyCadence, FamilyPasses, SystemFamily,
 };
-use crate::track::FrameError;
+use crate::track::{DatedQueue, FrameError};
+
+/// Fixed (test): the steps a second of the track of [`step_lot`].
+const STEPS_PER_SECOND: u32 = 120;
+/// Fixed (test): the places of the mailbox of the lot of [`step_lot`].
+const MAILBOX_SLOTS: usize = 8;
+/// Fixed (test): the steps the slot of the lot of [`step_lot`] holds.
+const SLOT_STEPS: usize = 64;
+/// Fixed (test): the slots of the ring the reserves of [`publishing_lot`] follow.
+const RING_SLOTS: usize = 3;
+
+/// The lot of steps of the track of the tests in `world`, at 120 steps a second, with a slot,
+/// and the dated queue the conductor gives a lot of steps: the queue of the track, reserved at
+/// its birth to the room of its list of returns. A test plays it on its own thread, where the
+/// allocations are counted, on a scheduler without workers.
+#[must_use]
+pub fn step_lot(world: World) -> TrackLot {
+    let rate = Rate::whole(STEPS_PER_SECOND);
+    let track = TrackId::MAIN;
+    let mut lot = TrackLot::new(
+        track,
+        world,
+        TrackBoundary::new(FrameSettings::default().track_clock),
+        RateAnchor::at_birth(rate),
+        SimStep::of_rate(rate),
+        MAILBOX_SLOTS,
+    );
+    lot.queue = DatedQueue::with_capacity(lot.returns.free());
+    lot.slot = Some(FrameSlot::new(track, SLOT_STEPS));
+    lot
+}
+
+/// The lot of [`step_lot`], the reserves of its publication following a ring, as at the launch of
+/// each lot.
+///
+/// # Errors
+///
+/// What the ring refuses.
+pub fn publishing_lot(world: World) -> Result<TrackLot, FrameError> {
+    let mut lot = step_lot(world);
+    let steps = lot.slot.as_ref().map_or(0, FrameSlot::capacity);
+    let order = RingOrder::new(0, 0);
+    let mut ring = FrameRing::new(TrackId::MAIN, RING_SLOTS, steps, order)?;
+    lot.reserves.follow_ring(&mut ring);
+    Ok(lot)
+}
+
+/// Arms `lot` for `ticks` steps from `first`, as the conductor does at a launch.
+pub fn arm(lot: &mut TrackLot, first: TickIndex, ticks: u32) {
+    lot.prepare(LotKind::Step, true);
+    lot.plan.first = first;
+    lot.plan.ticks = ticks;
+    if let Some(slot) = lot.slot.as_mut() {
+        slot.restart(first);
+    }
+}
 
 /// The wake handle of the calling thread, which raises `woken` before it unparks the thread: a
 /// test that parks on it tells a wake of the handle from a park that ends without a cause.

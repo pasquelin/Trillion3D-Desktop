@@ -30,9 +30,9 @@ const SLOTS_PER_GROUP: u32 = 64;
 /// Fixed (format): the bytes of the constants of a view, its tail included.
 const VIEW_BYTES: u64 = 224;
 /// Fixed (format): the bytes of a visible instance.
-const VISIBLE_INSTANCE_BYTES: u64 = 48;
+pub(crate) const VISIBLE_INSTANCE_BYTES: u64 = 48;
 /// Fixed (format): the bytes of a visible meshlet.
-const VISIBLE_MESHLET_BYTES: u64 = 8;
+pub(crate) const VISIBLE_MESHLET_BYTES: u64 = 8;
 /// Fixed (format): the bytes of the arguments of an indirect dispatch.
 const DISPATCH_BYTES: u64 = 12;
 /// Fixed (format): the bytes of the arguments of an indirect draw.

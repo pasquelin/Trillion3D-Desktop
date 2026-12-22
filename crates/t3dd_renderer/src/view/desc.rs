@@ -60,6 +60,16 @@ pub enum ViewExtent {
     Pixels([u32; EXTENT_AXES]),
 }
 
+impl ViewExtent {
+    /// The size drawn on an output of `output` pixels: never past it.
+    pub fn within(self, output: [u32; EXTENT_AXES]) -> [u32; EXTENT_AXES] {
+        match self {
+            Self::Output => output,
+            Self::Pixels(asked) => core::array::from_fn(|axis| asked[axis].min(output[axis])),
+        }
+    }
+}
+
 /// The rules of a view.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(name = "render.view_rules", default)]

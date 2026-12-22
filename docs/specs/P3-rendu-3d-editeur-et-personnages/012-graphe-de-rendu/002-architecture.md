@@ -146,6 +146,10 @@ l'image suivante ; si la fermeture atteint l'image de sortie, l'image est perdue
 (`ExclusiveOutcome::EndRun` au nœud 4, `present` garde l'image d'avant à l'écran) et comptée ;
 jamais un plantage, jamais une image à moitié faite présentée.
 
+**Une faute passagère** (2026-12-22). Une passe peut dire qu'une de ses fautes n'accuse pas la forme
+(`PassRecord::blames`) : ce qu'elle lit n'est pas encore là, une image suivante le trouvera. L'image se perd
+seule, comme pour une texture remplacée. Sans mot de la passe, toute faute accuse la forme.
+
 **Ce que la passe en faute dit** (2026-12-20). L'enregistrement rend le code de ce qui l'arrête : la
 faute du code de la passe, le refus de la carte à l'ouverture ou à la fin de la bande, ou
 `render_graph.pass_unbound` pour une passe que la forme ne tient pas. Une liste de bandes pleine est

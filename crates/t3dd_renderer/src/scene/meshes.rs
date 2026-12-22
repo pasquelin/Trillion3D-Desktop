@@ -34,6 +34,15 @@ pub enum MeshState {
     Failed(ErrorCode),
 }
 
+/// What the card has of a mesh once its geometry is there.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshOnCard {
+    /// What the shaders read of it.
+    pub record: MeshRecord,
+    /// The triangles of its finest level.
+    pub triangles: u32,
+}
+
 /// One mesh of the table.
 #[derive(Clone, Copy, Debug)]
 pub struct MeshEntry {
@@ -43,6 +52,8 @@ pub struct MeshEntry {
     pub state: MeshState,
     /// What the card reads of it.
     pub record: MeshRecord,
+    /// The triangles of its finest level; zero before it is on the card.
+    pub triangles: u32,
     /// The instances that name it, one more for a name registered.
     pub users: u32,
     /// The name it is registered under.
@@ -233,6 +244,7 @@ impl MeshTable {
                 key,
                 state,
                 record: MeshRecord::default(),
+                triangles: 0,
                 users: 0,
                 registered: None,
                 idle: false,
@@ -305,7 +317,7 @@ impl MeshTable {
 
     /// The build of `mesh` ended: its record once its geometry is on the card, or why it was not
     /// built. Whether the place still waits for it. Off the image.
-    pub fn built(&mut self, mesh: u32, end: Result<MeshRecord, ErrorCode>) -> bool {
+    pub fn built(&mut self, mesh: u32, end: Result<MeshOnCard, ErrorCode>) -> bool {
         let Some(Some(entry)) = self.entries.get_mut(at(mesh)) else {
             return false;
         };
@@ -313,9 +325,10 @@ impl MeshTable {
             return false;
         }
         match end {
-            Ok(record) => {
+            Ok(there) => {
                 entry.state = MeshState::Ready;
-                entry.record = record;
+                entry.record = there.record;
+                entry.triangles = there.triangles;
                 self.changed.push(mesh);
                 self.records_revision = self.records_revision.wrapping_add(1);
             }
@@ -414,10 +427,15 @@ mod tests {
             meshlet_count: 3,
             ..MeshRecord::default()
         };
-        assert!(meshes.built(mesh, Ok(record)));
+        let there = MeshOnCard {
+            record,
+            triangles: 40,
+        };
+        assert!(meshes.built(mesh, Ok(there)));
+        assert_eq!(meshes.get(mesh).map(|entry| entry.triangles), Some(40));
         assert_eq!(meshes.changed().collect::<Vec<_>>(), [(mesh, record)]);
         // The end of a build nobody waits for changes nothing.
-        assert!(!meshes.built(mesh, Ok(MeshRecord::default())));
+        assert!(!meshes.built(mesh, Ok(MeshOnCard::default())));
     }
 
     /// A shape whose size is not a number is refused as any other, not awaited for ever. Fault to see
@@ -453,7 +471,7 @@ mod tests {
         let mut meshes = table(1);
         let mesh = meshes.acquire(key(1.0));
         meshes.take_wanted(|_| ());
-        assert!(meshes.built(mesh, Ok(MeshRecord::default())));
+        assert!(meshes.built(mesh, Ok(MeshOnCard::default())));
         meshes.release(mesh);
         assert_eq!(meshes.acquire(key(1.0)), mesh);
         meshes.retire_idle(1, |_, _| ());

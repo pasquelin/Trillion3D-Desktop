@@ -142,6 +142,8 @@ pub struct SceneLink {
     uploads: AtomicBool,
     /// The records the upload ring had no room for, in the image under way.
     refused: AtomicU32,
+    /// The bytes the passes of the image under way put in the upload ring.
+    sent: AtomicU64,
     /// Whether the head of an image did not reach the scene: its steps are published again.
     missed: AtomicBool,
     /// The number of the last image of the scene.
@@ -159,13 +161,15 @@ impl SceneLink {
             over: AtomicU64::new(0),
             uploads: AtomicBool::new(false),
             refused: AtomicU32::new(0),
+            sent: AtomicU64::new(0),
             missed: AtomicBool::new(false),
             images: AtomicU64::new(images),
         }
     }
 
-    /// The number of a new image of the scene, whatever its output.
+    /// The number of a new image of the scene, whatever its output: what it sends is counted alone.
     pub fn next_image(&self) -> u64 {
+        self.sent.store(0, Ordering::Relaxed);
         self.images.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
     }
 
@@ -210,6 +214,16 @@ impl SceneLink {
     /// Counts `records` records the upload ring had no room for.
     pub fn note_refused(&self, records: u32) {
         self.refused.fetch_add(records, Ordering::Relaxed);
+    }
+
+    /// Counts `bytes` bytes put in the upload ring.
+    pub fn note_sent(&self, bytes: u64) {
+        self.sent.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// The bytes the last image sent; those sent so far while it is being made.
+    pub fn sent(&self) -> u64 {
+        self.sent.load(Ordering::Relaxed)
     }
 
     /// The records refused since the last call.

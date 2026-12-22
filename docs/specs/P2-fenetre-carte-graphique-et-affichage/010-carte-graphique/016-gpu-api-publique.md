@@ -335,6 +335,8 @@ tampon de visibilité n'a pas besoin d'une autre valeur : la profondeur dit si u
 **G-R3.10** **L'export d'une couleur en demi-flottants.** `gpu.texture.export` prend `Rgba16Float` : valeurs linéaires
 bornées entre 0 et 1, puis fonction sRGB, 8 bits. La réponse gagne `clamped`, le nombre de texels bornés : l'image dit
 ce qu'elle a perdu. Aucune tonalité : celle de l'écran est à la passe finale, exportée par `gpu.surface.export`.
+**Précision** : `region` (facultatif) écrit une partie du niveau. Une vue est dessinée dans un coin de sa texture,
+qui garde une marge : `render.view.get` dit la partie dessinée (`drawn_px`).
 
 **G-R3.11** **Réglages, commandes, événements.** Aucun réglage neuf. `gpu.memory.status` gagne `upload.readable` (les
 vues sont écrites) et `upload.view_bytes` (la borne lue). Aucun événement, aucun code neuf.
