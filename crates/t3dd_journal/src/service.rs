@@ -267,8 +267,8 @@ fn take_drain_turn<'a, S>(
 /// Gives back the rings of ended threads that are empty, their losses said: a thread being
 /// registered asks it when they would pass the budget of the rings with its own. Moves no record,
 /// so calls no observer and writes no file; never waits: with a drain at work, that drain or the
-/// next gives them back. The size of the new ring does not depend on it: their bytes left the
-/// budget at the end of their threads.
+/// next gives them back. The size of the new ring does not depend on it, up to a whole budget of
+/// them: their bytes left the budget at the end of their threads.
 pub(crate) fn give_back_ended_rings() {
     if let Some(mut state) = SERVICE.try_locked() {
         state.give_back_ended_rings();

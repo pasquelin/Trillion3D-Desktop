@@ -125,9 +125,18 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   vide. Une inscription lit la place en une seule opération atomique : elle n'attend jamais, et
   un autre thread qui rend des anneaux au même moment ne réduit pas le sien. Elle rend les
   anneaux finis quand ils dépasseraient le budget avec le sien ; si un autre y travaille déjà,
-  ces anneaux restent en mémoire jusqu'à l'inscription ou au vidage suivant. Essais :
-  `two_threads_born_together_beside_two_ended_rings_are_whole` (`loom`) et
-  `rings_born_and_ended_beside_a_drain_at_work`. Quand la mémoire permise
+  ces anneaux restent en mémoire jusqu'à l'inscription ou au vidage suivant.
+  **Ce dépassement est borné** : au-delà d'un budget entier d'anneaux finis en attente, leurs
+  octets comptent de nouveau, et l'anneau suivant est réduit. Les anneaux tiennent donc au plus
+  **deux fois le budget**, plus les anneaux de la plus petite taille et un anneau par autre
+  thread qui s'inscrit au même instant. La fin du thread et le vidage regardent l'anneau sous un
+  verrou à eux : une écriture ne le prend jamais, et ne perd donc rien à cause de lui.
+  Essais : `two_threads_born_together_beside_two_ended_rings_are_whole` et
+  `the_bytes_of_a_ring_that_ends_beside_a_drain_leave_the_budget_once` (`loom`),
+  `rings_that_wait_to_be_given_back_hold_at_most_one_more_budget` et
+  `rings_born_and_ended_beside_a_drain_at_work`. Ailleurs, même partage : la fin du thread marque
+  son tampon, le service le rend une fois vide (Quill, `BackendWorker.h` ; enregistreur de vol
+  d'OpenJDK, `jfrStorage.cpp` ; lus le 2026-12-22). Quand la mémoire permise
   change en marche, le budget suit pour les anneaux créés ensuite ; un anneau existant ne
   rétrécit jamais (ce serait perdre ce qu'il contient). Exemples : 2 cœurs et 4 Gio → 3 anneaux de 128 Kio,
   budget 4 Mio ; 256 threads et 512 Gio → 32 Mio d'anneaux, budget 256 Mio ; la machine de

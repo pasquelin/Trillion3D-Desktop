@@ -22,8 +22,16 @@ impl RingsBytes for AtomicU64 {
         self.load(Ordering::Relaxed)
     }
 
+    fn add(&self, bytes: u64) {
+        self.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    fn take_out(&self, bytes: u64) {
+        self.fetch_sub(bytes, Ordering::Release);
+    }
+
     fn update(&self, next: impl FnMut(u64) -> Option<u64>) -> Result<u64, u64> {
-        self.try_update(Ordering::Relaxed, Ordering::Relaxed, next)
+        self.try_update(Ordering::Relaxed, Ordering::Acquire, next)
     }
 }
 
@@ -44,7 +52,7 @@ impl Rings {
         if let Ok(mut rings) = self.to_give_back.try_lock() {
             while *rings > 0 {
                 *rings -= 1;
-                held_in.fetch_sub(ring_bytes(WANTED), Ordering::Relaxed);
+                held_in.take_out(ring_bytes(WANTED));
             }
         }
     }
@@ -65,11 +73,12 @@ fn reserve(rings: &Rings, budget: u64) -> u32 {
 /// The old shape: a reservation of a whole ring, then the ended rings given back, then what
 /// remains.
 fn give_back_then_reserve(rings: &Rings, budget: u64) -> u32 {
-    if reserve_whole(&rings.bytes, WANTED, budget) {
+    let counts = (&rings.bytes, &rings.ended);
+    if reserve_whole(counts, WANTED, budget) {
         return WANTED;
     }
     rings.give_back(&rings.bytes);
-    reserve_ring(&rings.bytes, WANTED, LEAST, budget).0
+    reserve_ring(counts, WANTED, LEAST, budget).0
 }
 
 /// Two threads registered together beside two ended rings, whose bytes left the budget already
