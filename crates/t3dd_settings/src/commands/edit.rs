@@ -378,6 +378,9 @@ pub(crate) struct AuthorWork {
     /// (`001-socle-du-moteur-et-reglages/166-reglages-faits-machines-inconnues-et-limi.md`,
     /// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
     aim: Aim,
+    /// The setting the call limits in a platform, with that platform.
+    #[cfg(feature = "author-files")]
+    limited: Option<(SettingKey, NameKey)>,
     /// The entries of the session to clear once the files are in (`setting.save`), each with
     /// the value written: an entry the session changed meanwhile stays.
     clear_session: Vec<(SettingKey, EntryValue)>,
@@ -450,6 +453,13 @@ impl AuthorWork {
     pub(crate) fn writes(mut self, keys: Vec<SettingKey>, aim: Aim) -> Self {
         self.written = keys;
         self.aim = aim;
+        self
+    }
+
+    /// The call writes a limit of a platform on a setting.
+    #[cfg(feature = "author-files")]
+    pub(crate) fn limiting(mut self, limited: Option<(SettingKey, NameKey)>) -> Self {
+        self.limited = limited;
         self
     }
 
@@ -1621,6 +1631,11 @@ fn pose(
         } else {
             service.say_written_waits_again(call, key, work.aim);
         }
+    }
+    // The same for a limit written the same, which bounds the value that waits.
+    #[cfg(feature = "author-files")]
+    if let Some(limited) = work.limited.filter(|(key, _)| !refused_set.contains(key)) {
+        service.say_bounded_waits_again(call, limited);
     }
     let registry = service.registry();
     let (states, said) = states_written(registry, work.aim, &work.written, |key| {
