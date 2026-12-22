@@ -62,7 +62,7 @@ const LOST_READING: ShaderError = ShaderError::PackageRefused { part: READING_PA
 /// Setting default (journal.level.shader): what the module says of its packages, read in
 /// development; a shipped game keeps its warnings, a package refused among them (the rule of the
 /// levels of the facade).
-const CHANNEL_LEVEL: JournalLevel = JournalLevel::Info;
+pub const SHADER_CHANNEL_LEVEL: JournalLevel = JournalLevel::Info;
 
 /// What a reading reads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -235,7 +235,7 @@ impl ModuleDefinition for ShaderModule {
         declared.error_codes(&t3dd_shader_package::codes::LIST);
         declared.resources(&SHADER_RESOURCES);
         declared.commands(&crate::commands::SET);
-        declared.journal_channel(crate::CHANNEL, channel_level!(CHANNEL_LEVEL));
+        declared.journal_channel(crate::CHANNEL, channel_level!(SHADER_CHANNEL_LEVEL));
         let _ = declared.memory_account(ACCOUNT)?;
         // The lists of the pipelines of the compiled shapes, handed by the render graph through
         // the window of loading (core decision 090, row 5 (b):

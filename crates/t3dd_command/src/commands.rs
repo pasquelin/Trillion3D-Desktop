@@ -1301,7 +1301,7 @@ mod declared {
         /// One line.
         #[reflect(trusted)]
         pub summary: String,
-        /// Its readers: its subscriptions, and the waits that hold until an event of it.
+        /// Its subscribers.
         pub subscribers: u32,
     }
 
