@@ -86,7 +86,20 @@ Les essais sur la carte suivent la règle des autres essais scellés : ignorés 
 par l'étape `sealed-draw` de `tools/check.sh`, « skipped » sans paquet ou sans carte. Le lot
 ajoute `crates/t3dd_gpu_kernels/shaders` au défaut de `dev.test_shaders.sources` et
 `t3dd_gpu_kernels` à la liste `sealed_crates` de `tools/check.sh`. Aucun essai ne lit l'horloge :
-les attentes passent par `until_within`, bornées par `TEST_WAIT_LIMIT`.
+les attentes passent par `ServedCard`, bornées par `TEST_WAIT_LIMIT`.
+
+**Les aides communes des essais scellés** (précision du 2026-12-22, issue #109). Elles vivent une
+seule fois, dans `t3dd_gpu::conformance`. Elles restent derrière l'option `conformance`, hors du livré.
+
+| Aide | Ce qu'elle donne |
+|------|------------------|
+| `SealedPackage` | le paquet scellé : sa table, sa signature, un artefact par son nom avec son rang, sa vérification |
+| `ServedCard` | un appareil servi à la main : tampons, textures, vues, pipelines, soumissions, relectures |
+
+- `for_a_test` ouvre chacune pour un essai : elle dit « skipped » sans paquet ou sans carte.
+- La suite de conformité, les noyaux, la passe finale et le module des shaders s'en servent.
+- Un essai scellé neuf les prend. Il n'écrit jamais sa propre lecture du paquet.
+- Les tirages viennent de `t3dd_base::test_support::Draws`.
 
 ## État de l'art vérifié sur internet (DEC-313, lu le 2026-12-21)
 

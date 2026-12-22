@@ -10,18 +10,11 @@
 //! is bounded by `TEST_WAIT_LIMIT`, which only a hang reaches.
 
 use core::num::NonZeroU32;
-use std::path::PathBuf;
 
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
-use t3dd_collections::{ContentHash, intern};
-use t3dd_gpu::conformance::{
-    COPY_TO_COMPUTE, NO_ADAPTER_AT_THE_FLOOR, NO_TEST_SHADERS, ServedCard, TEST_SHADERS_VARIABLE,
-};
-use t3dd_gpu::{
-    BindIndex, BufferId, PassRecorder, PipelineState, SIGNATURE_BYTES, SealedArtifact,
-    VerifiedPackage,
-};
-use t3dd_gpu_words::SealTable;
+use t3dd_base::test_support::{Draws, TEST_WAIT_LIMIT};
+use t3dd_collections::intern;
+use t3dd_gpu::conformance::{COPY_TO_COMPUTE, SealedPackage, ServedCard};
+use t3dd_gpu::{BindIndex, BufferId, PassRecorder, SealedArtifact};
 
 use crate::format::{DRAW_WORDS, RECORD_WORDS, TILE_ITEMS};
 use crate::reference;
@@ -31,86 +24,22 @@ use crate::{
     record_scan, record_sort,
 };
 
-/// Fixed (format): the file of the signed table of the package.
-const TABLE_FILE: &str = "table";
-/// Fixed (format): the file of the signature of the table.
-const SIGNATURE_FILE: &str = "signature";
 /// Fixed (format): the artifact the seal compiles from `shaders/kernels.slang`.
-const KERNELS_FILE: &str = "kernels.metallib";
+const KERNELS: &str = "kernels";
 /// Fixed (test): the bytes of one upload or one reading back, under the least region of the
 /// upload ring (`gpu.upload.bytes_per_image`, 1 MiB at least).
 const CHUNK_BYTES: u32 = 1 << 18;
 /// Fixed (format): the bytes of a word.
 const WORD_BYTES: u64 = 4;
 
-/// A fixed sequence of words (xorshift of 32 bits), the same at each run.
-struct Draws(u32);
-
-impl Draws {
-    /// The next word.
-    fn next(&mut self) -> u32 {
-        let mut word = self.0;
-        word ^= word << 13;
-        word ^= word >> 17;
-        word ^= word << 5;
-        self.0 = word;
-        word
-    }
-
-    /// `count` words, each `shape` of a word drawn.
-    fn words(&mut self, count: u32, shape: impl Fn(u32) -> u32) -> Vec<u32> {
-        (0..count).map(|_| shape(self.next())).collect()
-    }
+/// `count` words, each `shape` of a word `draws` gives.
+fn words(draws: &mut Draws, count: u32, shape: impl Fn(u32) -> u32) -> Vec<u32> {
+    (0..count).map(|_| shape(word(draws))).collect()
 }
 
-/// The package of the sealed test shaders: its table, its signature and the artifact of the
-/// kernels. `None`, said "skipped", without the variable; a file of a folder named that cannot be
-/// read fails the test.
-struct Package {
-    table: Vec<u8>,
-    signature: [u8; SIGNATURE_BYTES],
-    kernels: Vec<u8>,
-}
-
-impl Package {
-    fn read() -> Option<Self> {
-        let Some(folder) = std::env::var_os(TEST_SHADERS_VARIABLE) else {
-            eprintln!("skipped: {NO_TEST_SHADERS}");
-            return None;
-        };
-        let folder = PathBuf::from(folder);
-        let read = |name: &str| {
-            std::fs::read(folder.join(name)).unwrap_or_else(|error| {
-                panic!(
-                    "{TEST_SHADERS_VARIABLE} names {folder:?}, whose {name} is unreadable: {error}"
-                )
-            })
-        };
-        let signature = <[u8; SIGNATURE_BYTES]>::try_from(read(SIGNATURE_FILE))
-            .unwrap_or_else(|_| panic!("a signature of {SIGNATURE_BYTES} bytes"));
-        Some(Self {
-            table: read(TABLE_FILE),
-            signature,
-            kernels: read(KERNELS_FILE),
-        })
-    }
-
-    /// The rank of the artifact of the kernels in the signed table, by its hash.
-    fn rank(&self) -> u32 {
-        let hash = ContentHash::of(&self.kernels);
-        let mut found = None;
-        let mut at = 0_u32;
-        let read = SealTable::open(&self.table).and_then(|table| {
-            table.read(&mut |entry| {
-                if entry.hash == hash {
-                    found.get_or_insert(at);
-                }
-                at += 1;
-            })
-        });
-        assert!(read.is_some(), "the signed table reads");
-        found.unwrap_or_else(|| panic!("{KERNELS_FILE} is in the signed table"))
-    }
+/// The next word of `draws`: the high half of its number.
+fn word(draws: &mut Draws) -> u32 {
+    u32::try_from(draws.number() >> u32::BITS).unwrap_or(u32::MAX)
 }
 
 /// A device of Metal with the pipelines of the kernels: the buffers made go with the device.
@@ -122,52 +51,37 @@ struct KernelCard {
 impl KernelCard {
     /// `None`, said "skipped", without an adapter at the floor or without the package.
     fn open() -> Option<Self> {
-        let opened = ServedCard::open(
+        let card = ServedCard::for_a_test(
             &t3dd_gpu_metal::REALIZATION,
             "test.gpu_kernels",
             CHUNK_BYTES,
             TEST_WAIT_LIMIT,
-        );
-        let Some(card) = opened.unwrap_or_else(|error| panic!("a device opens: {error}")) else {
-            eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
-            return None;
-        };
-        let package = Package::read()?;
-        let device = card.device();
-        let limits = device.capabilities().profile().limits;
+        )?;
+        let package = SealedPackage::for_a_test()?;
+        let limits = card.device().capabilities().profile().limits;
         assert_eq!(check_limits(&limits), Ok(()), "the device runs the kernels");
-        let verified = device
-            .verify_package(&package.table, &package.signature)
-            .unwrap_or_else(|error| {
-                panic!("the package verifies under the key of the build: {error:?}")
-            });
-        let pipelines = Self::pipelines(&card, &package, &verified);
+        let pipelines = Self::pipelines(&card, &package);
         Some(Self { card, pipelines })
     }
 
     /// The pipeline of each kernel, made now.
-    fn pipelines(
-        card: &ServedCard,
-        package: &Package,
-        verified: &VerifiedPackage,
-    ) -> KernelPipelines {
-        let index = package.rank();
+    fn pipelines(card: &ServedCard, package: &SealedPackage) -> KernelPipelines {
+        let verified = package.verified(card.device()).unwrap_or_else(|error| {
+            panic!("the package verifies under the key of the build: {error:?}")
+        });
+        let (bytes, index) = package
+            .artifact(KERNELS)
+            .unwrap_or_else(|fault| panic!("{fault}"));
         KernelPipelines::new(Kernel::ALL.map(|kernel| {
             let entry = intern(kernel.function())
                 .unwrap_or_else(|error| panic!("the name of a function: {error:?}"));
             let artifact = SealedArtifact {
-                bytes: &package.kernels,
-                package: verified,
+                bytes: &bytes,
+                package: &verified,
                 index,
             };
-            let desc = pipeline_desc(artifact, entry, entry, card.account());
-            let id = card.device().create_pipeline_now(&desc);
-            assert_eq!(
-                card.device().pipeline_state(id),
-                PipelineState::Ready,
-                "the pipeline of {kernel:?} is made"
-            );
-            id
+            card.pipeline(&pipeline_desc(artifact, entry, entry, card.account()))
+                .unwrap_or_else(|error| panic!("{kernel:?}: {error}"))
         }))
     }
 
@@ -224,7 +138,7 @@ fn prefix_sum_matches_the_processor() {
     let Some(card) = KernelCard::open() else {
         return;
     };
-    let items = Draws(0x9E37_79B9).words(LONG_SCAN, |word| word >> 4);
+    let items = words(&mut Draws::new(0x9E37_79B9), LONG_SCAN, |word| word >> 4);
     let mut expected = vec![0; items.len()];
     reference::exclusive_scan(&items, None, &mut expected);
     let plan = ScanPlan::new(LONG_SCAN).unwrap_or_else(|error| panic!("{error}"));
@@ -272,10 +186,10 @@ fn segmented_prefix_sum_matches_the_processor() {
     let Some(card) = KernelCard::open() else {
         return;
     };
-    let mut draws = Draws(0x2545_F491);
-    let items = draws.words(CAPACITY, |word| word & 0xFFFF);
+    let mut draws = Draws::new(0x2545_F491);
+    let items = words(&mut draws, CAPACITY, |word| word & 0xFFFF);
     // One start in about fifty, and one on the first item of a tile.
-    let mut heads = draws.words(CAPACITY, |word| u32::from(word % 50 == 0));
+    let mut heads = words(&mut draws, CAPACITY, |word| u32::from(word % 50 == 0));
     heads[usize::try_from(TILE_ITEMS * 2).unwrap_or(0)] = 1;
     let counted = usize::try_from(COUNTED).unwrap_or(0);
     let mut expected = items.clone();
@@ -360,9 +274,9 @@ fn radix_sort_matches_the_processor() {
     let Some(card) = KernelCard::open() else {
         return;
     };
-    let mut draws = Draws(0x1234_5678);
+    let mut draws = Draws::new(0x1234_5678);
     // Few distinct keys of 24 bits, so that many are equal; bits above 24 that the sort ignores.
-    let keys = draws.words(KEYS, |word| {
+    let keys = words(&mut draws, KEYS, |word| {
         (word & 0xFF00_0000) | ((word % 97) * 0x0001_0101)
     });
     let ranks: Vec<u32> = (0..KEYS).collect();
@@ -377,7 +291,7 @@ fn radix_sort_matches_the_processor() {
     assert!(card_keys == expected_keys, "the keys of the card");
 
     // Keys of 20 bits, many equal, under bits that vary: the last pass reads its 4 bits alone.
-    let keys = draws.words(KEYS, |word| (word & 0xFFF0_0000) | (word % 61));
+    let keys = words(&mut draws, KEYS, |word| (word & 0xFFF0_0000) | (word % 61));
     let (mut expected_keys, mut expected_ranks) = (keys.clone(), ranks.clone());
     reference::stable_sort_by_bits(&mut expected_keys, Some(&mut expected_ranks), 20);
     let (sorted, card_keys, card_ranks) = sorted_on_the_card(&card, (&keys, Some(&ranks)), 20);
@@ -391,7 +305,7 @@ fn radix_sort_matches_the_processor() {
         "the keys of 20 bits of the card"
     );
 
-    let keys = draws.words(KEYS, |word| word);
+    let keys = words(&mut draws, KEYS, |word| word);
     let mut expected = keys.clone();
     reference::stable_sort_by_bits(&mut expected, None, 32);
     let (sorted, card_keys, card_values) = sorted_on_the_card(&card, (&keys, None), 32);
@@ -417,10 +331,10 @@ fn compaction_matches_the_processor() {
     let Some(card) = KernelCard::open() else {
         return;
     };
-    let mut draws = Draws(0xCAFE_F00D);
+    let mut draws = Draws::new(0xCAFE_F00D);
     let records: Vec<u32> = (0..CAPACITY)
         .flat_map(|_| {
-            let word = draws.next();
+            let word = word(&mut draws);
             [
                 word % 4,
                 (word >> 2) % 5,

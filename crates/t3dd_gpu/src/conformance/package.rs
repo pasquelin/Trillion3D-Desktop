@@ -1,0 +1,144 @@
+//! The package of the sealed test shaders as the tooling lays it in its folder: its signed table,
+//! its signature, its artifacts by their names. Written once here, for the suite
+//! ([`super::SealedShaders`]) and for the sealed tests of the crates above the layer (the kernels,
+//! the final pass, the module of the shaders; specs `333-carte-graphique-noyaux-somme-prefixe-et-tri`
+//! and `335-affichage-passe-finale-en-sdr`), never by a copy of their own.
+//!
+//! Off the frame: reading the package reads files and allocates.
+
+use core::fmt;
+use std::path::PathBuf;
+
+use t3dd_collections::ContentHash;
+use t3dd_gpu_words::SealTable;
+
+use crate::device::GpuDevice;
+use crate::model::error::GpuError;
+use crate::pipeline::desc::{SIGNATURE_BYTES, VerifiedPackage};
+
+/// Fixed (format): the variable that names the folder of the sealed test shaders
+/// (`057-workspace-decision-049-validation.md` point 5).
+pub const TEST_SHADERS_VARIABLE: &str = "T3DD_TEST_SHADERS";
+/// Fixed (format): what a case or a test that draws says without them.
+pub const NO_TEST_SHADERS: &str = "no sealed test shaders under the key of this build (run cargo xtask call \
+     dev.test_shaders.generate and export what it says)";
+
+/// Fixed (format): the file of the signed table of the package.
+const TABLE_FILE: &str = "table";
+/// Fixed (format): the file of the signature of the table.
+const SIGNATURE_FILE: &str = "signature";
+/// Fixed (format): the ending of the file of an artifact, after its name.
+const ARTIFACT_ENDING: &str = ".metallib";
+
+/// What is wrong in a package that was asked for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum PackageFault {
+    /// A file of the folder is not there, or has not its length: its name.
+    Unreadable(String),
+    /// The table is not one, or an artifact is not in it: its name.
+    Unlisted(String),
+}
+
+impl fmt::Display for PackageFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (file, fault) = match self {
+            Self::Unreadable(file) => (file, "is unreadable"),
+            Self::Unlisted(file) => (file, "is not in its signed table"),
+        };
+        write!(
+            f,
+            "{TEST_SHADERS_VARIABLE} names a package whose {file} {fault}"
+        )
+    }
+}
+
+/// The package of the sealed test shaders: its folder, its signed table, read, and its signature.
+pub struct SealedPackage {
+    folder: PathBuf,
+    table: Vec<u8>,
+    signature: [u8; SIGNATURE_BYTES],
+    /// The hash of each artifact, in the order of the table.
+    hashes: Vec<ContentHash>,
+}
+
+impl SealedPackage {
+    /// The package of the folder [`TEST_SHADERS_VARIABLE`] names; `None` without the variable.
+    ///
+    /// # Errors
+    ///
+    /// A file that cannot be read, or a table that is not one: the package was asked for.
+    pub fn open() -> Result<Option<Self>, PackageFault> {
+        std::env::var_os(TEST_SHADERS_VARIABLE)
+            .map(|folder| Self::open_in(PathBuf::from(folder)))
+            .transpose()
+    }
+
+    /// The package of a sealed test: `None`, said "skipped", without the variable.
+    ///
+    /// # Panics
+    ///
+    /// On what [`SealedPackage::open`] refuses: the test fails.
+    pub fn for_a_test() -> Option<Self> {
+        let package = Self::open().unwrap_or_else(|fault| panic!("{fault}"));
+        if package.is_none() {
+            eprintln!("skipped: {NO_TEST_SHADERS}");
+        }
+        package
+    }
+
+    /// The package of `folder`.
+    fn open_in(folder: PathBuf) -> Result<Self, PackageFault> {
+        let read = |name: &str| {
+            std::fs::read(folder.join(name)).map_err(|_| PackageFault::Unreadable(name.to_owned()))
+        };
+        let table = read(TABLE_FILE)?;
+        let signature = <[u8; SIGNATURE_BYTES]>::try_from(read(SIGNATURE_FILE)?)
+            .map_err(|_| PackageFault::Unreadable(SIGNATURE_FILE.to_owned()))?;
+        let mut hashes = Vec::new();
+        SealTable::open(&table)
+            .and_then(|head| head.read(&mut |entry| hashes.push(entry.hash)))
+            .ok_or_else(|| PackageFault::Unlisted(TABLE_FILE.to_owned()))?;
+        Ok(Self {
+            folder,
+            table,
+            signature,
+            hashes,
+        })
+    }
+
+    /// Its signed table.
+    pub fn table(&self) -> &[u8] {
+        &self.table
+    }
+
+    /// The signature of its table.
+    pub fn signature(&self) -> &[u8; SIGNATURE_BYTES] {
+        &self.signature
+    }
+
+    /// The bytes of the artifact `name` and its rank in the signed table, found by its hash.
+    ///
+    /// # Errors
+    ///
+    /// Its file cannot be read, or the table does not list it.
+    pub fn artifact(&self, name: &str) -> Result<(Vec<u8>, u32), PackageFault> {
+        let file = format!("{name}{ARTIFACT_ENDING}");
+        let Ok(bytes) = std::fs::read(self.folder.join(&file)) else {
+            return Err(PackageFault::Unreadable(file));
+        };
+        let hash = ContentHash::of(&bytes);
+        match self.hashes.iter().position(|listed| *listed == hash) {
+            Some(rank) => Ok((bytes, t3dd_base::saturated_u32(rank))),
+            None => Err(PackageFault::Unlisted(file)),
+        }
+    }
+
+    /// The package verified by `device`, under the key of the build.
+    ///
+    /// # Errors
+    ///
+    /// What the layer refuses: a table signed by another key.
+    pub fn verified(&self, device: &GpuDevice) -> Result<VerifiedPackage, GpuError> {
+        device.verify_package(&self.table, &self.signature)
+    }
+}

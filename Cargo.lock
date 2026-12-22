@@ -3650,7 +3650,6 @@ dependencies = [
  "t3dd_collections",
  "t3dd_gpu",
  "t3dd_gpu_metal",
- "t3dd_gpu_words",
 ]
 
 [[package]]
@@ -4087,7 +4086,6 @@ dependencies = [
  "t3dd_frame",
  "t3dd_gpu",
  "t3dd_gpu_metal",
- "t3dd_gpu_words",
  "t3dd_math",
  "t3dd_module",
  "t3dd_platform",
