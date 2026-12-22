@@ -413,6 +413,88 @@ fn the_image_is_the_same_far_from_the_origin() {
     });
 }
 
+/// Ten thousand kilometres from the origin of the world, where the camera and the objects say
+/// fractions of a millimetre, the place the card gives each object relative to the camera is that of
+/// the processor to the millimetre. Fault to see failing: the low part of a position forgotten.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn relative_position_is_millimetric_at_1e7_m() {
+    within_limit(|| {
+        const MILLIMETRE: f64 = 0.001;
+        const OBJECTS: u32 = 24;
+        // Fixed (format): the words of `VisibleInstance` that hold its place, then its slot.
+        const PLACE: core::ops::Range<usize> = 4..7;
+        const SLOT: usize = 7;
+        let camera = [1.0e7 + 0.123_4, -1.0e7 - 0.567_8, 1.0e7 + 0.901_2];
+        let Some(mut rig) = open(wide()) else { return };
+        for index in 0..OBJECTS {
+            let (column, row) = (f64::from(index % 6), f64::from(index / 6));
+            let away = [column * 1.001_3 - 2.5, row * 1.000_7 - 1.5, -9.000_4 - row];
+            let _ = rig.add(
+                index,
+                cube(core::array::from_fn(|axis| camera[axis] + away[axis])),
+            );
+        }
+        let place = CameraPlace::new(WorldPosition::from_array(camera), Quat::default());
+        let view = rig.open_view(0, ViewKind::Main, perspective(), place);
+        rig.settle();
+        let seen = rig.seen(0, view);
+        let mut read = 0;
+        for words in seen.instances() {
+            let entity = rig.entity_of(words[SLOT]);
+            let entity = entity.unwrap_or_else(|| panic!("the object of the slot {}", words[SLOT]));
+            let object = rig.objects[&entity].position.to_array();
+            for (axis, word) in words[PLACE].iter().enumerate() {
+                let card = f64::from(f32::from_bits(*word));
+                let exact = object[axis] - camera[axis];
+                assert!(
+                    (card - exact).abs() < MILLIMETRE,
+                    "the object {entity}, axis {axis}: {card} for {exact}"
+                );
+            }
+            read += 1;
+        }
+        assert_eq!(read, OBJECTS);
+    });
+}
+
+/// An object whose mesh is on its way to the card draws nothing and is counted; the one beside it is
+/// drawn, and both are once the mesh came. Fault to see failing: an object without its mesh kept by
+/// the elimination.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn mesh_pending_draws_nothing_and_counts() {
+    within_limit(|| {
+        let Some(mut rig) = open(wide()) else { return };
+        let _ = rig.add(0, cube([-1.0, 0.0, -6.0]));
+        let view = main_view(&mut rig, 0);
+        rig.settle();
+        let ball = RenderedMesh {
+            mesh: MeshSource::Shape(MeshShape::sphere(0.5)),
+            ..RenderedMesh::default()
+        };
+        let added = rig.add(1, Object::new(ball, [1.0, 0.0, -6.0]));
+        // No point of service since: nobody built the mesh.
+        assert!(rig.image(0, &[added]).is_some_and(|end| end.lost.is_none()));
+        assert_eq!(rig.with_scene(|scene| scene.model.mesh_pending()), 1);
+        let image = rig.shared().link.images();
+        rig.serve();
+        let counts = rig.counts.iter().find(|(held, ..)| *held == view);
+        let Some((_, read, counts)) = counts else {
+            panic!("the counts of the view");
+        };
+        assert_eq!(*read, image, "the counts of the image without the mesh");
+        assert_eq!((counts.instances_kept, counts.mesh_pending), (1, 1));
+        rig.settle();
+        let seen = rig.seen(0, view);
+        assert_eq!(
+            (seen.counts.instances_kept, seen.counts.mesh_pending),
+            (2, 0)
+        );
+        assert_eq!(shown(&rig, &seen).len(), 2);
+    });
+}
+
 /// An instance removed is not drawn at the next image, and the others stay. Fault to see failing:
 /// the record of a slot freed left as it was.
 #[test]
@@ -638,8 +720,8 @@ fn two_outputs_at_different_instants_each_show_their_own() {
 }
 
 /// More visible meshlets than the list holds: those over are counted, the point of service reads the
-/// count, and what is in the list is drawn. Fault to see failing: a meshlet written past the list;
-/// the count stopped at its room.
+/// count and says it once, and what is in the list is drawn. Fault to see failing: a meshlet written past the list;
+/// the count stopped at its room; the event sent at each image.
 #[test]
 #[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
 fn visible_overflow_is_counted_and_said() {
@@ -671,5 +753,11 @@ fn visible_overflow_is_counted_and_said() {
         let read = rig.counts.iter().find(|(held, ..)| *held == view);
         let over = read.map(|(_, _, counts)| counts.meshlets_overflow);
         assert_eq!(over, Some(OBJECTS - ROOM));
+        // As many images as leave some out, one word of it.
+        for _ in 0..3 {
+            let _ = rig.seen(0, view);
+        }
+        rig.serve();
+        assert_eq!(rig.overflows_said, 1);
     });
 }

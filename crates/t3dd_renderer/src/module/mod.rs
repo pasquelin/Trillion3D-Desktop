@@ -27,7 +27,8 @@ use core::num::NonZeroUsize;
 use std::sync::{Arc, Weak};
 
 use t3dd_base::{
-    EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NS_PER_MS, Nanos, TrackId,
+    EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NS_PER_MS, NanoDuration, Nanos,
+    TrackId,
 };
 use t3dd_collections::NameId;
 use t3dd_command::EVENT_PAYLOAD_WORDS;
@@ -40,7 +41,6 @@ use t3dd_module::{
     PrepareContext, PreparedModule, RunningModule, ServiceContext, ServiceRequester, StartOutput,
     StopContext, TopicEmitter,
 };
-use t3dd_platform::WindowId;
 use t3dd_present::{OutputFollow, PresentShared};
 use t3dd_reflect::value_as;
 use t3dd_render_graph::{ContributionSink, RenderGraphState, RenderOutputId};
@@ -52,7 +52,9 @@ use crate::commands;
 use crate::component::{RENDER_COMPONENTS, RenderedMesh};
 use crate::error::RenderError;
 use crate::module::builds::{Builds, Built};
-use crate::module::output::{BoundView, DrawnOutput, HeadParts, LeavingWorld, Making, OutputPlace};
+use crate::module::output::{
+    BoundView, DrawnOutput, HeadParts, LeavingWorld, Making, OutputPlace, ShownBy,
+};
 use crate::module::scene::{Accounts, SceneMaking, WorldScene, array_names};
 use crate::pipelines::{OWNER, PipelineTable, Shaders};
 use crate::scene::card::ArrayName;
@@ -60,10 +62,11 @@ use crate::scene::extract::{
     AddedPlacements, DrawDeltas, EXTRACT_RENDERED_MESHES, PublishedRows, RENDER_RESOURCES,
     placement_record,
 };
-use crate::scene::intake::{ImagesMade, SceneChannels};
+use crate::scene::intake::{ImagesMade, SceneChannels, SceneRules};
 use crate::settings::{
-    RenderMeshSettings, RenderMeshletSettings, RenderPlainLightSettings, RenderSceneSettings,
-    RenderViewSettings, RenderViewsSettings, SETTING_SETS, build_params,
+    RenderCullSettings, RenderMeshSettings, RenderMeshletSettings, RenderPlainLightSettings,
+    RenderSceneSettings, RenderStatsSettings, RenderViewSettings, RenderViewsSettings,
+    SETTING_SETS, build_params,
 };
 use crate::shaders::generated::PlainLight;
 use crate::state::{ModuleReport, RenderModule, ViewCounts};
@@ -169,6 +172,8 @@ impl ModuleDefinition for RenderModuleDefinition {
             running: Running {
                 rules: Rules {
                     scene: context.settings_or_default(RenderSceneSettings::DECL),
+                    cull: context.settings_or_default(RenderCullSettings::DECL),
+                    stats: context.settings_or_default(RenderStatsSettings::DECL),
                     meshlet: context.settings_or_default(RenderMeshletSettings::DECL),
                     mesh: context.settings_or_default(RenderMeshSettings::DECL),
                     view: context.settings_or_default(RenderViewSettings::DECL),
@@ -288,6 +293,8 @@ const PUBLISHED_ROWS: &str = <PublishedRows as Resource>::DECL.desc.stable_name;
 /// The settings as last given, and what the module reads of the machine.
 struct Rules {
     scene: RenderSceneSettings,
+    cull: RenderCullSettings,
+    stats: RenderStatsSettings,
     meshlet: RenderMeshletSettings,
     mesh: RenderMeshSettings,
     view: RenderViewSettings,
@@ -372,8 +379,8 @@ struct Running {
     builds: Builds,
     seen: Seen,
     sections_failed: u64,
-    /// The outputs of the device before, by window, until those that replace them are there.
-    former: Vec<(WindowId, RenderOutputId)>,
+    /// The outputs of the device before, by what shows them, until those that replace them are there.
+    former: Vec<(ShownBy, RenderOutputId)>,
     /// The number of the last image of the scenes that left.
     images: u64,
     /// Whether an image is on its way back from the card.
@@ -393,16 +400,16 @@ fn camera_place(world: &World, entity: EntityHandle) -> Option<CameraPlace> {
         .map(|placement| CameraPlace::from(&placement_record(0, &placement, tolerance)))
 }
 
-/// Takes from `former`, the outputs of the device before by their window, those `place_of` places
+/// Takes from `former`, the outputs of the device before by what shows them, those `place_of` places
 /// again: `move_views` gives their views to the output of today. A window without an output yet
 /// waits; the output of one gone goes to `gone`.
 fn follow_former(
-    former: &mut Vec<(WindowId, RenderOutputId)>,
-    place_of: &dyn Fn(WindowId) -> Option<Option<RenderOutputId>>,
+    former: &mut Vec<(ShownBy, RenderOutputId)>,
+    place_of: &dyn Fn(ShownBy) -> Option<Option<RenderOutputId>>,
     move_views: &mut dyn FnMut(RenderOutputId, RenderOutputId),
     gone: &mut Vec<RenderOutputId>,
 ) {
-    former.retain(|(window, from)| match place_of(*window) {
+    former.retain(|(shown_by, from)| match place_of(*shown_by) {
         Some(Some(to)) => {
             move_views(*from, to);
             false
@@ -451,44 +458,48 @@ impl Served {
         }
     }
 
-    /// Follows the outputs of `present` as they are now. The views of one made again follow it; those
+    /// Follows the outputs of `present`, and those no window shows, as they are now. The views of one made again follow it; those
     /// of a window gone are closed. Whether one is new, or made again: its heads are to be written.
     fn follow_outputs(
         &mut self,
         present: Option<&PresentShared>,
         world: &World,
         board: &ViewBoard,
-        former: &mut Vec<(WindowId, RenderOutputId)>,
+        former: &mut Vec<(ShownBy, RenderOutputId)>,
     ) -> bool {
-        let places: Vec<(WindowId, Option<OutputPlace>)> = present
-            .map(|present| {
-                let graphs = world.resource::<RenderGraphState>().ok();
-                present
-                    .outputs()
-                    .iter()
-                    .map(|record| {
-                        let place = record.graph.zip(record.stage).and_then(|(graph, stage)| {
-                            let graphs = &graphs.as_ref()?.graphs;
-                            Some(OutputPlace {
-                                shared: Arc::clone(&record.shared),
-                                graph,
-                                stage,
-                                extent: graphs.extent_handle(graph).ok()?,
-                                outcome: graphs.outcome_handle(graph).ok()?,
-                            })
-                        });
-                        (record.window, place)
-                    })
-                    .collect()
+        let graphs = world.resource::<RenderGraphState>().ok();
+        let place_of = |graph, stage, shared| {
+            let graphs = &graphs.as_ref()?.graphs;
+            Some(OutputPlace {
+                shared,
+                graph,
+                stage,
+                extent: graphs.extent_handle(graph).ok()?,
+                outcome: graphs.outcome_handle(graph).ok()?,
             })
-            .unwrap_or_default();
+        };
+        let mut places: Vec<(ShownBy, Option<OutputPlace>)> = Vec::new();
+        if let Some(present) = present {
+            places.extend(present.outputs().iter().map(|record| {
+                let place = record.graph.zip(record.stage).and_then(|(graph, stage)| {
+                    place_of(graph, Some(stage), Some(Arc::clone(&record.shared)))
+                });
+                (ShownBy::Window(record.window), place)
+            }));
+        }
+        board.with(|table| {
+            places.extend(table.offscreen().iter().map(|output| {
+                let place = place_of(output.graph, output.stage, None);
+                (ShownBy::Nothing(output.graph), place)
+            }));
+        });
         let mut changed = false;
         let mut gone = Vec::new();
         // The views of the device before follow the output of their window.
         follow_former(
             former,
-            &|window| {
-                let (_, place) = places.iter().find(|(held, _)| *held == window)?;
+            &|shown_by| {
+                let (_, place) = places.iter().find(|(held, _)| *held == shown_by)?;
                 Some(place.as_ref().map(|place| place.graph))
             },
             &mut |from, to| board.with(|table| table.move_output(from, to)),
@@ -496,16 +507,18 @@ impl Served {
         );
         let mut kept = Vec::with_capacity(self.outputs.len());
         for mut output in self.outputs.drain(..) {
-            match places.iter().find(|(window, _)| *window == output.window) {
+            match places
+                .iter()
+                .find(|(shown_by, _)| *shown_by == output.shown_by)
+            {
                 Some((_, place)) => {
                     // Without a place yet, it is being made again: its views wait.
-                    if let Some(place) = place
-                        && (place.graph, place.stage) != (output.place.graph, output.place.stage)
-                    {
+                    if let Some(place) = place {
                         let (from, to) = (output.place.graph, place.graph);
-                        board.with(|table| table.move_output(from, to));
-                        output.moved(place.clone(), &mut self.leaving);
-                        changed = true;
+                        if output.follow(place.clone(), &mut self.leaving) {
+                            board.with(|table| table.move_output(from, to));
+                            changed = true;
+                        }
                     }
                     kept.push(output);
                 }
@@ -515,11 +528,11 @@ impl Served {
                 }
             }
         }
-        for (window, place) in places {
+        for (shown_by, place) in places {
             if let Some(place) = place
-                && !kept.iter().any(|held| held.window == window)
+                && !kept.iter().any(|held| held.shown_by == shown_by)
             {
-                kept.push(DrawnOutput::new(window, place));
+                kept.push(DrawnOutput::new(shown_by, place));
                 changed = true;
             }
         }
@@ -608,7 +621,7 @@ impl Running {
             }
             let outputs = served.outputs.iter();
             self.former
-                .extend(outputs.map(|held| (held.window, held.place.graph)));
+                .extend(outputs.map(|held| (held.shown_by, held.place.graph)));
             served.end(sink, before.as_deref());
             self.views.board().forget_images();
         }
@@ -763,10 +776,7 @@ impl Running {
         let (cameras, now) = (&self.cameras, self.clock.now());
         let mut wants_image = false;
         let (outputs, leaving) = (&mut served.outputs, &served.leaving);
-        let rules = (
-            self.rules.scene.upload_unit_slots,
-            self.rules.scene.headroom_permille,
-        );
+        let rules = SceneRules::of(&self.rules.scene);
         for scene in &mut served.scenes {
             let world = scene.world;
             let images: Vec<&ImagesMade> = outputs
@@ -778,8 +788,9 @@ impl Running {
             let silent = !self.reading && images.iter().any(|images| images.is_behind());
             let done = ImagesMade::done(images.into_iter());
             let mut moved = false;
+            scene.set_visible_capacity(self.rules.cull.visible_capacity);
             let result = scene.serve(device, (done, now), &mut |scene| {
-                scene.set_rules(rules.0, rules.1);
+                scene.set_rules(&rules);
                 let watched = cameras.iter().filter(|(held, _)| *held == world);
                 moved = scene.cameras.replace(watched.map(|(_, camera)| *camera));
             });
@@ -887,25 +898,24 @@ impl Running {
         };
         let overflow = &self.emitters.overflow;
         let mut state = state;
+        let kept = NanoDuration::from_millis(self.rules.stats.history_ms.into());
+        let when = (self.clock.now(), kept);
         let mut read = |read: &CountsRead<'_>| {
             for (view, counts) in read.views.iter().zip(read.counts) {
                 let Some(state) = state.as_deref_mut() else {
                     continue;
                 };
-                let before = state.counts().iter().find(|held| held.view == *view);
-                let overflowed = before.is_some_and(|held| held.counts.meshlets_overflow > 0);
-                if counts.meshlets_overflow > 0 && !overflowed {
-                    // Said as it begins, not at each image.
+                let held = ViewCounts {
+                    view: *view,
+                    image: read.image,
+                    counts: *counts,
+                };
+                if state.note_view(held, when) {
                     let _ = overflow.emit(words([
                         view.raw().to_word(),
                         counts.meshlets_overflow.into(),
                     ]));
                 }
-                state.note_view(ViewCounts {
-                    view: *view,
-                    image: read.image,
-                    counts: *counts,
-                });
             }
         };
         let mut under_way = false;
@@ -1038,6 +1048,10 @@ impl RunningModule for Running {
                     served.scenes_leaving.push(scene);
                 }
             }
+        } else if let Some(cull) = value_as::<RenderCullSettings>(values) {
+            self.rules.cull = cull.clone();
+        } else if let Some(stats) = value_as::<RenderStatsSettings>(values) {
+            self.rules.stats = stats.clone();
         } else if let Some(meshlet) = value_as::<RenderMeshletSettings>(values) {
             self.rules.meshlet = meshlet.clone();
         } else if let Some(mesh) = value_as::<RenderMeshSettings>(values) {
@@ -1225,6 +1239,7 @@ mod tests {
     use core::num::NonZeroU32;
 
     use t3dd_base::RawHandle;
+    use t3dd_platform::WindowId;
     use t3dd_render_graph::test_support::output_id;
 
     use super::*;
@@ -1234,11 +1249,12 @@ mod tests {
     /// made yet taken for one gone, which closes its views.
     #[test]
     fn views_wait_for_the_output_of_their_window_on_another_device() {
-        let window = |index| WindowId::from_raw(RawHandle::new(index, NonZeroU32::MIN));
+        let window =
+            |index| ShownBy::Window(WindowId::from_raw(RawHandle::new(index, NonZeroU32::MIN)));
         let mut former: Vec<_> = (0..3).map(|rank| (window(rank), output_id(rank))).collect();
         let (mut moved, mut gone) = (Vec::new(), Vec::new());
         // The first window has its output, the second one not yet, the third one is gone.
-        let place_of = |held: WindowId| {
+        let place_of = |held: ShownBy| {
             if held == window(0) {
                 Some(Some(output_id(8)))
             } else if held == window(1) {

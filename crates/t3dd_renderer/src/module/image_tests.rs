@@ -13,7 +13,7 @@ use t3dd_render_graph::{
 };
 
 use super::output::BoundView;
-use super::rig::{Object, Rig, Rules, Step, unrun};
+use super::rig::{LOST_IMAGES, Object, Rig, Rules, Step, unrun};
 use crate::component::{MeshShape, MeshSource, RenderedMesh};
 use crate::error::RenderError;
 use crate::scene::intake::ran;
@@ -312,6 +312,55 @@ fn arrays_the_card_never_had_are_not_read() {
         }
         rig.settle();
         assert!(readable(&rig));
+    });
+}
+
+/// A step of `count` entities the scene does not hold, a light or a camera each: records for the
+/// room of an image, nothing for the scene.
+fn crowd(count: u32) -> Step {
+    const FIRST: u32 = 1_000;
+    Step {
+        placements: (FIRST..FIRST + count)
+            .map(|index| object(index).record(index))
+            .collect(),
+        ..Step::default()
+    }
+}
+
+/// The room of an image grows twice in a row: the passes that follow the first growth, whose images
+/// never left yet, are older than what the second one brings, and those that know it compile for a
+/// long time. The images lost meanwhile do not count against the passes: they are not given up.
+/// Fault to see failing: every image lost for newer arrays blamed, `render_graph.trial.lost_images`
+/// reached and the form on trial given up.
+#[test]
+fn a_long_compilation_after_two_growths_gives_no_form_up() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules {
+            // The records go through a buffer of the declared room.
+            unified: Some(false),
+            ..Rules::default()
+        });
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let (given, compiled) = (rig.given, rig.compiled(0));
+        rig.head(0, &[crowd(200)]);
+        rig.serve();
+        assert_eq!((rig.given, rig.compiled(0)), (given + 1, compiled + 1));
+        // On trial from here: none of its images leaves before the room grows again.
+        rig.compilations_held = true;
+        rig.head(0, &[crowd(800)]);
+        rig.serve();
+        assert_eq!((rig.given, rig.compiled(0)), (given + 2, compiled + 1));
+        for _ in 0..=LOST_IMAGES {
+            rig.head(0, &[crowd(800)]);
+            let lost = rig.passes(0).and_then(|end| end.lost);
+            assert_eq!(lost, Some(ImageLoss::Retaken));
+            assert!(!rig.gives_up(0), "the passes that follow are on their way");
+        }
+        rig.compilations_held = false;
+        rig.settle();
+        assert!(rig.compiled(0) > compiled + 1);
     });
 }
 
@@ -698,5 +747,141 @@ fn view_image_change_requests_a_redraw_without_dirtying_the_ui() {
             "a new image, at the same place"
         );
         bound.give_back(&rig.device);
+    });
+}
+
+/// Once warm, a whole image allocates nothing, whether the steps are read in the upload ring or
+/// copied: ten thousand objects move, a thousand enter and as many leave, four views show them. Its
+/// heads take the steps and write the views, its passes copy the lot and record; the step that
+/// extracts the rows is counted by `extraction_allocates_nothing_once_warm`. Fault to see failing:
+/// the commands of a pass gathered in a list made at each image.
+#[test]
+fn image_allocates_nothing_once_warm() {
+    within_limit(|| {
+        const MOVED: u32 = 10_000;
+        const ADDED: u32 = 1_000;
+        const VIEWS: usize = 4;
+        // Fixed (test): the images that give every list its room.
+        const WARM: u32 = 4;
+        const COUNTED: u32 = 3;
+        for unified in [true, false] {
+            let mut rig = Rig::reference(Rules {
+                scene: RenderSceneSettings::default(),
+                unified: Some(unified),
+                ..Rules::default()
+            });
+            fill(&mut rig, MOVED + ADDED);
+            for kind in [ViewKind::Main, ViewKind::Editor]
+                .into_iter()
+                .cycle()
+                .take(VIEWS)
+            {
+                open(&mut rig, 0, kind);
+            }
+            rig.settle();
+            for turn in 0..WARM + COUNTED {
+                // Two groups past those that move are in the world in turn: it stays as large.
+                let (gone, born) = if turn % 2 == 0 {
+                    (MOVED, MOVED + ADDED)
+                } else {
+                    (MOVED + ADDED, MOVED)
+                };
+                let mut step = Step::default();
+                for index in 0..ADDED {
+                    let mut left = rig.remove(gone + index);
+                    let mut added = rig.add(born + index, object(born + index));
+                    if step.head.is_empty() {
+                        step.head.append(&mut left.head);
+                    } else {
+                        step.head.extend(left.head.pop());
+                    }
+                    step.placements.append(&mut left.placements);
+                    step.rows.append(&mut added.rows);
+                    step.added.append(&mut added.added);
+                }
+                for index in 0..MOVED {
+                    let place = [f64::from(index), f64::from(turn), -8.0];
+                    step.placements
+                        .append(&mut rig.move_to(index, place).placements);
+                }
+                let (left, made) = rig.image_by_hand(0, core::slice::from_ref(&step));
+                if turn >= WARM {
+                    assert!(left, "the image is recorded whole");
+                    assert_eq!(carried(&rig), MOVED + ADDED);
+                    assert_eq!(made, 0, "unified {unified}, turn {turn}");
+                }
+                // The card plays an image that carries the same records.
+                rig.settle();
+            }
+            assert_eq!(passes(&rig, 0, PLAIN_LIGHT).len(), VIEWS);
+            assert_eq!(passes(&rig, 0, UPLOAD).len(), 1);
+        }
+    });
+}
+
+/// One object that moves among a hundred thousand sends one record of 64 bytes, and nothing else of
+/// the scene, whether the ring is read by the card or copied from. Fault to see failing: the block
+/// of the object sent again with its record.
+#[test]
+fn one_moved_instance_among_100k_sends_one_record() {
+    within_limit(|| {
+        const OBJECTS: u32 = 100_000;
+        const MOVED: u32 = 54_321;
+        for unified in [true, false] {
+            let mut rig = Rig::reference(Rules {
+                scene: RenderSceneSettings::default(),
+                unified: Some(unified),
+                ..Rules::default()
+            });
+            fill(&mut rig, OBJECTS);
+            open(&mut rig, 0, ViewKind::Main);
+            rig.settle();
+            let moved = rig.move_to(MOVED, [0.0, 3.0, -8.0]);
+            rig.head(0, &[moved]);
+            assert_eq!(carried(&rig), 1);
+            assert!(rig.passes(0).is_some_and(ran));
+            let sent = rig.shared().link.sent();
+            assert_eq!(sent, 64, "unified {unified}");
+        }
+    });
+}
+
+/// An output without a window has its passes before its stage, for the graph of that stage is made of
+/// them: the stage added, they stay. Fault to see failing: the output taken for another one, its
+/// passes given again.
+#[test]
+fn a_stage_added_after_the_passes_keeps_them() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let given = rig.given;
+        assert!(!rig.add_stage_late(0));
+        rig.serve();
+        assert_eq!((rig.work(0), rig.given), ((true, 1, 1), given));
+        assert!(rig.image(0, &[]).is_some_and(ran));
+    });
+}
+
+/// The room of the visible list is the setting when there is one, that of the scene otherwise, and
+/// each of them is declared to the graph. Fault to see failing: the setting read at the birth of the
+/// scene only.
+#[test]
+fn the_visible_capacity_follows_its_setting() {
+    within_limit(|| {
+        const ASKED: u32 = 2_048;
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let (ruled, given) = (rig.view_room().1, rig.given);
+        assert_ne!(ruled, ASKED);
+        rig.rules.visible_meshlets = Some(ASKED);
+        rig.settle();
+        assert_eq!((rig.view_room().1, rig.given), (ASKED, given + 1));
+        rig.rules.visible_meshlets = None;
+        rig.settle();
+        assert_eq!((rig.view_room().1, rig.given), (ruled, given + 2));
     });
 }

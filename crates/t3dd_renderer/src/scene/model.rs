@@ -120,6 +120,8 @@ pub struct SceneCounts {
     pub sources_kept: u64,
     /// Growths the budget refused.
     pub growths_refused: u64,
+    /// The changes applied: instances added, changed or removed.
+    pub changes: u64,
 }
 
 /// What a point of service did.
@@ -399,7 +401,10 @@ impl SceneModel {
         for delta in lane {
             match delta.kind() {
                 Some(DeltaKind::Header) if delta.is_complete() => self.open_complete(),
-                Some(DeltaKind::Remove) => self.mark_leaving(delta),
+                Some(DeltaKind::Remove) => {
+                    self.counts.changes = self.counts.changes.saturating_add(1);
+                    self.mark_leaving(delta);
+                }
                 _ => {}
             }
         }
@@ -409,6 +414,7 @@ impl SceneModel {
     pub fn take_rows(&mut self, lane: &[DrawDelta]) {
         for delta in lane {
             if matches!(delta.kind(), Some(DeltaKind::Add | DeltaKind::Changed)) {
+                self.counts.changes = self.counts.changes.saturating_add(1);
                 self.take_row(delta);
             }
         }

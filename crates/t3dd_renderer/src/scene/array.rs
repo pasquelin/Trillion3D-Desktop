@@ -345,23 +345,25 @@ impl CardArray {
     }
 
     /// Sends what waits, as much as the image holds: the rest leaves with the next one, and all of
-    /// it when the point of service holds the array at this instant.
+    /// it when the point of service holds the array at this instant. The bytes sent.
     ///
     /// # Errors
     ///
     /// What the tape refuses.
-    pub fn send(&self, recorder: &mut PassRecorder<'_>) -> Result<(), GpuError> {
+    pub fn send(&self, recorder: &mut PassRecorder<'_>) -> Result<u64, GpuError> {
         let Some(copy) = &self.copy else {
-            return Ok(());
+            return Ok(0);
         };
         let sent = copy.with(|copy| {
-            if copy.ranges.pending_bytes() == 0 {
-                return Ok(());
+            let waiting = copy.ranges.pending_bytes();
+            if waiting == 0 {
+                return Ok(0);
             }
             copy.flying = true;
-            recorder.send_ranges(&mut copy.ranges)
+            recorder.send_ranges(&mut copy.ranges)?;
+            Ok(waiting.saturating_sub(copy.ranges.pending_bytes()))
         });
-        sent.unwrap_or(Ok(()))
+        sent.unwrap_or(Ok(0))
     }
 
     /// The image that last sent it ended, `arrived` or lost. Lost, `content` writes again each

@@ -981,6 +981,7 @@ setting project.vcs.prepare
 setting project.vcs.program
 setting reflect.descriptions
 setting reflect.pattern.program_capacity
+setting render.cull.visible_capacity
 setting render.mesh.max_shape_triangles
 setting render.mesh.position_precision_m
 setting render.meshlet.cone_weight
@@ -993,8 +994,11 @@ setting render.plain_light.sun_color
 setting render.plain_light.sun_direction
 setting render.scene.block_slots
 setting render.scene.headroom_permille
+setting render.scene.retry_least_ms
+setting render.scene.retry_most_ms
 setting render.scene.upload_unit_slots
 setting render.scene.waiting_capacity
+setting render.stats.history_ms
 setting render.view.near_m
 setting render.views.max_per_image
 setting render_graph.alias.mode

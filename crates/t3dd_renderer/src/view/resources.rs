@@ -16,6 +16,14 @@ use super::sections::ViewShape;
 /// Fixed (format): the whole of the extent of an output, in thousandths.
 const WHOLE_OUTPUT: u32 = 1_000;
 
+/// Fixed (structure): the textures of a view, by name, each the size of its output: its visibility
+/// buffer, its depth, its colour.
+pub(crate) const VIEW_TEXTURES: [(NameKey, TextureFormat); 3] = [
+    (names::VISIBILITY, TextureFormat::R32Uint),
+    (names::DEPTH, TextureFormat::Depth32Float),
+    (names::COLOR, TextureFormat::Rgba16Float),
+];
+
 /// The resources of a view, declared before the first of its sections: every section finds them
 /// all, filled by the sections before it (§3.9).
 #[derive(Clone, Copy, Debug)]
@@ -57,7 +65,7 @@ pub fn declare_resources(
     culled: &CulledViews,
     shape: &ViewShape,
 ) -> Result<ViewResources, RenderGraphError> {
-    let mut texture = |name: NameKey, format: TextureFormat| {
+    let [visibility, depth, color] = VIEW_TEXTURES.map(|(name, format)| {
         set.texture(
             of_rank(name, shape.rank),
             &DeclaredTextureDesc {
@@ -71,10 +79,7 @@ pub fn declare_resources(
                 samples: 1,
             },
         )
-    };
-    let visibility = texture(names::VISIBILITY, TextureFormat::R32Uint);
-    let depth = texture(names::DEPTH, TextureFormat::Depth32Float);
-    let color = texture(names::COLOR, TextureFormat::Rgba16Float);
+    });
     set.export_texture(color, Use::Sampled(ReadStage::Fragment))?;
     Ok(ViewResources {
         scene: culled.scene,

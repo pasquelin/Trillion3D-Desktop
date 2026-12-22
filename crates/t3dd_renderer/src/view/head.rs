@@ -95,10 +95,7 @@ pub(crate) struct HeadView {
 impl HeadView {
     /// Writes its values for an image of an output of `output` pixels.
     fn write(&self, output: [u32; EXTENT_AXES], light: &PlainLight) {
-        let extent = match self.size {
-            ViewExtent::Output => output,
-            ViewExtent::Pixels(asked) => core::array::from_fn(|axis| asked[axis].min(output[axis])),
-        };
+        let extent = self.size.within(output);
         self.extent.write(extent);
         let camera = Camera {
             place: self.place,

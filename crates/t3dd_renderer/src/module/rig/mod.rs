@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, handle_at, name_key, until_within};
-use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos, RawHandle, TrackId};
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, handle_at, name_key, until_within};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock, NanoDuration, Nanos, RawHandle, TrackId};
 use t3dd_collections::{NameId, intern};
 use t3dd_ecs::EntityHandle;
 use t3dd_frame::publish::{TransformRecord, flags};
@@ -30,7 +30,7 @@ use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_module::{BackgroundTicket, JobTraits};
 use t3dd_platform::WindowId;
 use t3dd_present::OutputShared;
-use t3dd_render_graph::test_support::compiled_by_hand;
+use t3dd_render_graph::test_support::{compiled_by_hand, play_by_hand};
 use t3dd_render_graph::{
     CompilePoster, CompileWork, Footprint, FootprintSource, GraphSettings, ImageEnd, OrderMode,
     OutputDesc, OutputHooks, OutputImage, PassDecision, PlanSwitches, RenderGraphError,
@@ -44,12 +44,16 @@ use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
 use self::owner::Owner;
 use self::probe::{Probe, Seen};
-use super::output::{DrawnOutput, LeavingWorld, Making, OutputPlace, SLOTS_PER_IMAGE, scene_key};
+use super::output::{
+    DrawnOutput, LeavingWorld, Making, OutputPlace, SLOTS_PER_IMAGE, ShownBy, scene_key,
+};
 use super::scene::{Accounts, SceneMaking, WorldScene, array_names};
 use crate::component::RenderedMesh;
 use crate::pipelines::Pipelines;
 use crate::scene::delta::DeltaKind;
-use crate::scene::intake::{ImagesMade, IntakeSetup, SceneChannels, SceneIntake, SceneStep, ran};
+use crate::scene::intake::{
+    ImagesMade, IntakeOutput, IntakeSetup, SceneChannels, SceneIntake, SceneStep, ran,
+};
 use crate::scene::model::SceneCounts;
 use crate::scene::passes::ScenePipelines;
 use crate::scene::table::Place;
@@ -58,6 +62,7 @@ use crate::settings::{
     RenderViewSettings, build_params,
 };
 use crate::shaders::generated::{CullCounts, DrawDelta, PlainLight, ShadePush};
+use crate::state::{CountsBook, ViewCounts};
 use crate::view::camera::{CameraPlace, Projection};
 use crate::view::contribution::LeftOut;
 use crate::view::desc::{
@@ -72,7 +77,7 @@ use crate::view::table::ViewBoard;
 /// Fixed (test): no pause between two looks of a wait: the thread yields.
 pub(super) const NO_PAUSE: Duration = Duration::ZERO;
 /// Fixed (test): the images a form of the tests loses in a row before it is given up.
-const LOST_IMAGES: u32 = 8;
+pub(super) const LOST_IMAGES: u32 = 8;
 /// Fixed (test): the places of the queue of the contributions.
 const PLACES: usize = 16;
 /// Fixed (test): long enough that nothing of the graph leaves during a test, in nanoseconds.
@@ -166,7 +171,7 @@ pub(super) struct Rules {
     pub(super) scene: RenderSceneSettings,
     /// Whether the steps are read in the upload ring; that of the device when absent.
     pub(super) unified: Option<bool>,
-    /// The room of the list of the visible meshlets of a view, whatever the scene.
+    /// `render.cull.visible_capacity`.
     pub(super) visible_meshlets: Option<u32>,
 }
 
@@ -260,12 +265,17 @@ pub(super) struct Rig {
     pub(super) given: u32,
     /// Whether the test holds the card: no region opens again after an image, and none is awaited.
     pub(super) card_held: bool,
+    /// Whether the compilations of the graph rest: the test plays a long one.
+    pub(super) compilations_held: bool,
     /// The complete publications the scene asked.
     pub(super) republished: u32,
     /// The records of placement the last complete publication sent, and those it had no room for.
     pub(super) whole_sent: Option<(u32, u64)>,
     /// The last counts read of each view, by the number of their image.
     pub(super) counts: Vec<(ViewOutputId, u64, CullCounts)>,
+    /// The same counts as the module keeps them, and the overflows it says.
+    book: CountsBook,
+    pub(super) overflows_said: u32,
     /// What the light is.
     pub(super) light: PlainLight,
     pub(super) probe: Arc<Probe>,
@@ -413,8 +423,11 @@ impl Rig {
             given: 0,
             republished: 0,
             card_held: false,
+            compilations_held: false,
             whole_sent: None,
             counts: Vec::new(),
+            book: CountsBook::default(),
+            overflows_said: 0,
             light: plain_light(&RenderPlainLightSettings::default()),
             probe,
             republish: false,
@@ -577,12 +590,19 @@ impl Rig {
         let device = &self.device;
         self.leaving
             .retain_mut(|leaving| leaving.serve(device, &mut |_| {}));
-        let counts = &mut self.counts;
+        let (counts, book, said) = (&mut self.counts, &mut self.book, &mut self.overflows_said);
+        let when = (Nanos(self.now_ns), NanoDuration(NEVER_NS));
         for output in &mut self.outputs {
             let _ = output.drawn.read_counts(&self.device, &mut |read| {
                 for (view, held) in read.views.iter().zip(read.counts) {
                     counts.retain(|(seen, ..)| seen != view);
                     counts.push((*view, read.image, *held));
+                    let held = ViewCounts {
+                        view: *view,
+                        image: read.image,
+                        counts: *held,
+                    };
+                    *said += u32::from(book.note(held, when));
                 }
             });
         }
@@ -627,6 +647,7 @@ impl Rig {
                 )
                 .collect();
             let done = ImagesMade::done(images.into_iter());
+            scene.set_visible_capacity(self.rules.visible_meshlets);
             let served = scene.serve(&self.device, (done, Nanos(self.now_ns)), &mut |_| {});
             let did = served
                 .scene
@@ -643,9 +664,6 @@ impl Rig {
             if did.republish {
                 self.republish = true;
                 self.republished += 1;
-            }
-            if let Some(room) = self.rules.visible_meshlets {
-                scene.limit_visible(room);
             }
         }
     }
@@ -678,7 +696,9 @@ impl Rig {
         let _ = self
             .graphs
             .serve(&compiler, self.now_ns, &mut self.compilations);
-        while let Some((ticket, work)) = self.compilations.posted.pop_front() {
+        while !self.compilations_held
+            && let Some((ticket, work)) = self.compilations.posted.pop_front()
+        {
             let end = compiled_by_hand(work);
             let _ = self
                 .graphs
@@ -726,24 +746,31 @@ impl Rig {
                 .iter()
                 .find(|scene| scene.world == world)
                 .unwrap_or_else(|| panic!("the scene of a world shown"));
-            intake.head(&scene.shared, &[], |scene, lot, link| {
-                let open = scene.open(lot);
-                if open {
-                    for (number, step) in (first..).zip(steps) {
-                        let step = SceneStep {
-                            number,
-                            complete: step.complete,
-                            head: core::slice::from_ref(&step.head),
-                            rows: core::slice::from_ref(&step.rows),
-                            placements: core::slice::from_ref(&step.placements),
-                            added: core::slice::from_ref(&step.added),
-                        };
-                        scene.apply(lot, &step);
-                    }
-                }
-                scene.close(lot, link, open);
-            });
+            feed(&intake, scene, first, steps);
         }
+    }
+
+    /// One image of the output `rank`, given `steps`, on the thread of the test: whether it was
+    /// gathered, and the allocations its heads and its passes made. The card plays none of it: the
+    /// next image carries the same records.
+    pub(super) fn image_by_hand(&mut self, rank: usize, steps: &[Step]) -> (bool, u64) {
+        let first = self.step + 1;
+        self.step += t3dd_base::saturated_u64(steps.len());
+        let output = &self.outputs[rank].drawn;
+        let intakes = output.intakes(&self.owner.service);
+        let Some(image) = self.graphs.image(output.place.graph) else {
+            panic!("the passes of the image are ready");
+        };
+        let mut left = false;
+        let made = allocations_of!(|| {
+            for (world, intake) in &intakes {
+                if let Some(scene) = self.scenes.iter().find(|scene| scene.world == *world) {
+                    feed(intake, scene, first, steps);
+                }
+            }
+            left = play_by_hand(&image, &self.device);
+        });
+        (left, made)
     }
 
     /// What makes the consumer of the first world of the output `rank`, given the channels and the
@@ -927,6 +954,20 @@ impl Rig {
         (drawn.is_given(), drawn.worlds().count(), self.scenes.len())
     }
 
+    /// Whether the form of the output `rank` lost so many images in a row that it is given up.
+    pub(super) fn gives_up(&self, rank: usize) -> bool {
+        self.outputs[rank].drawn.place.outcome.gives_up()
+    }
+
+    /// The stage of the output `rank`, drawn before the conductor added it, is added now. Whether it
+    /// was taken for another output.
+    pub(super) fn add_stage_late(&mut self, rank: usize) -> bool {
+        let drawn = &mut self.outputs[rank].drawn;
+        let added = drawn.place.clone();
+        drawn.place.stage = None;
+        drawn.follow(added, &mut self.leaving)
+    }
+
     /// The forms compiled for the output `rank` since it opened.
     pub(super) fn compiled(&self, rank: usize) -> u64 {
         let id = self.outputs[rank].drawn.place.graph;
@@ -960,6 +1001,27 @@ impl Rig {
     }
 }
 
+/// Gives `scene` the steps of an image, numbered from `first`, by its head `intake`.
+fn feed(intake: &IntakeOutput, scene: &WorldScene, first: u64, steps: &[Step]) {
+    intake.head(&scene.shared, &[], |scene, lot, link| {
+        let open = scene.open(lot);
+        if open {
+            for (number, step) in (first..).zip(steps) {
+                let step = SceneStep {
+                    number,
+                    complete: step.complete,
+                    head: core::slice::from_ref(&step.head),
+                    rows: core::slice::from_ref(&step.rows),
+                    placements: core::slice::from_ref(&step.placements),
+                    added: core::slice::from_ref(&step.added),
+                };
+                scene.apply(lot, &step);
+            }
+        }
+        scene.close(lot, link, open);
+    });
+}
+
 /// An output of `extent` pixels, of rank `rank`, that no window shows.
 fn output(
     graphs: &mut RenderGraphs,
@@ -985,9 +1047,9 @@ fn output(
         .unwrap_or_else(|error| panic!("an output: {error}"));
     let window = WindowId::from_raw(handle_at(rank));
     let place = OutputPlace {
-        shared: Arc::new(OutputShared::new(window)),
+        shared: Some(Arc::new(OutputShared::new(window))),
         graph,
-        stage: owner::stage(rank),
+        stage: Some(owner::stage(rank)),
         extent: graphs
             .extent_handle(graph)
             .unwrap_or_else(|error| panic!("its extent: {error}")),
@@ -999,7 +1061,7 @@ fn output(
         .reserve_graph_slot()
         .unwrap_or_else(|error| panic!("a slot of a graph: {error}"));
     RigOutput {
-        drawn: DrawnOutput::new(window, place),
+        drawn: DrawnOutput::new(ShownBy::Window(window), place),
         slot,
         form: None,
     }

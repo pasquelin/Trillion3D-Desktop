@@ -30,7 +30,9 @@ use crate::scene::lent::Lent;
 use crate::scene::lot::{ImageLot, SceneLink};
 use crate::scene::meshes::MeshWork;
 use crate::scene::model::{SceneModel, SceneSetup, Served};
+use crate::scene::retry::RetryWaits;
 use crate::scene::step_records::StepRoom;
+use crate::settings::RenderSceneSettings;
 use crate::shaders::generated::DrawDelta;
 use crate::view::head::{HeadViews, WatchedCameras};
 
@@ -50,6 +52,28 @@ pub struct SceneChannels {
     pub added: PublishChannel<TransformRecord>,
 }
 
+/// The settings of a scene taken without making it again.
+#[derive(Clone, Copy, Debug)]
+pub struct SceneRules {
+    /// `render.scene.upload_unit_slots`.
+    upload_unit: u32,
+    /// `render.scene.headroom_permille`.
+    headroom_permille: u32,
+    /// When what was refused is asked again.
+    pub(crate) waits: RetryWaits,
+}
+
+impl SceneRules {
+    /// Those of `settings`.
+    pub fn of(settings: &RenderSceneSettings) -> Self {
+        Self {
+            upload_unit: settings.upload_unit_slots.max(1),
+            headroom_permille: settings.headroom_permille,
+            waits: RetryWaits::new(settings.retry_least_ms, settings.retry_most_ms),
+        }
+    }
+}
+
 /// One world shown on one device: the model the processor keeps, and the arrays of the card.
 #[derive(Debug)]
 pub struct DeviceScene {
@@ -59,10 +83,9 @@ pub struct DeviceScene {
     pub card: CardScene,
     /// The room of the records of an image.
     pub room: StepRoom,
-    /// `render.scene.upload_unit_slots`.
-    upload_unit: u32,
-    /// `render.scene.headroom_permille`.
-    headroom_permille: u32,
+    rules: SceneRules,
+    /// The changes the model had taken before the last image.
+    changes_before: u64,
     /// `render.scene.waiting_capacity`.
     waiting_capacity: u32,
     /// The last image that carried the scene.
@@ -136,13 +159,13 @@ fn left(end: ImageEnd) -> u64 {
 
 impl DeviceScene {
     /// A scene the card holds nothing of yet.
-    pub fn new(setup: SceneSetup, card: CardScene, upload_unit: u32) -> Self {
+    pub fn new(setup: SceneSetup, card: CardScene, rules: SceneRules) -> Self {
         Self {
             model: SceneModel::new(setup),
             card,
             room: StepRoom::default(),
-            upload_unit: upload_unit.max(1),
-            headroom_permille: setup.headroom_permille,
+            rules,
+            changes_before: 0,
             waiting_capacity: setup.waiting_capacity,
             maker: None,
             written: None,
@@ -169,16 +192,21 @@ impl DeviceScene {
 
     /// `render.scene.upload_unit_slots`.
     pub fn upload_unit(&self) -> u32 {
-        self.upload_unit
+        self.rules.upload_unit
     }
 
-    /// Takes new values of `render.scene.upload_unit_slots`, for the units of the next steps, and of
-    /// `render.scene.headroom_permille`, for the next growths.
-    pub fn set_rules(&mut self, upload_unit: u32, headroom_permille: u32) {
-        self.upload_unit = upload_unit.max(1);
-        self.headroom_permille = headroom_permille;
-        self.model.set_headroom(headroom_permille);
-        self.card.set_headroom(headroom_permille);
+    /// The changes the last image applied.
+    pub fn changes_of_the_image(&self) -> u64 {
+        let changes = self.model.counts().changes;
+        changes.saturating_sub(self.changes_before)
+    }
+
+    /// Takes new values of the settings: for the units of the next steps, the next growths, the next
+    /// refusals.
+    pub fn set_rules(&mut self, rules: &SceneRules) {
+        self.rules = *rules;
+        self.model.set_headroom(rules.headroom_permille);
+        self.card.set_rules(rules.headroom_permille, rules.waits);
     }
 
     /// Whether the image that carried `lot` left with everything.
@@ -297,6 +325,7 @@ impl DeviceScene {
             lot.move_into(spare);
         }
         lot.plan.begin_image();
+        self.changes_before = self.model.counts().changes;
         let named = self.card.current().map(|current| current.serial);
         let Some(named) = named.filter(|_| self.model.capacity() > 0) else {
             return false;
@@ -336,7 +365,7 @@ impl DeviceScene {
             let added: usize = step.added.iter().map(|lane| lane.len()).sum();
             self.placed_apart = t3dd_base::saturated_u64(placed.saturating_sub(added));
         }
-        lot.add_step(lanes.map(|lane| &**lane), self.upload_unit);
+        lot.add_step(lanes.map(|lane| &**lane), self.rules.upload_unit);
     }
 
     /// Closes the image: what the card must be told is written, and the passes know whether they
@@ -395,8 +424,8 @@ impl DeviceScene {
             .carried_from
             .map_or(done, |first| done.min(first.saturating_sub(1)));
         let model = &mut self.model;
-        self.card.take_ready(image, &mut |mesh, record| {
-            let taken = model.meshes_mut().built(mesh, Ok(record));
+        self.card.take_ready(image, &mut |mesh, there| {
+            let taken = model.meshes_mut().built(mesh, Ok(there));
             if taken {
                 served.ready.push(mesh);
             }
@@ -414,11 +443,11 @@ impl DeviceScene {
         }
         served.again |= card.serve(device, (done, now), model);
         served.model = model.serve(done, &mut |room| card.growth(room));
-        let least = self.upload_unit.max(model.room().slots);
+        let least = self.rules.upload_unit.max(model.room().slots);
         let refused = card.refused().is_some();
         let repair = self
             .room
-            .serve(least, self.headroom_permille, &mut |_| !refused);
+            .serve(least, self.rules.headroom_permille, &mut |_| !refused);
         served.over_budget = served.model.over_budget || repair.over_budget;
         self.region_bytes = device.upload_ring().region_bytes();
         served.republish = served.model.republish || repair.republish;
@@ -430,11 +459,13 @@ impl DeviceScene {
         if served.republish {
             self.room.forget_ring();
         } else {
-            served.republish = self.room.is_ring_repaired(self.region_bytes, whole, now);
+            served.republish =
+                self.room
+                    .is_ring_repaired(self.region_bytes, whole, (now, &self.rules.waits));
         }
         served.due = card.due().into_iter().chain(self.room.ring_due()).min();
         let records = self.room.records();
-        let units = records.div_ceil(self.upload_unit) + PARTIAL_UNITS;
+        let units = records.div_ceil(self.rules.upload_unit) + PARTIAL_UNITS;
         let moves = at(model.room().slots).saturating_add(at(self.waiting_capacity));
         // Made here, taken by the head of the next image: the passes of this one read the lot.
         let holds = |lot: &ImageLot| lot.holds(records, at(units), moves);
@@ -507,6 +538,8 @@ pub struct ImagesMade {
     missed: AtomicBool,
     /// The last image whose head reached it, as `left` says it; written before `missed`.
     reached: AtomicU64,
+    /// The contributions given to the graph of the output.
+    given: AtomicU64,
 }
 
 impl ImagesMade {
@@ -544,6 +577,17 @@ impl ImagesMade {
     /// of service, before the passes are given.
     pub fn begin_reading(&self) {
         self.read.store(true, Ordering::Release);
+    }
+
+    /// The contributions given to the graph of the output so far: the passes of one know by it
+    /// whether another follows.
+    pub(crate) fn given(&self) -> u64 {
+        self.given.load(Ordering::Relaxed)
+    }
+
+    /// A contribution was given to the graph of the output. At a point of service.
+    pub(crate) fn note_given(&self) {
+        self.given.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The last image the card is done with, when one after it is not.
