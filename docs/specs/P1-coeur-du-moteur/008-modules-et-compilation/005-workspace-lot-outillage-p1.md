@@ -390,6 +390,11 @@ d'un essai.
   `the_end_of_a_tree_reaches_a_program_whose_parent_ended`, `a_tree_taken_back_gets_no_signal`,
   `a_launcher_stopped_by_a_signal_ends_its_tree`,
   `a_launcher_frozen_freezes_its_tree_and_resumed_resumes_it`. Chacun tombe sans sa correction.
+  L'horloge de la limite d'un essai est donnée au build. `a_build_past_its_limit_is_stopped_with_what_it_started`
+  et `a_trial_past_its_longest_time_is_stopped_and_gives_no_figure` la font passer eux-mêmes, quand
+  le programme a dit ce que l'essai regarde. La vitesse de la machine n'y change rien : la limite
+  qui double de 2 à 32 s n'existe plus (issue 121). `the_limit_passes_only_while_the_build_runs`
+  prouve l'horloge de la machine.
 
 **Tests.** Les tests de `bench-runner` passent dans le workspace ; une série d'essai de bout
 en bout sur un workspace d'essai, avec un faux `cargo` qui enregistre ce qu'il reçoit
