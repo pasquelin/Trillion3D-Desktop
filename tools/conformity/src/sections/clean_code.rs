@@ -22,7 +22,9 @@
 use std::collections::BTreeSet;
 
 use super::{CRATES, DOCS, Found, beside, in_bench_results, in_crate, is_manifest};
-use crate::layout::{LINE_COMMENT, MARKDOWN_EXTENSION, RUST_EXTENSION, RUST_FILE_SUFFIX};
+use crate::layout::{
+    LINE_COMMENT, MARKDOWN_EXTENSION, RUST_EXTENSION, RUST_FILE_SUFFIX, has_extension,
+};
 use crate::repository::{File, Repository};
 use crate::rust_source::{self, Brought, Unreadable, Way};
 use crate::text::{is_blank_or_comment, numbered_lines};
@@ -331,17 +333,17 @@ fn places_of(path: &str, brought: &Brought) -> Vec<Option<String>> {
 }
 
 /// The files of Markdown under `docs/` that `text` names by their path from the root: a path runs
-/// over letters, digits, `.`, `_`, `-` and `/`, and ends at its last extension of Markdown, so
-/// that the end of a sentence is no part of it. The path of a folder, or the end of a longer
-/// path, is none.
+/// over letters, digits, `.`, `_`, `-` and `/`, without the `.` that ends a sentence. The path of
+/// a folder, or the end of a longer path, is none.
 fn documents_named(text: &str) -> impl Iterator<Item = &str> {
     let in_path = |character: char| character.is_alphanumeric() || "._-/".contains(character);
     text.split(move |character: char| !in_path(character))
-        .filter_map(|word| {
-            let word = word.trim_end_matches('.');
-            let (stem, extension) = word.rsplit_once('.')?;
-            let in_docs = stem.strip_prefix(DOCS)?.starts_with('/');
-            (in_docs && extension == MARKDOWN_EXTENSION).then_some(word)
+        .map(|word| word.trim_end_matches('.'))
+        .filter(|word| {
+            has_extension(word, MARKDOWN_EXTENSION)
+                && word
+                    .strip_prefix(DOCS)
+                    .is_some_and(|rest| rest.starts_with('/'))
         })
 }
 

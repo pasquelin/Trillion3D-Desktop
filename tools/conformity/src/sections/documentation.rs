@@ -5,7 +5,7 @@
 //! lists, no local path of a machine: those live in `.ue-ref/`, never in the repository.
 
 use super::{DOCS, Found, beside};
-use crate::layout::{MARKDOWN_EXTENSION, SPECS_FOLDER, spec_doc};
+use crate::layout::spec_doc;
 use crate::repository::{File, Repository};
 use crate::text::{fence_language, is_fence, is_word_byte, numbered_lines};
 use crate::vocabulary_patterns::{
@@ -69,7 +69,6 @@ pub fn file(
     let in_docs = file.under(DOCS);
     let doc = spec_doc(&file.path);
     let in_specs = doc.is_some_and(|doc| doc.is_spec_text());
-    let links_checked = file.under(SPECS_FOLDER) && file.extension() == Some(MARKDOWN_EXTENSION);
     let identifiers_warned = in_specs || doc.is_some_and(|doc| doc.is_design_text());
     let Some(text) = text else {
         return;
@@ -95,7 +94,7 @@ pub fn file(
                     .to_owned(),
             );
         }
-        if links_checked && !in_block {
+        if doc.is_some() && !in_block {
             for target in relative_links(line) {
                 if !beside(&file.path, target).is_some_and(|path| repository.holds(&path)) {
                     found.error(
@@ -128,7 +127,7 @@ pub fn file(
 fn relative_links(line: &str) -> impl Iterator<Item = &str> {
     line.match_indices(LINK_TARGET).filter_map(|(at, _)| {
         let (before, after) = line.split_at_checked(at)?;
-        let in_code_span = before.matches('`').fold(false, |inside, _| !inside);
+        let in_code_span = before.matches('`').count() % 2 == 1;
         if in_code_span {
             return None;
         }
