@@ -62,8 +62,12 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: "off"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      # Windows leaves the steps that read the text of the repository, the same on every system, to
+      # Linux, as ci.yml does; `hardcoded` never ends there (issue #146).
       - name: Check of the lot
-        run: tools/check.sh --lot --base "$(git merge-base origin/develop HEAD)"
+        run: >-
+          tools/check.sh --lot --base "$(git merge-base origin/develop HEAD)"
+          ${{ runner.os == 'Windows' && 'clippy clippy-all-features test test-all-features settings-no-default profiling-full command-parity math-api bridge-alloc' || '' }}
         env:
           # See ci.yml: the virtual machines may hide the time-stamp counter of the processor.
           TRACY_NO_INVARIANT_CHECK: "1"

@@ -539,6 +539,8 @@ demande D5.
 **Le contrôle d'un lot qui corrige Windows** (précision du 2026-12-22, issue #134). GitHub contrôle
 une branche `lot/windows-…` sous Windows et Linux, sans macOS, dont la file est longue. Sa branche de
 faute, `lot/windows-…-faute`, est contrôlée sous Windows seul : c'est là que l'essai doit échouer.
+Sous Windows, les étapes `fmt`, `conformity`, `hardcoded` et `sealed-draw` ne tournent pas. Les trois
+premières lisent des textes et tournent sous Linux ; la dernière demande Metal.
 
 **Les renvois vers un fichier absent** (précision du 2026-12-22, issues #41, #76, #102 et #107).
 Un renvoi mort ne dit plus où lire la raison. Le contrôle le refuse à trois endroits. Il

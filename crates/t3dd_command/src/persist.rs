@@ -5290,8 +5290,9 @@ mod tests {
     /// On a volume whose final paths the system does not tell (some RAM disks, virtual disks and
     /// network shares under Windows), a path is still resolved as the system resolves it
     /// elsewhere, a file of the project lies within it, and a link out of it is still seen; a file
-    /// that is not there keeps the refusal of the system. Fault (issue #54): every write of a
-    /// project on such a volume was refused.
+    /// that is not there keeps the refusal of the system. Fault (issue #54): on such a volume every
+    /// write of a project was refused or, where the system says that the path is not found, left the
+    /// project by a link.
     #[cfg(any(unix, windows))]
     #[test]
     fn a_volume_that_tells_no_final_path_keeps_its_projects_written() -> Outcome {
