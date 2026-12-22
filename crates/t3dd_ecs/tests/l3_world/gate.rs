@@ -5,9 +5,9 @@
 
 use std::fs;
 use std::path::Path;
-use t3dd_base::test_support::Outcome;
-
-use t3dd_base::test_support::{is_comment_line, rust_files, without_line_comment};
+use t3dd_base::test_support::{
+    Outcome, TEST_MODULE_START, is_comment_line, rust_files, without_items, without_line_comment,
+};
 
 /// The one public type of `src/storage`.
 const PUBLIC_STORAGE_TYPE: &str = "BlockIndex";
@@ -15,27 +15,14 @@ const PUBLIC_STORAGE_TYPE: &str = "BlockIndex";
 /// The kinds of items a declaration starts with.
 const ITEM_KINDS: [&str; 6] = ["struct", "enum", "trait", "type", "fn", "union"];
 
-/// The lines of code of a file: its module of tests (`#[cfg(test)]` then `mod tests`) and its
-/// comments left out.
-fn code_lines(text: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut all = text.lines().peekable();
-    while let Some(line) = all.next() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("#[cfg(test)]")
-            && all
-                .peek()
-                .is_some_and(|next| next.trim_start().starts_with("mod tests"))
-        {
-            break;
-        }
-        if is_comment_line(line) {
-            continue;
-        }
+/// The lines of code of a file: its modules of tests and its comments left out.
+fn code_lines(text: &str) -> Vec<String> {
+    without_items(text, &[TEST_MODULE_START])
+        .lines()
+        .filter(|line| !is_comment_line(line))
         // A comment at the end of a line is left out too, never a `//` inside a string.
-        lines.push(without_line_comment(line));
-    }
-    lines
+        .map(|line| without_line_comment(line).to_owned())
+        .collect()
 }
 
 /// The words of a piece of code.
@@ -45,7 +32,7 @@ fn words(code: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The names of the types declared in a file.
-fn declared_types(lines: &[&str], out: &mut Vec<String>) {
+fn declared_types(lines: &[String], out: &mut Vec<String>) {
     for line in lines {
         let mut tokens = words(line).peekable();
         while let Some(token) = tokens.next() {
@@ -79,7 +66,7 @@ fn public_at(code: &[char], at: usize) -> bool {
 /// the `=` of a `const` or a `static` (an expression: `<<`, `>>`, `<=`, `>=`); a string
 /// is read whole. A `pub trait` and a `pub enum` are read with their body: the signatures of a
 /// trait, the data of the variants.
-fn public_signatures(lines: &[&str]) -> Vec<String> {
+fn public_signatures(lines: &[String]) -> Vec<String> {
     let code: Vec<char> = lines.join("\n").chars().collect();
     let mut signatures = Vec::new();
     let mut at = 0;

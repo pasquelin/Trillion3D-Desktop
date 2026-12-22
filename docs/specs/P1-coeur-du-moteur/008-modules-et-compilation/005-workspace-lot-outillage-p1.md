@@ -1079,3 +1079,21 @@ ceux qui étaient en cours à la validation, `prep-pistes` et `prep-commandes-re
 2026-11-19 (`002c127`, `cd6f691`) ; un banc préparatoire écrit après LT2 prend `bench-runner` comme
 membre du workspace et demande à LT ce qu'il lui faut (§14, §15.5).
 
+
+**Les lecteurs d'une source Rust** (précision du 2026-12-22, issue #81). Chaque façon de lire une
+source a une seule écriture :
+
+| Lecture | Son écriture | Qui s'en sert |
+|---|---|---|
+| en arbre (`syn`) | `with_rust_text` et `with_rust_file`, dans `xtask` | `hardcoded`, `math_api`, les réglages de compilation, le graphe des crates |
+| en jetons (`proc-macro2`) | `with_tokens`, dans `conformity-check` | `conformity`, l'emploi des maths dans `xtask` |
+| signe par signe, pour les essais | `comment_end` et `literal_at`, dans `t3dd_base::test_support` | les essais qui lisent des sources : `xtask`, `t3dd_editor`, `t3dd_ecs`, `t3dd_frame` |
+
+- `hardcoded` et `math_api` ne prennent pas le lecteur des essais. Elles ont besoin des positions, de
+  la documentation et des attributs, que ce lecteur retire.
+- `rust_text::Strings`, dans `xtask`, suit les chaînes d'un attribut. L'outil livré s'en sert, et une
+  aide d'essai n'entre pas dans un outil livré.
+
+**Un saut dans l'étape `bridge-alloc`** (précision du 2026-12-22, issue #142). L'étape lit la raison
+depuis le premier `skipped:` de la ligne jusqu'à sa fin. Seule la raison « aucune carte au
+plancher » passe.

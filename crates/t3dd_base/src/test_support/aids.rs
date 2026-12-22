@@ -2,6 +2,7 @@
 //! but the bound of a wait, which it holds itself (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 7).
 
 use core::fmt::Debug;
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 
@@ -486,48 +487,106 @@ pub fn is_comment_line(line: &str) -> bool {
 /// a string, never at one written inside a string (`"…"`, raw `r"…"` or `r#"…"#`) or a
 /// character (`'"'`). A string still open at the end of the line keeps the whole line.
 pub fn without_line_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
     let mut at = 0;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'"' => match string_end(bytes, at + 1) {
-                Some(end) => at = end,
-                None => return line,
-            },
-            b'\'' => at = character_end(line, at),
-            b'r' if starts_token(bytes, at) => match raw_string_end(bytes, at) {
-                Some(Some(end)) => at = end,
-                Some(None) => return line,
-                None => at += 1,
-            },
-            _ if bytes[at..].starts_with(LINE_COMMENT.as_bytes()) => {
-                return line.get(..at).unwrap_or(line);
-            }
-            _ => at += 1,
+    while at < line.len() {
+        if line.as_bytes()[at..].starts_with(LINE_COMMENT.as_bytes()) {
+            return line.get(..at).unwrap_or(line);
         }
+        at = literal_at(line, at).map_or(at + 1, |literal| literal.end);
     }
     line
 }
 
-/// The position after the `"` that closes the string whose text starts at `from`, an
-/// escaped `\"` aside; `None` when the line ends inside it.
-fn string_end(bytes: &[u8], from: usize) -> Option<usize> {
+/// Fixed (format, the language): what opens and closes a comment inside a line, or over several.
+const BLOCK_COMMENT: (&str, &str) = ("/*", "*/");
+
+/// The byte where the comment that starts at the byte `at` of the source `source` ends: the end
+/// of its line for `//`, the line feed left; past its last sign for `/*`, those it holds passed
+/// over; the end of the source when it is not closed. `None` when no comment starts there; the
+/// caller passes over the literals ([`literal_at`]), in which none does.
+pub fn comment_end(source: &str, at: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let (opening, closing) = (BLOCK_COMMENT.0.as_bytes(), BLOCK_COMMENT.1.as_bytes());
+    let from = bytes.get(at..)?;
+    if from.starts_with(LINE_COMMENT.as_bytes()) {
+        let line = from.iter().position(|sign| *sign == b'\n');
+        return Some(line.map_or(bytes.len(), |length| at + length));
+    }
+    if !from.starts_with(opening) {
+        return None;
+    }
+    let mut depth = 0_usize;
+    let mut end = at;
+    while let Some(rest) = bytes.get(end..).filter(|rest| !rest.is_empty()) {
+        if rest.starts_with(opening) {
+            depth += 1;
+            end += opening.len();
+        } else if rest.starts_with(closing) {
+            depth -= 1;
+            end += closing.len();
+            if depth == 0 {
+                return Some(end);
+            }
+        } else {
+            end += 1;
+        }
+    }
+    Some(bytes.len())
+}
+
+/// A text or a character written in a source of Rust ([`literal_at`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Literal {
+    /// Where the content of a text lies, between its quotes, as written (escapes kept); `None`
+    /// for a character.
+    pub text: Option<Range<usize>>,
+    /// The byte just past it; the end of the source when it is not closed.
+    pub end: usize,
+}
+
+/// The literal that starts at the byte `at` of the source `source`: a text (`"…"`), a raw text
+/// (`r"…"`, `r#"…"#`, from its `r`), a character (`'"'`, `'\u{…}'`), or the lone quote of a
+/// lifetime, passed over as one. `None` when none starts there. The one reading of the literals of
+/// a source, read sign by sign.
+pub fn literal_at(source: &str, at: usize) -> Option<Literal> {
+    let bytes = source.as_bytes();
+    match bytes.get(at)? {
+        b'"' => Some(text_from(bytes, at + 1)),
+        b'\'' => Some(Literal {
+            text: None,
+            end: character_end(source, at),
+        }),
+        b'r' if starts_token(bytes, at) => raw_text_at(bytes, at),
+        _ => None,
+    }
+}
+
+/// The text whose content starts at `from`, to the `"` that closes it, an escaped `\"` aside.
+fn text_from(bytes: &[u8], from: usize) -> Literal {
     let mut at = from;
-    while at < bytes.len() {
-        match bytes[at] {
+    while let Some(&one) = bytes.get(at) {
+        match one {
             b'\\' => at += 2,
-            b'"' => return Some(at + 1),
+            b'"' => {
+                return Literal {
+                    text: Some(from..at),
+                    end: at + 1,
+                };
+            }
             _ => at += 1,
         }
     }
-    None
+    Literal {
+        text: Some(from..bytes.len()),
+        end: bytes.len(),
+    }
 }
 
 /// The position after the character literal opened by the `'` at `quote` (`'x'`,
 /// `'\''`, `'\u{…}'`); just after the `'` when it opens a lifetime or a label.
-fn character_end(line: &str, quote: usize) -> usize {
+fn character_end(source: &str, quote: usize) -> usize {
     let body = quote + 1;
-    let rest = line.get(body..).unwrap_or_default();
+    let rest = source.get(body..).unwrap_or_default();
     let close = if let Some(escape) = rest.strip_prefix('\\') {
         escape
             .get(1..)
@@ -553,107 +612,102 @@ fn starts_token(bytes: &[u8], at: usize) -> bool {
     }
 }
 
-/// The end of the raw string opened by the `r` at `at`: `None` when no raw string
-/// opens there, `Some(None)` when the line ends inside it, `Some(Some(position))` after
-/// its closing `"` and hashes.
-fn raw_string_end(bytes: &[u8], at: usize) -> Option<Option<usize>> {
+/// The raw text opened by the `r` at `at`, to the `"` its hashes follow; `None` when none opens
+/// there.
+fn raw_text_at(bytes: &[u8], at: usize) -> Option<Literal> {
     let hashes = bytes[at + 1..].iter().take_while(|&&b| b == b'#').count();
     let open = at + 1 + hashes;
     if bytes.get(open) != Some(&b'"') {
         return None;
     }
-    let mut search = open + 1;
-    Some(loop {
-        let Some(offset) = bytes[search..].iter().position(|&b| b == b'"') else {
-            break None;
-        };
-        let quote = search + offset;
-        let end = quote + 1 + hashes;
-        if bytes
-            .get(quote + 1..end)
-            .is_some_and(|tail| tail.iter().all(|&b| b == b'#'))
-        {
-            break Some(end);
-        }
-        search = quote + 1;
+    let from = open + 1;
+    let closes = |quote: &usize| {
+        bytes[*quote] == b'"'
+            && bytes
+                .get(quote + 1..quote + 1 + hashes)
+                .is_some_and(|tail| tail.iter().all(|&b| b == b'#'))
+    };
+    let (to, end) = (from..bytes.len())
+        .find(closes)
+        .map_or((bytes.len(), bytes.len()), |quote| {
+            (quote, quote + 1 + hashes)
+        });
+    Some(Literal {
+        text: Some(from..to),
+        end,
     })
+}
+
+/// The Rust source `source` without its comments, each block a space, a line's line feed kept:
+/// what a comment holds (a parenthesis left open, a `;`) is no code. Every literal is kept whole,
+/// whatever it holds.
+pub fn without_comments(source: &str) -> String {
+    let mut kept = String::with_capacity(source.len());
+    let mut at = 0;
+    // Where what is kept and not copied yet starts.
+    let mut from = 0;
+    while at < source.len() {
+        if let Some(end) = comment_end(source, at) {
+            kept.push_str(&source[from..at]);
+            if source[at..].starts_with(BLOCK_COMMENT.0) {
+                kept.push(' ');
+            }
+            at = end;
+            from = end;
+        } else {
+            at = literal_at(source, at).map_or(at + 1, |literal| literal.end);
+        }
+    }
+    kept.push_str(&source[from..]);
+    kept
 }
 
 /// Fixed (format, the language): what opens a module of tests, as the guards that read a source
 /// look for it.
-const TEST_MODULE_START: &str = "#[cfg(test)]\nmod ";
+pub const TEST_MODULE_START: &str = "#[cfg(test)]\nmod ";
+
+/// The Rust source `source` without the items one of `heads` opens ([`TEST_MODULE_START`]: its
+/// modules of tests), wherever they lie, the code after them kept.
+pub fn without_items(source: &str, heads: &[&str]) -> String {
+    let mut kept = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(at) = heads.iter().filter_map(|head| rest.find(head)).min() {
+        kept.push_str(&rest[..at]);
+        rest = &rest[at..];
+        rest = &rest[item_end(rest)..];
+    }
+    kept.push_str(rest);
+    kept
+}
 
 /// The code of the Rust source `source` as the guards that read sources compare it: without its
-/// lines of comments ([`is_comment_line`]) and its modules of tests (wherever they lie, the code
-/// after them read too), without spaces, so that a call cut over several lines reads whole. The
-/// one writing of that reading, for the guards of the editor and of the tooling.
+/// lines of comments ([`is_comment_line`]) and its modules of tests ([`without_items`]), without
+/// spaces, so that a call cut over several lines reads whole. The one writing of that reading, for
+/// the guards of the editor and of the tooling.
 pub fn bare_code(source: &str) -> String {
-    let mut body = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(at) = rest.find(TEST_MODULE_START) {
-        body.push_str(&rest[..at]);
-        rest = &rest[at..];
-        rest = &rest[module_end(rest)..];
-    }
-    body.push_str(rest);
-    body.lines()
+    without_items(source, &[TEST_MODULE_START])
+        .lines()
         .filter(|line| !is_comment_line(line))
         .flat_map(|line| line.chars().filter(|one| !one.is_whitespace()))
         .collect()
 }
 
-/// The byte just past the module that starts `module`: past its semicolon (a module in a file of
-/// its own), or past the brace that closes its first (the braces of its comments, its texts, its
-/// raw texts and its characters in quotes not counted); its end when it is never closed. What
-/// [`bare_code`] passes over, and the guards that leave the modules of tests out of a source.
-pub fn module_end(module: &str) -> usize {
+/// The byte just past the item that starts `item`: past its semicolon (a module in a file of its
+/// own), or past the brace that closes its first (the braces of its comments and its literals not
+/// counted); its end when it is never closed.
+fn item_end(item: &str) -> usize {
     // Every sign looked for is ASCII, which no byte of another character is: read by bytes.
-    let bytes = module.as_bytes();
+    let bytes = item.as_bytes();
     let mut depth = 0_usize;
     let mut at = 0;
     while let Some(&one) = bytes.get(at) {
+        let passed = comment_end(item, at).or_else(|| literal_at(item, at).map(|found| found.end));
+        if let Some(end) = passed {
+            at = end;
+            continue;
+        }
         at += 1;
         match one {
-            // A comment is not code: passed to the end of its line.
-            b'/' if bytes.get(at) == Some(&b'/') => {
-                at = bytes[at..]
-                    .iter()
-                    .position(|sign| *sign == b'\n')
-                    .map_or(bytes.len(), |end| at + end);
-            }
-            // A raw text (`r"…"`, `r#"…"#`) is not code: passed to its quote and as many `#`;
-            // nothing passed when none opens there or it is never closed.
-            b'r' => {
-                if let Some(Some(end)) = raw_string_end(bytes, at - 1) {
-                    at = end;
-                }
-            }
-            // A text is not code: passed to its closing quote, each sign escaped passed over.
-            b'"' => {
-                while let Some(&inner) = bytes.get(at) {
-                    at += if inner == b'\\' { 2 } else { 1 };
-                    if inner == b'"' {
-                        break;
-                    }
-                }
-            }
-            // A character in quotes (`'{'`, `'"'`, `'\''`) is not code: passed whole. A quote
-            // that opens none (a lifetime) is passed alone.
-            b'\'' => {
-                let after = &module[at..];
-                at += match after.as_bytes() {
-                    // Past the sign escaped, to the quote that closes it.
-                    [b'\\', _, rest @ ..] => rest
-                        .iter()
-                        .position(|sign| *sign == b'\'')
-                        .map_or(0, |end| end + 3),
-                    _ => after
-                        .chars()
-                        .next()
-                        .filter(|first| after[first.len_utf8()..].starts_with('\''))
-                        .map_or(0, |first| first.len_utf8() + 1),
-                };
-            }
             b';' if depth == 0 => return at,
             b'{' => depth += 1,
             b'}' => {
@@ -665,12 +719,14 @@ pub fn module_end(module: &str) -> usize {
             _ => {}
         }
     }
-    module.len()
+    item.len()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{bare_code, is_comment_line, without_line_comment};
+    use super::{
+        bare_code, comment_end, is_comment_line, literal_at, without_comments, without_line_comment,
+    };
 
     /// The code after a module of tests in the middle of a file is read; the module, its
     /// braces and quotes passed over, is not; nor is a comment; the spaces go.
@@ -682,6 +738,50 @@ mod tests {
                       fn c() {\n    // a comment\n    seen(1, 2);\n}\n\
                       #[cfg(test)]\nmod more;\nfn d() { also(); }";
         assert_eq!(bare_code(source), "fna(){}fnc(){seen(1,2);}fnd(){also();}");
+    }
+
+    /// Every comment goes, nested or not, and no literal does, whatever it holds.
+    #[test]
+    fn a_source_loses_its_comments_and_nothing_else() {
+        for (text, kept) in [
+            ("a // b\nc", "a \nc"),
+            ("a /* b /* c */ d */ e", "a   e"),
+            ("a /* b", "a  "),
+            ("\"// not\" // one", "\"// not\" "),
+            ("r#\"a\" // \"# // b", "r#\"a\" // \"# "),
+            ("br#\"a\" // \"# // b", "br#\"a\" // \"# "),
+            ("'\"' // a", "'\"' "),
+            ("'\\'' // a", "'\\'' "),
+            ("&'a str // b", "&'a str "),
+            ("for\"/*\" /* a", "for\"/*\"  "),
+            ("é // à\né", "é \né"),
+        ] {
+            assert_eq!(without_comments(text), kept, "{text}");
+        }
+    }
+
+    /// A literal is read from its first sign to past its last, the content of a text apart; one
+    /// never closed goes to the end of the source, and a comment too.
+    #[test]
+    fn a_literal_and_a_comment_are_read_to_their_end() {
+        for (source, content, end) in [
+            (r#""a\"b" c"#, Some(r#"a\"b"#), 6),
+            (r###"r#"a"b"# c"###, Some(r#"a"b"#), 8),
+            ("\"open", Some("open"), 5),
+            ("r#\"open\"", Some("open\""), 8),
+            ("'\\u{2318}' c", None, 10),
+            ("'⌘' c", None, 5),
+            ("'a str", None, 1),
+        ] {
+            let read = literal_at(source, 0);
+            assert!(read.is_some_and(|literal| literal.end == end
+                && literal.text.and_then(|text| source.get(text)) == content));
+        }
+        assert_eq!(literal_at("r#type", 0), None);
+        assert_eq!(literal_at("bar\"\"", 2), None);
+        assert_eq!(comment_end("// a\nb", 0), Some(4));
+        assert_eq!(comment_end("/* a", 0), Some(4));
+        assert_eq!(comment_end("a / b", 2), None);
     }
 
     /// The counter sees an allocation: a count of zero in a test of allocations means something.
