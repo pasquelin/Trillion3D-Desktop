@@ -172,6 +172,7 @@ mod view_tools;
 #[cfg(target_os = "macos")]
 mod world_swap;
 
+#[cfg(target_os = "macos")]
 use std::ffi::OsString;
 use std::process::ExitCode;
 
@@ -179,7 +180,8 @@ use std::process::ExitCode;
 /// the editor (`editor.*`), of which the command line is one source (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/011-editeur-surface-de-commande.md §9).
 #[derive(Debug, Clone, Default)]
 pub struct EditorOptions {
-    /// The arguments, the name of the program left out.
+    /// The arguments, the name of the program left out. Kept only where a window reads them.
+    #[cfg(target_os = "macos")]
     arguments: Vec<OsString>,
 }
 
@@ -187,6 +189,7 @@ impl EditorOptions {
     /// The options of the command line the program was started with.
     pub fn from_command_line() -> EditorOptions {
         EditorOptions {
+            #[cfg(target_os = "macos")]
             arguments: std::env::args_os().skip(1).collect(),
         }
     }
@@ -201,8 +204,7 @@ pub fn run_windowed(options: EditorOptions) -> ExitCode {
 /// Elsewhere than on macOS the editor has no display yet (its presentation goes through the bridge
 /// to Metal, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.16): it says so, and stops.
 #[cfg(not(target_os = "macos"))]
-pub fn run_windowed(options: EditorOptions) -> ExitCode {
-    let EditorOptions { arguments: _ } = options;
+pub fn run_windowed(_options: EditorOptions) -> ExitCode {
     eprintln!(
         "t3dd-editor: no display yet on this system: the editor presents its images through the \
          bridge to Metal, on macOS alone, until the presentation of the engine serves it here"

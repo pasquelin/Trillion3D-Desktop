@@ -226,6 +226,9 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   Ailleurs, il répond oui : sous Windows, un verrou ouvert ainsi ne peut pas être supprimé. Un
   chemin qui ne nomme rien répond non ; une autre erreur du système revient à l'appelant. La
   création d'un projet et le verrou du dossier d'images de l'éditeur l'emploient.
+  Sur le web, le module `lock_file` et ses fonctions sont absents (précision du lot
+  `issues-controle-github`, issue #116). Une page n'a pas de fichier : elle passe par le stockage
+  des commandes, dont l'écriture sur fichier est absente du web elle aussi.
 
   **Le disque sans verrou** (précision du lot `issues-fichiers-editeur`, issue #63). Le module
   `lock_file` dit aussi, une seule fois pour toute crate qui verrouille un fichier, si un verrou

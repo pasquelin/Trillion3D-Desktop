@@ -197,10 +197,6 @@ pub static MODULE: ShaderModule = ShaderModule;
 #[derive(Debug)]
 pub struct ShaderModule;
 
-/// The shared structures compiled in the game: none yet. The generated declarations of the
-/// structures (`shader-build-L1`) fill this list; until then every layout of a package is taken.
-static COMPILED_LAYOUTS: &[(&str, t3dd_collections::ContentHash)] = &[];
-
 impl ModuleDefinition for ShaderModule {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
@@ -238,13 +234,7 @@ impl ModuleDefinition for ShaderModule {
         let unforeseen = UnforeseenQueue::new(slots);
         let config = settings.config(rules);
         let table = VariantTableBuilder::new().build(config.fallback, config.capture, &unforeseen);
-        let mut system = ShaderSystem::new(
-            config,
-            COMPILED_LAYOUTS,
-            account,
-            unforeseen,
-            context.clock(),
-        );
+        let mut system = ShaderSystem::new(config, account, unforeseen, context.clock());
         let service = context.opener().service_requester();
         let wake = service.clone();
         system.wake_with(Box::new(move || wake.request()));
@@ -715,7 +705,6 @@ impl Running {
     /// Posts the next reading asked, if none is in flight: a reading that cannot be posted is a
     /// package refused, and the next one is tried.
     fn post_reading(&mut self, state: &mut ShaderState) {
-        let layouts = state.system.layouts();
         let max_bytes = state.settings.package.max_bytes;
         let part_bytes =
             usize::try_from(state.settings.package.parallel_hash_bytes).unwrap_or(usize::MAX);
@@ -726,7 +715,7 @@ impl Running {
             let work = ReadWork {
                 path: asked.path,
                 reading: asked.reading,
-                layouts,
+                layouts: state.system.layouts().into(),
                 max_bytes,
                 part_bytes,
                 given: None,
@@ -786,7 +775,7 @@ impl Running {
         let work = ReadWork {
             path,
             reading: self.reading,
-            layouts: state.system.layouts(),
+            layouts: state.system.layouts().into(),
             max_bytes: state.settings.package.max_bytes,
             part_bytes: usize::try_from(state.settings.package.parallel_hash_bytes)
                 .unwrap_or(usize::MAX),
@@ -1207,7 +1196,8 @@ pub(crate) struct ReadWork {
     path: PathBuf,
     /// What it reads.
     reading: Reading,
-    layouts: &'static [(&'static str, t3dd_collections::ContentHash)],
+    /// The shared structures compiled in the game, as the recipes declared read them.
+    layouts: Box<[(&'static str, t3dd_collections::ContentHash)]>,
     /// The most bytes of a file read (`shader.package.max_bytes`).
     max_bytes: u64,
     /// The size of the parts of a long package hashed apart (`shader.package.parallel_hash_bytes`).
@@ -1276,7 +1266,7 @@ impl ReadWork {
                 reread: read.and_then(reread_package),
             },
             Reading::Path | Reading::File => ReadOutcome::Read(
-                read.and_then(|bytes| prepare_package(&self.path, bytes, self.layouts))
+                read.and_then(|bytes| prepare_package(&self.path, bytes, &self.layouts))
                     .map(Box::new),
             ),
         }

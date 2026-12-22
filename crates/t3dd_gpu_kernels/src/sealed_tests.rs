@@ -10,21 +10,16 @@
 //! is bounded by `TEST_WAIT_LIMIT`, which only a hang reaches.
 
 use core::num::NonZeroU32;
-use core::time::Duration;
 use std::path::PathBuf;
 
-use t3dd_alloc::{MemoryAccount, declare_account};
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
-use t3dd_collections::{ContentHash, NameId, intern};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_collections::{ContentHash, intern};
 use t3dd_gpu::conformance::{
-    NO_ADAPTER_AT_THE_FLOOR, NO_TEST_SHADERS, TEST_SHADERS_VARIABLE, open_auto_device,
-    service_point,
+    COPY_TO_COMPUTE, NO_ADAPTER_AT_THE_FLOOR, NO_TEST_SHADERS, ServedCard, TEST_SHADERS_VARIABLE,
 };
 use t3dd_gpu::{
-    AccessMask, BackgroundSubmit, BindIndex, BufferCopy, BufferDesc, BufferId, BufferRange,
-    BufferRef, BufferUsage, DeviceOptions, GpuDevice, MemoryKind, PassHeader, PassRecorder,
-    PipelineState, QueueRole, ReadOutcome, ReadSource, ReadbackRing, ResourceState,
-    SIGNATURE_BYTES, SealedArtifact, StageMask, SyncCut, VerifiedPackage, ViewDesc, ViewResource,
+    BindIndex, BufferId, PassRecorder, PipelineState, SIGNATURE_BYTES, SealedArtifact,
+    VerifiedPackage,
 };
 use t3dd_gpu_words::SealTable;
 
@@ -44,29 +39,9 @@ const SIGNATURE_FILE: &str = "signature";
 const KERNELS_FILE: &str = "kernels.metallib";
 /// Fixed (test): the bytes of one upload or one reading back, under the least region of the
 /// upload ring (`gpu.upload.bytes_per_image`, 1 MiB at least).
-const CHUNK_BYTES: u64 = 1 << 18;
-/// Fixed (test): the cases of the ring of reading back.
-const READ_SLOTS: u32 = 2;
-/// Fixed (test): no pause between two looks of a wait: the thread yields.
-const NO_PAUSE: Duration = Duration::ZERO;
+const CHUNK_BYTES: u32 = 1 << 18;
 /// Fixed (format): the bytes of a word.
 const WORD_BYTES: u64 = 4;
-
-/// The copies of the processor's data made visible to the kernels.
-const COPY_TO_COMPUTE: SyncCut = SyncCut::Stages {
-    before: StageMask::COPY,
-    after: StageMask::COMPUTE,
-    before_access: AccessMask::COPY_WRITE,
-    after_access: AccessMask::SHADER_READ.with(AccessMask::SHADER_WRITE),
-};
-
-/// The writes of the kernels made visible to the reading back.
-const COMPUTE_TO_COPY: SyncCut = SyncCut::Stages {
-    before: StageMask::COMPUTE,
-    after: StageMask::COPY,
-    before_access: AccessMask::SHADER_WRITE,
-    after_access: AccessMask::COPY_READ,
-};
 
 /// A fixed sequence of words (xorshift of 32 bits), the same at each run.
 struct Draws(u32);
@@ -138,43 +113,27 @@ impl Package {
     }
 }
 
-/// The account of the objects of these tests.
-fn account() -> MemoryAccount {
-    declare_account("test.gpu_kernels").unwrap_or_else(|error| panic!("an account: {error:?}"))
-}
-
-/// The name of the objects of these tests.
-fn name() -> NameId {
-    intern("gpu_kernels").unwrap_or_else(|error| panic!("a name: {error:?}"))
-}
-
-/// Waits until `done`, a service point of `device` before each look.
-fn served(device: &GpuDevice, what: &str, done: &mut dyn FnMut() -> bool) {
-    let came = until_within(TEST_WAIT_LIMIT, NO_PAUSE, &mut || {
-        let _ = service_point(device);
-        done()
-    });
-    assert!(came, "{what}");
-}
-
-/// A device of Metal with the pipelines of the kernels and a ring of reading back: the buffers
-/// made go with the device.
+/// A device of Metal with the pipelines of the kernels: the buffers made go with the device.
 struct KernelCard {
-    device: GpuDevice,
-    ring: ReadbackRing,
+    card: ServedCard,
     pipelines: KernelPipelines,
 }
 
 impl KernelCard {
     /// `None`, said "skipped", without an adapter at the floor or without the package.
     fn open() -> Option<Self> {
-        let opened = open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default());
-        let Some(device) = opened.unwrap_or_else(|error| panic!("a device opens: {error:?}"))
-        else {
+        let opened = ServedCard::open(
+            &t3dd_gpu_metal::REALIZATION,
+            "test.gpu_kernels",
+            CHUNK_BYTES,
+            TEST_WAIT_LIMIT,
+        );
+        let Some(card) = opened.unwrap_or_else(|error| panic!("a device opens: {error}")) else {
             eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
             return None;
         };
         let package = Package::read()?;
+        let device = card.device();
         let limits = device.capabilities().profile().limits;
         assert_eq!(check_limits(&limits), Ok(()), "the device runs the kernels");
         let verified = device
@@ -182,23 +141,13 @@ impl KernelCard {
             .unwrap_or_else(|error| {
                 panic!("the package verifies under the key of the build: {error:?}")
             });
-        let pipelines = Self::pipelines(&device, &package, &verified);
-        let ring = device
-            .create_readback_ring(READ_SLOTS, CHUNK_BYTES)
-            .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-        served(&device, "the upload ring is made", &mut || {
-            device.upload_ring().background_regions() > 0 && ring.is_ready(&device)
-        });
-        Some(Self {
-            device,
-            ring,
-            pipelines,
-        })
+        let pipelines = Self::pipelines(&card, &package, &verified);
+        Some(Self { card, pipelines })
     }
 
     /// The pipeline of each kernel, made now.
     fn pipelines(
-        device: &GpuDevice,
+        card: &ServedCard,
         package: &Package,
         verified: &VerifiedPackage,
     ) -> KernelPipelines {
@@ -211,9 +160,10 @@ impl KernelCard {
                 package: verified,
                 index,
             };
-            let id = device.create_pipeline_now(&pipeline_desc(artifact, entry, name(), account()));
+            let desc = pipeline_desc(artifact, entry, entry, card.account());
+            let id = card.device().create_pipeline_now(&desc);
             assert_eq!(
-                device.pipeline_state(id),
+                card.device().pipeline_state(id),
                 PipelineState::Ready,
                 "the pipeline of {kernel:?} is made"
             );
@@ -223,152 +173,39 @@ impl KernelCard {
 
     /// A buffer of `words` words the kernels read and write, resident, and its case.
     fn buffer(&self, words: u32) -> (BufferId, BindIndex) {
-        let desc = BufferDesc {
-            bytes: u64::from(words.max(1)) * WORD_BYTES,
-            kind: MemoryKind::Device,
-            usage: BufferUsage::SHADER_READ
-                .with(BufferUsage::SHADER_WRITE)
-                .with(BufferUsage::COPY_SOURCE)
-                .with(BufferUsage::COPY_DESTINATION),
-            account: account(),
-            name: name(),
-        };
-        let buffer = self
-            .device
-            .create_buffer(&desc, None)
-            .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
-        let device = &self.device;
-        served(device, "the buffer becomes resident", &mut || {
-            device.buffer_state(buffer) == ResourceState::Ready
-        });
-        let view = ViewDesc {
-            resource: ViewResource::Buffer(buffer),
-            writable: true,
-        };
-        let mut case = None;
-        served(device, "the view of the buffer is made", &mut || {
-            case = device.create_view(&view).ok().map(|view| view.index());
-            case.is_some()
-        });
-        (buffer, case.unwrap_or_else(|| panic!("a case")))
+        self.card
+            .buffer(u64::from(words.max(1)) * WORD_BYTES)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"))
     }
 
     /// A buffer of `words`, written.
     fn filled(&self, words: &[u32]) -> (BufferId, BindIndex) {
         let made = self.buffer(t3dd_base::saturated_u32(words.len()));
-        self.write(made.0, words);
+        self.card
+            .write(made.0, bytemuck::cast_slice(words))
+            .unwrap_or_else(|error| panic!("the words are written: {error}"));
         made
     }
 
-    /// Submits the tape of a pass `record` fills, in the background on the main queue with a
-    /// region of the upload ring, and waits for the card.
-    fn submit(&self, copies: bool, record: &mut dyn FnMut(&mut PassRecorder<'_>)) {
-        let device = &self.device;
-        let mut lease = None;
-        served(device, "a background region", &mut || {
-            lease = device.begin_background_region().ok();
-            lease.is_some()
-        });
-        let mut lease = lease.unwrap_or_else(|| panic!("a region"));
-        let header = PassHeader::main(1, lease.pass_region());
-        let begun = if copies {
-            device.begin_copy(&header)
-        } else {
-            device.begin_compute(&header)
-        };
-        let mut pass = begun.unwrap_or_else(|error| panic!("a pass: {error:?}"));
-        record(&mut pass);
-        let tape = pass
-            .finish()
-            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
-        let submitted = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut lease));
-        let Ok(BackgroundSubmit::Submitted(point)) = submitted else {
-            panic!("the tape is submitted: {submitted:?}");
-        };
-        drop(lease);
-        served(device, "the card reaches the submission", &mut || {
-            device.completed(QueueRole::Main) >= point.value
-        });
-    }
-
-    /// Writes `words` at the start of `buffer`, a chunk per submission.
-    fn write(&self, buffer: BufferId, words: &[u32]) {
-        let chunk_words = usize::try_from(CHUNK_BYTES / WORD_BYTES).unwrap_or(usize::MAX);
-        for (rank, chunk) in words.chunks(chunk_words).enumerate() {
-            let bytes: &[u8] = bytemuck::cast_slice(chunk);
-            let offset = u64::try_from(rank * chunk_words).unwrap_or(u64::MAX) * WORD_BYTES;
-            self.submit(true, &mut |pass| {
-                let from = pass
-                    .upload(bytes.len(), &mut |slice| {
-                        // The slice holds exactly the bytes asked: the write is never refused.
-                        let _ = slice.write(0, bytes);
-                    })
-                    .unwrap_or_else(|error| panic!("an upload: {error:?}"));
-                pass.copy_buffer(&BufferCopy {
-                    from,
-                    to: buffer,
-                    to_offset: offset,
-                });
-            });
-        }
-    }
-
-    /// The first `words` words of `buffer`, a chunk per reading back.
+    /// The first `words` words of `buffer`.
     fn read(&self, buffer: BufferId, words: u32) -> Vec<u32> {
-        let total = u64::from(words) * WORD_BYTES;
-        let mut read = Vec::new();
-        let mut offset = 0;
-        while offset < total {
-            let bytes = CHUNK_BYTES.min(total - offset);
-            let mut ticket = None;
-            self.submit(true, &mut |pass| {
-                pass.cuts(&[COMPUTE_TO_COPY]);
-                let from = BufferRange {
-                    buffer: BufferRef::Buffer(buffer),
-                    offset,
-                    bytes,
-                };
-                ticket = Some(
-                    pass.read_back(&self.ring, ReadSource::Buffer(from))
-                        .unwrap_or_else(|error| panic!("a reading back: {error:?}")),
-                );
-            });
-            let mut ticket = Some(ticket.unwrap_or_else(|| panic!("a ticket")));
-            let mut taken = false;
-            served(&self.device, "the reading back is taken", &mut || {
-                let Some(waiting) = ticket.take() else {
-                    return true;
-                };
-                let outcome = self.ring.try_take(&self.device, waiting, &mut |bytes| {
-                    let words = bytes.as_chunks::<4>().0.iter();
-                    read.extend(words.map(|word| u32::from_le_bytes(*word)));
-                });
-                match outcome {
-                    Ok(ReadOutcome::NotYet(again)) => {
-                        ticket = Some(again);
-                        false
-                    }
-                    Ok(ReadOutcome::Ready) => {
-                        taken = true;
-                        true
-                    }
-                    Ok(other) => panic!("a reading back is ready: {other:?}"),
-                    Err(refused) => panic!("a reading back is taken: {:?}", refused.error),
-                }
-            });
-            assert!(taken, "the reading back is ready");
-            offset += bytes;
-        }
-        read
+        let read = self
+            .card
+            .read(buffer, u64::from(words) * WORD_BYTES)
+            .unwrap_or_else(|error| panic!("the words are read back: {error}"));
+        let words = read.as_chunks::<4>().0.iter();
+        words.map(|word| u32::from_le_bytes(*word)).collect()
     }
 
     /// Runs the kernels `record` records, in one pass of compute after the copies.
     fn run(&self, record: &mut dyn FnMut(&mut PassRecorder<'_>, &KernelPipelines)) {
-        let pipelines = self.pipelines;
-        self.submit(false, &mut |pass| {
-            pass.cuts(&[COPY_TO_COMPUTE]);
-            record(pass, &pipelines);
-        });
+        self.card
+            .compute(&mut |pass| {
+                pass.cuts(&[COPY_TO_COMPUTE]);
+                record(pass, &self.pipelines);
+                Ok(())
+            })
+            .unwrap_or_else(|error| panic!("the kernels run: {error}"));
     }
 }
 

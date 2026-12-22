@@ -63,7 +63,7 @@ build, le poids dans l'exécutable et les messages d'erreur des bibliothèques T
 |-----------|-----------------|---------|---------|
 | `toml_parser` | 1.1.5+spec-1.1.0 | `default-features = false`, `std` ; dans le build `simd`, en plus `simd` (`winnow/simd`) ; option `unsafe` **non activée** | MIT OR Apache-2.0 |
 | `toml` | 1.2.1+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde`, `display` (`display` ne sert à rien ici — le banc écrit le TOML lui-même —, mais la demande la nomme : elle est gardée) | MIT OR Apache-2.0 |
-| `serde_json` | 1.0.154 | défaut **et `float_roundtrip`** (voir « Équité ») | MIT OR Apache-2.0 |
+| `serde_json` | 1.0.157 | défaut **et `float_roundtrip`** (voir « Équité ») | MIT OR Apache-2.0 |
 | `ron` | 0.12.3 | défaut | MIT OR Apache-2.0 |
 | `kdl` | 6.7.1 | `default-features = false` | Apache-2.0 |
 | `zmij` | 1.0.23 | défaut | MIT |

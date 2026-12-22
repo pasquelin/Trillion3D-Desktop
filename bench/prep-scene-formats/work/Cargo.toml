@@ -29,7 +29,7 @@ toml = { version = "=1.2.1", default-features = false, features = ["std", "parse
 # `float_roundtrip`: without it, serde_json reads some decimal numbers one unit in the last
 # place away from the value written, and the checksums of the candidates would differ
 # (README.md, « Équité »).
-serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 ron = "=0.12.3"
 kdl = { version = "=6.7.1", default-features = false }
 serde = { version = "=1.0.229", features = ["derive"] }
