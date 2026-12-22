@@ -1013,7 +1013,8 @@ impl SettingsService {
     }
 
     /// A call `call` wrote `key` in what `aim` fills — an entry of a file of the author, of a
-    /// platform, of a profile, of the player —: when a value it gives still waits for the reload of
+    /// platform, of a profile, of the player —: when a value it gives, itself or by the profile
+    /// it chooses, still waits for the reload of
     /// its target, its wait is said again for `pending_common_reloads` (and `pending_reloads` for
     /// each world that follows it), so that what reloads the target tries once more, a reload
     /// it refused first of all. A file written the same is not swapped, so its write alone asks
@@ -1037,6 +1038,18 @@ impl SettingsService {
             },
             invocation_word(call),
         );
+    }
+
+    /// A call `call` wrote a limit of the platform `platform` on `key`: the wait of the value it
+    /// bounds is said again, as `say_written_waits_again`.
+    #[cfg(feature = "author-files")]
+    pub(crate) fn say_bounded_waits_again(
+        &mut self,
+        call: InvocationId,
+        limited: (SettingKey, t3dd_base::NameKey),
+    ) {
+        self.registry
+            .say_bounded_waits_again(limited, invocation_word(call));
     }
 
     /// A call `call` saved the session value of `key` in what `aim` fills (`setting.save`): the
