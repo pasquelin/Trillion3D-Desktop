@@ -743,6 +743,99 @@ fn a_profile_written_again_under_a_session_value_says_nothing() {
     assert!(lots.is_empty(), "the value that waits is the session's");
 }
 
+/// A project whose free profile `night` gives 9 lots, and whose tier `low` turns on the free
+/// profile `turbo`, which gives 9 too, after `night` as two that overlap must say: it chooses none
+/// of them.
+const CHOICES: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.night.night]\n\"room.lots\" = 9\n\n[profiles.calls_tier.low]\n\"calls.turbo\" = true\n\n[profiles.turbo.turbo]\nafter = [\"night\"]\n\"room.lots\" = 9\n";
+
+/// A host of the project [`CHOICES`], a file of the player in place, on a machine of one unit:
+/// the rule of `calls.turbo` leaves it off, and the 4 lots of the default are in force.
+#[track_caller]
+fn choices_host() -> Host {
+    let mut host = Host::new(Start {
+        project: Some(CHOICES),
+        room: true,
+        user_place: true,
+        ..Start::default()
+    });
+    let one_unit = host.run(
+        FactSimulateCommand::NAME,
+        r#"{"facts":[{"name":"cpu.allowed_units","value":"1"}]}"#,
+    );
+    assert_eq!(one_unit.status, Status::Done, "{one_unit:?}");
+    say_reloaded(&mut host, ROOM_RELOAD, None);
+    host
+}
+
+/// The same choice of a selector written again, in the project, for the player or in the session,
+/// while the value its profile gives waits for the reload of its resource: the wait is said
+/// again, as when that value is written. The profile is chosen by the selector itself, or by a
+/// selector the profile chosen sets. Fault seen failing: only a write of the value that waits
+/// said its wait again.
+#[test]
+fn a_choice_written_again_says_the_waits_of_its_profile_again() {
+    for command in [
+        ProjectSetCommand::NAME,
+        UserSetCommand::NAME,
+        SetCommand::NAME,
+    ] {
+        for (selector, choice) in [("calls.night", "true"), ("calls.tier", "low")] {
+            the_same_write_says_its_wait_again(
+                &mut choices_host(),
+                command,
+                &project_value(selector, choice),
+            );
+        }
+    }
+}
+
+/// A choice masked gives nothing: written again the same in the project while the session makes
+/// the choice, it says nothing of the value that waits. Fault it would catch: the wait said again
+/// for a choice of the same selector another place makes.
+#[test]
+fn a_choice_written_again_under_that_of_the_session_says_nothing() {
+    let mut host = choices_host();
+    let night = project_value("calls.night", "true");
+    let lots = room_waits_of_call(&mut host, SetCommand::NAME, &night);
+    assert_eq!(lots, [Some(9)], "the wait begins");
+    for round in ["written", "the same"] {
+        let lots = room_waits_of_call(&mut host, ProjectSetCommand::NAME, &night);
+        assert!(lots.is_empty(), "{round}: the choice is the session's");
+    }
+}
+
+/// The same limit of a platform that applies written again while the value it bounds waits for
+/// the reload of its resource: the wait is said again. A limit that bounds nothing, or that of
+/// another platform, says nothing. Faults seen failing: a limit written alone named no setting
+/// whose wait to say again; it would also catch a wait said again whatever the limit does.
+#[test]
+fn a_limit_written_again_says_the_wait_of_the_value_it_bounds_again() {
+    let mut host = Host::new(Start {
+        project: Some(ROOMLESS),
+        room: true,
+        ..Start::default()
+    });
+    small_platform_applies(&mut host);
+    assert_eq!(room_waits_of(&mut host, "12"), [Some(12)]);
+    let limit = |platform: &str, bound: &str| {
+        format!(r#"{{"platform":"{platform}","name":"room.lots","limit":{{{bound}}}}}"#)
+    };
+    let max = limit("small", r#""max":"9""#);
+    let lots = room_waits_of_call(&mut host, PlatformSetCommand::NAME, &max);
+    assert_eq!(lots, [Some(9)], "the value bounded waits");
+    let created = host.run(
+        PlatformCreateCommand::NAME,
+        r#"{"platform":"wide","conditions":[{"fact":"os","equals":"macos"}]}"#,
+    );
+    assert_eq!(created.status, Status::Done, "{created:?}");
+    let wide = limit("wide", r#""max":"20""#);
+    for round in ["written", "the same"] {
+        let lots = room_waits_of_call(&mut host, PlatformSetCommand::NAME, &wide);
+        assert!(lots.is_empty(), "{round}: a limit that bounds nothing");
+    }
+    the_same_write_says_its_wait_again(&mut host, PlatformSetCommand::NAME, &max);
+}
+
 /// A value of the session that waits for the reload of its resource, saved by `setting.save`
 /// where the same value is written already, or not, moved out of the session or kept in it: each
 /// save writes the value that waits, and says its wait again. Once in force, a save says nothing.
