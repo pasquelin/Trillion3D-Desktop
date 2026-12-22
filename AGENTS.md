@@ -25,7 +25,7 @@ Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.
 15. Rendre une livraison de code sans relecture complète, ou relire soi-même son code (DEC-078).
 16. Committer ailleurs que sur la branche de son lot. Seul l'agent qui conduit committe sur `develop` et y fusionne (DEC-062, DEC-079, DEC-089).
 17. Fusionner un lot sans relecture complète, conformité et contrôles.
-18. Pousser autre chose que `develop` après un lot relu et fusionné. Pousser `main` ailleurs qu'à la fin d'un chantier. Pousser une branche de lot, pousser en force, réécrire l'historique (DEC-085, DEC-089).
+18. Pousser `develop` sans être l'agent qui conduit, ou avant un lot relu et fusionné. Pousser `main` ailleurs qu'à la fin d'un chantier. Pousser en force, réécrire l'historique (DEC-085, DEC-089). Un auteur ou un relecteur pousse seulement la branche `lot/…` de son lot, pour son contrôle sur GitHub (mainteneur, 2026-12-22).
 19. Lancer un sous-agent sur `fable`, ou sans nommer son modèle (DEC-084, DEC-322).
 
 ## Les specs : règle stricte
@@ -100,14 +100,14 @@ tools/check.sh --cargo-deny-install  # installe cargo-deny
 tools/check.sh --cargo-nextest-install  # installe cargo-nextest
 ```
 
-`tools/check.sh --lot` doit passer avant de rendre un lot. Chaque contrôle finit par la durée de chaque étape. La CI appelle toutes les étapes à chaque push de `develop` ou de `main`.
+`tools/check.sh --lot` doit passer avant de rendre un lot. GitHub le lance à chaque push de sa branche `lot/…`, sur macOS et Linux : pousse, puis lis le résultat (`gh run list --branch lot/<nom>`). Ne le relance pas sur la machine de travail. Chaque contrôle finit par la durée de chaque étape. La CI appelle toutes les étapes à chaque push de `develop` ou de `main`.
 
 **Contrôle à trois niveaux (mainteneur, 2026-12-21 et 2026-12-22).** Ne refais jamais le même travail deux fois : c'est une priorité.
 
 | Quand | Quoi | Qui |
 |-------|------|-----|
-| pendant le travail | les essais de la crate touchée, avec et sans ses options | l'auteur |
-| lot fini et relu | `tools/check.sh --lot` : essais des crates touchées ; leurs dépendantes seulement compilées | le relecteur |
+| pendant le travail | sur la machine de travail : l'essai qu'on écrit, sa faute vue rouge, les essais sur la carte graphique | l'auteur |
+| à chaque push de la branche du lot | `tools/check.sh --lot`, sur les machines de GitHub : essais des crates touchées ; leurs dépendantes seulement compilées | la CI ; l'auteur, puis le relecteur, lit le résultat |
 | avant le push de `develop` | les lots prêts, réunis sur une branche, compilent ensemble | l'agent qui conduit |
 | après chaque push de `develop` | le contrôle complet, sur les machines de GitHub | la CI |
 
