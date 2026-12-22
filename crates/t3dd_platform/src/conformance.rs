@@ -2161,10 +2161,15 @@ mod tests {
         };
         // A class other than the one the role takes by default: the one posed is the one listed.
         assert_eq!(record.requested, t3dd_topology::ThreadClass::Prompt);
-        assert_eq!(
-            crate::client::class_read(record.read_back),
-            read_on_loop.recv()?
-        );
+        // The system reads back no class where it keeps none by thread (Linux): the scheduler lists
+        // what it posed, and the loop, which asks the system alone, says none.
+        let read_on_loop = read_on_loop.recv()?;
+        if crate::client::class_read(t3dd_topology::current_thread_class()).is_some() {
+            assert_eq!(crate::client::class_read(record.read_back), read_on_loop);
+        } else {
+            assert!(crate::client::class_read(record.read_back).is_some());
+            assert_eq!(read_on_loop, None);
+        }
         for at in 0..u64::from(POSTED_TASKS) {
             scheduler.spawn_fixed(
                 &COUNTED,
