@@ -1,7 +1,8 @@
 //! The conformance suite (§3.23): the same tapes, played on a realization and on the reference
 //! backend, whose results compare by footprint. Every realization plays it in its tests: copies,
 //! fills and clears, cuts, the values of the queues, indirect batches, retirement, readings
-//! back to the processor and the residency of a resource of its own allocation.
+//! back to the processor, the residency of a resource of its own allocation and the neighbours
+//! placed in a heap by their footprints.
 //!
 //! A case makes its objects on the device it is given, records its tapes, encodes them into one
 //! native batch outside any image, submits it, and reads what the card wrote through a ring of
@@ -42,7 +43,7 @@ pub use no_adapter::NO_ADAPTER_AT_THE_FLOOR;
 pub use opening::{auto_adapter, open_auto_device};
 pub use sealed::{
     KERNEL_PUSH_BYTES, NO_TEST_SHADERS, SealedKernel, SealedRead, SealedShaders,
-    TEST_SHADERS_VARIABLE, TRIANGLE_PUSH_BYTES,
+    TEST_SHADERS_VARIABLE, TRIANGLE_PUSH_BYTES, WRITE_ID_PUSH_BYTES,
 };
 pub use service::service_point;
 
@@ -144,6 +145,9 @@ pub enum ConformanceCase {
     /// A resource of an allocation of its own, named in the batch of its creation: executed,
     /// or skipped and counted as not resident yet; the case says which.
     OwnAllocationInItsCreationImage,
+    /// Two textures placed side by side in a heap by their footprints (`GpuDevice::footprint`):
+    /// each keeps the texels written into it.
+    NeighboursInAHeap,
     /// A surface off screen acquires and presents a cleared output on `copy`: one time per
     /// present, at the number of its ticket.
     SurfacePresentsWithItsTimes,
@@ -162,7 +166,7 @@ pub enum ConformanceCase {
 
 impl ConformanceCase {
     /// Fixed (structure): every case, in the order the suite plays them.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::BufferCopy,
         Self::TextureCopy,
         Self::BufferFill,
@@ -186,6 +190,7 @@ impl ConformanceCase {
         Self::DiscardedKeptEntry,
         Self::ReadOnceWritten,
         Self::OwnAllocationInItsCreationImage,
+        Self::NeighboursInAHeap,
         Self::SurfacePresentsWithItsTimes,
         Self::SurfaceImageLetGoComesBack,
         Self::SurfaceImageOfAChainPassedIsRefused,
@@ -219,6 +224,7 @@ impl ConformanceCase {
             Self::DiscardedKeptEntry => "a_discarded_kept_entry_touches_only_its_token",
             Self::ReadOnceWritten => "a_slot_is_read_once_its_writer_is_done",
             Self::OwnAllocationInItsCreationImage => "own_allocation_named_in_its_creation_image",
+            Self::NeighboursInAHeap => "neighbours_placed_by_their_footprint_keep_their_bytes",
             Self::SurfacePresentsWithItsTimes => "an_offscreen_surface_presents_with_its_times",
             Self::SurfaceImageLetGoComesBack => "an_image_let_go_comes_back",
             Self::SurfaceImageOfAChainPassedIsRefused => "an_image_of_a_chain_passed_is_refused",
@@ -272,6 +278,7 @@ impl ConformanceCase {
             Self::DiscardedKeptEntry => retire::discarded_kept_entry(stage),
             Self::ReadOnceWritten => readback::read_once_written(stage),
             Self::OwnAllocationInItsCreationImage => residency::own_allocation(stage),
+            Self::NeighboursInAHeap => residency::neighbours_in_a_heap(stage),
             Self::SurfacePresentsWithItsTimes => surface::presents_with_its_times(stage),
             Self::SurfaceImageLetGoComesBack => surface::image_let_go_comes_back(stage),
             Self::SurfaceImageOfAChainPassedIsRefused => surface::chain_passed_is_refused(stage),

@@ -158,6 +158,10 @@ pub struct TrackLot {
     /// The publication of the graph of steps the track last published by, held by node 10:
     /// what the trim of its lot of service brings the cases of (`PublishFeed::bring_cases`).
     pub(crate) publication: Option<std::sync::Arc<crate::publish::PublishFeed>>,
+    /// The rows the steps of the track published sheared, since its birth: node 10 adds what
+    /// its round counted, only when a part counted one
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`, A21.17).
+    pub(crate) sheared_rows: u64,
 }
 
 impl TrackLot {
@@ -200,6 +204,7 @@ impl TrackLot {
             awake_by: crate::idle::AwakeBy::default(),
             reserves: crate::publish::PublishReserves::default(),
             publication: None,
+            sheared_rows: 0,
         }
     }
 
@@ -952,6 +957,30 @@ impl ImageInput {
         };
         self.note_shown(shown);
         instant
+    }
+
+    /// Makes the room `feed_consumers` needs for the slots taken, before the image leaves, so that it
+    /// allocates nothing: the steps an image lends, for slots of more steps than before
+    /// (`frame.pipeline.max_pending_ticks` raised), and in each slot the marks of the keys that take
+    /// channels alone (`FrameSlot::ready_marks`). A comparison or two per slot once the room is
+    /// there; without a consumer, one read of a length.
+    #[inline]
+    pub(crate) fn ready_feed(&mut self) {
+        if self.consumers.is_empty() {
+            return;
+        }
+        let steps = self.taken.iter().map(FrameSlot::room).max().unwrap_or(0);
+        self.feed.reserve(self.taken.capacity(), steps);
+        let alone = self
+            .consumers
+            .iter()
+            .filter(|entry| entry.takes_channels_alone())
+            .count();
+        if alone > 0 {
+            for slot in &mut self.taken {
+                slot.ready_marks(alone);
+            }
+        }
     }
 
     /// Feeds each consumer of the slots of the stage, in the order of their inscription, once

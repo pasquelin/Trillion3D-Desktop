@@ -113,6 +113,7 @@ pub(crate) fn pixel_format(format: TextureFormat) -> MTLPixelFormat {
         TextureFormat::Rgba32Float => MTLPixelFormat::RGBA32Float,
         TextureFormat::R32Float => MTLPixelFormat::R32Float,
         TextureFormat::Depth32Float => MTLPixelFormat::Depth32Float,
+        TextureFormat::R32Uint => MTLPixelFormat::R32Uint,
     }
 }
 
@@ -167,6 +168,40 @@ pub struct ViewDesc {
     pub case: u32,
     /// Whether a shader writes through the view: refused on memory the processor sees (P17).
     pub writable: bool,
+}
+
+/// Fixed (standard): the multiple of bytes a view of a part of a buffer starts at: the alignment of
+/// a vector of four 32-bit values in the Metal Shading Language, 16 bytes. A view of a buffer is its
+/// address, which a shader reads as any type aligned on 16 bytes at most: not one of three or four
+/// 64-bit values, aligned on 32.
+pub const APPLE_BUFFER_VIEW_ALIGNMENT: u32 = 16;
+
+/// The part of a buffer a view names: where it starts, and its bytes. Metal gives a shader the
+/// address alone: the bytes are checked inside the buffer here, and bound the shader by its caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewPart {
+    /// Its first byte in the buffer: a multiple of [`APPLE_BUFFER_VIEW_ALIGNMENT`].
+    pub offset: u64,
+    /// Its bytes; not zero.
+    pub bytes: u64,
+}
+
+impl ViewPart {
+    /// Checks the part inside a buffer of `buffer_bytes`: not empty, aligned, its end in the buffer
+    /// (`gpu.out_of_bounds`).
+    fn check(self, buffer_bytes: u64) -> Result<(), BridgeError> {
+        let aligned = self
+            .offset
+            .is_multiple_of(u64::from(APPLE_BUFFER_VIEW_ALIGNMENT));
+        let inside = self
+            .offset
+            .checked_add(self.bytes)
+            .is_some_and(|end| end <= buffer_bytes);
+        if self.bytes == 0 || !aligned || !inside {
+            return Err(BridgeError::OutOfBounds);
+        }
+        Ok(())
+    }
 }
 
 /// A buffer of Metal held by the table, or by the device.
@@ -1151,6 +1186,7 @@ impl BindTable {
 pub(crate) fn new_view(
     object: &NativeObject,
     desc: &ViewDesc,
+    part: Option<ViewPart>,
     table: &BindTable,
 ) -> Result<(NativeObject, usize, u64), BridgeError> {
     let (case, value, view) = match object {
@@ -1166,13 +1202,18 @@ pub(crate) fn new_view(
             if !buffer.usage.contains(use_needed) {
                 return Err(BridgeError::UsageMismatch);
             }
+            let start =
+                part.map_or(Ok(0), |part| part.check(buffer.bytes).map(|()| part.offset))?;
             let case = table.take(desc.case)?;
             (
                 case,
-                buffer.gpu_address,
+                // Inside the buffer, whose addresses are those of 64 bits the API gave.
+                buffer.gpu_address + start,
                 NativeObject::BufferView { case: desc.case },
             )
         }
+        // A part names bytes: a texture has none.
+        NativeObject::Texture(_) if part.is_some() => return Err(BridgeError::UsageMismatch),
         NativeObject::Texture(texture) => {
             if desc.writable && texture.kind.visible_to_processor() {
                 return Err(BridgeError::ViewNotAllowed);

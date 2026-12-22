@@ -21,9 +21,9 @@ use std::sync::{Arc, OnceLock};
 use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NameKey};
 use t3dd_collections::{BoundedQueue, FixedRecord, RingRead, RingReader, SequencedRing};
 use t3dd_gpu::{
-    CommandTape, GpuDevice, ImageAccess, ImageTape, ImageTapesSlot, KeptTape, LendTapesTask,
-    NativeEncodeTask, PassHeader, PassKind, PassRegion, QueueRole, RenderPassDesc, SubmitTask,
-    TakeBackTapesTask, TimingLabel,
+    BindIndex, CommandTape, GpuDevice, ImageAccess, ImageTape, ImageTapesSlot, KeptTape,
+    LendTapesTask, NativeEncodeTask, PassHeader, PassKind, PassRegion, QueueRole, RenderPassDesc,
+    SubmitTask, TakeBackTapesTask, TimingLabel, UploadSpan,
 };
 use t3dd_tasks::{
     BlockOutput, BoundGraph, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphCompiler, GraphSpec,
@@ -321,6 +321,10 @@ pub struct OutputImage {
     real_extent: AtomicU64,
     /// The offset of the slice of the image blocks in the upload ring, at this image.
     block_base: AtomicU64,
+    /// Where a shader reads the start of that slice, at this image: the index of the view of its
+    /// region and the offset in the region.
+    block_index: AtomicU32,
+    block_start: AtomicU32,
     skip_unchanged: AtomicBool,
     kept: AtomicBool,
     split: AtomicBool,
@@ -535,6 +539,8 @@ impl OutputImage {
             region: AtomicU32::new(0),
             real_extent: AtomicU64::new(0),
             block_base: AtomicU64::new(0),
+            block_index: AtomicU32::new(0),
+            block_start: AtomicU32::new(0),
             skip_unchanged: AtomicBool::new(parts.switches.skip_unchanged),
             kept: AtomicBool::new(parts.switches.kept),
             split: AtomicBool::new(parts.switches.split),
@@ -644,8 +650,8 @@ impl OutputImage {
     }
 
     /// The address of the image block `slot` at the image being made: its region of the upload
-    /// ring and its offset; what the lock of the owner rewrites before the submission (§3.16).
-    /// Two atomic loads.
+    /// ring and its offset, what the lock of the owner rewrites before the submission (§3.16); and
+    /// where a shader reads it. Four atomic loads.
     pub fn block_address(&self, slot: BlockSlot) -> crate::record::ImageBlockAddress {
         crate::record::ImageBlockAddress {
             region: self.region.load(Ordering::Acquire),
@@ -653,6 +659,13 @@ impl OutputImage {
                 .block_base
                 .load(Ordering::Acquire)
                 .saturating_add(slot.offset),
+            shader: UploadSpan {
+                index: BindIndex(self.block_index.load(Ordering::Acquire)),
+                offset: self
+                    .block_start
+                    .load(Ordering::Acquire)
+                    .saturating_add(t3dd_base::saturated_u32_of(slot.offset)),
+            },
         }
     }
 
@@ -859,7 +872,8 @@ impl OutputImage {
         }
         // The head of the image: the slice of its image blocks, taken from the upload ring of its
         // region, each block written by its author or by the lock of the owner: nothing written
-        // here.
+        // here. A slice no shader reads yet (the views of the ring not written) loses the image, as a
+        // region not open does.
         if self.form.block_bytes() > 0 {
             let head = PassHeader::main(
                 t3dd_base::saturated_u32(self.form.passes.len()),
@@ -868,11 +882,14 @@ impl OutputImage {
             let bytes = usize::try_from(self.form.block_bytes()).unwrap_or(usize::MAX);
             let taken = device.begin_copy(&head).and_then(|mut recorder| {
                 let range = recorder.upload(bytes, &mut |_| {})?;
-                Ok((range, recorder.finish()?))
+                let shader = recorder.upload_span(&range)?;
+                Ok((range, shader, recorder.finish()?))
             });
             match taken {
-                Ok((range, tape)) => {
+                Ok((range, shader, tape)) => {
                     self.block_base.store(range.offset, Ordering::Release);
+                    self.block_index.store(shader.index.0, Ordering::Release);
+                    self.block_start.store(shader.offset, Ordering::Release);
                     state.head = Some(tape);
                 }
                 Err(_) => return unclaim(),
@@ -1083,7 +1100,8 @@ impl OutputImage {
     /// Records the unit `unit` of `units` of the pass `pass` at `position`: the cuts of its entry at
     /// its first unit, its code, the cuts of its exit at its last unit; a render pass cut into
     /// units suspended at the end of each unit but the last and resumed at the start of each but
-    /// the first. The fault of its code first, then the refusal of the card, when it failed.
+    /// the first. The fault of its code first, then an image block no shader reads yet, then the refusal
+    /// of the card, when it failed.
     fn record_case(
         &self,
         device: &GpuDevice,
@@ -1140,6 +1158,7 @@ impl OutputImage {
             pipelines: &pass.pipelines,
             facts,
             read_block: Cell::new(false),
+            block_fault: None,
             refused: Cell::new(0),
             bound_uses: self.bound_uses.get(pass.uses.clone()).unwrap_or(&[]),
             lost_uses: self.lost_uses.get(pass.uses.clone()).unwrap_or(&[]),
@@ -1164,6 +1183,7 @@ impl OutputImage {
         {
             flag.store(true, Ordering::Relaxed);
         }
+        let block_fault = ctx.block_fault;
         let mut recorder = ctx.recorder;
         if label.is_some() {
             recorder.end_timing();
@@ -1172,7 +1192,10 @@ impl OutputImage {
             recorder.cuts(case.exit());
         }
         let tape = recorder.finish().map_err(|error| error.code());
-        recorded.map_err(|fault| fault.code).and(tape)
+        recorded
+            .map_err(|fault| fault.code)
+            .and(block_fault.map_or(Ok(()), Err))
+            .and(tape)
     }
 
     /// The node of the gathering: the tapes in the order of submission, the kept ones at their

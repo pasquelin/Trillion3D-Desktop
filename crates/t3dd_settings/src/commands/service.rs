@@ -18,6 +18,7 @@ use t3dd_command::{
 
 use crate::address::{Address, TrackName, UserProfileId, split_address};
 use crate::commands::declared::FileSettings;
+use crate::commands::observe::Aim;
 use crate::commands::topics::{
     CONTENT_HEAD_BYTES, EventTarget, FACT_CHANGED, FILE_CHANGED, ORIGIN_CHANGED, PENDING_CHANGED,
     PendingState, SETTING_CHANGED, fact_words, file_words, pending_words, setting_changed_words,
@@ -1005,22 +1006,45 @@ impl SettingsService {
         self.posed.clear();
     }
 
-    /// A call `call` wrote the common entry of `key` in the file of the author of `source`
-    /// (`setting.project.set`): when the value it resolves to still waits for the reload of its
-    /// target, its wait is said again for `pending_common_reloads` (and `pending_reloads` for
+    /// A call `call` wrote the common entry of `key` in `source`: its wait is said again
+    /// (`say_written_waits_again`).
+    pub fn say_waits_again(&mut self, call: InvocationId, key: SettingKey, source: Source) {
+        self.say_written_waits_again(call, key, Aim::Direct(Position::direct(source, false)));
+    }
+
+    /// A call `call` wrote `key` in what `aim` fills — an entry of a file of the author, of a
+    /// platform, of a profile, of the player —: when a value it gives still waits for the reload of
+    /// its target, its wait is said again for `pending_common_reloads` (and `pending_reloads` for
     /// each world that follows it), so that what reloads the target tries once more, a reload
     /// it refused first of all. A file written the same is not swapped, so its write alone asks
     /// it; a value the swap changed was said already, the same, and a value in force asks
     /// nothing. The wait is said with the others, by the close of the next pass
     /// (`close_pass`, at node S2), even when no pass is open now. A walk of the waits; the list of
     /// the waits of the pass keeps its room from one pass to the next.
-    pub fn say_waits_again(&mut self, call: InvocationId, key: SettingKey, source: Source) {
+    pub(crate) fn say_written_waits_again(
+        &mut self,
+        call: InvocationId,
+        key: SettingKey,
+        aim: Aim,
+    ) {
         self.registry.say_waits_again(
-            key,
-            Ctx::Common,
-            Position::direct(source, false),
+            (key, Ctx::Common),
+            |registry, ctx, position| {
+                registry.address_of(ctx).is_some_and(|address| {
+                    aim.resolved(registry, (key, address))
+                        .is_filled_by(position)
+                })
+            },
             invocation_word(call),
         );
+    }
+
+    /// A call `call` saved the session value of `key` in what `aim` fills (`setting.save`): the
+    /// value that waits comes from there once the session gave it up, from the session while it
+    /// holds it. The wait of either is said again, as `say_written_waits_again`.
+    pub(crate) fn say_saved_waits_again(&mut self, call: InvocationId, key: SettingKey, aim: Aim) {
+        self.say_written_waits_again(call, key, aim);
+        self.say_waits_again(call, key, Source::Session);
     }
 
     /// The values that began to wait, changed while they wait, or ended to wait: each followed

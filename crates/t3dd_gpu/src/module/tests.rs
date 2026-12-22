@@ -3294,8 +3294,14 @@ mod objects_served {
         Ok(())
     }
 
+    /// Fixed (test): the most lots of service a change of the upload ring asks, each asking the next: its
+    /// buffer made, the ring switched, the views that left emptied, then given back with their
+    /// buffer; and one that finds nothing to do.
+    const RING_LOTS: u32 = 5;
+
     /// Grows the upload ring of `running`: an image takes half a region and is refused a whole
-    /// one, then a service point grows the ring. Its size before.
+    /// one, then the service points it asks grow the ring, and give back the buffer it left. Its size
+    /// before.
     fn grow_ring(running: &mut ServingHost) -> Outcome<u64> {
         use crate::backend::objects::RegionOutcome;
         use crate::queue::QueueRole;
@@ -3319,7 +3325,7 @@ mod objects_served {
         )?;
         reference.simulate_progress(main, value);
         device.objects.ask_service();
-        running.lot();
+        lots_asked(running, RING_LOTS);
         assert!(ring.region_bytes() > set, "the ring grew");
         Ok(set)
     }
@@ -3352,7 +3358,8 @@ mod objects_served {
         assert_eq!(twice, TrimReport::default());
         assert!(running.asked());
         trimmed_heard(&mut heard, &running.registry);
-        running.lot();
+        // The lot that makes the buffer asks the one that switches to it.
+        lots_asked(&mut running, RING_LOTS);
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
         assert_eq!(ring.switched(), 2);
         // The lot that brought it back says its bytes, once.
@@ -3378,7 +3385,7 @@ mod objects_served {
             asked_in_time(&running),
             "the buffer that left armed the service"
         );
-        running.lot();
+        lots_asked(&mut running, RING_LOTS);
         assert!(!reference.read_content(grown_buffer, &mut |_| {}));
         assert_eq!(device.memory_status().taken_bytes, taken, "the budget");
         // Nothing left to give back: a second trim answers nothing of the ring.
@@ -3386,17 +3393,21 @@ mod objects_served {
         assert_eq!(again, TrimReport::default());
         running.lot();
         // A trim on a card at rest, nothing in flight, no image: the grown buffer leaves at the
-        // service point, which asks the next one again, which gives it back.
+        // service point, which asks the next one again, until one gives it back.
         grow_ring(&mut running)?;
         let grown_buffer = ring.native();
         let _: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
-        running.lot();
+        for _ in 0..RING_LOTS {
+            if !reference.read_content(grown_buffer, &mut |_| {}) {
+                break;
+            }
+            assert!(
+                asked_in_time(&running),
+                "the service asked again for the buffer that left"
+            );
+            running.lot();
+        }
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
-        assert!(
-            asked_in_time(&running),
-            "the service asked again for the buffer that left"
-        );
-        running.lot();
         assert!(!reference.read_content(grown_buffer, &mut |_| {}));
         assert_eq!(device.memory_status().taken_bytes, taken, "the budget");
         drop(device);
@@ -3435,10 +3446,10 @@ mod objects_served {
         let refused = trimmed_heard(&mut heard, &running.registry);
         let switch_refused = ring.switch_refused();
         let kept = ring.region_bytes();
-        // Allowed again, the return stays asked: the next lot brings it back and says its bytes.
+        // Allowed again, the return stays asked: the next lots bring it back and say its bytes once.
         RING_REFUSAL.store(RING_CHANGES, Ordering::SeqCst);
         running.requester.request();
-        running.lot();
+        lots_asked(&mut running, RING_LOTS);
         let given = trimmed_heard(&mut heard, &running.registry);
         assert_eq!(refused, Vec::<EventPayload>::new(), "nothing announced");
         assert_eq!((switch_refused, kept), (1, grown));
@@ -3467,9 +3478,7 @@ mod objects_served {
         let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
         assert_eq!(trimmed, TrimReport::default());
         let asked = running.asked();
-        if asked {
-            running.lot();
-        }
+        lots_asked(&mut running, RING_LOTS);
         let size = ring.region_bytes();
         assert!(asked, "a trim of the ring alone asks the service");
         assert_eq!(size, set, "back to the size of its setting");

@@ -19,7 +19,9 @@ use crate::model::handles::{BindIndex, BufferId, TextureId};
 use crate::pipeline::tests::render_pipeline;
 use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource};
-use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, reference, texture_desc};
+use crate::retire::tests::{
+    buffer_desc, buffer_with, device, heap_desc, reference, serve_ring_steps, texture_desc,
+};
 use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
 use crate::tape::cut::{AccessMask, StageMask};
 use crate::tape::format::{
@@ -1590,7 +1592,8 @@ fn every_ring_has_its_native_object_once_the_tables_of_the_layer_are_full() {
         (objects.buffers.capacity(), objects.buffers.held_count()),
         (objects.textures.capacity(), objects.textures.held_count()),
         (objects.heaps.capacity(), objects.heaps.held_count()),
-        (objects.views.capacity(), objects.views.held_count()),
+        // The cases of the upload ring hold no native view before the first service point.
+        (objects.views.capacity(), 0),
         (objects.samplers.capacity(), objects.samplers.held_count()),
         (objects.sizes.max_pipelines, 0),
     ]
@@ -2084,7 +2087,7 @@ fn full_upload_grows_at_the_service_point() {
     // Work in flight on the main queue when the ring changes: the old buffer waits for it.
     let in_flight = reference.simulate_submission(MAIN);
     device.serve_objects();
-    device.serve_upload_ring(false);
+    serve_ring_steps(&device, false);
     let wanted = wanted_region_bytes(half, region, 1, align, UPLOAD_BYTES_HIGHEST);
     assert!(wanted > region);
     assert_eq!(
@@ -2098,9 +2101,9 @@ fn full_upload_grows_at_the_service_point() {
     assert!(reference.read_content(opening, &mut |_| {}));
     device.serve_upload_ring(false);
     assert!(reference.read_content(opening, &mut |_| {}));
-    // Every queue passed it: the next service point gives it back.
+    // Every queue passed it: the next service points give it back, after its views.
     reference.simulate_progress(MAIN, in_flight);
-    device.serve_upload_ring(false);
+    serve_ring_steps(&device, false);
     assert!(!reference.read_content(opening, &mut |_| {}));
     // The upload of a whole region goes through at the next image, read from the new buffer.
     assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
@@ -2176,8 +2179,7 @@ fn full_upload_grows_at_the_service_point() {
     assert!(waiting > quarter, "more than the span refused waits");
     let switched = ring.switched();
     device.serve_objects();
-    device.serve_upload_ring(false);
-    device.serve_upload_ring(false);
+    serve_ring_steps(&device, false);
     assert_eq!(ring.switched(), switched + 1, "one new ring");
     assert!(ring.region_bytes() >= 4 * quarter, "of the size missing");
     send(&mut ranges);

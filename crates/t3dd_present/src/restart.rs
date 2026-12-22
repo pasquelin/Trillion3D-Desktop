@@ -35,9 +35,9 @@ impl RestartBook {
         self.started = Some(now);
     }
 
-    /// The output goes on at `now` with its thread kept, its stage made anew: a start after a
-    /// failure; without one since the last start, its healthy run goes on from there.
-    pub fn goes_on(&mut self, now: Nanos) {
+    /// The output runs again at `now` without a start of its thread: a start after a failure; a
+    /// run under way goes on.
+    pub fn runs(&mut self, now: Nanos) {
         self.started.get_or_insert(now);
     }
 
@@ -131,6 +131,11 @@ mod tests {
         let healthy = Nanos(100 + settings.healthy_run_ms as u64 * t3dd_base::NS_PER_MS);
         assert_eq!(book.failed(healthy, &settings), AfterFailure::Restart);
         assert_eq!(book.counted(), 1);
+        // Run on after that failure, its stage added again long after: the run counts from the first.
+        book.runs(Nanos(0));
+        book.runs(healthy);
+        assert_eq!(book.failed(healthy, &settings), AfterFailure::Restart);
+        assert_eq!(book.counted(), 1);
         let stay = PresentOutputSettings {
             failure_policy: FailurePolicy::StayFailed,
             ..settings
@@ -148,9 +153,9 @@ mod tests {
         let mut book = RestartBook::default();
         book.started(Nanos(0));
         assert_eq!(book.failed(Nanos(1), &settings), AfterFailure::Restart);
-        book.goes_on(Nanos(2));
+        book.runs(Nanos(2));
         // A rebuild that is no failure, just before the next one.
-        book.goes_on(Nanos(1 + healthy));
+        book.runs(Nanos(1 + healthy));
         assert_eq!(
             book.failed(Nanos(2 + healthy), &settings),
             AfterFailure::Restart

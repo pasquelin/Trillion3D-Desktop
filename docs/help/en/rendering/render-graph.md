@@ -82,6 +82,21 @@ output.publish(Some(CurrentTexture { texture, extent, format }));
   itself: `PassRecord::due` receives the current images of the frame and answers whether there is
   something to do.
 
+### An image block a shader reads
+
+An image block is a small block of data of one image, the camera for one, declared with
+`image_block(name, bytes)`. In the code of a pass, `ctx.image_block(id)` gives its address:
+
+- `shader`, an `UploadSpan`: push its `index` and its `offset` to the shader, which reads the block in
+  place, with no copy;
+- `region` and `offset`: the place of the block in the upload ring, for the node that writes it before
+  the submission.
+
+A pass that reads a block is recorded at each image: its tape is not kept. When no shader can read the
+upload ring yet, just after the opening of the device, the image is lost, and the next one goes. When
+the card refuses the block of one pass, `ctx.image_block` gives nothing, and the pass is skipped with its
+group and counted, whatever its code gives back.
+
 ### The nodes of the owner of an output
 
 The owner of an output (the module `present` for a window) places its own nodes around the graph
@@ -104,6 +119,17 @@ then a smaller graph gives the memory back. A graph whose images and buffers do 
 size of the window is never compiled again for a size; its capacity is shown as the largest
 number. The working memory of a graphics card that no window
 needs any more is given back after `render_graph.memory.release_after_ms`.
+
+The size of each working image and buffer is read from the graphics card of the window, when the
+graph is compiled: each API adds its own bytes and alignment to the texels. `render_graph.status`
+shows the result in `arena_bytes`. When the sum passes the budget of the card, the compilation is
+refused with `render_graph.memory_over_budget`. When the card refuses the description of a resource
+(a side of zero, too large, a format it does not take), it is refused with
+`render_graph.footprint_refused`, which names the resource and gives the code of the card. When the
+card is ending, the code is `render_graph.device_ended`. The graph in place stays in every case.
+
+A working image that no shader reads or writes (a depth that is only tested) has no index of its
+own: its token gives the index of the neutral image.
 
 ## Compiling in the background
 

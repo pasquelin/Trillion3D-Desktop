@@ -51,6 +51,7 @@ use t3dd_module::{
 use crate::backend::DeviceBackend;
 use crate::backend::objects::NativeSlot;
 use crate::device::GpuDevice;
+use crate::memory::kinds::TextureFormat;
 use crate::model::error::GpuError;
 use crate::model::handles::PipelineId;
 use crate::model::identity::DriverIdentity;
@@ -989,6 +990,11 @@ impl PipelineShared {
     }
 }
 
+/// The refusal of a pipeline that blends into a target of an integer format.
+pub(crate) const BLENDED_INTEGER_TARGET: GpuError = GpuError::InvalidDescription {
+    reason: "an integer target takes no blending",
+};
+
 /// The refusal of a description the layer itself makes before any native call.
 fn refused_early(desc: &PipelineDesc<'_>, device: &GpuDevice) -> Option<GpuError> {
     let limits = &device.capabilities().profile().limits;
@@ -1000,6 +1006,14 @@ fn refused_early(desc: &PipelineDesc<'_>, device: &GpuDevice) -> Option<GpuError
     };
     if asked > carried {
         return Some(GpuError::TargetsBeyondLimit { asked, carried });
+    }
+    // An integer target holds bits, never a sum of two colours: on every realization.
+    if let TargetShape::Fixed { colors, .. } = &desc.targets
+        && colors.iter().zip(&desc.fixed.blend).any(|(color, target)| {
+            target.blend.is_some() && color.is_some_and(TextureFormat::is_integer)
+        })
+    {
+        return Some(BLENDED_INTEGER_TARGET);
     }
     let push_bytes = device.tapes.push_words.saturating_mul(WORD_BYTES);
     if desc.push_bytes > push_bytes {
@@ -1052,7 +1066,8 @@ impl GpuDevice {
     /// `Failed` before any native call: more targets than the device carries
     /// (`gpu.targets_beyond_limit`), more pushed data than `gpu.push_data_bytes`
     /// (`gpu.out_of_bounds`), a fallback that is not a live pipeline of this device
-    /// (`gpu.stale_handle`), pieces on a device that makes none (`gpu.path_blocked`); every slot
+    /// (`gpu.stale_handle`), a blending into a target of an integer format
+    /// (`gpu.invalid_description`), pieces on a device that makes none (`gpu.path_blocked`); every slot
     /// held: the handle of a slot that reads `gpu.table_full`. A pipeline asked after
     /// `mark_loading_done` counts in `created_after_load` (C-3). Off the image: it copies the
     /// bytes of its artifacts once, and posts a work while fewer than `gpu.pipeline.creation_works`

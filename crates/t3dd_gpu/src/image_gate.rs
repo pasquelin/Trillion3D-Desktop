@@ -532,7 +532,7 @@ t3dd_base::define_choice_table!(pub(crate) ImageShortfall {
 } read byte);
 
 /// Fixed (format): the byte of an image given whole, past every one of `ImageShortfall`.
-pub(crate) const WHOLE: u8 = u8::MAX;
+const WHOLE: u8 = u8::MAX;
 
 impl ImageShortfall {
     /// What the commands `report` counts skipped lack to their image, and the code of the first
@@ -565,6 +565,51 @@ impl ImageShortfall {
     }
 }
 
+/// What the card was not given of one image, and the code that says it when one does: written by
+/// the image, read without a wait.
+#[derive(Debug)]
+pub(crate) struct ShortfallWords {
+    /// The byte of the `ImageShortfall`, `WHOLE` for nothing.
+    short: AtomicU8,
+    /// The code that says it. Written by the image, taken off it: never waited for.
+    code: AtomicRefCell<Option<ErrorCode>>,
+}
+
+impl ShortfallWords {
+    /// Those of an image given whole.
+    pub(crate) fn whole() -> Self {
+        Self {
+            short: AtomicU8::new(WHOLE),
+            code: AtomicRefCell::new(None),
+        }
+    }
+
+    /// Writes what the image fell short by, with its code; `None` for one given whole, which
+    /// leaves the code held.
+    pub(crate) fn write(&self, short: Option<(ImageShortfall, Option<ErrorCode>)>) {
+        if let Some((_, code)) = short
+            && let Ok(mut held) = self.code.try_borrow_mut()
+        {
+            *held = code;
+        }
+        // Relaxed: read after the image, which the graph orders before.
+        self.short.store(
+            short.map_or(WHOLE, |(shortfall, _)| shortfall.byte()),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// What the image written last fell short by; `None` for one given whole. One atomic load.
+    pub(crate) fn read(&self) -> Option<ImageShortfall> {
+        ImageShortfall::from_byte(self.short.load(Ordering::Relaxed))
+    }
+
+    /// The code held, taken; `None` without one, and while an image writes it.
+    pub(crate) fn take_code(&self) -> Option<ErrorCode> {
+        self.code.try_borrow_mut().ok()?.take()
+    }
+}
+
 /// The last `ImageTapesOutcome` of an output, shared by the cases made with it
 /// (`ImageTapesSlot::reporting`): an output that changes of graph changes of case, and whoever
 /// reads the end of its images keeps one report for all of them. One image of an output runs at
@@ -578,11 +623,8 @@ pub struct ImageTapesReport {
 struct ReportWords {
     /// The outcome, by its value.
     outcome: AtomicU8,
-    /// What the card was not given of the image taken back last, by its byte, `WHOLE` for
-    /// nothing (`ImageTapesReport::shortfall`).
-    short: AtomicU8,
-    /// The code that says it. Written by the image, taken off it: never waited for.
-    code: AtomicRefCell<Option<ErrorCode>>,
+    /// What the card was not given of the image taken back last (`ImageTapesReport::shortfall`).
+    short: ShortfallWords,
 }
 
 impl Default for ImageTapesReport {
@@ -590,8 +632,7 @@ impl Default for ImageTapesReport {
         Self {
             words: Arc::new(ReportWords {
                 outcome: AtomicU8::new(ImageTapesOutcome::NoImageYet.byte()),
-                short: AtomicU8::new(WHOLE),
-                code: AtomicRefCell::new(None),
+                short: ShortfallWords::whole(),
             }),
         }
     }
@@ -622,14 +663,14 @@ impl ImageTapesReport {
     /// it was given whole. An image that fell short went to its end, but what it draws is not what
     /// its passes recorded. One atomic load.
     pub fn shortfall(&self) -> Option<ImageShortfall> {
-        ImageShortfall::from_byte(self.words.short.load(Ordering::Relaxed))
+        self.words.short.read()
     }
 
     /// The code of the first command that made an image fall short by a command at fault or an
     /// object gone, since the last call: read off the image, by who gives its graph up. `None`
     /// without one, and while an image writes it.
     pub fn take_code(&self) -> Option<ErrorCode> {
-        self.words.code.try_borrow_mut().ok()?.take()
+        self.words.short.take_code()
     }
 
     /// Writes the outcome of the image.
@@ -640,16 +681,7 @@ impl ImageTapesReport {
 
     /// Says the list taken back, what the card was not given of its image, with its code.
     fn say_taken_back(&self, short: Option<(ImageShortfall, Option<ErrorCode>)>) {
-        if let Some((_, code)) = short
-            && let Ok(mut held) = self.words.code.try_borrow_mut()
-        {
-            *held = code;
-        }
-        // Relaxed: as `say`.
-        self.words.short.store(
-            short.map_or(WHOLE, |(shortfall, _)| shortfall.byte()),
-            Ordering::Relaxed,
-        );
+        self.words.short.write(short);
         self.say(ImageTapesOutcome::TakenBack);
     }
 

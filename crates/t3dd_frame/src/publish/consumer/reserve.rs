@@ -165,9 +165,7 @@ impl Package {
         for (rank, step) in self.steps.iter_mut().enumerate() {
             step.had = slot.had_at(rank, taking);
         }
-        if taking.placements {
-            slot.mark_placements_had(taking.key);
-        }
+        slot.mark_had(taking);
         let publication = slot.publication_mut();
         self.used = publication.transforms().used();
         if taking.placements {

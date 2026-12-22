@@ -3,10 +3,12 @@
 //! same time on screen at any rate (DEC-224). A host that runs a conductor inscribes only the
 //! sets that code reads.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use t3dd_base::test_support::{Outcome, rust_files, without_line_comment};
 use t3dd_base::{HostKind, HostProfile, Rate};
+use t3dd_frame::commands::FRAME_SET;
 use t3dd_frame::settings::{
     FAMILY_KEYS, FrameCadenceSettings, FrameChannelSettings, FrameClockSourceSettings,
     FrameCommandSettings, FrameConsumerSettings, FrameFamilyBudgets, FrameFamilySettings,
@@ -213,6 +215,243 @@ fn frame_settings_declared() {
     twice.declare_keys(FAMILY_KEYS, &[]);
     assert!(declare_sets_to_show(&mut twice).is_ok());
     assert!(declare_sets_to_show(&mut twice).is_err());
+}
+
+/// The commands of the surface of command of the loop (`009-surface-de-commande.md` §9) this crate
+/// declares.
+const COMMANDS_HERE: [&str; 14] = [
+    "frame.status",
+    "frame.pause",
+    "frame.resume",
+    "frame.step",
+    "frame.wait",
+    "frame.history.read",
+    "frame.track.list",
+    "frame.track.describe",
+    "frame.idle.check",
+    "frame.output.request_image",
+    "frame.output.activity.list",
+    "frame.output.activity.clear",
+    "frame.consumer.list",
+    "frame.channel.list",
+];
+
+/// Its other commands, each with the work that declares it.
+const COMMANDS_LATER: [(&str, &str); 10] = [
+    ("frame.clock_source.list", "xr-L1"),
+    ("frame.pairing.create", "frame-L9"),
+    ("frame.pairing.destroy", "frame-L9"),
+    ("frame.pairing.status", "frame-L9"),
+    ("frame.resim.enable", "frame-L9"),
+    ("frame.resim.disable", "frame-L9"),
+    ("frame.resim.run", "frame-L9"),
+    ("frame.resim.status", "frame-L9"),
+    ("frame.rollback.restore", "frame-L9"),
+    ("frame.rollback.replay", "frame-L9"),
+];
+
+/// The topics of the surface this crate declares.
+const TOPICS_HERE: [&str; 23] = [
+    "frame.paused",
+    "frame.resumed",
+    "frame.stepped",
+    "frame.slept",
+    "frame.woke",
+    "frame.time_dropped",
+    "frame.rate_changed",
+    "frame.cadence_changed",
+    "frame.stage_failed",
+    "frame.state_published",
+    "frame.tick",
+    "frame.reload_overran",
+    "frame.clock_source_lost",
+    "frame.clock_source_restored",
+    "frame.phase_master_fallback",
+    "frame.output_activity_released",
+    "frame.output_added",
+    "frame.output_removed",
+    "frame.output_graph_replaced",
+    "frame.consumer_added",
+    "frame.consumer_removed",
+    "frame.consumer_reserve_short",
+    "frame.late_overflow",
+];
+
+/// Its other topics, each with the work that declares it.
+const TOPICS_LATER: [(&str, &str); 7] = [
+    ("frame.image_skipped", "frame-images-sautees"),
+    (
+        "frame.ui_over_budget",
+        "the work of P3b that counts the time of the interface",
+    ),
+    ("frame.track.role_changed", "frame-L9"),
+    ("frame.resimulated", "frame-L9"),
+    ("frame.rewound", "frame-L9"),
+    ("frame.pairing.created", "frame-L9"),
+    ("frame.pairing.destroyed", "frame-L9"),
+];
+
+/// The settings of the surface (`010-reglages.md`) this crate declares, by their names written.
+const SETTINGS_HERE: [&str; 82] = [
+    "frame.sim.rate_hz",
+    "frame.sim.step_mode",
+    "frame.sim.max_ticks_per_job",
+    "frame.sim.catchup_span_ms",
+    "frame.sim.max_backlog_ticks",
+    "frame.sim.backlog_lots",
+    "frame.sim.variable.max_step_ticks",
+    "frame.sim.variable.min_step_fraction",
+    "frame.time_scale",
+    "frame.clock_mode",
+    "frame.pipeline.slots",
+    "frame.pipeline.trim_keep_permille",
+    "frame.pipeline.max_pending_ticks",
+    "frame.idle.sleep",
+    "frame.idle.verify",
+    "frame.interpolation.mode",
+    "frame.interpolation.delay_window_ticks",
+    "frame.interpolation.delay_quantile_permille",
+    "frame.interpolation.delay_slew_fraction",
+    "frame.interpolation.starved_raise_fraction",
+    "frame.interpolation.extrapolate_max_ticks",
+    "frame.interpolation.delay_margin_fraction",
+    "frame.interpolation.blend_ticks",
+    "frame.interpolation.blend_span_ms",
+    "frame.interpolation.snap_distance_m",
+    "frame.cadence.lock",
+    "frame.cadence.lock_tolerance_ppm",
+    "frame.wait.method",
+    "frame.wait.spin_margin_us",
+    "frame.service.budget_fraction",
+    "frame.output.rate_hz",
+    "frame.history.span_ms",
+    "frame.publish.threads",
+    "frame.publish.reserve_ticks",
+    "frame.publish.peak_release_ms",
+    "frame.publish.peak_release_permille",
+    "frame.publish.peak_release_min_bytes",
+    "frame.publish.probe.bytes",
+    "frame.publish.probe.rounds",
+    "frame.publish.probe.min_gain_permille",
+    "frame.history.image_rate_ceiling_hz",
+    "frame.tracks.initial",
+    "frame.tracks.limit",
+    "frame.run.stop_after_ticks",
+    "frame.run.stop_after_ms",
+    "frame.command.step_max",
+    "frame.command.idle_check_max_ticks",
+    "frame.command.hold_stall_ms",
+    "frame.history.step_times",
+    "frame.history.read_limit",
+    "frame.history.read_limit_max",
+    "frame.lockstep.substeps",
+    "frame.clock.external_timeout_periods",
+    "frame.output.phase_master",
+    "frame.output.hidden_after_ms",
+    "frame.output.hidden_after_periods",
+    "frame.output.names_limit",
+    "frame.pacing.markers",
+    "frame.wait.helper_threads",
+    "frame.wait.timer_slack_ns",
+    "frame.family.quota_weight",
+    "frame.fingerprint.every_ticks",
+    "frame.reload.max_pause_steps",
+    "frame.reload.snapshot_max_permille",
+    "frame.output.activity_holders_max",
+    "frame.family.*.budget_permille",
+    "frame.channels.max",
+    "frame.consumers.late_reserve",
+    "frame.consumers.max_channels",
+    "frame.consumers.max_per_stage",
+    "frame.consumers.requests_max",
+    "frame.consumers.reserve_growth_max_images",
+    "frame.consumers.reserve_margin_images",
+    "frame.output.graph_requests_max",
+    "frame.output.graph_retry_ms",
+    "frame.output.stage_requests_max",
+    "frame.service.fail_retry_max_ms",
+    "frame.service.fail_retry_ms",
+    "frame.settings.mailbox_slots",
+    "frame.wait.helper_slice_ms",
+    "frame.wait.play_slice_us",
+    "frame.wait.precision_window",
+];
+
+/// Its other settings, each with the work that declares it.
+const SETTINGS_LATER: [(&str, &str); 20] = [
+    (
+        "frame.interpolation.render_path",
+        "the work of P3 on the stage of render, which reads it",
+    ),
+    ("frame.late.blend_ticks", "frame-presentation-tardive"),
+    ("frame.late.blend_span_ms", "frame-presentation-tardive"),
+    ("frame.background.sim", "presentation-L2"),
+    ("frame.output.background_rate_hz", "presentation-L2"),
+    ("frame.output.redraw", "presentation-L2"),
+    ("frame.clock.external_source", "xr-L1"),
+    ("frame.pacing.vendor_sleep", "basse-latence-L1"),
+    (
+        "frame.ui.budget_permille",
+        "the work of P3b that counts the time of the interface",
+    ),
+    ("frame.effects.rate_hz", "the work of P6b on the effects"),
+    (
+        "frame.effects.max_steps_per_image",
+        "the work of P6b on the effects",
+    ),
+    (
+        "frame.effects.follow_game_pause",
+        "the work of P6b on the effects",
+    ),
+    ("frame.effects.cancel_fade_ms", "frame-L9"),
+    ("frame.effects.late_max_ms", "frame-L9"),
+    ("frame.effects.max_per_step", "frame-L9"),
+    ("frame.effects.ledger_capacity", "frame-L9"),
+    ("frame.resim.budget_permille", "frame-L9"),
+    ("frame.rollback.keep_abandoned", "frame-L9"),
+    ("frame.rewind.from_start", "frame-L9"),
+    ("frame.pairing.compare", "frame-L9"),
+];
+
+/// Every name of the surface of command of the loop is declared by this crate, or sent to the
+/// work that declares it (`010-reglages.md`, A17.165), never both: the day that work comes, this
+/// test asks to move its names. A name declared and placed nowhere fails too: the lists stay whole.
+#[test]
+fn frame_surface_has_a_lot_for_every_name() {
+    let commands = FRAME_SET.commands.iter().map(|command| command.name);
+    let topics = FRAME_SET.topics.iter().map(|topic| topic.name);
+    let settings = SETTING_SETS
+        .iter()
+        .flat_map(|set| set.settings)
+        .map(|setting| setting.name);
+    each_name_is_placed("command", commands, &COMMANDS_HERE, &COMMANDS_LATER);
+    each_name_is_placed("topic", topics, &TOPICS_HERE, &TOPICS_LATER);
+    each_name_is_placed("setting", settings, &SETTINGS_HERE, &SETTINGS_LATER);
+}
+
+/// The names `declared` of the loop are those of `here`, and none of `later`, each with its work.
+/// The crate declares the switch of a system too (`system.*`), of another surface.
+fn each_name_is_placed(
+    sort: &str,
+    declared: impl Iterator<Item = &'static str>,
+    here: &[&str],
+    later: &[(&str, &str)],
+) {
+    let declared: BTreeSet<&str> = declared.filter(|name| name.starts_with("frame.")).collect();
+    for (name, work) in later {
+        assert!(
+            !declared.contains(name),
+            "the {sort} {name} is declared: move it out of the names that wait for {work}"
+        );
+    }
+    let here: BTreeSet<&str> = here.iter().copied().collect();
+    let missing: Vec<_> = here.difference(&declared).collect();
+    let unplaced: Vec<_> = declared.difference(&here).collect();
+    assert!(
+        missing.is_empty() && unplaced.is_empty(),
+        "each {sort} is declared or sent to a work: {missing:?} are neither, {unplaced:?} are \
+         declared and in no list"
+    );
 }
 
 /// Each set of the crate with the name of its type, as its readers write it: the name made by

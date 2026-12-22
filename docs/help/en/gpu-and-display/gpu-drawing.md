@@ -26,6 +26,8 @@ permission of the indirect command buffers is asked at its making.
 - **A test of depth needs a format of depth.** On every graphics API, a pipeline that draws with a
   test of depth, on fixed targets without a format of depth, is refused when it is made, with
   `gpu.invalid_description`: no pass could pose it.
+- **An integer target takes no blending.** On every graphics API, a pipeline that blends into a target
+  of `r32_uint` is refused when it is made, with `gpu.invalid_description`.
 - **Sealed artifacts only.** An artifact whose package the boundary did not verify is refused
   with `gpu.artifact_unsealed`. An artifact that needs what the device does not carry is refused
   with `gpu.artifact_needs_unsupported`.
@@ -41,6 +43,12 @@ pass under Metal, and one target of depth. Each target is checked before the pas
 residency. A render pass may be recorded in several tapes: each tape but the last stores its
 targets, and each tape but the first loads them once the one before is done. Each tape more
 therefore costs a store and a load of the targets.
+
+A target of `r32_uint` holds one integer of 32 bits per texel, every bit kept: a number of an object or
+of a triangle, for one. It is cleared to zero alone: the colour of a clear is given in floats, which
+do not hold every integer. A clear to another colour skips the pass, counted with
+`gpu.invalid_description` ("an integer target is cleared to zero alone"), on every graphics API and
+on the reference.
 
 When a render pipeline is posed, the viewport and the scissor cover the whole targets of the
 pass, depths from 0 to 1. A pipeline is posed only in a pass of its sort: a render pipeline

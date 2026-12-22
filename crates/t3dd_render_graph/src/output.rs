@@ -373,8 +373,8 @@ impl OutputOutcome {
 
     /// Begins an image of the form `form`: the first word its plan writes. How the image before
     /// ended, which this forgets, and its number. `replaced`: whether a texture of the image before
-    /// is gone, its owner having published another since its plan read it, asked for an image of the same form that named an
-    /// object gone.
+    /// is gone, its owner having published another since its plan read it, asked for an image of the
+    /// same form that named an object gone.
     pub(crate) fn begin(&self, form: u64, replaced: impl FnOnce() -> bool) -> (ImageEnd, u64) {
         let words = &*self.words;
         let before = self.last();

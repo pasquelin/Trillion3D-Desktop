@@ -3300,9 +3300,11 @@ pub(crate) mod tests {
         let submitted = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
         assert!(matches!(submitted, Ok(BackgroundSubmit::Submitted(_))));
         assert_eq!(words(&device, to), [5]);
-        // Its value reached: the next service point opens it again, then changes the ring, and
-        // the background region is ready in the new one.
+        // Its value reached: the next service point opens it again, then makes the new buffer; the
+        // one after changes the ring, and the background region is ready in the new one.
         drop(leased);
+        service_point(&device);
+        assert_eq!(device.upload_ring().switched(), 0);
         service_point(&device);
         let ring = device.upload_ring();
         assert_eq!((ring.switched(), ring.switch_waiting()), (1, 1));

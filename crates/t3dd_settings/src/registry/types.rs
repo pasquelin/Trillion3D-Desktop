@@ -72,6 +72,18 @@ impl Position {
         )
     }
 
+    /// Whether [`Self::source`] alone says what gives the value: a value posed in a source, or the
+    /// default. A profile is named by its selector and a value imposed by its world, never by the
+    /// source they count for; a platform is one file among several. The one place of that rule:
+    /// the events, which carry the source and not the whole position, say it to their readers.
+    pub const fn told_by_source(&self) -> bool {
+        match self {
+            Self::Direct { source, .. } => !matches!(source, Source::Platform),
+            Self::Default { .. } => true,
+            Self::Profile { .. } | Self::Imposed { .. } => false,
+        }
+    }
+
     /// A direct entry of `source`.
     pub(crate) const fn direct(source: Source, addressed: bool) -> Self {
         Self::Direct {

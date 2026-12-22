@@ -1,11 +1,10 @@
 # CI of the workspace, on GitHub Actions (DEC-043).
 #
-# When it runs (DEC-089): development happens on `develop`, and `main` is the branch of
-# the CI. The CI runs on a push to `main` and on a pull request, nowhere else. `main`
-# moves once per work package: at its end, before the STOP gate, the agent leading it
-# merges `develop` into `main` and pushes, and the result of this run goes into the
-# report. Between two gates nobody watches the CI. A lot branch never goes through it:
-# it passes `tools/check.sh` in its worktree before its merge.
+# When it runs: on a push to `develop` or to `main`, and on a pull request (maintainer, 2026-12-22).
+# It carries the complete check, so that it holds no machine of the work. A lot enters `develop`
+# once reviewed and compiled with the others, without waiting for this run; each failure here gets
+# an issue. A lot branch never goes through it: it passes `tools/check.sh --lot` before its merge.
+# What needs a real card (`gpu-metal`, the benches) stays on the machine of the work.
 #
 # What it checks: the steps of `tools/check.sh` it names below, each called by one job
 # only, so that the command lines live in the script.
@@ -22,12 +21,14 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A push to a branch lets the run under way end and keeps the newest one waiting: pushes close to
+  # each other would otherwise cancel every run before its result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The workflow only reads the repository; artifacts and the cache need no permission.
 permissions:

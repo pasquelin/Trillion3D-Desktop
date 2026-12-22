@@ -127,6 +127,9 @@ pub struct OutputShared {
     /// The form whose images are lost past the bound, for the point of service; `NO_FORM` once
     /// taken.
     given_up_form: AtomicU64,
+    /// The form put back in force after a rejection, proved before under another number: never on
+    /// trial again. `NO_FORM` before one.
+    restored_form: AtomicU64,
     /// Whether an image to show was given since the last image asked: the next image due is
     /// launched for it (amendment 25 line 1).
     shown_new: AtomicBool,
@@ -216,12 +219,12 @@ pub struct OutputShared {
     /// The heads of graph that fail from now on, those of the forms made after `head_after`, for
     /// the tests.
     #[cfg(test)]
-    pub(crate) head_faults: core::sync::atomic::AtomicU32,
+    pub(crate) head_faults: AtomicU32,
     #[cfg(test)]
     pub(crate) head_after: AtomicU64,
     /// The nodes of notice that panic from now on, for the tests.
     #[cfg(test)]
-    pub(crate) notice_panics: core::sync::atomic::AtomicU32,
+    pub(crate) notice_panics: AtomicU32,
     /// The thread a test expects the nodes of the module to run on, for the tests.
     #[cfg(test)]
     pub(crate) nodes_on: OnceLock<std::thread::ThreadId>,
@@ -255,8 +258,8 @@ t3dd_base::define_choice_table!(pub(crate) ReadFault { None, Refused, NoStandard
 #[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct ImagesOut {
-    pub(crate) out: core::sync::atomic::AtomicU32,
-    pub(crate) most: core::sync::atomic::AtomicU32,
+    pub(crate) out: AtomicU32,
+    pub(crate) most: AtomicU32,
 }
 
 impl OutputShared {
@@ -280,6 +283,7 @@ impl OutputShared {
             extent: Mutex::new(None),
             proved_form: AtomicU64::new(NO_FORM),
             given_up_form: AtomicU64::new(NO_FORM),
+            restored_form: AtomicU64::new(NO_FORM),
             shown_new: AtomicBool::new(false),
             republished: AtomicBool::new(false),
             thread: OnceLock::new(),
@@ -324,11 +328,11 @@ impl OutputShared {
             #[cfg(test)]
             first_region: OnceLock::new(),
             #[cfg(test)]
-            head_faults: core::sync::atomic::AtomicU32::new(0),
+            head_faults: AtomicU32::new(0),
             #[cfg(test)]
             head_after: AtomicU64::new(NO_FORM),
             #[cfg(test)]
-            notice_panics: core::sync::atomic::AtomicU32::new(0),
+            notice_panics: AtomicU32::new(0),
             #[cfg(test)]
             nodes_on: OnceLock::new(),
             #[cfg(test)]
@@ -493,6 +497,11 @@ impl OutputShared {
         take_form(&self.given_up_form)
     }
 
+    /// Says the form `form` in force again after a rejection, proved before.
+    pub(crate) fn say_restored(&self, form: u64) {
+        self.restored_form.store(form, Ordering::Release);
+    }
+
     /// Whether the output was published anew since the last look, taken: read at the point of
     /// service of the module.
     pub(crate) fn take_republished(&self) -> bool {
@@ -646,28 +655,21 @@ impl OutputShared {
         if form <= self.head_after.load(Ordering::Acquire) {
             return Ok(());
         }
-        let asked = self
-            .head_faults
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
-                left.checked_sub(1)
-            });
-        match asked {
-            Ok(_) => Err(t3dd_tasks::TaskFault {
+        if take_one_for_tests(&self.head_faults) {
+            return Err(t3dd_tasks::TaskFault {
                 code: crate::codes::SURFACE_REFUSED,
-            }),
-            Err(_) => Ok(()),
+            });
         }
+        Ok(())
     }
 
     /// Panics while the test asks it of the node of notice, for the tests.
     #[cfg(test)]
     pub(crate) fn notice_panic_for_tests(&self) {
-        let asked = self
-            .notice_panics
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
-                left.checked_sub(1)
-            });
-        assert!(asked.is_err(), "a panic of the test");
+        assert!(
+            !take_one_for_tests(&self.notice_panics),
+            "a panic of the test"
+        );
     }
 
     /// Keeps the image of the last form made, for the tests.
@@ -805,6 +807,15 @@ fn current_texture(
     }
 }
 
+/// Takes one of the faults a test left in `left`: whether one was there.
+#[cfg(test)]
+fn take_one_for_tests(left: &AtomicU32) -> bool {
+    left.try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+        left.checked_sub(1)
+    })
+    .is_ok()
+}
+
 /// The form `word` names, taken; a load alone while it names none.
 fn take_form(word: &AtomicU64) -> Option<u64> {
     if word.load(Ordering::Acquire) == NO_FORM {
@@ -857,13 +868,15 @@ impl core::fmt::Debug for PresentStage {
 impl PresentStage {
     /// The stage of the output `shared` on the window of `entry`, its images on the device of
     /// `access`, each ended as `outcome` says, at the period of its display that `shared` gives at
-    /// each refresh.
+    /// each refresh. An image shown already is asked at once: the images a stage before it lost took
+    /// the word of `show`, and its producer, at rest, gives nothing again.
     pub fn new(
         shared: Arc<OutputShared>,
         entry: Arc<WindowEntry>,
         access: ImageAccess,
         outcome: OutputOutcome,
     ) -> Self {
+        let asked = shared.shown.read().is_some();
         Self {
             shared,
             entry,
@@ -877,7 +890,7 @@ impl PresentStage {
             consumer_row: 0,
             consumers_failed: Arc::new(AtomicBool::new(false)),
             timer: TimerSource::default(),
-            asked: false,
+            asked,
             retired: false,
         }
     }
@@ -944,7 +957,7 @@ impl PresentStage {
     /// is given up if it names an object gone for ever, else waits for an image asked for another
     /// reason.
     fn try_again(&mut self, form: u64) {
-        if form == self.proved {
+        if form == self.proved || form == self.shared.restored_form.load(Ordering::Acquire) {
             return;
         }
         if self.outcome.names_gone_objects() {
@@ -1045,6 +1058,11 @@ impl OutputStage for PresentStage {
                 return;
             }
             None => {
+                // It drew after all: the word of images lost before it, not read yet, falls. Read
+                // first: no write of the word at each image.
+                if shared.given_up_form.load(Ordering::Acquire) == end.form {
+                    let _ = shared.take_given_up_form();
+                }
                 if end.form != self.proved {
                     self.proved = end.form;
                     shared.say_proved(end.form);

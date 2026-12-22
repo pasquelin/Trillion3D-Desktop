@@ -1274,8 +1274,9 @@ impl Life {
         match board.add_stage(request) {
             Ok(lease) => {
                 output.lease = Some(lease);
+                // Its thread runs on, its graph opened again after a failure: a run of its own.
                 if output.thread.is_some() {
-                    output.restarts.goes_on(self.clock.now());
+                    output.restarts.runs(self.clock.now());
                 }
                 output.entry.present_with(Some(access.clone()), None);
             }

@@ -121,8 +121,9 @@ pub use full_screen_head::{
     show_full_screen_signs,
 };
 pub use memory::{
-    BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
-    TextureDesc, TextureFormat, TextureUsage, ViewDesc,
+    APPLE_BUFFER_VIEW_ALIGNMENT, BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc,
+    MemoryKind, NewHeap, ResourceDesc, TextureDesc, TextureFormat, TextureUsage, ViewDesc,
+    ViewPart,
 };
 pub use pipeline::{ColorTargetState, ComputePipelineDesc, RenderPipelineDesc, ShaderEntry};
 pub use pool::{
