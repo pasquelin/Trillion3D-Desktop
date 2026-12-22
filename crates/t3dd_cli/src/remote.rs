@@ -321,17 +321,26 @@ mod tests {
         }
     }
 
-    /// Whether the user alone may read and write the file at `path`: always said where the system
-    /// has no such rights, as the writing of a private file promises none there.
+    /// Whether the user alone may read and write the file at `path`.
+    #[cfg(unix)]
     fn of_the_user_alone(path: &Path) -> bool {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o777 == 0o600)
-        }
-        #[cfg(not(unix))]
-        path.exists()
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o777 == 0o600)
     }
+
+    /// Never said where the system has no such rights: the writing of a private file promises none
+    /// there.
+    #[cfg(not(unix))]
+    fn of_the_user_alone(_path: &Path) -> bool {
+        false
+    }
+
+    /// How a private file is renamed: known to be private where the system has rights to say it.
+    const RENAMED_PRIVATE: &str = if cfg!(unix) {
+        "renamed, private"
+    } else {
+        "renamed"
+    };
 
     impl StorageBackend for Asked {
         fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
@@ -340,7 +349,7 @@ mod tests {
                 StorageOp::Rename { from, .. } => {
                     // A private file is the user's alone before it takes its name.
                     Some(if of_the_user_alone(&self.folder.join(from.file_name())) {
-                        "renamed, private"
+                        RENAMED_PRIVATE
                     } else {
                         "renamed"
                     })
@@ -415,7 +424,7 @@ mod tests {
         write_on(&files, folder.path(), &path, b"token", true)?;
         assert_eq!(
             std::mem::take(&mut *files.asked.locked()),
-            ["renamed, private", "folder synced"]
+            [RENAMED_PRIVATE, "folder synced"]
         );
         assert_eq!(std::fs::read(&path)?, b"token");
         assert!(of_the_user_alone(&path));

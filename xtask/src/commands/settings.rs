@@ -684,7 +684,13 @@ format = "t3dd.settings.v1"
     fn copies(trial: &Trial) -> Vec<PathBuf> {
         files_under(&trial.reserve())
             .into_iter()
-            .filter(|path| path.to_string_lossy().contains(PROJECT_FILE))
+            .filter(|path| {
+                // The separator of Windows is told as the name writes it.
+                let shown = path
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                shown.contains(PROJECT_FILE)
+            })
             .collect()
     }
 

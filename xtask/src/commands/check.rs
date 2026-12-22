@@ -507,9 +507,10 @@ fn failure_code(error: &Error) -> t3dd_base::ErrorCode {
     }
 }
 
-/// Fixed (standard): the error of the system for a file that is no program it runs: `ENOEXEC` of
-/// the systems of the Unix family, `ERROR_BAD_EXE_FORMAT` of Windows.
-const NOT_A_PROGRAM: i32 = if cfg!(windows) { 193 } else { 8 };
+/// Fixed (standard): the errors of the system for a file that is no program it runs: `ENOEXEC` of
+/// the systems of the Unix family; `ERROR_BAD_EXE_FORMAT` and `ERROR_EXE_MACHINE_TYPE_MISMATCH` of
+/// Windows, which answers the second for a file too short to be a program.
+const NOT_A_PROGRAM: &[i32] = if cfg!(windows) { &[193, 216] } else { &[8] };
 
 /// Whether `error`, met starting a program, is of the program itself: it is not there, or the
 /// system does not run it.
@@ -517,7 +518,9 @@ fn cannot_run(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory
-    ) || error.raw_os_error() == Some(NOT_A_PROGRAM)
+    ) || error
+        .raw_os_error()
+        .is_some_and(|code| NOT_A_PROGRAM.contains(&code))
 }
 
 /// Runs the ignored test `test` of the package `package` alone, with the arguments of Cargo
@@ -1345,7 +1348,9 @@ mod tests {
         for kind in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
             assert!(cannot_run(&io::Error::from(kind)), "{kind}");
         }
-        assert!(cannot_run(&io::Error::from_raw_os_error(NOT_A_PROGRAM)));
+        for &code in NOT_A_PROGRAM {
+            assert!(cannot_run(&io::Error::from_raw_os_error(code)), "{code}");
+        }
         for kind in [io::ErrorKind::OutOfMemory, io::ErrorKind::WouldBlock] {
             assert!(!cannot_run(&io::Error::from(kind)), "{kind}");
         }

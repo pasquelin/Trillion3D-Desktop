@@ -85,14 +85,17 @@ mod tests {
         assert_eq!(
             violations,
             [
-                refused(directory.path().join(".cargo/config")),
+                refused(directory.path().join(".cargo").join("config")),
                 refused(home.join("config.toml")),
             ]
         );
         // A home that is one of the directories above the root is read once.
         let mut once = Vec::new();
         check_files(&root, Some(&directory.path().join(".cargo")), &mut once)?;
-        assert_eq!(once, [refused(directory.path().join(".cargo/config"))]);
+        assert_eq!(
+            once,
+            [refused(directory.path().join(".cargo").join("config"))]
+        );
         Ok(())
     }
 }
