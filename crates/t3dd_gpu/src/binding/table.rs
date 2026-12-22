@@ -7,7 +7,10 @@
 //!
 //! What a creation pays, off the frame: one pop of a lock-free queue, one indirect call (the
 //! realization writes one descriptor), the store of the case's word. A view of a buffer asks
-//! one more indirect call, the readiness of its buffer.
+//! one more indirect call, the readiness of its buffer. A sampler pays first a lock that no
+//! destruction and no image takes, and a walk of the samplers held.
+
+use t3dd_base::sync::MutexThroughPoison;
 
 use crate::backend::objects::CreateRequest;
 use crate::binding::{SamplerDesc, SamplerId, ViewDesc, ViewId, ViewResource};
@@ -79,7 +82,11 @@ impl GpuDevice {
         }
     }
 
-    /// Makes a sampler of `desc` in a free case of the sampler table. Off the frame.
+    /// A sampler of `desc`: the live one of an equal description, one more use taken on it, or a
+    /// new one in a free case of the sampler table. Each call is one use, given back by one
+    /// `destroy`; the case comes back after the last one, once every queue passed it. A
+    /// description whose sampler retires takes a new case. Off the frame: one creation of a
+    /// sampler at a time, and an equal description allocates nothing.
     ///
     /// # Errors
     ///
@@ -87,6 +94,10 @@ impl GpuDevice {
     /// realization refused.
     pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<SamplerId, GpuError> {
         let objects = &self.objects;
+        let _one_at_a_time = objects.sampler_creation.locked();
+        if let Some(handle) = objects.samplers.share(desc, "sampler") {
+            return Ok(SamplerId::from_raw(handle));
+        }
         let case = objects.samplers.take()?;
         match self.backend_ref().create(&CreateRequest::Sampler {
             desc,

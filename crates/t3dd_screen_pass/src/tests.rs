@@ -11,7 +11,8 @@ use t3dd_gpu::conformance::{open_reference_with, unrun_pipeline};
 use t3dd_gpu::test_support::watched_device;
 use t3dd_gpu::{
     BindIndex, DeviceOptions, EXTENT_AXES, GpuDevice, PipelineId, PipelineState, SamplerId,
-    TargetShape, TextureDesc, TextureFormat, TextureId, TextureUsage, ViewDesc, ViewResource,
+    SamplerIndex, TargetShape, TextureDesc, TextureFormat, TextureId, TextureUsage, ViewDesc,
+    ViewResource,
 };
 use t3dd_platform::WindowId;
 use t3dd_present::test_support::set_final;
@@ -28,9 +29,11 @@ use t3dd_tasks::{Scheduler, SchedulerConfig};
 use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
 use crate::error::ScreenPassError;
-use crate::pass::{FINAL_PASS, ScreenPassPlan, ScreenSource, SourceExtent, SourceSpace, push_of};
+use crate::pass::{
+    FINAL_PASS, ScreenPassPlan, ScreenSource, SourceExtent, SourceSpace, push_of, stamp_of,
+};
 use crate::pipelines::{Supply, Unavailable, reason_of, recipe_for};
-use crate::reference::{neutral_curve, written};
+use crate::reference::{neutral_curve, read, written};
 use crate::shaders::generated::FinalPassPush;
 use crate::shaders::{FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE};
 use crate::state::{ScreenPass, stretched_sampler};
@@ -287,6 +290,16 @@ struct Shown<'a> {
 }
 
 impl Shown<'_> {
+    /// Plays the first image, then the source drawn again: from there the output has a content. An API
+    /// that keeps layouts (Vulkan, Direct3D 12) never keeps the commands of the first image, which leave
+    /// from an undefined layout; the second image then records those it keeps.
+    fn play_first_entry(&self) {
+        assert_eq!(self.play(), RECORDED);
+        self.rig.version.publish(1);
+        let second = self.play();
+        assert!(second == REUSED || second == RECORDED, "{second:?}");
+    }
+
     /// Plays one image: what it decided for the final pass.
     fn play(&self) -> Option<PassDecision> {
         assert!(
@@ -428,7 +441,7 @@ fn two_final_passes_on_one_window_are_refused() {
         );
     };
     let shown = rig.image();
-    assert_eq!(shown.play(), RECORDED);
+    shown.play_first_entry();
     let both = [
         rig.contribution(1, "scene", SourceExtent::Output),
         rig.contribution(2, "film", SourceExtent::Output),
@@ -437,7 +450,7 @@ fn two_final_passes_on_one_window_are_refused() {
         Err(refused) => taken(refused),
         Ok(_) => panic!("two writers of one output"),
     }
-    rig.version.publish(1);
+    rig.version.publish(2);
     assert_eq!(shown.play(), REUSED, "the form in place goes on");
 
     let (mut set, source) = rig.producer(1, "scene", SourceExtent::Output);
@@ -540,6 +553,47 @@ fn a_source_smaller_than_the_window_fills_it() {
     assert_eq!([shown.play(), shown.play()], [RECORDED, UNCHANGED]);
 }
 
+/// The reading the card is compared with: two texels stretched over four pixels give their mix at the
+/// weights of the filter, never past the centres of the edges; as many pixels as texels, each its own.
+/// Fault to be seen: the read not kept half a texel inside the source.
+#[test]
+fn the_reference_mixes_the_texels_of_a_stretched_source() {
+    let space = SourceSpace::of(ColorSpace::LinearSrgb)
+        .unwrap_or_else(|error| panic!("a linear space: {error}"));
+    let texels = [[0.0; 3], [1.0; 3]];
+    let source = [2, 1];
+    for (output, wanted) in [([4, 1], &[0.0, 0.25, 0.75, 1.0][..]), (source, &[0.0, 1.0])] {
+        let push = push_of(&space, 0, source, output);
+        for (x, light) in (0..).zip(wanted) {
+            assert_eq!(read(&push, (source, &texels), [x, 0]), [*light; 3], "{x}");
+        }
+    }
+}
+
+/// The stamp follows everything the commands name besides the graph, the case of the sampler
+/// included: a kept tape never reads a case given to another description. Faults to be seen: the case
+/// left out of the stamp; the case added to bits no mix spread.
+#[test]
+fn the_stamp_follows_the_case_of_the_sampler() {
+    let read = |flags, space, size, case| stamp_of(flags, space, size, SamplerIndex(case));
+    let kept = read(FLAG_DITHER, 1, SIZE, 0);
+    assert_eq!(read(FLAG_DITHER, 1, SIZE, 0), kept);
+    for changed in [
+        read(FLAG_DITHER, 1, SIZE, 1),
+        read(FLAG_DITHER, 1, [SIZE[0], SIZE[1] + 1], 0),
+        read(FLAG_DITHER, 2, SIZE, 0),
+        read(FLAG_DITHER | FLAG_NEUTRAL_CURVE, 1, SIZE, 0),
+    ] {
+        assert_ne!(changed, kept);
+    }
+    // One less in the flags, one more in the case.
+    assert_ne!(
+        read(FLAG_NEUTRAL_CURVE, 1, SIZE, 0),
+        read(0, 1, SIZE, 1),
+        "two changes that make up for each other"
+    );
+}
+
 /// Nothing new: the pass is skipped, image after image; the source drawn again, it draws with the
 /// commands it kept. Faults to be seen: a stamp that always differs; the content in the key of the
 /// encoding.
@@ -547,11 +601,11 @@ fn a_source_smaller_than_the_window_fills_it() {
 fn a_still_view_records_no_final_pass() {
     let rig = Rig::new();
     let shown = rig.image();
-    assert_eq!(shown.play(), RECORDED);
+    shown.play_first_entry();
     for _ in 0..WARM {
         assert_eq!(shown.play(), UNCHANGED);
     }
-    rig.version.publish(1);
+    rig.version.publish(2);
     assert_eq!(shown.play(), REUSED);
 }
 

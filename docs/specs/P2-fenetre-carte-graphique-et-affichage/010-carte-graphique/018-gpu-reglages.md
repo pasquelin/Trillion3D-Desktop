@@ -24,7 +24,8 @@ seuls le mesh et les rayons, qui changent un chemin de rendu, en ont une. *(amen
 | `gpu.vulkan.binding` | choix `auto`, `heap`, `buffer`, `indexing` | `auto` : le premier de la chaîne que l'appareil porte (DEC-158) | — | — | global | rechargement (module) | — |
 | `gpu.push_data_bytes` | entier | 128 ; `standard:` minimum garanti des constantes poussées de Vulkan ; borne haute 256 : `standard:` taille maximale d'une signature racine de Direct3D 12 (64 mots de 32 bits), qu'un bloc plus grand ne pourrait pas tenir en constantes de racine | 128 à 256 | octets | global | **build** (raison : la forme des shaders en dépend) | — |
 | `gpu.table.resource_slots` | entier | règle : min(limite de l'appareil, budget mémoire × `gpu.table.memory_permille` ÷ taille d'un descripteur lue) | 1 024 à 16 777 216 | cases | global | rechargement (module) | — |
-| `gpu.table.sampler_slots` | entier | règle : la limite de l'appareil | 16 à 1 048 576 | cases | global | rechargement (module) | — |
+| `gpu.table.sampler_slots` | entier | règle : min(limite de l'appareil, `gpu.table.sampler_slots_ceiling`) (§3.7) | 16 à 1 048 576 | cases | global | rechargement (module) | — |
+| `gpu.table.sampler_slots_ceiling` | entier | 2 048 ; `standard:` le plus grand tas d'échantillonneurs que Direct3D 12 montre aux shaders ; ne borne que la règle, jamais une taille écrite (§3.7) | 16 à 1 048 576 | cases | global | rechargement (module) | — |
 | `gpu.table.memory_permille` | entier | 10 ; `reasoning` : la table ne prend pas plus de 1 % du budget ; `to_measure` B-GPU-1 | 1 à 200 | ‰ | global | rechargement (module) | — |
 | `gpu.heap.block_bytes` | entier | règle : budget ÷ `gpu.heap.blocks_per_budget`, arrondi à la puissance de deux, entre les bornes | 4 Mio à 1 Gio | octets | global | rechargement (module) | — |
 | `gpu.heap.blocks_per_budget` | entier | 64 ; `to_measure` B-GPU-5 | 8 à 4 096 | blocs | global | rechargement (module) | — |
