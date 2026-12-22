@@ -83,9 +83,9 @@ mod set {
     };
 
     use super::forms::{
-        DrawnOutputEntry, MeshEntry, MeshListArgs, MeshListResult, PathEntry, PipelineEntry,
-        StatusArgs, StatusResult, ViewArgs, ViewEntry, ViewListArgs, ViewListResult, ViewOpenArgs,
-        ViewSetArgs,
+        DrawnOutputEntry, ID_BYTES, MeshEntry, MeshListArgs, MeshListResult, PathEntry,
+        PipelineEntry, StatusArgs, StatusResult, ViewArgs, ViewEntry, ViewListArgs, ViewListResult,
+        ViewOpenArgs, ViewSetArgs,
     };
     use super::{camera_of, output_of, refusal, view_of, world_of};
     use crate::codes::{
@@ -222,7 +222,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct CullReadArgs {
         /// The view, by its identifier; every view when absent.
-        #[reflect(length(1..=64))]
+        #[reflect(length(1..=ID_BYTES))]
         pub view: Option<String>,
     }
 

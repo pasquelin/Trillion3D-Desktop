@@ -40,11 +40,6 @@ impl SlotAllocator {
         self.reached
     }
 
-    /// The slots that may be taken now.
-    pub fn available(&self) -> u32 {
-        (self.capacity - self.reached).saturating_add(saturated_u32(self.free.len()))
-    }
-
     /// The slots that rest until the card is done with them.
     pub fn resting(&self) -> u32 {
         saturated_u32(self.resting.len())
@@ -150,7 +145,7 @@ mod tests {
         assert_eq!(slots.take_run(4), Some(0));
         assert_eq!(slots.take_run(7), None);
         assert_eq!(slots.take_run(6), Some(4));
-        assert_eq!(slots.available(), 0);
+        assert_eq!(slots.take(), None);
         assert_eq!(slots.held(), 10);
     }
 

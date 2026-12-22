@@ -67,6 +67,15 @@ pub enum SourceKind {
     Named = 2,
 }
 
+impl SourceKind {
+    /// The kind `word` says; `None` for a word no writer writes.
+    pub(crate) fn of_word(word: u32) -> Option<Self> {
+        [Self::Asset, Self::Shape, Self::Named]
+            .into_iter()
+            .find(|known| *known as u32 == word)
+    }
+}
+
 /// The source of a mesh in the words it travels and is kept in: compared bit for bit, never
 /// decoded to know whether it changed. 20 bytes with its kind.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -253,7 +262,7 @@ fn lod_word(lod: LodChoice) -> u32 {
 
 /// The stable number of the object `identity`, for the passes of identifiers and the selection:
 /// 32 bits of the hash of its identity, never zero, which says « no object ».
-pub fn object_number(identity: Option<StableId>) -> u32 {
+fn object_number(identity: Option<StableId>) -> u32 {
     let Some(identity) = identity else {
         return 0;
     };
@@ -345,11 +354,8 @@ impl DrawDelta {
     /// The source of its mesh.
     pub fn mesh_key(&self) -> Option<MeshKey> {
         let [_, kind, _, _] = self.kind_and_flags.to_le_bytes();
-        let kind = [SourceKind::Asset, SourceKind::Shape, SourceKind::Named]
-            .into_iter()
-            .find(|known| *known as u8 == kind)?;
         Some(MeshKey {
-            kind,
+            kind: SourceKind::of_word(kind.into())?,
             words: self.source,
         })
     }

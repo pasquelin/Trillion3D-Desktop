@@ -853,6 +853,7 @@ impl OutputImage {
         ImageFacts {
             image,
             extent: t3dd_base::pair_of_word(self.real_extent.load(Ordering::Acquire)),
+            capacity: self.form.capacity(),
             region: self.region.load(Ordering::Acquire),
             case: u32::try_from(image % u64::from(self.images_in_flight)).unwrap_or(0),
             layer: t3dd_base::low_half(image),

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, handle_at, name_key, until_within};
-use t3dd_base::{EngineError, ModuleName, MonotonicClock, RawHandle, TrackId};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos, RawHandle, TrackId};
 use t3dd_collections::{NameId, intern};
 use t3dd_ecs::EntityHandle;
 use t3dd_frame::publish::{TransformRecord, flags};
@@ -301,7 +301,8 @@ fn graph_settings() -> GraphSettings {
         alias: true,
         cuts: None,
         arena: None,
-        headroom_permille: 0,
+        // As in a project: the targets are larger than the image.
+        headroom_permille: 125,
         warn_permille: 1_000,
         switches: PlanSwitches {
             skip_unchanged: true,
@@ -591,7 +592,7 @@ impl Rig {
         let near_m = RenderViewSettings::default().near_m;
         for output in &self.outputs {
             let missed = output.drawn.write_heads(
-                &mut |_, view, parts| {
+                &mut |view, parts| {
                     let (_, desc) = open.iter().find(|(held, _)| *held == view)?;
                     Some(HeadView {
                         entity: None,
@@ -626,7 +627,7 @@ impl Rig {
                 )
                 .collect();
             let done = ImagesMade::done(images.into_iter());
-            let served = scene.serve(&self.device, done, &mut |_| {});
+            let served = scene.serve(&self.device, (done, Nanos(self.now_ns)), &mut |_| {});
             let did = served
                 .scene
                 .unwrap_or_else(|| panic!("no head holds the scene at a point of service"));
@@ -726,8 +727,8 @@ impl Rig {
                 .find(|scene| scene.world == world)
                 .unwrap_or_else(|| panic!("the scene of a world shown"));
             intake.head(&scene.shared, &[], |scene, lot, link| {
-                let before = scene.open(lot);
-                if before.is_some() {
+                let open = scene.open(lot);
+                if open {
                     for (number, step) in (first..).zip(steps) {
                         let step = SceneStep {
                             number,
@@ -740,7 +741,7 @@ impl Rig {
                         scene.apply(lot, &step);
                     }
                 }
-                scene.close(lot, link, before);
+                scene.close(lot, link, open);
             });
         }
     }
@@ -880,7 +881,7 @@ impl Rig {
             .unwrap_or_else(|| panic!("nothing holds the scene"))
     }
 
-    pub(super) fn shared(&self) -> &crate::scene::intake::SharedScene {
+    pub(super) fn shared(&self) -> &Arc<crate::scene::intake::SharedScene> {
         match self.scenes.first() {
             Some(scene) => &scene.shared,
             None => panic!("a view shows the main world"),

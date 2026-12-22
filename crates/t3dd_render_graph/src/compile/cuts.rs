@@ -219,8 +219,6 @@ pub(crate) struct LastUses {
     write: StageMask,
     /// Their accesses.
     write_access: AccessMask,
-    /// Whether the first pass that uses it reads it; `None` while none does.
-    first_reads: Option<bool>,
 }
 
 impl LastUses {
@@ -228,7 +226,6 @@ impl LastUses {
         read: StageMask::NONE,
         write: StageMask::NONE,
         write_access: AccessMask::NONE,
-        first_reads: None,
     };
 
     /// Those of the two layers of a history, together.
@@ -237,16 +234,16 @@ impl LastUses {
             read: self.read.with(twin.read),
             write: self.write.with(twin.write),
             write_access: self.write_access.with(twin.write_access),
-            first_reads: self.first_reads,
         }
     }
 }
 
 /// Adds to `access`, how a resource of role `role` and rank `resource` enters each image, the last
 /// uses the image before made of it (`last`, by resource): its use outside orders the writes before
-/// it, never those uses. The first write of an image waits for the reads, which waited for the
-/// writes themselves; with no read since, and for a first read, it waits for the writes. The two
-/// layers of a history change places at each image: each waits for the uses of both.
+/// it, never those uses. The first use of an image waits for the reads and for the writes: a read
+/// recorded waited for the writes already, and the wait then costs nothing; but the pass that reads
+/// may be skipped at an image, or read another level than the one written. The two layers of a
+/// history change places at each image: each waits for the uses of both.
 pub(crate) fn after_last_uses(
     access: UseAccess,
     role: ResourceRole,
@@ -262,18 +259,11 @@ pub(crate) fn after_last_uses(
     let last = of(resource)
         .unwrap_or(LastUses::NONE)
         .with(twin.and_then(of).unwrap_or(LastUses::NONE));
-    let waits_writes =
-        !last.write.is_empty() && (last.read.is_empty() || last.first_reads == Some(true));
-    let (write, write_access) = if waits_writes {
-        (last.write, last.write_access)
-    } else {
-        (StageMask::NONE, AccessMask::NONE)
-    };
     UseAccess {
-        stages: access.stages.with(last.read).with(write),
-        accesses: access.accesses.with(write_access),
+        stages: access.stages.with(last.read).with(last.write),
+        accesses: access.accesses.with(last.write_access),
         reads: access.reads || !last.read.is_empty(),
-        writes: access.writes || waits_writes,
+        writes: access.writes || !last.write.is_empty(),
         ..access
     }
 }
@@ -292,13 +282,10 @@ pub(crate) fn last_uses<'u>(
             if interval.covers(Interval::real(mips, layers))
                 && let Some(last) = last.get_mut(to_index(resource))
             {
-                *last = LastUses {
-                    first_reads: last.first_reads,
-                    ..LastUses::NONE
-                };
+                *last = LastUses::NONE;
             }
         }
-        for (resource, _, access) in uses.clone() {
+        for (resource, _, access) in uses {
             let Some(last) = last.get_mut(to_index(resource)) else {
                 continue;
             };
@@ -307,10 +294,6 @@ pub(crate) fn last_uses<'u>(
                 last.write_access = last.write_access.with(access.accesses);
             } else {
                 last.read = last.read.with(access.stages);
-            }
-            if last.first_reads.is_none() {
-                let mut same = uses.clone().filter(|(other, ..)| *other == resource);
-                last.first_reads = Some(same.any(|(.., access)| access.reads));
             }
         }
     }

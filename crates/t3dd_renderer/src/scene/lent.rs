@@ -4,7 +4,6 @@
 //! No lock on the path of an image: a queue of one place, or of one place per reader.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use t3dd_collections::BoundedQueue;
@@ -13,7 +12,6 @@ use t3dd_collections::BoundedQueue;
 #[derive(Debug)]
 pub struct Lent<T> {
     place: BoundedQueue<Box<T>>,
-    missed: AtomicU64,
 }
 
 impl<T> Lent<T> {
@@ -22,28 +20,16 @@ impl<T> Lent<T> {
         let place = BoundedQueue::new(NonZeroUsize::MIN);
         // A queue of one place, just made, has it free.
         let _ = place.push(Box::new(thing));
-        Self {
-            place,
-            missed: AtomicU64::new(0),
-        }
+        Self { place }
     }
 
-    /// Lends the thing to `work`. `None`, counted, when another holds it: a fault of the order of
-    /// the nodes, which the caller repairs.
+    /// Lends the thing to `work`. `None` when another holds it: the point of service runs beside the
+    /// images, and the caller repairs what it could not do.
     pub fn with<R>(&self, work: impl FnOnce(&mut T) -> R) -> Option<R> {
-        let Some(mut thing) = self.place.pop() else {
-            // Relaxed: a count alone.
-            self.missed.fetch_add(1, Ordering::Relaxed);
-            return None;
-        };
+        let mut thing = self.place.pop()?;
         let done = work(&mut thing);
         let _ = self.place.push(thing);
         Some(done)
-    }
-
-    /// The times the thing was not there, since the last call.
-    pub fn take_missed(&self) -> u64 {
-        self.missed.swap(0, Ordering::Relaxed)
     }
 }
 
@@ -101,7 +87,7 @@ impl<T> Shelf<T> {
 mod tests {
     use super::*;
 
-    /// A thing lent twice is refused and counted, and comes back. Fault to see failing: the thing
+    /// A thing lent twice is refused, and comes back. Fault to see failing: the thing
     /// not put back.
     #[test]
     fn a_thing_lent_is_not_lent_again() {
@@ -111,9 +97,7 @@ mod tests {
             held.with(|_| ()).is_none()
         });
         assert_eq!(nested, Some(true));
-        assert_eq!(held.take_missed(), 1);
         assert_eq!(held.with(|value| *value), Some(4));
-        assert_eq!(held.take_missed(), 0);
     }
 
     /// Readers read together; nobody changes the thing meanwhile, and it is changed after them.

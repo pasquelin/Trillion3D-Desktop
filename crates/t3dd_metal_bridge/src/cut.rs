@@ -125,15 +125,6 @@ impl Cut {
     }
 }
 
-/// Fixed (standard): the caches a barrier of Metal 4 flushes: to the point where the card is
-/// coherent, and those that hold the same bytes under another address (Apple:
-/// `MTL4VisibilityOptionResourceAlias`, "ensure that aliased virtual addresses are memory
-/// consistent", `MTL4CommandEncoder.h`, read on 2026-12-22). A shader writes a texture by one native
-/// view and reads it by another ([`crate::memory`]), and a placement heap gives one range to
-/// several resources: without it, tiles of the image before stay in the image shown.
-const METAL4_VISIBILITY: MTL4VisibilityOptions =
-    MTL4VisibilityOptions::Device.union(MTL4VisibilityOptions::ResourceAlias);
-
 /// Metal 4: the consumer barrier of the queue for `cut`, in the pass `encoder` that consumes,
 /// before its next command (P139): the stages of the passes before waited for and the stages that
 /// wait in one call, the caches flushed to the memory of the device. One message.
@@ -141,7 +132,7 @@ pub(crate) fn metal4_barrier(encoder: &ProtocolObject<dyn MTL4CommandEncoder>, c
     encoder.barrierAfterQueueStages_beforeStages_visibilityOptions(
         metal4_stages(cut.before),
         metal4_stages(cut.after),
-        METAL4_VISIBILITY,
+        MTL4VisibilityOptions::Device,
     );
     1
 }
@@ -164,7 +155,7 @@ pub(crate) fn metal4_barriers_in_pass(
     encoder.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(
         metal4_stages(kind),
         metal4_stages(kind),
-        METAL4_VISIBILITY,
+        MTL4VisibilityOptions::Device,
     );
     queue + 1
 }

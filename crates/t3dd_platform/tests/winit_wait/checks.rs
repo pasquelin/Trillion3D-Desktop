@@ -74,6 +74,7 @@ fn wait_follows_the_turn_asked(
         size_px: Some([320, 200]),
         mode: WindowMode::Windowed,
         decorations: true,
+        header: t3dd_platform::WindowHeader::System,
         ime: false,
     };
     let Ok(id) = client.request_create(&spec) else {

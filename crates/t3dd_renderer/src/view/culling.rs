@@ -13,7 +13,6 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use bytemuck::Zeroable;
 use t3dd_base::{NameKey, saturated_u32, saturated_u64};
 use t3dd_gpu::PipelineId;
 use t3dd_render_graph::{
@@ -169,7 +168,7 @@ impl PassRecord for InstancesPass {
             slots,
             grid_width: width,
             instance_capacity: self.instance_capacity,
-            ..CullInstancesPush::zeroed()
+            ..CullInstancesPush::default()
         };
         begin(ctx, self.pipeline, &push)?;
         ctx.recorder().dispatch([width, height, self.views_shown]);
@@ -199,7 +198,7 @@ impl PassRecord for DispatchPass {
             counts: ctx.bind(self.counts.token()).0,
             arguments: ctx.bind(self.arguments.token()).0,
             view_count: self.views_shown,
-            ..CullInstancesPush::zeroed()
+            ..CullInstancesPush::default()
         };
         begin(ctx, self.pipeline, &push)?;
         ctx.recorder().dispatch([1, 1, 1]);
@@ -237,7 +236,7 @@ impl PassRecord for MeshletsPass {
             list: ctx.bind(self.list.token()).0,
             meshlet_capacity: self.shape.visible_meshlets,
             instance_capacity: self.shape.slots,
-            ..CullMeshletsPush::zeroed()
+            ..CullMeshletsPush::default()
         };
         let groups = arguments(ctx, self.dispatch)?;
         begin(ctx, self.pipeline, &push)?;
@@ -270,7 +269,7 @@ impl PassRecord for DrawsPass {
             arguments: ctx.bind(self.arguments.token()).0,
             meshlet_capacity: self.shape.visible_meshlets,
             max_triangles: self.shape.max_triangles,
-            ..CullMeshletsPush::zeroed()
+            ..CullMeshletsPush::default()
         };
         begin(ctx, self.pipeline, &push)?;
         ctx.recorder().dispatch([self.views_shown, 1, 1]);

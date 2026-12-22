@@ -58,7 +58,8 @@ impl PassRecord for RasterPass {
         ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
-        let target = ctx.extent();
+        // The draw covers the whole of its targets, larger than the image of the output.
+        let target = ctx.facts().capacity();
         let view = self.extent.read();
         let push = RasterPush {
             scene: ctx.bind(self.scene.token()).0,
@@ -68,11 +69,9 @@ impl PassRecord for RasterPass {
             view: self.view.part,
             first_instance: self.view.first_instance,
             first_meshlet: self.view.first_meshlet,
-            reserved: 0,
             // An image has at most 2^16 pixels a side: exact.
             covered: core::array::from_fn(|axis| view[axis] as f32 / target[axis].max(1) as f32),
-            reserved1: 0,
-            reserved2: 0,
+            ..RasterPush::default()
         };
         let mut draw = arguments(ctx, self.draws)?;
         draw.offset += u64::from(self.view.part) * DRAW_BYTES;

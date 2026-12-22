@@ -36,8 +36,14 @@ pub struct ImageLot {
 }
 
 impl ImageLot {
-    /// Makes room for `records` records, `units` units and `moves` moves. Off the image.
-    pub fn reserve(&mut self, records: u32, units: usize, moves: usize) {
+    /// A lot with room for `records` records, `units` units and `moves` moves. Off the image.
+    pub fn with_room(records: u32, units: usize, moves: usize) -> Self {
+        let mut lot = Self::default();
+        lot.reserve(records, units, moves);
+        lot
+    }
+
+    fn reserve(&mut self, records: u32, units: usize, moves: usize) {
         let records = at(records).max(self.records.len());
         self.records
             .reserve_exact(records.saturating_sub(self.records.len()));
@@ -52,6 +58,27 @@ impl ImageLot {
         t3dd_base::saturated_u32(self.records.len())
     }
 
+    /// Whether it has room for `records` records, `units` units and `moves` moves.
+    pub fn holds(&self, records: u32, units: usize, moves: usize) -> bool {
+        self.room() >= records && self.plan.holds(units) && self.moves.capacity() >= moves
+    }
+
+    /// Moves to the room of `larger`, which takes its own. In the head of an image: what is kept is
+    /// copied, nothing is allocated.
+    pub fn move_into(&mut self, larger: &mut Self) {
+        larger.serial = self.serial;
+        larger.generation = self.generation;
+        larger.steps = self.steps;
+        larger.plan.copy_from(&self.plan);
+        larger.moves.clear();
+        larger.moves.extend_from_slice(&self.moves);
+        let kept = at(self.plan.records());
+        if let (Some(to), Some(from)) = (larger.records.get_mut(..kept), self.records.get(..kept)) {
+            to.copy_from_slice(from);
+        }
+        core::mem::swap(self, larger);
+    }
+
     /// Whether a pass has something of it to do.
     pub fn has_work(&self) -> bool {
         !self.moves.is_empty() || !self.plan.units().is_empty()
@@ -59,8 +86,13 @@ impl ImageLot {
 
     /// The card has it all.
     pub fn clear(&mut self) {
-        self.plan.clear();
+        self.clear_steps();
         self.moves.clear();
+    }
+
+    /// A complete step replaces those kept.
+    pub fn clear_steps(&mut self) {
+        self.plan.clear();
         self.steps = 0;
     }
 
@@ -110,11 +142,16 @@ pub struct SceneLink {
     uploads: AtomicBool,
     /// The records the upload ring had no room for, in the image under way.
     refused: AtomicU32,
+    /// Whether the head of an image did not reach the scene: its steps are published again.
+    missed: AtomicBool,
+    /// The number of the last image of the scene.
+    images: AtomicU64,
 }
 
 impl SceneLink {
-    /// A link that `readers` tasks read at once. Off the image.
-    pub fn new(readers: core::num::NonZeroUsize) -> Self {
+    /// A link that `readers` tasks read at once, the images of the scenes before numbered up to
+    /// `images`. Off the image.
+    pub fn new(readers: core::num::NonZeroUsize, images: u64) -> Self {
         Self {
             lots: Shelf::new(ImageLot::default(), readers),
             reach: Arc::default(),
@@ -122,7 +159,29 @@ impl SceneLink {
             over: AtomicU64::new(0),
             uploads: AtomicBool::new(false),
             refused: AtomicU32::new(0),
+            missed: AtomicBool::new(false),
+            images: AtomicU64::new(images),
         }
+    }
+
+    /// The number of a new image of the scene, whatever its output.
+    pub fn next_image(&self) -> u64 {
+        self.images.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+    }
+
+    /// The number of the last image.
+    pub fn images(&self) -> u64 {
+        self.images.load(Ordering::Relaxed)
+    }
+
+    /// The head of an image did not reach the scene.
+    pub fn note_missed(&self) {
+        self.missed.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a head did not reach the scene since the last call.
+    pub fn take_missed(&self) -> bool {
+        self.missed.swap(false, Ordering::Relaxed)
     }
 
     /// Says whether an array has bytes to send. Relaxed, as every word here: the nodes of the
@@ -179,8 +238,7 @@ mod tests {
     /// packages of the first one are gone. Fault to see failing: the plan emptied at each image.
     #[test]
     fn a_lot_kept_carries_the_steps_of_both_images() {
-        let mut lot = ImageLot::default();
-        lot.reserve(16, 8, 0);
+        let mut lot = ImageLot::with_room(16, 8, 0);
         for step in 0..2_u32 {
             // The lanes live for one step only, as a slot lent does.
             let head = [record(step * 10)];
@@ -197,7 +255,31 @@ mod tests {
         assert_eq!(seen, [0, 1, 2, 10, 11, 12]);
         let cuts: Vec<bool> = lot.plan.units().iter().map(|unit| unit.cut).collect();
         assert_eq!(cuts, [false, true, true, true]);
+        // A larger room takes what is kept, without an allocation.
+        let mut larger = ImageLot::with_room(64, 16, 4);
+        let moving = t3dd_base::test_support::allocations_of!(|| lot.move_into(&mut larger));
+        assert_eq!(moving, 0);
+        assert!(lot.holds(64, 16, 4));
+        let last = lot.plan.units().last().map(|unit| lot.records_of(unit));
+        assert_eq!(last.map(|kept| kept[1].instance), Some(12));
         lot.clear();
         assert!(!lot.has_work());
+    }
+
+    /// Images lost one after another: what the last one asked is counted alone, and a complete step
+    /// takes the place of all those kept. Fault to see failing: the records asked by every image kept
+    /// added up, which makes the room grow without end.
+    #[test]
+    fn an_image_counts_its_own_records_only() {
+        let mut lot = ImageLot::with_room(6, 8, 0);
+        let rows = [record(0), record(1), record(2), record(3)];
+        for lost in [0, 4] {
+            lot.plan.begin_image();
+            lot.add_step([&[][..], &rows[..]].into_iter(), 4);
+            assert_eq!((lot.plan.wanted(), lot.plan.lost()), (4, lost));
+        }
+        lot.clear_steps();
+        lot.add_step([&[][..], &rows[..]].into_iter(), 4);
+        assert_eq!((lot.plan.records(), lot.plan.lost()), (4, 0));
     }
 }

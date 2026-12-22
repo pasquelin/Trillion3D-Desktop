@@ -14,7 +14,7 @@ use t3dd_render_graph::{
 
 use super::output::BoundView;
 use super::rig::{Object, Rig, Rules, Step, unrun};
-use crate::component::RenderedMesh;
+use crate::component::{MeshShape, MeshSource, RenderedMesh};
 use crate::error::RenderError;
 use crate::scene::intake::ran;
 use crate::scene::model::SceneCounts;
@@ -170,6 +170,110 @@ fn a_step_of_a_lost_image_is_carried_by_the_next_one() {
         rig.serve();
         assert_eq!(rig.republished, before);
         assert_eq!(rig.scene_counts().lost, SceneCounts::default().lost);
+    });
+}
+
+/// The point of service holds the scene as the head of an image comes: the steps of that image are
+/// published again, whole. Fault to see failing: nothing noted, the object never moves.
+#[test]
+fn a_head_that_misses_the_scene_is_published_again() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let before = rig.republished;
+        let moved = rig.move_to(5, [0.0, 3.0, -8.0]);
+        let shared = Arc::clone(rig.shared());
+        let held = shared.scene.with(|_| rig.head(0, &[moved]));
+        assert_eq!(held, Some(()));
+        assert_eq!(carried(&rig), 0, "the head did not reach the scene");
+        let _ = rig.passes(0);
+        rig.settle();
+        assert_eq!(rig.republished, before + 1);
+    });
+}
+
+/// A mesh built between the head of an image and its end is not in the arrays that image sent: the
+/// next one carries it. Fault to see failing: every change taken for sent when the image leaves.
+#[test]
+fn a_mesh_built_during_an_image_is_carried_by_the_next_one() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let ball = RenderedMesh {
+            mesh: MeshSource::Shape(MeshShape::Sphere {
+                radius: 0.3,
+                segments: 8,
+            }),
+            ..RenderedMesh::default()
+        };
+        let added = rig.add(4, Object::new(ball, [0.0, 0.0, -5.0]));
+        rig.head(0, &[added]);
+        // The build is asked, then the mesh is given its place.
+        let before = rig.with_scene(|scene| scene.model.revision());
+        rig.serve();
+        rig.serve();
+        assert_ne!(rig.with_scene(|scene| scene.model.revision()), before);
+        assert!(rig.passes(0).is_some_and(ran));
+        rig.head(0, &[]);
+        assert!(rig.with_scene(|scene| scene.model.has_changes()));
+        assert!(rig.passes(0).is_some_and(ran));
+        rig.head(0, &[]);
+        assert!(!rig.with_scene(|scene| scene.model.has_changes()));
+    });
+}
+
+/// The point of service runs beside the images: the end of the image before is not that of the one
+/// under way, whose steps stay. Fault to see failing: the last end read whatever its image.
+#[test]
+fn an_image_under_way_is_not_taken_for_over() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let moved = rig.move_to(1, [0.0, 3.0, -8.0]);
+        rig.head(0, &[moved]);
+        let link = Arc::clone(&rig.shared().link);
+        let of = |lot: &crate::scene::lot::ImageLot| (lot.serial, lot.generation);
+        let (serial, generation) = link.lots.read(of).unwrap_or_default();
+        // The steps are recorded, the image has not ended.
+        link.note_applied(serial, generation);
+        rig.serve();
+        assert_eq!(carried(&rig), 1);
+        assert!(rig.passes(0).is_some_and(ran));
+        rig.serve();
+        assert_eq!(carried(&rig), 0);
+    });
+}
+
+/// The counts come back in the order of the images though the card is late: the last one read is
+/// that of the last image. Fault to see failing: the reading put back behind those that follow it.
+#[test]
+fn the_counts_are_read_in_the_order_of_the_images() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        rig.serve();
+        let device = Arc::clone(&rig.device);
+        let main = device.queues().native(QueueRole::Main);
+        reference(&device).hold_queue(main, true);
+        rig.card_held = true;
+        for _ in 0..2 {
+            assert!(rig.image(0, &[]).is_some_and(ran));
+        }
+        rig.serve();
+        reference(&device).hold_queue(main, false);
+        reference(&device).simulate_progress(main, u64::MAX);
+        rig.card_held = false;
+        rig.serve();
+        let last = rig.shared().link.images();
+        assert_eq!(rig.counts.first().map(|(_, image, _)| *image), Some(last));
     });
 }
 

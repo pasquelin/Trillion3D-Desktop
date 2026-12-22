@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use t3dd_ecs::EntityHandle;
-use t3dd_frame::publish::TransformRecord;
+use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_gpu::EXTENT_AXES;
 use t3dd_render_graph::OutputExtent;
 
@@ -18,38 +18,62 @@ use crate::view::passes::ViewValues;
 /// takes it, for the views of every output.
 #[derive(Debug, Default)]
 pub(crate) struct WatchedCameras {
-    held: Vec<(EntityHandle, CameraPlace)>,
+    held: Vec<WatchedCamera>,
+}
+
+/// A camera watched.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WatchedCamera {
+    pub(crate) entity: EntityHandle,
+    /// Where it was last.
+    pub(crate) place: CameraPlace,
+    /// Whether its entity is there: gone, or without a placement, its index may name another one,
+    /// and the view stays where it was.
+    pub(crate) there: bool,
 }
 
 impl WatchedCameras {
     /// Takes the placements `records` of one lane, the last one of an entity winning. In the head of
     /// an image: one comparison per placement and camera.
     pub(crate) fn follow(&mut self, records: &[TransformRecord]) {
-        for (entity, place) in &mut self.held {
-            let index = entity.raw().index();
-            if let Some(record) = records.iter().rev().find(|held| held.instance == index) {
-                *place = CameraPlace::from(record);
+        for camera in &mut self.held {
+            let index = camera.entity.raw().index();
+            for record in records.iter().filter(|held| held.instance == index) {
+                if record.flags & flags::VANISHED != 0 {
+                    camera.there = false;
+                }
+                if camera.there {
+                    camera.place = CameraPlace::from(record);
+                }
             }
         }
     }
 
-    /// Where the camera of `entity` was last.
-    fn place(&self, entity: EntityHandle) -> Option<CameraPlace> {
-        self.held
-            .iter()
-            .find(|(held, _)| *held == entity)
-            .map(|(_, place)| *place)
+    /// The camera of `entity`.
+    fn of(&self, entity: EntityHandle) -> Option<&WatchedCamera> {
+        self.held.iter().find(|held| held.entity == entity)
     }
 
-    /// Watches the cameras `next`: one watched already stays where the steps put it, another begins
-    /// where it is told. Off the image.
-    pub(crate) fn replace(&mut self, mut next: Vec<(EntityHandle, CameraPlace)>) {
-        for (entity, place) in &mut next {
-            if let Some(before) = self.place(*entity) {
-                *place = before;
-            }
-        }
+    /// Watches the cameras `next`, each as the world has it: one watched already stays where the steps
+    /// put it, another begins where it is told. Whether one came back, for an image to show it. Off
+    /// the image.
+    pub(crate) fn replace(&mut self, next: impl Iterator<Item = WatchedCamera>) -> bool {
+        let mut came_back = false;
+        let next = next
+            .map(|told| match self.of(told.entity).copied() {
+                Some(before) if before.there || !told.there => WatchedCamera {
+                    // Gone from the world: the notice of its end may have been missed.
+                    there: told.there,
+                    ..before
+                },
+                before => {
+                    came_back |= before.is_some();
+                    told
+                }
+            })
+            .collect();
         self.held = next;
+        came_back
     }
 }
 
@@ -104,10 +128,16 @@ impl HeadViews {
         for view in &mut self.views {
             if let Some(entity) = view.entity {
                 let index = entity.raw().index();
-                if let Some(place) = cameras.and_then(|cameras| cameras.place(entity)) {
-                    view.place = place;
+                let camera = cameras.and_then(|cameras| cameras.of(entity));
+                if let Some(camera) = camera {
+                    view.place = camera.place;
                 }
-                if let Some(record) = late.iter().rev().find(|held| held.instance == index) {
+                let is_its_own = |held: &&TransformRecord| {
+                    held.instance == index && held.flags & flags::VANISHED == 0
+                };
+                if camera.is_none_or(|camera| camera.there)
+                    && let Some(record) = late.iter().rev().find(is_its_own)
+                {
                     view.place = CameraPlace::from(record);
                 }
             }
@@ -154,6 +184,15 @@ mod tests {
         bytemuck::cast(view.values.camera())
     }
 
+    /// The camera `index` as the world has it.
+    fn told(index: u32, place: Option<CameraPlace>) -> WatchedCamera {
+        WatchedCamera {
+            entity: entity(index),
+            place: place.unwrap_or_default(),
+            there: place.is_some(),
+        }
+    }
+
     fn origin() -> CameraPlace {
         CameraPlace::new(WorldPosition::default(), Quat::IDENTITY)
     }
@@ -163,7 +202,7 @@ mod tests {
     #[test]
     fn a_camera_follows_its_entity() {
         let mut cameras = WatchedCameras::default();
-        cameras.replace(vec![(entity(7), origin())]);
+        cameras.replace([told(7, Some(origin()))].into_iter());
         cameras.follow(&[record(7, 1.0), record(3, 9.0), record(7, 2.0)]);
         cameras.follow(&[record(4, 5.0)]);
         let mut head = HeadViews {
@@ -178,6 +217,52 @@ mod tests {
         // The scene held by another at this instant: the camera stays where it was.
         head.write(None, &[], [200, 100]);
         assert_eq!(camera(&head.views[0]).position_high, [4.0, 0.0, 0.0]);
+    }
+
+    /// The entity of a camera destroyed: the view stays where it was, whoever takes its index, until
+    /// the world has the camera again. Fault to see failing: the notice of the end read as a
+    /// placement, at the origin.
+    #[test]
+    fn a_camera_gone_leaves_its_view_in_place() {
+        let mut cameras = WatchedCameras::default();
+        cameras.replace([told(7, Some(origin()))].into_iter());
+        let gone = TransformRecord::new(
+            7,
+            flags::VANISHED,
+            WorldPosition::default(),
+            Quat::IDENTITY,
+            Vec3::ZERO,
+        );
+        cameras.follow(&[record(7, 2.0), gone, record(7, 8.0)]);
+        cameras.follow(&[record(7, 9.0)]);
+        let mut head = HeadViews {
+            views: vec![view(ViewExtent::Output)],
+            light: PlainLight::default(),
+        };
+        head.write(Some(&cameras), &[record(7, 5.0)], [200, 100]);
+        assert_eq!(camera(&head.views[0]).position_high, [2.0, 0.0, 0.0]);
+        assert!(!cameras.replace([told(7, None)].into_iter()));
+        cameras.follow(&[record(7, 9.0)]);
+        head.write(Some(&cameras), &[], [200, 100]);
+        assert_eq!(camera(&head.views[0]).position_high, [2.0, 0.0, 0.0]);
+        let back = CameraPlace::from(&record(7, 3.0));
+        assert!(cameras.replace([told(7, Some(back))].into_iter()));
+        cameras.follow(&[record(7, 4.0)]);
+        head.write(Some(&cameras), &[], [200, 100]);
+        assert_eq!(camera(&head.views[0]).position_high, [4.0, 0.0, 0.0]);
+    }
+
+    /// The notice of the end of a camera missed: the world, which has it no more, is enough for its
+    /// view to stay where it was. Fault to see failing: the camera watched as before.
+    #[test]
+    fn a_camera_gone_without_notice_follows_nobody() {
+        let mut cameras = WatchedCameras::default();
+        cameras.replace([told(7, Some(origin()))].into_iter());
+        cameras.follow(&[record(7, 2.0)]);
+        assert!(!cameras.replace([told(7, None)].into_iter()));
+        cameras.follow(&[record(7, 9.0)]);
+        let place = cameras.of(entity(7)).map(|held| held.place.position_high);
+        assert_eq!(place, Some([2.0, 0.0, 0.0]));
     }
 
     /// A view never goes past its output, and the camera follows the shape of the view. Fault to see
@@ -195,10 +280,15 @@ mod tests {
     #[test]
     fn a_camera_watched_again_keeps_its_place() {
         let mut cameras = WatchedCameras::default();
-        cameras.replace(vec![(entity(7), origin())]);
+        cameras.replace([told(7, Some(origin()))].into_iter());
         cameras.follow(&[record(7, 3.0)]);
-        cameras.replace(vec![(entity(8), origin()), (entity(7), origin())]);
-        let place = |index| cameras.place(entity(index)).map(|held| held.position_high);
+        let next = [8, 7].map(|index| told(index, Some(origin())));
+        assert!(!cameras.replace(next.into_iter()));
+        let place = |index| {
+            cameras
+                .of(entity(index))
+                .map(|held| held.place.position_high)
+        };
         assert_eq!(place(7), Some([3.0, 0.0, 0.0]));
         assert_eq!(place(8), Some([0.0; 3]));
         assert_eq!(place(9), None);

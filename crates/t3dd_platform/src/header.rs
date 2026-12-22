@@ -1,0 +1,384 @@
+//! The header of a window drawn by the interface
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md`):
+//! the contracts the module `system_ui` serves. Who draws the header says where the window is
+//! dragged by ([`WindowPartWriter`]); the main thread reads it under the pointer
+//! ([`WindowPartCell`]); the service that keeps the buttons of the system on the header is a
+//! [`HeaderLine`], called by the loop on the main thread for the windows whose header is ours alone.
+//!
+//! **The parts, never torn.** A publication puts a whole new map in place by one atomic exchange;
+//! the reader never waits, never sees two publications mixed. The maps are recycled: a map is
+//! written again only once its writer is its one holder, so a header laid out again at each image of
+//! a resize allocates nothing once warm.
+
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
+use raw_window_handle::WindowHandle;
+use t3dd_base::Nanos;
+use t3dd_math::{PAIR_PARTS, Rect};
+
+use crate::client::WindowId;
+use crate::display::DisplayKey;
+
+/// Who draws the header of a window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WindowHeader {
+    /// The system: its title bar.
+    #[default]
+    System,
+    /// The interface, the content of the window going up to its top; the buttons stay the
+    /// system's.
+    Own,
+}
+
+impl WindowHeader {
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Own => "own",
+        }
+    }
+
+    /// The header its name in a command gives.
+    pub(crate) fn of_name(name: &str) -> Option<Self> {
+        [Self::System, Self::Own]
+            .into_iter()
+            .find(|header| header.name() == name)
+    }
+}
+
+/// Whether the headers of the interface are served, as the loop's link keeps it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HeaderService {
+    /// No module serves them.
+    Absent,
+    /// The module is there, and this system is not served.
+    Unavailable,
+    /// Served.
+    Served,
+}
+
+t3dd_base::define_choice_table!(pub(crate) HeaderService { Absent, Unavailable, Served } read byte);
+
+/// What a part of a window is to the system.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowPart {
+    /// The interface's own: a press is its own.
+    Content,
+    /// The window is dragged by it.
+    Drag,
+}
+
+impl WindowPart {
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Content => "content",
+            Self::Drag => "drag",
+        }
+    }
+}
+
+/// A rectangle of a window and what it is; pixels from the window's top-left corner.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct WindowPartZone {
+    /// What it is.
+    pub part: WindowPart,
+    /// Where it is.
+    pub rect_px: Rect,
+}
+
+/// What a publication came to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[must_use = "a publication deferred is asked again at the next image"]
+pub enum PublishOutcome {
+    /// The map in place is the one given.
+    Published,
+    /// Every map is being read: the one before stays, whole; publish again at the next image.
+    Deferred,
+    /// More zones than a map holds (`system_ui.header.zones_max`): the one before stays.
+    Refused,
+}
+
+/// The parts of one window: written by its one [`WindowPartWriter`], read by the main thread.
+#[derive(Debug)]
+pub struct WindowPartCell {
+    current: ArcSwap<Vec<WindowPartZone>>,
+    zones_max: usize,
+    publishes: AtomicU64,
+    deferred: AtomicU64,
+}
+
+impl WindowPartCell {
+    /// What the point `at_px` (pixels from the window's top-left corner) is: the last zone given
+    /// that holds it, content outside every zone. Never waits, never allocates.
+    pub fn part_at(&self, at_px: [f64; PAIR_PARTS]) -> WindowPart {
+        self.current
+            .load()
+            .iter()
+            .rev()
+            .find(|zone| zone.rect_px.contains(at_px))
+            .map_or(WindowPart::Content, |zone| zone.part)
+    }
+
+    /// A copy of the zones in place.
+    pub fn zones(&self) -> Vec<WindowPartZone> {
+        self.current.load().to_vec()
+    }
+
+    /// The most zones a map holds.
+    pub fn zones_max(&self) -> usize {
+        self.zones_max
+    }
+
+    /// The publications put in place.
+    pub fn publishes(&self) -> u64 {
+        self.publishes.load(Ordering::Relaxed)
+    }
+
+    /// The publications deferred.
+    pub fn deferred(&self) -> u64 {
+        self.deferred.load(Ordering::Relaxed)
+    }
+}
+
+/// The one writer of the parts of a window: whoever draws its header.
+#[derive(Debug)]
+pub struct WindowPartWriter {
+    cell: Arc<WindowPartCell>,
+    maps: Box<[Arc<Vec<WindowPartZone>>]>,
+}
+
+impl WindowPartWriter {
+    /// A writer over `map_slots` maps of `zones_max` zones each, all reserved now, none published.
+    pub fn new(map_slots: NonZeroUsize, zones_max: usize) -> Self {
+        let maps: Box<[_]> = (0..map_slots.get())
+            .map(|_| Arc::new(Vec::with_capacity(zones_max)))
+            .collect();
+        let cell = Arc::new(WindowPartCell {
+            current: ArcSwap::from_pointee(Vec::new()),
+            zones_max,
+            publishes: AtomicU64::new(0),
+            deferred: AtomicU64::new(0),
+        });
+        Self { cell, maps }
+    }
+
+    /// The cell the main thread reads.
+    pub fn cell(&self) -> &Arc<WindowPartCell> {
+        &self.cell
+    }
+
+    /// Puts `zones` in place of the map before, whole. Allocates nothing.
+    pub fn publish(&mut self, zones: &[WindowPartZone]) -> PublishOutcome {
+        if zones.len() > self.cell.zones_max {
+            return PublishOutcome::Refused;
+        }
+        // The map in place, and one still read, have another holder: `get_mut` passes them over.
+        for map in &mut self.maps {
+            if let Some(room) = Arc::get_mut(map) {
+                room.clear();
+                room.extend_from_slice(zones);
+                self.cell.current.store(Arc::clone(map));
+                self.cell.publishes.fetch_add(1, Ordering::Relaxed);
+                return PublishOutcome::Published;
+            }
+        }
+        self.cell.deferred.fetch_add(1, Ordering::Relaxed);
+        PublishOutcome::Deferred
+    }
+}
+
+/// A window whose header is ours, as the system says it, lent on the main thread for one call.
+pub trait HeaderWindow {
+    /// Its handle; `None` when the system gives none.
+    fn handle(&self) -> Option<WindowHandle<'_>>;
+    /// Its scale: pixels to the point.
+    fn scale(&self) -> f64;
+    /// Whether it takes the whole screen, as the library of windows says it: true from the start
+    /// of the entry to the end of the exit.
+    fn full_screen(&self) -> bool;
+    /// Whether it is maximised.
+    fn maximized(&self) -> bool;
+    /// The display it is on.
+    fn display(&self) -> Option<DisplayKey>;
+}
+
+/// The windows whose header is ours, lent to a line at a batch of requests.
+pub trait HeaderWindows {
+    /// The window `id`; `None` once it is gone.
+    fn window(&mut self, id: WindowId) -> Option<&dyn HeaderWindow>;
+}
+
+/// A moment the buttons of the system may no longer be where the header wants them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeaderMoment {
+    /// The window was created, or the line just took its place in the loop.
+    Opened,
+    /// Its size, its scale, its display, its light or dark appearance, its title or its focus
+    /// changed.
+    Changed,
+    /// It lost the focus.
+    FocusLost,
+    /// Its full screen was asked by a request.
+    FullScreenAsked,
+    /// Its exit from the full screen was asked of the system layer, which says the window left as
+    /// soon as its animation starts.
+    FullScreenLeft,
+    /// It closes: nothing is lent of it any more after this call.
+    Closing,
+}
+
+/// What a press of the main button in a window asks of the loop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeaderPress {
+    /// Nothing: the press goes to the game and to the interface.
+    Passed,
+    /// The header took it, and asks nothing.
+    Taken,
+    /// The system drags the window with the pointer.
+    Drag,
+    /// The window is maximised, or given back.
+    ToggleMaximized,
+    /// The window is minimised.
+    Minimize,
+}
+
+/// What serves the headers of the interface, called on the main thread for the windows whose
+/// header is ours alone; every call returns without waiting.
+pub trait HeaderLine {
+    /// A moment of the window `id`.
+    fn moment(&mut self, id: WindowId, moment: HeaderMoment, window: &dyn HeaderWindow, now: Nanos);
+    /// The pointer is at `at_px` (pixels from the window's top-left corner), or left the window.
+    fn pointer(
+        &mut self,
+        id: WindowId,
+        at_px: Option<[f64; PAIR_PARTS]>,
+        window: &dyn HeaderWindow,
+    );
+    /// The main button went down where the pointer was last said.
+    fn pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress;
+    /// The exit from the full screen is asked by a request: whether the line sees to it itself;
+    /// `false` leaves it to the system layer, which keeps the last mode asked during an exit.
+    fn leave_full_screen(&mut self, id: WindowId, window: &dyn HeaderWindow, now: Nanos) -> bool;
+    /// A batch of requests: what other threads asked of the line, and what its own times make due.
+    fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos);
+    /// When the line wants its next batch at the latest; none, and the loop sleeps.
+    fn due(&self) -> Option<Nanos>;
+    /// Whether the line gave everything back and is let go.
+    fn ended(&self) -> bool;
+}
+
+/// What makes the line, on the main thread: what it holds of the system never changes thread.
+pub type HeaderLineMaker = Box<dyn FnOnce() -> Box<dyn HeaderLine> + Send>;
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroUsize;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use t3dd_math::Rect;
+
+    use super::{PublishOutcome, WindowPart, WindowPartWriter, WindowPartZone};
+
+    /// Fixed (structure): the zones and the maps of the tests.
+    const ZONES: usize = 4;
+    const MAPS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(2);
+
+    fn zone(part: WindowPart, left: f64, width: f64) -> WindowPartZone {
+        WindowPartZone {
+            part,
+            rect_px: Rect {
+                left,
+                top: 0.0,
+                width,
+                height: 10.0,
+            },
+        }
+    }
+
+    #[test]
+    fn the_last_zone_wins_and_outside_every_zone_is_content() {
+        let mut writer = WindowPartWriter::new(MAPS, ZONES);
+        let cell = Arc::clone(writer.cell());
+        assert_eq!(cell.part_at([5.0, 5.0]), WindowPart::Content);
+        let zones = [
+            zone(WindowPart::Drag, 0.0, 100.0),
+            zone(WindowPart::Content, 20.0, 10.0),
+        ];
+        assert_eq!(writer.publish(&zones), PublishOutcome::Published);
+        assert_eq!(cell.part_at([5.0, 5.0]), WindowPart::Drag);
+        assert_eq!(cell.part_at([25.0, 5.0]), WindowPart::Content);
+        assert_eq!(cell.part_at([5.0, 50.0]), WindowPart::Content);
+        assert_eq!(cell.zones(), zones);
+    }
+
+    #[test]
+    fn a_map_too_long_is_refused_and_the_one_before_stays() {
+        let mut writer = WindowPartWriter::new(MAPS, ZONES);
+        let kept = [zone(WindowPart::Drag, 0.0, 1.0)];
+        assert_eq!(writer.publish(&kept), PublishOutcome::Published);
+        let long = [zone(WindowPart::Content, 0.0, 1.0); ZONES + 1];
+        assert_eq!(writer.publish(&long), PublishOutcome::Refused);
+        assert_eq!(writer.cell().zones(), kept);
+    }
+
+    #[test]
+    fn a_map_still_read_is_never_written_again() {
+        let mut writer = WindowPartWriter::new(NonZeroUsize::MIN, ZONES);
+        let first = [zone(WindowPart::Drag, 0.0, 1.0)];
+        assert_eq!(writer.publish(&first), PublishOutcome::Published);
+        // The one map is in place: nothing free to write.
+        assert_eq!(writer.publish(&[]), PublishOutcome::Deferred);
+        assert_eq!(writer.cell().zones(), first);
+        assert_eq!(writer.cell().deferred(), 1);
+    }
+
+    #[test]
+    fn window_part_map_never_reads_torn() {
+        /// Fixed (structure): the reads of the test.
+        const READS: usize = 1_000_000;
+        let mut writer = WindowPartWriter::new(MAPS, ZONES);
+        let cell = Arc::clone(writer.cell());
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut width = 1.0;
+                while !done.load(Ordering::Relaxed) {
+                    // Every zone of one map has the same width.
+                    let _deferred = writer.publish(&[zone(WindowPart::Drag, 0.0, width); ZONES]);
+                    width += 1.0;
+                }
+            });
+            let torn = (0..READS).any(|_| {
+                let map = cell.current.load();
+                map.windows(2)
+                    .any(|pair| pair[0].rect_px.width != pair[1].rect_px.width)
+            });
+            done.store(true, Ordering::Relaxed);
+            assert!(!torn, "two publications mixed in one read");
+        });
+    }
+
+    #[test]
+    fn window_part_read_and_publish_allocate_nothing_once_warm() {
+        let mut writer = WindowPartWriter::new(MAPS, ZONES);
+        let cell = Arc::clone(writer.cell());
+        let warm = |writer: &mut WindowPartWriter, width: f64| {
+            let _ = writer.publish(&[zone(WindowPart::Drag, 0.0, width); ZONES]);
+            cell.part_at([0.5, 0.5])
+        };
+        let _ = warm(&mut writer, 1.0);
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            for step in 0..100_u32 {
+                assert_eq!(warm(&mut writer, f64::from(step) + 1.0), WindowPart::Drag);
+            }
+        });
+        assert_eq!(counted, 0);
+        assert_eq!(writer.cell().deferred(), 0);
+    }
+}

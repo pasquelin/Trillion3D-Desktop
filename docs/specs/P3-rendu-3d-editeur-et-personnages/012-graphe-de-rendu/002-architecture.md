@@ -295,8 +295,8 @@ les coupures entre eux et ses passes comme entre deux passes. **La première éc
 aussi les dernières lectures de l'image d'avant** (précision du 2026-12-22, trouvée par la première
 image) : les passes qui ont lu la ressource après sa dernière écriture entière, en plus de l'usage de
 sortie. Les deux couches d'un historique échangent leur place : chacune attend les lectures des deux.
-Si aucune passe n'a lu la ressource après sa dernière écriture, ou si l'image commence par la lire, elle
-attend cette écriture elle-même, avec ses accès.
+Elle attend toujours aussi cette dernière écriture, avec ses accès : la passe qui lit peut être sautée à
+une image, ou lire un autre niveau de la texture que le niveau écrit.
 **Le mode d'accès externe n'existe
 pas** : un travail qui touche une ressource hors du graphe est une soumission de fond de `gpu.md`
 (`submit_background`), avec son en-tête d'accès, vérifiée par le même contrôle.

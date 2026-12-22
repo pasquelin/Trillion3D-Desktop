@@ -258,8 +258,9 @@ impl RenderModule {
     }
 
     /// Notes the meshes of the scenes.
-    pub(crate) fn note_meshes(&mut self, meshes: Vec<MeshReport>) {
-        self.meshes = meshes;
+    pub(crate) fn note_meshes<'m>(&mut self, meshes: impl Iterator<Item = &'m MeshReport>) {
+        self.meshes.clear();
+        self.meshes.extend(meshes);
     }
 
     /// Notes the rest.

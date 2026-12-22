@@ -12,21 +12,19 @@
 use std::sync::Arc;
 
 use t3dd_alloc::MemoryAccount;
+use t3dd_base::Nanos;
 use t3dd_collections::NameId;
+use t3dd_frame::publish::TransformRecord;
 use t3dd_geometry::BuiltMesh;
 use t3dd_gpu::{GpuDevice, GpuError};
 
-use crate::scene::array::{ArrayTag, ArrayWriter, CardArray, Cut, Lost};
-use crate::scene::at;
+use crate::scene::array::{ArrayTag, ArrayWriter, CardArray, Cut, Lost, Taken};
 use crate::scene::model::{
     Growth, POSITION_BYTES, ROTATION_SCALE_BYTES, SceneModel, SceneRoom, WORD_BYTES,
 };
+use crate::scene::retry::Retry;
+use crate::scene::{at, headroom};
 use crate::shaders::generated::{InstanceRecord, MeshRecord, SceneTable};
-
-/// Fixed (format): the thousandths of a whole.
-const PER_MILLE: u64 = 1_000;
-/// Fixed (format): the bytes of a waiting placement, a record of placement whole.
-const WAITING_BYTES: u64 = 64;
 
 /// The bytes of a shared structure.
 fn bytes_of<T>() -> u64 {
@@ -196,8 +194,7 @@ struct MeshRange {
 #[derive(Debug)]
 struct Leaving {
     image: u64,
-    array: Arc<CardArray>,
-    rank: usize,
+    held: MeshRange,
 }
 
 /// The scene of a device as the card holds it.
@@ -214,6 +211,51 @@ pub struct CardScene {
     retired: Vec<Arc<CardArray>>,
     /// Why the card refused the last growth.
     refused: Option<GpuError>,
+    /// The last growth tried.
+    tries: Tries,
+}
+
+/// A growth asked, and the memory the card allowed itself then.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Asked {
+    room: SceneRoom,
+    /// The bytes of the meshes without a place.
+    homeless: u64,
+    budget_bytes: u64,
+}
+
+/// When a growth refused is tried again: arrays made then given back at each point of service would
+/// cost more than the scene.
+#[derive(Clone, Copy, Debug, Default)]
+struct Tries {
+    last: Asked,
+    again: Retry,
+}
+
+impl Tries {
+    /// Whether the growth `asked` is tried now: at once when it is another one, or when the last one
+    /// was not refused; else after twice as long as the last time.
+    fn is_due(&mut self, asked: &Asked, refused: bool, now: Nanos) -> bool {
+        if !refused || self.last != *asked {
+            *self = Self {
+                last: *asked,
+                again: Retry::default(),
+            };
+        } else if !self.again.is_due(now) {
+            return false;
+        }
+        self.again.put_off(now);
+        true
+    }
+}
+
+/// The meshes a search of places left without one.
+#[derive(Clone, Copy, Debug, Default)]
+struct Homeless {
+    /// The bytes of those no array has room for.
+    homeless: u64,
+    /// Whether one waits for an array being sent.
+    busy: bool,
 }
 
 /// Fixed (format): the base of the step of the grid of a mesh, written by its exponent.
@@ -290,6 +332,7 @@ impl CardScene {
             leaving: Vec::new(),
             retired: Vec::new(),
             refused: None,
+            tries: Tries::default(),
         }
     }
 
@@ -301,6 +344,11 @@ impl CardScene {
     /// The arrays the scene is written for; `None` before the first ones are on the card.
     pub fn current(&self) -> Option<&Arc<Generation>> {
         self.current.as_ref()
+    }
+
+    /// The generations there are: the current one, then the next one.
+    fn generations(&self) -> impl Iterator<Item = &Arc<Generation>> {
+        [&self.current, &self.next].into_iter().flatten()
     }
 
     /// The arrays a contribution is to declare: the next ones as soon as they may be read.
@@ -316,6 +364,11 @@ impl CardScene {
         self.refused.as_ref()
     }
 
+    /// When the growth refused is tried again, for a scene at rest.
+    pub fn due(&self) -> Option<Nanos> {
+        (self.refused.is_some() && self.next.is_none()).then(|| self.tries.again.due())
+    }
+
     /// The bytes of the geometry on the card.
     pub fn geometry_bytes(&self) -> u64 {
         self.declared().map_or(0, |held| {
@@ -323,13 +376,21 @@ impl CardScene {
         })
     }
 
+    /// The room of the arrays the scene is written for.
+    fn room(&self) -> SceneRoom {
+        self.current
+            .as_ref()
+            .map(|current| current.room)
+            .unwrap_or_default()
+    }
+
     /// What the card says of the room `wanted`: there already, or on its way, its arrays made at
     /// the next call of [`Self::serve`].
     pub fn growth(&self, wanted: &SceneRoom) -> Growth {
         match &self.current {
             Some(current) if current.room.holds(wanted) => Growth::Granted,
-            _ if self.refused.is_some() => Growth::Refused,
-            _ => Growth::Later,
+            _ if self.refused.is_some() => Growth::Refused(self.room()),
+            _ => Growth::Later(self.room()),
         }
     }
 
@@ -357,24 +418,21 @@ impl CardScene {
     /// Lets go the geometry of `mesh`, or what of it no instance reads yet when `unready`.
     fn drop_places(&mut self, mesh: u32, image: u64, unready: bool) {
         let leaving = &mut self.leaving;
-        self.places.retain(|place| {
+        self.places.retain_mut(|place| {
             if place.mesh != mesh || (unready && place.built.is_none()) {
                 return true;
             }
-            if let Some(held) = &place.held {
-                leaving.push(Leaving {
-                    image,
-                    array: Arc::clone(&held.array),
-                    rank: held.rank,
-                });
+            if let Some(held) = place.held.take() {
+                leaving.push(Leaving { image, held });
             }
             false
         });
     }
 
     /// The meshes whose geometry the card has now and did not have before, each told to `ready`
-    /// with its record: an older geometry of the same mesh leaves. Off the image.
-    pub fn take_ready(&mut self, image: u64, ready: &mut dyn FnMut(u32, MeshRecord)) {
+    /// with its record: an older geometry of the same mesh leaves. One it refuses, another build of
+    /// the mesh being there already, leaves itself: no record names it. Off the image.
+    pub fn take_ready(&mut self, image: u64, ready: &mut dyn FnMut(u32, MeshRecord) -> bool) {
         for rank in 0..self.places.len() {
             let Some(place) = self.places.get_mut(rank) else {
                 break;
@@ -386,8 +444,14 @@ impl CardScene {
                 continue;
             }
             let mesh = place.mesh;
-            ready(mesh, mesh_record(built, held.array.bind().0, held.first));
+            let taken = ready(mesh, mesh_record(built, held.array.bind().0, held.first));
             place.built = None;
+            if !taken {
+                if let Some(held) = place.held.take() {
+                    self.leaving.push(Leaving { image, held });
+                }
+                continue;
+            }
             // The one of before, in an earlier place of the list: its instances read the new one
             // from the image that takes the record.
             for older in self.places.iter_mut().take(rank) {
@@ -397,8 +461,7 @@ impl CardScene {
                     self.leaving.push(Leaving {
                         // The record leaves with the next image.
                         image: image.saturating_add(1),
-                        array: held.array,
-                        rank: held.rank,
+                        held,
                     });
                 }
             }
@@ -407,65 +470,85 @@ impl CardScene {
             .retain(|place| place.built.is_some() || place.held.is_some());
     }
 
-    /// The point of service, the card done with the images up to `done`: the geometry gets its
+    /// The point of service, at `now`, the card done with the images up to `done`: the geometry gets its
     /// place, the next generation is made when something does not fit, its table written once the
     /// arrays may be read. Off the image. Whether something still waits for a later point of
     /// service.
-    pub fn serve(&mut self, device: &GpuDevice, done: u64, model: &SceneModel) -> bool {
+    pub fn serve(
+        &mut self,
+        device: &GpuDevice,
+        (done, now): (u64, Nanos),
+        model: &SceneModel,
+    ) -> bool {
         self.leaving.retain(|gone| {
             if gone.image > done {
                 return true;
             }
-            gone.array.give(gone.rank);
-            false
+            // Being sent at this instant: given at a later point of service.
+            !gone.held.array.give(gone.held.rank)
         });
         self.retired
             .retain(|array| Arc::strong_count(array) > 1 || !array.destroy(device));
-        let homeless = self.place_meshes();
+        let mut found = self.place_meshes();
         if self.next.is_none() {
-            let wanted = model.room_wanted();
+            let asked = Asked {
+                room: model.room_wanted(),
+                homeless: found.homeless,
+                budget_bytes: device.memory_status().budget_bytes,
+            };
             let fits = self
                 .current
                 .as_ref()
-                .is_some_and(|current| current.room.holds(&wanted));
-            if !fits || homeless > 0 {
-                self.refused = self.grow(device, &wanted, homeless, model).err();
-                self.place_meshes();
+                .is_some_and(|current| current.room.holds(&asked.room));
+            if fits && asked.homeless == 0 {
+                self.refused = None;
+            } else if self.tries.is_due(&asked, self.refused.is_some(), now) {
+                self.refused = self.grow(device, &asked.room, asked.homeless, model).err();
+                found = self.place_meshes();
             }
         }
         self.name_next(device);
-        !self.leaving.is_empty()
+        found.busy
+            || !self.leaving.is_empty()
             || !self.retired.is_empty()
             || (self.next.is_some() && !self.next_named)
     }
 
-    /// Gives a range to each mesh without one, in the arrays there are. The bytes of those that
+    /// Gives a range to each mesh without one, in the arrays there are, and writes it there. What
     /// found none.
-    fn place_meshes(&mut self) -> u64 {
-        let mut homeless = 0;
+    fn place_meshes(&mut self) -> Homeless {
+        let mut left = Homeless::default();
         let newest = self.next.as_ref().or(self.current.as_ref());
         for place in &mut self.places {
             let Some(built) = place.built.as_ref().filter(|_| place.held.is_none()) else {
                 continue;
             };
             let bytes = mesh_bytes(built);
-            let found = newest
-                .into_iter()
-                .flat_map(|newest| &newest.geometry)
-                .find_map(|array| Some((array, array.take(bytes)?)));
-            match found {
-                Some((array, (rank, first))) => {
-                    array.write(|writer| write_mesh(writer, rank, built));
-                    place.held = Some(MeshRange {
-                        array: Arc::clone(array),
-                        rank,
-                        first,
-                    });
+            let mut busy = false;
+            for array in newest.into_iter().flat_map(|newest| &newest.geometry) {
+                match array.take(bytes, |writer, rank| write_mesh(writer, rank, built)) {
+                    Taken::Range { rank, first } => {
+                        place.held = Some(MeshRange {
+                            array: Arc::clone(array),
+                            rank,
+                            first,
+                        });
+                        break;
+                    }
+                    Taken::Full => {}
+                    Taken::Busy => busy = true,
                 }
-                None => homeless += bytes,
+            }
+            if place.held.is_none() {
+                // A pass sends an array at this instant, which may have the room: asked again.
+                if busy {
+                    left.busy = true;
+                } else {
+                    left.homeless += bytes;
+                }
             }
         }
-        homeless
+        left
     }
 
     /// Makes the next generation, an array of geometry added for `homeless` bytes.
@@ -520,12 +603,12 @@ impl CardScene {
     }
 
     /// Writes what the scene changed: its records, the places of its entities, its meshes. In the
-    /// head of an image: what it costs follows what changed; nothing is allocated.
-    pub fn write_changes(&self, model: &SceneModel) {
-        for held in [self.current.as_ref(), self.next.as_ref()]
-            .into_iter()
-            .flatten()
-        {
+    /// head of an image: what it costs follows what changed; nothing is allocated. Whether all of it
+    /// is written: a pass of the image before may send an array at this instant.
+    #[must_use]
+    pub fn write_changes(&self, model: &SceneModel) -> bool {
+        let mut whole = true;
+        for held in self.generations() {
             // The next generation often shares them with the current one.
             let shared = |a: &Arc<CardArray>, b: fn(&Generation) -> &Arc<CardArray>| {
                 self.current.as_ref().is_some_and(|current| {
@@ -534,16 +617,17 @@ impl CardScene {
             };
             if model.entities_to_send().len() != 0 && !shared(&held.entities, |held| &held.entities)
             {
-                held.entities.write(|writer| {
+                let written = held.entities.write(|writer| {
                     for (index, word) in model.entities_to_send() {
                         writer.write(u64::from(index) * WORD_BYTES, bytemuck::bytes_of(&word));
                     }
                 });
+                whole &= written.is_some();
             }
             if model.meshes().changed().next().is_some()
                 && !shared(&held.meshes, |held| &held.meshes)
             {
-                held.meshes.write(|writer| {
+                let written = held.meshes.write(|writer| {
                     for (mesh, record) in model.meshes().changed() {
                         writer.write(
                             u64::from(mesh) * bytes_of::<MeshRecord>(),
@@ -551,10 +635,13 @@ impl CardScene {
                         );
                     }
                 });
+                whole &= written.is_some();
             }
         }
         // The blocks of the next generation begin with those of the current one.
-        let Some(current) = &self.current else { return };
+        let Some(current) = &self.current else {
+            return whole;
+        };
         let block_slots = self.setup.block_slots.max(1);
         let mut records = model.records_to_send().peekable();
         while let Some((slot, _)) = records.peek() {
@@ -574,9 +661,11 @@ impl CardScene {
                 }
             });
             if written.is_none() {
+                whole = false;
                 break;
             }
         }
+        whole
     }
 
     /// The image that carried the arrays ended, `arrived` or lost: a loss writes again, from the
@@ -647,9 +736,7 @@ impl CardScene {
 
     /// Whether an array waits to be sent, the geometry included.
     pub fn waits(&self) -> bool {
-        [self.current.as_ref(), self.next.as_ref()]
-            .into_iter()
-            .flatten()
+        self.generations()
             .any(|held| held.written().any(|array| array.waits()))
     }
 
@@ -733,10 +820,17 @@ impl Maker<'_> {
         if homeless > 0 {
             // As much again as there is, so that few arrays are ever made.
             let there: u64 = geometry.iter().map(|array| array.bytes()).sum();
-            let margin = homeless * u64::from(self.setup.headroom_permille) / PER_MILLE;
+            let margin = headroom(homeless, self.setup.headroom_permille);
             // As many meshes as a block has slots: past them, another array is made.
             let cut = Cut::Free { most: block_slots };
-            geometry.push(self.array(ArrayName::Geometry, (homeless + margin).max(there), cut)?);
+            let least = homeless + margin;
+            let most = there.min(self.device.capabilities().profile().limits.max_buffer_bytes);
+            let array = match self.array(ArrayName::Geometry, least.max(most), cut) {
+                // No room for as much again: what is asked alone.
+                Err(_) if most > least => self.array(ArrayName::Geometry, least, cut)?,
+                made => made?,
+            };
+            geometry.push(array);
         }
         let bytes = bytes_of::<SceneTable>() + t3dd_base::saturated_u64(blocks.len()) * WORD_BYTES;
         let table = self.array(ArrayName::Table, bytes, Cut::Even { bytes })?;
@@ -761,7 +855,9 @@ impl Maker<'_> {
         let waiting = match current {
             Some(held) => Arc::clone(&held.waiting),
             None => {
-                let bytes = u64::from(self.setup.waiting_capacity.max(1)) * WAITING_BYTES;
+                // A waiting placement is a record of placement whole.
+                let bytes =
+                    u64::from(self.setup.waiting_capacity.max(1)) * bytes_of::<TransformRecord>();
                 self.array(ArrayName::Waiting, bytes, Cut::Card)?
             }
         };
@@ -826,5 +922,30 @@ fn write_meshes(writer: &mut ArrayWriter<'_>, model: &SceneModel, meshes: core::
             u64::from(mesh) * bytes_of::<MeshRecord>(),
             bytemuck::bytes_of(&record),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::NanoDuration;
+
+    use super::*;
+
+    /// A growth refused is tried again further and further apart; another one, or one after a
+    /// success, at once. Fault to see failing: the same growth tried at each point of service.
+    #[test]
+    fn a_refused_growth_is_tried_further_and_further_apart() {
+        let asked = |homeless| Asked {
+            homeless,
+            ..Asked::default()
+        };
+        let at = |tenths: u64| Nanos(0).saturating_add(NanoDuration::from_millis(tenths * 100));
+        let mut tries = Tries::default();
+        let tried: Vec<u64> = (0..16)
+            .filter(|tenths| tries.is_due(&asked(8), true, at(*tenths)))
+            .collect();
+        assert_eq!(tried, [0, 1, 3, 7, 15]);
+        assert!(tries.is_due(&asked(9), true, at(15)));
+        assert!(tries.is_due(&asked(9), false, at(15)));
     }
 }
