@@ -331,6 +331,11 @@ impl Rig {
         // What the point of service of the module does before each image: the regions of the
         // upload ring of the images opened.
         open_upload_regions(&self._device);
+        self.image_unserved()
+    }
+
+    /// The same, no point of service before the image.
+    fn image_unserved(&mut self) -> Vec<&'static str> {
         self.log.locked().clear();
         run_once(&mut self.me, self.slot);
         self.log.locked().clone()
@@ -407,6 +412,76 @@ impl PassRecord for Sends {
 
 /// Fixed (test): the images a rig plays for its ring to grow: more than a change takes.
 const GROWING_IMAGES: usize = 8;
+
+/// A pass that uploads a few bytes in the region of its image and reads no image block, saying
+/// whether the ring took them.
+struct SendsAlone(Log);
+
+impl PassRecord for SendsAlone {
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        let sent = ctx.recorder().upload(16, &mut |_| {});
+        note(&self.0, if sent.is_ok() { "sent" } else { "refused" });
+        Ok(())
+    }
+}
+
+/// What an image whose region is open says, its pass being a [`SendsAlone`].
+const SENT: [&str; 4] = ["head", "sent", "lock", "notice"];
+
+/// Holds the main queue of the reference device `device` (`held`): a submission executes, the card
+/// never reaches its value; let go, the card reaches every value submitted.
+pub(crate) fn hold_the_card(device: &GpuDevice, held: bool) {
+    let card = device
+        .realization()
+        .downcast_ref::<t3dd_gpu::reference::ReferenceDevice>()
+        .unwrap_or_else(|| panic!("the reference device"));
+    let main = device.queues().native(t3dd_gpu::QueueRole::Main);
+    card.hold_queue(main, held);
+    if !held {
+        card.simulate_progress(main, u64::MAX);
+    }
+}
+
+/// The region of an image is open when it records, no point of service having run since the image that
+/// held it ended on the card (#162): an image after another, the card done with each, and none is
+/// recorded in a region nobody opened. Fault seen failing: the region opened at the point of service
+/// alone, every command that takes from it skipped, the image shown black.
+#[test]
+fn an_image_opens_its_region_without_a_point_of_service() {
+    let mut rig = Rig::of(0, |rig, _| Box::new(SendsAlone(Arc::clone(rig.log))));
+    let images = 3 * rig._device.upload_ring().regions();
+    for image in 0..images {
+        assert_eq!(rig.image_unserved(), SENT, "image {image}");
+    }
+    assert_eq!(rig.image.counts.images_lost.load(Ordering::Relaxed), 0);
+}
+
+/// A form without image blocks whose region the card still reads loses its image, counted, before
+/// anything is recorded: the window keeps the last good one (#162). The next image takes the same
+/// region, once the card is done with it. Fault seen failing: the image submitted all the same, its
+/// commands skipped.
+#[test]
+fn an_image_whose_region_the_card_still_reads_is_lost() {
+    let mut rig = Rig::of(0, |rig, _| Box::new(SendsAlone(Arc::clone(rig.log))));
+    assert_eq!(rig.image.form().block_bytes(), 0, "a form without blocks");
+    hold_the_card(&rig._device, true);
+    for region in 0..rig._device.upload_ring().regions() {
+        assert_eq!(rig.image(), SENT, "region {region}");
+    }
+    for lost in 1..=2 {
+        // A point of service opens nothing the card still reads.
+        assert_eq!(rig.image(), ["head"], "nothing recorded, nothing shown");
+        let counted = rig.image.counts.images_lost.load(Ordering::Relaxed);
+        assert_eq!(counted, lost);
+    }
+    hold_the_card(&rig._device, false);
+    assert_eq!(rig.image_unserved(), SENT, "the next image goes");
+    assert_eq!(rig.image.counts.images_lost.load(Ordering::Relaxed), 2);
+}
 
 /// The bytes of a region of the upload ring of the reference device at its opening.
 fn opening_region_bytes() -> u64 {

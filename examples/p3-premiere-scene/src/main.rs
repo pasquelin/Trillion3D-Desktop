@@ -411,9 +411,9 @@ impl PreparedModule for Prepared {
 enum Capture {
     /// The whole scene is not in an image yet.
     Awaited,
-    /// The command that writes it runs: the source of its call, to which its answer comes apart,
-    /// never among those of the clients of `link`.
-    Writing(Box<LocalSource>),
+    /// The command that writes the texture runs: the source of its call, to which its answer comes
+    /// apart, never among those of the clients of `link`.
+    Writing(Box<LocalSource>, TextureId),
 }
 
 /// Asks the service of the module when an answer comes to its source.
@@ -556,9 +556,11 @@ impl Running {
         let drawn = counts
             .instances_tested
             .saturating_sub(counts.instances_hidden) as usize;
-        (drawn + 1 == self.scene.len() && counts.meshlets_overflow == 0)
-            .then(|| render.views().texture(view))
-            .flatten()
+        // An instance whose mesh is not on the card yet is tested, and draws nothing.
+        let whole = drawn + 1 == self.scene.len()
+            && counts.mesh_pending == 0
+            && counts.meshlets_overflow == 0;
+        whole.then(|| render.views().texture(view)).flatten()
     }
 
     /// Writes the image once the whole scene is in it, then stops the engine; stops it without a file
@@ -574,7 +576,7 @@ impl Running {
                 None => Some(Capture::Awaited),
                 Some(texture) => self.write(texture),
             },
-            Capture::Writing(source) => self.answered(source),
+            Capture::Writing(source, texture) => self.answered(source, texture, world),
         };
         if self.capture.is_some() && now >= self.capture_until {
             eprintln!(
@@ -630,20 +632,28 @@ impl Running {
                 self.say_image(&envelope);
                 None
             }
-            CallTicket::Ready(_) | CallTicket::Queued(_) => Some(Capture::Writing(source)),
+            CallTicket::Ready(_) | CallTicket::Queued(_) => Some(Capture::Writing(source, texture)),
         }
     }
 
-    /// Reads the answers come to `source`: nothing is left to wait for once the file is written, or
-    /// refused.
-    fn answered(&self, mut source: Box<LocalSource>) -> Option<Capture> {
+    /// Reads the answers come to `source`: nothing is left to wait for once the file of `texture` is
+    /// written, or refused. Refused for a texture the view left meanwhile, it is asked again.
+    fn answered(
+        &self,
+        mut source: Box<LocalSource>,
+        texture: TextureId,
+        world: &World,
+    ) -> Option<Capture> {
         while let Some(envelope) = source.next_answer(&self.commands) {
             if envelope.status != Status::Pending {
+                if envelope.status == Status::Failed && self.whole_image(world) != Some(texture) {
+                    return Some(Capture::Awaited);
+                }
                 self.say_image(&envelope);
                 return None;
             }
         }
-        Some(Capture::Writing(source))
+        Some(Capture::Writing(source, texture))
     }
 
     /// Says what the command that writes the image answered, in the terminal too: who asked for the

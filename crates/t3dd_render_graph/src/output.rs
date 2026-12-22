@@ -99,7 +99,8 @@ pub struct OutputDesc {
 /// Why an image was lost.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ImageLoss {
-    /// The card had no reserve free for it: its case, or its slice of the upload ring.
+    /// The card had no reserve free for it: its case, its region of the upload ring,
+    /// or its slice of it.
     NoReserve,
     /// The device ends.
     DeviceEnded,
@@ -126,7 +127,8 @@ pub enum ImageLoss {
     PathBlocked,
     /// A pass at fault, on which what leaves the graph depends.
     PassFault,
-    /// It began and nothing ended it: a node that failed.
+    /// It began and nothing ended it: a node that failed. Or a node of the card failed as it sent the
+    /// image that held its region of the upload ring, and the end of that one is not proved yet.
     Interrupted,
 }
 
