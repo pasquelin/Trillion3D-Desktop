@@ -1,6 +1,6 @@
 //! The module `debug_panel`: a panel of measures drawn over the windows of a game in development
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/004-mires-les-familles-de-l-image-le-cadre.md`
-//! §3.14): the images per second really shown, the mean and the worst time between two images, the
+//! §3.15): the images per second really shown, the mean and the worst time between two images, the
 //! time the processor and the card spent, the memory of the program and of the card, the size of the
 //! image.
 //!

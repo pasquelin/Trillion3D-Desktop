@@ -3,7 +3,7 @@
 //! itself, through its own region of the upload ring: a submission of the thread on the main queue,
 //! interrupted by the system half way, would hold back every image behind it.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwapOption;
@@ -61,6 +61,11 @@ impl Layout {
     }
 }
 
+/// The number of the image `image` plus one: 0 stays for none.
+const fn after(image: u64) -> u64 {
+    image.saturating_add(1)
+}
+
 /// A picture of the panel.
 #[derive(Debug)]
 struct Picture {
@@ -75,10 +80,15 @@ pub(crate) struct Slot {
     now: ArcSwapOption<Picture>,
     /// Says to the graph that the content of the buffer changes.
     pub(crate) version: VersionCell,
-    /// Whether an image had to write the buffer.
-    written: AtomicBool,
-    /// Whether an image sent a picture: before it, the buffer holds none.
-    sent: AtomicBool,
+    /// The number of the last image that has to write the buffer, plus one; 0 before the first.
+    written_by: AtomicU64,
+    /// The number of the last image whose pass sent a picture, plus one; 0 before the first.
+    sent_by: AtomicU64,
+    /// Which images sent a picture, one bit each: the lowest is that of `sent_by`, each next one the
+    /// image before.
+    senders: AtomicU64,
+    /// Whether an image that sent a picture left: the buffer holds a picture from then on.
+    settled: AtomicBool,
     /// Whether the upload ring had no room for a picture since the thread last looked.
     refused: AtomicBool,
 }
@@ -88,31 +98,59 @@ impl Slot {
         Self {
             now: ArcSwapOption::empty(),
             version: VersionCell::new(),
-            written: AtomicBool::new(false),
-            sent: AtomicBool::new(false),
+            written_by: AtomicU64::new(0),
+            sent_by: AtomicU64::new(0),
+            senders: AtomicU64::new(0),
+            settled: AtomicBool::new(false),
             refused: AtomicBool::new(false),
         }
     }
 
-    /// Whether an image had to write the buffer, with a picture or blank: before it, the buffer
-    /// holds anything.
-    pub(crate) fn written(&self) -> bool {
-        self.written.load(Ordering::Relaxed)
+    /// Whether the copy of the image `image` finds the buffer written: by an image that left, or by
+    /// `image` itself, before its copy. Else it holds anything.
+    pub(crate) fn written_for(&self, image: u64) -> bool {
+        self.settled() || self.written_by.load(Ordering::Relaxed) == after(image)
     }
 
-    /// Notes that an image has to write the buffer.
-    pub(crate) fn note_written(&self) {
-        self.written.store(true, Ordering::Relaxed);
+    /// Notes that the image `image` has to write the buffer, with a picture or blank.
+    pub(crate) fn note_written(&self, image: u64) {
+        self.written_by.store(after(image), Ordering::Relaxed);
     }
 
-    /// Whether an image sent a picture into the buffer.
-    pub(crate) fn sent(&self) -> bool {
-        self.sent.load(Ordering::Relaxed)
+    /// Whether an image that sent a picture left, as last read.
+    pub(crate) fn settled(&self) -> bool {
+        self.settled.load(Ordering::Relaxed)
     }
 
-    /// Notes that an image sends the picture.
-    pub(crate) fn note_sent(&self) {
-        self.sent.store(true, Ordering::Relaxed);
+    /// Notes that the pass of the image `image` sent the picture: it may still be lost.
+    pub(crate) fn note_sent(&self, image: u64) {
+        let steps = after(image).saturating_sub(self.sent_by.load(Ordering::Relaxed));
+        let before = u32::try_from(steps)
+            .ok()
+            .and_then(|steps| self.senders.load(Ordering::Relaxed).checked_shl(steps))
+            .unwrap_or(0);
+        self.senders.store(before | 1, Ordering::Relaxed);
+        self.sent_by.store(after(image), Ordering::Relaxed);
+    }
+
+    /// Reads whether the last image out of the window, `last`, sent a picture. One lost is never
+    /// read here, one whose pass was switched off or refused sent nothing.
+    pub(crate) fn settle(&self, last: Option<u64>) {
+        if self.settled() {
+            return;
+        }
+        let sent = last
+            .and_then(|last| {
+                self.sent_by
+                    .load(Ordering::Relaxed)
+                    .checked_sub(after(last))
+            })
+            .and_then(|back| u32::try_from(back).ok())
+            .and_then(|back| self.senders.load(Ordering::Relaxed).checked_shr(back))
+            .is_some_and(|senders| senders & 1 == 1);
+        if sent {
+            self.settled.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Notes that the upload ring had no room for the picture.
@@ -128,10 +166,9 @@ impl Slot {
     /// Whether the buffer may not hold the picture yet, `presented` images out of the window: an
     /// image lost sent nothing, so that the picture leaves again until one that sent it is out.
     pub(crate) fn unsent(&self, presented: u64) -> bool {
-        self.now
-            .load()
-            .as_ref()
-            .is_some_and(|picture| presented.saturating_sub(picture.since) <= IN_FLIGHT_MOST)
+        self.now.load().as_ref().is_some_and(|picture| {
+            !self.settled() || presented.saturating_sub(picture.since) <= IN_FLIGHT_MOST
+        })
     }
 
     /// Lends the texels of the picture to `read`.

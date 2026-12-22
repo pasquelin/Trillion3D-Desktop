@@ -140,7 +140,7 @@ deux cartes reste **bloquée et dite** tant qu'aucune machine n'en a (B-GPU-10).
 | mémoire de la carte par catégorie (`gpu-memory`) | octets pris comptés par le moteur ; usage de l'API par `QueryVideoMemoryInfo` | idem ; usage par `VK_EXT_memory_budget` quand il existe | idem ; usage par la taille allouée de l'appareil | kit, non vérifié | backend de référence (CI) | sans usage de l'API : la mire ne juge que les octets que le moteur prend, et le dit | conçu ; jugé en CI dès `mires-L8` |
 | temps GPU par portée | horodatages de [gpu](../010-carte-graphique/001-gpu-sommaire-et-validation.md) (`gpu.timing.get`) | idem | idem | idem | — | sans temps GPU : la mire le dit et ne juge que l'heure d'affichage | conçu |
 
-### 3.14 Le panneau de mesures sur l'image (module `debug_panel`)
+### 3.15 Le panneau de mesures sur l'image (module `debug_panel`)
 
 **Choix du mainteneur (2026-12-22), ses mots** :
 
@@ -148,7 +148,8 @@ deux cartes reste **bloquée et dite** tant qu'aucune machine n'en a (B-GPU-10).
 - « je veux la voir par defaut sur les mire fait un module de debug meme simple pour le moment mais il sera améliorer par la suite ».
 
 **La place.** Le panneau est un module au choix du projet (DEC-101), dans sa crate `t3dd_debug_panel`, couche 2. Il lit les
-sorties de `present`, dépose une passe dans le graphe de rendu et lit la mémoire de la carte : ces crates sont en couche 2 ou
+sorties de `present`, dépose deux passes dans le graphe de rendu (`debug_panel_send` envoie les pixels dans un tampon, `debug_panel` copie ce
+tampon sur l'image) et lit la mémoire de la carte : ces crates sont en couche 2 ou
 moins. Il ne va pas dans `present`, qu'un jeu livré garde. Marque par défaut `development` (R8) : il est absent d'une sortie
 « test » ou « production ». `examples/p2-fenetre` et `examples/p3-premiere-scene` le prennent avec l'option `t3dd-development`.
 `examples/p2-image-d-essai` ne le prend pas : cet exemple n'emploie pas le module `present`, il présente par son propre fil.
@@ -199,7 +200,9 @@ C'est vrai d'une fenêtre immobile et d'une fenêtre qui vient de s'ouvrir. Elle
 L'image paie la copie d'un petit tampon de la carte vers la fenêtre, sans shader. Après chaque nouveau chiffre, quelques images
 y envoient d'abord les pixels, par leur propre région de l'anneau d'envoi : une image perdue n'a rien envoyé, donc l'envoi se
 refait jusqu'à une image présentée. Si la région n'a plus de place, l'image part sans les pixels neufs, jamais perdue : le fil les
-donne de nouveau à la mise à jour suivante, et l'anneau grandit. Au repos, le fil dort sans délai ; l'heure de l'image suivante le réveille. Le panneau demande
+donne de nouveau à la mise à jour suivante, et l'anneau grandit.
+Un rectangle vide se voit avant le premier envoi réussi : tant qu'aucune image qui a envoyé des pixels n'est présentée, chaque
+envoi refusé remplit le tampon de zéros. La copie ne montre donc jamais un tampon jamais écrit. Au repos, le fil dort sans délai ; l'heure de l'image suivante le réveille. Le panneau demande
 une image quand il apparaît, quand la sortie est refaite et après un envoi refusé, jamais pour un chiffre. Caché : ni fil, ni passe, ni tampon, ni note.
 
 **Le fil ne soumet rien à la carte.** Il l'a fait d'abord, sur la file principale. Mesuré le 2026-12-22 sur une machine chargée :

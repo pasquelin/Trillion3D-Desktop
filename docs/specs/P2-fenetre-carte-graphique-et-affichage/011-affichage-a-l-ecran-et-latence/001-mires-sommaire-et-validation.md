@@ -25,7 +25,7 @@ chaque section déplacée, son titre avec le lien vers sa partie.
 |---|---|
 | [002-mires-en-mots-de-tous-les-jours.md](002-mires-en-mots-de-tous-les-jours.md) | 0. En mots de tous les jours |
 | [003-mires-architecture.md](003-mires-architecture.md) | 3.1 Les règles … 3.6 La présentation réelle et le plein écran |
-| [004-mires-les-familles-de-l-image-le-cadre.md](004-mires-les-familles-de-l-image-le-cadre.md) | 3.7 Les familles de l'image … 3.13 Table des chemins |
+| [004-mires-les-familles-de-l-image-le-cadre.md](004-mires-les-familles-de-l-image-le-cadre.md) | 3.7 Les familles de l'image … 3.13 Table des chemins, 3.15 Le panneau de mesures sur l'image |
 | [005-mires-surface-de-commande.md](005-mires-surface-de-commande.md) | 9. Surface de commande, réglages, dans l'éditeur |
 | [006-mires-ecarts-risques-questions-ouvertes.md](006-mires-ecarts-risques-questions-ouvertes.md) | 13. Écarts, risques, ce qui reste à trancher, questions pour le mainteneur |
 | [007-mires-calibreur-dans-l-editeur.md](007-mires-calibreur-dans-l-editeur.md) | 3.14 Le calibreur de mires dans l'éditeur : demande, décisions, ce qu'on voit et quand, ensembles de réglages, ajouts au moteur |
@@ -178,6 +178,8 @@ de la lumière indirecte contre une référence.
 [03-01-p1-3-architecture.md](003-mires-architecture.md)
 ### 3.14 Le calibreur de mires dans l'éditeur
 [007-mires-calibreur-dans-l-editeur.md](007-mires-calibreur-dans-l-editeur.md) · [008-mires-calibreur-commandes-couts-et-verifications.md](008-mires-calibreur-commandes-couts-et-verifications.md)
+### 3.15 Le panneau de mesures sur l'image (module `debug_panel`)
+[004-mires-les-familles-de-l-image-le-cadre.md](004-mires-les-familles-de-l-image-le-cadre.md)
 ## 4. API publique
 
 Esquisses ; noms à nous ; aucun générique entre crates.

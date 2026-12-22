@@ -73,6 +73,8 @@ pub struct OutputCounters {
     pub rendered: AtomicU64,
     /// The images presented.
     pub presented: AtomicU64,
+    /// The number of the last image presented, plus one; 0 before the first.
+    after_last: AtomicU64,
     /// The images that showed nothing new: no image was given the output to show.
     pub empty: AtomicU64,
     /// The images presented late by a loan of the surface to the main thread.
@@ -93,6 +95,18 @@ pub struct OutputCounters {
 }
 
 impl OutputCounters {
+    /// Notes the image `image` presented, by its number. By the thread of presentation.
+    pub fn note_last_presented(&self, image: u64) {
+        self.after_last
+            .store(image.saturating_add(1), Ordering::Relaxed);
+    }
+
+    /// The number of the last image presented; `None` before the first. For who writes a buffer by
+    /// its images and must know that one of them left: one load.
+    pub fn last_presented(&self) -> Option<u64> {
+        self.after_last.load(Ordering::Relaxed).checked_sub(1)
+    }
+
     /// Counts an image lost for `reason`.
     pub fn lose(&self, reason: LostReason) {
         if let Some(count) = self.lost.get(reason.rank()) {

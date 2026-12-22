@@ -697,7 +697,7 @@ dont le mainteneur a validé l'aspect par défaut (question 12). P-R1 est tenue 
 
 #### Les notes de chaque image, pour qui mesure (PM)
 
-Précision du 2026-12-22, pour le panneau de mesures ([004](004-mires-les-familles-de-l-image-le-cadre.md) §3.14).
+Précision du 2026-12-22, pour le panneau de mesures ([004](004-mires-les-familles-de-l-image-le-cadre.md) §3.15).
 
 - **PM.1** `OutputShared::events` (`ImageEvents`) note quatre choses : l'heure d'affichage de chaque image, quand le système la dit (une heure estimée n'est pas notée) ;
   l'heure où chaque image est remise au système et acceptée ;
@@ -712,3 +712,5 @@ Précision du 2026-12-22, pour le panneau de mesures ([004](004-mires-les-famill
 - **PM.5** `OutputShared::screen_period` et `OutputShared::ask_image` sont publics : la cadence de l'écran, absente quand aucun
   écran ne la dit ; une image demandée quand
   ce qui remplit la sortie change.
+- **PM.6** `OutputCounters::last_presented` rend le numéro de la dernière image présentée, absent avant la première : celui qui écrit
+  un tampon par ses images sait ainsi laquelle est réellement partie.

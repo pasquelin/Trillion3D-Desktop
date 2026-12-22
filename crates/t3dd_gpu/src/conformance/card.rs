@@ -61,9 +61,24 @@ impl ServedCard {
         limit: Duration,
     ) -> Result<Option<Self>, String> {
         let options = DeviceOptions::default();
-        let Some(device) = open_auto_device(realization, &options).map_err(said)? else {
-            return Ok(None);
-        };
+        open_auto_device(realization, &options)
+            .map_err(said)?
+            .map(|device| Self::of(device, label, chunk, limit))
+            .transpose()
+    }
+
+    /// The device `device`, just opened: one the choice of [`ServedCard::open`] passes over, as that
+    /// of the reference, on the processor.
+    ///
+    /// # Errors
+    ///
+    /// As [`ServedCard::open`].
+    pub fn of(
+        device: GpuDevice,
+        label: &'static str,
+        chunk: u32,
+        limit: Duration,
+    ) -> Result<Self, String> {
         let ring = device
             .create_readback_ring(READ_SLOTS, u64::from(chunk))
             .map_err(said)?;
@@ -78,7 +93,7 @@ impl ServedCard {
         card.wait("the rings are made", &mut || {
             card.device.upload_ring().background_regions() > 0 && card.ring.is_ready(&card.device)
         })?;
-        Ok(Some(card))
+        Ok(card)
     }
 
     /// Its device.

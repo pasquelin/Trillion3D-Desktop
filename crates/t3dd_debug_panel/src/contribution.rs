@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, NameKey};
 use t3dd_gpu::{
-    BufferCopy, BufferRange, BufferRef, BufferTexels, EXTENT_AXES, GpuError, TextureCopy,
-    TextureRegion,
+    BufferCopy, BufferId, BufferRange, BufferRef, BufferTexels, EXTENT_AXES, GpuError,
+    PassRecorder, TextureCopy, TextureRegion,
 };
 use t3dd_present::{OutputCounters, OutputShared};
 use t3dd_render_graph::{
@@ -56,12 +56,12 @@ struct PanelSend {
 }
 
 impl PassRecord for PanelSend {
-    fn due(&self, _image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
-        let due = self
-            .slot
-            .unsent(OutputCounters::read(&self.shared.counters.presented));
+    fn due(&self, image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
+        let counters = &self.shared.counters;
+        self.slot.settle(counters.last_presented());
+        let due = self.slot.unsent(OutputCounters::read(&counters.presented));
         if due {
-            self.slot.note_written();
+            self.slot.note_written(image.image());
         }
         due
     }
@@ -71,50 +71,66 @@ impl PassRecord for PanelSend {
         ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
-        let recorder = ctx.recorder();
-        let buffer = self.sheet.buffer;
-        let send = |texels: &[u8]| -> Result<(), GpuError> {
-            let mut written = Ok(());
-            let from = match recorder.upload(texels.len(), &mut |bytes| {
-                written = bytes.write(0, texels);
-            }) {
-                Ok(from) => from,
-                // The scene fills the ring first: the panel waits, its image is never lost for it.
-                // The thread puts another picture once this image is out, and asks its image.
-                Err(GpuError::UploadFull { .. }) => {
-                    self.slot.note_refused();
-                    if !self.slot.sent() {
-                        // A buffer never written holds anything: it is copied blank.
-                        let whole = BufferRange {
-                            buffer: BufferRef::Buffer(buffer),
-                            offset: 0,
-                            bytes: self.bytes,
-                        };
-                        recorder.fill_buffer(whole, 0);
-                    }
-                    return Ok(());
-                }
-                Err(error) => return Err(error),
-            };
-            written?;
+        let image = ctx.facts().image();
+        let whole = BufferRange {
+            buffer: BufferRef::Buffer(self.sheet.buffer),
+            offset: 0,
+            bytes: self.bytes,
+        };
+        send(
+            ctx.recorder(),
+            &self.slot,
+            (self.sheet.buffer, whole),
+            image,
+        )
+        .map_err(|error| RecordFault { code: error.code() })
+    }
+}
+
+/// Records, for the image `image`, the sending of the picture of `slot` into `buffer`, `whole` its
+/// range. No allocation, a refusal of the upload ring included.
+fn send(
+    recorder: &mut PassRecorder<'_>,
+    slot: &Slot,
+    (buffer, whole): (BufferId, BufferRange),
+    image: u64,
+) -> Result<(), GpuError> {
+    let sent = slot.with_texels(|texels| {
+        let mut written = Ok(());
+        let from = recorder.upload(texels.len(), &mut |bytes| {
+            written = bytes.write(0, texels);
+        })?;
+        written.map(|()| from)
+    });
+    match sent {
+        None => Ok(()),
+        Some(Ok(from)) => {
             recorder.copy_buffer(&BufferCopy {
                 from,
                 to: buffer,
                 to_offset: 0,
             });
-            self.slot.note_sent();
+            slot.note_sent(image);
             Ok(())
-        };
-        self.slot
-            .with_texels(send)
-            .unwrap_or(Ok(()))
-            .map_err(|error| RecordFault { code: error.code() })
+        }
+        // The scene fills the ring first: the panel waits, its image is never lost for it. The
+        // thread puts another picture once this image is out, and asks its image.
+        Some(Err(GpuError::UploadFull { .. })) => {
+            slot.note_refused();
+            if !slot.settled() {
+                // No image that sent a picture left: the buffer may hold anything. It is copied blank.
+                recorder.fill_buffer(whole, 0);
+            }
+            Ok(())
+        }
+        Some(Err(error)) => Err(error),
     }
 }
 
 /// The pass that copies the buffer over the window.
 struct PanelCopy {
     slot: Arc<Slot>,
+    shared: Arc<OutputShared>,
     /// Held as long as a form of the graph names its buffer.
     sheet: Arc<Sheet>,
     layout: Layout,
@@ -136,9 +152,10 @@ impl PassRecord for PanelCopy {
         COPY_STAMP
     }
 
-    fn due(&self, _image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
-        // Not on a picture that came: the pass that sends may be switched off, or judged before it.
-        self.slot.written()
+    fn due(&self, image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
+        // Read here too: the pass that sends may be switched off.
+        self.slot.settle(self.shared.counters.last_presented());
+        self.slot.written_for(image.image())
             && current
                 .get(self.window.0)
                 .is_some_and(|window| shared_part(&self.layout, window, self.margin).is_some())
@@ -215,6 +232,7 @@ pub(crate) fn contribution(
     pass.optional();
     pass.record(Box::new(PanelCopy {
         slot: Arc::clone(slot),
+        shared: Arc::clone(shared),
         sheet: Arc::clone(sheet),
         layout,
         window: (window, written),
@@ -225,19 +243,21 @@ pub(crate) fn contribution(
 
 #[cfg(test)]
 mod tests {
+    use core::cell::Cell;
+
     use super::*;
     use crate::sheet::Replaced;
     use t3dd_base::test_support::{allocations_of, handle_at};
-    use t3dd_gpu::conformance::open_reference;
-    use t3dd_gpu::test_support::watched_device;
+    use t3dd_gpu::conformance::{ServedCard, open_reference};
+    use t3dd_gpu::test_support::{TEST_DEVICE_WAIT_LIMIT, watched_device};
     use t3dd_gpu::{
-        BindIndex, BufferId, GpuDevice, ResourceState, TextureDesc, TextureFormat, TextureId,
-        TextureUsage,
+        BindIndex, GpuDevice, ResourceState, TextureDesc, TextureFormat, TextureId, TextureUsage,
     };
     use t3dd_platform::WindowId;
     use t3dd_render_graph::test_support::{CURRENT, image_of_sets_by_hand, play_by_hand};
     use t3dd_render_graph::{
         CardObject, ImportedTexture, OutputImage, PassDecision, SkipReason, TextureCell,
+        open_upload_regions,
     };
     use t3dd_tasks::{Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
@@ -309,8 +329,24 @@ mod tests {
         image: Arc<OutputImage>,
         buffer: BufferId,
         replaced: Replaced,
+        /// The images played.
+        played: Cell<u64>,
         /// Goes after the device, whose watcher runs on it.
         _scheduler: Scheduler,
+    }
+
+    /// Fixed (structure): the ranks of the two passes, after that of the scene.
+    const SEND: usize = 1;
+    const COPY: usize = 2;
+
+    /// Takes by `take`, which says whether it took the bytes asked, all there is under `most` bytes.
+    fn take_all(most: u64, take: &mut dyn FnMut(u64) -> bool) {
+        let mut bytes = most;
+        while bytes > 0 {
+            if !take(bytes) {
+                bytes /= 2;
+            }
+        }
     }
 
     impl Rig {
@@ -370,6 +406,7 @@ mod tests {
                 image,
                 buffer: sheet.buffer,
                 replaced: Replaced::default(),
+                played: Cell::new(0),
                 _scheduler: scheduler,
             }
         }
@@ -383,11 +420,42 @@ mod tests {
         /// One image; `out` when it leaves its window, lost otherwise. What the two passes did.
         fn play(&self, out: bool) -> [Option<PassDecision>; 2] {
             assert!(play_by_hand(&self.image, &self.device), "the image left");
+            // The graph numbers from 1 the images played by hand.
+            let image = self.played.get() + 1;
+            self.played.set(image);
             if out {
                 OutputCounters::count(&self.shared.counters.presented);
+                self.shared.counters.note_last_presented(image);
             }
             // The pass of the scene comes first.
-            [self.image.decision(1), self.image.decision(2)]
+            [self.image.decision(SEND), self.image.decision(COPY)]
+        }
+
+        /// Takes all the regions of the images hold: the ring refuses the next picture.
+        fn fill_ring(&self) {
+            open_upload_regions(&self.device);
+            for region in 0..self.device.upload_ring().regions() {
+                let most = self.device.upload_ring().region_bytes();
+                take_all(most, &mut |bytes| {
+                    self.device
+                        .take_upload_chunk(region, bytes, &mut |_| ())
+                        .is_ok()
+                });
+            }
+        }
+
+        /// Gives back all the regions hold.
+        fn empty_ring(&self) {
+            for region in 0..self.device.upload_ring().regions() {
+                self.device.abandon_upload_region(region);
+            }
+        }
+
+        /// Switches the pass that sends off, or on again.
+        fn switch_send(&self, off: bool) {
+            if let Err(error) = self.image.switch_pass(SEND_PASS, off) {
+                panic!("the pass that sends: {error}");
+            }
         }
     }
 
@@ -413,6 +481,16 @@ mod tests {
         assert_ne!(copy, NOT_DUE, "the panel stays");
     }
 
+    /// Whether the pass that copies ran, its tape recorded or kept.
+    fn copied(copy: Option<PassDecision>) -> bool {
+        copy.is_some_and(|copy| !matches!(copy, PassDecision::Skip(_)))
+    }
+
+    /// Whether the buffer was written, then copied.
+    fn shown([send, copy]: [Option<PassDecision>; 2]) -> bool {
+        send == SENT && copied(copy)
+    }
+
     /// A picture the upload ring has no room for loses no image of the window, and the thread
     /// learns it.
     #[test]
@@ -426,8 +504,122 @@ mod tests {
         });
         rig.put();
         // `play` sees the image leave.
-        assert_eq!(rig.play(true), [SENT; 2]);
-        assert!(rig.slot.take_refused() && !rig.slot.sent());
+        assert!(shown(rig.play(true)));
+        assert!(rig.slot.take_refused());
+        assert!(shown(rig.play(true)), "blank again: nothing sent left");
+        assert!(!rig.slot.settled());
+    }
+
+    /// An image that recorded a sending and was lost wrote nothing: the ring full at the next one, the
+    /// buffer is made blank, never copied as it is. Once an image that sent the picture left, a refusal
+    /// writes nothing: the picture before stays.
+    #[test]
+    fn a_picture_lost_then_refused_is_copied_blank() {
+        let mut rig = Rig::new();
+        rig.put();
+        assert!(shown(rig.play(false)), "sent, then lost");
+        rig.fill_ring();
+        assert!(shown(rig.play(true)));
+        assert!(rig.slot.take_refused());
+        let blank = rig.image.tape_words(SEND);
+        rig.empty_ring();
+        rig.play(true);
+        rig.put();
+        rig.fill_ring();
+        assert_eq!(rig.play(true)[0], SENT);
+        assert!(rig.slot.take_refused());
+        let nothing = rig.image.tape_words(SEND);
+        assert!(
+            blank > nothing,
+            "{blank} words to blank, {nothing} for nothing"
+        );
+    }
+
+    /// The pass that sends switched off, nothing is copied from a buffer no image wrote; the picture
+    /// an image sent before stays.
+    #[test]
+    fn a_sending_switched_off_never_shows_a_buffer_not_written() {
+        const OFF: Option<PassDecision> = Some(PassDecision::Skip(SkipReason::Optional));
+        let mut rig = Rig::new();
+        rig.switch_send(true);
+        rig.put();
+        assert_eq!(rig.play(true), [OFF, NOT_DUE]);
+        rig.switch_send(false);
+        assert!(shown(rig.play(false)), "sent, then lost");
+        rig.switch_send(true);
+        assert_eq!(
+            rig.play(true),
+            [OFF, NOT_DUE],
+            "the image lost wrote nothing"
+        );
+        rig.switch_send(false);
+        assert!(shown(rig.play(true)));
+        rig.switch_send(true);
+        let [send, copy] = rig.play(true);
+        assert_eq!(send, OFF);
+        assert!(copied(copy), "the picture sent stays");
+    }
+
+    /// What the card served by hand gives.
+    fn served<T>(result: Result<T, String>) -> T {
+        result.unwrap_or_else(|error| panic!("the card served by hand: {error}"))
+    }
+
+    /// A refusal writes zeros over all the buffer held, run on the device of the reference.
+    #[test]
+    fn a_refused_picture_writes_zeros() {
+        const BYTES: u64 = 4_096;
+        const CHUNK: u32 = 4_096;
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        let card = served(ServedCard::of(
+            device,
+            "debug_panel.tests",
+            CHUNK,
+            TEST_DEVICE_WAIT_LIMIT,
+        ));
+        let (buffer, _) = served(card.buffer(BYTES));
+        let texels = vec![u8::MAX; usize::try_from(BYTES).unwrap_or(0)];
+        served(card.write(buffer, &texels));
+        assert_eq!(served(card.read(buffer, BYTES)), texels);
+        let slot = Slot::new();
+        let shared = OutputShared::new(WindowId::from_raw(handle_at(0)));
+        Replaced::default().put(&slot, &shared, texels);
+        let whole = BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset: 0,
+            bytes: BYTES,
+        };
+        let most = card.device().upload_ring().region_bytes();
+        served(card.compute(&mut |pass| {
+            take_all(most, &mut |bytes| {
+                usize::try_from(bytes).is_ok_and(|bytes| pass.upload(bytes, &mut |_| ()).is_ok())
+            });
+            send(pass, &slot, (buffer, whole), 0)
+        }));
+        assert!(slot.take_refused());
+        let held = served(card.read(buffer, BYTES));
+        assert!(held.iter().all(|byte| *byte == 0));
+    }
+
+    /// The images whose picture the ring refuses allocate nothing.
+    #[test]
+    fn a_refusal_allocates_nothing() {
+        const WARM: usize = 4;
+        const IMAGES: usize = 16;
+        let mut rig = Rig::new();
+        rig.put();
+        rig.fill_ring();
+        for _ in 0..WARM {
+            rig.play(true);
+        }
+        let mut total = 0;
+        for _ in 0..IMAGES {
+            total += allocations_of!(|| {
+                assert!(shown(rig.play(true)));
+            });
+            assert!(rig.slot.take_refused());
+        }
+        assert_eq!(total, 0);
     }
 
     /// The images of the panel allocate nothing, for a new picture either: the memory of the one it

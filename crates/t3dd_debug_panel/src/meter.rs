@@ -1,7 +1,7 @@
 //! What the notes of an output give: the images per second really shown, the mean and the worst time
 //! between two of them, the time the processor and the card spent
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/004-mires-les-familles-de-l-image-le-cadre.md`
-//! §3.14).
+//! §3.15).
 //!
 //! The images per second are a count over a time, never a mean of rates: a mean of rates hides the
 //! slow images. The window ends at the last image shown, so that a window at rest keeps the figures

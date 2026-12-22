@@ -409,7 +409,7 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    d'avant. `loss_code` rend le code de la passe ; pour un nœud, `frame.stage_failed` dit le code et le journal
    (canal `task`) dit le texte, une fois par série. Essai `a_panic_of_a_pass_loses_its_images_alone`
 
-**L'import posé par-dessus** (précision du 2026-12-22, pour le panneau de mesures, spec des mires §3.14).
+**L'import posé par-dessus** (précision du 2026-12-22, pour le panneau de mesures, spec des mires §3.15).
 `PassSetBuilder::overlay_texture` nomme la cellule d'une texture qu'une contribution de rang plus bas dessine déjà.
 
 1. Les deux déclarations deviennent un seul import du graphe : le dernier de cette cellule déclaré avant. La passe posée

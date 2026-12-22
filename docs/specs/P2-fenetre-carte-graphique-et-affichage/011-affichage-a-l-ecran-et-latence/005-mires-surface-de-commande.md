@@ -96,7 +96,7 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 
 ### Le panneau de mesures (`debug_panel`)
 
-Précision du 2026-12-22 ([004](004-mires-les-familles-de-l-image-le-cadre.md) §3.14).
+Précision du 2026-12-22 ([004](004-mires-les-familles-de-l-image-le-cadre.md) §3.15).
 
 | Commande | Arguments | Résultat | Effet |
 |----------|-----------|----------|-------|
