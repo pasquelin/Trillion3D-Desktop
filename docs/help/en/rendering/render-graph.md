@@ -130,8 +130,11 @@ refused with `render_graph.memory_over_budget`. When the card refuses the descri
 `render_graph.footprint_refused`, which names the resource and gives the code of the card. When the
 card is ending, the code is `render_graph.device_ended`. The graph in place stays in every case.
 
-A working image that no shader reads or writes (a depth that is only tested) has no index of its
-own: its token gives the index of the neutral image.
+A working or imported image that no shader reads or writes (a depth that is only tested) has no
+index of its own: its token gives the index of the neutral image. An imported buffer that is only
+copied, or only read as the arguments of indirect commands, gives the index of the neutral buffer in
+the same way. Asking for such an index is counted (`tokens_refused`), as a token of another pass is:
+to read the resource in a shader, declare that use too.
 
 ## Compiling in the background
 
