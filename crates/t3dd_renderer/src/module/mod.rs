@@ -393,6 +393,28 @@ fn camera_place(world: &World, entity: EntityHandle) -> Option<CameraPlace> {
         .map(|placement| CameraPlace::from(&placement_record(0, &placement, tolerance)))
 }
 
+/// Takes from `former`, the outputs of the device before by their window, those `place_of` places
+/// again: `move_views` gives their views to the output of today. A window without an output yet
+/// waits; the output of one gone goes to `gone`.
+fn follow_former(
+    former: &mut Vec<(WindowId, RenderOutputId)>,
+    place_of: &dyn Fn(WindowId) -> Option<Option<RenderOutputId>>,
+    move_views: &mut dyn FnMut(RenderOutputId, RenderOutputId),
+    gone: &mut Vec<RenderOutputId>,
+) {
+    former.retain(|(window, from)| match place_of(*window) {
+        Some(Some(to)) => {
+            move_views(*from, to);
+            false
+        }
+        Some(None) => true,
+        None => {
+            gone.push(*from);
+            false
+        }
+    });
+}
+
 /// The camera of `entity` in the world `world`, among those followed.
 fn last_of(
     cameras: &[(TrackId, WatchedCamera)],
@@ -463,18 +485,14 @@ impl Served {
         let mut changed = false;
         let mut gone = Vec::new();
         // The views of the device before follow the output of their window.
-        former.retain(
-            |(window, from)| match places.iter().find(|(held, _)| held == window) {
-                Some((_, Some(place))) => {
-                    board.with(|table| table.move_output(*from, place.graph));
-                    false
-                }
-                Some((_, None)) => true,
-                None => {
-                    gone.push(*from);
-                    false
-                }
+        follow_former(
+            former,
+            &|window| {
+                let (_, place) = places.iter().find(|(held, _)| *held == window)?;
+                Some(place.as_ref().map(|place| place.graph))
             },
+            &mut |from, to| board.with(|table| table.move_output(from, to)),
+            &mut gone,
         );
         let mut kept = Vec::with_capacity(self.outputs.len());
         for mut output in self.outputs.drain(..) {
@@ -1133,7 +1151,9 @@ impl RunningModule for Running {
             }
             wants_image |= self.serve_scenes(device);
             let params = build_params(&self.rules.meshlet, &self.rules.mesh);
-            self.come_back |= self.builds.post(&self.opener, &params);
+            let opener = &self.opener;
+            let mut spawn = |work, traits| opener.spawn_background(work, traits).ok();
+            self.come_back |= self.builds.post(&mut spawn, &params);
             if let Some(output) = ctx.output
                 && let Some(channels) = self.channels(output)
                 && let Some(served) = &mut self.device
@@ -1197,5 +1217,53 @@ impl RunningModule for Running {
         context.remove_resource(PUBLISHED_ROWS);
         let absent = t3dd_settings::fact_names::RENDER_WORKING_COLOR_SPACE;
         let _ = self.facts.publish(absent, FactValue::Absent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU32;
+
+    use t3dd_base::RawHandle;
+    use t3dd_render_graph::test_support::output_id;
+
+    use super::*;
+
+    /// The device replaced, the views follow the output their window has on the next one, once it
+    /// has one; those of a window gone are closed. Fault to see failing: a window whose output is not
+    /// made yet taken for one gone, which closes its views.
+    #[test]
+    fn views_wait_for_the_output_of_their_window_on_another_device() {
+        let window = |index| WindowId::from_raw(RawHandle::new(index, NonZeroU32::MIN));
+        let mut former: Vec<_> = (0..3).map(|rank| (window(rank), output_id(rank))).collect();
+        let (mut moved, mut gone) = (Vec::new(), Vec::new());
+        // The first window has its output, the second one not yet, the third one is gone.
+        let place_of = |held: WindowId| {
+            if held == window(0) {
+                Some(Some(output_id(8)))
+            } else if held == window(1) {
+                Some(None)
+            } else {
+                None
+            }
+        };
+        follow_former(
+            &mut former,
+            &place_of,
+            &mut |from, to| moved.push((from, to)),
+            &mut gone,
+        );
+        assert_eq!(former, [(window(1), output_id(1))]);
+        assert_eq!(moved, [(output_id(0), output_id(8))]);
+        assert_eq!(gone, [output_id(2)]);
+        follow_former(
+            &mut former,
+            &|_| Some(Some(output_id(9))),
+            &mut |from, to| moved.push((from, to)),
+            &mut gone,
+        );
+        assert!(former.is_empty());
+        assert_eq!(moved.last(), Some(&(output_id(1), output_id(9))));
+        assert_eq!(gone.len(), 1);
     }
 }

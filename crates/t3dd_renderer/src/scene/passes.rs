@@ -11,7 +11,8 @@ use std::sync::Arc;
 use t3dd_base::ErrorCode;
 use t3dd_frame::publish::{TRANSFORM_RECORD_BYTES, TransformRecord};
 use t3dd_gpu::{
-    AccessMask, BufferCopy, BufferRange, BufferRef, GpuError, PipelineId, StageMask, SyncCut,
+    AccessMask, BufferCopy, BufferId, BufferRange, BufferRef, GpuError, PassRecorder, PipelineId,
+    StageMask, SyncCut,
 };
 use t3dd_render_graph::{
     BufferRead, BufferReadWrite, DeclaredBuffer, DeclaredBufferDesc, DeclaredResource, ImageFacts,
@@ -89,18 +90,18 @@ fn refusal(code: ErrorCode) -> RecordFault {
     RecordFault { code }
 }
 
-/// Reads the lot of the image, which must be written for arrays the pass knows: a contribution
-/// declared with older ones, or with a buffer of `room` records the lot passes, shows the image
-/// before, until the graph takes the one that follows. The lot stays: nothing is lost.
+/// Reads the lot of the image, which must be written for arrays the pass of `generation` knows: a
+/// contribution declared with older ones, or with a buffer of `room` records the lot passes, shows
+/// the image before, until the graph takes the one that follows. The lot stays: nothing is lost.
 fn with_lot(
     link: &SceneLink,
-    generation: &Generation,
+    generation: u64,
     room: Option<u32>,
     work: impl FnOnce(&ImageLot) -> Result<(), RecordFault>,
 ) -> Result<(), RecordFault> {
     let done = link.lots.read(|lot| {
         let past = room.is_some_and(|room| lot.plan.records() > room);
-        if past || lot.generation > generation.serial {
+        if past || lot.generation > generation {
             return Err(refusal(SCENE_REPLACED));
         }
         work(lot)
@@ -110,11 +111,11 @@ fn with_lot(
 
 /// `bytes` put in the upload ring; `None` when it has no room left.
 fn put_in_ring(
-    ctx: &mut PassContext<'_>,
+    recorder: &mut PassRecorder<'_>,
     bytes: &[u8],
 ) -> Result<Option<BufferRange>, RecordFault> {
     let mut written = Ok(());
-    let range = ctx.recorder().upload(bytes.len(), &mut |ring| {
+    let range = recorder.upload(bytes.len(), &mut |ring| {
         written = ring.write(0, bytes);
     });
     match range {
@@ -125,6 +126,32 @@ fn put_in_ring(
         Err(GpuError::UploadFull { .. }) => Ok(None),
         Err(error) => Err(fault(error)),
     }
+}
+
+/// The records `bytes` of a unit copied to the byte `to_offset` of `to`. `false` when the upload ring
+/// has no room left: applied all the same, their place names no entity, not those of an image before.
+fn send_unit(
+    recorder: &mut PassRecorder<'_>,
+    bytes: &[u8],
+    (to, to_offset): (BufferId, u64),
+) -> Result<bool, RecordFault> {
+    if let Some(from) = put_in_ring(recorder, bytes)? {
+        recorder.copy_buffer(&BufferCopy {
+            from,
+            to,
+            to_offset,
+        });
+        return Ok(true);
+    }
+    recorder.fill_buffer(
+        BufferRange {
+            buffer: BufferRef::Buffer(to),
+            offset: to_offset,
+            bytes: t3dd_base::saturated_u64(bytes.len()),
+        },
+        NO_ENTITY,
+    );
+    Ok(false)
 }
 
 /// The arrays sent, by differences; where the memory is not shared, the records of the steps too.
@@ -148,30 +175,14 @@ impl UploadPass {
         let Some(to) = ctx.buffer(records) else {
             return Err(refusal(SCENE_NOT_THERE));
         };
-        with_lot(&self.link, &self.generation, self.room, |lot| {
+        with_lot(&self.link, self.generation.serial, self.room, |lot| {
             let units = lot.plan.units();
             for unit in units.get(share(items, most, units)).unwrap_or(&[]) {
                 let bytes = bytemuck::cast_slice(lot.records_of(unit));
                 let to_offset =
                     u64::from(unit.first) * t3dd_base::saturated_u64(TRANSFORM_RECORD_BYTES);
-                match put_in_ring(ctx, bytes)? {
-                    Some(from) => ctx.recorder().copy_buffer(&BufferCopy {
-                        from,
-                        to,
-                        to_offset,
-                    }),
-                    None => {
-                        // Applied all the same: records of no entity, not those of an image before.
-                        ctx.recorder().fill_buffer(
-                            BufferRange {
-                                buffer: BufferRef::Buffer(to),
-                                offset: to_offset,
-                                bytes: t3dd_base::saturated_u64(bytes.len()),
-                            },
-                            NO_ENTITY,
-                        );
-                        self.link.note_refused(unit.count);
-                    }
+                if !send_unit(ctx.recorder(), bytes, (to, to_offset))? {
+                    self.link.note_refused(unit.count);
                 }
             }
             Ok(())
@@ -266,7 +277,7 @@ impl ApplyPass {
             return Ok(());
         }
         // Without them an instance would show where another one was: the image is given up rather.
-        let range = put_in_ring(ctx, bytemuck::cast_slice(moves))?
+        let range = put_in_ring(ctx.recorder(), bytemuck::cast_slice(moves))?
             .ok_or_else(|| refusal(t3dd_gpu::codes::UPLOAD_FULL))?;
         let span = Self::in_ring(ctx, &range)?;
         let count = t3dd_base::saturated_u32(moves.len());
@@ -285,7 +296,7 @@ impl ApplyPass {
                 let words = t3dd_base::saturated_u32(TRANSFORM_RECORD_BYTES) / WORD_BYTES;
                 [ctx.bind(buffer.token()).0, unit.first * words]
             }
-            None => match put_in_ring(ctx, bytemuck::cast_slice(records))? {
+            None => match put_in_ring(ctx.recorder(), bytemuck::cast_slice(records))? {
                 Some(range) => Self::in_ring(ctx, &range)?,
                 None => {
                     self.link.note_refused(unit.count);
@@ -313,7 +324,7 @@ impl PassRecord for ApplyPass {
         items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
         let _zone = t3dd_profiling::cpu_zone!("render.scene.apply");
-        with_lot(&self.link, &self.generation, self.room, |lot| {
+        with_lot(&self.link, self.generation.serial, self.room, |lot| {
             if items.start == 0 {
                 self.moves(ctx, &lot.moves)?;
             }
@@ -423,7 +434,87 @@ pub fn declare_scene(
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroUsize;
+
+    use bytemuck::Zeroable;
+    use t3dd_gpu::conformance::open_reference_with;
+    use t3dd_gpu::{
+        BufferDesc, BufferUsage, DeviceOptions, GpuDevice, MemoryKind, Opcode, PassHeader,
+        PassRegion, RegionOutcome,
+    };
+
     use super::*;
+
+    /// A lot larger than the buffer its pass declared, or written for newer arrays, is not read: the
+    /// image before stays. Fault to see failing: the copy of the records past the end of the buffer.
+    #[test]
+    fn a_lot_past_the_declared_buffer_is_not_read() {
+        const RECORDS: u32 = 4;
+        const GENERATION: u64 = 3;
+        let link = SceneLink::new(NonZeroUsize::MIN, 0);
+        let rows = [TransformRecord::zeroed(); RECORDS as usize];
+        let written = link.lots.change(|lot| {
+            *lot = ImageLot::with_room(RECORDS, 1, 0);
+            lot.generation = GENERATION;
+            lot.add_step([&[][..], &rows[..]].into_iter(), RECORDS);
+            lot.plan.records()
+        });
+        assert_eq!(written, Some(RECORDS));
+        let read = |generation, room| with_lot(&link, generation, room, |_| Ok(()));
+        let replaced = Err(refusal(SCENE_REPLACED));
+        assert_eq!(read(GENERATION, Some(RECORDS)), Ok(()));
+        assert_eq!(read(GENERATION, Some(RECORDS - 1)), replaced);
+        assert_eq!(read(GENERATION - 1, Some(RECORDS)), replaced);
+        // Read in the ring: no buffer to pass.
+        assert_eq!(read(GENERATION, None), Ok(()));
+    }
+
+    /// The upload ring too short for a unit, its place in the buffer names no entity. Fault to see
+    /// failing: nothing written there, and the records of an image before applied again.
+    #[test]
+    fn a_unit_without_room_names_no_entity() {
+        const PLACE: u64 = 256;
+        let device: GpuDevice = open_reference_with(&DeviceOptions::default())
+            .unwrap_or_else(|error| panic!("the reference: {error}"));
+        assert_eq!(
+            device.begin_upload_region(0),
+            Ok(RegionOutcome::Opened),
+            "a region of an image"
+        );
+        let past = usize::try_from(device.upload_ring().region_bytes())
+            .unwrap_or_else(|error| panic!("the bytes of a region: {error}"))
+            + size_of::<TransformRecord>();
+        let bytes = vec![0_u8; past];
+        let desc = BufferDesc {
+            bytes: PLACE + t3dd_base::saturated_u64(past),
+            kind: MemoryKind::Device,
+            usage: BufferUsage::COPY_DESTINATION,
+            account: t3dd_alloc::declare_account("render.tests.records")
+                .unwrap_or_else(|error| panic!("an account: {error:?}")),
+            name: t3dd_collections::intern("render.tests.records")
+                .unwrap_or_else(|error| panic!("a name: {error:?}")),
+        };
+        let records = device
+            .create_buffer(&desc, None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        let mut pass = device
+            .begin_copy(&PassHeader::main(1, PassRegion::image(0)))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let small = &bytes[..size_of::<TransformRecord>()];
+        assert_eq!(send_unit(&mut pass, small, (records, 0)), Ok(true));
+        assert_eq!(send_unit(&mut pass, &bytes, (records, PLACE)), Ok(false));
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("the tape: {error}"));
+        let mut read = tape.read();
+        assert!(matches!(read.next(), Some((Opcode::CopyBuffer, _))));
+        let Some((Opcode::FillBuffer, mut words)) = read.next() else {
+            panic!("the place of the unit refused is filled");
+        };
+        let filled = words.range().map(|(_, offset, bytes)| (offset, bytes));
+        assert_eq!(filled, Some((PLACE, t3dd_base::saturated_u64(past))));
+        assert_eq!(words.word(), NO_ENTITY);
+    }
 
     /// Every unit is recorded once whatever the parts the graph cuts, and in order. Fault to see
     /// failing: the end of a part rounded up.
