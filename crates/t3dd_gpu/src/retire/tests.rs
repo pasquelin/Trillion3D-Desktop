@@ -1804,14 +1804,30 @@ fn a_range_given_back_is_taken_before_a_new_block() {
 const SCENE_BUFFERS: u64 = 48;
 const SCENE_BUFFER_BYTES: u64 = 256 << 10;
 
+/// A device of a card whose budget lets a block take far more than the first one does: 64 GiB,
+/// the first block of the smallest size.
+fn device_of_a_large_card() -> GpuDevice {
+    static BUDGET: AtomicU64 = AtomicU64::new(64 << 30);
+    let mut options = DeviceOptions::default();
+    options.objects.heap.first_block_bytes = *GpuHeapSettings::FIRST_BLOCK_BYTES_RANGE.start();
+    let device = device_on(
+        Box::new(Probe {
+            align: 1,
+            ..budget_read_from(&BUDGET)
+        }),
+        &options,
+    );
+    let sizes = &device.objects.sizes;
+    assert!(sizes.block_bytes >= 16 * sizes.first_block_bytes);
+    device
+}
+
 /// The blocks follow the need: whatever the budget, what is open is at most the first block and
 /// twice what is taken, by a few creations. Faults seen failing: a first block of the largest size;
 /// blocks that never grow, one creation per first block of content.
 #[test]
 fn the_blocks_open_follow_the_need() {
-    let mut options = DeviceOptions::default();
-    options.objects.heap.first_block_bytes = *GpuHeapSettings::FIRST_BLOCK_BYTES_RANGE.start();
-    let device = device(&options);
+    let device = device_of_a_large_card();
     let first = device.objects.sizes.first_block_bytes;
     for _ in 0..SCENE_BUFFERS {
         device
@@ -1837,9 +1853,7 @@ fn the_blocks_open_follow_the_need() {
 /// back outside a critical pressure.
 #[test]
 fn the_empty_blocks_past_one_are_given_back() {
-    let mut options = DeviceOptions::default();
-    options.objects.heap.first_block_bytes = *GpuHeapSettings::FIRST_BLOCK_BYTES_RANGE.start();
-    let device = device(&options);
+    let device = device_of_a_large_card();
     let buffers: Vec<_> = (0..SCENE_BUFFERS)
         .map(|_| {
             device
