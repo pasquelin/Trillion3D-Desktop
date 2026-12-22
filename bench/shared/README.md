@@ -437,7 +437,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
     given », puis « ; both ranges zero and the gap under 1.5 steps of the clock: below the
     clock's resolution ») : `prep-ecs`, `prep-memoire`, `prep-frame-attente`,
     `prep-ordonnanceur`, `prep-reglages-lecture`, `prep-temps-rationnel`, `prep-pistes` et les
-    quatre premiers bancs de `commandes.md` (`noise_rule` de `bench/prep-commandes-common/`),
+    quatre premiers bancs de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`noise_rule` de `bench/prep-commandes-common/`),
     chacun suivi de ce qui est à lui (l'unité de son pas, la lecture des moyennes), et
     `prep-commandes-recherche` (la règle de `synonyms_cost`, suivie de « for information: no
     choice rests on it »). Quatre règles de décision publiées prennent aussi ce texte commun,
@@ -465,7 +465,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   voit changer d'un seul pas : la fonction rend alors l'intervalle entre deux lectures
   distinctes, le plus petit écart qu'un banc puisse voir ; elle se lit sur chaque machine, rien
   n'est supposé (DEC-148). Une seule façon de le mesurer : `prep-frame-attente` (parties A, B et
-  D), le programme mesuré commun des bancs de `commandes.md` (`prep-commandes-common/probe`,
+  D), le programme mesuré commun des bancs de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`prep-commandes-common/probe`,
   `describe.clock_resolution_ns`), la sonde de `prep-ordonnanceur` (`probe/src/stats.rs`,
   `clock_step.step_ns`), la commande de `prep-ecs` (`result.clock_step_ns`), le programme
   mesuré de `prep-memoire` (`kernels/`, `compiled.clock_step_mean_ns`), celui de
@@ -481,7 +481,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   dans chaque processus d'un lancement par `clock_step_changes` (ou `Context::settings`). Le
   prennent : `prep-ecs`, le programme
   mesuré de `prep-memoire` (`kernels/`), celui de `prep-temps-rationnel` (`timed/`), celui des
-  bancs de `commandes.md` (`prep-commandes-common/probe`, qui dépend de cette bibliothèque),
+  bancs de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`prep-commandes-common/probe`, qui dépend de cette bibliothèque),
   celui de `prep-pistes` (`timed/`), `prep-frame-attente` (défaut de son réglage
   `T3DD_PREP_FRAME_TICK_CHANGES`) et `prep-reglages-lecture` (défaut de
   `T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES`) ; ces deux bancs lisent leur réglage par
@@ -684,7 +684,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   « none of the features the program describes (<extensions>) is on at the level <nom> with its
   gap: the check would check nothing; describe one of this architecture ». Sert
   aujourd'hui : `prep-frame-attente`, `prep-reglages-lecture`, `prep-temps-rationnel`, `prep-pistes`, et les quatre bancs de
-  `commandes.md` par `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage
+  `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` par `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage
   `T3DD_PREP_COMMANDES_CPU` : un niveau donné, sur l'hôte lu, avec ses propres extensions lues
   par `named`, sans écart ; son refus nomme le réglage et garde son statut).
 

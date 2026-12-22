@@ -21,7 +21,7 @@ use crate::job_cache::JobCache;
 use crate::manifest::{MANIFEST_FILE, Manifest, SHADERS_FOLDER};
 use crate::metal_chain::MetalRoute;
 use crate::request::{
-    BuildGoal, BuildOptions, BuildProfile, BuildRequest, ManifestFile, ToolPaths,
+    BlockedApi, BuildGoal, BuildOptions, BuildProfile, BuildRequest, ManifestFile, ToolPaths,
 };
 use crate::settings::{BuildSettings, CACHE_BYTES_LEAST, CACHE_BYTES_MOST, CACHED_PACKAGES};
 use crate::variants::Budgets;
@@ -61,6 +61,8 @@ pub struct BuildHost {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RunningBuild {
     pub(super) job: JobId,
+    /// Whether its end without its packages is said by an event.
+    pub(super) tells: bool,
     pub(super) done: u32,
     pub(super) total: u32,
 }
@@ -105,13 +107,6 @@ pub(super) fn serving() -> Result<&'static Serving, BuildError> {
             "this program did not give the build its folders",
         )
     })
-}
-
-/// An API whose chain does not run here, and why.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Blocked {
-    pub(super) api: PackageApi,
-    pub(super) why: String,
 }
 
 /// Fixed (structure): the APIs a build of this repository gives.
@@ -251,13 +246,13 @@ impl Serving {
         &self,
         asked: &[String],
         options: &BuildOptions,
-    ) -> Result<(Vec<PackageApi>, Vec<Blocked>), BuildError> {
+    ) -> Result<(Vec<PackageApi>, Vec<BlockedApi>), BuildError> {
         let mut open = Vec::new();
         let mut blocked = Vec::new();
         for api in APIS {
             match blocked_by(api, options) {
                 None => open.push(api),
-                Some(why) => blocked.push(Blocked { api, why }),
+                Some(why) => blocked.push(BlockedApi { api, why }),
             }
         }
         if asked.is_empty() {
@@ -295,6 +290,7 @@ impl Serving {
         BuildRequest {
             manifests: self.manifests(),
             apis,
+            leaves_apis: false,
             profile,
             first: Vec::new(),
             // Only the report of the packages says what an axis adds.
@@ -324,8 +320,8 @@ impl Serving {
             .unwrap_or_default()
     }
 
-    /// Takes the one place of a build for `job`.
-    pub(super) fn begin(&self, job: JobId) -> Result<(), BuildError> {
+    /// Takes the one place of a build for `job`, which says its failure by an event when `tells`.
+    pub(super) fn begin(&self, job: JobId, tells: bool) -> Result<(), BuildError> {
         let mut running = self.running.locked();
         if running.is_some() {
             return Err(BuildError::new(
@@ -335,6 +331,7 @@ impl Serving {
         }
         *running = Some(RunningBuild {
             job,
+            tells,
             done: 0,
             total: 0,
         });
@@ -351,9 +348,16 @@ impl Serving {
         }
     }
 
-    /// Gives the place of the build back.
-    pub(super) fn end(&self) {
-        *self.running.locked() = None;
+    /// The build that runs made all it was asked: its end is no failure.
+    pub(super) fn succeeded(&self) {
+        if let Some(running) = self.running.locked().as_mut() {
+            running.tells = false;
+        }
+    }
+
+    /// Gives the place of the build back: the build that held it.
+    pub(super) fn end(&self) -> Option<RunningBuild> {
+        self.running.locked().take()
     }
 }
 
@@ -362,6 +366,7 @@ fn blocked_by(api: PackageApi, options: &BuildOptions) -> Option<String> {
     let request = BuildRequest {
         manifests: Vec::new(),
         apis: vec![api],
+        leaves_apis: false,
         profile: BuildProfile::Dev,
         first: Vec::new(),
         last_axes: BTreeMap::new(),

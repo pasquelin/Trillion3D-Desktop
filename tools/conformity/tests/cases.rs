@@ -335,6 +335,51 @@ fn a_code_block_of_a_spec_is_refused_once() -> Result<(), String> {
     Ok(())
 }
 
+/// A dead link of a spec and a missing document of an origin say their lines, once each: the line
+/// of the link, and the line of the key `origin` of a text of several lines.
+#[test]
+fn a_dead_link_and_a_missing_document_say_their_lines() -> Result<(), String> {
+    let lot = "docs/specs/P1/033-lot/001-lot.md";
+    let found = errors_of(
+        "dead-link",
+        &[(lot, "# Lot\n\n[here](001-lot.md) and [there](absent.md)\n")],
+        Section::Documentation,
+    )?;
+    assert_eq!(found, [("dead-link", lot.to_owned(), 3)]);
+    let found = errors_of(
+        "origin",
+        &[(
+            "tools/a.rs",
+            "#[setting(default = 1,\n    origin = \"reasoning: a rule \\\n        \
+             (docs/regles/absent.md)\")]\nstruct A;\n",
+        )],
+        Section::CleanCode,
+    )?;
+    assert_eq!(
+        found,
+        [("origin-document-missing", "tools/a.rs".to_owned(), 2)]
+    );
+    let boundary = "crates/t3dd_a/src/lib.rs";
+    let found = errors_of(
+        "boundary-origin",
+        &[
+            ("tools/frontieres-autorisees.txt", "t3dd_a    a-library\n"),
+            (
+                boundary,
+                "#[setting(origin = \"reasoning: docs/regles/absent.md\")]\nstruct A;\n",
+            ),
+            ("tools/a.rs", "include!(\"../crates/t3dd_a/src/lib.rs\");\n"),
+        ],
+        Section::CleanCode,
+    )?;
+    assert_eq!(
+        found,
+        [("origin-document-missing", boundary.to_owned(), 1)],
+        "a file of a boundary crate brought in elsewhere says it once"
+    );
+    Ok(())
+}
+
 /// One thread and one per core say the same on a repository of many batches of files, with
 /// findings of the sections that read texts in several of them, the gate and the clean code
 /// among them, which gather what each batch gave (eighth review of LT4, T2).

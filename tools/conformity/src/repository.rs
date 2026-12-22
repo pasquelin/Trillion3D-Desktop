@@ -165,6 +165,21 @@ impl Repository {
             .binary_search_by(|file| file.path.as_str().cmp(path))
             .ok()
     }
+
+    /// Whether the repository lists a file at `path`, relative to the root, or a file in a folder
+    /// at `path`; its root is the empty path.
+    pub fn holds(&self, path: &str) -> bool {
+        if path.is_empty() || self.place(path).is_some() {
+            return true;
+        }
+        let folder = format!("{path}/");
+        let first = self
+            .files
+            .partition_point(|file| file.path.as_str() < folder.as_str());
+        self.files
+            .get(first)
+            .is_some_and(|file| file.path.starts_with(&folder))
+    }
 }
 
 /// The paths git follows under `folder` of the repository at `root`, relative to the root: what
