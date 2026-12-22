@@ -13,7 +13,7 @@ use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_collections::{NameId, intern};
-use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, auto_adapter};
+use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, auto_adapter, distinct_samplers};
 use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
     AccessMask, BackgroundRegion, BackgroundSubmit, BlockReason, BufferCopy, BufferDesc, BufferId,
@@ -24,9 +24,9 @@ use t3dd_gpu::{
     LoadAction, MemoryKind, MetalApi, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
     OUTSIDE_ITS_RESOURCE, ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState,
     QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released,
-    ResourceDesc, ResourceState, SAMPLER_SLOTS_LOWEST, SKIPPED_OUTSIDE_ITS_RESOURCE, SamplerDesc,
-    SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut, Technique, TextureCopy,
-    TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
+    ResourceDesc, ResourceState, SAMPLER_SLOTS_LOWEST, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason,
+    StageMask, StoreAction, SubmitBackend, SyncCut, Technique, TextureCopy, TextureDesc,
+    TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -3354,10 +3354,11 @@ fn metal_verifier_refuses_a_wrong_layout() {
 }
 
 /// `a_full_table_of_samplers_names_its_setting` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md` §3.7),
-/// on the card: a table of the fewest cases gives one sampler a case, every description equal; the
-/// next one is refused by the size of the table and its setting, nothing grown. One destroyed gives
-/// its case back, and one alone, once the card is past it. On each path. Fault seen failing: the
-/// case of a sampler never given back by the boundary.
+/// on the card: a table of the fewest cases gives each description its case, and an equal one the
+/// same case, the table full or not; the next description is refused by the size of the table and its
+/// setting, nothing grown. One destroyed as often as it was asked gives its case back, and one alone,
+/// once the card is past it. On each path. Faults to be seen: the case of a sampler never given back
+/// by the boundary; a case per request.
 #[test]
 fn a_full_table_of_samplers_names_its_setting() {
     for api in paths() {
@@ -3366,16 +3367,28 @@ fn a_full_table_of_samplers_names_its_setting() {
         let Some(device) = open(&options) else {
             continue;
         };
-        let make = || device.create_sampler(&SamplerDesc::default());
+        let descriptions: Vec<_> = distinct_samplers().collect();
+        let (held, left) = descriptions.split_at(SAMPLER_SLOTS_LOWEST as usize);
+        let make = || device.create_sampler(&left[0]);
         let full = Err(GpuError::TableFull {
             table: "samplers",
             capacity: SAMPLER_SLOTS_LOWEST,
             setting: GpuTableSettings::SAMPLER_SLOTS_NAME,
         });
-        let made: Vec<_> = (0..SAMPLER_SLOTS_LOWEST)
-            .map(|_| make().unwrap_or_else(|error| panic!("{api:?}: a sampler: {error:?}")))
-            .collect();
+        let every = || -> Vec<_> {
+            held.iter()
+                .map(|desc| device.create_sampler(desc))
+                .map(|made| made.unwrap_or_else(|error| panic!("{api:?}: a sampler: {error:?}")))
+                .collect()
+        };
+        let made = every();
         assert_eq!(make(), full, "{api:?}");
+        assert_eq!(every(), made, "{api:?}: the same samplers, in a full table");
+        assert_eq!(
+            device.destroy(DeviceObject::Sampler(made[0])),
+            Ok(()),
+            "{api:?}: a use left"
+        );
         assert_eq!(
             device.destroy(DeviceObject::Sampler(made[0])),
             Ok(()),

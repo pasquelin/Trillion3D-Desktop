@@ -109,6 +109,32 @@ fn the_limit_of_the_card_wins_and_is_said() {
     assert_eq!(sizes.card_limited.resource_slots, None);
 }
 
+/// The table of samplers left to its rule takes the smaller of what the card holds and of its
+/// ceiling; set by its own setting, it passes the ceiling. Faults to be seen: the limit of the card
+/// alone, a table of half a million cases on some; the ceiling put on a size that is set.
+#[test]
+fn the_rule_of_the_sampler_table_stays_under_its_ceiling() {
+    let mut profile = profile();
+    let mut options = ObjectOptions::default();
+    let ceiling = options.table.sampler_slots_ceiling;
+    let slots = |options: &ObjectOptions, profile: &CapabilityProfile| {
+        let sizes = sizes_of(options, profile);
+        assert_eq!(
+            sizes.card_limited.sampler_slots, None,
+            "nothing brought down"
+        );
+        sizes.sampler_slots
+    };
+    profile.limits.sampler_slots = ceiling / 2;
+    assert_eq!(slots(&options, &profile), ceiling / 2);
+    profile.limits.sampler_slots = 500_000;
+    assert_eq!(slots(&options, &profile), ceiling);
+    options.table.sampler_slots_ceiling = ceiling * 2;
+    assert_eq!(slots(&options, &profile), ceiling * 2);
+    options.table.sampler_slots = Some(ceiling * 4);
+    assert_eq!(slots(&options, &profile), ceiling * 4);
+}
+
 /// Fixed (test): a budget no rule of the sizes falls on a bound or on a power of two with: six
 /// gibibytes and one byte.
 const ODD_BUDGET_BYTES: u64 = (6 << 30) + 1;

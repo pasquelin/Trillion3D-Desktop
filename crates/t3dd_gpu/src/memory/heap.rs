@@ -716,7 +716,7 @@ impl GpuDevice {
             // the module once the lock is given back, which gives it back.
             set.empty.insert(number);
             let queued = match self.retire_object(DeviceObject::Heap(heap)) {
-                Ok(()) => {
+                Ok(_) => {
                     set.close(number, block_number, kind);
                     true
                 }

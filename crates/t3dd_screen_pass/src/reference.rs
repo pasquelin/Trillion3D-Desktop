@@ -11,7 +11,7 @@ use t3dd_math::{AXES, Vec3};
 use t3dd_present::FinalProfile;
 
 use crate::shaders::generated::FinalPassPush;
-use crate::shaders::{FLAG_DITHER, FLAG_NEUTRAL_CURVE};
+use crate::shaders::{FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE};
 
 /// Fixed (standard): the reflection at normal incidence of a common matter, which the neutral curve
 /// takes off, and the darkest colour it takes it whole from (Khronos PBR Neutral).
@@ -66,6 +66,33 @@ fn cleaned(part: f32) -> f32 {
     } else {
         part.clamp(-F16_MAX, F16_MAX)
     }
+}
+
+/// The colour the pass reads under `pixel`, before it cleans it, in a texture of `size` whose texels
+/// are `colors` by rows: the texel of that place, or, stretched, the four around it, each by its
+/// nearness, none past half a texel inside the part drawn.
+pub(crate) fn read(
+    push: &FinalPassPush,
+    (size, colors): ([u32; 2], &[[f32; AXES]]),
+    pixel: [u32; 2],
+) -> [f32; AXES] {
+    let texel =
+        |[x, y]: [u32; 2]| colors[(y.min(size[1] - 1) * size[0] + x.min(size[0] - 1)) as usize];
+    if push.flags & FLAG_EXACT_READ != 0 {
+        return texel(pixel);
+    }
+    // Along each axis: the first texel of the two, and the part of the second.
+    let [across, down] = core::array::from_fn(|axis| {
+        let at = (pixel[axis] as f32 + 0.5) * push.source_scale[axis];
+        let from_center = at.clamp(0.5, push.source_size[axis] as f32 - 0.5) - 0.5;
+        (from_center.floor() as u32, from_center.fract())
+    });
+    let row = |y: u32| {
+        let (left, right) = (texel([across.0, y]), texel([across.0 + 1, y]));
+        core::array::from_fn(|part| left[part] + (right[part] - left[part]) * across.1)
+    };
+    let (above, below): ([f32; AXES], [f32; AXES]) = (row(down.0), row(down.0 + 1));
+    core::array::from_fn(|part| above[part] + (below[part] - above[part]) * down.1)
 }
 
 /// The colour the pass writes at `pixel` for the colour `source` it reads there.

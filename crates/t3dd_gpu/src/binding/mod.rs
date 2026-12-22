@@ -27,7 +27,8 @@ impl ViewId {
 }
 
 t3dd_base::define_handle! {
-    /// A sampler, held by its owner: its case and its generation.
+    /// A sampler, its case and its generation: the same for each use of an equal description, so
+    /// that each owner destroys it once and never reads it after.
     pub struct SamplerId;
 }
 

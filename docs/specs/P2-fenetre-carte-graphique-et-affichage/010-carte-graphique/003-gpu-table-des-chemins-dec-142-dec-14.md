@@ -222,12 +222,19 @@ fixe) ; elle ne grandit jamais en marche.
 échantillonneur suit la règle d'une vue : une case, une écriture par la frontière, un rendu en
 deux temps.
 
-1. *Deux descriptions égales* font deux échantillonneurs du moteur : chacun a sa case, son
-   identité et sa vie. Rendre l'un ne touche pas l'autre. Le moteur ne cherche pas de
-   description égale : ni verrou, ni table de recherche. L'interface native partage elle-même ce
-   qui est dessous quand elle le sait (Metal : page `supportArgumentBuffers`, lue le 2026-12-22).
-   Il y a 216 descriptions différentes : Metal compte les échantillonneurs différents, et sa
-   limite (`maxArgumentBufferSamplerCount`) est plus haute.
+1. *Une seule case par description vivante* (choix du 2026-12-22, délégation du mainteneur,
+   issue #145). Une demande égale à une description vivante rend la même case et le même
+   `SamplerId`, avec un emploi de plus. Chaque `destroy` rend un emploi. La case part en retrait
+   au dernier emploi, et revient à la table quand la carte a fini les images en vol. Une
+   description dont l'échantillonneur est en retrait reçoit une case neuve.
+   - *Le compte* est celui des dépendants, dans le mot d'état de la case. Rendre le dernier emploi
+     et marquer le retrait sont un seul échange : aucun emploi ne se prend sur un échantillonneur
+     qui part. `destroy` ne prend aucun verrou.
+   - *La création* se fait hors de l'image, une à la fois, sous un verrou à elle. Elle parcourt les
+     échantillonneurs tenus. Une demande égale n'alloue rien. Il y a 216 descriptions différentes :
+     le parcours reste court, et une table de recherche n'apporterait rien.
+   - *Un propriétaire* rend chaque emploi une fois. Le même `SamplerId` sert à tous : un `destroy`
+     de trop rend l'emploi d'un autre.
 2. *La case vide* garde l'échantillonneur neutre de l'appareil : celui de la description par
    défaut (le texel le plus proche, le bord répété). Il est fait à l'ouverture et vit autant que
    la table.
@@ -237,12 +244,29 @@ deux temps.
    résidence.
 4. *Tous les champs* de `SamplerDesc` ont leur valeur native sur tout appareil du plancher.
    Une création que l'interface native refuse rend `gpu.native_refused`, et la case redevient libre.
-5. *Le nombre d'échantillonneurs* est borné par `gpu.table.sampler_slots` seul.
+5. *Le nombre d'échantillonneurs différents* est borné par `gpu.table.sampler_slots` seul.
 
-**Taille des tables.** `gpu.table.resource_slots` et `gpu.table.sampler_slots` : défaut
-dérivé, la plus petite de la limite lue de l'appareil et d'une règle sur le budget mémoire
-(§9). Sur la machine de mesure, la limite lue est d'un million de textures par étage
-(Apple8, §3.2) : la règle donne la valeur, jamais ce nombre écrit.
+**Taille des tables.** Le défaut de chacune est dérivé (§9).
+
+- `gpu.table.resource_slots` : la plus petite de la limite lue de l'appareil et d'une règle sur le
+  budget mémoire. Sur la machine de mesure, la limite lue est d'un million de textures par étage
+  (Apple8, §3.2) : la règle donne la valeur, jamais ce nombre écrit.
+- `gpu.table.sampler_slots` : la plus petite de la limite lue de l'appareil et du plafond
+  `gpu.table.sampler_slots_ceiling`, 2 048 par défaut (choix du 2026-12-22, délégation du
+  mainteneur, issue #145). Le budget mémoire n'entre pas dans cette règle : le nombre de
+  descriptions borne le besoin. Sans plafond, une carte qui annonce 500 000 cases ferait une table
+  de plusieurs Mio et ralentirait l'ouverture. Une taille écrite par le projet passe le plafond,
+  jamais la limite de l'appareil.
+
+**État de l'art des tables d'échantillonneurs**, vérifié sur internet le 2026-12-22 (DEC-313).
+
+| Technique | Source | Retenue ? |
+|-----------|--------|-----------|
+| un seul tas par appareil, une case par description, un compte des emplois ; taille = min(limite de l'appareil, plafond de 65 536) | `wgpu`, https://github.com/gfx-rs/wgpu/blob/trunk/wgpu-hal/src/dx12/sampler.rs | oui pour le partage, le compte et la forme de la règle ; la case attend en plus la fin des images en vol |
+| 2 048 échantillonneurs au plus dans un tas visible des shaders | Direct3D 12, https://learn.microsoft.com/en-us/windows/win32/direct3d12/hardware-support | oui : le défaut du plafond |
+| 4 000 créations au moins, comptées par appareil (`maxSamplerAllocationCount`) | Vulkan, chapitre des limites, https://docs.vulkan.org/spec/latest/chapters/limits.html | le plafond reste dessous |
+| échantillonneurs écrits par l'application dans un tas à elle (`VK_EXT_descriptor_heap`) | https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_descriptor_heap.html | déjà la première voie de Vulkan ; la règle du partage vaut pour elle |
+| échantillonneurs fixes, écrits dans le shader ou la signature | mêmes pages | non : la description vient du projet, et changer un filtre recompilerait un shader |
 
 **Ce que coûte une liaison en image.** Rien par ressource : Metal 4 lie une table par
 encodeur, Direct3D 12 et Vulkan lient le tas une fois par liste. Le seul coût par dessin est

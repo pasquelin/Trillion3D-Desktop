@@ -3,6 +3,7 @@
 
 use crate::backend::objects::{NativeSlot, NativeWait, NotYet, Released};
 use crate::backend::submit::{BatchList, KeptBatch, KeptStale, SkipReason};
+use crate::binding::{SamplerAddress, SamplerDesc, SamplerFilter};
 use crate::conformance::cuts::AFTER_COPY;
 use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, whole};
 use crate::handle_table::Resolved;
@@ -30,6 +31,30 @@ const SERVICE_POINTS_OF_A_RELEASE: usize = 2;
 /// The failure of a buffer given back before every queue reached its last use.
 const GIVEN_BACK_AFTER_ITS_LAST_USE: &str =
     "a buffer is never given back before every queue reached its last use";
+
+/// Descriptions of samplers, each different from the others: what fills a table of samplers, whose
+/// equal descriptions share one case. The default one first.
+pub fn distinct_samplers() -> impl Iterator<Item = SamplerDesc> {
+    const FILTERS: [SamplerFilter; 2] = [SamplerFilter::Nearest, SamplerFilter::Linear];
+    const ADDRESSES: [SamplerAddress; 3] = [
+        SamplerAddress::Clamp,
+        SamplerAddress::Repeat,
+        SamplerAddress::Mirror,
+    ];
+    FILTERS.into_iter().flat_map(|magnify| {
+        ADDRESSES.into_iter().flat_map(move |address_u| {
+            ADDRESSES.into_iter().flat_map(move |address_v| {
+                ADDRESSES.into_iter().map(move |address_w| SamplerDesc {
+                    magnify,
+                    address_u,
+                    address_v,
+                    address_w,
+                    ..SamplerDesc::default()
+                })
+            })
+        })
+    })
+}
 
 /// Destroys `buffer` on the device of the stage.
 fn destroy(stage: &Stage<'_>, buffer: BufferId) -> Result<(), CaseFailure> {

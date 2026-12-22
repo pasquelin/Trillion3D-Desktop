@@ -796,6 +796,7 @@ setting gpu.surface.max
 setting gpu.table.memory_permille
 setting gpu.table.resource_slots
 setting gpu.table.sampler_slots
+setting gpu.table.sampler_slots_ceiling
 setting gpu.tape.chunk_bytes
 setting gpu.tape.chunk_l2_permille
 setting gpu.tape.chunks
