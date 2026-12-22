@@ -4147,6 +4147,7 @@ dependencies = [
  "t3dd_gpu",
  "t3dd_gpu_module",
  "t3dd_gpu_words",
+ "t3dd_journal",
  "t3dd_module",
  "t3dd_profiling",
  "t3dd_reflect",

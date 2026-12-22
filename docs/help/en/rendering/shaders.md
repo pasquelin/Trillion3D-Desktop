@@ -73,7 +73,7 @@ counts these refusals (`shapes_refused`) and gives the code of the last one
 
 | Command | What it does |
 |---------|--------------|
-| `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, whether creations wait for a place in the table of the pipelines of the layer (`awaits_room`) and the entries of the gate failed because nothing could free one (`failed_for_room`), the shapes of the render graph refused at their admission (`shapes_refused`) and the code of the last refusal (`last_shape_refusal`), the policies, the paths blocked |
+| `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, whether creations wait for a place in the table of the pipelines of the layer (`awaits_room`) and the entries of the gate failed because nothing could free one (`failed_for_room`), the shapes of the render graph refused at their admission (`shapes_refused`) and the code of the last refusal (`last_shape_refusal`), the packages refused since the opening (`packages_refused`) and the last one that did not load since (`last_package_refusal`: its path, its code, why, what to do), the policies, the paths blocked |
 | `shader.pipeline.list` | each pipeline as only this module knows it (recipe, values, quality, need, owners), in the order they were made, a page at a time (`cursor`, `limit`; `next_cursor` 0 at the end); the cursor is the number of a creation, so a package unloaded between two pages makes no entry skipped or repeated; its native state is at `gpu.pipeline.list` |
 | `shader.pipeline.get` | one pipeline: the description the module filled (sort, stages and entry points, constants, pushed bytes, fixed state, the stencil and the blending of each target written included, each part said by a word of its own), and its state, targets (formats by name, at their ranks), reflection (the fields of the indices it reads, the layouts it reads by index) and fallbacks, read from the layer at the answer |
 | `shader.recipe.list`, `shader.recipe.get` | the recipes, their axes; one recipe with its pipelines and each variant's statistics (its entry of the inventory and what was measured there, its pipeline, its state, how long its creation took here) |
@@ -84,8 +84,8 @@ counts these refusals (`shapes_refused`) and gives the code of the last one
 | `shader.prepare.status` | what the preparation has left, what is ready, what failed, per need the pipelines asked, ready, failed, and the creations queued after the loading let go uncreated (`dropped`) |
 | `shader.prepare.pause`, `shader.prepare.resume` | suspends or resumes the creations outside the gate of loading (asked after the loading, ahead, for a reconfiguration); those of the gate always go on |
 | `shader.fallback.list` | the unforeseen cases captured, each with what it is drawn with now (`specialized`, `branching`, `neutral`, `skipped`, `gone`) and its uses in fallback |
-| `shader.package.list` | the packages loaded, their API, the signature of their table and the bytes they hold |
-| `shader.package.load` | reads a package, or every package of a folder (its regular files only), in the background |
+| `shader.package.list` | the packages loaded, their API, the signature of their table and the bytes they hold; and the packages refused that did not load since (`refused`: the path, the code, why with the part refused, what to do), one entry per path, the last refused last, at most `shader.commands.list_limit` |
+| `shader.package.load` | asks the reading of a package, or of every package of a folder (its regular files only), in the background, and answers at once: the end is said by `shader.package_loaded` or `shader.package_refused`, and a refusal is kept in `shader.package.list`; `refused_before` gives the refusal already known of that path, which comes again until its cause is mended |
 | `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner or while another package draws with a neutral matter it holds and no other loaded package holds one for the same slot; the refusal names those owners and recipes. Its pipelines go back to the layer once a table of the variants that no longer names them is published (one still being made, at its end; one another pipeline falls back on, once that one is given back) |
 | `shader.stats.read` | the counters of the module: per need, pipelines asked of the layer, ready, failed (a variant that shares a pipeline by its key counts as deduplicated, not asked); created after the loading (read from the layer); unforeseen cases and uses in fallback; passes skipped; deposits lost; durations of creation (median, 99th centile, longest); progress of the gate |
 | `shader.trim` | forgets the specialized pipelines no content asks: without an owner, and named by no entry of the inventory of a loaded package (the fallbacks of a loaded recipe stay); says how many (`forgotten`). Each is given back to the layer later, once a table of the variants that no longer names it is published, and the layer gives its native object back after the last submission that may bind it |
@@ -99,6 +99,25 @@ of the gate), `shader.fallback_used` (lookups answered by a fallback and passes 
 was last said), `shader.gate_late` (the gate closed past `shader.prepare.warn_after_ms`, once per
 closing; the loading goes on; its fourth word is 1 when the creations wait for a place in the
 full table of the pipelines of the layer). Each is said at a point of service of the module.
+
+### When a package is refused
+
+A package refused gives no pipeline: what it draws stays empty. Each refusal is said in four places:
+
+- the journal, channel `shader` (`journal.level.shader`): a warning with the file, the code and the
+  part refused;
+- `shader.package.list`: its entry in `refused`, with the whole path and what to do;
+- `shader.status`: the count and the last refusal;
+- the event `shader.package_refused`, for who follows it already.
+
+A package refused by its **seal** (`the package was refused: seal`) is signed by a key the program
+does not trust. A program trusts one public key, given when it is built. Two ways mend it:
+
+1. Read the public key of the machine with `shader_build.key.create`, then build the program with
+   `T3DD_GPU_SHADER_TRUST_KEY` set to it.
+2. Or prepare the package again (`shader_build.run`) with the key the program trusts.
+
+The seal is never skipped, in development either.
 
 ## Settings
 
@@ -122,7 +141,7 @@ full table of the pipelines of the layer). Each is said at a point of service of
 | `shader.pieces.mode` | `auto` | whole pipelines or linked pieces (read by a later lot) |
 | `shader.reload.enabled`, `shader.reload.vulkan_shader_objects` | empty: on in the editor, off elsewhere; `auto` | the reloading of shaders (read by a later lot); `enabled` already keeps the bytes of the artifacts (`shader.package.keep_bytes`) |
 | `shader.check.branching_tolerance`, `shader.check.branching_tolerance_relative` | 1, 2⁻¹⁰ | how far the variant with branches may differ (read by a later lot) |
-| `shader.commands.list_limit` | 100 | the entries of a page of `shader.pipeline.list` when the call names none (1 to 1,000) |
+| `shader.commands.list_limit` | 100 | the entries of a page of `shader.pipeline.list` when the call names none, and the most packages refused kept for `shader.package.list` (1 to 1,000) |
 
 ## Error codes
 
@@ -223,7 +242,7 @@ computation) and `texture_size`; each takes the index of its resource.
 
 Events: `shader_build.finished`, `shader_build.failed`, `shader_build.job_timed_out`. Only
 `shader_build.run` emits them: `shader_build.failed` once for each run that ends without its packages,
-refused before its start, failed or stopped.
+refused before its start, failed or stopped, one cancelled before its first step included.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|

@@ -42,6 +42,8 @@ use crate::settings::ShaderPackageSettings;
 pub(crate) struct Loading {
     pub(crate) scheduler: Scheduler,
     pub(crate) host: ModuleHost,
+    /// The commands and the events of its modules.
+    pub(crate) commands: Arc<t3dd_command::Registry>,
     pub(crate) world: t3dd_ecs::World,
 }
 
@@ -60,7 +62,7 @@ impl Loading {
         let Ok(scheduler) = t3dd_tasks::test_support::test_scheduler(&topology) else {
             panic!("the scheduler of the test");
         };
-        let mut host = host_of_modules(&scheduler, modules, extra);
+        let (mut host, commands) = host_of_modules(&scheduler, modules, extra);
         host.open_first_loading(Box::new(SilentLoadingRelay));
         let Ok(world) =
             t3dd_ecs::test_support::test_world(t3dd_module::test_support::types_of(&host))
@@ -70,6 +72,7 @@ impl Loading {
         Self {
             scheduler,
             host,
+            commands,
             world,
         }
     }
@@ -143,7 +146,7 @@ fn package_folder(shaders: &TestShaders, name: &str) -> (TestFolder, Box<dyn Set
 
 /// A folder of the test that holds `package`, and the settings that name it as the folder of the
 /// packages of the module.
-fn folder_of(
+pub(crate) fn folder_of(
     package: &t3dd_shader_package::PackageBytes,
     name: &str,
 ) -> (TestFolder, Box<dyn SettingSetValue>) {

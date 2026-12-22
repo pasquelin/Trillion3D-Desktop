@@ -486,7 +486,7 @@ fn a_command_names_the_device_of_a_module_just_installed() {
     let Ok(scheduler) = t3dd_tasks::test_support::test_scheduler(&topology) else {
         panic!("the scheduler of the test");
     };
-    let mut host = crate::sealed_tests::load::host_of_modules(
+    let (mut host, _) = crate::sealed_tests::load::host_of_modules(
         &scheduler,
         &[&crate::sealed_tests::load::GPU, &SHADER],
         Vec::new(),
@@ -630,7 +630,7 @@ fn the_followers_of_the_packages_are_served() {
     let Ok(scheduler) = t3dd_tasks::test_support::test_scheduler(&topology) else {
         panic!("the scheduler of the test");
     };
-    let mut host = crate::sealed_tests::load::host_of_modules(
+    let (mut host, _) = crate::sealed_tests::load::host_of_modules(
         &scheduler,
         &[&crate::sealed_tests::load::GPU, &SHADER, &P_ASKED],
         Vec::new(),

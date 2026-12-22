@@ -26,7 +26,7 @@ use t3dd_shader_package::format::{
 use t3dd_shader_package::{PackageBytes, read_package};
 
 use crate::durations::Durations;
-use crate::error::ShaderError;
+use crate::error::{LOADED_PART, SEAL_PART, ShaderError};
 use crate::fill;
 use crate::gate::LoadGate;
 use crate::known::{Drained, KnownCases};
@@ -901,16 +901,16 @@ impl ShaderSystem {
             .flatten()
             .any(|decl| names.contains(&decl.name_id))
         {
-            return Err(refused("recipe name loaded already"));
+            return Err(refused(LOADED_PART));
         }
         let table = prepared
             .bytes
             .as_slice()
             .get(prepared.table.clone())
-            .ok_or(refused("seal"))?;
+            .ok_or(refused(SEAL_PART))?;
         let verified = device
             .verify_package(table, &prepared.signature)
-            .map_err(|_| refused("seal"))?;
+            .map_err(|_| refused(SEAL_PART))?;
         let package_index = free_slot(&mut self.packages, &mut self.package_generations);
         let generation = self.package_generations[package_index] + 1;
         let package = PackageId::from_raw(

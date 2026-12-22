@@ -140,6 +140,9 @@ pub(crate) use set::{
     PIPELINE_READY, PREPARE_DONE, PREPARE_PROGRESS, SET, UNFORESEEN,
 };
 
+#[cfg(test)]
+pub(crate) use set::{PackageList, PackageLoadAsked, StatusResult};
+
 /// The bytes of `bytes` in lower hexadecimal digits.
 fn hex_of(bytes: &[u8]) -> String {
     let mut text = vec![0_u8; bytes.len() * t3dd_base::HEX_DIGITS_PER_BYTE];
@@ -181,6 +184,7 @@ mod words;
 
 #[t3dd_command::command_set(module = "shader")]
 mod set {
+    use t3dd_base::HasErrorCode as _;
     use t3dd_command::{
         Applied, CommandError, ControlCtx, DestroyCtx, FileWrite, HandlerResult, JobCtx, JobStep,
         NoArgs, ObserveCtx, Plan, Prepared, StoragePath, StorageRoot,
@@ -198,6 +202,7 @@ mod set {
     use crate::error::ShaderError;
     use crate::module::ShaderState;
     use crate::recipe::{Need, PipelineQuality};
+    use crate::refusals::Refusal;
     use crate::settings::LIST_LIMIT_HIGHEST;
     use crate::system::MadeState;
 
@@ -309,6 +314,33 @@ mod set {
         pub package: String,
     }
 
+    /// A package refused, and not loaded since.
+    #[t3dd_command::command_result]
+    #[reflect(name = "shader.package_refusal", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct PackageRefusal {
+        /// The path read: a package, or a folder that could not be listed.
+        pub path: String,
+        /// The code of the refusal.
+        pub code: String,
+        /// Why, the part refused named.
+        pub reason: String,
+        /// What to do.
+        pub hint: String,
+    }
+
+    impl PackageRefusal {
+        /// `refusal` as a command says it.
+        fn of(refusal: &Refusal) -> Self {
+            Self {
+                path: refusal.path.to_string_lossy().into_owned(),
+                code: refusal.error.code().as_str().to_owned(),
+                reason: refusal.error.to_string(),
+                hint: refusal.error.remedy().to_owned(),
+            }
+        }
+    }
+
     /// The state of the module.
     #[t3dd_command::command_result]
     #[reflect(name = "shader.status_result", default)]
@@ -348,6 +380,10 @@ mod set {
         pub shapes_refused: u64,
         /// The code of the last refusal of a shape; none before the first.
         pub last_shape_refusal: Option<String>,
+        /// Packages refused since the opening.
+        pub packages_refused: u64,
+        /// The last package refused and not loaded since; none when each loaded since.
+        pub last_package_refusal: Option<PackageRefusal>,
         /// Whether the loading ended.
         pub loading_done: bool,
         /// The policy after the loading in force.
@@ -398,6 +434,8 @@ mod set {
                 failed_for_room: counts.failed_for_room,
                 shapes_refused: counts.shapes_refused,
                 last_shape_refusal: counts.last_shape_refusal.map(|code| code.as_str().to_owned()),
+                packages_refused: counts.packages_refused,
+                last_package_refusal: state.refusals.last().map(PackageRefusal::of),
                 loading_done: system.loading_done(),
                 policy: config.policy.as_str().to_owned(),
                 fallback: config.fallback.as_str().to_owned(),
@@ -1352,11 +1390,14 @@ mod set {
     pub(crate) struct PackageList {
         /// The packages.
         pub packages: Vec<PackageEntry>,
+        /// The packages refused and not loaded since, the last refused last: at most
+        /// `shader.commands.list_limit`, the oldest given up.
+        pub refused: Vec<PackageRefusal>,
     }
 
-    /// The packages loaded, their API, their signature and their bytes held.
+    /// The packages loaded, their API, their signature and their bytes held; the packages refused.
     ///
-    /// Each was verified at its loading.
+    /// Each loaded was verified at its loading. Each refused says why, and what to do.
     #[command(name = "shader.package.list", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn shader_package_list(
         _args: &NoArgs,
@@ -1378,22 +1419,39 @@ mod set {
                     signature: hex_of(&line.signature),
                 })
                 .collect(),
+            refused: state.refusals.iter().map(PackageRefusal::of).collect(),
         })
+    }
+
+    /// What `shader.package.load` answers: the reading is asked, its end is still to come.
+    #[t3dd_command::command_result]
+    #[reflect(name = "shader.package_load_asked", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct PackageLoadAsked {
+        /// The refusal of the reading before of that path, or of a package of that folder, when it
+        /// did not load since: this reading ends the same way until its cause is mended.
+        pub refused_before: Option<PackageRefusal>,
     }
 
     /// Reads a package, or every package of a folder, in the background.
     ///
     /// Each is verified (its seal, its layouts) and its recipes declared at the point of service
-    /// after; no pipeline is created. Its end is said by `shader.package_loaded` or
-    /// `shader.package_refused`.
+    /// after; no pipeline is created. The answer comes at once. The end of the reading is said by
+    /// `shader.package_loaded` or `shader.package_refused`, and a refusal is kept, with its reason
+    /// and what to do, in `shader.package.list` and `shader.status`. `refused_before` gives the one
+    /// already known of that path.
     #[command(name = "shader.package.load", effect = control, scope = global, example(args = "{\"path\":\"packages/game.t3dshaders\"}"))]
     fn shader_package_load(
         args: &PackageLoadArgs,
-        _result: &mut t3dd_command::NoResult,
+        result: &mut PackageLoadAsked,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let path = std::path::PathBuf::from(&args.path);
-        ctx.with_module_state::<ShaderState, _>(|state| state.ask_load(path))?;
+        result.refused_before = ctx.with_module_state::<ShaderState, _>(|state| {
+            let before = state.refusals.of(&path).map(PackageRefusal::of);
+            state.ask_load(path);
+            before
+        })?;
         Ok(Applied::Done)
     }
 
@@ -1628,6 +1686,8 @@ mod set {
     pub(crate) type PackageLoaded;
 
     /// A package was refused: by its reading, its format, its layouts or its seal.
+    ///
+    /// Which one, why and what to do are in `shader.package.list` (`refused`) and in the journal.
     ///
     /// Its words: the number of its code, fixed for good (`codes::rank_of`): 1 to 11 for the codes
     /// of the module first published, 12 to 14 for those of the format, then each new code the

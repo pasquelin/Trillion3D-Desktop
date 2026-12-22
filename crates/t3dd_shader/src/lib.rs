@@ -5,6 +5,9 @@
 
 mod commands;
 
+/// The journal channel of this crate; its default level is given by the module `shader`.
+pub const CHANNEL: &str = "shader";
+
 // The crate of the module `gpu`, the dependency `requires` asks: named, never called.
 use t3dd_gpu_module as _;
 
@@ -17,6 +20,7 @@ mod loading;
 mod module;
 mod order;
 mod recipe;
+mod refusals;
 pub mod settings;
 mod system;
 mod variants;

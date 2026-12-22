@@ -129,6 +129,16 @@ pub mod codes {
     }
 }
 
+/// Fixed (format): the part of a package refused by its seal: no key the program trusts verifies
+/// the signature of its table.
+pub(crate) const SEAL_PART: &str = "seal";
+
+/// Fixed (format): the part of a package that declares a recipe a loaded package declares.
+pub(crate) const LOADED_PART: &str = "recipe name loaded already";
+
+/// Fixed (format): the part of a package whose reading was lost, or not posted.
+pub(crate) const READING_PART: &str = "reading";
+
 /// Why the module refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -177,6 +187,33 @@ pub enum ShaderError {
         /// The stage whose entry point is missing.
         stage: &'static str,
     },
+}
+
+impl ShaderError {
+    /// What a person does of a package so refused.
+    pub(crate) fn remedy(self) -> &'static str {
+        match self {
+            Self::PackageRefused { part: SEAL_PART } => {
+                "build the program with T3DD_GPU_SHADER_TRUST_KEY set to the public key shader_build.key.create gives, or seal the package with the key the program trusts (shader_build.run)"
+            }
+            Self::PackageRefused { part: LOADED_PART } => {
+                "unload the package that declares its recipes (shader.package.unload), then load it again (shader.package.load)"
+            }
+            Self::PackageRefused { part: READING_PART } => "load it again (shader.package.load)",
+            Self::NoDevice => {
+                "turn the module gpu on, with an adapter at the floor, then load it again (shader.package.load)"
+            }
+            Self::LayoutMismatch { .. } => {
+                "generate the structures again (shader_build.bindings.generate), build the program, then prepare the package again (shader_build.run)"
+            }
+            Self::Package(error)
+                if error.code() == t3dd_shader_package::codes::PACKAGE_UNREADABLE =>
+            {
+                "check its path and the rights of the file, then load it again (shader.package.load)"
+            }
+            _ => "prepare it again (shader_build.run), then load it again (shader.package.load)",
+        }
+    }
 }
 
 impl HasErrorCode for ShaderError {
