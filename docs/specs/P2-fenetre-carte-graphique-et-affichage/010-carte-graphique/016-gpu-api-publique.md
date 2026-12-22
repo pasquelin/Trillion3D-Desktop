@@ -482,6 +482,10 @@ passait, mais dans la région d'une autre image.
   la barrière de cette image est atteinte (<https://learn.microsoft.com/en-us/windows/win32/direct3d12/fence-based-resource-management>).
   L'anneau fait de même : une région par image, rendue par la fin prouvée sur la carte.
 - **Écarté : récrire l'en-tête** de la bande à chaque emploi. La bande gardée est partagée et ne change plus.
+- **La forme native.** Une bande gardée qui pousse des données n'a pas de forme native : la couche refuse sa tranche
+  (`HandleTable::of_native_form`), et la bande s'encode à chaque image. Sa tranche serait dans une région qui rouvre pour
+  une autre image, alors que la forme part encore. Une réalisation qui garde ces formes demandera d'abord une plage durable
+  pour ces données (§3.10). Metal n'en fait aucune aujourd'hui.
 
 #### G6 : l'empreinte mémoire d'une ressource
 
