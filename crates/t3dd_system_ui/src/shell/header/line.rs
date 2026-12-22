@@ -123,8 +123,8 @@ impl HeaderLine for ButtonsLine {
         let row = self.shared.row(id);
         self.with(id, |one, values| {
             match moment {
-                HeaderMoment::FullScreenAsked => one.follow.full_screen_asked(),
-                HeaderMoment::FullScreenLeft => one.follow.full_screen_left(values),
+                HeaderMoment::FullScreenAsked => one.follow.full_screen_asked(window),
+                HeaderMoment::FullScreenLeft => one.follow.full_screen_left(window, values),
                 HeaderMoment::FocusLost => one.follow.show_signs(false),
                 _ => {}
             }

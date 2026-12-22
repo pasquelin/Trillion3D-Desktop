@@ -142,7 +142,8 @@ pub struct FullScreenSettings {
     pub pointer_recalls: u8,
 
     /// The looks at the system after a change of the full screen, at most, until the buttons are
-    /// on the row.
+    /// on the row. After an exclusive full screen, whose end nothing says, all of them pass before
+    /// the buttons are put back.
     #[reflect(range(1..=255), unit = "count(times)")]
     #[setting(default = 15, machine = none,
               origin = "to_measure: the looks span the animation of the full screen, half a second to a second",

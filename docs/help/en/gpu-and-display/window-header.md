@@ -70,7 +70,7 @@ A press the header takes goes neither to the game nor to the interface. In full 
 | `system_ui.full_screen.exit_answer_wait_ms` | 100 to 5000 | 500 | how long an exit asked by a command waits before it is sent again |
 | `system_ui.full_screen.exit_resend_span_ms` | 0 to 10000 | 2000 | how long it is sent again |
 | `system_ui.full_screen.pointer_recalls` | 0 to 16 | 2 | the calls the pointer may make while the title bar of the system is not hidden |
-| `system_ui.full_screen.settle_looks`, `system_ui.full_screen.settle_every_ms` | 1 to 255, 10 to 1000 | 15, 100 | how many times at most, and how often in milliseconds, the full screen is looked at while it settles |
+| `system_ui.full_screen.settle_looks`, `system_ui.full_screen.settle_every_ms` | 1 to 255, 10 to 1000 | 15, 100 | how many times at most, and how often in milliseconds, the full screen is looked at while it settles; after an exclusive full screen, the buttons come back once all of them passed |
 
 Each applies at once, but for the two that name the next writer.
 

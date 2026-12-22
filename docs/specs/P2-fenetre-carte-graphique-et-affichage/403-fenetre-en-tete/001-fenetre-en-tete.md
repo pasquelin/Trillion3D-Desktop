@@ -66,8 +66,8 @@ Les renvois 14.x, 15.x et 16.x nomment des parties validées de la présentation
 17. **Un pointeur tenu sur place** (`cursor: locked`) n'est pas sur l'en-tête : son clic reste au jeu.
 18. **`decorations` d'une fenêtre `own`** : `true` est refusé par la commande ; `false` est accepté et ne change rien. La boucle n'envoie aucun des deux au système.
 19. **Un clic sans compte** (un clic fait par un programme) ne déplace pas la fenêtre : la bibliothèque des fenêtres lit l'événement du système en cours, et il n'y en a pas.
-20. **Limite : le module éteint alors qu'une fenêtre `own` est ouverte.** La fenêtre garde sa barre transparente et perd ses zones. Si elle est en plein écran, ou en train d'en sortir, ses boutons peuvent rester sur la dernière ligne. Rallume le module, puis redonne la ligne et les zones : l'ancien service répond `system_ui.unavailable`.
-21. **L'essai `window_header` prouve la fin des animations par ce que le module dit déjà.** Les boutons doivent rester 2 s de suite à leur place, plus que l'animation. À la sortie, le module ne dit « posé » qu'après la fin dite par la bibliothèque des fenêtres. Une sortie prise au premier envoi prouve que l'entrée était finie.
+20. **Limite : le module éteint alors qu'une fenêtre `own` est ouverte.** La fenêtre garde sa barre transparente et perd ses zones. Si elle est en plein écran, ou en train d'en sortir (jusqu'à la fin des regards), ses boutons peuvent rester sur la dernière ligne. Rallume le module, puis redonne la ligne et les zones : l'ancien service répond `system_ui.unavailable`.
+21. **L'essai `window_header` prouve la fin des animations par ce que le module dit déjà.** Les boutons doivent rester 2 s de suite à leur place, plus que l'animation. À la sortie, le module ne dit « posé » qu'après la fin dite par la bibliothèque des fenêtres. Aucun renvoi de la sortie : l'entrée était donc finie. « Rien n'est posé avant la fin de la sortie » reste prouvé par les essais sans fenêtre seulement.
 
 ## Ce que la passe en fenêtre vraie a montré (2026-12-22)
 

@@ -251,6 +251,20 @@ impl Tried {
         }
     }
 
+    /// Nothing is written before the last look at an exit of the system layer, which puts the
+    /// buttons back on their row.
+    #[track_caller]
+    fn only_moves_at_the_last_look(&mut self) {
+        while self.state().place == ButtonsPlace::FullScreen {
+            assert_eq!(self.calls(), []);
+            assert!(self.line.due().is_some(), "the looks end on the row");
+            self.after(100);
+            self.moment(HeaderMoment::Changed);
+        }
+        assert!(self.calls().contains(&Call::Release(true)));
+        assert_eq!(self.state().place, ButtonsPlace::Placed);
+    }
+
     /// The window in full screen, its style too; what was called on the way forgotten.
     fn enter(&mut self) {
         self.full_screen(true);
@@ -525,12 +539,40 @@ fn an_exit_of_the_system_layer_moves_nothing_before_the_looks_end() {
     tried.system(|system| system.window_full = false);
     tried.moment(HeaderMoment::FullScreenLeft);
     tried.system(|system| system.style_full = false);
-    tried.after(100);
-    tried.moment(HeaderMoment::Changed);
-    assert_eq!(tried.calls(), []);
+    tried.only_moves_at_the_last_look();
+}
+
+/// The same exit, asked while the entry still runs: the system layer starts it later on, by itself.
+#[test]
+fn an_exit_the_system_layer_keeps_is_given_its_time_once_it_starts() {
+    let mut tried = Tried::new();
+    tried.system(|system| system.window_full = true);
+    tried.serve();
+    tried.moment(HeaderMoment::FullScreenLeft);
     tried.look_to_the_end();
-    assert!(tried.calls().contains(&Call::Release(true)));
-    assert_eq!(tried.state().place, ButtonsPlace::Placed);
+    tried.system(|system| system.style_full = true);
+    tried.serve();
+    tried.look_to_the_end();
+    tried.calls();
+    tried.full_screen(false);
+    tried.serve();
+    tried.only_moves_at_the_last_look();
+}
+
+/// A full screen asked during that exit does not end its time; one the system enters does.
+#[test]
+fn a_full_screen_after_an_exit_of_the_system_layer_is_held_once_entered() {
+    let mut tried = Tried::new();
+    tried.enter();
+    tried.system(|system| system.window_full = false);
+    tried.moment(HeaderMoment::FullScreenLeft);
+    tried.system(|system| system.style_full = false);
+    tried.moment(HeaderMoment::FullScreenAsked);
+    assert_eq!(tried.calls(), []);
+    tried.full_screen(true);
+    tried.serve();
+    assert_eq!(tried.state().place, ButtonsPlace::FullScreen);
+    assert_eq!(tried.line.due(), None);
 }
 
 /// A system that has not laid its full screen out yet is asked again, and is no refusal.

@@ -402,7 +402,11 @@ impl Follow {
     /// lost the full screen says the exit sent was taken.
     fn read_style(&mut self, window: &dyn HeaderWindow) -> WindowReading {
         let reading = self.bridge.read(window).unwrap_or_default();
-        self.transition = self.left_by_layer || (window.full_screen() && !reading.band.full_screen);
+        self.transition = if window.full_screen() {
+            !reading.band.full_screen
+        } else {
+            self.left_by_layer
+        };
         if self.transition && self.full_screen && matches!(self.exit, Exit::Sent { .. }) {
             self.exit = Exit::Idle;
         }
@@ -484,7 +488,9 @@ impl Follow {
         if changed {
             self.window_full = window_full;
             self.looks_left = values.full_screen.settle_looks;
-            if !window_full {
+            if window_full {
+                self.left_by_layer = false;
+            } else {
                 self.exit = Exit::Idle;
             }
         }
@@ -492,7 +498,7 @@ impl Follow {
             self.held_out = false;
             if looks {
                 self.looks_left = self.looks_left.saturating_sub(1);
-                self.left_by_layer &= self.looks_left > 0;
+                self.left_by_layer &= window_full || self.looks_left > 0;
             }
             self.moment(window, values);
             if self.transition && self.full_screen {
@@ -606,15 +612,22 @@ impl Follow {
         }
     }
 
-    /// The full screen is asked by a request: an exit asked before never undoes it.
-    pub(crate) fn full_screen_asked(&mut self) {
-        (self.exit, self.left_by_layer) = (Exit::Idle, false);
+    /// The full screen is asked by a request: an exit asked before never undoes it. The animation
+    /// of an exit of the system layer still runs to its end.
+    pub(crate) fn full_screen_asked(&mut self, window: &dyn HeaderWindow) {
+        self.exit = Exit::Idle;
+        self.left_by_layer &= !window.full_screen();
     }
 
-    /// The exit is asked of the system layer: its animation is given the time of the looks.
-    pub(crate) fn full_screen_left(&mut self, values: &Values) {
-        (self.exit, self.left_by_layer) = (Exit::Idle, true);
-        self.look_afresh(values);
+    /// The exit is asked of the system layer: started already, or kept by it until the entry ends.
+    /// Its animation is given the time of the looks. An exit under way is said at its end.
+    pub(crate) fn full_screen_left(&mut self, window: &dyn HeaderWindow, values: &Values) {
+        self.exit = Exit::Idle;
+        let _reading = self.read_style(window);
+        self.left_by_layer = !(self.transition && self.full_screen);
+        if !window.full_screen() {
+            self.look_afresh(values);
+        }
     }
 
     /// When the loop must come back for this window.

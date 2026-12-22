@@ -181,7 +181,6 @@ mod apple {
         if !same_place(&after, &placed) {
             return Err(format!("the size moved the buttons: {after:?}"));
         }
-        beside_another(&mut hosted, &ui, window)?;
         full_screen(&mut hosted, &ui, window, &change)?;
         let back = buttons(&ui, window, "back from the full screen", |said| {
             placed_on(said, &ROW)
@@ -189,6 +188,7 @@ mod apple {
         if !same_place(&back, &placed) {
             return Err(format!("the full screen moved the buttons: {back:?}"));
         }
+        beside_another(&mut hosted, &ui, window)?;
         hosted.call("system_ui.buttons.set", &args(window, ""));
         buttons(&ui, window, "given back", |said| {
             said.place == ButtonsPlace::System
@@ -262,7 +262,7 @@ mod apple {
         lasting(ui, window, ("out of the full screen", asked), |said| {
             placed_on(said, &ROW)
         })?;
-        // The system takes no notice of an exit during its entry: taken at its first send, the
+        // The system takes no notice of an exit during its entry: none sent again, the
         // entry had ended.
         let status = hosted.call("system_ui.status", "{}");
         eprintln!("{status}");

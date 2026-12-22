@@ -1192,13 +1192,17 @@ impl PumpCore {
                     out.header_window(native)
                         .is_some_and(|window| line.leave_full_screen(id, window, self.clock.now()))
                 });
+            let was_full = own_header
+                && out
+                    .header_window(native)
+                    .is_some_and(|window| window.full_screen());
             if !left_by_line && out.change(native, change).is_err() {
                 continue;
             }
             let full_screen = match change {
-                WindowChange::Mode(WindowMode::Windowed) => (!left_by_line
-                    && described.mode != WindowModeKind::Windowed)
-                    .then_some(HeaderMoment::FullScreenLeft),
+                WindowChange::Mode(WindowMode::Windowed) => {
+                    (was_full && !left_by_line).then_some(HeaderMoment::FullScreenLeft)
+                }
                 WindowChange::Mode(_) => Some(HeaderMoment::FullScreenAsked),
                 _ => None,
             };
