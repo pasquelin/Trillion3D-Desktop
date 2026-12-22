@@ -32,7 +32,9 @@ use views::{
 use crate::BuildJob;
 use crate::codes::{CHECK_FAILED, COMPILE_FAILED, FILE_EXISTS, UNKNOWN_VARIANT};
 use crate::job_cache::JobCache;
-use crate::request::{BuildGoal, BuildProfile, BuildProgress, BuildReport, BuildRequest};
+use crate::request::{
+    BlockedApi, BuildGoal, BuildProfile, BuildProgress, BuildReport, BuildRequest,
+};
 use crate::variants::{axis_costs, check_budgets, plan};
 
 /// Fixed (format): the whole of a job, in thousandths, as its progress is said.
@@ -70,15 +72,20 @@ struct Running {
 }
 
 impl Drop for Running {
-    /// The place of the build is given back however its command ended, a cancellation included.
+    /// The place of the build is given back however its command ended, a cancellation included,
+    /// and an end without its packages is said, once.
     fn drop(&mut self) {
-        self.serving.end();
+        let ended = self.serving.end().filter(|ended| ended.tells);
+        if let (Some(ended), Some(registry)) = (ended, self.serving.host.registry.upgrade()) {
+            announce(&registry, FAILED_TOPIC, [job_word(ended.job)]);
+        }
     }
 }
 
 /// One step of the command that runs the build `request` gives: the report once every job ended,
 /// `None` while compilers run, the command then asleep. With `tells`, the events of a build are
-/// emitted.
+/// emitted: a refusal before its start is said here, any other end without its packages by
+/// [`Running`].
 fn step(
     ctx: &mut JobCtx<'_>,
     tells: bool,
@@ -91,10 +98,10 @@ fn step(
             announce(registry, topic, [job_word(id)]);
         }
     };
-    let running = ctx.state(|_| {
+    let started = ctx.state(|_| {
         let serving = serving().map_err(|error| refusal(&error))?;
         let request = request(serving)?;
-        serving.begin(id).map_err(|error| refusal(&error))?;
+        serving.begin(id, tells).map_err(|error| refusal(&error))?;
         let waker = JobWaker {
             registry: serving.host.registry.clone(),
             job: id,
@@ -107,11 +114,17 @@ fn step(
             }),
             Err(error) => {
                 serving.end();
-                tell(FAILED_TOPIC);
                 Err(refusal(&error))
             }
         }
-    })?;
+    });
+    let running = match started {
+        Ok(running) => running,
+        Err(error) => {
+            tell(FAILED_TOPIC);
+            return Err(error);
+        }
+    };
     if let Some(made) = &running.made {
         return Ok(Some(Arc::clone(made)));
     }
@@ -131,17 +144,13 @@ fn step(
                 tell(TIMED_OUT_TOPIC);
             }
             if !report.failures.is_empty() {
-                tell(FAILED_TOPIC);
                 return Err(refusal_text(COMPILE_FAILED, &failures_text(&report)));
             }
             let report = Arc::new(report);
             running.made = Some(Arc::clone(&report));
             Ok(Some(report))
         }
-        BuildProgress::Failed(error) => {
-            tell(FAILED_TOPIC);
-            Err(refusal(&error))
-        }
+        BuildProgress::Failed(error) => Err(refusal(&error)),
     }
 }
 
@@ -203,21 +212,27 @@ fn run_request(args: &RunArgs, serving: &Serving) -> Result<BuildRequest, Comman
         return Err(refusal_text(crate::codes::API_BLOCKED, &why.join("\n")));
     }
     let mut request = serving.request(apis, profile, BuildGoal::Packages, options);
+    request.leaves_apis = args.apis.is_empty();
     request.first.clone_from(&args.sources);
     Ok(request)
 }
 
-/// The rows of the APIs whose chain does not run here.
-fn blocked_rows(serving: &Serving) -> Result<Vec<BlockedRow>, CommandError> {
+/// The rows of the APIs whose chain does not run here: those a program misses for, then `left`, whose
+/// programs are there and do not answer.
+fn blocked_rows(serving: &Serving, left: &[BlockedApi]) -> Result<Vec<BlockedRow>, CommandError> {
     let options = serving.options().map_err(|error| refusal(&error))?;
     let (_, blocked) = serving
         .apis(&[], &options)
         .map_err(|error| refusal(&error))?;
     Ok(blocked
-        .into_iter()
+        .iter()
+        .chain(left.iter().filter(|left| {
+            let mut known = blocked.iter();
+            known.all(|held| held.api != left.api)
+        }))
         .map(|held| BlockedRow {
             api: held.api.as_str().to_owned(),
-            why: held.why,
+            why: held.why.clone(),
         })
         .collect())
 }
@@ -344,12 +359,11 @@ pub mod shader_build {
 
     use super::{
         AxisRow, BuildGoal, BuildProfile, BuildResult, CHECK_FAILED, CacheFreed, CacheStatus,
-        CheckResult, ExportArgs, ExportedFile, ExportedFiles, FAILED_TOPIC, FILE_EXISTS,
-        FINISHED_TOPIC, GenerateArgs, GeneratedFiles, PackageRow, RunArgs, SourceList, SourceRow,
-        StatusResult, UNKNOWN_VARIANT, VariantList, VariantsArgs, announce, axis_costs,
-        blocked_rows, bytes_of, findings, job_word, path_of_entry, profile_of, project_path,
-        refusal, refusal_text, run_request, serving, source_rows, step, trim, variant_of,
-        write_files,
+        CheckResult, ExportArgs, ExportedFile, ExportedFiles, FILE_EXISTS, FINISHED_TOPIC,
+        GenerateArgs, GeneratedFiles, PackageRow, RunArgs, SourceList, SourceRow, StatusResult,
+        UNKNOWN_VARIANT, VariantList, VariantsArgs, announce, axis_costs, blocked_rows, bytes_of,
+        findings, job_word, path_of_entry, profile_of, project_path, refusal, refusal_text,
+        run_request, serving, source_rows, step, trim, variant_of, write_files,
     };
     use crate::commands::host::package_file;
     use crate::commands::status;
@@ -359,7 +373,7 @@ pub mod shader_build {
     /// Each entry point is compiled by a process of its own, validated, then sealed by the key of
     /// the profile: the key of development of the machine, or the key of delivery
     /// (`shader_build.key.release_seed`). A result already in the cache of the jobs is taken from
-    /// it. Without `apis`, a package is written for each API whose compilers are here, and
+    /// it. Without `apis`, a package is written for each API whose compilers are here and answer, and
     /// `blocked` says the others. `sources` are compiled first; a package is always whole. When a
     /// job fails, no package is written, and the refusal says each failure with its file and line.
     #[command(
@@ -402,10 +416,11 @@ pub mod shader_build {
             .collect();
         out.sources = source_rows(&report);
         out.axes = report.axes.iter().map(AxisRow::of).collect();
-        out.blocked = blocked_rows(serving)?;
+        out.blocked = blocked_rows(serving, &report.blocked)?;
         if !ctx.dry_run() {
             trim(serving)?;
         }
+        serving.succeeded();
         announce(
             ctx.registry(),
             FINISHED_TOPIC,
@@ -463,10 +478,8 @@ pub mod shader_build {
     ) -> Result<NoResult, CommandError> {
         let serving = serving().map_err(|error| refusal(&error))?;
         if let Some(running) = serving.running() {
-            let registry = ctx.site().registry();
-            if registry.cancel_job(running.job)? {
-                announce(registry, FAILED_TOPIC, [job_word(running.job)]);
-            }
+            // Its job says its end, when a build of packages is what was stopped.
+            ctx.site().registry().cancel_job(running.job)?;
         }
         Ok(NoResult::default())
     }
@@ -518,7 +531,10 @@ pub mod shader_build {
             let (apis, _) = serving
                 .apis(&[], &options)
                 .map_err(|error| refusal(&error))?;
-            Ok(serving.request(apis, BuildProfile::Release, BuildGoal::Check, options))
+            let mut request =
+                serving.request(apis, BuildProfile::Release, BuildGoal::Check, options);
+            request.leaves_apis = true;
+            Ok(request)
         })?;
         let Some(report) = report else {
             return Ok(JobStep::Continue);
@@ -533,7 +549,8 @@ pub mod shader_build {
             .iter()
             .map(|generated| generated.shown.clone())
             .collect();
-        out.blocked = blocked_rows(serving().map_err(|error| refusal(&error))?)?;
+        let serving = serving().map_err(|error| refusal(&error))?;
+        out.blocked = blocked_rows(serving, &report.blocked)?;
         Ok(JobStep::Done)
     }
 
@@ -558,8 +575,8 @@ pub mod shader_build {
             return Ok(JobStep::Continue);
         };
         let serving = serving().map_err(|error| refusal(&error))?;
+        out.blocked = blocked_rows(serving, &status::silent_apis(serving, &tools)?)?;
         out.tools = tools;
-        out.blocked = blocked_rows(serving)?;
         let size = serving.cache().map_err(|error| refusal(&error))?.size();
         out.cache_entries = size.entries;
         out.cache_bytes = size.bytes;

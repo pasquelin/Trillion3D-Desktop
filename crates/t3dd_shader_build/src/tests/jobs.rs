@@ -5,19 +5,25 @@ use core::num::NonZeroU32;
 use core::time::Duration;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, printed, until_within, write_file};
-use t3dd_command::ServiceWaker;
-use t3dd_shader_package::format::PackageApi;
+use t3dd_command::test_support::{
+    CommandGate, Heard, HeldJobs, OneResource, test_registry_builder,
+};
+use t3dd_command::{CallRequest, HostFacts, Registry, ServiceWaker};
+use t3dd_shader_package::format::{ArchivedReach, PackageApi};
+use t3dd_shader_package::{PackageBytes, read_package};
 
 use super::{Outcome, module_of};
-use crate::codes::{CANCELLED, COMPILE_FAILED, JOB_TIMED_OUT};
+use crate::codes::{CANCELLED, COMPILE_FAILED, JOB_TIMED_OUT, TOOL_MISSING};
+use crate::commands::BuildHost;
 use crate::job_cache::JobCache;
 use crate::metal_chain::MetalRoute;
 use crate::request::{
-    BuildGoal, BuildOptions, BuildProfile, BuildProgress, BuildReport, BuildRequest, ManifestFile,
-    ToolPaths,
+    BuildGoal, BuildOptions, BuildProfile, BuildProgress, BuildReport, BuildRequest, BuiltPackage,
+    ManifestFile, ToolPaths,
 };
 use crate::settings::BuildSettings;
 use crate::variants::Budgets;
@@ -79,6 +85,7 @@ pub(crate) fn request_of(folder: &Path, kept: &Path, apis: &[PackageApi]) -> Bui
             shown: "shaders/manifest.toml".to_owned(),
         }],
         apis: apis.to_vec(),
+        leaves_apis: false,
         profile: BuildProfile::Dev,
         first: Vec::new(),
         last_axes: BTreeMap::new(),
@@ -186,12 +193,20 @@ cp "module-$value.spv" "$out" && cp reflection.json "$reflection"
 /// for writing would be inherited by a program another thread launches, and the system refuses to
 /// run a script still open so.
 fn compiler(folder: &Path) -> String {
-    let script = folder.join("compiler");
+    script(folder, "compiler", COMPILER)
+}
+
+/// Fixed (test): the launcher of the tools of Metal on a machine that has it and not them.
+const NO_METAL: &str = "#!/bin/sh\necho \"error: cannot execute tool '$1'\" >&2\nexit 1\n";
+
+/// Writes the program `text` as the file `name` of `folder`, once, as [`compiler`] says.
+fn script(folder: &Path, name: &str, text: &str) -> String {
+    let script = folder.join(name);
     if !script.exists() {
         let written = std::process::Command::new("sh")
             .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
             .arg(&script)
-            .arg(COMPILER)
+            .arg(text)
             .status();
         assert!(written.is_ok_and(|status| status.success()));
     }
@@ -205,6 +220,27 @@ fn request(folder: &Path, kept: &Path) -> BuildRequest {
     request.options.tools.slangc.clone_from(&compiler);
     request.options.tools.spirv_val = compiler;
     request
+}
+
+/// The entries of the inventory of the package `package`, read from a file of `kept`: the recipe of each, its values, and whether
+/// the shipped game reaches it.
+fn inventory(kept: &Path, package: &BuiltPackage) -> Outcome<Vec<(String, u64, bool)>> {
+    let path = kept.join("read.t3dshaders");
+    std::fs::write(&path, &package.bytes)?;
+    let bytes = PackageBytes::read_file(&path, u64::try_from(package.bytes.len())?)?;
+    let package = read_package(&bytes)?;
+    let recipes = package.recipes();
+    let entries = package.archived().inventory.entries.iter();
+    entries
+        .map(|entry| {
+            let recipe = usize::try_from(entry.recipe.to_native())?;
+            Ok((
+                recipes[recipe].name.as_str().to_owned(),
+                entry.values.to_native(),
+                entry.reach == ArchivedReach::Shipped,
+            ))
+        })
+        .collect()
 }
 
 /// The lines of the file `name` of `folder`.
@@ -450,5 +486,185 @@ fn no_worker_waits_on_a_process() -> Outcome {
     drop(driven);
     all_ended(&running);
     assert_eq!(work_folders(&kept), 0, "nor a folder of work");
+    Ok(())
+}
+
+/// What the manifest keeps for development is compiled and in the package, and no shipped game
+/// prepares it: a whole recipe, or the values of an axis. Fault: every entry written as one the
+/// shipped game reaches, its gate then creates six pipelines and not two.
+#[test]
+fn what_is_for_development_is_out_of_the_shipped_inventory() -> Outcome {
+    let (_folder, folder, kept) = place("development-only", &["bgra", "rgba", "wide"])?;
+    let path = folder.join("manifest.toml");
+    let said = std::fs::read_to_string(&path)?;
+    let axis =
+        format!("axes = [{{ name = \"size\", values = {VALUES}, changes_interface = true }}]");
+    // The two first recipes have one variant each, the last one [`VALUES`].
+    let one_each = said.replacen(&axis, "", 2);
+    let shipped = |manifest: &str| -> Outcome<(usize, Vec<(String, u64)>)> {
+        write_file(&path, manifest);
+        let report = built(&request(&folder, &kept))?;
+        let entries = inventory(&kept, &report.packages[0])?;
+        let count = entries.len();
+        let reached = entries.into_iter().filter(|(_, _, shipped)| *shipped);
+        Ok((
+            count,
+            reached.map(|(name, values, _)| (name, values)).collect(),
+        ))
+    };
+    let every = usize::try_from(2 + VALUES)?;
+    let narrow = [("one.bgra".to_owned(), 0), ("one.rgba".to_owned(), 0)];
+    assert_eq!(shipped(&one_each)?.1.len(), every);
+    let recipe = one_each.replace(&axis, &format!("development_only = true\n{axis}"));
+    assert_eq!(shipped(&recipe)?, (every, narrow.to_vec()));
+    let values = one_each.replace("= true }]", "= true, development_only = [1, 2, 3] }]");
+    let mut with_one = narrow.to_vec();
+    with_one.push(("one.wide".to_owned(), 0));
+    assert_eq!(shipped(&values)?, (every, with_one));
+    Ok(())
+}
+
+/// A program that is there and does not answer leaves out its own API when none was asked by name,
+/// and says it; asked by name, or alone, it refuses the build. Fault: the whole build stopped, a
+/// machine without the tools of Metal builds nothing for Vulkan.
+#[test]
+fn a_silent_tool_leaves_out_its_own_api() -> Outcome {
+    let (_folder, folder, kept) = place("silent-tool", &["fill"])?;
+    let mut request = request(&folder, &kept);
+    request.options.tools.metal = script(&folder, "no-metal", NO_METAL);
+    request.apis = vec![PackageApi::Metal, PackageApi::Vulkan];
+    request.leaves_apis = true;
+    let report = built(&request)?;
+    let made: Vec<PackageApi> = report.packages.iter().map(|package| package.api).collect();
+    assert_eq!(made, [PackageApi::Vulkan]);
+    let [blocked] = report.blocked.as_slice() else {
+        panic!("one API is left out: {:?}", report.blocked);
+    };
+    assert_eq!(blocked.api, PackageApi::Metal);
+    assert!(blocked.why.contains("cannot execute tool"), "{blocked:?}");
+    let mut alone = request.clone();
+    alone.apis = vec![PackageApi::Metal];
+    request.leaves_apis = false;
+    for request in [request, alone] {
+        let Err(error) = Driven::start(&request)?.end()? else {
+            panic!("a build without its tool ends well");
+        };
+        assert_eq!(error.code(), TOOL_MISSING);
+    }
+    Ok(())
+}
+
+/// The commands of the build on a registry of the tests, each job stepped by the test.
+struct Served {
+    registry: Arc<Registry>,
+    gate: CommandGate,
+    jobs: Arc<HeldJobs>,
+    heard: Heard,
+}
+
+impl Served {
+    /// The commands, serving the project `root`. Once per process: the host of the commands is one.
+    fn new(root: &Path, kept: &Path, settings: BuildSettings) -> Outcome<Self> {
+        let tool = HostFacts {
+            kind: t3dd_base::HostKind::Tool,
+            ..HostFacts::for_tests()
+        };
+        let mut builder = test_registry_builder(&[], tool);
+        for set in crate::commands::COMMAND_SETS {
+            builder.add_set(set)?;
+        }
+        let registry = Arc::new(builder.freeze()?);
+        let jobs = Arc::new(HeldJobs::default());
+        assert!(registry.set_runner(Box::new(Arc::clone(&jobs))));
+        let host = BuildHost {
+            registry: Arc::downgrade(&registry),
+            root: root.to_path_buf(),
+            user_cache: Some(kept.join("cache")),
+            user_data: Some(kept.join("data")),
+            search: None,
+            slangc_variable: None,
+            allowed_units: NonZeroU32::MIN,
+            settings,
+        };
+        assert!(host.serve(), "the host of this process is given once");
+        let topics = ["shader_build.failed", "shader_build.finished"];
+        let heard = Heard::of(&registry, &topics)?;
+        Ok(Self {
+            gate: CommandGate::open(&registry)?,
+            registry,
+            jobs,
+            heard,
+        })
+    }
+
+    /// Calls `name` with `args`: the number of its job, 0 when it has none.
+    fn call(&mut self, name: &str, args: &str) -> Outcome<u64> {
+        // The commands of the build touch no world.
+        let world = &mut OneResource(());
+        let envelope = self.gate.answer(world, CallRequest::json(name, args))?;
+        assert!(envelope.error.is_none(), "{envelope:?}");
+        Ok(envelope.job.map_or(0, |job| job.raw().to_word()))
+    }
+
+    /// Steps the jobs until `done`.
+    fn until(&self, done: &dyn Fn() -> bool) {
+        let came = until_within(TEST_WAIT_LIMIT, PAUSE, &mut || {
+            self.jobs.run_once(&self.registry);
+            done()
+        });
+        assert!(came, "the jobs of the commands move");
+    }
+
+    /// The events heard since the last reading: the rank of the topic, the number of the job.
+    fn events(&mut self) -> Vec<(usize, u64)> {
+        let heard = self.heard.since(&self.registry, 8);
+        heard
+            .iter()
+            .map(|(rank, words)| (*rank, words[0]))
+            .collect()
+    }
+}
+
+/// Every build of packages that ends without them says it by one event, one refused before its start
+/// too; a check says none, however it ends. A build of every API leaves out the one whose tool is
+/// silent. Faults: the refusal of a request left unsaid; the
+/// command that stops emitting for whatever runs.
+#[test]
+fn a_build_says_its_failure_and_a_check_none() -> Outcome {
+    let (root, folder, kept) = place("failure-said", &["hang"])?;
+    let mut settings = BuildSettings::default();
+    settings.tools.slangc = compiler(&folder);
+    settings.tools.spirv_val = compiler(&folder);
+    settings.tools.metal = script(&folder, "no-metal", NO_METAL);
+    let mut served = Served::new(root.path(), &kept, settings)?;
+    let refused = served.call("shader_build.run", r#"{"apis": ["none"]}"#)?;
+    served.until(&|| served.jobs.held() == 0);
+    assert_eq!(served.events(), [(0, refused)], "refused before its start");
+    let mut hung = 0;
+    for (name, said) in [("shader_build.check", false), ("shader_build.run", true)] {
+        let job = served.call(name, "{}")?;
+        served.until(&|| lines(&folder, "processes.log").len() > hung);
+        hung = lines(&folder, "processes.log").len();
+        // A second one is refused while the first runs, and says it of itself.
+        let second = served.call("shader_build.run", "{}")?;
+        served.until(&|| served.jobs.held() == 0);
+        assert_eq!(served.events(), [(0, second)], "refused beside `{name}`");
+        served.call("shader_build.cancel", "{}")?;
+        served.until(&|| served.jobs.held() == 0);
+        let expected: &[(usize, u64)] = if said { &[(0, job)] } else { &[] };
+        assert_eq!(served.events(), expected, "`{name}` stopped");
+    }
+    all_ended(&processes(&folder));
+    // One that ends well says it alone, the API whose tool is silent left out.
+    shaders(&folder, &["fill"])?;
+    let job = served.call("shader_build.run", "{}")?;
+    let mut said = Vec::new();
+    let came = until_within(TEST_WAIT_LIMIT, PAUSE, &mut || {
+        served.jobs.run_once(&served.registry);
+        said = served.events();
+        !said.is_empty()
+    });
+    assert!(came, "the build ends");
+    assert_eq!(said, [(1, job)]);
     Ok(())
 }

@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use t3dd_collections::{ContentHash, ContentHasher};
+use t3dd_shader_package::format::PackageApi;
 
 use crate::BuildError;
 use crate::closure::{hash_bytes, hash_text};
@@ -36,6 +37,15 @@ impl Tool {
             Self::SpirvVal => "spirv-val",
             Self::SpirvCross => "spirv-cross",
             Self::Metal => "xcrun",
+        }
+    }
+
+    /// The one API whose chain takes it; `None` for the compiler every API takes.
+    pub(crate) const fn api(self) -> Option<PackageApi> {
+        match self {
+            Self::Slangc => None,
+            Self::SpirvVal => Some(PackageApi::Vulkan),
+            Self::SpirvCross | Self::Metal => Some(PackageApi::Metal),
         }
     }
 

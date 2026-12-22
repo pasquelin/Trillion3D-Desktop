@@ -38,8 +38,8 @@ use crate::manifest::{EntryDecl, Manifest};
 use crate::metal_chain::{self, Argument, Command, texts};
 use crate::reflection::{Layout, Reflection};
 use crate::request::{
-    BuildGoal, BuildProgress, BuildReport, BuildRequest, BuiltPackage, ExportedArtifact,
-    GeneratedText, JobFailure, SourceReport,
+    BlockedApi, BuildGoal, BuildProgress, BuildReport, BuildRequest, BuiltPackage,
+    ExportedArtifact, GeneratedText, JobFailure, SourceReport,
 };
 use crate::settings::LanguageChoice;
 use crate::spirv::{Module, PushReads};
@@ -199,6 +199,8 @@ pub struct BuildJob {
     ends: Vec<(ToolRunId, ToolRunEnd)>,
     rows: BTreeMap<String, SourceReport>,
     failures: Vec<JobFailure>,
+    /// The APIs left out.
+    blocked: Vec<BlockedApi>,
     /// What stops the whole build.
     stopped: Option<BuildError>,
     /// Whether the end was given.
@@ -277,6 +279,7 @@ impl BuildJob {
             ends: Vec::new(),
             rows,
             failures: Vec::new(),
+            blocked: Vec::new(),
             stopped: None,
             given: false,
             done: 0,
@@ -525,7 +528,11 @@ impl BuildJob {
         match work {
             Work::Version(tool) => {
                 let (out, err) = (next(), next());
-                let path = self.paths.get(&tool).cloned().unwrap_or_default();
+                let Some(path) = self.paths.get(&tool).cloned() else {
+                    // Its API was left out meanwhile.
+                    self.done += 1;
+                    return Ok(());
+                };
                 let known = KnownTool::new(
                     tool,
                     path,
@@ -537,9 +544,7 @@ impl BuildJob {
                 }
                 self.known.insert(tool, known);
                 self.done += 1;
-                if self.known.len() == self.paths.len() {
-                    self.add_compilations();
-                }
+                self.compile_once_known();
                 return Ok(());
             }
             Work::Probe(manifest, rank) => {
@@ -585,6 +590,42 @@ impl BuildJob {
                 known.version
             ),
         ))
+    }
+
+    /// Adds the jobs that compile when the last program of the chain is known.
+    fn compile_once_known(&mut self) {
+        if self.known.len() == self.paths.len() {
+            self.add_compilations();
+        }
+    }
+
+    /// Leaves out the one API whose chain takes `tool`, which `error` says does not answer, when the
+    /// build may go on without it: `error` given back when it may not.
+    fn leave_api_of(&mut self, tool: Tool, error: BuildError) -> Result<(), BuildError> {
+        if !self.paths.contains_key(&tool) {
+            // Its API is left out already.
+            return Ok(());
+        }
+        let others: Vec<PackageApi> = match tool.api() {
+            Some(api) if self.request.leaves_apis => {
+                let asked = self.request.apis.iter().copied();
+                asked.filter(|asked| *asked != api).collect()
+            }
+            _ => Vec::new(),
+        };
+        let Some(api) = tool.api().filter(|_| !others.is_empty()) else {
+            return Err(error);
+        };
+        self.blocked.push(BlockedApi {
+            api,
+            why: error.to_string(),
+        });
+        self.request.apis = others;
+        let kept = tools_of(&self.request);
+        self.paths.retain(|tool, _| kept.contains(tool));
+        self.known.retain(|tool, _| kept.contains(tool));
+        self.compile_once_known();
+        Ok(())
     }
 
     /// The jobs that compile, once every program of the chain is known.
@@ -728,11 +769,14 @@ impl BuildJob {
         Ok(())
     }
 
-    /// Notes the failure of `work`. That of a program of the chain stops the whole build.
+    /// Notes the failure of `work`. That of a program of the chain stops the whole build, or leaves
+    /// out its API.
     fn fail(&mut self, work: Work, error: BuildError) {
         self.done += 1;
-        if let Work::Version(_) = work {
-            self.stop(error);
+        if let Work::Version(tool) = work {
+            if let Err(error) = self.leave_api_of(tool, error) {
+                self.stop(error);
+            }
             return;
         }
         self.failures.push(JobFailure {
@@ -1037,6 +1081,7 @@ impl BuildJob {
                 })
                 .collect(),
             failures: core::mem::take(&mut self.failures),
+            blocked: core::mem::take(&mut self.blocked),
             ..BuildReport::default()
         };
         if !report.failures.is_empty() {
