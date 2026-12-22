@@ -79,7 +79,7 @@ pub(crate) fn fixed_window(
 }
 
 /// The settings of the tests.
-fn settings() -> GraphSettings {
+pub(crate) fn settings() -> GraphSettings {
     GraphSettings {
         order: OrderMode::Memory,
         alias: true,

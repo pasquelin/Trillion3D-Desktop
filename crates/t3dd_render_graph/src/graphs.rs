@@ -729,7 +729,8 @@ struct Output {
     /// even when its declarations are those of the form in place.
     code_deposited: bool,
     /// Whether its compilation was cut and not said, a window of loading being there to start it
-    /// again: said at the next point of service that does not.
+    /// again: said at the first point of service that asks its shape and does not; none once a form
+    /// arrives.
     cut_unsaid: bool,
     /// The optional passes switched off, by name: applied again to each new form.
     switched_off: Vec<NameKey>,
@@ -2212,7 +2213,7 @@ impl RenderGraphs {
                 .image()
                 .is_some_and(|image| image.timing_images() != ring);
         // Interrupted during a window of loading that ended before it started again: said now.
-        let unsaid = core::mem::take(&mut output.cut_unsaid) && !in_place && !wants && !flying;
+        let unsaid = output.cut_unsaid && interrupted && tried && !in_place && !wants && !flying;
         if let Some(generation) = moved {
             output.rebound = generation;
             if self.rebind(slot, compiler, code_due, report) {
@@ -2616,6 +2617,7 @@ impl RenderGraphs {
             code: crate::codes::COMPILE_INTERRUPTED,
         };
         if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+            output.cut_unsaid = false;
             output.failed = Some(error);
             output.desc.owner.request();
             self.said.push(Said::Refused { output: id, error });
@@ -2961,6 +2963,7 @@ impl RenderGraphs {
         let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) else {
             return Err(RenderGraphError::UnknownOutput);
         };
+        output.cut_unsaid = false;
         output.failed = None;
         // The wait of a capacity too large begins again from a form of another capacity only: a
         // form bound again, or of the same capacity, keeps it, so that steady changes never keep

@@ -20,7 +20,7 @@ use crate::compile_work::CompileEnd;
 use crate::compile_work::fake::{FakePoster, serve_through};
 use crate::declare::{PassSet, ReadStage};
 use crate::graphs::RenderOutputId;
-use crate::graphs_tests::{Opened, fixed_window};
+use crate::graphs_tests::{Opened, fixed_window, settings};
 use crate::nodes_tests::target;
 use crate::test_kit::{Nothing, declared, whole};
 use crate::version::VersionCell;
@@ -457,6 +457,15 @@ fn a_compilation_cut_as_its_window_ends_is_said() {
         0,
     );
     assert_eq!(bench.opened.graphs.failure(bench.opened.id), None);
+    // Another shape asked meanwhile finds no place, then goes back: the cut is not forgotten.
+    let mut other = settings();
+    other.limit_passes += 1;
+    bench.opened.graphs.apply_settings(other);
+    poster.refuse = Some(t3dd_module::codes::BACKGROUND_BUSY);
+    bench.post(&mut poster);
+    assert!(bench.opened.graphs.compiles(bench.opened.id));
+    bench.opened.graphs.apply_settings(settings());
+    poster.refuse = None;
     bench.open(0);
     bench.post(&mut poster);
     assert!(poster.posted.is_empty(), "not started again");
