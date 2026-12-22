@@ -6,7 +6,7 @@
 
 use core::time::Duration;
 
-use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_gpu::{GpuError, GpuHandleSettings, PipelineFallbacks, PipelineId, PipelineState};
 
@@ -28,7 +28,7 @@ use crate::system::ShaderSystem;
 fn shader_gate_opens_without_polling() {
     on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
         let worker = HeldWorker::default();
-        let let_go = Lift::releasing(&worker.go);
+        let let_go = worker.let_go();
         let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
         let mut system = system_of(config());
         let _ = load(&mut system, device, package_of(shaders));
@@ -399,7 +399,7 @@ fn second_package(shaders: &super::TestShaders) -> t3dd_shader_package::PackageB
 fn a_place_freed_by_a_failed_pipeline_is_taken_at_once() {
     on_device_spawning(lowest_table(), |shaders, device, host, spawner| {
         let worker = HeldWorker::default();
-        let _let_go = Lift::releasing(&worker.go);
+        let _let_go = worker.let_go();
         let mut system = system_of(config());
         // A package whose triangle the layer refuses before any call (its pushed data past the
         // device), each refusal holding a place; its kernel is made.

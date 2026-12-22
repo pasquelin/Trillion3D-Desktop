@@ -9,7 +9,7 @@ use core::num::NonZeroUsize;
 use core::time::Duration;
 use std::sync::Arc;
 
-use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{HostKind, HostSet, MonotonicClock, NO_MODULES};
 use t3dd_command::{Capabilities, HostFacts};
 use t3dd_gpu::{BackendChoice, GpuSettings};
@@ -383,7 +383,7 @@ fn whole_inventory_prepared_before_load_done() {
     assert_eq!(gate.pending(), 3);
     // No creation ends before the gate is served below: the worker that makes them is held.
     let worker = HeldWorker::default();
-    let let_go = Lift::releasing(&worker.go);
+    let let_go = worker.let_go();
     worker.hold(&scheduler.job_spawner());
     let _ = system.serve(&device, &[], true);
     assert_eq!(system.waiting(), (2, 1));

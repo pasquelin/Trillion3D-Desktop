@@ -199,10 +199,15 @@ pub(super) fn on_device_spawning(
 #[derive(Clone, Default)]
 pub(super) struct HeldWorker {
     held: Arc<AtomicBool>,
-    pub(super) go: Arc<AtomicBool>,
+    go: Arc<AtomicBool>,
 }
 
 impl HeldWorker {
+    /// What lets the worker go once dropped, the test failed or not.
+    pub(super) fn let_go(&self) -> Lift<'_> {
+        Lift::releasing(&self.go)
+    }
+
     /// Holds the worker, and waits until it is.
     pub(super) fn hold(&self, spawner: &JobSpawner) {
         let posted = spawner.spawn_job(
@@ -271,7 +276,7 @@ pub(super) fn until_open(system: &mut ShaderSystem, device: &GpuDevice, host: &m
 fn unloading_leaves_the_queue_and_the_gate() {
     on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
         let worker = HeldWorker::default();
-        let let_go = Lift::releasing(&worker.go);
+        let let_go = worker.let_go();
         let mut system = system_of(config());
         let package = load(&mut system, device, package_of(shaders));
         assert_eq!(system.prepare_inventory(), 3);
@@ -685,7 +690,7 @@ fn a_queued_creation_waits_for_its_neutral_matter() {
 fn parked_creations_keep_to_the_limit() {
     on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
         let worker = HeldWorker::default();
-        let let_go = Lift::releasing(&worker.go);
+        let let_go = worker.let_go();
         let mut system = system_of(ShaderConfig {
             keep_bytes: Some(false),
             ..config()
@@ -1131,7 +1136,7 @@ fn an_unloading_keeps_asked_equal_to_ended() {
     ] {
         on_device_spawning(Vec::new(), |shaders, device, _host, spawner| {
             let worker = HeldWorker::default();
-            let _let_go = Lift::releasing(&worker.go);
+            let _let_go = worker.let_go();
             let mut system = system_of(config());
             let package = load(&mut system, device, package_of(shaders));
             assert_eq!(system.prepare_inventory(), 3);
@@ -1420,7 +1425,7 @@ fn a_run_after_the_loading_reads_its_bytes_again() {
 fn the_fallbacks_count_against_the_limit() {
     on_device_spawning(Vec::new(), |shaders, device, host, spawner| {
         let worker = HeldWorker::default();
-        let let_go = Lift::releasing(&worker.go);
+        let let_go = worker.let_go();
         let mut system = system_of(ShaderConfig {
             in_flight: 2,
             ..config()
