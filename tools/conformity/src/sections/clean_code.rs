@@ -9,18 +9,22 @@
 //! `Sync`, so that no step holds them: a lock, a queue between threads, a cell set once or a
 //! variable of a thread would make them shareable again, and that is refused outside the tests.
 //!
+//! The origin a setting declares (`origin = "…"`) names no document of `docs/` the repository
+//! does not list: the reason of a default is read there. The boundary crates are held to it too.
+//!
 //! The list of the boundary crates is read before the pass. The pass gives the section each file
-//! of Rust outside them, each configuration of Cargo and each manifest. The files these files of
+//! of Rust, each configuration of Cargo and each manifest. The files these files of
 //! Rust bring in (`include!`, `#[path]`, `mod`) and the pass does not read, ignored by git or of a
 //! boundary crate, are read once it is done, with those they bring in themselves: they are
 //! compiled outside the boundary crates too. One that only a place outside the repository may hold
 //! is refused.
 
 use std::collections::BTreeSet;
-use std::path::{Component, Path, PathBuf};
 
-use super::{CRATES, Found, in_bench_results, in_crate, is_manifest};
-use crate::layout::{LINE_COMMENT, RUST_EXTENSION, RUST_FILE_SUFFIX};
+use super::{CRATES, DOCS, Found, beside, in_bench_results, in_crate, is_manifest};
+use crate::layout::{
+    LINE_COMMENT, MARKDOWN_EXTENSION, RUST_EXTENSION, RUST_FILE_SUFFIX, has_extension,
+};
 use crate::repository::{File, Repository};
 use crate::rust_source::{self, Brought, Unreadable, Way};
 use crate::text::{is_blank_or_comment, numbered_lines};
@@ -107,15 +111,16 @@ impl Setup {
         in_crate(&file.path).is_none_or(|(name, _)| !self.boundaries.contains(name))
     }
 
-    /// Whether `file` is a file of Rust the section reads: outside the boundary crates.
+    /// Whether `file` is a file of Rust the section holds to all its rules: outside the boundary
+    /// crates.
     fn is_rust(&self, file: &File) -> bool {
-        file.extension() == Some(RUST_EXTENSION) && self.outside_boundaries(file)
+        is_any_rust(file) && self.outside_boundaries(file)
     }
 
-    /// Whether the section reads the text of `file`: Rust outside the boundary crates, a
-    /// configuration of Cargo, a manifest outside the results of the benches.
+    /// Whether the section reads the text of `file`: Rust, a configuration of Cargo, a manifest
+    /// outside the results of the benches.
     pub fn reads(&self, file: &File) -> bool {
-        self.is_rust(file) || is_cargo_configuration(&file.path) || is_checked_manifest(file)
+        is_any_rust(file) || is_cargo_configuration(&file.path) || is_checked_manifest(file)
     }
 
     /// Refuses what `text`, the text of `file` (`None`: unread), holds; notes the files it
@@ -136,6 +141,12 @@ impl Setup {
         let Some(text) = text else {
             return;
         };
+        if is_any_rust(file)
+            && !self.is_rust(file)
+            && let Ok(reading) = rust_source::read(text)
+        {
+            missing_documents(repository, &file.path, &reading, found);
+        }
         if is_cargo_configuration(&file.path) {
             cargo_configuration(file, text, found);
         }
@@ -146,7 +157,8 @@ impl Setup {
     }
 
     /// Refuses what `text`, the text of the file of Rust at `path` (`None`: unread), holds: the
-    /// paths of the files it brings in that the pass does not read.
+    /// paths of the files it brings in that the pass does not read. The origins of a boundary crate
+    /// are left to the pass, which reads them (`file`).
     fn rust(
         &self,
         repository: &Repository,
@@ -164,6 +176,12 @@ impl Setup {
             rust_source::read,
         );
         report(path, &reading, found);
+        let of_a_boundary = listed(repository, path).is_some_and(|file| !self.is_rust(file));
+        if let Ok(reading) = &reading
+            && !of_a_boundary
+        {
+            missing_documents(repository, path, reading, found);
+        }
         if let Some(text) = text
             && !path.contains(TESTS_FOLDER)
         {
@@ -187,10 +205,8 @@ impl Setup {
                 );
             }
             unread.extend(places.into_iter().flatten().filter(|place| {
-                let read_by_the_pass = repository
-                    .place(place)
-                    .and_then(|at| repository.files.get(at))
-                    .is_some_and(|file| self.is_rust(file));
+                let read_by_the_pass =
+                    listed(repository, place).is_some_and(|file| self.is_rust(file));
                 !read_by_the_pass && is_file(place)
             }));
         }
@@ -208,6 +224,41 @@ pub fn conclude(setup: &Setup, repository: &Repository, gathered: &Gathered, fou
         for brought in setup.rust(repository, &path, text.as_deref(), found) {
             if seen.insert(brought.clone()) {
                 pending.push(brought);
+            }
+        }
+    }
+}
+
+/// The file the repository lists at `path`.
+fn listed<'r>(repository: &'r Repository, path: &str) -> Option<&'r File> {
+    repository.files.get(repository.place(path)?)
+}
+
+/// Whether `file` is a file of Rust, of a boundary crate or not.
+fn is_any_rust(file: &File) -> bool {
+    file.extension() == Some(RUST_EXTENSION)
+}
+
+/// Refuses each document of `docs/` an origin of `reading`, the file of Rust at `path`, names and
+/// the repository does not list.
+fn missing_documents(
+    repository: &Repository,
+    path: &str,
+    reading: &rust_source::Reading,
+    found: &mut Found,
+) {
+    for origin in &reading.origins {
+        for document in documents_named(&origin.text) {
+            if repository.place(document).is_none() {
+                found.error(
+                    "origin-document-missing",
+                    path,
+                    origin.line,
+                    format!(
+                        "the origin of a setting names a document the repository does not hold \
+                         ({document})"
+                    ),
+                );
             }
         }
     }
@@ -313,30 +364,19 @@ fn places_of(path: &str, brought: &Brought) -> Vec<Option<String>> {
         .collect()
 }
 
-/// The path, relative to the root, of `target` written in the file at `path`; none outside the
-/// repository.
-fn beside(path: &str, target: &str) -> Option<String> {
-    let folder = Path::new(path).parent().unwrap_or(Path::new(""));
-    let mut plain = PathBuf::new();
-    for component in folder.join(target).components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !plain.pop() {
-                    return None;
-                }
-            }
-            Component::Normal(part) => plain.push(part),
-            Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    Some(
-        plain
-            .components()
-            .map(|component| component.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
+/// The files of Markdown under `docs/` that `text` names by their path from the root: a path runs
+/// over letters, digits, `.`, `_`, `-` and `/`, without the `.` that ends a sentence. The path of
+/// a folder, or the end of a longer path, is none.
+fn documents_named(text: &str) -> impl Iterator<Item = &str> {
+    let in_path = |character: char| character.is_alphanumeric() || "._-/".contains(character);
+    text.split(move |character: char| !in_path(character))
+        .map(|word| word.trim_end_matches('.'))
+        .filter(|word| {
+            has_extension(word, MARKDOWN_EXTENSION)
+                && word
+                    .strip_prefix(DOCS)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
 }
 
 /// Whether `path` is a configuration of Cargo: `.cargo/config` or `.cargo/config.toml`,
@@ -576,8 +616,18 @@ mod tests {
     }
 
     #[test]
-    fn an_included_path_is_read_beside_its_file() {
-        assert_eq!(beside("a/b/c.rs", "../d.rs").as_deref(), Some("a/d.rs"));
-        assert_eq!(beside("c.rs", "../d.rs"), None);
+    fn the_documents_an_origin_names_are_read() {
+        let named = |text: &str| documents_named(text).map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(
+            named("reasoning: the rule (docs/a/001-b.md §3), then docs/c.md. See docs/d_é.md; end"),
+            ["docs/a/001-b.md", "docs/c.md", "docs/d_é.md"]
+        );
+        for none in [
+            "reasoning: docs/a, docs/a.rs and a.md",
+            "trillion3d: web/docs/a.md, or docsa/b.md",
+            "to_measure: docs/a.mdx",
+        ] {
+            assert!(named(none).is_empty(), "{none}");
+        }
     }
 }

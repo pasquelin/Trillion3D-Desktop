@@ -8,7 +8,7 @@
 //! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 
 use core::any::Any;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::time::Duration;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -34,7 +34,7 @@ use super::TestShaders;
 use super::load::{GPU, host_of_modules, package_of, serve};
 use super::system::{failing_none_shipped, triangle_of};
 use crate::module::ShaderState;
-use crate::module::tests::SHADER;
+use crate::module::tests::{PackageFollower, SHADER, follower_module};
 use crate::recipe::{AxisValues, Need, OwnerKey};
 use crate::settings::ShaderPackageSettings;
 
@@ -616,3 +616,36 @@ fn shader_holds_while_a_package_is_read_slowly() {
 
 /// Fixed (test): the service points a test plays while a reading is held.
 const HELD_POINTS: usize = 32;
+
+static WOKEN: AtomicU32 = AtomicU32::new(0);
+static P_WOKEN: PresentModule = follower_module(&PackageFollower { served: &WOKEN });
+/// Fixed (test): the points of service after which every service asked before is given.
+const SETTLED_SERVICES: u32 = 8;
+
+/// A package loaded once the loading ended serves the modules that follow the packages, which have
+/// nothing else to wake them. Fault to be seen: the followers not asked as a package is loaded.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_package_loaded_later_wakes_its_followers() {
+    let Some(shaders) = TestShaders::read() else {
+        return;
+    };
+    let (folder, _) = package_folder(&shaders, "shader_followers");
+    let mut loading = Loading::hosted(&[&GPU, &SHADER, &P_WOKEN], Vec::new());
+    assert!(loading.serve_until_first_closed(), "the window closes");
+    for _ in 0..SETTLED_SERVICES {
+        loading.serve();
+    }
+    let before = WOKEN.load(Ordering::Relaxed);
+    {
+        let Ok(mut state) = loading.world.resource_mut::<ShaderState>() else {
+            panic!("the module shader is installed");
+        };
+        state.ask_load(folder.path().join(format!("test.{PACKAGE_EXTENSION}")));
+    }
+    assert!(
+        loading.serve_until(|_| WOKEN.load(Ordering::Relaxed) > before),
+        "the follower is served"
+    );
+    loading.end();
+}
