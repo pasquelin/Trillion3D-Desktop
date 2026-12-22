@@ -504,9 +504,11 @@ fn read_source(row: &Row<'_>, key: &str) -> Result<String, BuildError> {
     let inside = Path::new(&source)
         .components()
         .all(|part| matches!(part, std::path::Component::Normal(_)));
-    if !inside || source.contains('\\') {
+    // A name that starts as an option would be one for the compiler.
+    if !inside || source.contains('\\') || source.starts_with('-') {
         return Err(row.refuse(format!(
-            "`{source}` is not a path inside the folder of the shaders, its parts separated by `/`"
+            "`{source}` is not a path inside the folder of the shaders, its parts separated by `/`, the \
+             first without a `-` before it"
         )));
     }
     Ok(source)

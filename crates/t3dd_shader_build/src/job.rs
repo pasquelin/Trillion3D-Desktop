@@ -442,6 +442,11 @@ impl BuildJob {
                 &format!("{}{}", text_of(&err), text_of(&out)),
                 &status,
             )),
+            // It ended as the build was stopped: its next compiler is not launched.
+            ToolRunEnd::Exited { .. } if self.stopped.is_some() => {
+                remove(&folder);
+                return;
+            }
             ToolRunEnd::Exited { .. } if !job.next.is_empty() => match self.launch(job) {
                 Ok(()) => return,
                 Err(error) => Err(error),

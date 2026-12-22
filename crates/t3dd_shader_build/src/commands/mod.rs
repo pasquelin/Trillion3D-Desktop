@@ -33,7 +33,7 @@ use crate::BuildJob;
 use crate::codes::{CHECK_FAILED, COMPILE_FAILED, FILE_EXISTS, UNKNOWN_VARIANT};
 use crate::job_cache::JobCache;
 use crate::request::{BuildGoal, BuildProfile, BuildProgress, BuildReport, BuildRequest};
-use crate::variants::{axis_costs, plan};
+use crate::variants::{axis_costs, check_budgets, plan};
 
 /// The sets of commands of the build, for the program that hosts it.
 #[cfg(feature = "signing")]
@@ -256,6 +256,9 @@ fn variant_of(
         })
         .ok_or_else(|| unknown(format!("no manifest declares the recipe `{name}`")))?;
     let owner = &manifests[manifest];
+    // Before its variants are listed: their count has no other bound.
+    let budgets = serving.options().map_err(|error| refusal(&error))?.budgets;
+    check_budgets(owner, budgets).map_err(|error| refusal(&error))?;
     let plan = plan(&owner.recipes[recipe], &owner.shown).map_err(|error| refusal(&error))?;
     let mut word = 0_u64;
     for value in values {
