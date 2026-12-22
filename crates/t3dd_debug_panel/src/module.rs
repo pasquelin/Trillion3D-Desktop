@@ -14,6 +14,7 @@ use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
     PreparedModule, RunningModule, ServiceContext, ServiceRequester, StartOutput, StopContext,
 };
+use t3dd_platform::WindowId;
 use t3dd_present::{OutputFollow, OutputShared, PresentShared};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_render_graph::{ContributionSink, RenderGraphState, RenderOutputId};
@@ -176,7 +177,7 @@ impl ModuleDefinition for DebugPanelModule {
             following: None,
             panels: Vec::new(),
             withdrawing: Vec::new(),
-            undrawn: Vec::new(),
+            undrawn: Undrawn::default(),
             drawing: None,
         }))
     }
@@ -219,8 +220,8 @@ struct Running {
     panels: Vec<Panel>,
     /// The windows whose pass is still to be withdrawn, the queue of the graph having been full.
     withdrawing: Vec<RenderOutputId>,
-    /// The windows without a panel, their output in a format it is not drawn in: each said once.
-    undrawn: Vec<(RenderOutputId, TextureFormat)>,
+    /// The windows without a panel, their output in a format it is not drawn in.
+    undrawn: Undrawn,
     drawing: Option<Drawing>,
 }
 
@@ -246,9 +247,38 @@ impl PreparedModule for Running {
     }
 }
 
-/// Those of `now` that `said` does not hold.
-fn newly<'a, T: PartialEq>(said: &'a [T], now: &'a [T]) -> impl Iterator<Item = &'a T> {
-    now.iter().filter(|one| !said.contains(one))
+/// The windows said to have no panel, each with the format of its output: said once each, a window
+/// whose output is away for a moment included.
+#[derive(Debug, Default)]
+struct Undrawn(Vec<(WindowId, TextureFormat)>);
+
+impl Undrawn {
+    /// Lets go what was said of the windows closed, those `open` does not know.
+    fn keep(&mut self, open: impl Fn(WindowId) -> bool) {
+        self.0.retain(|(window, _)| open(*window));
+    }
+
+    /// Notes the window `window` without a panel, its output in `format`: whether it is to be said.
+    fn note(&mut self, window: WindowId, format: TextureFormat) -> bool {
+        let new = !self.0.contains(&(window, format));
+        if new {
+            self.0.push((window, format));
+        }
+        new
+    }
+
+    /// Says, once, that the window `window` has no panel, its output being in `format`.
+    fn say(&mut self, window: WindowId, format: TextureFormat) {
+        if self.note(window, format) {
+            t3dd_journal::journal!(
+                warn,
+                CHANNEL,
+                "no panel of measures on the window {}: its output is in {}, a format the panel is not drawn in",
+                window.raw(),
+                format!("{format:?}")
+            );
+        }
+    }
 }
 
 /// Where contributions are deposited in `world`.
@@ -330,33 +360,32 @@ impl Running {
                 .and_then(|client| client.window(shared.window()).ok())
                 .map_or(1.0, |view| view.scale)
         };
-        // Those that have an output: before it, neither their format nor their scale is known.
-        let (drawn, undrawn): (Vec<_>, Vec<_>) = present
-            .outputs()
-            .iter()
-            .filter(|record| record.shared.output().is_some())
-            .filter_map(|record| {
-                let format = record.shared.output_format()?;
-                Some((record.graph?, Arc::clone(&record.shared), format))
-            })
-            .partition(|(_, _, format)| draws_in(*format));
-        self.say_undrawn(
-            undrawn
+        let mut wanted: Vec<Wanted> = Vec::new();
+        {
+            let records = present.outputs();
+            self.undrawn
+                .keep(|window| records.iter().any(|record| record.window == window));
+            // Those that have an output: before it, neither their format nor their scale is known.
+            for record in records
                 .iter()
-                .map(|(output, _, format)| (*output, *format))
-                .collect(),
-        );
-        let wanted: Vec<Wanted> = drawn
-            .into_iter()
-            .map(|(output, shared, format)| {
-                let dot = dot_of(self.settings.dot_px, scale(&shared));
+                .filter(|record| record.shared.output().is_some())
+            {
+                let shared = &record.shared;
+                let (Some(output), Some(format)) = (record.graph, shared.output_format()) else {
+                    continue;
+                };
+                if !draws_in(format) {
+                    self.undrawn.say(record.window, format);
+                    continue;
+                }
+                let dot = dot_of(self.settings.dot_px, scale(shared));
                 let place = Place {
                     dot,
                     margin: dot.saturating_mul(self.settings.margin_dots),
                 };
-                (output, shared, place, format)
-            })
-            .collect();
+                wanted.push((output, Arc::clone(shared), place, format));
+            }
+        }
         let withdrawing = &mut self.withdrawing;
         self.panels.retain(|panel| {
             let same = |(output, shared, place, format): &Wanted| {
@@ -383,21 +412,6 @@ impl Running {
         }
     }
 
-    /// Says the windows `undrawn`, whose output is in a format the panel is not drawn in: each once,
-    /// again only when its format changes.
-    fn say_undrawn(&mut self, undrawn: Vec<(RenderOutputId, TextureFormat)>) {
-        for (output, format) in newly(&self.undrawn, &undrawn) {
-            t3dd_journal::journal!(
-                warn,
-                CHANNEL,
-                "no panel of measures on the output {}: it is in {}, a format the panel is not drawn in",
-                format!("{output:?}"),
-                format!("{format:?}")
-            );
-        }
-        self.undrawn = undrawn;
-    }
-
     /// Places the panel of the window `shared` at `place`: its passes deposited.
     fn place(
         &mut self,
@@ -422,6 +436,7 @@ impl Running {
             }
         };
         let slot = Arc::new(Slot::new());
+        let turn = shared.events.next_turn();
         match contribution(&slot, &sheet, layout, &shared, place.margin) {
             Ok(set) => {
                 if sink.deposit(output, set).is_err() {
@@ -438,6 +453,7 @@ impl Running {
                         buffer: sheet.buffer,
                         layout,
                         place,
+                        turn,
                     }),
                 });
             }
@@ -563,17 +579,24 @@ mod tests {
         assert!(visibility.visible(), "the command decides again");
     }
 
-    /// A window without a panel is said once, and again when its format changes.
+    /// A window without a panel is said once by format, though its output went away for a moment or
+    /// came back to a format said before. Fault seen failing: the windows said forgotten at each look.
     #[test]
     fn a_window_without_a_panel_is_said_once() {
-        let float = (1, TextureFormat::Rgba16Float);
-        let other = (2, TextureFormat::Rgba16Float);
-        let changed = (1, TextureFormat::Rgba32Float);
-        let said = |said: &[_], now: &[_]| newly(said, now).copied().collect::<Vec<_>>();
-        assert_eq!(said(&[], &[float]), [float]);
-        assert_eq!(said(&[float], &[float]), []);
-        assert_eq!(said(&[float], &[float, other]), [other]);
-        assert_eq!(said(&[float], &[changed]), [changed]);
-        assert!(!draws_in(float.1) && !draws_in(changed.1));
+        use t3dd_base::test_support::handle_at;
+        let [one, other] = [1, 2].map(|at| WindowId::from_raw(handle_at(at)));
+        let (float, wide) = (TextureFormat::Rgba16Float, TextureFormat::Rgba32Float);
+        let mut undrawn = Undrawn::default();
+        assert!(undrawn.note(one, float));
+        assert!(!undrawn.note(one, float));
+        assert!(undrawn.note(other, float), "another window");
+        // Its output away: open, and not noted at this look.
+        undrawn.keep(|_| true);
+        assert!(!undrawn.note(one, float), "back");
+        assert!(undrawn.note(one, wide), "another format");
+        assert!(!undrawn.note(one, float), "said before");
+        undrawn.keep(|window| window == other);
+        assert_eq!(undrawn.0, [(other, float)], "nothing kept of one closed");
+        assert!(!draws_in(float) && !draws_in(wide));
     }
 }

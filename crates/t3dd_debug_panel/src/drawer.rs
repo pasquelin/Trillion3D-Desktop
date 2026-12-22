@@ -17,7 +17,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_gpu::{BufferId, GpuDevice, ResourceState};
 use t3dd_platform::WindowId;
-use t3dd_present::OutputShared;
+use t3dd_present::{FollowerTurn, OutputShared};
 use t3dd_tasks::DedicatedContext;
 
 use crate::lines::{Figures, lines_of};
@@ -36,6 +36,9 @@ pub(crate) struct Target {
     /// How its texels lie.
     pub(crate) layout: Layout,
     pub(crate) place: Place,
+    /// The turn of its thread among those that follow its window, taken as the panel was made: the
+    /// thread of a panel hidden before never takes the place of this one.
+    pub(crate) turn: FollowerTurn,
 }
 
 /// How large a panel is and where it lies, in pixels of its window.
@@ -158,8 +161,9 @@ impl Drawer<'_> {
                 due = self.clock.now().saturating_add(pace.refresh);
             } else if !moved && !appears && now >= due {
                 for window in &followed {
-                    let events = &window.target.shared.events;
-                    events.wake_at_next(std::thread::current());
+                    let target = &window.target;
+                    let events = &target.shared.events;
+                    events.wake_at_next(target.turn, std::thread::current());
                 }
                 // Asked first, then looked at once more: an image shown meanwhile is taken here.
                 for window in &mut followed {

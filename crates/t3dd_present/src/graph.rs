@@ -87,6 +87,8 @@ const NO_GUARD_BAND: u32 = 0;
 /// The nodes of `present` around the graph of the image of an output, made again at each form.
 pub(crate) struct PresentHooks {
     shared: Arc<OutputShared>,
+    /// The number of the stage it draws for: a graph opened has a stage of its own.
+    stage: u64,
 }
 
 impl PresentHooks {
@@ -94,6 +96,7 @@ impl PresentHooks {
     pub(crate) fn new(shared: &Arc<OutputShared>) -> Self {
         Self {
             shared: Arc::clone(shared),
+            stage: shared.new_stage(),
         }
     }
 }
@@ -105,6 +108,7 @@ impl OutputHooks for PresentHooks {
             Box::new(RootTask {
                 shared: Arc::clone(&self.shared),
                 drawn: image.content_slot(DRAWN_OUTPUT).is_some(),
+                stage: self.stage,
                 form: image.number(),
                 panics: NodeCatch::new(),
                 consumer_panics: NodeCatch::new(),
@@ -124,6 +128,7 @@ impl OutputHooks for PresentHooks {
             NOTICE_NODE,
             Box::new(NoticeTask {
                 shared: Arc::clone(&self.shared),
+                stage: self.stage,
                 slot: image
                     .content_slot(DRAWN_OUTPUT)
                     .or_else(|| image.content_slot(OUTPUT_IMPORT)),
@@ -182,6 +187,8 @@ struct RootTask {
     shared: Arc<OutputShared>,
     /// Whether a pass of another module fills the output in this form.
     drawn: bool,
+    /// The number of its stage.
+    stage: u64,
     /// The number of its form.
     form: u64,
     /// Its panics (`node_caught`).
@@ -203,6 +210,7 @@ impl RootTask {
         let shared = &self.shared;
         let instant = node_caught(shared, &self.panics, self.form, ROOT_NODE, || {
             input.apply_settings();
+            shared.stage.store(self.stage, Ordering::Relaxed);
             shared.image.store(input.image.0, Ordering::Relaxed);
             shared.note_drawn(self.drawn);
             input.place_image()
@@ -248,6 +256,8 @@ impl ExclusiveTask for RootTask {
 /// The notice « image submitted », pushed to the thread of presentation, which it wakes.
 struct NoticeTask {
     shared: Arc<OutputShared>,
+    /// The number of its stage: a notice that comes after the next stage still says its own.
+    stage: u64,
     /// The image of the form, which says whether the output of the window holds its content.
     image: Arc<OutputImage>,
     /// The output of the window in that form; `None` when no pass of it names the output.
@@ -286,6 +296,7 @@ impl NoticeTask {
         let image = shared.image.load(Ordering::Relaxed);
         shared.events.note_submitted(image);
         let notice = ImageSubmitted {
+            stage: self.stage,
             image: FrameIndex(image),
             shown,
         };

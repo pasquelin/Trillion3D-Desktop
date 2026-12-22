@@ -708,9 +708,11 @@ Précision du 2026-12-22, pour le panneau de mesures ([004](004-mires-les-famill
   perdue avant elle. La boucle ne demande rien tant qu'une image
   est dehors : une image lente ne passe donc jamais pour un repos. Une fenêtre cachée compte comme un repos.
 - **PM.4** Le suiveur peut dormir (`wake_at_next`). Le fil de présentation le réveille à l'image suivante remise ou affichée, jamais un nœud de
-  l'image.
+  l'image. Chaque suiveur a un tour (`next_turn`), pris par celui qui le remplace, pas par son fil. Un suiveur ne prend jamais la place
+  d'un tour plus récent : un fil arrêté, repris tard par le système, ne prive pas le nouveau de son réveil.
 - **PM.5** `OutputShared::screen_period` et `OutputShared::ask_image` sont publics : la cadence de l'écran, absente quand aucun
   écran ne la dit ; une image demandée quand
   ce qui remplit la sortie change.
-- **PM.6** `OutputCounters::was_presented` dit si une image, par son numéro, est présentée : jamais vrai pour une image perdue. La
-  sortie garde les 32 derniers numéros. Celui qui écrit un tampon par ses images sait ainsi laquelle est réellement partie.
+- **PM.6** `OutputShared::was_presented` dit si une image de l'étage qui dessine, par son numéro, est présentée : jamais vrai pour une
+  image perdue. Chaque étage recommence ses numéros. La notice et les numéros gardés portent donc aussi le numéro de l'étage : une image
+  d'un étage fermé ne compte pas pour le suivant, même si sa notice arrive tard. La sortie garde les 32 derniers numéros. Celui qui écrit un tampon par ses images sait ainsi laquelle est réellement partie.

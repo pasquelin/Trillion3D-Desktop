@@ -59,6 +59,18 @@ pub enum ImageEvent {
     },
 }
 
+/// The turn of a follower of an output, given in the order they were wanted: one never takes the place
+/// of a later one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct FollowerTurn(u64);
+
+/// A follower that may sleep.
+#[derive(Debug)]
+struct Sleeper {
+    turn: FollowerTurn,
+    thread: Thread,
+}
+
 /// The notes of one output, and who follows them.
 #[derive(Debug, Default)]
 pub struct ImageEvents {
@@ -74,15 +86,23 @@ pub struct ImageEvents {
     /// taken by the notice of the first that leaves. An image lost before its notice ends no rest.
     after_rest: AtomicBool,
     asleep: AtomicBool,
-    /// The thread of the last follower that slept, swapped without a lock: read by the thread of
+    /// The turns given.
+    turns: AtomicU64,
+    /// The follower of the last turn that slept, swapped without a lock: read by the thread of
     /// presentation as it wakes it.
-    follower: ArcSwapOption<Thread>,
+    follower: ArcSwapOption<Sleeper>,
     /// Whether the thread of presentation gave an instant, for the tests.
     #[cfg(test)]
     given: AtomicBool,
 }
 
 impl ImageEvents {
+    /// The turn of a new follower: after all those given before. Taken by who replaces a follower by
+    /// another, not by their threads: one that ends may be the last to run.
+    pub fn next_turn(&self) -> FollowerTurn {
+        FollowerTurn(self.turns.fetch_add(1, Ordering::Relaxed))
+    }
+
     /// Starts to note the images, for one follower at a time: what the surface kept from before is not
     /// told. A new follower may come before the one it replaces left.
     pub fn follow(&self) {
@@ -112,17 +132,22 @@ impl ImageEvents {
         self.missed.swap(false, Ordering::Relaxed)
     }
 
-    /// Asks `thread` woken at the next image handed over or shown. Look for notes once more before
-    /// the sleep: one written meanwhile wakes nobody.
-    pub fn wake_at_next(&self, thread: Thread) {
-        // Swapped only for another thread: its memory is of its follower, never of an image.
-        if self
-            .follower
-            .load()
-            .as_ref()
-            .is_none_or(|held| held.id() != thread.id())
-        {
-            self.follower.store(Some(Arc::new(thread)));
+    /// Asks `thread`, the follower of `turn`, woken at the next image handed over or shown; nothing once
+    /// a follower of a later turn asked: this one is being stopped, and who stops it wakes it. Look for
+    /// notes once more before the sleep: one written meanwhile wakes nobody.
+    pub fn wake_at_next(&self, turn: FollowerTurn, thread: Thread) {
+        // Swapped only for another turn. The memory comes and goes on the threads of the followers; the
+        // thread of presentation may give back that of a follower replaced as it woke it, once.
+        let held = self.follower.load().as_ref().map(|held| held.turn);
+        if held != Some(turn) {
+            let sleeper = Arc::new(Sleeper { turn, thread });
+            let before = self.follower.rcu(|held| {
+                let later = held.as_ref().filter(|held| held.turn > turn);
+                Some(Arc::clone(later.unwrap_or(&sleeper)))
+            });
+            if before.is_some_and(|before| before.turn > turn) {
+                return;
+            }
         }
         self.asleep.store(true, Ordering::SeqCst);
         // With that of `wake`: either the look for notes that follows sees the note, or the thread
@@ -195,9 +220,9 @@ impl ImageEvents {
         fence(Ordering::SeqCst);
         if self.asleep.load(Ordering::SeqCst)
             && self.asleep.swap(false, Ordering::SeqCst)
-            && let Some(thread) = self.follower.load().as_ref()
+            && let Some(follower) = self.follower.load().as_ref()
         {
-            thread.unpark();
+            follower.thread.unpark();
         }
     }
 
@@ -298,7 +323,7 @@ mod tests {
         assert_eq!(taken(&events), [], "from before the follow");
         events.note_shown(&times[..2]);
         events.note_shown(&times);
-        events.wake_at_next(std::thread::current());
+        events.wake_at_next(events.next_turn(), std::thread::current());
         events.note_shown(&times);
         assert!(events.asleep.load(Ordering::SeqCst), "nothing new");
         let at = |image, at| ImageEvent::Shown {
@@ -322,10 +347,11 @@ mod tests {
         let took = AtomicU64::new(0);
         let overslept = std::thread::scope(|scope| {
             let follower = scope.spawn(|| {
+                let turn = events.next_turn();
                 let mut taken = 0;
                 while taken < NOTED {
                     if events.next().is_none() {
-                        events.wake_at_next(std::thread::current());
+                        events.wake_at_next(turn, std::thread::current());
                         if events.next().is_none() {
                             let start = std::time::Instant::now();
                             std::thread::park_timeout(TEST_INNER_WAIT_LIMIT);
@@ -353,6 +379,24 @@ mod tests {
                 .unwrap_or_else(|_| panic!("the follower ends"))
         });
         assert!(!overslept, "a wake lost");
+    }
+
+    /// A follower being stopped, held up by the system until the one that replaces it sleeps, does not
+    /// take its place: the image after wakes the new one. Fault seen failing: the turns not compared.
+    #[test]
+    fn a_follower_replaced_never_takes_the_place_again() {
+        let events = ImageEvents::default();
+        let ended = std::thread::spawn(|| ());
+        let old_thread = ended.thread().clone();
+        ended.join().unwrap_or_else(|_| panic!("a thread"));
+        let (old, new) = (events.next_turn(), events.next_turn());
+        let held = || events.follower.load().as_ref().map(|held| held.thread.id());
+        events.wake_at_next(old, old_thread.clone());
+        assert_eq!(held(), Some(old_thread.id()));
+        events.wake_at_next(new, std::thread::current());
+        assert_eq!(held(), Some(std::thread::current().id()), "replaced");
+        events.wake_at_next(old, old_thread);
+        assert_eq!(held(), Some(std::thread::current().id()), "too late");
     }
 
     /// The image after a refusal says so, the next one not.

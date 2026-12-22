@@ -209,14 +209,17 @@ mod tests {
         shared.apply_final(&none);
         assert_eq!(shared.tone_curve(), ToneCurve::None);
         assert!(
-            !shared.image_asked(),
+            !shared.take_image_asked_for_tests(),
             "a copied output does not read the curve"
         );
         shared.note_drawn(true);
         shared.apply_final(&none);
-        assert!(!shared.image_asked(), "nothing changed, nothing asked");
+        assert!(
+            !shared.take_image_asked_for_tests(),
+            "nothing changed, nothing asked"
+        );
         shared.apply_final(&PresentFinalSettings::default());
-        assert!(shared.image_asked());
+        assert!(shared.take_image_asked_for_tests());
         assert_eq!(shared.tone_curve(), ToneCurve::Neutral);
     }
 

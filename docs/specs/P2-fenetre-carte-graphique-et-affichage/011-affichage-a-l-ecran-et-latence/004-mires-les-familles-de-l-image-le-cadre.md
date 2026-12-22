@@ -154,9 +154,10 @@ moins. Il ne va pas dans `present`, qu'un jeu livré garde. Marque par défaut `
 « test » ou « production ». `examples/p2-fenetre` et `examples/p3-premiere-scene` le prennent avec l'option `t3dd-development`.
 `examples/p2-image-d-essai` ne le prend pas : cet exemple n'emploie pas le module `present`, il présente par son propre fil.
 
-**Ce qu'il montre**, en haut à gauche de chaque fenêtre, lettres claires sur fond sombre opaque. Aujourd'hui, le panneau se
-dessine seulement sur une sortie en `Bgra8Unorm` ou `Rgba8Unorm`. Une sortie d'un autre format, comme celle à grande plage de
-lumière, n'a pas encore de panneau : le module le dit une fois dans son canal du journal, avec le format. Les lignes :
+**Ce qu'il montre**, en haut à gauche de chaque fenêtre, lettres claires sur fond sombre opaque. Le panneau se
+dessine seulement sur une sortie en `Bgra8Unorm` ou `Rgba8Unorm`. Une sortie d'un autre format n'a pas de
+panneau : le module le dit une fois par fenêtre et par format, dans son canal du journal. Aucune sortie à grande plage de lumière n'existe
+encore ; la première aura besoin d'un panneau dans son format (issue #219). Les lignes :
 
 | Ligne | Sens | Source |
 |-------|------|--------|

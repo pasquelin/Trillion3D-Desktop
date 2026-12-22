@@ -57,7 +57,9 @@ pub struct DrawnOutput {
 /// The notice « image submitted », pushed by the last node of an image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ImageSubmitted {
-    /// The image.
+    /// The stage of the image, by its number (`OutputShared::stage`).
+    pub stage: u64,
+    /// The image, by its number in that stage.
     pub image: FrameIndex,
     /// The output it was drawn into, when a pass drew into it: without one, nothing is presented;
     /// nor when the output was made again since, the one there now having received nothing.
@@ -113,6 +115,10 @@ pub struct OutputShared {
     notices: BoundedQueue<ImageSubmitted>,
     /// The image the current run draws: written by the head of its graph, read by its notice.
     pub(crate) image: AtomicU64,
+    /// The stage of that image, by its number: written with it. 0 before the first.
+    pub(crate) stage: AtomicU64,
+    /// The stages made so far.
+    stages: AtomicU64,
     /// The form of the graph the current run draws, by its number: written first by the head of
     /// its graph, before anything of it may fail; `NO_FORM` before the first run.
     pub(crate) drawing: AtomicU64,
@@ -290,6 +296,8 @@ impl OutputShared {
                 core::num::NonZeroUsize::new(NOTICES).unwrap_or(core::num::NonZeroUsize::MIN),
             ),
             image: AtomicU64::new(0),
+            stage: AtomicU64::new(0),
+            stages: AtomicU64::new(0),
             drawing: AtomicU64::new(NO_FORM),
             panicked: AtomicU64::new(NO_FORM),
             output: TextureCell::new(FirstEntry::WithoutContent),
@@ -567,10 +575,17 @@ impl OutputShared {
         self.shown_new.store(true, Ordering::Release);
     }
 
-    /// Whether an image is asked, for the tests.
-    #[cfg(test)]
-    pub(crate) fn image_asked(&self) -> bool {
-        self.shown_new.load(Ordering::Acquire)
+    /// The number of a stage made now, from 1: the numbers of its images start again.
+    pub(crate) fn new_stage(&self) -> u64 {
+        self.stages.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Whether the image `image` of the stage that draws now was presented: never one lost, nor one of
+    /// a stage before under the same number. For a pass of the image, which writes a buffer by its
+    /// images and must know that one of them left.
+    pub fn was_presented(&self, image: u64) -> bool {
+        self.counters
+            .was_presented(self.stage.load(Ordering::Relaxed), image)
     }
 
     /// Takes whether an image is asked, as the stage does, for the tests of who asks it.

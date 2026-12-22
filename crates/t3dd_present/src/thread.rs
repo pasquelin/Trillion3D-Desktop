@@ -1056,7 +1056,7 @@ pub(crate) fn present_one(
         counters,
     );
     if presented.is_some() {
-        counters.note_presented(notice.image.0);
+        counters.note_presented(notice.stage, notice.image.0);
     }
     presented
 }
@@ -1103,7 +1103,6 @@ pub fn present_output(
             None,
         ) {
             Ok(ticket) => {
-                OutputCounters::count(&counters.presented);
                 return Some(ticket.point.value);
             }
             Err(error) if error.code() == t3dd_gpu::codes::SURFACE_IMAGE_STALE => {

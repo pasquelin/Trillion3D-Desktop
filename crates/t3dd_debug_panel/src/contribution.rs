@@ -46,6 +46,12 @@ const WINDOW_IMPORT: NameKey = key("debug_panel_window");
 /// the graph follows.
 const COPY_STAMP: Stamp = Stamp(0);
 
+/// Looks whether an image of the window `shared` that sent a picture of `slot` left. A slot is of one
+/// graph, thus of one stage: the numbers of its images never start again.
+fn settle(slot: &Slot, shared: &OutputShared) {
+    slot.settle(|image| shared.was_presented(image));
+}
+
 /// The pass that sends a picture just drawn into its buffer.
 struct PanelSend {
     slot: Arc<Slot>,
@@ -57,9 +63,9 @@ struct PanelSend {
 
 impl PassRecord for PanelSend {
     fn due(&self, image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
-        let counters = &self.shared.counters;
-        self.slot.settle(|image| counters.was_presented(image));
-        let due = self.slot.unsent(OutputCounters::read(&counters.presented));
+        settle(&self.slot, &self.shared);
+        let presented = OutputCounters::read(&self.shared.counters.presented);
+        let due = self.slot.unsent(presented);
         if due {
             self.slot.note_written(image.image());
         }
@@ -154,8 +160,7 @@ impl PassRecord for PanelCopy {
 
     fn due(&self, image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
         // Read here too: the pass that sends may be switched off.
-        let counters = &self.shared.counters;
-        self.slot.settle(|image| counters.was_presented(image));
+        settle(&self.slot, &self.shared);
         self.slot.written_for(image.image())
             && current
                 .get(self.window.0)
@@ -434,8 +439,8 @@ pub(crate) mod tests {
 
         /// The image `image` leaves its window.
         fn leave(&self, image: u64) {
-            OutputCounters::count(&self.shared.counters.presented);
-            self.shared.counters.note_presented(image);
+            // Played by hand, an image is of no stage.
+            self.shared.counters.note_presented(0, image);
         }
 
         /// The panel as its thread draws it.
@@ -446,6 +451,7 @@ pub(crate) mod tests {
                 buffer: self.buffer,
                 layout: self.layout,
                 place: Place { dot: 1, margin: 2 },
+                turn: self.shared.events.next_turn(),
             })
         }
 

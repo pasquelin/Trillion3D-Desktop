@@ -816,6 +816,7 @@ fn resized_by_the_system(entry: &WindowEntry, window: WindowId, size_px: [u32; c
 fn image_submitted(shared: &OutputShared, image: u64) -> ImageSubmitted {
     let (output, _) = shared.output().unwrap_or_else(|| panic!("an output"));
     ImageSubmitted {
+        stage: shared.stage.load(Ordering::Relaxed),
         image: FrameIndex(image),
         shown: Some(DrawnOutput {
             texture: output,
@@ -877,12 +878,12 @@ fn an_image_presented_is_known_and_told_one_lost_is_not() {
             .any(|event| matches!(event, crate::ImageEvent::Presented { image, .. } if image == of))
     };
     shared.events.follow();
-    assert!(!shared.counters.was_presented(SHOWN));
+    assert!(!shared.was_presented(SHOWN));
     shared.push_notice_for_tests(image_submitted(shared, SHOWN));
     shared.wake();
     assert!(rig.until(|| shared.in_flight.waiting() == 0), "it went");
     assert_eq!(presented_and_lost(&shared.counters), (1, 0));
-    assert!(shared.counters.was_presented(SHOWN), "known");
+    assert!(shared.was_presented(SHOWN), "known");
     assert!(told(SHOWN), "told");
     // Drawn into an output that is not there any more.
     let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
@@ -902,8 +903,8 @@ fn an_image_presented_is_known_and_told_one_lost_is_not() {
         ),
         "the image lost"
     );
-    assert!(!shared.counters.was_presented(LOST));
-    assert!(shared.counters.was_presented(SHOWN), "the one before stays");
+    assert!(!shared.was_presented(LOST));
+    assert!(shared.was_presented(SHOWN), "the one before stays");
     assert!(!told(LOST));
     // The surface reads the instant of an image as it acquires one after it.
     let mut next = LOST;
@@ -1948,6 +1949,7 @@ fn the_images_in_flight_are_taken_while_the_output_runs() {
     let (entry, shared) = rig.output();
     let (_, mut stage) = rig.stage(&entry, &shared);
     shared.push_notice_for_tests(ImageSubmitted {
+        stage: shared.stage.load(Ordering::Relaxed),
         image: FrameIndex(1),
         shown: None,
     });
