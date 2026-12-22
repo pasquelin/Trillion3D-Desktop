@@ -9,7 +9,7 @@ fail-fast = false
 # Half a minute is far beyond a test of a unit, and within a test that builds or starts a program.
 # After twenty periods, ten minutes, on every system, it is stopped and fails under its name: a
 # test that waits for ever would else hold the run until the limit of its machine, which says
-# nothing of any test. Twice the longest a test took under Windows.
+# nothing of any test. The longest test, one that builds a host under Windows, stays far below.
 slow-timeout = { period = "30s", terminate-after = 20 }
 # The tests listed again at the end: those that failed, and the slow ones.
 final-status-level = "slow"
