@@ -176,10 +176,7 @@ impl ImagePlacing {
             }
         }
         let (newest, real) = self.newest?;
-        let instant = match real {
-            Some(real) => self.cadence.instant(at, real, newest, starved),
-            None => self.cadence.newest_shown(at, newest),
-        };
+        let instant = self.cadence.instant(at, real, newest, starved);
         if instant.tau > newest.end && !self.raised {
             self.raised = true;
             self.raise_due = true;
