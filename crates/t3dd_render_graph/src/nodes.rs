@@ -931,6 +931,7 @@ impl OutputImage {
                 let shader = recorder.upload_span(&range)?;
                 Ok((range, shader, recorder.finish()?))
             });
+            let leaves = taken.is_ok();
             match taken {
                 Ok((range, shader, tape)) => {
                     self.block_base.store(range.offset, Ordering::Release);
@@ -938,11 +939,16 @@ impl OutputImage {
                     self.block_start.store(shader.offset, Ordering::Release);
                     state.head = Some(tape);
                 }
-                Err(_) => return unclaim(),
+                // Nothing of the image leaves: its region is given back with its claim, and the
+                // ring grows for the blocks it refused.
+                Err(_) => device.abandon_upload_region(region),
             }
-            // The region this image seals opens again at the point of service.
+            // The region this image seals, or just gave back, opens again at the point of service.
             if let Some(service) = self.service.get() {
                 service.request();
+            }
+            if !leaves {
+                return unclaim();
             }
         }
         drop(device);
@@ -1024,6 +1030,7 @@ impl OutputImage {
         self.unit_count.store(count, Ordering::Release);
         if self.tapes.begin(count).is_err() || self.patches.begin(self.patches.capacity()).is_err()
         {
+            self.give_region_back();
             return self.lose(ImageLoss::Interrupted);
         }
         let counts = plan.counts();
@@ -1255,10 +1262,25 @@ impl OutputImage {
             let outcome = self.gather_with(state);
             if outcome == ExclusiveOutcome::Continue {
                 self.note_times(state, watch.elapsed().0);
+            } else {
+                self.give_region_back();
             }
             outcome
         })
         .unwrap_or_else(|| self.lose(ImageLoss::Interrupted))
+    }
+
+    /// Gives back the region of the upload ring of an image lost once its cases were claimed, before
+    /// anything of it was submitted: kept, a loss at each image would hold every region, and the ring
+    /// would never grow for the upload a pass was refused. Asks the point of service, which opens it
+    /// again.
+    fn give_region_back(&self) {
+        if let Some(device) = self.access.enter() {
+            device.abandon_upload_region(self.region.load(Ordering::Acquire));
+        }
+        if let Some(service) = self.service.get() {
+            service.request();
+        }
     }
 
     /// Why an image is lost once a pass on which it depends failed: the device that ends; its

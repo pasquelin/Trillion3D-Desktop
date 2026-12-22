@@ -101,8 +101,10 @@ An image block is a small block of data of one image, the camera for one, declar
 
 A pass that reads a block is recorded at each image: its tape is not kept. When no shader can read the
 upload ring yet, just after the opening of the device, the image is lost, and the next one goes. When
-the card refuses the block of one pass, `ctx.image_block` gives nothing, and the pass is skipped with its
-group and counted, whatever its code gives back.
+the blocks of an image are larger than a region of the ring, the images are lost until the ring grew,
+which takes a few service points; so it is when a pass gives back the refusal of an upload too large.
+When the card refuses the block of one pass, `ctx.image_block` gives nothing, and the pass is skipped
+with its group and counted, whatever its code gives back.
 
 ### The nodes of the owner of an output
 

@@ -140,13 +140,13 @@ Les règles communes à tous les rôles sont dans `AGENTS.md` : on ne les répè
 **Si le design est muet, faux ou incomplet.** Le texte est muet sur un détail : écris la précision dans son texte, sur ta branche ; la conformité la relit. Le texte est faux, ou une promesse ne tient pas : arrête-toi, décris l'écart, rends la main. Une promesse ne se retire pas sans le mainteneur.
 
 **Avant de rendre.**
-- [ ] `tools/check.sh` passe dans ton arbre (cargo-deny : `tools/check.sh --cargo-deny-install`) ;
+- [ ] `tools/check.sh --lot` passe dans ton arbre (cargo-deny : `tools/check.sh --cargo-deny-install`) ;
 - [ ] travail committé sur la branche du lot, seulement ses fichiers ;
 - [ ] chaque système chaud a son test d'allocation ; chaque action a sa commande, le test de parité passe ;
 - [ ] aucun nom de l'app de référence ; aucune valeur en dur (les constantes admises sont nommées et commentées) ;
 - [ ] aucun `unsafe` hors crate-frontière, aucun `#[allow]`, aucun `todo!`, aucun code mort.
 
-**Après la livraison** (DEC-078). Tu ne fais pas la relecture complète. Ses corrections arrivent dans ton arbre, sans commit, avec leur raison. Relis chacune ; retire celle qui casse le design ou le brief, et dis pourquoi. Repasse `tools/check.sh`, committe sur ta branche. La conformité relit ensuite.
+**Après la livraison** (DEC-078). Tu ne fais pas la relecture complète. Ses corrections arrivent dans ton arbre, sans commit, avec leur raison. Relis chacune ; retire celle qui casse le design ou le brief, et dis pourquoi. Repasse `tools/check.sh --lot`, committe sur ta branche. La conformité relit ensuite.
 
 **Rendre.** Branche et commits, fichiers créés ou modifiés, tests et résultat, reste à faire, écarts au design relevés sans application, mise à jour à porter dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`. Tu ne mesures pas la performance.
 
