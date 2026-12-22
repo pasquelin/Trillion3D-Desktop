@@ -117,6 +117,37 @@ command:
 
 The reference takes the slice in its own upload ring the same way, with the same refusals.
 
+## Samplers
+
+A sampler says how a shader reads a texture between its texels and past its edges.
+`GpuDevice::create_sampler` makes one from a `SamplerDesc` and gives its owner a `SamplerId`.
+`SamplerId::index()` is the number a shader reads the sampler by. Push that number, with the index
+of the view of the texture:
+
+```rust
+let sampler = device.create_sampler(&SamplerDesc {
+    magnify: SamplerFilter::Linear,
+    minify: SamplerFilter::Linear,
+    ..SamplerDesc::default()
+})?;
+let words = [view.index().0, sampler.index().0];
+// Later, once nothing records it any more.
+device.destroy(DeviceObject::Sampler(sampler))?;
+```
+
+| Field | Values | Default |
+|-------|--------|---------|
+| `magnify`, `minify`, `between_levels` | `Nearest`, `Linear` | `Nearest` |
+| `address_u`, `address_v`, `address_w` | `Clamp`, `Repeat`, `Mirror` | `Clamp` |
+
+- Make a sampler outside an image, once, and keep it. The making allocates.
+- Two equal descriptions make two samplers. Each has its own index and its own life.
+- `destroy` may be called while the card still reads the sampler. Its index stays taken until the
+  card is past every batch that may read it.
+- A sampler made past `gpu.table.sampler_slots` is refused with `gpu.table_full`. The table never
+  grows while the device is open. By default, it has as many places as the device allows.
+- A shader that reads an index no sampler holds reads the neutral sampler: nearest, clamped.
+
 ## The indirect draw of one draw
 
 `PassRecorder::draw_one_indirect(args)` draws once with four words that the graphics card reads
@@ -199,6 +230,7 @@ realization says `skipped:`.
 | Setting | What it does |
 |---------|--------------|
 | `gpu.objects.max_pipelines` | the pipelines a device holds at once; read when the device opens |
+| `gpu.table.sampler_slots` | the samplers a device holds at once; read when the device opens |
 | `gpu.validate.declared_accesses` | the check of the declared accesses; takes effect at the reload of the module |
 | `gpu.validate.declared_per_pass` | the accesses per pass that size the declared entry of a list: `gpu.tape.tapes_per_image` times this is the place its passes share, and the room of each batch; only a pass past the whole place is skipped, each command counted `gpu.table_full` |
 
@@ -211,6 +243,8 @@ generated from the registry: see [Settings](../settings/settings.md).
 - `crates/t3dd_gpu_metal/src/encode_draw.rs`: the encoding of the passes of drawing and of
   compute.
 - `crates/t3dd_gpu/src/tape/recorder.rs`: `draw_one_indirect` and `push_data`.
+- `crates/t3dd_gpu_words/src/sampler.rs`: `SamplerDesc`; `crates/t3dd_metal_bridge/src/sampler.rs`:
+  the samplers of Metal.
 - `crates/t3dd_gpu/src/conformance/indirect.rs`: the conformance case
   `one_indirect_draw_reads_its_arguments`.
 - `crates/t3dd_gpu/src/conformance/sealed.rs`: the reading of the sealed test shaders and the
