@@ -1994,9 +1994,12 @@ impl Registry {
         }
     }
 
-    /// Answers `envelope` with `gone`: the track it was sent to is no more.
+    /// Answers `envelope` with `gone`: the track it was sent to is no more. The end of a job that
+    /// failed keeps its own error.
     pub(crate) fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
-        self.fail_and_finish(&mut envelope, gone.clone());
+        let own = envelope.error.take();
+        let own = own.filter(|_| envelope.kind == CallKind::JobEnd);
+        self.fail_and_finish(&mut envelope, own.unwrap_or_else(|| gone.clone()));
         self.send_out(envelope);
     }
 

@@ -458,9 +458,9 @@ impl LocalEngine {
 
     /// The stop, once, its waits within one due taken as it begins: no application of `task.*` is
     /// posted any more and the one in flight is awaited; the files of the player written and the
-    /// jobs of the commands ended (`serve_the_stop`); the modules stopped, in the reverse order of the sort, in the main world at
-    /// home; the conductor closed, every lot taken back; the host of the modules let go; then
-    /// the end common to every host.
+    /// jobs of the commands ended (`serve_the_stop`); the modules stopped, in the reverse order of
+    /// the sort, in the main world at home; the conductor closed, every lot taken back; the host
+    /// of the modules let go; then the end common to every host.
     fn stop_in_order(&mut self) -> (StopReport, Option<ConductorStatus>) {
         let mut report = StopReport::default();
         // From now on a stop signal asks nothing more: it is a signal during a stop, which may
@@ -633,6 +633,10 @@ impl ConductorAtTheStop<'_> {
 }
 
 impl LotsAtTheStop for ConductorAtTheStop<'_> {
+    fn lift_the_energy_pause(&self) {
+        self.scheduler.lift_energy_pause_for_the_stop();
+    }
+
     fn user_saves(&mut self) -> &[UserSave] {
         self.conductor
             .main_service_load()
@@ -652,6 +656,10 @@ impl LotsAtTheStop for ConductorAtTheStop<'_> {
         self.serve(deadline, false, &mut |_service| {
             commands.cancel_jobs_for_the_stop() == 0
         });
+        let load = self.conductor.main_service_load();
+        if let Some(service) = load.and_then(|load| load.settings.as_deref_mut()) {
+            service.try_user_saves_again();
+        }
     }
 }
 
@@ -930,6 +938,23 @@ mod tests {
             change_the_user_file(&mut engine);
             assert_eq!(files_at_the_stop(engine), (1, 0), "{workers}");
         }
+    }
+
+    /// A machine that saves its energy pauses the background jobs, the write of a file of the
+    /// player among them: the stop of a host with a conductor writes the file all the same. Fault
+    /// posed: the pause not lifted → the stop waits its whole due and the file is left.
+    #[test]
+    fn the_stop_writes_the_file_of_the_player_while_the_machine_saves_energy() {
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-files-saving-energy");
+        let mut engine = trial_engine(&folder, &["--set=setting.user_save_delay_ms=60000"]);
+        let Some(running) = engine.running.as_ref() else {
+            panic!("the engine runs");
+        };
+        let saving = crate::service_only::test_host::saving();
+        running.scheduler.set_energy_state(&saving);
+        change_the_user_file(&mut engine);
+        assert_eq!(files_at_the_stop(engine), (1, 0));
     }
 
     /// A value of the player still to be applied when a host with a conductor stops, no file

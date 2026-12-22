@@ -56,11 +56,20 @@ pub(crate) fn host_of(program: ProgramCommands, more: &[&str]) -> TestHost {
 
 /// `host`, its project holding `settings`: the path of each file in the project, and its text.
 pub(crate) fn host_on_project(settings: &[(&str, &str)], more: &[&str]) -> TestHost {
+    host_of_project(ProgramCommands::NONE, settings, more)
+}
+
+/// `host_on_project`, whose program adds `program`.
+pub(crate) fn host_of_project(
+    program: ProgramCommands,
+    settings: &[(&str, &str)],
+    more: &[&str],
+) -> TestHost {
     let files = MemoryStorage::new();
     for (path, text) in settings {
         put_text(&files, &project_path(path), text);
     }
-    host_started(ProgramCommands::NONE, files, more)
+    host_started(program, files, more)
 }
 
 /// A host on `files`, whose program adds `program`.
@@ -91,6 +100,14 @@ fn host_started(program: ProgramCommands, files: MemoryStorage, more: &[&str]) -
             _alone: alone,
         },
         Err(error) => panic!("the host starts: {}", crate::error_text(&error)),
+    }
+}
+
+/// The state of energy of a machine in its low power mode.
+pub(crate) fn saving() -> t3dd_topology::EnergyState {
+    t3dd_topology::EnergyState {
+        low_power: Some(true),
+        ..t3dd_topology::EnergyState::unread("a test")
     }
 }
 

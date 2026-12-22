@@ -4438,6 +4438,41 @@ fn every_end_waiting_room_is_woken_the_queue_full() -> Outcome {
     Ok(())
 }
 
+/// The end of a job that waits in the queue of its track, which no boundary plays any more at the
+/// stop, is told cancelled; a job that had failed is told failed, with its own error, the closing
+/// of its track included. Faults posed: the tables closed first → a job done is told failed, its
+/// track closed; the error of the closing in place of its own → the cause is lost.
+#[test]
+fn the_end_left_in_the_queue_of_a_track_says_what_it_was() -> Outcome {
+    for (failed, closed, state, code) in [
+        (false, false, JobState::Cancelled, codes::CANCELLED),
+        (true, false, JobState::Failed, codes::INTERNAL),
+        (true, true, JobState::Failed, codes::INTERNAL),
+    ] {
+        let (registry, runner) = ends_registry()?;
+        let _main = Track::open(&registry, TrackId::MAIN)?;
+        let mut source = interface();
+        let job = start_job(&registry, &mut source, "gi.track.run")?;
+        while runner.run_once(&registry) > 0 {}
+        let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
+        if failed {
+            let mut end = inbound.inbound.pop().ok_or("the end of the job")?;
+            end.fail(crate::gate::internal());
+            assert!(inbound.inbound.push(end).is_ok());
+        }
+        if closed {
+            assert!(registry.close_track(TrackId::MAIN));
+        }
+        let _left = registry.end_jobs_left();
+        assert_eq!(registry.job_info(job).map(|info| info.state), Some(state));
+        let told = core::iter::from_fn(|| registry.take_outbound())
+            .find(|envelope| envelope.job == Some(job))
+            .ok_or("the end of the job is answered")?;
+        assert_eq!(told.error_code(), Some(code), "{told:?}");
+    }
+    Ok(())
+}
+
 /// The table of a track closed by itself, its boundary never played again (the stop of the host),
 /// wakes the end that waits for room in its queue. Fault posed: no wake → the job sleeps, and the
 /// stop waits for it until its due.

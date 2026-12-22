@@ -2261,6 +2261,13 @@ impl Scheduler {
         crate::job::set_energy_state(&self.shared, state);
     }
 
+    /// The host stops: the jobs of priority `Background` paused for the energy go on, and none
+    /// pauses for it any more, so that the stop never waits for a job that would not run — the
+    /// write of a file of the player is one.
+    pub fn lift_energy_pause_for_the_stop(&self) {
+        crate::job::lift_pause_for_the_stop(&self.shared);
+    }
+
     /// Opens a lane (§3.14): off the frame, it allocates the queue of the lane.
     ///
     /// # Errors

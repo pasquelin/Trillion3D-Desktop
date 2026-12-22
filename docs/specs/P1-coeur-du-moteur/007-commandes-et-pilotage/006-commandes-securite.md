@@ -73,6 +73,7 @@ Index : [commandes.md](001-commandes-sommaire-et-validation.md)
   - `http.disable` et la fin de l'outil retirent les fichiers, lèvent la marque et réveillent la boucle. `http.disable` n'attend jamais le fil du serveur : appelée par le serveur lui-même, elle finit.
   - Le fil du serveur n'accepte plus rien. Il coupe tout de suite chaque connexion dont la requête n'est pas arrivée entière.
   - Une requête lue entière reçoit sa réponse. Le fil attend ces réponses `command.stop_wait_max_ms` au plus, toutes ensemble, puis coupe ce qui reste. Un client muet, lent, ou qui ne lit jamais sa réponse ne retient donc jamais l'arrêt plus longtemps.
+  - Sur une même connexion, le serveur ne commence la requête suivante qu'une fois la réponse d'avant écrite. Une deuxième requête incomplète ne coupe donc jamais la première réponse.
   - La fin du processus attend le fil, dans la même borne et dans celle de `cli.call_timeout_ms`. Sinon elle couperait la réponse de `engine.stop`.
   - À la fermeture de la porte, une réponse déjà arrivée dans la file d'une source va à l'appel qui l'attend. Seul un appel sans réponse reçoit `link.interrupted`.
   - La porte ferme d'abord les sources libres. Un appel lent ne retient que sa source, jamais la fin des autres appels. La fermeture n'attend aucun appel : l'appel lent ferme sa source en finissant.

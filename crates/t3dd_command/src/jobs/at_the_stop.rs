@@ -82,8 +82,8 @@ impl Registry {
 
     /// Tells cancelled, once each, every job not over: the scheduler stopped, no step runs any
     /// more and no lot comes. A job whose last step had begun ends as it began, unless it finished
-    /// and its end was still to be applied. Every checkpoint is kept, to resume; an operation of storage a job
-    /// waits on is left to the storage. Gives how many it ended.
+    /// and its end was still to be applied. Every checkpoint is kept, to resume; an
+    /// operation of storage a job waits on is left to the storage. Gives how many it ended.
     pub fn end_jobs_left(&self) -> usize {
         let before = self.jobs_going_on();
         if before == 0 {
@@ -105,6 +105,10 @@ impl Registry {
             &self.global_queue,
         ] {
             self.cancel_ends_of(queue);
+        }
+        // Before their tables close, which would tell these ends failed, their track closed.
+        for inbound in self.tracks.iter() {
+            self.cancel_ends_of(&inbound.inbound);
         }
         self.close_tracks(|_every| true);
         // What the queues above do not hold: a job whose `pending` never found room, held with it.
@@ -160,11 +164,12 @@ impl Registry {
                 break;
             };
             if envelope.kind == CallKind::JobEnd {
-                let error = envelope.error.clone().unwrap_or_else(cancelled);
-                self.answer_gone(envelope, &error);
-            } else {
-                // Its place was just freed.
-                let _kept = queue.push(envelope);
+                self.answer_gone(envelope, &cancelled());
+            } else if let Err(envelope) = queue.push(envelope)
+                && envelope.kind != CallKind::SourceEnded
+            {
+                // Its place, just freed, taken by a call that came meanwhile: answered, never lost.
+                self.answer_gone(envelope, &cancelled());
             }
         }
     }

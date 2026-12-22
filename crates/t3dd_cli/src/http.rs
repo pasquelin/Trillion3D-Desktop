@@ -394,18 +394,11 @@ struct Served {
     port: u16,
 }
 
-/// `work` until it ends, `None` when the server is woken first (its stop, or a connection that
-/// ended) or is stopped already.
-async fn work_or_woken<T>(
-    shared: &Shared,
+/// `work` until it ends, `None` when `woken` ends first; `work` is looked at first.
+async fn until_woken<T>(
     mut work: Pin<&mut impl Future<Output = T>>,
+    mut woken: Pin<&mut impl Future<Output = ()>>,
 ) -> Option<T> {
-    let mut woken = pin!(shared.woken.notified());
-    // Enabled before the mark is read: a stop raised after the read wakes this wait.
-    woken.as_mut().enable();
-    if shared.stopped.load(Ordering::Acquire) {
-        return None;
-    }
     std::future::poll_fn(|context| {
         if let Poll::Ready(done) = work.as_mut().poll(context) {
             return Poll::Ready(Some(done));
@@ -413,6 +406,18 @@ async fn work_or_woken<T>(
         woken.as_mut().poll(context).map(|()| None)
     })
     .await
+}
+
+/// `work` until it ends, `None` when the server is woken first (its stop, or a connection that
+/// ended) or is stopped already.
+async fn work_or_woken<T>(shared: &Shared, work: Pin<&mut impl Future<Output = T>>) -> Option<T> {
+    let mut woken = pin!(shared.woken.notified());
+    // Enabled before the mark is read: a stop raised after the read wakes this wait.
+    woken.as_mut().enable();
+    if shared.stopped.load(Ordering::Acquire) {
+        return None;
+    }
+    until_woken(work, woken).await
 }
 
 /// `work` until it ends, `None` when the server stops first; a wake of another cause (a
@@ -469,8 +474,9 @@ impl Drop for EndedByTheStop {
 }
 
 /// Lets the connections of a server that stopped accepting write their answers, until none is
-/// left or `command.stop_wait_max_ms` has passed: those left then are cut, and said. Its gate is closed as soon as no call is left,
-/// so that its places in the registry serve the next server while a slow client still reads.
+/// left or `command.stop_wait_max_ms` has passed: those left then are cut, and said. Its gate is
+/// closed as soon as no call is left, so that its places in the registry serve the next server
+/// while a slow client still reads.
 async fn drain(served: &Served) {
     let shared = &served.shared;
     let mut limit = pin!(tokio::time::sleep(served.gate.local.stop_wait_max()));
@@ -487,14 +493,7 @@ async fn drain(served: &Served) {
             served.gate.close();
             closed = true;
         }
-        let over = std::future::poll_fn(|context| {
-            if limit.as_mut().poll(context).is_ready() {
-                return Poll::Ready(true);
-            }
-            woken.as_mut().poll(context).map(|()| false)
-        })
-        .await;
-        if over {
+        if until_woken(limit.as_mut(), woken).await.is_some() {
             say_cut(shared, left);
             return;
         }
@@ -531,17 +530,10 @@ where
     let mut stopping = pin!(shared.stopping.notified());
     // Enabled before the mark is read: a stop raised after the read wakes this wait.
     stopping.as_mut().enable();
-    if !shared.stopped.load(Ordering::Acquire) {
-        let ended = std::future::poll_fn(|context| {
-            if connection.as_mut().poll(context).is_ready() {
-                return Poll::Ready(true);
-            }
-            stopping.as_mut().poll(context).map(|()| false)
-        })
-        .await;
-        if ended {
-            return;
-        }
+    if !shared.stopped.load(Ordering::Acquire)
+        && until_woken(connection.as_mut(), stopping).await.is_some()
+    {
+        return;
     }
     if accepted.load(Ordering::Acquire) {
         connection.as_mut().graceful_shutdown();
@@ -1365,9 +1357,13 @@ mod tests {
 
     /// The request of the command `name` on `running`, its body `{}` announced `length` long.
     fn asked(running: &HttpRunning, token: &str, name: &str, length: usize) -> String {
+        asked_at(running.address(), token, name, length)
+    }
+
+    /// `asked`, of the server at `address`.
+    fn asked_at(address: SocketAddr, token: &str, name: &str, length: usize) -> String {
         format!(
-            "POST {COMMANDS_ROUTE}{name} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nContent-Length: {length}\r\n\r\n{{}}",
-            running.address()
+            "POST {COMMANDS_ROUTE}{name} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Length: {length}\r\n\r\n{{}}"
         )
     }
 
@@ -1554,13 +1550,75 @@ mod tests {
         Ok(())
     }
 
+    /// The request of `command.list` on `served`, its body `{}` announced `length` long.
+    fn listed_at(served: &Served, length: usize) -> String {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, served.port));
+        let token = served.token.to_text();
+        asked_at(address, &token, t3dd_command::COMMAND_LIST, length)
+    }
+
+    /// A client of `served`, on a connection that holds `held` bytes, that wrote `said` and read the
+    /// first byte of its answer; the server told its stop then, the rest of the answer not written.
+    async fn stopped_as_it_answers(
+        served: &Served,
+        held: usize,
+        said: &str,
+    ) -> io::Result<tokio::io::DuplexStream> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (mut client, stream) = tokio::io::duplex(held);
+        let counted = Counted(Arc::clone(&served.shared));
+        let connection = served.clone();
+        tokio::spawn(async move {
+            let _counted = counted;
+            serve_connection(stream, connection).await;
+        });
+        client.write_all(said.as_bytes()).await?;
+        let mut first = [0_u8; 1];
+        client.read_exact(&mut first).await?;
+        served.shared.stopped.store(true, Ordering::Release);
+        served.shared.stopping.notify_waiters();
+        Ok(client)
+    }
+
+    /// A client that sent a second request, its body cut short, before it read its first answer
+    /// reads that answer whole though the server stops: the second is not begun while the first
+    /// answer is not written. Fault posed: `serve_connection` cuts a connection whose answer is
+    /// not written yet → the answer is cut.
+    #[test]
+    fn a_second_request_cut_short_never_cuts_the_first_answer() -> t3dd_base::test_support::Outcome
+    {
+        use tokio::io::AsyncReadExt as _;
+        /// Fixed (test): what the connection holds, both requests but not the answer, in bytes.
+        const HELD_BYTES: usize = 1024;
+        let gate = test_gate_within(&[&t3dd_command::CORE_SET], Some(LONGEST_STOP_MS))?;
+        *gate.settings.locked() = HttpSettings::idle_the_longest();
+        let served = served_to_a_reader(gate)?;
+        let said = listed_at(&served, 2) + &listed_at(&served, 3);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let answer = runtime.block_on(async {
+            let mut client = stopped_as_it_answers(&served, HELD_BYTES, &said).await?;
+            let reading = tokio::spawn(async move {
+                let mut answer = String::new();
+                client.read_to_string(&mut answer).await.map(|_| answer)
+            });
+            tokio::time::timeout(t3dd_base::test_support::TEST_WAIT_LIMIT, drain(&served)).await?;
+            reading.await?
+        })?;
+        assert!(answer.len() > HELD_BYTES, "the connection held the answer");
+        let (_head, body) = answer.split_once("\r\n\r\n").ok_or("a head")?;
+        let listed: serde_json::Value = serde_json::from_str(body)?;
+        assert_eq!(listed["status"], "done", "{listed}");
+        Ok(())
+    }
+
     /// A client that never reads its answer, made and larger than what the connection holds, keeps
     /// the stop for `command.stop_wait_max_ms`, then is cut: the server ends in every case. Faults
     /// posed: the limit never looked at → the stop does not end; a connection whose answer is made
     /// cut at once → the stop does not wait.
     #[test]
     fn a_client_that_never_reads_never_holds_the_end() -> t3dd_base::test_support::Outcome {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         /// Fixed (test): what the connection holds, far less than an answer, in bytes.
         const HELD_BYTES: usize = 64;
         /// Fixed (test): the wait of the stop, in milliseconds.
@@ -1569,29 +1627,13 @@ mod tests {
         *gate.settings.locked() = HttpSettings::idle_the_longest();
         let served = served_to_a_reader(gate)?;
         let shared = Arc::clone(&served.shared);
-        let said = format!(
-            "POST {COMMANDS_ROUTE}{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\n\r\n{{}}",
-            t3dd_command::COMMAND_LIST,
-            served.port,
-            served.token.to_text()
-        );
+        let said = listed_at(&served, 2);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         let (waited, left) = runtime.block_on(async {
-            let (mut client, stream) = tokio::io::duplex(HELD_BYTES);
-            let counted = Counted(Arc::clone(&shared));
-            let connection = served.clone();
-            tokio::spawn(async move {
-                let _counted = counted;
-                serve_connection(stream, connection).await;
-            });
-            client.write_all(said.as_bytes()).await?;
-            // The answer is made and its first byte is written; the client reads no more.
-            let mut first = [0_u8; 1];
-            client.read_exact(&mut first).await?;
-            shared.stopped.store(true, Ordering::Release);
-            shared.stopping.notify_waiters();
+            // The client reads no more than the first byte.
+            let client = stopped_as_it_answers(&served, HELD_BYTES, &said).await?;
             let began = Instant::now();
             let ended =
                 tokio::time::timeout(t3dd_base::test_support::TEST_WAIT_LIMIT, drain(&served))

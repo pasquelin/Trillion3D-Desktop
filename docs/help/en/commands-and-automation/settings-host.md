@@ -269,7 +269,9 @@ sleeps meanwhile: it wakes when an answer is read, or when that time is up, neve
 loop. The frame loop page, [frame.md](../frame/frame.md), says more.
 
 The stop tells the end of every job, once, by `job.finished`. A job already done is told
-finished, one that failed is told failed. A job still going on is cancelled: the stop waits for it within what the files of the
+finished, one that failed is told failed. When its end can no longer be applied — a track other
+than the main one, closed by the stop — a job done is told failed, its track closed; past the time
+of the stop, it is told cancelled. A job still going on is cancelled: the stop waits for it within what the files of the
 player left of `engine.stop.user_files_budget_ms`, and past that time it is told cancelled all
 the same. The checkpoints of a cancelled job stay, to resume it.
 

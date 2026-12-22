@@ -668,6 +668,14 @@ impl SettingsService {
         self.users_held = true;
     }
 
+    /// The stop of the host ended the jobs: each file of the player left is tried once more, its
+    /// write refused before for want of a place among the jobs, maybe.
+    pub fn try_user_saves_again(&mut self) {
+        for save in &mut self.users {
+            save.tried_at_the_stop = 0;
+        }
+    }
+
     /// `start_due_saves` at the stop of the host: each change of a file of the player is tried
     /// once, whatever its delay. The writes started.
     pub fn start_saves_at_the_stop(&mut self, commands: &Registry, source: &mut CallSource) -> u32 {
