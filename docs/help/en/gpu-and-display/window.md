@@ -82,6 +82,8 @@ t3dd call window.display.list
 t3dd call window.status
 ```
 
+- `window.create` takes `header`: `system` by default, or `own` for a header the interface draws
+  ([The header of a window](window-header.md)); `window.list` says it.
 - `window.create` answers the identifier of the window at once; the loop creates it at its next
   turn and sends `window.created`. A window the system refuses frees its slot, and its
   identifier is then refused (`window.stale_handle`). A title is at most

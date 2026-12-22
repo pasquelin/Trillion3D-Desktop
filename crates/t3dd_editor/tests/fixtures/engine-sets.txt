@@ -253,4 +253,6 @@ left-out project.create_settings
 left-out project.presence_settings
 left-out project.rustc_settings
 left-out project.vcs_settings
+left-out system_ui.buttons_settings
+left-out system_ui.header_settings
 left-out utcp.settings
