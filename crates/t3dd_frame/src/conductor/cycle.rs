@@ -19,7 +19,7 @@ use t3dd_settings::{
     Address, Lookup, PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry,
 };
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, BoundGraph, CoreOccupancy, GraphError, GraphSlot,
+    AttachedRole, AttachedThread, Band, BoundGraph, GraphError, GraphSlot, LoopPlayer,
     ModulePresence, PortId, PumpReport, RunInput, RunOutcome, RunReport, Scheduler, TaskError,
     TaskOwner, TaskTraits, VersionBase,
 };
@@ -969,7 +969,7 @@ pub struct FrameConductor {
     attached: AttachedThread,
     /// Its thread attached a second time as a participant, to play its lots itself while the
     /// frame has no worker (§3.5, amendment 34): made the first time it has none, kept after.
-    player: Option<AttachedThread>,
+    player: LoopPlayer,
     clock: MonotonicClock,
     port: Arc<FrameCompletionPort>,
     port_id: PortId,
@@ -1731,7 +1731,7 @@ impl FrameConductor {
             waiter,
             wait_asked: None,
             attached,
-            player: None,
+            player: LoopPlayer::new(PLAYER_NAME),
             clock,
             port,
             port_id,
@@ -4932,15 +4932,12 @@ impl FrameConductor {
         serving: bool,
     ) -> Result<PumpReport, FrameError> {
         let own = matches!(self.attached.role(), AttachedRole::Participant(_));
-        if !own && self.player.is_none() {
-            let player = scheduler
-                .attach_conductor_player(PLAYER_NAME, CoreOccupancy::Sleeping)
-                .map_err(|refused| errors::scheduler(&refused))?;
-            self.player = Some(player);
-        }
-        let player = match self.player.as_mut() {
-            Some(player) => player,
-            None => &mut self.attached,
+        let player = if own {
+            &mut self.attached
+        } else {
+            self.player
+                .attached_to(scheduler)
+                .map_err(|refused| errors::scheduler(&refused))?
         };
         if serving {
             player.pump_service(budget)
@@ -9767,6 +9764,7 @@ mod tests {
     use crate::test_support::NeverDueStage;
     use crate::track::TrackRole;
     use std::sync::atomic::AtomicBool;
+    use t3dd_tasks::CoreOccupancy;
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
     /// The step mode asked follows its setting in lockstep too: a variable step asked again is

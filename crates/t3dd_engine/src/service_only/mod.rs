@@ -23,6 +23,8 @@
 //! band `Service`, which a lot posts at its end, and the loop where it decides to sleep; the
 //! journal wakes the loop asleep when a record comes (its armed wake), and a drain the scheduler
 //! refused there is posted again after `engine.post_retry_us`, still without a lot.
+//! Without a worker of service (`task.service_workers = 0`), the loop plays that work itself, by
+//! slices of at most the budget of a lot: after each lot, and where it decides to sleep.
 //! No file is written on the path of a lot. The main track has a state of
 //! commands without entities (`ServiceOnlyWorld`), not a world of the ECS: a host without a
 //! simulation pays for no storage. A lot where nothing changes allocates nothing.
@@ -51,7 +53,9 @@ use t3dd_command::{
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
 use t3dd_settings::{FactSet, FactValue, SettingSetDecl, SettingsEntry};
-use t3dd_tasks::{Band, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskKind, TaskPayload};
+use t3dd_tasks::{
+    Band, LoopPlayer, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskKind, TaskPayload,
+};
 
 pub use world::ServiceOnlyWorld;
 
@@ -300,6 +304,56 @@ struct DisarmOnExit;
 impl Drop for DisarmOnExit {
     fn drop(&mut self) {
         t3dd_journal::disarm_idle_wake();
+    }
+}
+
+/// Fixed (structure): the name of the participant the thread of the loop attaches as, to play the
+/// work of the service itself while it has no worker; named for the diagnostics.
+const PLAYER_NAME: &str = "service-loop-player";
+
+/// What plays the work of the service on the thread of the loop while the service has no worker:
+/// made at each run of the loop, on its thread, and attached only once there is no worker.
+struct ServicePlayer {
+    player: LoopPlayer,
+    /// A refusal of the scheduler was said: once per run of the loop.
+    refusal_told: bool,
+}
+
+impl ServicePlayer {
+    /// The player of a run of the loop, not attached yet.
+    fn new() -> Self {
+        Self {
+            player: LoopPlayer::new(PLAYER_NAME),
+            refusal_told: false,
+        }
+    }
+
+    /// Without a worker of service in `scheduler`, plays one slice of at most `slice` of its work —
+    /// a drain of the journal, the write of a file of the player —; with one, reads the counts and
+    /// nothing else. Whether it played anything. Refused, the work waits, and that is said.
+    fn play(&mut self, scheduler: &Scheduler, slice: NanoDuration) -> bool {
+        if scheduler.worker_counts().service != 0 {
+            return false;
+        }
+        let played = self
+            .player
+            .attached_to(scheduler)
+            .and_then(|player| player.pump(slice));
+        match played {
+            Ok(report) => report.ran > 0,
+            Err(refused) => {
+                if !self.refusal_told {
+                    self.refusal_told = true;
+                    t3dd_journal::journal!(
+                        warn,
+                        crate::CHANNEL,
+                        "the loop does not play the work of the service, which has no worker: {}",
+                        refused.to_string()
+                    );
+                }
+                false
+            }
+        }
     }
 }
 
@@ -905,12 +959,15 @@ impl ServiceOnlyLoop {
         // The sorter sorts here from now on: an emitter of the lots of this thread wakes
         // nothing, one of another thread wakes the loop.
         self.commands.sort_on_this_thread();
+        let mut player = ServicePlayer::new();
         loop {
             self.lot();
             // A stop asked is taken first: what ended the loop decides the code of the host.
             if (takes_stop && self.stop_taken()) || done(self) {
                 return;
             }
+            // After each lot, so that lots in a row never keep the work of the service waiting.
+            let _played = player.play(&self.scheduler, self.lot_budget);
             while !self.has_work() {
                 self.sort_at_rest();
                 if done(self) {
@@ -921,6 +978,11 @@ impl ServiceOnlyLoop {
                 // wakes the loop, or its drain is posted here.
                 t3dd_journal::arm_idle_wake();
                 self.post_drain_at_rest();
+                // It played: what it played may have left work, or work of the service still waits.
+                // It decides again, and sleeps only once nothing is left for it to play.
+                if player.play(&self.scheduler, self.lot_budget) {
+                    continue;
+                }
                 if self.has_work() {
                     break;
                 }

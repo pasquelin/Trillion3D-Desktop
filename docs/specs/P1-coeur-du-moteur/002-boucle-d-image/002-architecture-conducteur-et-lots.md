@@ -274,6 +274,14 @@ service, un travail bloquant, comme la préparation d'un module, reste refusé
 `ordonnanceur.md` (§15.39 point 6). Le conducteur ne joue rien dès qu'il y a un worker de frame
 et un worker de service.
 
+**La boucle d'un hôte sans piste fait de même pour le service** (issue #136). Sans worker de service, elle joue ce
+travail par la même attache que le conducteur (`t3dd_tasks::LoopPlayer`), sous le nom `service-loop-player`. Elle joue une
+tranche après chaque lot, puis des tranches avant de dormir, jusqu'à ce qu'il ne reste rien. Une tranche dure au plus
+`engine.service_only.lot_budget_us`. L'arrêt passe par la même boucle : le fichier du joueur est donc écrit. Avec un
+worker de service, elle lit les comptes et ne s'attache pas. La **limite** ci-dessus vaut aussi pour elle. Un refus de
+l'attache est écrit une fois au journal (`warn`). Essai :
+`the_stop_without_a_worker_of_service_writes_the_file_of_the_player` (`t3dd_engine`).
+
 **La période d'image visée, donnée à l'ordonnanceur.** `ordonnanceur.md` (§3.13, §3.20) règle le
 budget d'un lot et celui d'un pas de travail de fond en fractions de « la période d'image visée
 par `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` » (`task.batch_budget_fraction`, `task.background_step_budget_fraction`, un

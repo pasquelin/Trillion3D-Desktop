@@ -9,6 +9,7 @@ mod check;
 mod config;
 mod context;
 mod error;
+mod loop_player;
 mod perf_hint;
 mod post;
 mod rest;
@@ -43,6 +44,7 @@ pub use config::{
 };
 pub use context::{NodeRank, TaskContext};
 pub use error::{SettingNumber, TaskError, codes};
+pub use loop_player::LoopPlayer;
 pub use perf_hint::{NoPerfHint, OsThreadId, PerfHintSink, PerfHintState};
 pub use scheduler::{
     ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerControl,
