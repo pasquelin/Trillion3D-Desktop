@@ -559,7 +559,7 @@ impl Follow {
             }
             Err(code) => {
                 // Its own line on the error output: the exit refused, not the buttons.
-                eprintln!("t3dd-editor: the exit from the full screen refused: {code}");
+                t3dd_base::say_error!("t3dd-editor: the exit from the full screen refused: {code}");
                 events.fact(format_args!("full screen exit: refused: {code}"));
                 ExitAnswer::Failed(code)
             }
@@ -831,7 +831,9 @@ impl Follow {
     fn write_failure(&mut self, code: &str) {
         if !self.failure_written {
             self.failure_written = true;
-            eprintln!("t3dd-editor: the buttons of the window left where they are: {code}");
+            t3dd_base::say_error!(
+                "t3dd-editor: the buttons of the window left where they are: {code}"
+            );
         }
     }
 

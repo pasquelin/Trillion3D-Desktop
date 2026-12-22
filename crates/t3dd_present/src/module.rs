@@ -1710,15 +1710,7 @@ pub(crate) fn event_words(window: WindowId, first: u64, second: u64) -> t3dd_com
 /// The number of the cause `failure` in an event: the rank of its code among the codes of
 /// `present` plus one; 0 for none or for a code of another domain, which `present.status` says.
 fn cause_of(failure: Option<t3dd_base::ErrorCode>) -> u64 {
-    failure
-        .and_then(|code| {
-            crate::codes::LIST
-                .codes
-                .iter()
-                .position(|known| **known == code)
-        })
-        .and_then(|rank| u64::try_from(rank).ok())
-        .map_or(0, |rank| rank + 1)
+    failure.map_or(0, |code| crate::codes::LIST.number_of(code))
 }
 
 #[cfg(test)]

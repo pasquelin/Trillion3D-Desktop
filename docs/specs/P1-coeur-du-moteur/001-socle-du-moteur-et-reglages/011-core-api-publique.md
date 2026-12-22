@@ -80,6 +80,10 @@ impl ThreadStopwatch {
 }
 pub struct ErrorCode(&'static str);                                    // snake_case, domain-prefixed
 #[macro_export] macro_rules! error_code { ($name:ident = $text:literal) => { /* static ErrorCode */ } }
+impl CodeList { pub fn number_of(&self, code: ErrorCode) -> u64; }      // in an event: rank + 1; 0: a code of another list
+pub fn say(line: fmt::Arguments<'_>);                                  // `say!`: standard output; a closed stream loses the line
+pub fn say_error(line: fmt::Arguments<'_>);                            // `say_error!`: stream of errors; never waits once held
+pub fn hold_errors() -> Option<(HeldErrors, ErrorsWriter)>;            // once in a program: HeldErrors::close(most), ErrorsWriter::run()
 pub trait HasErrorCode: Copy { fn code(&self) -> ErrorCode; }        // hot-path errors: no allocation
 // amendment 2 (§3.3): encoded arguments, messages, the engine error, the field path
 pub struct EncodedArgs { kinds: u64, slots: [u8; 96] }                 // 104 bytes, 12 slots of 8 bytes, a 4-bit kind per slot; the log's

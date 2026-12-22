@@ -122,7 +122,7 @@ impl RunningHost {
         // its exit code staying the one of the stop asked (`Asked`).
         let outcome = end.outcome.get();
         if let Some(Err(why)) = outcome {
-            eprintln!("error: the server of the host stopped: {why}");
+            t3dd_base::say_error!("error: the server of the host stopped: {why}");
         }
         // What ended the loop, or a panic read by the stop, decides the code: a stop asked ends
         // in success, whatever the server gives back as it stops; a stop on a panic in failure;

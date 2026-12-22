@@ -83,6 +83,19 @@ pub struct CodeList {
     pub about: &'static [&'static str],
 }
 
+impl CodeList {
+    /// The number of `code` in an event, which carries words and no text: its rank in this list
+    /// plus one, 0 for a code of another list. A new code goes to the end of its list: no number
+    /// published moves.
+    pub fn number_of(&self, code: ErrorCode) -> u64 {
+        self.codes
+            .iter()
+            .zip(1_u64..)
+            .find_map(|(known, number)| (**known == code).then_some(number))
+            .unwrap_or(0)
+    }
+}
+
 /// Declares a list of error codes, each with its documentation comment (at least one line:
 /// a code without one does not match), and the two lists of them: `ALL`, the codes in the
 /// order of their declaration, and `LIST`, the same codes with their descriptions
@@ -331,6 +344,20 @@ mod tests {
         }
         assert_eq!(codes::RATE_DECIMAL.domain(), "base");
         assert_eq!(codes::RATE_DECIMAL.as_str(), "base.rate_decimal");
+    }
+
+    /// The number of a code in an event: its rank plus one, 0 for a code of another list. Fault seen
+    /// failing: the numbers counted from 0.
+    #[test]
+    fn the_number_of_a_code_is_its_rank_plus_one() {
+        crate::error_code!(OTHER = "elsewhere.code");
+        assert_eq!(codes::LIST.number_of(codes::TEXT_INVALID), 1);
+        assert_eq!(codes::LIST.number_of(codes::RATE_ZERO), 2);
+        assert_eq!(
+            codes::LIST.number_of(codes::SESSION_SEED_NOT_DRAWN),
+            u64::from(crate::saturated_u32(codes::ALL.len()))
+        );
+        assert_eq!(codes::LIST.number_of(OTHER), 0);
     }
 
     #[test]

@@ -324,7 +324,7 @@ fn the_status_says_each_line_and_why() {
         .iter()
         .map(|(_, words)| [words[0], words[1]])
         .collect();
-    let code = crate::codes::number_of(ScreenPassError::ShaderAbsent.code());
+    let code = crate::codes::LIST.number_of(ScreenPassError::ShaderAbsent.code());
     // The first of the list.
     assert_eq!(code, 1);
     let once =

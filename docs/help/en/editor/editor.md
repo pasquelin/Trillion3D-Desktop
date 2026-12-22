@@ -48,6 +48,10 @@ was not composed because the window shows nothing); each window over the content
 closed. The lines are written by a thread of their own: the window never waits for the disk.
 Without the option nothing is written and nothing allocated.
 
+The messages of the editor go to its stream of errors, by a thread of their own too: no image waits
+for the program that reads them. When that program is gone (`t3dd-editor 2>&1 | head -1`), the
+messages are lost and the editor goes on.
+
 ## What it shows
 
 - **The header** (`src/shell.rs`, `src/readout.rs`): the mark, and at its end the readout of the

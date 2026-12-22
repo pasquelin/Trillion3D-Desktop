@@ -249,17 +249,7 @@ impl Running {
 fn event_words(said: Said) -> EventPayload {
     let (output, first, second) = match said {
         Said::Compiled { output, passes } => (output, u64::from(passes), 0),
-        Said::Refused { output, error } => {
-            let code = error.code();
-            let rank = crate::codes::LIST
-                .codes
-                .iter()
-                .position(|known| **known == code)
-                .map_or(0, |rank| {
-                    u64::try_from(rank).map_or(u64::MAX, |rank| rank + 1)
-                });
-            (output, rank, 0)
-        }
+        Said::Refused { output, error } => (output, crate::codes::LIST.number_of(error.code()), 0),
         Said::Skipped {
             output,
             passes,

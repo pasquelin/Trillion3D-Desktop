@@ -198,9 +198,7 @@ impl SignalRoute {
     /// holds the exit. No write here panics: a standard error that cannot be written (a terminal
     /// gone after `SIGHUP`) is passed over, here and in the drain.
     fn exit_now(&self, code: i32) -> ! {
-        use std::io::Write as _;
-        let _told = writeln!(
-            std::io::stderr(),
+        t3dd_base::say_error!(
             "error: the engine did not stop in time after a stop signal during its stop: it ends now"
         );
         let (done, drained) = std::sync::mpsc::channel::<()>();

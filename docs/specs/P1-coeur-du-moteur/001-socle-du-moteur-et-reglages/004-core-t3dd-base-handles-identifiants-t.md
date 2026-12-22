@@ -134,6 +134,8 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   (`errors(...)`), vérifiée au gel du registre. `t3dd_base` fournit le type et le test de
   grammaire. Les fonctions chaudes rendent de petites énumérations
   `Copy` qui donnent leur `ErrorCode` sans allocation (`fn code(&self) -> ErrorCode`).
+  **Le numéro d'un code dans un événement** (`CodeList::number_of`, écrit une seule fois) : son rang
+  dans sa liste plus un, 0 pour un code d'une autre liste. Un code neuf va à la fin de sa liste.
   **L'erreur du moteur** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](001-core-sommaire-et-validation.md), qui remplace la première forme : elle nommait un
   `FieldPath` que `t3dd_base` ne peut pas voir, un `ErrorDetails` défini nulle part, et logeait
   des textes statiques dans des valeurs de 8 octets). `EngineError` porte l'enveloppe de
@@ -240,6 +242,18 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   les autres, qui sont définitives. L'appelant choisit alors de redemander. Ce que fait une écriture sur ce disque : règle « Disque sans verrou »
   de la spec des commandes
   (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md`).
+
+- **Ce qu'un programme dit à la personne qui l'a lancé** (issue #150) : `say!` écrit une ligne sur la
+  sortie standard, `say_error!` sur la sortie d'erreur. Les programmes livrés n'emploient ni
+  `println!` ni `eprintln!`, qui arrêtent le programme quand le lecteur est parti ; clippy les
+  refuse dans l'éditeur, ses composants, la façade et l'outil `t3dd`. Une ligne qui ne peut pas
+  s'écrire est perdue. Le journal du moteur (§3.5) reste à part : il se lit par `journal.read`.
+  - **Un programme qui dessine tient sa sortie d'erreur** (`hold_errors`). Ses lignes attendent alors
+    dans une file de 256 places. Un fil que le programme crée les écrit (`ErrorsWriter::run`).
+  - Celui qui écrit n'attend jamais. File pleine, la ligne est perdue et comptée, et le compte est
+    dit ensuite.
+  - `HeldErrors::close` attend la fin de l'écriture, pendant un temps borné. Après ce temps, les
+    lignes sont perdues et le programme finit.
 
 ### 3.4 `t3dd_collections` : tables, noms, files, anneaux, petits conteneurs
 

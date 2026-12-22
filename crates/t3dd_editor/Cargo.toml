@@ -44,6 +44,9 @@ path = "src/main.rs"
 
 # The editor runs on macOS alone: its bridge exists only on the Apple systems that have Metal. On
 # another system the program says so and stops, and takes no dependency.
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 arc-swap = { workspace = true }
 # The window library the design chose, and the handle of the window the bridge borrows.
@@ -77,7 +80,6 @@ objc2-app-kit = { workspace = true, features = ["NSPasteboard"] }
 t3dd_ecs = { path = "../t3dd_ecs" }
 # With the texts of the declarations (the editor reads them: the help of a setting).
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
-t3dd_base = { path = "../t3dd_base" }
 # The bits the seed of the identities of the objects of a scene is drawn from, at the launch
 # (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` point 2): the function of the base the facade draws its own
 # with.

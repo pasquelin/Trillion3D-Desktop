@@ -30,6 +30,8 @@
 //!   there (`clippy::print_stdout` refused); what the start says goes to the standard error.
 
 #![deny(clippy::print_stdout)]
+// A line for the person goes by `t3dd_base::say!` and `say_error!`, which no closed stream stops.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
 
 mod boot;
 mod engine_commands;
