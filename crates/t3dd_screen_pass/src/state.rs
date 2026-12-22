@@ -12,23 +12,27 @@ use t3dd_present::{FinalProfile, OutputShared};
 
 use crate::error::ScreenPassError;
 use crate::pass::ScreenPassPlan;
-use crate::pipelines::{Line, Pipelines, Shaders, Unavailable};
+use crate::pipelines::{Line, Pipelines, Supply, Unavailable};
 
-/// The sampler of a stretched read: linear, the edge repeated past it.
-fn stretched() -> SamplerDesc {
-    SamplerDesc {
-        magnify: SamplerFilter::Linear,
-        minify: SamplerFilter::Linear,
-        ..SamplerDesc::default()
-    }
+/// Makes on `device` the sampler of a stretched read, linear, the edge repeated past it; or the code
+/// the layer refuses it by.
+pub(crate) fn stretched_sampler(device: &GpuDevice) -> Result<SamplerId, ErrorCode> {
+    device
+        .create_sampler(&SamplerDesc {
+            magnify: SamplerFilter::Linear,
+            minify: SamplerFilter::Linear,
+            ..SamplerDesc::default()
+        })
+        .map_err(|error| error.code())
 }
 
 /// What the plans are made from, on the device of the module.
 #[derive(Debug)]
 struct Prepared {
     pipelines: Pipelines,
-    /// The sampler of a stretched read, or why the layer refused it; `None` before a device.
-    sampler: Option<Result<SamplerId, ErrorCode>>,
+    /// The sampler of a stretched read; `None` before a device, or while the layer refuses it: each
+    /// line then says why.
+    sampler: Option<SamplerId>,
 }
 
 /// Who asks to be told when a plan may change.
@@ -86,10 +90,7 @@ impl ScreenPass {
         let format = output.output_format().ok_or(ScreenPassError::NotReady)?;
         let prepared = self.prepared.locked();
         let pipeline = prepared.pipelines.pipeline(FinalProfile::Sdr, format)?;
-        let sampler = prepared
-            .sampler
-            .ok_or(ScreenPassError::NotReady)?
-            .map_err(|cause| ScreenPassError::PipelineRefused { cause })?;
+        let sampler = prepared.sampler.ok_or(ScreenPassError::NotReady)?;
         Ok(ScreenPassPlan {
             output: Arc::clone(output),
             format,
@@ -131,42 +132,28 @@ impl ScreenPass {
         prepared.sampler.take().is_some()
     }
 
-    /// Moves its lines by what `shaders` says now, its sampler made with the first of a device.
+    /// Moves its lines by what `supply` says now, its sampler made by `sampler` while it has none.
     /// Whether a plan may have changed.
     pub(crate) fn serve(
         &self,
-        shaders: &mut Shaders<'_>,
+        supply: &mut dyn Supply,
+        sampler: &mut dyn FnMut() -> Result<SamplerId, ErrorCode>,
         say: &mut dyn FnMut(Unavailable),
     ) -> bool {
         let mut prepared = self.prepared.locked();
-        let mut moved = false;
-        if !matches!(prepared.sampler, Some(Ok(_))) {
-            let made = shaders
-                .device
-                .create_sampler(&stretched())
-                .map_err(|error| error.code());
-            moved = prepared.sampler != Some(made);
-            prepared.sampler = Some(made);
+        let mut refused = None;
+        if prepared.sampler.is_none() {
+            match sampler() {
+                Ok(made) => prepared.sampler = Some(made),
+                Err(code) => refused = Some(code),
+            }
         }
-        prepared.pipelines.serve(shaders, say) | moved
-    }
-
-    /// Moves its lines by `supply`, without a device, for the tests.
-    #[cfg(test)]
-    pub(crate) fn serve_with(
-        &self,
-        supply: &mut dyn crate::pipelines::Supply,
-        sampler: SamplerId,
-        say: &mut dyn FnMut(Unavailable),
-    ) -> bool {
-        let mut prepared = self.prepared.locked();
-        prepared.sampler = Some(Ok(sampler));
-        prepared.pipelines.serve(supply, say)
+        prepared.pipelines.serve(supply, refused, say)
     }
 
     /// Gives its sampler back to `device`, as the module stops.
     pub(crate) fn give_back(&self, device: &GpuDevice) {
-        if let Some(Ok(sampler)) = self.prepared.locked().sampler.take() {
+        if let Some(sampler) = self.prepared.locked().sampler.take() {
             // Refused only for a sampler gone already.
             let _ = device.destroy(DeviceObject::Sampler(sampler));
         }

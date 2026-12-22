@@ -293,7 +293,8 @@ impl Card {
     }
 
     /// The bytes the program `profile` writes into an output of `size` and `format`, of the source
-    /// `picture`, `push` completed by the index of the source, which it reads by an exact read; by rows, packed.
+    /// `picture`, `push` completed by the index of the source, which it reads by an exact read; by
+    /// rows, packed.
     fn drawn(
         &self,
         (profile, format): (FinalProfile, TextureFormat),

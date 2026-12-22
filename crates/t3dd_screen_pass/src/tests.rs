@@ -6,11 +6,11 @@
 use std::sync::Arc;
 
 use t3dd_base::test_support::{allocations_of, handle_at, name_key};
-use t3dd_base::{ColorSpace, HasErrorCode as _};
+use t3dd_base::{ColorSpace, ErrorCode, HasErrorCode as _};
 use t3dd_gpu::conformance::{open_reference_with, unrun_pipeline};
 use t3dd_gpu::test_support::watched_device;
 use t3dd_gpu::{
-    BindIndex, DeviceOptions, EXTENT_AXES, GpuDevice, PipelineId, PipelineState, SamplerDesc,
+    BindIndex, DeviceOptions, EXTENT_AXES, GpuDevice, PipelineId, PipelineState, SamplerId,
     TargetShape, TextureDesc, TextureFormat, TextureId, TextureUsage, ViewDesc, ViewResource,
 };
 use t3dd_platform::WindowId;
@@ -29,11 +29,11 @@ use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
 use crate::error::ScreenPassError;
 use crate::pass::{FINAL_PASS, ScreenPassPlan, ScreenSource, SourceExtent, SourceSpace, push_of};
-use crate::pipelines::{Supply, Unavailable, recipe_for};
+use crate::pipelines::{Supply, Unavailable, reason_of, recipe_for};
 use crate::reference::neutral_curve;
 use crate::shaders::generated::FinalPassPush;
 use crate::shaders::{FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE};
-use crate::state::ScreenPass;
+use crate::state::{ScreenPass, stretched_sampler};
 
 /// Fixed (test): the size of the output of the tests.
 const SIZE: [u32; EXTENT_AXES] = [16, 8];
@@ -201,14 +201,19 @@ impl Rig {
 
     /// One point of service of the module, supplied by `given`: what it said.
     fn serve(&self, given: &mut Given<'_>) -> Vec<Unavailable> {
-        let sampler = self
-            .device
-            .create_sampler(&SamplerDesc::default())
-            .unwrap_or_else(|error| panic!("a sampler: {error}"));
+        self.serve_with(given, &mut || stretched_sampler(&self.device))
+    }
+
+    /// One point of service of the module, supplied by `given` and `sampler`: what it said.
+    fn serve_with(
+        &self,
+        given: &mut Given<'_>,
+        sampler: &mut dyn FnMut() -> Result<SamplerId, ErrorCode>,
+    ) -> Vec<Unavailable> {
         let mut said = Vec::new();
         let _ = self
             .screen
-            .serve_with(given, sampler, &mut |unavailable| said.push(unavailable));
+            .serve(given, sampler, &mut |unavailable| said.push(unavailable));
         said
     }
 
@@ -508,6 +513,38 @@ fn a_missing_package_is_said_once() {
         assert_eq!(rig.serve(&mut given), []);
     }
     assert_eq!(refused(), Err(ScreenPassError::ShaderAbsent));
+}
+
+/// A card without the sampler of a stretched read draws nothing: each format is refused by the code of
+/// the layer, in the status, in the event and to a producer, said once; the sampler made, the same
+/// pipelines draw. Fault to be seen: the refusal kept out of the lines, the status `ready` while no
+/// plan is given.
+#[test]
+fn a_sampler_refused_is_said_once_by_each_line() {
+    let rig = Rig::unserved();
+    let mut given = Given::all(&rig.device);
+    let cause = t3dd_gpu::codes::PATH_BLOCKED;
+    let refused = ScreenPassError::PipelineRefused { cause };
+    let code = refused.code();
+    let mut blocked = || Err(cause);
+    let said = rig.serve_with(&mut given, &mut blocked);
+    assert_eq!(said, SDR_FORMATS.map(|format| Unavailable { format, code }));
+    assert_eq!(rig.screen.plan(&rig.output).map(|_| ()), Err(refused));
+    let reason = format!("{}: {}", code.as_str(), cause.as_str());
+    rig.screen.with_lines(|lines| {
+        for line in lines
+            .iter()
+            .filter(|line| line.profile == FinalProfile::Sdr)
+        {
+            assert_eq!(line.state.name(), "refused");
+            assert_eq!(reason_of(line).as_ref(), Some(&reason));
+        }
+    });
+    for _ in 0..WARM {
+        assert_eq!(rig.serve_with(&mut given, &mut blocked), []);
+    }
+    assert_eq!(rig.serve(&mut given), []);
+    assert_eq!(rig.image().play(), RECORDED);
 }
 
 /// The pipeline of each format is ready when the loading ends, before any plan; the closed profiles are
