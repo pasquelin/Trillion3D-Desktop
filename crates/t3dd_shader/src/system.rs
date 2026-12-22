@@ -1095,7 +1095,7 @@ impl ShaderSystem {
             .filter(|(_, held)| held.iter().any(|pipeline| theirs.contains(pipeline)))
             .map(|(owner, _)| *owner)
             .collect();
-        owners.sort_unstable_by_key(|owner| owner.0);
+        owners.sort_unstable();
         // The slots whose every neutral matter goes: no other takes over.
         let held_neutrals: FastSet<Slot> = self
             .neutrals
