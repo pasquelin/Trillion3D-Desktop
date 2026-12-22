@@ -223,13 +223,13 @@ pub(crate) fn stamp_of(flags: u32, space: u8, [width, height]: [u32; EXTENT_AXES
 }
 
 /// The block of pushed data of an image: `flags` of the settings, the source drawn over
-/// `source_size` texels, the output of `output_size` pixels, which it always covers whole.
+/// `source_size` texels, the output of `output_size` pixels, which it always covers whole. The caller
+/// writes the indices of the source and of its sampler.
 pub(crate) fn push_of(
     space: &SourceSpace,
     flags: u32,
     source_size: [u32; EXTENT_AXES],
     output_size: [u32; EXTENT_AXES],
-    (source, sampler): (u32, u32),
 ) -> FinalPassPush {
     // A part of the source of no texel is read as its first one: never a division by the output's.
     let source_size = source_size.map(|side| side.max(1));
@@ -247,10 +247,9 @@ pub(crate) fn push_of(
             source_size[axis] as f32 / output_size[axis].max(1) as f32
         }),
         source_size,
-        source,
-        sampler,
         flags: flags | exact,
         paper_white: SDR_PAPER_WHITE,
+        ..FinalPassPush::default()
     }
 }
 
@@ -282,13 +281,14 @@ impl PassRecord for FinalPass {
         let output = ctx
             .current(self.written)
             .ok_or_else(|| fault(t3dd_render_graph::codes::UNKNOWN_RESOURCE))?;
-        let push = push_of(
+        let mut push = push_of(
             &self.space,
             self.flags(),
             self.source_size(ctx.facts()),
             output.extent,
-            (ctx.bind(self.read).0, self.sampler.0),
         );
+        push.set_source(ctx.bind(self.read));
+        push.set_sampler(self.sampler);
         ctx.set_pipeline(self.pipeline)
             .map_err(|error| fault(error.code()))?;
         ctx.recorder()

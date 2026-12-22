@@ -3,7 +3,6 @@
 //! PF.20), on the reference device: what it declares, when it records, what it pushes, the pipelines
 //! it asks. Each says the fault that turns it red. What the shader writes is held by the sealed tests.
 
-use core::mem::offset_of;
 use std::sync::Arc;
 
 use t3dd_base::test_support::{allocations_of, handle_at, name_key};
@@ -30,11 +29,9 @@ use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
 use crate::error::ScreenPassError;
 use crate::pass::{FINAL_PASS, ScreenPassPlan, ScreenSource, SourceExtent, SourceSpace, push_of};
-use crate::pipelines::{Supply, Unavailable};
+use crate::pipelines::{Supply, Unavailable, recipe_for};
 use crate::reference::neutral_curve;
-use crate::shaders::generated::{
-    FinalPassPush, SCREEN_PASS_FINAL_BGRA8, SCREEN_PASS_FINAL_RGBA8, SCREEN_PASS_FINAL_RGBA16F,
-};
+use crate::shaders::generated::FinalPassPush;
 use crate::shaders::{FLAG_DITHER, FLAG_EXACT_READ, FLAG_NEUTRAL_CURVE};
 use crate::state::ScreenPass;
 
@@ -422,7 +419,7 @@ fn a_format_changed_is_deposited_again_never_drawn_wrong() {
 fn a_source_smaller_than_the_window_fills_it() {
     let space = SourceSpace::of(ColorSpace::LinearSrgb)
         .unwrap_or_else(|error| panic!("a linear space: {error}"));
-    let pushed = |source| push_of(&space, 0, source, SIZE, (0, 0));
+    let pushed = |source| push_of(&space, 0, source, SIZE);
     for source in [[4, 4], [7, 3], [1, 1], [32, 32]] {
         let push = pushed(source);
         assert_eq!(push.flags & FLAG_EXACT_READ, 0);
@@ -573,66 +570,11 @@ fn a_source_not_in_linear_light_is_refused() {
     assert_eq!(rig.plan().declare(&mut set, source), Ok(()));
 }
 
-/// The block of pushed data and the flags are those of the Slang source, in its order; the recipes are
-/// those of the manifest, one for each format an output of the standard range may take. Fault to be seen:
-/// two fields exchanged on one side alone.
+/// The flags and the ranks of the profiles, which the crate writes beside its generated text, are those
+/// of the Slang source. Fault to be seen: two bits exchanged on one side alone.
 #[test]
-fn the_block_follows_its_slang_source() {
+fn the_flags_and_the_profiles_follow_their_slang_source() {
     let source = include_str!("../shaders/final_pass.slang");
-    let block = source
-        .split_once("struct FinalPassPush\n{")
-        .and_then(|(_, after)| after.split_once("};"))
-        .map(|(block, _)| block)
-        .unwrap_or_else(|| panic!("the source declares its block"));
-    let declared: Vec<(&str, &str)> = block
-        .lines()
-        .filter_map(|line| line.trim().strip_suffix(';')?.split_once(' '))
-        .collect();
-    let mirrored = [
-        (
-            "float4",
-            "to_srgb_red",
-            offset_of!(FinalPassPush, to_srgb_red),
-        ),
-        (
-            "float4",
-            "to_srgb_green",
-            offset_of!(FinalPassPush, to_srgb_green),
-        ),
-        (
-            "float4",
-            "to_srgb_blue",
-            offset_of!(FinalPassPush, to_srgb_blue),
-        ),
-        (
-            "float2",
-            "source_scale",
-            offset_of!(FinalPassPush, source_scale),
-        ),
-        (
-            "uint2",
-            "source_size",
-            offset_of!(FinalPassPush, source_size),
-        ),
-        ("uint", "source", offset_of!(FinalPassPush, source)),
-        ("uint", "sampler", offset_of!(FinalPassPush, sampler)),
-        ("uint", "flags", offset_of!(FinalPassPush, flags)),
-        (
-            "float",
-            "paper_white",
-            offset_of!(FinalPassPush, paper_white),
-        ),
-    ];
-    assert_eq!(declared, mirrored.map(|(sort, field, _)| (sort, field)));
-    let mut end = 0;
-    for (sort, field, at) in mirrored {
-        assert_eq!(at, end, "{field}");
-        let parts = sort.trim_start_matches(char::is_alphabetic);
-        end += size_of::<u32>() * parts.parse::<usize>().unwrap_or(1);
-    }
-    assert_eq!(end, size_of::<FinalPassPush>());
-    assert_eq!(end, 80, "the bytes the specification counts");
-
     let flags = [
         ("FLAG_NEUTRAL_CURVE", FLAG_NEUTRAL_CURVE),
         ("FLAG_EXACT_READ", FLAG_EXACT_READ),
@@ -651,32 +593,16 @@ fn the_block_follows_its_slang_source() {
     for rank in ranks {
         assert!(source.contains(&rank), "{rank}");
     }
+}
 
-    let manifest = include_str!("../shaders/manifest.toml");
-    let recipes = [
-        &SCREEN_PASS_FINAL_BGRA8,
-        &SCREEN_PASS_FINAL_RGBA8,
-        &SCREEN_PASS_FINAL_RGBA16F,
-    ];
-    for recipe in recipes {
-        let format = target_of(recipe).as_str();
-        let (_, after) = manifest
-            .split_once(&format!("name = \"{}\"", recipe.name))
-            .unwrap_or_else(|| panic!("the manifest declares {}", recipe.name));
-        let declared = after.split("[[recipe]]").next().unwrap_or_default();
-        assert!(
-            declared.contains(&format!("targets = {{ colors = [\"{format}\"] }}")),
-            "{} writes {format}",
-            recipe.name
-        );
-        assert_eq!(declared.contains("axes = "), !recipe.axes.is_empty());
-    }
+/// Each format an output of the standard range may take has the recipe of the manifest that writes it,
+/// without a profile to choose. Fault to be seen: the recipes of two formats exchanged.
+#[test]
+fn each_format_of_the_standard_range_has_its_recipe() {
     for format in SDR_FORMATS {
-        assert!(
-            recipes
-                .iter()
-                .any(|recipe| recipe.axes.is_empty() && target_of(recipe) == format),
-            "a recipe of the standard range writes {format:?}"
-        );
+        let recipe =
+            recipe_for(format).unwrap_or_else(|| panic!("a recipe writes {}", format.as_str()));
+        assert_eq!(target_of(recipe), format, "{}", recipe.name);
+        assert!(recipe.axes.is_empty(), "{}", recipe.name);
     }
 }

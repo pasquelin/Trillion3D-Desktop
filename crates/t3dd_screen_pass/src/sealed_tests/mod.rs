@@ -147,7 +147,7 @@ fn served(device: &GpuDevice, what: &str, done: &mut dyn FnMut() -> bool) {
 /// The block pushed for a source of the size of the output, in `space`, with `flags`.
 fn pushed(space: ColorSpace, flags: u32, size: [u32; EXTENT_AXES]) -> FinalPassPush {
     let space = SourceSpace::of(space).unwrap_or_else(|error| panic!("a linear space: {error}"));
-    push_of(&space, flags, size, size, (0, 0))
+    push_of(&space, flags, size, size)
 }
 
 /// A device of Metal, the package of the four programs and a ring of reading back.
@@ -297,7 +297,7 @@ impl Card {
     fn drawn(
         &self,
         (profile, format): (FinalProfile, TextureFormat),
-        push: FinalPassPush,
+        mut push: FinalPassPush,
         picture: &Picture,
         size: [u32; EXTENT_AXES],
     ) -> Vec<u8> {
@@ -315,13 +315,8 @@ impl Card {
             .device
             .create_sampler(&SamplerDesc::default())
             .unwrap_or_else(|error| panic!("a sampler: {error:?}"));
-        let push = FinalPassPush {
-            source: source
-                .unwrap_or_else(|| panic!("the index of the source"))
-                .0,
-            sampler: sampler.index().0,
-            ..push
-        };
+        push.set_source(source.unwrap_or_else(|| panic!("the index of the source")));
+        push.set_sampler(sampler.index());
         let usage = TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE);
         let output = self.texture(size, format, usage);
         self.submit(&mut |region| {

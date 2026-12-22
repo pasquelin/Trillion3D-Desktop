@@ -186,7 +186,7 @@ impl Line {
 }
 
 /// The recipe that writes `format`; `None` for a format the pass does not write.
-fn recipe_for(format: TextureFormat) -> Option<&'static RecipeDecl> {
+pub(crate) fn recipe_for(format: TextureFormat) -> Option<&'static RecipeDecl> {
     match format {
         TextureFormat::Bgra8Unorm => Some(&SCREEN_PASS_FINAL_BGRA8),
         TextureFormat::Rgba8Unorm => Some(&SCREEN_PASS_FINAL_RGBA8),
