@@ -364,7 +364,7 @@ run_tests() {
         printf 'no crate tested has a library: no documentation test to run\n'
         return "$result"
     fi
-    cargo test --doc "$@" || result=1
+    cargo test --doc --no-fail-fast "$@" || result=1
     return "$result"
 }
 
@@ -795,7 +795,7 @@ step() {
             set -- with_permitted_features on_crates cargo clippy --all-targets ;;
         test)
             description="tests, default features: cargo-nextest, then the documentation tests"
-            shown="cargo nextest run --no-tests=warn --workspace; then cargo test --doc --workspace"
+            shown="cargo nextest run --no-tests=warn --workspace; then cargo test --doc --no-fail-fast --workspace"
             taken_crates="$touched_crates"
             set -- tests_on_crates ;;
         test-all-features)
@@ -814,7 +814,7 @@ step() {
             set -- with_permitted_features tests_on_crates ;;
         settings-no-default)
             description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author), then its graph without options"
-            shown="cargo clippy --all-targets, then cargo nextest run --no-tests=warn and cargo test --doc, --package t3dd_settings --no-default-features; then cargo xtask call dev.bare_graph.check (t3dd_settings; toml_edit, toml_parser refused)"
+            shown="cargo clippy --all-targets, then cargo nextest run --no-tests=warn and cargo test --doc --no-fail-fast, --package t3dd_settings --no-default-features; then cargo xtask call dev.bare_graph.check (t3dd_settings; toml_edit, toml_parser refused)"
             set -- settings_no_default ;;
         doc)
             description="documentation of the workspace's crates, every feature permitted on this system on, warnings refused"

@@ -511,7 +511,8 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
   transmissible au lancement.
 - **À prendre en compte.** Remplace les trois flux d'abord, ferme les originaux ensuite : la sortie et
   la sortie d'erreur peuvent être un seul descripteur, à ne fermer qu'une fois. La crate dépend de
-  `winapi` 0.3 et de `thiserror` 1, déjà dans `Cargo.lock`. Sa dernière version date de février 2025.
+  `libc`, de `winapi` 0.3 et de `thiserror` 1, déjà dans `Cargo.lock`. Quand la copie échoue,
+  `redirect_stdio` ferme le flux d'origine : le lancement doit alors dire son échec autrement. Sa dernière version date de février 2025.
 - **Conclusion.** Aucune crate-frontière n'est justifiée tant que cette voie n'a pas échoué sous
   Windows. L'essai existe : `a_host_launched_by_the_terminal_announces_itself_through_a_job`, rouge
   sous Windows.

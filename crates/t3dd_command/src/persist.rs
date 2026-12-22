@@ -3359,10 +3359,10 @@ mod native {
 
     /// Where `path` lands out of `folder` once the system follows every link, those of the folders
     /// above it too: none when it lies within `folder`; else that place, or `path` itself when no
-    /// place can be told (a name that goes up, `..`, below what exists; something that is there and
-    /// does not resolve). The place is the file when it exists, else the nearest folder above it
-    /// that exists, resolved, then the names below it. An error when `folder` itself cannot be
-    /// resolved (absent, unreadable).
+    /// place can be told (a name that goes up, `..`, below what exists; a link that does not
+    /// resolve). The place is the file when it exists, else the nearest folder above it that
+    /// exists, resolved, then the names below it. An error when `folder` itself cannot be resolved
+    /// (absent, unreadable).
     pub fn landing_out_of(path: &Path, folder: &Path) -> std::io::Result<Option<PathBuf>> {
         landing_out_of_by(path, folder, &final_path)
     }
@@ -3382,9 +3382,9 @@ mod native {
     }
 
     /// The place `path` names once the system follows its links ([`landing_out_of`]); none when
-    /// nothing above it resolves, when a name below what exists goes up, or when something that is
-    /// there does not resolve: it may be a link that leads anywhere, never passed over. A link whose
-    /// target is not there is passed over: a write replaces it.
+    /// nothing above it resolves, when a name below what exists goes up, or when a link does not
+    /// resolve: it may lead anywhere. A link whose target is not there is passed over: a rename
+    /// replaces it.
     fn resolved_place(path: &Path, resolve: &Resolve<'_>) -> Option<PathBuf> {
         for above in path.ancestors() {
             // A relative path of one name lies in the current folder.
@@ -3394,11 +3394,13 @@ mod native {
                 above
             };
             let Ok(resolved) = resolve(asked) else {
-                match fs::metadata(asked) {
-                    Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(_) if !is_link(asked) => continue,
-                    _ => return None,
+                // Anything but a link is answered for by the folder that holds it.
+                let absent =
+                    |failure: std::io::Error| failure.kind() == std::io::ErrorKind::NotFound;
+                if is_link(asked) && !fs::metadata(asked).is_err_and(absent) {
+                    return None;
                 }
+                continue;
             };
             let below = path.strip_prefix(above).ok()?;
             return below
