@@ -158,7 +158,7 @@ const PAGES: [PageDecl; 15] = [
     PageDecl { id: PageId::World, name: "world", title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"] },
     PageDecl { id: PageId::Physics, name: "physics", title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[] },
     PageDecl { id: PageId::Audio, name: "audio", title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[] },
-    PageDecl { id: PageId::Debug, name: "debug", title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"] },
+    PageDecl { id: PageId::Debug, name: "debug", title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["debug_panel", "journal", "profiling", "reflect", "script"] },
     PageDecl { id: PageId::Compiler, name: "compiler", title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[] },
     PageDecl { id: PageId::Three, name: "view", title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[] },
     PageDecl { id: PageId::Input, name: "devices", title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &["input", "window"] },

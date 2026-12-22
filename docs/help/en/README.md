@@ -18,6 +18,7 @@ with the paths of the code it describes, for the developers of the engine.
 | Page | What it covers |
 |------|----------------|
 | [Profiling with Tracy](tools/profiling.md) | see a run in the Tracy profiler, record one without a window, instrument your own code |
+| [The panel of measures](tools/debug-panel.md) | the module `debug_panel`: the images per second, the times, the memory and the size of the image, drawn over the windows of a game in development; how to show, hide and read it |
 | [Workspace tools](tools/workspace-tools.md) | time a build of the workspace, check the crate graph, run every check with `tools/check.sh` |
 
 ### Engine core

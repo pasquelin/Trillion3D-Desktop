@@ -1,0 +1,56 @@
+# The panel of measures
+
+The module `debug_panel` draws a small panel over each window of a game in development. It says how
+the image runs: the images per second, the time of an image, the memory, the size of the image.
+
+A project takes it for its outputs for development only. It is not in a game shipped as "test" or
+"production". The examples `p2-fenetre` and `p3-premiere-scene` take it with the option
+`t3dd-development`: the panel shows as their window opens.
+
+## Read the panel
+
+| Line | Meaning |
+|------|---------|
+| `FPS` | the images shown per second, then the cadence of the screen. `SCREEN` says that the images come at that cadence: the screen shows no more, the engine is not slow |
+| `FRAME` | the mean time between two images shown |
+| `WORST` | the longest time between two images shown |
+| `CPU` | the mean time of an image, from its start on the processor to its return. It is not the load of the processor |
+| `GPU` | the mean time the graphics card spent on an image |
+| `RAM` | the memory of the program the system holds in place |
+| `GPU MEMORY` | the memory of the graphics card the program uses |
+| `IMAGE` | the size of the image, in pixels |
+
+- `--` means that the figure is not measured. It never means zero.
+- The times and the images per second are those of the last second (`debug_panel.window_ms`).
+- A window with nothing new to show draws no image. The panel then keeps its last figures, and does
+  not ask for an image: its last line, `NO MOTION: THE LAST FIGURES STAY`, recalls it. Such a rest is not counted as a slow image.
+- A window that was never in movement has no images per second: `FPS --` is right.
+
+## Show or hide it
+
+| Way | Effect |
+|-----|--------|
+| `t3dd debug_panel show --args '{"visible":false}'` | hides it, until the setting changes or the program ends |
+| `t3dd debug_panel show` | hides the panel shown, shows the panel hidden |
+| `--set debug_panel.visible=false` | starts the program with the panel hidden |
+
+Hidden, the panel costs nothing: it has no thread, no pass and no texture, and it measures nothing.
+
+`t3dd debug_panel status` gives the same figures to a tool, window by window.
+
+## Settings
+
+| Setting | Default | Range | What it does |
+|---------|---------|-------|--------------|
+| `debug_panel.visible` | `true` | | whether the panel is shown |
+| `debug_panel.refresh_ms` | 500 | 100 to 2000 | how often the figures change while the window draws |
+| `debug_panel.window_ms` | 1000 | 250 to 10000 | the time the images per second, the mean and the worst are taken over |
+| `debug_panel.rest_gap_ms` | 250 | 50 to 5000 | the time past which a window with nothing new to show was at rest |
+| `debug_panel.dot_px` | 2 | 1 to 8 | the size of the letters: the side of one of their dots, before the scale of the window |
+
+The page "Debug" of the settings of the editor shows them.
+
+## What it does not change
+
+The panel is drawn over the output of a window. The texture of a view, and the file that
+`gpu.texture.export` writes from it, have no panel.
