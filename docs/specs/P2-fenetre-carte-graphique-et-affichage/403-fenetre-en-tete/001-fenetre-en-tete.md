@@ -63,6 +63,14 @@ Les renvois 14.x, 15.x et 16.x nomment des parties validées de la présentation
 14. **Le module dans l'éditeur.** Le manifeste dit « absent par défaut ». La spec 357 l'ajoute à l'éditeur, qui le prend alors actif.
 15. **L'événement `system_ui.buttons.changed`** porte la fenêtre seule ; `system_ui.buttons.get` dit le reste.
 
+## Ce que la passe en fenêtre vraie a montré (2026-12-22)
+
+L'essai `window_header` a ouvert une vraie fenêtre, une fois, sous macOS.
+
+- **Vu** : les boutons sur la ligne demandée ; la même place après une nouvelle taille ; les boutons rendus au système ; la fenêtre fermée.
+- **Non prouvé** : le plein écran posé. L'essai entier a duré 0,30 s, moins que l'animation du système. Il a donc lu l'état pendant la transition. Avant de fermer cette spec, refais la passe en attendant la fin de l'animation, à l'entrée et à la sortie.
+- **Non essayé dans une vraie fenêtre** : le clic qui déplace, le double-clic, la langue de droite à gauche, le changement d'écran et d'échelle, le mode sombre, le lecteur d'écran.
+
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-22)
 
 1. Déplacer : [`performDrag(with:)`](https://developer.apple.com/documentation/appkit/nswindow/performdrag(with:)). La vue passe l'appui au serveur de fenêtres, qui garde les espaces et l'ancrage. winit 0.30.13 l'appelle dans `drag_window`.
