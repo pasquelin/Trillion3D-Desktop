@@ -79,12 +79,10 @@ impl<'t> TaskContext<'t> {
         self.node.map(|of| of.state.suspension_mark(of.slot))
     }
 
-    /// Whether the node `node` of the graph the task runs for is suspended after a panic. One
-    /// atomic load.
+    /// Whether the node `node` of the graph the task runs for is suspended after a panic, no
+    /// resume asked since. Two atomic loads at most.
     pub fn is_suspended(&self, node: NodeRank) -> bool {
-        self.node
-            .and_then(|of| of.body.state.get(node.0 as usize))
-            .is_some_and(|state| state.is_suspended())
+        self.node.is_some_and(|of| of.body.is_suspended(node.0))
     }
 
     /// Whether the task was cancelled by its handle: one relaxed read; a task reads it

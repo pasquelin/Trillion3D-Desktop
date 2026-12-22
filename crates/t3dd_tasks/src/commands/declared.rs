@@ -436,18 +436,24 @@ mod set {
         pub resumed: Vec<SuspendedEntry>,
     }
 
-    /// The suspended systems `args` names.
+    /// The suspended systems `args` names, each once per graph: a system of several passes is
+    /// resumed whole (`Scheduler::resume_system`).
     fn named(
         args: &SystemResumeArgs,
         suspended: Vec<crate::graph::SuspendedSystem>,
     ) -> Result<Vec<crate::graph::SuspendedSystem>, CommandError> {
         let slot = args.slot.as_deref().map(parse_slot).transpose()?;
-        let found: Vec<_> = suspended
-            .into_iter()
-            .filter(|system| {
-                system.name == args.system && slot.is_none_or(|slot| slot == system.slot)
-            })
-            .collect();
+        let mut found: Vec<crate::graph::SuspendedSystem> = Vec::new();
+        for system in suspended {
+            let is_named =
+                system.name == args.system && slot.is_none_or(|slot| slot == system.slot);
+            let pass_of = |first: &crate::graph::SuspendedSystem| {
+                first.slot == system.slot && first.module == system.module
+            };
+            if is_named && !found.iter().any(pass_of) {
+                found.push(system);
+            }
+        }
         if found.is_empty() {
             return Err(CommandError::new(
                 SYSTEM_NOT_SUSPENDED,
@@ -459,7 +465,8 @@ mod set {
 
     /// Relaunch a system suspended after a panic, unless it is switched off.
     ///
-    /// It runs again from the next step; a resume never switches a system on. The system keeps
+    /// It runs again from the next step, every pass of it at once; a resume never switches a
+    /// system on. The system keeps
     /// what it wrote before its panic; it is suspended again at its next panic. Emits
     /// `task.system_resumed` once per graph. Under the scope `admin` (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 13).
     #[command(

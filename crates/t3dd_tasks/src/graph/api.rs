@@ -351,7 +351,7 @@ impl Scheduler {
                         cost_per_row_ns: f64::from_bits(state.cost_per_row.load(Ordering::Relaxed)),
                         overruns: state.overruns.load(Ordering::Relaxed),
                         longest_ns: state.longest_ns.load(Ordering::Relaxed),
-                        suspended: state.is_suspended(),
+                        suspended: body.is_suspended(rank),
                         switched_off: state.is_switched_off(),
                         runs,
                         skips,
@@ -383,16 +383,18 @@ impl Scheduler {
             .collect())
     }
 
-    /// The systems suspended after a panic (§3.24), in every graph installed. Off
-    /// the frame: it allocates.
+    /// The systems suspended after a panic (§3.24), in every graph installed, one per node: a
+    /// system of several passes once per pass suspended. Off the frame: it allocates.
     pub fn suspended_systems(&self) -> Vec<SuspendedSystem> {
         let mut found = Vec::new();
         self.shared.graphs.each_body(|slot, _, body| {
-            for (rank, (node, node_state)) in body.nodes.iter().zip(body.state.iter()).enumerate() {
-                if node_state.is_suspended() {
+            for (rank, (node, node_state)) in
+                (0..body.len()).zip(body.nodes.iter().zip(body.state.iter()))
+            {
+                if body.is_suspended(rank) {
                     found.push(SuspendedSystem {
                         slot,
-                        node: NodeRank(t3dd_base::saturated_u32(rank)),
+                        node: NodeRank(rank),
                         name: node.name,
                         module: node.module,
                         step: node_state.suspended_step.load(Ordering::Relaxed),
@@ -403,8 +405,10 @@ impl Scheduler {
         found
     }
 
-    /// Resumes a system suspended after a panic: it runs again from the next step, unless it
-    /// is switched off, which a resume never undoes. The host is woken (`HostWake::SystemResumed`):
+    /// Resumes the system of node `node`, suspended after a panic: it runs again from the next
+    /// step, unless it is switched off, which a resume never undoes. Every pass of it suspended in
+    /// this graph is resumed at once, never in a step already begun: no step runs one without the
+    /// others. The host is woken (`HostWake::SystemResumed`):
     /// a graph no run of which is due may owe that step.
     ///
     /// # Errors
@@ -414,11 +418,10 @@ impl Scheduler {
         let state = self.shared.graphs.reserved(slot)?;
         let body = state.body.try_borrow().map_err(|_| GraphError::Busy)?;
         let body = body.as_ref().ok_or(GraphError::UnknownGraph)?;
-        let node_state = body
-            .state
-            .get(node.0 as usize)
-            .ok_or(GraphError::UnknownGraph)?;
-        if node_state.resume() {
+        if body.nodes.get(node.0 as usize).is_none() {
+            return Err(GraphError::UnknownGraph);
+        }
+        if body.resume(node.0) {
             state.suspensions_changed();
             self.shared.signals.wake_host(HostWake::SystemResumed);
             Ok(())
