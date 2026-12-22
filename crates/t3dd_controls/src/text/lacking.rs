@@ -4,45 +4,44 @@
 //! it: a Linux with no font added draws the Latin, Greek and Cyrillic letters, and none of the
 //! Japanese ones.
 
-use std::ops::RangeInclusive;
-
 /// A writing the message names.
 struct Writing {
     /// Its name, as the message says it.
     name: &'static str,
-    /// Its letters, by their numbers in Unicode.
-    letters: &'static [RangeInclusive<u32>],
+    /// Its letters, by blocks: the first and the last number of each in Unicode.
+    letters: &'static [(u32, u32)],
 }
 
-/// Fixed (Unicode): the writings of the languages of the interface, by the blocks of their letters.
+/// Fixed (standard): the writings of the languages of the interface, by the blocks of Unicode that
+/// hold their letters.
 const WRITINGS: [Writing; 7] = [
     Writing {
         name: "the Latin letters",
-        letters: &[0x0021..=0x024F, 0x1E00..=0x1EFF],
+        letters: &[(0x0021, 0x024F), (0x1E00, 0x1EFF)],
     },
     Writing {
         name: "the Cyrillic letters",
-        letters: &[0x0400..=0x052F],
+        letters: &[(0x0400, 0x052F)],
     },
     Writing {
         name: "the Arabic letters",
-        letters: &[0x0600..=0x06FF, 0x0750..=0x077F, 0x08A0..=0x08FF],
+        letters: &[(0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF)],
     },
     Writing {
         name: "the Devanagari letters of Hindi",
-        letters: &[0x0900..=0x097F],
+        letters: &[(0x0900, 0x097F)],
     },
     Writing {
         name: "the kana of Japanese",
-        letters: &[0x3040..=0x30FF, 0x31F0..=0x31FF],
+        letters: &[(0x3040, 0x30FF), (0x31F0, 0x31FF)],
     },
     Writing {
         name: "the hangul of Korean",
-        letters: &[0x1100..=0x11FF, 0x3130..=0x318F, 0xAC00..=0xD7AF],
+        letters: &[(0x1100, 0x11FF), (0x3130, 0x318F), (0xAC00, 0xD7AF)],
     },
     Writing {
         name: "the ideographs of Chinese and Japanese",
-        letters: &[0x3400..=0x4DBF, 0x4E00..=0x9FFF, 0x2_0000..=0x3_FFFF],
+        letters: &[(0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0x2_0000, 0x3_FFFF)],
     },
 ];
 
@@ -76,7 +75,12 @@ fn writing_of(character: char) -> usize {
     let number = u32::from(character);
     WRITINGS
         .iter()
-        .position(|writing| writing.letters.iter().any(|block| block.contains(&number)))
+        .position(|writing| {
+            writing
+                .letters
+                .iter()
+                .any(|(first, last)| (*first..=*last).contains(&number))
+        })
         .unwrap_or(WRITINGS.len())
 }
 
