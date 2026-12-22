@@ -452,6 +452,23 @@ changement : l'anneau ne grandissait jamais et `gpu.memory.trim` ne le réduisai
 - **Écarté : n'ouvrir que la région de l'image suivante.** Cette région serait encore ouverte à chaque point de
   service, et un point de service manqué perdrait une image.
 
+**G-R3.20** **Une image ouvre elle-même sa région** (précision du 2026-12-22, issue 162). Avant, seul le point de
+service ouvrait une région d'image. Passé avant la fin de l'image d'avant, il la laissait fermée. L'image suivante
+s'enregistrait quand même, la carte sautait ses commandes, et la fenêtre montrait du noir.
+
+- **L'appel.** `GpuDevice::hold_image_region(region) -> bool`, sur le fil de l'image, juste après `claim_image_cases`.
+  Il ouvre la région si la carte a atteint son sceau, puis la marque prise. Il n'attend pas et n'alloue pas.
+- **Le refus.** `false` : la carte lit encore la région, sa fin n'est pas prouvée, ou l'anneau change à cet instant.
+  L'appel demande le service. L'appelant n'enregistre rien et perd l'image.
+- **Une seule ouverture.** L'image et le point de service peuvent venir ensemble. Un échange atomique donne la région à
+  un seul (état « en ouverture »). Sans lui, le second remettrait à zéro la position d'une région déjà écrite.
+- **La course perdue.** Une image qui arrive pendant l'ouverture par le point de service est refusée. Le point de
+  service lit donc d'abord la fin de la carte : il ne tient l'état que le temps d'ouvrir. L'image suivante passe.
+- **Le changement d'anneau.** Il attend une région en ouverture. Il met de côté toute région qu'aucune image ne tient,
+  ouverte, scellée ou jamais ouverte (G-R3.19 : seulement les ouvertes). Une image n'ouvre donc rien pendant le
+  changement. Seules les régions ouvertes avant lui rouvrent aussitôt.
+- **Écarté : attendre la carte** au début de l'image. Aucun fil n'attend la carte (T-LAT-6).
+
 #### G6 : l'empreinte mémoire d'une ressource
 
 **G6.1** **L'état, constaté dans le code le 2026-12-21.** La lecture existe dans chaque réalisation
