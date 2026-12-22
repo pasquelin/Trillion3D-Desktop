@@ -58,19 +58,21 @@ fn a_display_change_blends_without_a_jump() {
     for phase in (sweep..=STEP_NS).step_by(sweep as usize) {
         let mut stage = Stage::locked();
         let mut start = 100 * STEP_NS + phase;
-        let mut before: Option<SimInstant> = None;
+        // The time shown by the image before, and how long ago it started.
+        let mut before: Option<(SimInstant, u64)> = None;
         for hz in [144.0, 120.0, 100.0, 60.0, 144.0] {
             let image = period(hz);
             stage.display(hz, start);
-            // The two rules are a step and the delay of display apart, less than two steps.
-            let share = 2 * STEP_NS * image / (BLEND_STEPS * STEP_NS);
             for at in 0..IMAGES {
                 let what = format!("phase {phase}, {hz} Hz, image {at}");
                 let tau = stage.show(start, &what);
-                if let Some(before) = before.replace(tau) {
+                if let Some((before, since)) = before.replace((tau, image)) {
+                    // The two rules are a step and the delay of display apart, less than two
+                    // steps.
+                    let share = 2 * STEP_NS * since / (BLEND_STEPS * STEP_NS);
                     let moved = tau.0 - before.0;
                     assert!(
-                        moved <= image + share + TAKEN_NS,
+                        moved <= since + share + TAKEN_NS,
                         "{what}: moved by {moved}"
                     );
                 }

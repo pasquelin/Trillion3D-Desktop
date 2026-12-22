@@ -143,10 +143,9 @@ fn master_change_reorders_the_rings() {
             "the master takes each slot first: {before:?}"
         );
         name_master(&mut rig, "side_stage");
-        served(&mut rig, &[main], start, STEPS..2 * STEPS);
-        first_seen.locked().clear();
-        served(&mut rig, &[main], start, 2 * STEPS..3 * STEPS);
-        let after = first_seen.locked();
+        // The steps of the change, then those played once it is in force.
+        served(&mut rig, &[main], start, STEPS..3 * STEPS);
+        let after = first_seen.locked().split_off(&(2 * STEPS));
         assert!(after.len() > 1, "steps shown under the new master");
         assert!(
             after.values().all(|&name| name == side),

@@ -61,6 +61,37 @@ impl ModuleDefinition for Switched {
 
 static SWITCHED: PresentModule = present("switched", &[], &Switched);
 
+/// The steps the system of the module left on played, in their order.
+static STEADY: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// Writes the step it plays.
+#[system(module = "steady", always)]
+fn steady_steps(clock: ResourceRead<'_, SimClock>) -> Result<(), EcsError> {
+    STEADY.locked().push(clock.tick.0);
+    Ok(())
+}
+
+/// A module of the tests of one system, left on: it keeps the track awake whatever the other
+/// becomes.
+struct Steady;
+
+impl ModuleDefinition for Steady {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.system(&STEADY_STEPS);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(Inert))
+    }
+}
+
+static STEADY_ON: PresentModule = present("steady", &[], &Steady);
+
 /// Fixed (structure): the steps a second of the track.
 const STEPS_HZ: u32 = 120;
 
@@ -124,7 +155,7 @@ impl Loop {
     fn new() -> Outcome<Self> {
         let scheduler = scheduler()?;
         let commands = commands()?;
-        let mut host = prepared_host(&[&SWITCHED], false, &scheduler, &commands)?;
+        let mut host = prepared_host(&[&SWITCHED, &STEADY_ON], false, &scheduler, &commands)?;
         let mut world = step_world()?;
         let recipe = host.launch_recipe(launch_target(&world)?, 0)?;
         let compiled = compile(&recipe, &scheduler, &commands)?;
@@ -188,11 +219,19 @@ impl Loop {
         self.conductor.track_steps(self.track).unwrap_or_default()
     }
 
-    /// One turn: the steps due, and a lot of service lent the host; every lot back. The steps
-    /// played before it and after it.
+    /// One turn: the steps due, then a lot of service lent the host. The steps played before it
+    /// and after it.
     fn turn(&mut self) -> Outcome<(u64, u64)> {
         let before = self.steps();
+        self.lots_home()?;
         self.facade.asked = true;
+        self.lots_home()?;
+        self.now = self.now.saturating_add(TURN);
+        Ok((before, self.steps()))
+    }
+
+    /// Cycles at the instant of the turn until every lot due is back.
+    fn lots_home(&mut self) -> Outcome {
         let mut failed = None;
         let back = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             let cycled = self
@@ -207,8 +246,7 @@ impl Loop {
         if !back {
             return Err("the lots never came back".into());
         }
-        self.now = self.now.saturating_add(TURN);
-        Ok((before, self.steps()))
+        Ok(())
     }
 
     /// Turns until the host posts a recipe, which it gives.
@@ -229,6 +267,18 @@ impl Loop {
             (None, Some(recipe)) if came => Ok(recipe),
             _ => Err("no recipe was posted".into()),
         }
+    }
+
+    /// The graphs of `recipe` compiled, carried by a lot to node S6, which binds them, then said
+    /// in force.
+    fn graphs_carried(&mut self, recipe: GraphRecipe) -> Outcome {
+        let graphs = compile(&recipe, &self.scheduler, &self.commands)?;
+        self.turn_with(graphs)?;
+        assert!(self.facade.unbound.is_none(), "node S6 bound the graphs");
+        let generation = recipe.generation();
+        self.host()?.graphs_in_force(generation);
+        self.host()?.board().give_recipe_back(recipe);
+        Ok(())
     }
 
     /// A turn whose lot carries `graphs`.
@@ -262,9 +312,17 @@ fn compile(
 #[test]
 fn module_change_waits_for_graphs() -> Outcome {
     let mut play = Loop::new()?;
+    // The module left on, installed first: it plays every step from then on.
+    ask(play.host()?, "steady", true, 3)?;
+    let recipe = play.recipe()?;
+    play.graphs_carried(recipe)?;
     for _ in 0..TURNS {
         play.turn()?;
     }
+    assert_eq!(
+        play.host()?.board().state_of("steady"),
+        Some(ModuleState::On)
+    );
     // Switched on: prepared, its graphs asked, and nothing else while they compile.
     ask(play.host()?, "switched", true, 1)?;
     let recipe = play.recipe()?;
@@ -279,12 +337,7 @@ fn module_change_waits_for_graphs() -> Outcome {
         "its node played before its graphs"
     );
     // Compiled: a lot carries them to node S6, and the module is installed by node S3.
-    let graphs = compile(&recipe, &play.scheduler, &play.commands)?;
-    play.turn_with(graphs)?;
-    assert!(play.facade.unbound.is_none(), "node S6 bound the graphs");
-    let generation = recipe.generation();
-    play.host()?.graphs_in_force(generation);
-    play.host()?.board().give_recipe_back(recipe);
+    play.graphs_carried(recipe)?;
     let from = play.steps();
     assert!(PLAYED.locked().is_empty(), "its node played uninstalled");
     let (_, installed_by) = play.turn()?;
@@ -327,6 +380,13 @@ fn module_change_waits_for_graphs() -> Outcome {
         played,
         (first..=last).collect::<Vec<_>>(),
         "no step forgotten"
+    );
+    let steady = core::mem::take(&mut *STEADY.locked());
+    let since = steady.first().copied().ok_or("the module left on plays")?;
+    assert_eq!(
+        steady,
+        (since..play.steps()).collect::<Vec<_>>(),
+        "no step without the module left on"
     );
     let Loop {
         conductor,

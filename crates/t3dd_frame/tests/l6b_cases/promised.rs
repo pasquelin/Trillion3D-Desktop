@@ -8,7 +8,8 @@ use t3dd_base::test_support::name_key;
 use t3dd_base::{Rate, RationalTime, TickIndex, Timecode, TimecodeFormat, TrackId};
 use t3dd_command::test_support::listen;
 use t3dd_command::{
-    DateTarget, HostFacts, Registry, RegistryBuilder, SourceId, Status, TimeBase, TimeBaseName,
+    DateTarget, HostFacts, PlayerTable, Registry, RegistryBuilder, SourceId, Status, TimeBase,
+    TimeBaseName,
 };
 use t3dd_frame::commands::{
     FRAME_SET, FramePauseCommand, FrameResumeCommand, FrameStepCommand, HistoryRecordEntry,
@@ -17,7 +18,7 @@ use t3dd_frame::commands::{
 use t3dd_frame::conductor::FrameSettings;
 
 use super::bench::{Bench, DIRECTORY, REPLAY_STEPS, WORKERS, paused_at, result_of, script_of};
-use super::tally::{Total, calls};
+use super::tally::{Total, calls, read_boundary};
 use crate::l2_common::{service_lots, step_lots, within};
 
 /// Fixed (test): the steps of time played before a call, so that the tracks have played some.
@@ -225,6 +226,14 @@ fn timecode_source_is_a_time_base() {
             let mut bench =
                 Bench::played_by(WORKERS, &FrameSettings::default(), commands_with_desk());
             let track = bench.track("l6b.promised.timecode", false);
+            let world = &mut bench.rig.home_lot(track).world;
+            let (_, limits) = read_boundary(world, STEPS);
+            let mut players =
+                PlayerTable::new(&limits).unwrap_or_else(|error| panic!("{}", error.0));
+            assert!(players.add(true).is_some());
+            world
+                .insert_resource(players)
+                .unwrap_or_else(|error| panic!("the players: {error}"));
             (bench, track)
         };
         let (mut bench, track) = bench_of();
@@ -239,7 +248,7 @@ fn timecode_source_is_a_time_base() {
             format: None,
         };
         let digit = |digit| format!(r#"{{"digit":{digit}}}"#);
-        let dated = bench.call_at(track, calls::AddDigitCommand::NAME, &digit(2), date);
+        let dated = bench.call_at(track, calls::PlayDigitCommand::NAME, &digit(2), date);
         let now = bench.call(track, calls::AddDigitCommand::NAME, &digit(1));
         let applied = |bench: &mut Bench, call| {
             let answer = bench.final_answer(call);
@@ -271,7 +280,7 @@ fn timecode_source_is_a_time_base() {
             ),
             (
                 again.to_raw(),
-                calls::AddDigitCommand::NAME,
+                calls::PlayDigitCommand::NAME,
                 &*digit(2),
                 at.0,
             ),
