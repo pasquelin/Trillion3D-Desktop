@@ -1246,6 +1246,25 @@ pub(crate) struct WaitedTestHooks {
     /// its takes while this is set, given by the thread that starts the scheduler
     /// (`WAITED_HELD_IN_TAKE_AT_BIRTH`, test (z), which lets it go after its first take).
     pub(crate) hold_in_take_given: Option<std::sync::Arc<AtomicBool>>,
+    /// How many wakes of a waited worker still wait, on the thread that wakes it, until one is
+    /// asleep again: that thread as slow as a loaded machine makes it.
+    pub(crate) asleep_again_waits: AtomicU32,
+}
+
+#[cfg(test)]
+impl WaitedTestHooks {
+    /// Waits until a waited worker of `shared` is asleep, while `asleep_again_waits` asks it.
+    pub(crate) fn wait_asleep_again(&self, shared: &Shared) {
+        let asked =
+            self.asleep_again_waits
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                    left.checked_sub(1)
+                });
+        if asked.is_ok() {
+            let _asleep =
+                test_waits::until(|| !shared.sleep.waited_sleepers.is_empty(Ordering::SeqCst));
+        }
+    }
 }
 
 /// Tests only: the system's answer to a pose of a class, forced (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`), as Linux gives
