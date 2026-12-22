@@ -887,6 +887,12 @@ fn the_first_write_waits_for_the_last_reads_of_the_image_before() -> Result<(), 
     };
     assert!(waits(StageMask::COPY), "{:?}", form.entry_at(0));
     assert!(waits(Use::Sampled(ReadStage::Fragment).access().stages));
+    // And for the write before those reads: the pass that reads may have been skipped.
+    let written = form.entry_at(position(&form, "draw")).iter().any(|cut| {
+        matches!(cut, FormCut::Stages { before_access, .. }
+            if before_access.contains(AccessMask::COLOR_WRITE))
+    });
+    assert!(written, "{:?}", form.entry_at(0));
     assert!(replay(&form).is_empty(), "{:?}", replay(&form));
     Ok(())
 }
