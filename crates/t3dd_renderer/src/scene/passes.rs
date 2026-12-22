@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use t3dd_base::ErrorCode;
 use t3dd_frame::publish::{TRANSFORM_RECORD_BYTES, TransformRecord};
-use t3dd_gpu::{AccessMask, BufferCopy, BufferRange, GpuError, PipelineId, StageMask, SyncCut};
+use t3dd_gpu::{
+    AccessMask, BufferCopy, BufferRange, BufferRef, GpuError, PipelineId, StageMask, SyncCut,
+};
 use t3dd_render_graph::{
     BufferRead, BufferReadWrite, DeclaredBuffer, DeclaredBufferDesc, DeclaredResource, ImageFacts,
     ImportedBuffer, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault, Stamp, Use,
@@ -28,6 +30,8 @@ use crate::view::passes::{SAME_COMMANDS, begin, fault, grid, names, of_rank};
 
 /// Fixed (format): the records a group of `apply_moves` and `apply_steps` writes.
 const GROUP_RECORDS: u32 = 64;
+/// Fixed (format): the word of a record of placement that names no entity: past every table.
+const NO_ENTITY: u32 = u32::MAX;
 /// Fixed (format): the bytes of a word of a shader.
 const WORD_BYTES: u32 = 4;
 
@@ -86,14 +90,17 @@ fn refusal(code: ErrorCode) -> RecordFault {
 }
 
 /// Reads the lot of the image, which must be written for arrays the pass knows: a contribution
-/// declared with older ones shows the image before, until the graph takes the one that follows.
+/// declared with older ones, or with a buffer of `room` records the lot passes, shows the image
+/// before, until the graph takes the one that follows. The lot stays: nothing is lost.
 fn with_lot(
     link: &SceneLink,
     generation: &Generation,
+    room: Option<u32>,
     work: impl FnOnce(&ImageLot) -> Result<(), RecordFault>,
 ) -> Result<(), RecordFault> {
     let done = link.lots.read(|lot| {
-        if lot.generation > generation.serial {
+        let past = room.is_some_and(|room| lot.plan.records() > room);
+        if past || lot.generation > generation.serial {
             return Err(refusal(SCENE_REPLACED));
         }
         work(lot)
@@ -101,7 +108,7 @@ fn with_lot(
     done.unwrap_or(Err(refusal(SCENE_NOT_THERE)))
 }
 
-/// The bytes of `values` put in the upload ring; `None` when it has no room left.
+/// `bytes` put in the upload ring; `None` when it has no room left.
 fn put_in_ring(
     ctx: &mut PassContext<'_>,
     bytes: &[u8],
@@ -127,6 +134,8 @@ struct UploadPass {
     arrays: Box<[Arc<CardArray>]>,
     /// The units the pass declares, and the buffer of the records, where the memory is not shared.
     records: Option<(u32, UseToken)>,
+    /// The records that buffer holds, where there is one.
+    room: Option<u32>,
 }
 
 impl UploadPass {
@@ -139,18 +148,30 @@ impl UploadPass {
         let Some(to) = ctx.buffer(records) else {
             return Err(refusal(SCENE_NOT_THERE));
         };
-        with_lot(&self.link, &self.generation, |lot| {
+        with_lot(&self.link, &self.generation, self.room, |lot| {
             let units = lot.plan.units();
             for unit in units.get(share(items, most, units)).unwrap_or(&[]) {
                 let bytes = bytemuck::cast_slice(lot.records_of(unit));
+                let to_offset =
+                    u64::from(unit.first) * t3dd_base::saturated_u64(TRANSFORM_RECORD_BYTES);
                 match put_in_ring(ctx, bytes)? {
                     Some(from) => ctx.recorder().copy_buffer(&BufferCopy {
                         from,
                         to,
-                        to_offset: u64::from(unit.first)
-                            * t3dd_base::saturated_u64(TRANSFORM_RECORD_BYTES),
+                        to_offset,
                     }),
-                    None => self.link.note_refused(unit.count),
+                    None => {
+                        // Applied all the same: records of no entity, not those of an image before.
+                        ctx.recorder().fill_buffer(
+                            BufferRange {
+                                buffer: BufferRef::Buffer(to),
+                                offset: to_offset,
+                                bytes: t3dd_base::saturated_u64(bytes.len()),
+                            },
+                            NO_ENTITY,
+                        );
+                        self.link.note_refused(unit.count);
+                    }
                 }
             }
             Ok(())
@@ -176,9 +197,7 @@ impl PassRecord for UploadPass {
         let arrays = t3dd_base::saturated_u32(self.arrays.len());
         for array in items.start..items.end.min(arrays) {
             if let Some(array) = self.arrays.get(at(array)) {
-                let sent = array.send(ctx.recorder());
-                sent.ok_or_else(|| refusal(SCENE_NOT_THERE))?
-                    .map_err(fault)?;
+                array.send(ctx.recorder()).map_err(fault)?;
             }
         }
         match self.records {
@@ -204,8 +223,9 @@ struct ApplyPass {
     pipelines: ScenePipelines,
     units: u32,
     scene: BufferReadWrite,
-    /// The buffer of the records, where the memory is not shared.
+    /// The buffer of the records, where the memory is not shared, and the records it holds.
     records: Option<BufferRead>,
+    room: Option<u32>,
 }
 
 impl ApplyPass {
@@ -293,7 +313,7 @@ impl PassRecord for ApplyPass {
         items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
         let _zone = t3dd_profiling::cpu_zone!("render.scene.apply");
-        with_lot(&self.link, &self.generation, |lot| {
+        with_lot(&self.link, &self.generation, self.room, |lot| {
             if items.start == 0 {
                 self.moves(ctx, &lot.moves)?;
             }
@@ -349,6 +369,7 @@ pub fn declare_scene(
     // The table comes first among the arrays written.
     let table = imported.first().copied().unwrap_or(waiting);
     let units = shape.units();
+    let room = (!shape.unified).then_some(shape.step_records.max(1));
     let records = (!shape.unified).then(|| {
         set.buffer(
             named(names::STEP_RECORDS),
@@ -376,6 +397,7 @@ pub fn declare_scene(
         generation: Arc::clone(generation),
         arrays,
         records: written,
+        room,
     }));
 
     let mut pass = set.pass(named(names::SCENE_APPLY_PASS));
@@ -394,6 +416,7 @@ pub fn declare_scene(
         units,
         scene,
         records,
+        room,
     }));
     table
 }

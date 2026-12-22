@@ -1,16 +1,16 @@
 //! The budget of the rings under the model checker (`loom`): the reservation the engine runs,
-//! called on the checker's atomic, every interleaving explored.
+//! called on the checker's atomics, every interleaving explored.
 //!
-//! The budget holds two whole rings; the empty ring of an ended thread takes the place of one.
-//! Two threads are registered together: there is room for both once the ended ring is given back,
-//! so neither is cut down, whatever the interleaving. The twin is the old shape, which looked at
-//! the bytes used, then reserved: both threads see the room of one ring, none gives the ended
-//! ring back, and the second is cut down. It is expected to fail.
+//! The budget holds two whole rings, and the empty rings of two ended threads fill it. Two threads
+//! are registered together: there is room for both, so neither is cut down, whatever the
+//! interleaving, though one alone may give the ended rings back and the other never waits for it.
+//! The twin is the old shape, where the bytes of an ended ring came back only as it was given back:
+//! the thread that finds the other at work on them is cut down. It is expected to fail.
 
 use loom::sync::atomic::{AtomicU64, Ordering};
 use loom::sync::{Arc, Mutex};
 
-use super::{RingsBytes, reserve_new_ring, reserve_ring, ring_bytes};
+use super::{RingsBytes, reserve_new_ring, reserve_ring, reserve_whole, ring_bytes};
 
 /// Fixed (test): the records of a whole ring.
 const WANTED: u32 = 64;
@@ -18,25 +18,42 @@ const WANTED: u32 = 64;
 const LEAST: u32 = 16;
 
 impl RingsBytes for AtomicU64 {
+    fn now(&self) -> u64 {
+        self.load(Ordering::Relaxed)
+    }
+
+    fn add(&self, bytes: u64) {
+        self.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    fn take_out(&self, bytes: u64) {
+        self.fetch_sub(bytes, Ordering::Release);
+    }
+
     fn update(&self, next: impl FnMut(u64) -> Option<u64>) -> Result<u64, u64> {
-        self.try_update(Ordering::Relaxed, Ordering::Relaxed, next)
+        self.try_update(Ordering::Relaxed, Ordering::Acquire, next)
     }
 }
 
 /// The rings as the model keeps them.
 struct Rings {
+    /// The bytes against the budget.
     bytes: AtomicU64,
-    /// The records of the empty ring of an ended thread, until it is given back.
-    ended: Mutex<Option<u32>>,
+    /// The bytes of the empty rings of ended threads that left the budget.
+    ended: AtomicU64,
+    /// The empty rings of ended threads, until they are given back.
+    to_give_back: Mutex<u32>,
 }
 
 impl Rings {
-    /// Gives the ended ring back, as the service does: without waiting for who does it already.
-    fn give_back(&self) {
-        if let Ok(mut ended) = self.ended.try_lock()
-            && let Some(records) = ended.take()
-        {
-            self.bytes.fetch_sub(ring_bytes(records), Ordering::Relaxed);
+    /// Gives the ended rings back, out of the count that holds them, as the service does: one by
+    /// one, without waiting for who does it already.
+    fn give_back(&self, held_in: &AtomicU64) {
+        if let Ok(mut rings) = self.to_give_back.try_lock() {
+            while *rings > 0 {
+                *rings -= 1;
+                held_in.take_out(ring_bytes(WANTED));
+            }
         }
     }
 }
@@ -46,24 +63,34 @@ type Reserve = fn(&Rings, u64) -> u32;
 
 /// The engine's reservation.
 fn reserve(rings: &Rings, budget: u64) -> u32 {
-    reserve_new_ring(&rings.bytes, WANTED, LEAST, budget, || rings.give_back()).0
+    let counts = (&rings.bytes, &rings.ended);
+    reserve_new_ring(counts, WANTED, LEAST, budget, || {
+        rings.give_back(&rings.ended);
+    })
+    .0
 }
 
-/// The old shape: a look at the bytes used, then the reservation.
-fn look_then_reserve(rings: &Rings, budget: u64) -> u32 {
-    if rings.bytes.load(Ordering::Relaxed) + ring_bytes(WANTED) > budget {
-        rings.give_back();
+/// The old shape: a reservation of a whole ring, then the ended rings given back, then what
+/// remains.
+fn give_back_then_reserve(rings: &Rings, budget: u64) -> u32 {
+    let counts = (&rings.bytes, &rings.ended);
+    if reserve_whole(counts, WANTED, budget) {
+        return WANTED;
     }
-    reserve_ring(&rings.bytes, WANTED, LEAST, budget).0
+    rings.give_back(&rings.bytes);
+    reserve_ring(counts, WANTED, LEAST, budget).0
 }
 
-/// Two threads registered together beside an ended ring.
-fn two_births_beside_an_ended_ring(reserve: Reserve) {
+/// Two threads registered together beside two ended rings, whose bytes left the budget already
+/// or not (`room_left`).
+fn two_births_beside_two_ended_rings(reserve: Reserve, room_left: bool) {
     loom::model(move || {
         let budget = 2 * ring_bytes(WANTED);
+        let (used, left) = if room_left { (0, budget) } else { (budget, 0) };
         let rings = Arc::new(Rings {
-            bytes: AtomicU64::new(ring_bytes(WANTED)),
-            ended: Mutex::new(Some(WANTED)),
+            bytes: AtomicU64::new(used),
+            ended: AtomicU64::new(left),
+            to_give_back: Mutex::new(2),
         });
         let other = {
             let rings = Arc::clone(&rings);
@@ -75,16 +102,18 @@ fn two_births_beside_an_ended_ring(reserve: Reserve) {
         };
         assert_eq!((one, other), (WANTED, WANTED), "a ring cut down with room");
         assert_eq!(rings.bytes.load(Ordering::Relaxed), budget);
+        // One of the two gave every ended ring back.
+        assert_eq!(rings.ended.load(Ordering::Relaxed), 0);
     });
 }
 
 #[test]
-fn two_threads_born_together_beside_an_ended_ring_are_whole() {
-    two_births_beside_an_ended_ring(reserve);
+fn two_threads_born_together_beside_two_ended_rings_are_whole() {
+    two_births_beside_two_ended_rings(reserve, true);
 }
 
 #[test]
 #[should_panic(expected = "a ring cut down with room")]
 fn the_old_shape_cuts_a_ring_down_with_room() {
-    two_births_beside_an_ended_ring(look_then_reserve);
+    two_births_beside_two_ended_rings(give_back_then_reserve, false);
 }

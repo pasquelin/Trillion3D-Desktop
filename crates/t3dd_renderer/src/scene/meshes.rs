@@ -6,6 +6,7 @@
 
 use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
 use t3dd_collections::FastMap;
+use t3dd_ecs::SameBits as _;
 
 use crate::component::MeshShape;
 use crate::scene::at;
@@ -54,7 +55,16 @@ impl MeshEntry {
     /// Whether the build of `work` is the one it waits for: a name may have been given another
     /// shape since.
     pub fn is_built_from(&self, work: &MeshWork) -> bool {
-        self.state == MeshState::Building(work.shape)
+        // By their bits: a shape that is not a number is refused like any other, and its place given
+        // back.
+        matches!(&self.state, MeshState::Building(shape) if shape.same_bits(&work.shape))
+    }
+
+    /// Whether nobody uses it any more and it is not listed as such yet: it is from now on.
+    fn becomes_idle(&mut self) -> bool {
+        let becomes = self.users == 0 && !self.idle;
+        self.idle |= becomes;
+        becomes
     }
 }
 
@@ -105,6 +115,10 @@ pub struct MeshTable {
     refused: u32,
     /// The searches of a source among the keys, all together.
     searches: u64,
+    /// Raised each time a mesh enters, leaves or changes its state.
+    revision: u64,
+    /// Raised each time a record is to be sent.
+    records_revision: u64,
 }
 
 impl MeshTable {
@@ -131,6 +145,16 @@ impl MeshTable {
     /// The searches of a source among the keys, since the start.
     pub fn searches(&self) -> u64 {
         self.searches
+    }
+
+    /// Raised each time a mesh enters, leaves or changes its state.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Raised each time a record is to be sent: a build asked, or refused, tells the card nothing.
+    pub fn records_revision(&self) -> u64 {
+        self.records_revision
     }
 
     /// The mesh at `mesh`.
@@ -189,8 +213,7 @@ impl MeshTable {
             return;
         };
         entry.users = entry.users.saturating_sub(1);
-        if entry.users == 0 && !entry.idle {
-            entry.idle = true;
+        if entry.becomes_idle() {
             self.idle.push(mesh);
         }
     }
@@ -220,6 +243,8 @@ impl MeshTable {
             self.wanted.push(mesh);
         }
         self.changed.push(mesh);
+        self.revision = self.revision.wrapping_add(1);
+        self.records_revision = self.records_revision.wrapping_add(1);
         Some(mesh)
     }
 
@@ -258,6 +283,7 @@ impl MeshTable {
             }
         }
         entry.state = MeshState::Wanted(shape);
+        self.revision = self.revision.wrapping_add(1);
         if !self.wanted.contains(&mesh) {
             self.wanted.push(mesh);
         }
@@ -271,6 +297,7 @@ impl MeshTable {
                 && let MeshState::Wanted(shape) = entry.state
             {
                 entry.state = MeshState::Building(shape);
+                self.revision = self.revision.wrapping_add(1);
                 f(MeshWork { mesh, shape });
             }
         }
@@ -290,12 +317,13 @@ impl MeshTable {
                 entry.state = MeshState::Ready;
                 entry.record = record;
                 self.changed.push(mesh);
+                self.records_revision = self.records_revision.wrapping_add(1);
             }
             Err(code) => entry.state = MeshState::Failed(code),
         }
+        self.revision = self.revision.wrapping_add(1);
         // Nobody named it while it was built: it leaves at the next point of service.
-        if entry.users == 0 && !entry.idle {
-            entry.idle = true;
+        if entry.becomes_idle() {
             self.idle.push(mesh);
         }
         true
@@ -317,6 +345,7 @@ impl MeshTable {
             f(mesh, entry);
             self.ranks.remove(&entry.key);
             *place = None;
+            self.revision = self.revision.wrapping_add(1);
             self.places.give_back(mesh, image);
         }
     }
@@ -389,6 +418,32 @@ mod tests {
         assert_eq!(meshes.changed().collect::<Vec<_>>(), [(mesh, record)]);
         // The end of a build nobody waits for changes nothing.
         assert!(!meshes.built(mesh, Ok(MeshRecord::default())));
+    }
+
+    /// A shape whose size is not a number is refused as any other, not awaited for ever. Fault to see
+    /// failing: the shapes compared as numbers.
+    #[test]
+    fn the_build_of_a_shape_that_is_not_a_number_ends() {
+        let mut meshes = table(8);
+        let mesh = meshes.acquire(key(f32::NAN));
+        let mut works = Vec::new();
+        meshes.take_wanted(|work| works.push(work));
+        assert_eq!(works.len(), 1);
+        let entry = meshes.get(mesh);
+        assert!(entry.is_some_and(|entry| entry.is_built_from(&works[0])));
+    }
+
+    /// A build asked, then refused, tells the card nothing: the steps kept for it are let go. Fault to
+    /// see failing: one number for the states and for the records.
+    #[test]
+    fn a_build_under_way_tells_the_card_nothing() {
+        let mut meshes = table(8);
+        let mesh = meshes.acquire(key(1.0));
+        let (states, records) = (meshes.revision(), meshes.records_revision());
+        meshes.take_wanted(|_| ());
+        assert!(meshes.built(mesh, Err(crate::codes::MESH_BUILD_LOST)));
+        assert_ne!(meshes.revision(), states);
+        assert_eq!(meshes.records_revision(), records);
     }
 
     /// A mesh nobody names leaves, unless one names it again before the point of service. Fault

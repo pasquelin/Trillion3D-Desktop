@@ -10,15 +10,12 @@
 use t3dd_alloc::{MemoryAccount, RetainedVec};
 use t3dd_frame::publish::TransformRecord;
 
-use crate::scene::at;
 use crate::scene::delta::{DeltaKind, MeshKey, NONE, SourceKind};
 use crate::scene::meshes::MeshTable;
 use crate::scene::slots::SlotAllocator;
 use crate::scene::table::{EntityTable, Place};
+use crate::scene::{at, headroom};
 use crate::shaders::generated::{DrawDelta, InstanceRecord, PlacementMove};
-
-/// Fixed (format): the thousandths of a whole.
-const PER_MILLE: u64 = 1_000;
 
 /// The states of a slot, bits of `Owner::state`.
 mod state {
@@ -78,7 +75,10 @@ struct Waiting {
     used: bool,
     seen: bool,
     leaving: bool,
+    /// The card was never told of it.
     fresh: bool,
+    /// The place whose placement it takes when it reaches the card, `NONE` for none.
+    from: u32,
 }
 
 /// What the scene is made with: its settings and its memory accounts.
@@ -160,11 +160,11 @@ impl SceneRoom {
 pub enum Growth {
     /// The card holds that room already: the scene takes it now.
     Granted,
-    /// The arrays are on their way to the card: asked again at a later point of service, the scene
-    /// keeping its room until then.
-    Later,
-    /// The memory budget refuses it.
-    Refused,
+    /// The arrays are on their way to the card: asked again at a later point of service. The scene
+    /// takes the room the card holds until then, which an earlier growth may have made larger.
+    Later(SceneRoom),
+    /// The memory budget refuses it: the scene takes the room the card holds.
+    Refused(SceneRoom),
 }
 
 /// The bytes the scene holds, by array.
@@ -212,6 +212,10 @@ pub struct SceneModel {
     step: Option<StepUnderWay>,
     /// The instances lost, to bring back once the scene has the slots they ask.
     slots_lost: u32,
+    /// The highest index an instance had, and one: there are never more instances.
+    indices: u32,
+    /// Raised by every change the card is to be told of.
+    revision: u64,
     /// Whether the budget refuses the slots the scene needs.
     growth_refused: bool,
     /// The entities the table should hold.
@@ -255,6 +259,8 @@ impl SceneModel {
             image: 0,
             step: None,
             slots_lost: 0,
+            indices: 0,
+            revision: 0,
             growth_refused: false,
             entities_wanted: 0,
             meshes_refused: false,
@@ -269,6 +275,12 @@ impl SceneModel {
     /// What it knows before an image is planned.
     pub fn facts(&self) -> SceneFacts {
         self.facts
+    }
+
+    /// Raised by every change of a record or of a place, at a point of service too: what
+    /// the card was told at one value of it is all there is to tell while it stays.
+    pub fn revision(&self) -> u64 {
+        self.revision.wrapping_add(self.meshes.records_revision())
     }
 
     /// What it counted.
@@ -468,8 +480,8 @@ impl SceneModel {
         let cases = (0_u32..)
             .zip(self.waiting.iter().take(self.cases_read()))
             .filter(|(_, held)| held.used && held.fresh)
-            .map(|(case, _)| PlacementMove {
-                from: NONE,
+            .map(|(case, held)| PlacementMove {
+                from: held.from,
                 to: Place::Waiting(case).word(),
             });
         slots.chain(cases)
@@ -508,6 +520,7 @@ impl SceneModel {
         let cases = self.cases_read();
         for held in self.waiting.iter_mut().take(cases) {
             held.fresh = false;
+            held.from = NONE;
         }
         self.entities.sent();
         self.meshes.sent();
@@ -521,11 +534,12 @@ impl SceneModel {
         self.cases.release_through(done);
         self.meshes.release_through(done);
         let mut served = Served::default();
+        let before = self.room();
         let settled = self.grow(&mut served, may_grow);
         served.placed = self.place_waiting();
-        // Refused by the budget or on its way to the card, nothing is asked again until the room is
-        // there (R2.14 (c), (e)).
-        if self.slots_lost > 0 && settled {
+        // Refused by the budget or on its way to the card, nothing is asked again until some room is
+        // there (R2.14 (c), (e)): all of it, or what an earlier growth left.
+        if self.slots_lost > 0 && (settled || self.room() != before) {
             self.slots_lost = 0;
             served.republish = true;
         }
@@ -535,11 +549,13 @@ impl SceneModel {
     /// The least slots the scene should have: those held, resting, waiting and lost, and the
     /// margin.
     fn slots_wanted(&self) -> u64 {
-        let live = u64::from(self.slots.held())
-            + u64::from(self.slots.resting())
+        // An instance lost is counted each time a row names it: never more than there are indices.
+        let instances = (u64::from(self.slots.held())
             + u64::from(self.cases.held())
-            + u64::from(self.slots_lost);
-        let margin = live * u64::from(self.setup.headroom_permille) / PER_MILLE;
+            + u64::from(self.slots_lost))
+        .min(u64::from(self.indices));
+        let live = instances + u64::from(self.slots.resting());
+        let margin = headroom(live, self.setup.headroom_permille);
         live + margin.max(u64::from(self.setup.block_slots))
     }
 
@@ -583,23 +599,25 @@ impl SceneModel {
         } else {
             may_grow(&wanted)
         };
-        let refused = growth == Growth::Refused;
+        let refused = matches!(growth, Growth::Refused(_));
         let refused_before = core::mem::replace(&mut self.growth_refused, refused);
         if refused {
             self.counts.growths_refused = self.counts.growths_refused.saturating_add(1);
             served.over_budget = !refused_before;
         }
-        if growth == Growth::Granted {
-            if wanted.slots > self.slots.capacity() {
-                self.add_blocks(wanted.slots);
-                served.grown = Some(wanted.slots);
-            }
-            if wanted.entities > self.entities.capacity() {
-                self.entities.grow(wanted.entities);
-            }
-            if wanted.meshes > self.meshes.capacity() {
-                self.grow_meshes(wanted.meshes);
-            }
+        let room = match growth {
+            Growth::Granted => wanted,
+            Growth::Later(held) | Growth::Refused(held) => held,
+        };
+        if room.slots > self.slots.capacity() {
+            self.add_blocks(room.slots);
+            served.grown = Some(room.slots);
+        }
+        if room.entities > self.entities.capacity() {
+            self.entities.grow(room.entities);
+        }
+        if room.meshes > self.meshes.capacity() {
+            self.grow_meshes(room.meshes);
         }
         let cases = self.setup.waiting_capacity;
         if cases > self.cases.capacity() {
@@ -644,9 +662,9 @@ impl SceneModel {
             let Some(slot) = self.slots.take() else {
                 break;
             };
-            // A case the card never read has no placement to give.
+            // A case the card never read has the placement of the place it comes from, if any.
             let from = if held.fresh {
-                NONE
+                held.from
             } else {
                 Place::Waiting(case).word()
             };
@@ -710,15 +728,14 @@ impl SceneModel {
     fn source(&self, slot: u32, owner: &Owner) -> Option<MeshKey> {
         let (block, row) = self.split(slot);
         let words = *self.blocks.get(block)?.sources.get(row)?;
-        let kind = owner.state >> state::KIND_SHIFT;
-        let kind = [SourceKind::Asset, SourceKind::Shape, SourceKind::Named]
-            .into_iter()
-            .find(|known| *known as u32 == kind)?;
+        let kind = SourceKind::of_word(owner.state >> state::KIND_SHIFT)?;
         Some(MeshKey { kind, words })
     }
 
     /// Lists the record of `slot` to be sent, once.
     fn list(&mut self, slot: u32) {
+        // Listed already or not: its record is another one.
+        self.revision = self.revision.wrapping_add(1);
         if let Some(owner) = self.owner_mut(slot)
             && !owner.is(state::LISTED)
         {
@@ -751,6 +768,12 @@ impl SceneModel {
         }
     }
 
+    /// Writes the place of the entity `index`.
+    fn put(&mut self, index: u32, place: Place) {
+        self.entities.set(index, place);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     /// The step under way changed the scene.
     fn touch(&mut self) {
         if let Some(step) = self.step.as_mut() {
@@ -767,6 +790,8 @@ impl SceneModel {
             step.complete = true;
             step.changed = true;
         }
+        // It names them again: those the scene still has no room for are counted anew.
+        self.slots_lost = 0;
         for block in &mut self.blocks {
             for owner in block.owners.iter_mut() {
                 owner.state &= !state::SEEN;
@@ -840,7 +865,10 @@ impl SceneModel {
             Place::Waiting(case) => {
                 if let Some(held) = self.waiting.get_mut(at(case)) {
                     // Another entity has no placement yet.
-                    held.fresh |= held.delta.entity_generation != delta.entity_generation;
+                    if held.delta.entity_generation != delta.entity_generation {
+                        held.fresh = true;
+                        held.from = NONE;
+                    }
                     held.delta = *delta;
                     held.seen = true;
                     held.leaving = false;
@@ -852,6 +880,7 @@ impl SceneModel {
     /// An instance new to the scene, its placement that of the place `from`.
     fn enter(&mut self, delta: &DrawDelta, from: u32) {
         let index = delta.entity_index;
+        self.indices = self.indices.max(index.saturating_add(1));
         if !self.entities.holds(index) {
             self.entities_wanted = self.entities_wanted.max(index.saturating_add(1));
             self.lose();
@@ -871,6 +900,7 @@ impl SceneModel {
             seen: true,
             leaving: false,
             fresh: true,
+            from,
         };
         match self.waiting.get_mut(at(case)) {
             Some(place) => *place = held,
@@ -878,7 +908,7 @@ impl SceneModel {
             // made at the point of service.
             None => self.waiting.push(held),
         }
-        self.entities.set(index, Place::Waiting(case));
+        self.put(index, Place::Waiting(case));
     }
 
     /// An instance the scene has no room for: a complete publication brings it back.
@@ -916,7 +946,7 @@ impl SceneModel {
                 };
             }
         }
-        self.entities.set(delta.entity_index, Place::Slot(slot));
+        self.put(delta.entity_index, Place::Slot(slot));
         self.list(slot);
     }
 
@@ -985,7 +1015,7 @@ impl SceneModel {
             }
         }
         if self.entities.place(owner.index) == Place::Slot(slot) {
-            self.entities.set(owner.index, Place::None);
+            self.put(owner.index, Place::None);
         }
         self.list(slot);
         if owner.is(state::FRESH) {
@@ -1003,7 +1033,7 @@ impl SceneModel {
         };
         let index = held.delta.entity_index;
         if self.entities.place(index) == Place::Waiting(case) {
-            self.entities.set(index, Place::None);
+            self.put(index, Place::None);
         }
         self.free_case(case, self.image);
     }

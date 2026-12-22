@@ -357,13 +357,9 @@ natif respecte une règle de l'API.
   coupure `Alias` fait attendre la passe qui prend la plage. Elle attend tout ce qui précède, car les usages d'avant
   sont inconnus. Le contrôle des accès déclarés la compte comme telle. Plusieurs coupures `Alias` d'une même
   passe donnent une seule barrière.
-  *(précision du 2026-12-22, trouvée quand la caméra tourne)* : sous Metal 4, toute barrière demande
-  `MTL4VisibilityOptionDevice` **et** `MTL4VisibilityOptionResourceAlias`. Apple écrit que la seconde rend
-  cohérentes les adresses virtuelles qui partagent la même mémoire (documentation de `MTL4VisibilityOptions`, lue le 2026-12-22).
-  Un shader écrit une texture par une vue native et la lit par une autre. Une plage d'un tas sert aussi à
-  plusieurs ressources. Avec `Device` seule, des carreaux de l'image d'avant restaient dans l'image montrée.
-  Le coût de cette option n'est pas mesuré.
-  Sous Metal 3, la fence n'a pas d'option.
+  *(précision du 2026-12-22)* : sous Metal 4, une barrière demande `MTL4VisibilityOptionDevice` seule. L'option
+  `MTL4VisibilityOptionResourceAlias` a été essayée contre des carreaux de l'image d'avant, vus quand la caméra
+  tourne. Une comparaison avec et sans elle ne montre plus aucun carreau, d'aucun côté : elle est retirée.
 - **Son refus** : `gpu.cut_missing { pass, resource, last, declared }`. Le lot est refusé avant
   tout appel natif, comme pour `gpu.layout_mismatch`.
 - **Ce qu'il ne voit pas**, limite connue du mainteneur à la validation :

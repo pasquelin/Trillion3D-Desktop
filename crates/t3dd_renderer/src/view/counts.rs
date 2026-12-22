@@ -3,7 +3,7 @@
 //! read may be given to another. The last pass of the views of a world, it says too which texture
 //! their image is in.
 
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use t3dd_base::saturated_u64;
@@ -95,9 +95,9 @@ impl CountsReader {
                 Ok(ReadOutcome::Unwritten | ReadOutcome::Lost) => done(&[]),
                 Ok(ReadOutcome::NotYet(ticket)) => {
                     // The place it left: an image adds one at most meanwhile, and the ring has a
-                    // case less than the queue then.
+                    // case less than the queue then. Those after it are put back too: the queue
+                    // keeps the order of the images.
                     let _ = self.asked.push(Asked { image, ticket });
-                    return true;
                 }
                 Err(refused) => {
                     let _ = self.ring.abandon(device, refused.ticket);
@@ -122,13 +122,22 @@ fn counts_bytes(views: usize) -> u64 {
     saturated_u64(views.max(1)) * saturated_u64(size_of::<CullCounts>())
 }
 
+/// The colour the passes of a view write, `C` naming it in the graph, and the place that says which
+/// image shows it.
+pub(crate) struct ViewColor<C> {
+    pub(crate) color: C,
+    /// The generation of the view.
+    pub(crate) generation: NonZeroU32,
+    pub(crate) shown: Arc<ShownView>,
+}
+
 /// The counts of the views copied for the processor, their images named.
 struct ReadPass {
     link: Arc<SceneLink>,
     reader: Arc<CountsReader>,
     counts: UseToken,
     kept: UseToken,
-    images: Box<[(UseToken, Arc<ShownView>)]>,
+    images: Box<[ViewColor<UseToken>]>,
 }
 
 impl PassRecord for ReadPass {
@@ -154,9 +163,9 @@ impl PassRecord for ReadPass {
             to: kept,
             to_offset: 0,
         });
-        for (color, shown) in &self.images {
-            if let Some(texture) = ctx.texture(*color) {
-                shown.note(texture, image);
+        for view in &self.images {
+            if let Some(texture) = ctx.texture(view.color) {
+                view.shown.note(view.generation, texture, image);
             }
         }
         let read = ctx
@@ -185,7 +194,7 @@ impl PassRecord for ReadPass {
 pub(crate) fn declare_reading(
     set: &mut PassSetBuilder,
     world: u32,
-    (counts, images): (DeclaredBuffer, &[(DeclaredTexture, Arc<ShownView>)]),
+    (counts, images): (DeclaredBuffer, Vec<ViewColor<DeclaredTexture>>),
     link: &Arc<SceneLink>,
     reader: &Arc<CountsReader>,
 ) -> Result<(), RenderGraphError> {
@@ -204,10 +213,13 @@ pub(crate) fn declare_reading(
     // Named as the source of a copy, which this pass does not make: it follows every pass that
     // writes the image, whichever module wrote it.
     let images = images
-        .iter()
-        .map(|(color, shown)| {
-            let token = pass.copy_from(DeclaredResource::Texture(*color)).token();
-            (token, Arc::clone(shown))
+        .into_iter()
+        .map(|view| ViewColor {
+            color: pass
+                .copy_from(DeclaredResource::Texture(view.color))
+                .token(),
+            generation: view.generation,
+            shown: view.shown,
         })
         .collect();
     pass.record(Box::new(ReadPass {

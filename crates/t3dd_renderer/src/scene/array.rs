@@ -59,6 +59,12 @@ struct ArrayCopy {
 }
 
 impl ArrayCopy {
+    /// Counts one more writing, and says it to the graph by `version`.
+    fn note_written(&mut self, version: &VersionCell) {
+        self.written = self.written.wrapping_add(1);
+        version.publish(self.written);
+    }
+
     /// Writes `bytes` at `offset` of the range `rank`. `again` marks them whatever the copy holds.
     fn put_in(&mut self, rank: usize, offset: u64, bytes: &[u8], again: bool) {
         let Some(Some(held)) = self.held.get_mut(rank) else {
@@ -133,6 +139,22 @@ pub enum Cut {
     },
     /// The card alone writes it.
     Card,
+}
+
+/// What the taking of a range gave.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Taken {
+    /// The range, written.
+    Range {
+        /// Its rank.
+        rank: usize,
+        /// Its first byte.
+        first: u64,
+    },
+    /// The array has no room for it.
+    Full,
+    /// The array is lent at this instant.
+    Busy,
 }
 
 /// An array of the scene on the card.
@@ -252,16 +274,21 @@ impl CardArray {
     /// Lends it to `work`, which writes it. Nothing for an array the card alone writes.
     pub fn write<R>(&self, work: impl FnOnce(&mut ArrayWriter<'_>) -> R) -> Option<R> {
         self.copy.as_ref()?.with(|copy| {
-            copy.written = copy.written.wrapping_add(1);
-            self.version.publish(copy.written);
+            copy.note_written(&self.version);
             work(&mut ArrayWriter { copy, again: false })
         })
     }
 
-    /// Takes a range of `bytes` bytes of an array of free ranges: its rank, and its first byte.
-    pub fn take(&self, bytes: u64) -> Option<(usize, u64)> {
-        let taken = self.copy.as_ref()?.with(|copy| {
-            let id = copy.ranges.take_range(bytes, WORD_ALIGN)?;
+    /// Takes a range of `bytes` bytes of an array of free ranges, which `work` writes: it is told
+    /// its rank.
+    pub fn take(&self, bytes: u64, work: impl FnOnce(&mut ArrayWriter<'_>, usize)) -> Taken {
+        let Some(copy) = &self.copy else {
+            return Taken::Full;
+        };
+        let taken = copy.with(|copy| {
+            let Some(id) = copy.ranges.take_range(bytes, WORD_ALIGN) else {
+                return Taken::Full;
+            };
             let held = Some(HeldRange { id, dirty: true });
             copy.touched = true;
             let free = copy.held.iter().position(Option::is_none);
@@ -270,20 +297,27 @@ impl CardArray {
                 Some(place) => *place = held,
                 None => copy.held.push(held),
             }
-            Some((rank, id.offset()))
+            copy.note_written(&self.version);
+            work(&mut ArrayWriter { copy, again: false }, rank);
+            Taken::Range {
+                rank,
+                first: id.offset(),
+            }
         });
-        taken.flatten()
+        taken.unwrap_or(Taken::Busy)
     }
 
-    /// Gives the range `rank` back.
-    pub fn give(&self, rank: usize) {
-        if let Some(copy) = &self.copy {
-            copy.with(|copy| {
-                if let Some(held) = copy.held.get_mut(rank).and_then(Option::take) {
-                    let _ = copy.ranges.give_range(held.id);
-                }
-            });
-        }
+    /// Gives the range `rank` back. Whether it is done: not while the array is lent.
+    pub fn give(&self, rank: usize) -> bool {
+        let Some(copy) = &self.copy else {
+            return true;
+        };
+        copy.with(|copy| {
+            if let Some(held) = copy.held.get_mut(rank).and_then(Option::take) {
+                let _ = copy.ranges.give_range(held.id);
+            }
+        })
+        .is_some()
     }
 
     /// Whether the card has the range `rank` as it was last written.
@@ -302,30 +336,32 @@ impl CardArray {
         }
     }
 
-    /// Whether bytes wait to be sent.
+    /// Whether bytes wait to be sent; one lent at this instant is taken for one that waits.
     pub fn waits(&self) -> bool {
-        self.copy
-            .as_ref()
-            .and_then(|copy| copy.with(|copy| copy.ranges.pending_bytes() > 0))
-            .unwrap_or(false)
+        self.copy.as_ref().is_some_and(|copy| {
+            copy.with(|copy| copy.ranges.pending_bytes() > 0)
+                .unwrap_or(true)
+        })
     }
 
-    /// Sends what waits, as much as the image holds: the rest leaves with the next one.
+    /// Sends what waits, as much as the image holds: the rest leaves with the next one, and all of
+    /// it when the point of service holds the array at this instant.
     ///
     /// # Errors
     ///
-    /// What the tape refuses; `None` when the array is not there.
-    pub fn send(&self, recorder: &mut PassRecorder<'_>) -> Option<Result<(), GpuError>> {
+    /// What the tape refuses.
+    pub fn send(&self, recorder: &mut PassRecorder<'_>) -> Result<(), GpuError> {
         let Some(copy) = &self.copy else {
-            return Some(Ok(()));
+            return Ok(());
         };
-        copy.with(|copy| {
+        let sent = copy.with(|copy| {
             if copy.ranges.pending_bytes() == 0 {
                 return Ok(());
             }
             copy.flying = true;
             recorder.send_ranges(&mut copy.ranges)
-        })
+        });
+        sent.unwrap_or(Ok(()))
     }
 
     /// The image that last sent it ended, `arrived` or lost. Lost, `content` writes again each
@@ -369,12 +405,11 @@ impl CardArray {
     /// at the next point of service.
     pub fn destroy(&self, device: &GpuDevice) -> bool {
         let buffer = match &self.copy {
-            None => device.destroy(DeviceObject::Buffer(self.buffer)),
-            Some(copy) => copy
-                .with(|copy| copy.ranges.destroy(device))
-                .unwrap_or(Ok(())),
+            None => Some(device.destroy(DeviceObject::Buffer(self.buffer))),
+            Some(copy) => copy.with(|copy| copy.ranges.destroy(device)),
         };
-        if matches!(buffer, Err(GpuError::RetireFull { .. })) {
+        // `None`: lent to a pass at this instant.
+        if matches!(buffer, None | Some(Err(GpuError::RetireFull { .. }))) {
             return false;
         }
         if let Some(view) = self.view.get() {

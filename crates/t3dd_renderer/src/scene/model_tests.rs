@@ -341,6 +341,90 @@ fn a_waiting_instance_keeps_the_placement_it_received() {
     );
 }
 
+/// An instance made again in one step, no slot being free, waits with the placement it had: the
+/// steps bring none for one that does not move. Fault to see failing: the place it comes from
+/// forgotten as it waits.
+#[test]
+fn an_instance_made_again_waits_with_its_placement() {
+    let mut scene = scene_with(0, 4);
+    scene.begin_image(1);
+    let full: Vec<DrawDelta> = (0..BLOCK).map(add).collect();
+    assert!(step(&mut scene, 1, &[], &full, &[]));
+    scene.sent();
+    let before = scene.place(3).word();
+    scene.begin_image(2);
+    let gone = [DrawDelta::removed(entity(3, 1))];
+    assert!(step(&mut scene, 2, &gone, &[add(3)], &[]));
+    let waiting = scene.place(3);
+    assert!(matches!(waiting, Place::Waiting(_)));
+    let moved = |from: u32, to: Place| PlacementMove {
+        from,
+        to: to.word(),
+    };
+    assert_eq!(
+        scene.moves_to_send().collect::<Vec<_>>(),
+        [moved(before, waiting)]
+    );
+    // Given a slot before an image left: still from where it was.
+    scene.serve(2, &mut { GRANT });
+    let slot = scene.place(3);
+    assert!(matches!(slot, Place::Slot(_)));
+    assert_eq!(
+        scene.moves_to_send().collect::<Vec<_>>(),
+        [moved(before, slot)]
+    );
+}
+
+/// The card holds a larger room than the scene when it refuses the next one: the scene takes that
+/// one, and asks the instances lost again. Fault to see failing: nothing taken of a growth refused.
+#[test]
+fn a_refused_growth_leaves_the_room_the_card_holds() {
+    let mut scene = scene_with(0, 0);
+    let held = SceneRoom {
+        slots: BLOCK * 3,
+        ..scene.room()
+    };
+    scene.begin_image(1);
+    let burst: Vec<DrawDelta> = (0..BLOCK * 4).map(add).collect();
+    assert!(step(&mut scene, 1, &[], &burst, &[]));
+    let served = scene.serve(1, &mut |_| Growth::Refused(held));
+    assert!(served.over_budget);
+    assert_eq!(scene.capacity(), BLOCK * 3);
+    // Its instances lost come back in it, once.
+    assert!(served.republish);
+    assert!(!scene.serve(2, &mut |_| Growth::Refused(held)).republish);
+}
+
+/// The table of the entities alone was larger on the card: the instances it had no place for come
+/// back. Fault to see failing: the slots alone looked at.
+#[test]
+fn a_larger_table_of_entities_brings_back_what_it_lost() {
+    let mut scene = scene_with(0, 0);
+    let held = SceneRoom {
+        entities: BLOCK * 4,
+        ..scene.room()
+    };
+    scene.begin_image(1);
+    assert!(step(&mut scene, 1, &[], &[add(BLOCK * 2)], &[]));
+    assert!(scene.serve(1, &mut |_| Growth::Refused(held)).republish);
+    assert_eq!(scene.capacity(), BLOCK);
+}
+
+/// An instance without a room is counted once, however many steps name it. Fault to see failing: the
+/// room asked grows with each step.
+#[test]
+fn an_instance_lost_again_asks_no_more_room() {
+    let mut scene = scene_with(0, 0);
+    scene.begin_image(1);
+    let burst: Vec<DrawDelta> = (0..=BLOCK).map(add).collect();
+    assert!(step(&mut scene, 1, &[], &burst, &[]));
+    let wanted = scene.room_wanted();
+    for number in 2..60 {
+        assert!(step(&mut scene, number, &[], &[add(BLOCK)], &[]));
+    }
+    assert_eq!(scene.room_wanted(), wanted);
+}
+
 /// The budget refuses: it is said once, no publication is asked, and what waits is taken once the
 /// budget allows it. Fault to see failing: the refusal said at each point of service.
 #[test]
@@ -350,9 +434,9 @@ fn a_refused_growth_is_said_once_and_loses_nothing() {
     let burst: Vec<DrawDelta> = (0..BLOCK * 2).map(add).collect();
     assert!(step(&mut scene, 1, &[], &burst, &[]));
     assert_eq!(scene.counts().lost, u64::from(BLOCK));
-    let refused = scene.serve(1, &mut |_| Growth::Refused);
+    let refused = scene.serve(1, &mut |_| Growth::Refused(SceneRoom::default()));
     assert!(refused.over_budget && !refused.republish);
-    let again = scene.serve(1, &mut |_| Growth::Refused);
+    let again = scene.serve(1, &mut |_| Growth::Refused(SceneRoom::default()));
     assert!(!again.over_budget && !again.republish);
     let granted = scene.serve(1, &mut { GRANT });
     assert!(granted.republish);
@@ -372,7 +456,7 @@ fn a_growth_on_its_way_waits_without_a_word() {
     let mut asked = SceneRoom::default();
     let later = scene.serve(1, &mut |room| {
         asked = *room;
-        Growth::Later
+        Growth::Later(SceneRoom::default())
     });
     assert!(!later.over_budget && !later.republish);
     assert_eq!(scene.room(), before);

@@ -7,9 +7,6 @@ use t3dd_reflect::Reflect;
 
 use crate::shaders::generated::CameraBlock;
 
-/// Fixed (math): half of a whole.
-const HALF: f32 = 0.5;
-
 /// How a view turns the space into an image.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(name = "render.projection")]
@@ -145,7 +142,7 @@ impl Camera {
                 vertical_fov_rad,
                 near_m,
             } => (
-                t3dd_math::transcendental::tan_f32(vertical_fov_rad * HALF),
+                t3dd_math::transcendental::tan_f32(vertical_fov_rad * t3dd_math::HALF),
                 near_m,
                 0.0,
             ),

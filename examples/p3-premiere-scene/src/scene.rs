@@ -7,7 +7,7 @@ use core::f64::consts::TAU;
 
 use t3dd_ecs::spatial::Placement;
 use t3dd_math::transcendental::{atan2, sin_cos};
-use t3dd_math::{AXES, PAIR_PARTS, Quat, Vec3, WorldPosition};
+use t3dd_math::{AXES, HALF, PAIR_PARTS, Quat, Vec3, WorldPosition};
 use t3dd_renderer::component::{MeshShape, MeshSource, RenderedMesh};
 
 /// An object of the scene: what an entity is created with.
@@ -51,8 +51,6 @@ const CAPSULE_RADIUS_M: f32 = 0.4;
 const TORUS_MAJOR_M: f32 = 0.65;
 /// Fixed (structure): the radius of the tube of the torus, in metres.
 const TORUS_MINOR_M: f32 = 0.25;
-/// Fixed (math): a half.
-const HALF: f32 = 0.5;
 
 /// The shape `rank`, one kind after the other.
 fn shape(rank: u32) -> MeshShape {
@@ -219,7 +217,7 @@ mod tests {
     #[test]
     fn the_shapes_do_not_meet() {
         // Half the diagonal of the box, the widest shape seen from above.
-        let widest = 2.0_f64.sqrt() * 0.7;
+        let widest = 2.0_f64.sqrt() * f64::from(BOX_HALF_WIDTH_M);
         let objects = objects();
         let shapes = &objects[1..];
         for (rank, object) in shapes.iter().enumerate() {

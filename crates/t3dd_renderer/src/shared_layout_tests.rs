@@ -72,8 +72,11 @@ fn fields_in(source: &str, name: &str) -> (Vec<(String, usize)>, usize) {
 }
 
 macro_rules! follows {
-    ($mirror:ident { $($field:ident),+ $(,)? }) => {{
-        let (fields, size) = fields_of(stringify!($mirror));
+    ($mirror:ident { $($field:ident),+ $(,)? }) => {
+        follows!(SOURCE, $mirror { $($field),+ })
+    };
+    ($source:expr, $mirror:ident { $($field:ident),+ $(,)? }) => {{
+        let (fields, size) = fields_in($source, stringify!($mirror));
         let mirror: Vec<(String, usize)> = vec![
             $((stringify!($field).to_owned(), offset_of!($mirror, $field))),+
         ];
@@ -175,13 +178,8 @@ fn shared_structs_match_their_slang_source() {
 
 macro_rules! pushes {
     ($source:literal, $mirror:ident { $($field:ident),+ $(,)? }) => {{
-        let (fields, size) = fields_in(include_str!($source), stringify!($mirror));
-        let mirror: Vec<(String, usize)> = vec![
-            $((stringify!($field).to_owned(), offset_of!($mirror, $field))),+
-        ];
-        assert_eq!(fields, mirror, "{}", stringify!($mirror));
-        assert_eq!(size, size_of::<$mirror>(), "{}", stringify!($mirror));
-        assert_eq!(size % 16, 0, "{}", stringify!($mirror));
+        follows!(include_str!($source), $mirror { $($field),+ });
+        assert_eq!(size_of::<$mirror>() % 16, 0, "{}", stringify!($mirror));
     }};
 }
 
@@ -299,136 +297,71 @@ fn word_of(name: &str) -> usize {
 /// layers of a view read one word too early.
 #[test]
 fn the_words_of_the_shaders_follow_the_structures() {
-    let (_, view_bytes) = fields_of("ViewConstants");
-    // The tail follows the constants in one buffer.
-    let (mut tail, _) = fields_of("ViewTail");
-    for (_, offset) in &mut tail {
-        *offset += view_bytes;
-    }
-    let structures = [
-        (fields_of("ViewConstants").0, "clip_from_view", "VIEW_CLIP"),
-        (fields_of("ViewConstants").0, "view_from_world", "VIEW_ROWS"),
-        (fields_of("ViewConstants").0, "planes", "VIEW_PLANES"),
+    for (structure, field, constant) in [
+        ("ViewConstants", "clip_from_view", "VIEW_CLIP"),
+        ("ViewConstants", "view_from_world", "VIEW_ROWS"),
+        ("ViewConstants", "planes", "VIEW_PLANES"),
+        ("ViewConstants", "position_high", "VIEW_POSITION_HIGH"),
+        ("ViewConstants", "layers", "VIEW_LAYERS"),
+        ("ViewTail", "position_low", "VIEW_POSITION_LOW"),
+        ("ViewTail", "near_m", "VIEW_NEAR"),
+        ("ViewTail", "forward", "VIEW_FORWARD"),
+        ("ViewTail", "far_m", "VIEW_FAR"),
+        ("CameraBlock", "position_high", "CAMERA_POSITION_HIGH"),
+        ("CameraBlock", "position_low", "CAMERA_POSITION_LOW"),
+        ("CameraBlock", "rotation", "CAMERA_ROTATION"),
+        ("CameraBlock", "half_width", "CAMERA_HALF_WIDTH"),
+        ("CameraBlock", "half_height", "CAMERA_HALF_HEIGHT"),
+        ("CameraBlock", "near_m", "CAMERA_NEAR"),
+        ("CameraBlock", "depth_m", "CAMERA_DEPTH"),
+        ("CameraBlock", "layers", "CAMERA_LAYERS"),
+        ("TransformRecord", "position_high", "TRANSFORM_POSITION"),
+        ("TransformRecord", "rotation", "TRANSFORM_ROTATION"),
+        ("TransformRecord", "scale", "TRANSFORM_SCALE"),
+        ("InstanceRecord", "mesh", "RECORD_MESH"),
+        ("InstanceRecord", "layers", "RECORD_LAYERS"),
+        ("InstanceRecord", "flags_and_lod", "RECORD_FLAGS"),
+        ("InstanceRecord", "distance", "RECORD_DISTANCE"),
+        ("InstanceRecord", "tint", "RECORD_TINT"),
+        ("PlainLight", "sun_direction", "LIGHT_DIRECTION"),
+        ("PlainLight", "exposure", "LIGHT_EXPOSURE"),
+        ("PlainLight", "sun_color", "LIGHT_SUN"),
+        ("PlainLight", "sky_color", "LIGHT_SKY"),
+        ("PlainLight", "ground_color", "LIGHT_GROUND"),
+        ("CullCounts", "instances_kept", "COUNT_INSTANCES_KEPT"),
+        ("CullCounts", "instances_hidden", "COUNT_INSTANCES_HIDDEN"),
         (
-            fields_of("ViewConstants").0,
-            "position_high",
-            "VIEW_POSITION_HIGH",
-        ),
-        (fields_of("ViewConstants").0, "layers", "VIEW_LAYERS"),
-        (tail.clone(), "position_low", "VIEW_POSITION_LOW"),
-        (tail.clone(), "near_m", "VIEW_NEAR"),
-        (tail.clone(), "forward", "VIEW_FORWARD"),
-        (tail, "far_m", "VIEW_FAR"),
-        (
-            fields_of("CameraBlock").0,
-            "position_high",
-            "CAMERA_POSITION_HIGH",
-        ),
-        (
-            fields_of("CameraBlock").0,
-            "position_low",
-            "CAMERA_POSITION_LOW",
-        ),
-        (fields_of("CameraBlock").0, "rotation", "CAMERA_ROTATION"),
-        (
-            fields_of("CameraBlock").0,
-            "half_width",
-            "CAMERA_HALF_WIDTH",
-        ),
-        (
-            fields_of("CameraBlock").0,
-            "half_height",
-            "CAMERA_HALF_HEIGHT",
-        ),
-        (fields_of("CameraBlock").0, "near_m", "CAMERA_NEAR"),
-        (fields_of("CameraBlock").0, "depth_m", "CAMERA_DEPTH"),
-        (fields_of("CameraBlock").0, "layers", "CAMERA_LAYERS"),
-        (
-            fields_of("TransformRecord").0,
-            "position_high",
-            "TRANSFORM_POSITION",
-        ),
-        (
-            fields_of("TransformRecord").0,
-            "rotation",
-            "TRANSFORM_ROTATION",
-        ),
-        (fields_of("TransformRecord").0, "scale", "TRANSFORM_SCALE"),
-        (fields_of("InstanceRecord").0, "mesh", "RECORD_MESH"),
-        (fields_of("InstanceRecord").0, "layers", "RECORD_LAYERS"),
-        (
-            fields_of("InstanceRecord").0,
-            "flags_and_lod",
-            "RECORD_FLAGS",
-        ),
-        (fields_of("InstanceRecord").0, "distance", "RECORD_DISTANCE"),
-        (fields_of("InstanceRecord").0, "tint", "RECORD_TINT"),
-        (
-            fields_of("PlainLight").0,
-            "sun_direction",
-            "LIGHT_DIRECTION",
-        ),
-        (fields_of("PlainLight").0, "exposure", "LIGHT_EXPOSURE"),
-        (fields_of("PlainLight").0, "sun_color", "LIGHT_SUN"),
-        (fields_of("PlainLight").0, "sky_color", "LIGHT_SKY"),
-        (fields_of("PlainLight").0, "ground_color", "LIGHT_GROUND"),
-        (
-            fields_of("CullCounts").0,
-            "instances_kept",
-            "COUNT_INSTANCES_KEPT",
-        ),
-        (
-            fields_of("CullCounts").0,
-            "instances_hidden",
-            "COUNT_INSTANCES_HIDDEN",
-        ),
-        (
-            fields_of("CullCounts").0,
+            "CullCounts",
             "instances_by_distance",
             "COUNT_INSTANCES_DISTANCE",
         ),
         (
-            fields_of("CullCounts").0,
+            "CullCounts",
             "instances_by_frustum",
             "COUNT_INSTANCES_FRUSTUM",
         ),
+        ("CullCounts", "meshlets_tested", "COUNT_MESHLETS_TESTED"),
+        ("CullCounts", "meshlets_kept", "COUNT_MESHLETS_KEPT"),
         (
-            fields_of("CullCounts").0,
-            "meshlets_tested",
-            "COUNT_MESHLETS_TESTED",
-        ),
-        (
-            fields_of("CullCounts").0,
-            "meshlets_kept",
-            "COUNT_MESHLETS_KEPT",
-        ),
-        (
-            fields_of("CullCounts").0,
+            "CullCounts",
             "meshlets_by_frustum",
             "COUNT_MESHLETS_FRUSTUM",
         ),
-        (
-            fields_of("CullCounts").0,
-            "meshlets_overflow",
-            "COUNT_MESHLETS_OVERFLOW",
-        ),
-        (fields_of("CullCounts").0, "triangles", "COUNT_TRIANGLES"),
-        (
-            fields_of("CullCounts").0,
-            "double_sided_as_one",
-            "COUNT_DOUBLE_SIDED",
-        ),
-        (
-            fields_of("CullCounts").0,
-            "mesh_pending",
-            "COUNT_MESH_PENDING",
-        ),
-    ];
-    for (fields, field, constant) in structures {
-        let offset = fields
-            .iter()
-            .find(|(name, _)| name == field)
-            .map(|(_, offset)| *offset);
+        ("CullCounts", "meshlets_overflow", "COUNT_MESHLETS_OVERFLOW"),
+        ("CullCounts", "triangles", "COUNT_TRIANGLES"),
+        ("CullCounts", "double_sided_as_one", "COUNT_DOUBLE_SIDED"),
+        ("CullCounts", "mesh_pending", "COUNT_MESH_PENDING"),
+    ] {
+        // The tail of a view follows its constants in one buffer.
+        let before = if structure == "ViewTail" {
+            fields_of("ViewConstants").1
+        } else {
+            0
+        };
+        let offset = fields_of(structure)
+            .0
+            .into_iter()
+            .find_map(|(name, offset)| (name == field).then_some(before + offset));
         assert_eq!(
             offset,
             Some(word_of(constant) * size_of::<u32>()),

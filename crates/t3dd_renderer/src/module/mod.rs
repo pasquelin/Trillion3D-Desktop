@@ -40,9 +40,10 @@ use t3dd_module::{
     PrepareContext, PreparedModule, RunningModule, ServiceContext, ServiceRequester, StartOutput,
     StopContext, TopicEmitter,
 };
+use t3dd_platform::WindowId;
 use t3dd_present::{OutputFollow, PresentShared};
 use t3dd_reflect::value_as;
-use t3dd_render_graph::{ContributionSink, RenderGraphState};
+use t3dd_render_graph::{ContributionSink, RenderGraphState, RenderOutputId};
 use t3dd_screen_pass::{ScreenPass, ScreenPassFollow};
 use t3dd_settings::{FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
 use t3dd_shader::ShaderState;
@@ -71,10 +72,10 @@ use crate::view::contribution::{LeftOut, WORKING_COLOR_SPACE};
 use crate::view::counts::CountsRead;
 use crate::view::culling::most_views;
 use crate::view::desc::{ViewDesc, ViewOutputId};
-use crate::view::head::HeadView;
+use crate::view::head::{HeadView, WatchedCamera};
 use crate::view::hooks::SectionHooks;
 use crate::view::light::plain_light;
-use crate::view::table::{RenderViews, ViewBoard};
+use crate::view::table::{RenderViews, VIEW_PLACES, ViewBoard};
 
 /// Fixed (format): the name a project takes the module under, its domain of commands.
 pub const MODULE_NAME: ModuleName = ModuleName("render");
@@ -192,9 +193,12 @@ impl ModuleDefinition for RenderModuleDefinition {
                 builds: Builds::default(),
                 seen: Seen::default(),
                 sections_failed: 0,
+                former: Vec::new(),
                 images: 0,
                 reading: false,
                 come_back: false,
+                retry_at: None,
+                cameras: Vec::new(),
             },
         }))
     }
@@ -209,6 +213,33 @@ fn refused(code: t3dd_base::ErrorCode) -> EngineError {
             code = code.as_str()
         ),
     )
+}
+
+/// What is said of `error`: the code of the graph when it is the graph that refused.
+fn refusal_code(error: RenderError) -> t3dd_base::ErrorCode {
+    match error {
+        RenderError::PassesRefused { cause } => cause,
+        error => error.code(),
+    }
+}
+
+/// Where the contributions are given; `None` without the module of the graph.
+fn graph_sink(world: &World) -> Option<ContributionSink> {
+    world
+        .resource::<RenderGraphState>()
+        .ok()
+        .map(|state| state.graphs.sink())
+}
+
+/// The tolerance of a shear in `world`.
+fn shear_tolerance(world: &World) -> f64 {
+    world.spatial_rules().unwrap_or_default().shear_tolerance
+}
+
+/// Notes that `scene` leaves: its builds are forgotten, the number of its last image is kept.
+fn note_leaving(scene: &WorldScene, builds: &mut Builds, images: &mut u64) {
+    builds.forget(scene.world);
+    *images = scene.images().max(*images);
 }
 
 /// Whether the memory of the card is the processor's; without a word of it, no: a copy too many is
@@ -341,21 +372,37 @@ struct Running {
     builds: Builds,
     seen: Seen,
     sections_failed: u64,
+    /// The outputs of the device before, by window, until those that replace them are there.
+    former: Vec<(WindowId, RenderOutputId)>,
     /// The number of the last image of the scenes that left.
     images: u64,
     /// Whether an image is on its way back from the card.
     reading: bool,
     /// Whether the card has not finished something the module waits for.
     come_back: bool,
+    /// When what the memory of the card refused is asked again.
+    retry_at: Option<Nanos>,
+    /// Where the camera of each view open was last, for the view of one gone to stay there.
+    cameras: Vec<(TrackId, WatchedCamera)>,
 }
 
-/// Where the camera of `entity` is in `world` now; at the origin until it has a placement, which the
-/// steps then bring.
-fn camera_place(world: &World, entity: EntityHandle) -> CameraPlace {
-    let tolerance = world.spatial_rules().unwrap_or_default().shear_tolerance;
+/// Where the camera of `entity` is in `world` now; `None` while it has no placement.
+fn camera_place(world: &World, entity: EntityHandle) -> Option<CameraPlace> {
+    let tolerance = shear_tolerance(world);
     placement_of(world, entity)
         .map(|placement| CameraPlace::from(&placement_record(0, &placement, tolerance)))
-        .unwrap_or_default()
+}
+
+/// The camera of `entity` in the world `world`, among those followed.
+fn last_of(
+    cameras: &[(TrackId, WatchedCamera)],
+    world: TrackId,
+    entity: EntityHandle,
+) -> Option<&WatchedCamera> {
+    cameras
+        .iter()
+        .find(|(held, camera)| *held == world && camera.entity == entity)
+        .map(|(_, camera)| camera)
 }
 
 /// The placement of `entity` in `world`.
@@ -389,8 +436,9 @@ impl Served {
         present: Option<&PresentShared>,
         world: &World,
         board: &ViewBoard,
+        former: &mut Vec<(WindowId, RenderOutputId)>,
     ) -> bool {
-        let places: Vec<(t3dd_platform::WindowId, Option<OutputPlace>)> = present
+        let places: Vec<(WindowId, Option<OutputPlace>)> = present
             .map(|present| {
                 let graphs = world.resource::<RenderGraphState>().ok();
                 present
@@ -414,6 +462,20 @@ impl Served {
             .unwrap_or_default();
         let mut changed = false;
         let mut gone = Vec::new();
+        // The views of the device before follow the output of their window.
+        former.retain(
+            |(window, from)| match places.iter().find(|(held, _)| held == window) {
+                Some((_, Some(place))) => {
+                    board.with(|table| table.move_output(*from, place.graph));
+                    false
+                }
+                Some((_, None)) => true,
+                None => {
+                    gone.push(*from);
+                    false
+                }
+            },
+        );
         let mut kept = Vec::with_capacity(self.outputs.len());
         for mut output in self.outputs.drain(..) {
             match places.iter().find(|(window, _)| *window == output.window) {
@@ -476,8 +538,7 @@ impl Served {
             if shown(scene.world) {
                 rank += 1;
             } else {
-                builds.forget(scene.world);
-                *images = scene.images().max(*images);
+                note_leaving(scene, builds, images);
                 gone.push(self.scenes.swap_remove(rank));
             }
         }
@@ -525,10 +586,13 @@ impl Running {
         if let Some(served) = self.device.take() {
             let before = served.device.upgrade();
             for scene in &served.scenes {
-                self.builds.forget(scene.world);
-                self.images = scene.images().max(self.images);
+                note_leaving(scene, &mut self.builds, &mut self.images);
             }
+            let outputs = served.outputs.iter();
+            self.former
+                .extend(outputs.map(|held| (held.window, held.place.graph)));
             served.end(sink, before.as_deref());
+            self.views.board().forget_images();
         }
         self.device = device.map(|device| Served::new(device, self.service.clone()));
         self.seen.due = true;
@@ -622,10 +686,7 @@ impl Running {
     /// Says a section another module fills that failed.
     fn say_left_out(&mut self, left_out: &LeftOut) {
         self.sections_failed = self.sections_failed.saturating_add(1);
-        let code = match left_out.error {
-            RenderError::PassesRefused { cause } => cause,
-            error => error.code(),
-        };
+        let code = refusal_code(left_out.error);
         let _ = self.emitters.section_failed.emit(words([
             left_out.view.raw().to_word(),
             left_out.section as u64,
@@ -677,14 +738,11 @@ impl Running {
     }
 
     /// The scenes: their room, their meshes, their repairs. Whether an image is wanted.
-    fn serve_scenes(
-        &mut self,
-        device: &GpuDevice,
-        cameras: &[(TrackId, EntityHandle, CameraPlace)],
-    ) -> bool {
+    fn serve_scenes(&mut self, device: &GpuDevice) -> bool {
         let Some(served) = &mut self.device else {
             return false;
         };
+        let (cameras, now) = (&self.cameras, self.clock.now());
         let mut wants_image = false;
         let (outputs, leaving) = (&mut served.outputs, &served.leaving);
         let rules = (
@@ -701,14 +759,11 @@ impl Running {
             // The last image never said it was over, lost or without a case left: another one will.
             let silent = !self.reading && images.iter().any(|images| images.is_behind());
             let done = ImagesMade::done(images.into_iter());
-            let result = scene.serve(device, done, &mut |scene| {
+            let mut moved = false;
+            let result = scene.serve(device, (done, now), &mut |scene| {
                 scene.set_rules(rules.0, rules.1);
-                let watched = cameras.iter().filter(|(held, ..)| *held == world);
-                scene.cameras.replace(
-                    watched
-                        .map(|(_, entity, place)| (*entity, *place))
-                        .collect(),
-                );
+                let watched = cameras.iter().filter(|(held, _)| *held == world);
+                moved = scene.cameras.replace(watched.map(|(_, camera)| *camera));
             });
             let Some(did) = result.scene else {
                 self.come_back = true;
@@ -743,14 +798,35 @@ impl Running {
             }
             // Without passes, an image would bring the card nothing.
             let drawn = outputs.iter().any(DrawnOutput::is_given);
-            wants_image |= drawn && (did.wants_image || (did.again && silent));
+            wants_image |= drawn && (moved || did.wants_image || (did.again && silent));
             self.come_back |= did.again;
+            self.retry_at = self.retry_at.into_iter().chain(did.due).min();
         }
         wants_image
     }
 
+    /// Follows the cameras of the views `open`, each where `world` has it, or where it was last once
+    /// it has it no more.
+    fn follow_cameras(&mut self, world: &World, open: &[(ViewOutputId, ViewDesc)]) {
+        let next = open
+            .iter()
+            .filter_map(|(_, desc)| {
+                let entity = desc.camera_entity()?;
+                let now = camera_place(world, entity);
+                let last = last_of(&self.cameras, desc.world, entity).map(|camera| camera.place);
+                let camera = WatchedCamera {
+                    entity,
+                    place: now.or(last).unwrap_or_default(),
+                    there: now.is_some(),
+                };
+                Some((desc.world, camera))
+            })
+            .collect();
+        self.cameras = next;
+    }
+
     /// Writes what the heads read, when it changed.
-    fn write_heads(&mut self, world: &World, open: &[(ViewOutputId, ViewDesc)]) {
+    fn write_heads(&mut self, open: &[(ViewOutputId, ViewDesc)]) {
         let near_m = self.rules.view.near_m;
         let Some(served) = &self.device else {
             return;
@@ -758,13 +834,14 @@ impl Running {
         let mut missed = false;
         for output in &served.outputs {
             missed |= output.write_heads(
-                &mut |_, view, parts: HeadParts| {
+                &mut |view, parts: HeadParts| {
                     let (_, desc) = open.iter().find(|(held, _)| *held == view)?;
                     let entity = desc.camera_entity();
                     Some(HeadView {
                         entity,
                         place: entity
-                            .map(|entity| camera_place(world, entity))
+                            .and_then(|entity| last_of(&self.cameras, desc.world, entity))
+                            .map(|camera| camera.place)
                             .unwrap_or_default(),
                         projection: desc.projection.with_near(near_m),
                         layers: desc.layers,
@@ -884,7 +961,7 @@ impl Running {
     fn note(&self, state: &mut RenderModule) {
         let Some(served) = &self.device else {
             state.note_scenes(core::iter::empty());
-            state.note_meshes(Vec::new());
+            state.note_meshes(core::iter::empty());
             state.note_report(ModuleReport {
                 sections_failed: self.sections_failed,
                 ..ModuleReport::default()
@@ -893,14 +970,7 @@ impl Running {
         };
         state.keep_views(|view| self.known.contains(&view));
         state.note_scenes(served.scenes.iter().filter_map(WorldScene::report));
-        state.note_meshes(
-            served
-                .scenes
-                .iter()
-                .flat_map(WorldScene::meshes)
-                .copied()
-                .collect(),
-        );
+        state.note_meshes(served.scenes.iter().flat_map(WorldScene::meshes));
         state.note_report(ModuleReport {
             device: Some(served.id),
             pipelines: served.pipelines.lines().collect(),
@@ -914,7 +984,8 @@ impl Running {
     fn most_views(&self) -> u32 {
         self.rules.views.max_per_image.unwrap_or_else(|| {
             let Some(served) = &self.device else {
-                return 1;
+                // No budget to hold them under yet.
+                return VIEW_PLACES;
             };
             let rooms = served.scenes.iter().map(WorldScene::view_room);
             let (slots, visible) = rooms.max().unwrap_or_default();
@@ -942,8 +1013,7 @@ impl RunningModule for Running {
                 && let Some(served) = &mut self.device
             {
                 for scene in served.scenes.drain(..) {
-                    self.builds.forget(scene.world);
-                    self.images = scene.images().max(self.images);
+                    note_leaving(&scene, &mut self.builds, &mut self.images);
                     for output in &mut served.outputs {
                         output.publish_again(scene.world);
                     }
@@ -985,23 +1055,16 @@ impl RunningModule for Running {
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         let _zone = t3dd_profiling::cpu_zone!("render.serve");
         self.come_back = false;
+        self.retry_at = None;
         let board = Arc::clone(self.views.board());
         let device = t3dd_gpu::module_device(ctx.world).and_then(|device| device.upgrade());
-        let sink = ctx
-            .world
-            .resource::<RenderGraphState>()
-            .ok()
-            .map(|state| state.graphs.sink());
+        let sink = graph_sink(ctx.world);
         self.follow_device(device.as_ref(), sink.as_ref());
         self.follow_modules(ctx.world);
 
         // What the extraction reads in the world.
         let key = ctx.world.types().key_of::<RenderedMesh>();
-        let tolerance = ctx
-            .world
-            .spatial_rules()
-            .unwrap_or_default()
-            .shear_tolerance;
+        let tolerance = shear_tolerance(ctx.world);
         if let Ok(mut rows) = ctx.world.resource_mut::<PublishedRows>() {
             rows.serve(key, tolerance);
         }
@@ -1024,7 +1087,7 @@ impl RunningModule for Running {
         // The outputs first: a window gone closes its views.
         if let Some(served) = &mut self.device {
             let present = self.present.as_ref().map(|held| &*held.shared);
-            self.seen.due |= served.follow_outputs(present, ctx.world, &board);
+            self.seen.due |= served.follow_outputs(present, ctx.world, &board, &mut self.former);
         }
         let (version, open) = board.with(|table| {
             let open: Vec<(ViewOutputId, ViewDesc)> =
@@ -1064,22 +1127,13 @@ impl RunningModule for Running {
             let mut state = ctx.world.resource_mut::<RenderModule>().ok();
             wants_image |= self.read_views(device, &board, state.as_deref_mut());
             drop(state);
+            self.follow_cameras(ctx.world, &open);
             if changed || self.seen.due {
-                self.write_heads(ctx.world, &open);
+                self.write_heads(&open);
             }
-            let cameras: Vec<(TrackId, EntityHandle, CameraPlace)> = open
-                .iter()
-                .filter_map(|(_, desc)| {
-                    let entity = desc.camera_entity()?;
-                    Some((desc.world, entity, camera_place(ctx.world, entity)))
-                })
-                .collect();
-            wants_image |= self.serve_scenes(device, &cameras);
+            wants_image |= self.serve_scenes(device);
             let params = build_params(&self.rules.meshlet, &self.rules.mesh);
-            let mut refused = Vec::new();
-            self.builds
-                .post(&self.opener, &params, &mut |built| refused.push(built));
-            self.take_built(refused);
+            self.come_back |= self.builds.post(&self.opener, &params);
             if let Some(output) = ctx.output
                 && let Some(channels) = self.channels(output)
                 && let Some(served) = &mut self.device
@@ -1119,19 +1173,17 @@ impl RunningModule for Running {
     }
 
     fn service_due(&self) -> Option<Nanos> {
-        self.come_back
-            .then(|| Nanos(self.clock.now().0.saturating_add(COME_BACK_AFTER_NS)))
+        let soon = self
+            .come_back
+            .then(|| Nanos(self.clock.now().0.saturating_add(COME_BACK_AFTER_NS)));
+        soon.into_iter().chain(self.retry_at).min()
     }
 
     /// Its passes withdrawn, its consumers taken out, its arrays, its views and its pipelines given
     /// back. It never waits: an image recorded meanwhile is given up, and its window keeps the one
     /// before.
     fn stop(mut self: Box<Self>, context: &mut StopContext<'_>) {
-        let sink = context
-            .world()
-            .resource::<RenderGraphState>()
-            .ok()
-            .map(|state| state.graphs.sink());
+        let sink = graph_sink(context.world());
         if let Some(served) = self.device.take() {
             let device = served.device.upgrade();
             if let Some(device) = &device
