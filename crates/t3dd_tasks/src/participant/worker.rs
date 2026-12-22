@@ -553,14 +553,12 @@ pub(crate) fn spawn_worker(
             .spawn(&name, stack, Box::new(move || worker_main(&owned, start)))
     };
     if let Err(error) = spawned {
-        let free = || give_back_place(shared, place, enlisted.at);
-        // A stop that saw the place taken may wait for it.
-        if leave_place::<Hardware>(free, &shared.waiter_waits) {
-            super::scheduler::unpark_waiter(shared);
-        }
+        give_back_place(shared, place, enlisted.at);
         if waited {
             shared.waited_live.fetch_sub(1, Ordering::AcqRel);
         }
+        // A stop that saw the place taken may wait for it.
+        super::scheduler::wake_waiter(shared);
         return Err(error);
     }
     Ok(())
@@ -2706,9 +2704,10 @@ pub(super) mod tests {
             )
         };
         let played = service()?;
-        assert!(until(
-            || scheduler.is_finished(played) && crate::participant::service_asleep(&scheduler)
-        ));
+        // The timekeeper in its place too: it took its own hold of the state, counted below.
+        assert!(until(|| scheduler.is_finished(played)
+            && crate::participant::service_asleep(&scheduler)
+            && scheduler.shared.sleep.timekeeper_place().is_some()));
         // The thread of a worker at work holds the state of the scheduler twice, until its last
         // acts; one born and not begun, once. Births without end thus never go two holds under
         // this count.
