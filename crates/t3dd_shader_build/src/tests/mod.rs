@@ -20,7 +20,9 @@ use crate::metal_chain::{self, Argument, MetalRoute};
 use crate::reflection::Reflection;
 use crate::request::Optimization;
 use crate::spirv::Module;
-use crate::variants::{Budgets, axis_costs, check_budgets, pipeline_count, plan};
+use crate::variants::{
+    AxisUse, Budgets, axis_costs, check_budgets, is_shipped, pipeline_count, plan,
+};
 
 /// The outcome of a test: an error fails it.
 pub(crate) type Outcome<T = ()> = Result<T, Box<dyn Error>>;
@@ -99,6 +101,27 @@ fn new_axis_reports_its_cost() -> Outcome {
     Ok(())
 }
 
+/// The variant the others fall back on is one a shipped game draws, when there is one: its gate
+/// creates it with them. Fault: the first of all taken, the gate creates one kept for development.
+#[test]
+fn the_fallback_of_a_recipe_is_shipped() -> Outcome {
+    let left = "values = 3, changes_interface = true, development_only = [0]";
+    for axes in [
+        format!("{{ name = \"a\", {left} }}"),
+        format!("{{ name = \"a\", {left} }}, {{ name = \"b\", values = 2 }}"),
+    ] {
+        let read = manifest(&computation(&axes))?;
+        let recipe = &read.recipes[0];
+        let made = plan(recipe, "shaders/manifest.toml")?;
+        let fallback = &made.variants[made.branching];
+        assert!(is_shipped(recipe, fallback), "{axes}: {fallback:?}");
+        assert_eq!(fallback.axes[0], AxisUse::Value(1), "{axes}");
+        let with_branches = made.variants.iter().any(|variant| variant.branching);
+        assert_eq!(fallback.branching, with_branches, "{axes}");
+    }
+    Ok(())
+}
+
 /// The variants are as many as the count the budget bounds, their words in ascending order and each
 /// once; a recipe whose axis leaves the interface alone has one more, with branches. Faults: the
 /// variant with branches left out of the count; two axes on the same bits.
@@ -133,6 +156,8 @@ fn variants_are_those_counted() -> Outcome {
 /// counted from zero.
 #[test]
 fn a_manifest_refuses_what_it_does_not_know() {
+    /// Fixed (test): the line of the axes of [`computation`].
+    const AXES_LINE: u32 = 6;
     for (text, line, word) in [
         ("[[recipe]]\nnane = \"a\"\n", 1, "nane"),
         (
@@ -146,6 +171,27 @@ fn a_manifest_refuses_what_it_does_not_know() {
             "-o.slang",
         ),
         ("[[recipe]\n", 1, ""),
+        (
+            &computation("{ name = \"a\", values = 2, development_only = [2] }"),
+            AXES_LINE,
+            "development_only",
+        ),
+        (
+            &computation("{ name = \"a\", values = 2, development_only = [0, 1] }"),
+            AXES_LINE,
+            "every value",
+        ),
+        (
+            &computation("{ name = \"a\", values = 2, kind = \"branch\", development_only = [0] }"),
+            AXES_LINE,
+            "no pipeline of its own",
+        ),
+        (
+            &(computation("")
+                + "slot = { family = \"f\", pass = \"p\" }\nneutral = true\ndevelopment_only = true\n"),
+            1,
+            "falls back on",
+        ),
     ] {
         let Err(error) = manifest(text) else {
             panic!("{text} is taken");
