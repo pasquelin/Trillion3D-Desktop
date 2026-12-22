@@ -109,7 +109,7 @@ L'essai `window_header` a ouvert deux vraies fenêtres, une fois, sous macOS. Il
 
 | Critère de fin | Résultat (macOS) |
 |----------------|------------------|
-| 1. Essais nommés | verts ; la relecture a revu rouges ceux qu'elle a ajoutés ou changés, par dix fautes posées exprès |
+| 1. Essais nommés | verts ; dix fautes posées par la relecture ont fait rougir onze essais |
 | 2. Aucune allocation au passage de la souris | tenu, par un essai |
 | 3. Aucun `unsafe` neuf | tenu |
 | 4. Windows et Linux | refus écrits ; Linux est contrôlé par GitHub à chaque envoi ; Windows n'est pas compilé |
