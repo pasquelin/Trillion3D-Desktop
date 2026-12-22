@@ -46,7 +46,6 @@ carried editor.readout_settings
 carried editor.scene_file_settings
 carried editor.settings
 carried editor.settings_window_settings
-carried editor.system_buttons_settings
 carried editor.tooltip_settings
 carried editor.view_settings
 carried editor.wheel_settings
@@ -211,7 +210,9 @@ carried shader_build.key_settings
 carried shader_build.language_settings
 carried shader_build.settings
 carried shader_build.tools_settings
+carried system_ui.buttons_settings
 carried system_ui.full_screen_settings
+carried system_ui.header_settings
 carried task.background_settings
 carried task.dedicated_class_settings
 carried task.dedicated_stack_settings
@@ -254,6 +255,4 @@ left-out project.create_settings
 left-out project.presence_settings
 left-out project.rustc_settings
 left-out project.vcs_settings
-left-out system_ui.buttons_settings
-left-out system_ui.header_settings
 left-out utcp.settings
