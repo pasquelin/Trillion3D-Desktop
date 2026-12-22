@@ -351,13 +351,7 @@ mod set {
             bytes,
             hash,
             clamped,
-        } = export_png(
-            device,
-            output,
-            ReadPart::Whole { mip: 0, layer: 0 },
-            &path,
-            ctx,
-        )?;
+        } = export_png(device, output, ReadPart::FIRST_LEVEL, &path, ctx)?;
         *result = SurfaceExported {
             path,
             width,
@@ -473,12 +467,7 @@ mod tests {
         let first_handle = handles.first().cloned().unwrap_or_default();
         let read = last_output(&device, &first_handle);
         assert_eq!(read.as_ref().ok(), Some(&one));
-        let file = texture_png(
-            &device,
-            one,
-            ReadPart::Whole { mip: 0, layer: 0 },
-            deadline_of(&device),
-        );
+        let file = texture_png(&device, one, ReadPart::FIRST_LEVEL, deadline_of(&device));
         assert!(file.is_ok_and(|(bytes, extent, _)| !bytes.is_empty() && extent == [4, 4]));
         // A surface given back, then its record taken again by a surface that presented: the
         // old handle is refused, never read as the new one.

@@ -225,6 +225,11 @@ pub(crate) enum ReadPart {
     },
 }
 
+impl ReadPart {
+    /// The first level of the first layer of a texture, whole; a whole buffer.
+    pub(crate) const FIRST_LEVEL: Self = Self::Whole { mip: 0, layer: 0 };
+}
+
 /// What a read of `part` of `object` on `device` copies back, checked before anything is made:
 /// the resource held, its use `copy_source`, the part inside it, and its bytes at most `limit`.
 ///
@@ -1012,7 +1017,7 @@ mod set {
                 corner: [region.x, region.y],
                 extent: [region.width, region.height],
             },
-            (None, None) => ReadPart::Whole { mip: 0, layer: 0 },
+            (None, None) => ReadPart::FIRST_LEVEL,
         };
         let most = device.watch.read_max_bytes();
         let limit = args.limit_bytes.map_or(most, |asked| asked.min(most));
