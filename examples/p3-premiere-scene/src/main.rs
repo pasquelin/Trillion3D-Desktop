@@ -22,13 +22,26 @@
 //! `first_scene.capture` writes the image to a PNG file of the project once the whole scene is in
 //! it, then stops the engine. Closing the window stops it too.
 //!
-//! The packages of shaders of `render` and of `screen_pass` are read from `shader.package.dir`; the
-//! command `shader_build.run` writes them.
+//! The packages of shaders of `render` and of `screen_pass` are read from the folder
+//! `shader.package.dir` names, in the settings of the project alone. They are sealed by the key of
+//! the machine: a program built without its public key refuses them, and its window stays empty.
+//! Three steps, `t3dd` being the tool of the engine (`cargo build -p t3dd_cli`):
 //!
 //! ```text
-//! cargo run -p p3-premiere-scene --features t3dd-development -- \
-//!     --set shader.package.dir=<folder> [--set first_scene.turn_s=20] \
+//! t3dd shader_build run --args '{"profile":"dev"}'      # writes target/t3dd-shaders/dev
+//! t3dd shader_build key create                          # gives the public key of the machine
+//! T3DD_GPU_SHADER_TRUST_KEY=<public key> cargo run -p p3-premiere-scene \
+//!     --features t3dd-development -- --project <folder> [--set first_scene.turn_s=20] \
 //!     [--set first_scene.capture=captures/first-scene.png]
+//! ```
+//!
+//! `<folder>/settings/project.toml` holds:
+//!
+//! ```text
+//! format = "t3dd.settings.v1"
+//!
+//! [values]
+//! "shader.package.dir" = "<the path of target/t3dd-shaders/dev>"
 //! ```
 
 use std::process::ExitCode;
