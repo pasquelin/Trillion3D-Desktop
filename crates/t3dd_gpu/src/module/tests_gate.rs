@@ -1333,6 +1333,10 @@ fn a_panic_of_a_node_of_the_card_fails_its_image_alone() -> Outcome {
         let (device, access, slot, recorder) = kept_recorder_rig(&images)?;
         let x = buffer(&device, 1);
         let given = given_fill(&device, x, 1);
+        let give = |value| {
+            let tape = ImageTape::Recorded(fill_word(&device, x, value));
+            given.locked().push(tape);
+        };
         let mut nodes = vec![recorder.node(), added_after(&slot, &given)];
         nodes.extend(card_nodes(&access, &slot));
         let image = images.graph(nodes)?;
@@ -1348,11 +1352,7 @@ fn a_panic_of_a_node_of_the_card_fails_its_image_alone() -> Outcome {
                 device.claim_image_cases(0)?;
                 assert!(device.upload_ring().held_by_an_image(), "{step:?}");
                 device.panic_for_tests(step, 1);
-                given.locked().push(ImageTape::Recorded(fill_word(
-                    &device,
-                    x,
-                    100 + round * 10 + lost,
-                )));
+                give(100 + round * 10 + lost);
                 let outcome = images.run(image)?;
                 assert!(
                     matches!(outcome, RunOutcome::Failed { .. }),
@@ -1376,17 +1376,14 @@ fn a_panic_of_a_node_of_the_card_fails_its_image_alone() -> Outcome {
                     before,
                     "{step:?}: no tape of a lost image"
                 );
-                given
-                    .locked()
-                    .push(ImageTape::Recorded(fill_word(&device, x, value)));
+                give(value);
                 assert_eq!(images.run(image)?, RunOutcome::Done, "{step:?}");
                 assert_eq!(
                     words(&device, x),
                     [value],
                     "{step:?}: encoded and submitted"
                 );
-                let back = fill_word(&device, x, before.first().copied().unwrap_or(0));
-                given.locked().push(ImageTape::Recorded(back));
+                give(before.first().copied().unwrap_or(0));
                 assert_eq!(images.run(image)?, RunOutcome::Done, "{step:?}");
             }
         }

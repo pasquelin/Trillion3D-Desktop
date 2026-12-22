@@ -1,7 +1,7 @@
 //! The tests of the graph of an image on the reference backend (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/002-architecture.md`
 //! §3.5, §3.13, §12), each named by the fault it catches.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -1810,7 +1810,7 @@ enum PanicsAt {
 }
 
 /// A pass that panics where its test says.
-struct Panics(Arc<core::sync::atomic::AtomicU8>);
+struct Panics(Arc<AtomicU8>);
 
 impl Panics {
     /// Panics when it is to at `at`.
@@ -1850,7 +1850,7 @@ fn a_panic_of_a_pass_loses_its_images_alone() {
     ] {
         let (scheduler, device) = reference();
         let (mut builder, out, objects, _) = versioned_window(&device);
-        let panics = Arc::new(core::sync::atomic::AtomicU8::new(PanicsAt::Nowhere as u8));
+        let panics = Arc::new(AtomicU8::new(PanicsAt::Nowhere as u8));
         clear_pass(
             &mut builder,
             "clear",

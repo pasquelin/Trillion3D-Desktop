@@ -8,7 +8,7 @@ use t3dd_base::test_support::{allocations_of, handle_at, name_key};
 use t3dd_gpu::{ApiFamily, LoadAction, StoreAction, TextureFormat, TextureId};
 
 use crate::compile::{CompileInput, CompiledRenderGraph, CutsMode, OrderMode, compile};
-use crate::current::{FirstEntry, TextureCell};
+use crate::current::{CurrentTexture, FirstEntry, TextureCell};
 use crate::declare::{
     ContributionId, DeclaredTexture, ImportedTexture, PassSetBuilder, ReadStage, Use,
 };
@@ -732,10 +732,9 @@ fn what_the_commands_name_records_the_pass_again() -> Result<(), RenderGraphErro
     let chain = chain(ApiFamily::Metal)?;
     let [record, reuse] = [PassDecision::Record, PassDecision::Reuse].map(Some);
     let (lighting, compose) = ([record, reuse, reuse], [reuse, reuse, record]);
-    let texture = |rank: u32, side: u32| named_texture(rank, side);
-    let format = crate::current::CurrentTexture {
+    let format = CurrentTexture {
         format: TextureFormat::Rgba16Float,
-        ..texture(9, 4)
+        ..named_texture(9, 4)
     };
     let changes: [Change<'_>; 7] = [
         (
@@ -745,18 +744,18 @@ fn what_the_commands_name_records_the_pass_again() -> Result<(), RenderGraphErro
         ),
         (
             "the texture",
-            &|| chain.shown.publish(Some(texture(9, 8))),
+            &|| chain.shown.publish(Some(named_texture(9, 8))),
             compose,
         ),
         (
             "its size",
-            &|| chain.shown.publish(Some(texture(9, 4))),
+            &|| chain.shown.publish(Some(named_texture(9, 4))),
             compose,
         ),
         ("its format", &|| chain.shown.publish(Some(format)), compose),
         (
             "the texture before",
-            &|| chain.shown.publish(Some(texture(8, 8))),
+            &|| chain.shown.publish(Some(named_texture(8, 8))),
             compose,
         ),
         ("the producer gone", &|| chain.sky.mark_lost(), lighting),
