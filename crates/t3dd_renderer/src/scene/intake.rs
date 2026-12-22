@@ -77,6 +77,8 @@ pub struct DeviceScene {
     region_bytes: u64,
     /// The first image whose content the card may not have; `None` when it has everything.
     carried_from: Option<u64>,
+    /// The records of placement of the last complete publication.
+    whole_records: u64,
     /// Whether steps were left out, the card having no array yet: they are published again.
     left_out: bool,
     /// Where the cameras of its views are.
@@ -142,9 +144,16 @@ impl DeviceScene {
             spare_ready: false,
             region_bytes: 0,
             carried_from: None,
+            whole_records: 0,
             left_out: false,
             cameras: WatchedCameras::default(),
         }
+    }
+
+    /// The records of placement of the last complete publication.
+    #[cfg(test)]
+    pub(crate) fn whole_records(&self) -> u64 {
+        self.whole_records
     }
 
     /// `render.scene.upload_unit_slots`.
@@ -162,13 +171,14 @@ impl DeviceScene {
     }
 
     /// Whether the image that carried `lot` left with everything.
-    fn has_arrived(&self, lot: &ImageLot, link: &SceneLink) -> bool {
-        // The end read is that of the image that carried the lot, not of the one before it.
+    pub(crate) fn has_arrived(&self, lot: &ImageLot, link: &SceneLink) -> bool {
+        // The end read is that of the image that carried the lot, neither of the one before it nor of
+        // one whose head missed the scene: that one read the same lot, but sent none of its arrays.
         self.carried_from.is_some()
             && link.applied(lot.serial).is_some()
             && self.maker.as_ref().is_some_and(|(maker, begun)| {
                 let end = maker.last();
-                end.begun != *begun && ran(end)
+                end.begun == begun.wrapping_add(1) && ran(end)
             })
     }
 
@@ -307,6 +317,12 @@ impl DeviceScene {
         }
         self.model.end_step();
         let lanes = step.placements.iter().chain(step.added);
+        if step.complete {
+            self.whole_records = lanes
+                .clone()
+                .map(|lane| t3dd_base::saturated_u64(lane.len()))
+                .sum();
+        }
         lot.add_step(lanes.map(|lane| &**lane), self.upload_unit);
     }
 
@@ -400,7 +416,10 @@ impl DeviceScene {
         if served.republish {
             self.room.forget_ring();
         } else {
-            let whole = u64::from(model.instances()) * bytes_of::<TransformRecord>();
+            // As the last one was: it names every entity with a placement, a camera too, and an
+            // instance twice, as moved and as added.
+            let records = self.whole_records.max(u64::from(model.instances()));
+            let whole = records.saturating_mul(bytes_of::<TransformRecord>());
             served.republish = self.room.is_ring_repaired(self.region_bytes, whole, now);
         }
         served.due = card.due().into_iter().chain(self.room.ring_due()).min();

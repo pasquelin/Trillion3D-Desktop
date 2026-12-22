@@ -194,6 +194,55 @@ fn a_head_that_misses_the_scene_is_published_again() {
     });
 }
 
+/// An image whose head missed the scene reads the lot of the one before, and says nothing of the
+/// arrays that one sent: lost with it, they would never be sent again. Fault to see failing: any
+/// image begun since taken for the one that carried the lot.
+#[test]
+fn an_image_that_missed_the_scene_does_not_end_the_one_before() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let shared = Arc::clone(rig.shared());
+        let arrived = || {
+            shared.scene.with(|scene| {
+                let link = &shared.link;
+                link.lots.read(|lot| scene.has_arrived(lot, link))
+            })
+        };
+        let moved = rig.move_to(5, [0.0, 3.0, -8.0]);
+        assert!(rig.image(0, &[moved]).is_some_and(ran));
+        assert_eq!(arrived(), Some(Some(true)));
+        let missed = shared.scene.with(|_| rig.head(0, &[]));
+        assert_eq!(missed, Some(()));
+        assert!(rig.passes(0).is_some_and(ran));
+        assert_eq!(arrived(), Some(Some(false)));
+        rig.settle();
+        rig.head(0, &[]);
+        assert_eq!(carried(&rig), 0, "everything left");
+    });
+}
+
+/// What a complete publication sends is counted as it came, an instance named as moved and as added
+/// too: a region that holds one record per instance is not said to hold it. Fault to see failing:
+/// the instances alone counted, and a publication asked for ever.
+#[test]
+fn a_complete_publication_is_counted_as_it_came() {
+    within_limit(|| {
+        const OBJECTS: u32 = 8;
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, OBJECTS);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let mut whole = rig.whole();
+        whole.added.clone_from(&whole.placements);
+        rig.head(0, &[whole]);
+        let counted = rig.with_scene(|scene| scene.whole_records());
+        assert_eq!(counted, u64::from(OBJECTS) * 2);
+    });
+}
+
 /// A mesh built between the head of an image and its end is not in the arrays that image sent: the
 /// next one carries it. Fault to see failing: every change taken for sent when the image leaves.
 #[test]
