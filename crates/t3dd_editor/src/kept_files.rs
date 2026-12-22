@@ -152,7 +152,7 @@ impl KeptFiles {
             match Writer::start(self.write) {
                 Ok(writer) => self.writer = Some(writer),
                 Err(error) => {
-                    eprintln!("t3dd-editor: {what} not kept: {error}");
+                    t3dd_base::say_error!("t3dd-editor: {what} not kept: {error}");
                     return;
                 }
             }
@@ -165,7 +165,7 @@ impl KeptFiles {
             if let Some(end) = writer.ended(Some(written))
                 && let Some(Err(why)) = &end.written
             {
-                eprintln!("t3dd-editor: {} not kept: {why}", end.what);
+                t3dd_base::say_error!("t3dd-editor: {} not kept: {why}", end.what);
             }
         }
         if writer

@@ -341,6 +341,8 @@ pub(crate) struct PreparedCall {
     pub(crate) handed: Option<Box<dyn core::any::Any + Send>>,
     /// How its job ended: what the end applied at the boundary reads.
     pub(crate) outcome: crate::jobs::JobState,
+    /// Its job, once it has its place: what the end applied names, its job run or not.
+    pub(crate) job: Option<crate::ids::JobId>,
     /// The plan of a dry run: its `#[plan]` played at node S2, then one line per file its job
     /// would have written.
     pub(crate) plan: Option<Box<crate::decl::Plan>>,
@@ -362,6 +364,7 @@ impl PreparedCall {
         Self {
             handed: None,
             outcome: crate::jobs::JobState::Finished,
+            job: None,
             plan: None,
             staged: Vec::new(),
             staged_removals: Vec::new(),

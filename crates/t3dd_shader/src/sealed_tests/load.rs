@@ -252,16 +252,17 @@ pub(super) fn gpu_host_with(
     scheduler: &t3dd_tasks::Scheduler,
     extra: Vec<Box<dyn SettingSetValue>>,
 ) -> ModuleHost {
-    host_of_modules(scheduler, &[&GPU], extra)
+    host_of_modules(scheduler, &[&GPU], extra).0
 }
 
 /// A host of `modules` (the module `gpu` on the reference backend among them), prepared on
-/// `scheduler`, reading `extra` beside the choice of the backend of `gpu`.
+/// `scheduler`, reading `extra` beside the choice of the backend of `gpu`; with the registry of
+/// their commands.
 pub(crate) fn host_of_modules(
     scheduler: &t3dd_tasks::Scheduler,
     modules: &[&'static PresentModule],
     extra: Vec<Box<dyn SettingSetValue>>,
-) -> ModuleHost {
+) -> (ModuleHost, Arc<t3dd_command::Registry>) {
     let clock = MonotonicClock::start();
     let Ok(mut host) = ModuleHost::declare(
         modules,
@@ -298,10 +299,11 @@ pub(crate) fn host_of_modules(
         settings: &settings,
         clock,
     };
-    let Ok(()) = prepare(&mut host, scheduler, &Arc::new(registry), &given, &|_| true) else {
+    let registry = Arc::new(registry);
+    let Ok(()) = prepare(&mut host, scheduler, &registry, &given, &|_| true) else {
         panic!("the modules of the test are prepared, gpu on the reference backend");
     };
-    host
+    (host, registry)
 }
 
 /// One point of service of the host, as the facade makes it.

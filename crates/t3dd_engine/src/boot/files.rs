@@ -89,7 +89,7 @@ pub fn set_aside_player_file(storage: &dyn StorageBackend, place: &UserFilePlace
     let file = place.file();
     match set_aside_unreadable(&mut calls, file, suffix, &stamp_of_today()) {
         Ok(aside) => {
-            eprintln!("warning: {file}: set aside as {aside}, never read again");
+            t3dd_base::say_error!("warning: {file}: set aside as {aside}, never read again");
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -98,7 +98,7 @@ pub fn set_aside_player_file(storage: &dyn StorageBackend, place: &UserFilePlace
             );
         }
         Err(refused) => {
-            eprintln!("warning: {file}: cannot be set aside: {refused}");
+            t3dd_base::say_error!("warning: {file}: cannot be set aside: {refused}");
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
