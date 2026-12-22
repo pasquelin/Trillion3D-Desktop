@@ -2987,9 +2987,9 @@ pub(crate) mod tests {
     const REST: Duration = Duration::from_millis(IMAGE_STALL_MS as u64 * REST_STALLS);
     /// Fixed (test): the time between two images.
     const IMAGE_STEP: Duration = Duration::from_millis(2);
-    /// Fixed (test): a turn of the watcher on a loaded machine, which a test lets pass before it
-    /// holds the watcher.
-    const TURN: Duration = Duration::from_millis(25);
+    /// Fixed (test): a deadline of a hang past every wait of a test (`TEST_DEVICE_WAIT_LIMIT`): a
+    /// watcher that sleeps until it serves nothing the test still waits for.
+    const FAR_HANG_MS: u32 = 60_000;
     /// Fixed (test): how late after its deadline a service point may come on a machine loaded by
     /// the whole suite. Far under `gpu.watch.hang_ms` by default, two seconds, the delay after
     /// which a watcher waiting for a value turns anyway: a service point that comes by that way,
@@ -3053,17 +3053,23 @@ pub(crate) mod tests {
 
     /// A deadline of service asked between the watcher's read of it and its sleep, the watcher
     /// not idle yet, so not nudged, is served at its time: the watcher reads it again once it says
-    /// itself idle. Fault seen failing: the watcher asleep without a deadline, no service point.
+    /// itself idle. Nothing is asked before the hold: a deadline asked while the watcher starts
+    /// may find it past its read already, held with that deadline still set. Fault seen failing:
+    /// the watcher asleep without a deadline, no service point.
     #[test]
     fn a_deadline_asked_as_the_watcher_goes_idle_is_served() -> Outcome {
         let scheduler = scheduler()?;
         let device = watched(&DeviceOptions::default(), &scheduler)?;
         let shared = &device.watch.shared;
+        assert!(
+            until(|| shared.idle_parks.load(Ordering::SeqCst) > 0),
+            "the watcher sleeps"
+        );
         let holding = Lift::holding(&shared.hold_before_idle);
-        // A service at once: the watcher serves it, then stops before it goes idle, nothing due.
-        device
-            .watch
-            .ask_service_at(Instant::now(), device.backend_ref());
+        // Asleep or about to be, the watcher takes one more turn, which finds the hold: the wake
+        // is kept when it comes just before the sleep, which takes it.
+        let watcher = shared.watcher.get().ok_or("a watcher that sleeps")?;
+        watcher.unpark();
         assert!(
             until(|| shared.held_before_idle.load(Ordering::SeqCst)),
             "the watcher stops before it goes idle"
@@ -3085,56 +3091,42 @@ pub(crate) mod tests {
     }
 
     /// A deadline of service asked while a wait is armed, between the watcher's read of it and its
-    /// publication, by a caller that reads the deadline published the turn before (one passed and
-    /// served, not later than the one asked) so does not wake the watcher, is served at its time:
-    /// the watcher reads it again after its publication. Fault seen failing: no reading again, the
-    /// watcher waits until its deadline of a hang, the service point comes late.
+    /// publication, by a caller that reads the deadline published the turn before (one passed, not
+    /// later than the one asked) so does not wake the watcher, is served: the watcher reads it
+    /// again after its publication. Its deadline of a hang lies past every wait of the test. Fault
+    /// seen failing: no reading again, the watcher waits until its deadline of a hang.
     #[test]
     fn a_deadline_asked_as_the_watcher_publishes_is_served() -> Outcome {
         let scheduler = scheduler()?;
-        let device = watched(&stall_options(STALL_MS), &scheduler)?;
+        let device = watched(&options(1, FAR_HANG_MS), &scheduler)?;
         let shared = &device.watch.shared;
-        // A value never reached: a wait stays armed.
-        let never = submitted(&device);
-        let asks = device.watch.service_asks();
-        // A first deadline, published, then served after the hold is set: the turn that serves it
-        // stops before it publishes its deadline of a hang.
-        let first = Instant::now() + TURN * 4;
-        device.watch.ask_service_at(first, device.backend_ref());
-        let published = shared.since_origin(first);
+        // Asleep without a deadline, the watcher is woken by the submission through its thread: a
+        // watcher that starts would be woken through the realization, which keeps that wake for
+        // its next wait, and one turn more would serve the deadline without the reading again.
         assert!(
-            until(|| shared.awaited_until.load(Ordering::SeqCst) == published),
-            "the first deadline is published"
+            until(|| shared.idle_parks.load(Ordering::SeqCst) > 0),
+            "the watcher sleeps"
         );
-        // A turn left by the wake of the ask passes first.
-        thread::sleep(TURN);
         let holding = Lift::holding(&shared.hold_before_publish);
+        // A value never reached: a wait stays armed, and the turn that takes it stops there.
+        let never = submitted(&device);
         assert!(
             until(|| shared.held_before_publish.load(Ordering::SeqCst)),
             "the watcher stops before it publishes"
         );
-        assert_eq!(
-            device.watch.service_asks(),
-            asks + 1,
-            "the hold is at the turn that served the first deadline"
-        );
-        let asked = Instant::now();
-        let second = asked + Duration::from_millis(u64::from(STALL_MS));
+        let asks = device.watch.service_asks();
+        // The deadline a turn before left published, in the place of the watcher, held.
+        shared.publish(&[], Instant::now());
+        let asked = Instant::now() + Duration::from_millis(u64::from(STALL_MS));
         assert!(
-            shared.since_origin(second) > shared.awaited_until.load(Ordering::SeqCst),
+            shared.since_origin(asked) > shared.awaited_until.load(Ordering::SeqCst),
             "the deadline published before is not later: the ask wakes nothing"
         );
-        device.watch.ask_service_at(second, device.backend_ref());
+        device.watch.ask_service_at(asked, device.backend_ref());
         drop(holding);
         assert!(
-            until(|| device.watch.service_asks() > asks + 1),
-            "the second deadline is served"
-        );
-        let after = asked.elapsed();
-        let latest = late_bound();
-        assert!(
-            after <= latest,
-            "the service point came {after:?} after the ask"
+            until(|| device.watch.service_asks() > asks),
+            "the deadline asked as the watcher published is served"
         );
         reach(&device, never);
         drop(device);
