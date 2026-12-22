@@ -157,6 +157,9 @@ in flight, then the background regions. `gpu.memory.status` says its state under
 | `upload.switch_refused` | the changes the card refused: the ring keeps its buffer |
 | `upload.growth_held` | the service points where the budget of memory held a growth |
 
+A tape kept from an earlier image is encoded again by the images after it. Its pushed data go in the
+region of the image that encodes it, never in the one that recorded it.
+
 One view names one region. So a region never passes `upload.view_bytes`: a larger one asked by
 `gpu.upload.bytes_per_image`, or wanted by a growth, is brought to that bound, and the journal
 (channel `gpu`) says it once. The size of a region is also rounded up to the step of a view.

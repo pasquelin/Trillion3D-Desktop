@@ -469,6 +469,20 @@ s'enregistrait quand même, la carte sautait ses commandes, et la fenêtre montr
   changement. Seules les régions ouvertes avant lui rouvrent aussitôt.
 - **Écarté : attendre la carte** au début de l'image. Aucun fil n'attend la carte (T-LAT-6).
 
+**G-R3.21** **Une bande gardée pousse ses données dans la région de l'image qui l'encode** (précision du 2026-12-22,
+issue 162). L'en-tête d'une bande garde la région de l'image qui l'a enregistrée. Une image suivante qui encode encore
+cette bande prenait sa tranche dans cette ancienne région. Avec deux images en vol, la carte la lit encore : les
+commandes de la bande étaient sautées, une image sur deux. Avec une seule, la région était souvent rouverte : la tranche
+passait, mais dans la région d'une autre image.
+
+- **La règle.** Pendant l'encodage d'une image, `HandleTable` porte la région tenue par cette image.
+  `take_pushed_slice` y prend les données poussées de toute bande d'image. Chaque réalisation l'obtient sans rien faire.
+- **Inchangé.** Une bande d'un bail garde la région de son bail. Une bande sans région reste refusée.
+- **L'état de l'art**, vérifié le 2026-12-22 : un anneau d'envoi range les données par image et rend leur place quand
+  la barrière de cette image est atteinte (<https://learn.microsoft.com/en-us/windows/win32/direct3d12/fence-based-resource-management>).
+  L'anneau fait de même : une région par image, rendue par la fin prouvée sur la carte.
+- **Écarté : récrire l'en-tête** de la bande à chaque emploi. La bande gardée est partagée et ne change plus.
+
 #### G6 : l'empreinte mémoire d'une ressource
 
 **G6.1** **L'état, constaté dans le code le 2026-12-21.** La lecture existe dans chaque réalisation

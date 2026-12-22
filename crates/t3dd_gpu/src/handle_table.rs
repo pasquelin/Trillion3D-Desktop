@@ -47,6 +47,8 @@ pub struct HandleTable<'d> {
     objects: &'d DeviceObjects,
     /// The pipelines: a pipeline resolves once it is ready.
     pipelines: &'d PipelineTable,
+    /// The region of the upload ring of the image being encoded; `None` outside an image.
+    image: Option<u32>,
 }
 
 impl core::fmt::Debug for HandleTable<'_> {
@@ -56,8 +58,28 @@ impl core::fmt::Debug for HandleTable<'_> {
 }
 
 impl HandleTable<'_> {
+    /// The same table, for the encoding of the image that holds the region `region`.
+    pub(crate) fn of_image(self, region: u32) -> Self {
+        Self {
+            image: Some(region),
+            ..self
+        }
+    }
+
+    /// The region the pushed data of a tape recorded with `region` are taken from: a tape of an
+    /// image takes from the region of the image that encodes it. A kept tape is encoded again by
+    /// images after the one that recorded it, whose region the card may still read, or another
+    /// image hold.
+    fn pushed_region(&self, region: PassRegion) -> PassRegion {
+        match self.image {
+            Some(held) if region.is_image() => PassRegion::image(held),
+            _ => region,
+        }
+    }
+
     /// Takes the slice of `bytes` of pushed data from the region of the upload ring `region`
-    /// names, by `take`, and returns its offset: the path of an upload of the recording, its
+    /// names, or from that of the image being encoded for a tape of an image, by `take`, and returns
+    /// its offset: the path of an upload of the recording, its
     /// region checked in the state its pass expects and a refusal for want of room counted (spec
     /// `331-carte-graphique-metal-dessin-et-calcul` point 9). `take` writes the slice as
     /// `ObjectBackend::upload_write` does, given the region and the bytes: the realization keeps
@@ -73,6 +95,7 @@ impl HandleTable<'_> {
         bytes: u64,
         take: &mut dyn FnMut(u32, u64) -> Result<u64, GpuError>,
     ) -> Result<u64, GpuError> {
+        let region = self.pushed_region(region);
         self.objects
             .upload
             .take_slice((region.index(), region.expected()), (bytes, bytes), take)
@@ -121,6 +144,7 @@ impl GpuDevice {
         HandleTable {
             objects: &self.objects,
             pipelines: &self.pipelines.shared.table,
+            image: None,
         }
     }
 }
