@@ -158,6 +158,8 @@ fn a_hidden_drawn_window_makes_no_image() {
         shared.ask_image();
         bench.ask_images();
         bench.cycle();
+        // The turn an image needs to end, were one asked: cycles run at once would count none.
+        thread::sleep(HELD_STEP_GAP);
     }
     assert_eq!(
         OutputCounters::read(&shared.counters.rendered),

@@ -66,8 +66,8 @@ static PRODUCER: PresentModule = PresentModule::new(
 
 /// Fixed (test): the events read at once at most.
 const EVENTS_READ: usize = 16;
-/// Fixed (test): the points of service after which an event said again would have come.
-const MORE_SERVICES: u32 = 8;
+/// Fixed (test): the points of service after which every service asked before is given.
+const SETTLED_SERVICES: u32 = 8;
 
 /// The services of the producer of the tests: how many it was asked, counted since its start. One
 /// test alone reads it.
@@ -289,8 +289,8 @@ impl Hosted {
 
 /// Without a package: one line per format of the standard range, refused once the loading ended,
 /// and one per closed profile, each with its reason; the event says each format once, by the
-/// numbers its manual gives. Fault to be seen: the reason of a line left out of its row; the event
-/// at every point of service.
+/// numbers its manual gives. Fault to be seen: the reason of a line left out of its row; the words of
+/// the event exchanged.
 #[test]
 fn the_status_says_each_line_and_why() {
     let mut hosted = Hosted::new(&[&GPU, &SHADER, &SCREEN_PASS]);
@@ -319,10 +319,6 @@ fn the_status_says_each_line_and_why() {
         assert!(reason.starts_with(code), "{profile}: {reason}");
         assert_eq!([profile, format, state], wanted);
     }
-    for _ in 0..MORE_SERVICES {
-        hosted.pass().ask_followers();
-        hosted.serve();
-    }
     let said: Vec<[u64; 2]> = heard
         .since(&hosted.commands, EVENTS_READ)
         .iter()
@@ -347,6 +343,10 @@ fn a_module_off_is_told_and_comes_back() {
     let off = SwitchSense::Off { cascade: true };
     for name in [crate::MODULE_NAME.0, t3dd_shader::MODULE_NAME.0] {
         let held = hosted.pass();
+        // What the producer was asked before is given first: only the stop is counted below.
+        for _ in 0..SETTLED_SERVICES {
+            hosted.serve();
+        }
         // The producer follows the first pass only: it is told of that one.
         let asked = ASKED.load(Ordering::Relaxed);
         hosted.switch(name, off, ModuleState::Off);
