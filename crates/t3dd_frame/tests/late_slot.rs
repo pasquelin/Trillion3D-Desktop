@@ -19,9 +19,6 @@ mod commands;
     reason = "the helpers of the conductor's tests, shared whole: this program uses their scheduler, their conductor, their stages and their registry of settings only"
 )]
 mod l2_common;
-/// The runner of the test programs without the harness, shared by them, included by path.
-#[path = "../../t3dd_base/tests/common/main_thread_runner.rs"]
-mod main_thread_runner;
 /// The worlds, systems and tracks of the tests of the graph of a step, shared whole.
 #[expect(
     dead_code,
@@ -29,6 +26,10 @@ mod main_thread_runner;
 )]
 #[path = "l3_cases/trial.rs"]
 mod trial;
+/// The `main` of the programs whose windows count every allocation, shared by them, included by
+/// path.
+#[path = "../../t3dd_base/tests/common/window_tests.rs"]
+mod window_tests;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::process::ExitCode;
@@ -36,7 +37,6 @@ use std::sync::Arc;
 
 use l2_common::settings::TrialSettings;
 use l2_common::{Rig, TestStage, graph_of, within_alone};
-use main_thread_runner::Test;
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NameKey, Nanos, TrackId};
@@ -56,57 +56,43 @@ use t3dd_tasks::ExclusiveOutcome;
 
 t3dd_alloc::install_counting_allocator!();
 
-/// A test of the program, its window open on every allocation of the process.
-const fn window(name: &'static str, body: fn()) -> Test<fn()> {
-    Test {
-        name,
-        allocation: false,
-        body,
-    }
-}
-
 /// Runs the tests of the program one after the other on the main thread, as the arguments choose
 /// them.
 fn main() -> ExitCode {
-    let (arguments, []) = main_thread_runner::arguments(std::env::args(), []);
-    let tests = [
-        window(
+    window_tests::run_window_tests(&[
+        (
             "a_slot_first_taken_late_allocates_nothing",
             a_slot_first_taken_late_allocates_nothing,
         ),
-        window(
+        (
             "deep_backlogs_in_a_row_allocate_nothing",
             deep_backlogs_in_a_row_allocate_nothing,
         ),
-        window(
+        (
             "the_lanes_of_a_long_delay_come_back_to_the_reserve",
             the_lanes_of_a_long_delay_come_back_to_the_reserve,
         ),
-        window(
+        (
             "slots_a_join_emptied_allocate_nothing_after_the_delay",
             slots_a_join_emptied_allocate_nothing_after_the_delay,
         ),
-        window(
+        (
             "two_views_late_at_once_allocate_nothing",
             two_views_late_at_once_allocate_nothing,
         ),
-        window(
+        (
             "slots_away_while_the_marks_rose_allocate_nothing",
             slots_away_while_the_marks_rose_allocate_nothing,
         ),
-        window(
+        (
             "a_slot_added_with_a_stage_allocates_nothing",
             a_slot_added_with_a_stage_allocates_nothing,
         ),
-        window(
+        (
             "a_track_served_at_a_place_past_the_limit_allocates_nothing",
             a_track_served_at_a_place_past_the_limit_allocates_nothing,
         ),
-    ];
-    main_thread_runner::run(&arguments, &tests, |body: fn()| {
-        body();
-        Ok(None)
-    })
+    ])
 }
 
 /// Fixed (test): the entities of the world, each moved at every step.
