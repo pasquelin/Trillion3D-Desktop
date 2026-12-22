@@ -2,8 +2,8 @@
 //! §9; amendments 22 and 23).
 //!
 //! One output per window: its stage, which asks an image at each refresh the bound of the images
-//! in flight allows; the graph of its image, posed by the module at its point of service through
-//! the board of the outputs, whose nodes reach the device through its gate only; its thread of
+//! in flight allows; the graph of its image, made by the module `render_graph` from the passes
+//! deposited for the window, and given to the conductor at the point of service; its thread of
 //! presentation, which owns the surface of the window, made and resized on the main thread by
 //! loan, and presents each image submitted by a copy at the last moment. The line of the main
 //! thread (`handoff`) applies the loans, routes the notices of the windows, and destroys a surface
@@ -16,6 +16,7 @@ use t3dd_gpu_module as _;
 
 pub(crate) mod commands;
 pub mod counters;
+pub(crate) mod graph;
 pub(crate) mod handoff;
 pub(crate) mod in_flight;
 pub(crate) mod loan;
@@ -56,6 +57,10 @@ pub mod codes {
         /// The thread of presentation of an output ended on a panic: its surface went to the
         /// main thread, and the output follows `present.output.failure_policy`.
         pub THREAD_PANICKED = "present.thread_panicked";
+        /// A node the module adds to the graph of a window panicked: the image is lost, and the
+        /// output fails after as many lost so in a row as `render_graph.trial.lost_images`, unless
+        /// a graph drew before the one at fault.
+        pub NODE_PANICKED = "present.node_panicked";
         /// The surface of the window, its capabilities read again, carries no format of the
         /// standard range an output takes: the output failed.
         pub FORMAT_NOT_CARRIED = "present.format_not_carried";

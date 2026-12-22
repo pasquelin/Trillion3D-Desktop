@@ -57,7 +57,8 @@ use crate::image::PlanSwitches;
 use crate::loading::ShapeLedger;
 use crate::nodes::{OutputImage, OutputImageParts, PassFault, image_graph};
 use crate::output::{
-    OutputDesc, OutputExtent, OutputHooks, OutputOutcome, capacity_for, fits, rendered_extent,
+    ImageLoss, OutputDesc, OutputExtent, OutputHooks, OutputOutcome, capacity_for, fits,
+    rendered_extent,
 };
 use crate::policy::{ArenaScope, MeasuredPolicy};
 use crate::record::NeutralObjects;
@@ -728,6 +729,10 @@ struct Output {
     /// Whether a contribution was deposited since the last point of service: its code is taken
     /// even when its declarations are those of the form in place.
     code_deposited: bool,
+    /// Whether its compilation was cut and not said, a window of loading being there to start it
+    /// again: said at the first point of service that asks its shape and does not; none once a form
+    /// arrives.
+    cut_unsaid: bool,
     /// The optional passes switched off, by name: applied again to each new form.
     switched_off: Vec<NameKey>,
 }
@@ -756,6 +761,8 @@ struct InFlight {
 /// A demand waiting for its post (amendment 3 point 4 (a)).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Waiting {
+    /// The words of the shape asked: the demand stands until it is posted, or another replaces it.
+    words: [u64; SHAPE_WORDS],
     priority: JobPriority,
     since_ns: u64,
     /// When a post refused is tried again, on the clock of the engine; `None`: at the next point
@@ -1007,6 +1014,9 @@ pub struct RenderGraphs {
     /// changed.
     #[cfg(test)]
     pub(crate) shape_hashes: u32,
+    /// What goes wrong, for the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub faults: crate::test_support::GraphFaults,
 }
 
 impl core::fmt::Debug for RenderGraphs {
@@ -1068,6 +1078,8 @@ impl RenderGraphs {
             shapes: ShapeLedger::default(),
             #[cfg(test)]
             shape_hashes: 0,
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            faults: crate::test_support::GraphFaults::default(),
         }
     }
 
@@ -1320,7 +1332,7 @@ impl RenderGraphs {
             return Err(RenderGraphError::NameTaken { name: desc.name });
         }
         let output = Output {
-            extent: OutputExtent::new(desc.extent),
+            extent: OutputExtent::new(desc.extent, Arc::clone(&self.service)),
             desc,
             hooks,
             sets: Arc::default(),
@@ -1346,6 +1358,7 @@ impl RenderGraphs {
             compiled: 0,
             refused: 0,
             code_deposited: false,
+            cut_unsaid: false,
             switched_off: Vec::new(),
         };
         let slot = match self.outputs.iter().position(Option::is_none) {
@@ -1498,6 +1511,55 @@ impl RenderGraphs {
         Ok(())
     }
 
+    /// The number of the form in force of the output `id`, whose graph draws: the one on trial, else
+    /// the one proved; `None` before a first graph in force. What tells its owner a form given up
+    /// that draws still from one replaced since.
+    pub fn form_in_force(&self, id: RenderOutputId) -> Option<u64> {
+        let forms = &self.output(id).ok()?.forms;
+        forms
+            .trial
+            .as_ref()
+            .or(forms.proved.as_ref())
+            .map(|held| held.image.number())
+    }
+
+    /// The number of the form of the output `id` whose graph its owner took and has not said in force
+    /// or refused; `None` without one.
+    pub fn form_deposited(&self, id: RenderOutputId) -> Option<u64> {
+        let deposited = self.output(id).ok()?.forms.deposited.as_ref()?;
+        Some(deposited.image.number())
+    }
+
+    /// Why the form `form` of the output `id`, held, lost the last image its plan ran, by the most
+    /// precise code known now: that of the pass at fault, or of the first command the card skipped.
+    /// `None` when that image left, when nothing says more than its loss (a node that failed, said by
+    /// `frame.stage_failed`; an image the card refused, said by its journal), and for an image that
+    /// ended before its plan. Asked by the owner before it gives the form up, once: a code of the
+    /// card is taken.
+    pub fn loss_code(&mut self, id: RenderOutputId, form: u64) -> Option<ErrorCode> {
+        let output = self.output_mut(id).ok()?;
+        let end = output.outcome.last();
+        if end.form != form {
+            return None;
+        }
+        match end.lost? {
+            ImageLoss::PassFault => {
+                let held = output
+                    .forms
+                    .iter_mut()
+                    .find(|held| held.image.number() == form)?;
+                // Noted since the last point of service: read now, kept for the commands.
+                if let Some(fault) = held.image.take_fault() {
+                    held.watched.fault = Some(fault);
+                    output.last_fault = Some(fault);
+                }
+                held.watched.fault.map(|fault| fault.code)
+            }
+            ImageLoss::CommandFault | ImageLoss::Incomplete => output.outcome.tapes().take_code(),
+            _ => None,
+        }
+    }
+
     /// A new graph of the last form proved of the output `id`, for its owner to deposit in place
     /// of the form `form` on trial, whose images are lost (`OutputOutcome::gives_up`): `form` is
     /// rejected, said, held until the owner says the graph in force, and not compiled again of
@@ -1525,7 +1587,7 @@ impl RenderGraphs {
             output.forms.trial = Some(trial);
             return Ok(GraphBefore::AlreadyRejected);
         }
-        let lost = output.outcome.lost_images();
+        let lost = output.outcome.given_up_after();
         output.give_up(&trial, RenderGraphError::FormRejected { lost });
         output.forms_rejected += 1;
         // It draws until the exchange.
@@ -1544,6 +1606,10 @@ impl RenderGraphs {
         let Some((form, takes_over)) = before else {
             return Ok(GraphBefore::NoFormBefore);
         };
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if let Some(code) = self.faults.no_graph_before {
+            return Err(RenderGraphError::Refused { code });
+        }
         let (mut held, graph) = self.image_again(
             slot,
             compiler,
@@ -1634,6 +1700,13 @@ impl RenderGraphs {
     /// The refusal of the last compilation of the output `id`, while it stands.
     pub fn failure(&self, id: RenderOutputId) -> Option<RenderGraphError> {
         self.output(id).ok()?.failed
+    }
+
+    /// Whether a form of the output `id` compiles, or waits to: a refusal that stands is then that
+    /// of a form before it.
+    pub fn compiles(&self, id: RenderOutputId) -> bool {
+        self.output(id)
+            .is_ok_and(|output| output.in_flight.is_some() || output.waiting.is_some())
     }
 
     /// The table of policy of the device of `group`.
@@ -2078,7 +2151,9 @@ impl RenderGraphs {
         {
             output.failed = None;
         }
+        // A demand its post refused for a place that comes waits on: what asked it is taken.
         let retried = (deposited && (output.failed.is_some() || interrupted))
+            || output.waiting.is_some_and(|waiting| waiting.words == words)
             || (interrupted && tried && self.shapes.restarts(slot));
         let flying = output.in_flight.is_some_and(|flight| flight.words == words);
         let nothing = output.sets.is_empty() && output.forms.latest().is_none();
@@ -2094,17 +2169,23 @@ impl RenderGraphs {
         if wants {
             let priority = demand_priority(output, &demand);
             let waiting = output.waiting.get_or_insert(Waiting {
+                words,
                 priority,
                 since_ns: now,
                 retry_at_ns: None,
                 refused: false,
             });
+            waiting.words = words;
             waiting.priority = higher(waiting.priority, priority);
         } else {
             // The demand is the work in flight, the form in place, or none: a refusal of a demand
             // that goes away no longer stands; one for good, its demand gone already, stays.
             if output.waiting.take().is_some() {
                 output.last_refused = None;
+                // Its owner waited for that demand: a refusal before it stands again.
+                if output.failed.is_some() {
+                    output.desc.owner.request();
+                }
             }
         }
         // A flight for other words, under a newer demand or back to the form in place: cancelled
@@ -2133,6 +2214,8 @@ impl RenderGraphs {
             && output
                 .image()
                 .is_some_and(|image| image.timing_images() != ring);
+        // Interrupted during a window of loading that ended before it started again: said now.
+        let unsaid = output.cut_unsaid && interrupted && tried && !in_place && !wants && !flying;
         if let Some(generation) = moved {
             output.rebound = generation;
             if self.rebind(slot, compiler, code_due, report) {
@@ -2141,6 +2224,9 @@ impl RenderGraphs {
         }
         if code_due || resized {
             self.give_code(slot, compiler, report, (code_due, resized.then_some(ring)));
+        }
+        if unsaid {
+            self.say_no_form(slot);
         }
     }
 
@@ -2371,6 +2457,7 @@ impl RenderGraphs {
             // other words, ask again.
             output.waiting = None;
             self.note_tried(slot, demand.words, true);
+            self.say_no_form(slot);
         }
         Some(refusal)
     }
@@ -2395,6 +2482,8 @@ impl RenderGraphs {
         let Some((slot, flight)) = self.take_flight(ticket) else {
             return report;
         };
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        let end = self.faults.end(end);
         let work = match end {
             CompileEnd::Finished(work) => work,
             other => {
@@ -2506,6 +2595,34 @@ impl RenderGraphs {
         }
         if !(cancelled && flight.cancel_asked) {
             self.note_tried(slot, flight.words, true);
+            self.say_no_form(slot);
+        } else if let Some(output) = self.outputs.get(slot).and_then(Option::as_ref)
+            && output.failed.is_some()
+        {
+            // Its owner waited for that compilation: a refusal before it stands again.
+            output.desc.owner.request();
+        }
+    }
+
+    /// Says to the owner of the output at `slot`, and by the events, that its compilation gave no
+    /// form and is not posted again of itself: without a form in place, nothing would draw and
+    /// nothing would say it. Not said while a window of loading starts it again.
+    fn say_no_form(&mut self, slot: usize) {
+        if self.shapes.would_restart(slot) {
+            if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+                output.cut_unsaid = true;
+            }
+            return;
+        }
+        let id = id_at(&self.generations, slot);
+        let error = RenderGraphError::Refused {
+            code: crate::codes::COMPILE_INTERRUPTED,
+        };
+        if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+            output.cut_unsaid = false;
+            output.failed = Some(error);
+            output.desc.owner.request();
+            self.said.push(Said::Refused { output: id, error });
         }
     }
 
@@ -2848,6 +2965,7 @@ impl RenderGraphs {
         let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) else {
             return Err(RenderGraphError::UnknownOutput);
         };
+        output.cut_unsaid = false;
         output.failed = None;
         // The wait of a capacity too large begins again from a form of another capacity only: a
         // form bound again, or of the same capacity, keeps it, so that steady changes never keep
@@ -3276,6 +3394,8 @@ struct Watched {
     faults: u64,
     /// Whether a lost import was said.
     lost: bool,
+    /// The last of its passes at fault, and why.
+    fault: Option<PassFault>,
 }
 
 /// Notes what the images of `image`, a form of the output `id`, did since `watched`: the passes
@@ -3302,6 +3422,7 @@ fn watch_image(
         });
     }
     if let Some(fault) = image.take_fault() {
+        watched.fault = Some(fault);
         *last_fault = Some(fault);
     }
     let lost = image.counts.imports_lost.load(Ordering::Relaxed);
@@ -3315,6 +3436,7 @@ fn watch_image(
         skipped,
         faults,
         lost: lost > 0,
+        fault: watched.fault,
     };
 }
 
