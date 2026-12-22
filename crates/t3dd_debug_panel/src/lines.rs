@@ -151,8 +151,7 @@ mod tests {
         }
     }
 
-    /// Every figure absent shows the sign of its absence, none a zero. Fault seen failing: an absent
-    /// figure written `0`.
+    /// Every figure absent shows the sign of its absence, none a zero.
     #[test]
     fn an_absent_figure_is_never_a_zero() {
         let lines = lines_of(&Figures::default());
@@ -162,8 +161,7 @@ mod tests {
         }
     }
 
-    /// Why there is no rate is said before any movement, and never over an image that moves. Fault seen
-    /// failing: the note kept with a rate.
+    /// Why there is no rate is said before any movement, and never over an image that moves.
     #[test]
     fn the_note_of_a_still_window_leaves_with_a_rate() {
         let note = |figures: &Figures| lines_of(figures).pop();
@@ -171,8 +169,7 @@ mod tests {
         assert_eq!(note(&at(60.0, 60.0)).as_deref(), Some(""));
     }
 
-    /// The panel says when the screen holds the images back, and only then. Fault seen failing: the
-    /// margin applied the other way (59.9 images on a screen of 60 taken for slow).
+    /// The panel says when the screen holds the images back, and only then.
     #[test]
     fn the_cadence_of_the_screen_is_said() {
         assert_eq!(fps(&at(59.9, 60.0)).as_deref(), Some("59.9 / 60 HZ SCREEN"));

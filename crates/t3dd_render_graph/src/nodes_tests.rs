@@ -1853,8 +1853,7 @@ fn laid_over(window: &ShownWindow, panel: &ShownWindow) -> [crate::declare::Pass
 
 /// A pass laid over the output runs after the pass that draws it, on the layouts it left; it is
 /// recorded again though the output did not change, and never says by itself that the output holds
-/// an image. Faults seen failing: the two imports of the cell kept apart (the pass laid over left
-/// from an undefined layout); its word taken for that of the window (an empty window presented).
+/// an image.
 #[test]
 fn a_pass_laid_over_follows_the_writer_and_says_no_content() {
     use t3dd_gpu::Layout::{CopyDestination, CopySource, Undefined};

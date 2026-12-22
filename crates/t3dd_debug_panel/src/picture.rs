@@ -100,9 +100,8 @@ mod tests {
         core::array::from_fn(|part| texels[at + part])
     }
 
-    /// The letter `L` of the first line: its left stroke drawn, its right side not; the same picture
-    /// at each size of dot, and the red and the blue in their place. Faults seen failing: the size of
-    /// a dot not applied down; no swap of the red and the blue.
+    /// The letter `L` of the first line: its left stroke drawn, its right side not; the same
+    /// picture at each size of dot, and the red and the blue in their place.
     #[test]
     fn a_letter_is_drawn_at_its_place() {
         let lines = [String::from("L")];

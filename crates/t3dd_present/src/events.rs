@@ -222,8 +222,7 @@ mod tests {
         core::iter::from_fn(|| events.next()).collect()
     }
 
-    /// Nothing is noted before the follow nor after it, and no queue is made. Fault seen failing: the
-    /// follow not read (a queue filled for nobody).
+    /// Nothing is noted before the follow nor after it, and no queue is made.
     #[test]
     fn nothing_is_noted_for_nobody() {
         let events = ImageEvents::default();
@@ -239,8 +238,7 @@ mod tests {
         assert_eq!(taken(&events), []);
     }
 
-    /// A follower that takes over from another keeps its notes, whichever goes first. Fault seen
-    /// failing: the end of the first stopping the notes of the second.
+    /// A follower that takes over from another keeps its notes, whichever goes first.
     #[test]
     fn a_follower_takes_over_from_another() {
         let events = ImageEvents::default();
@@ -251,8 +249,7 @@ mod tests {
         assert_eq!(taken(&events).len(), 1);
     }
 
-    /// Each instant is told once, from the follow on; an image replaced is not shown. Fault seen
-    /// failing: the history told again whole at each image.
+    /// Each instant is told once, from the follow on; an image replaced is not shown.
     #[test]
     fn each_instant_is_told_once() {
         use PresentedKind::{Displayed, Replaced};
@@ -276,8 +273,7 @@ mod tests {
         assert_eq!(taken(&events), [at(2, 20), at(4, 30)]);
     }
 
-    /// The image after a refusal says so, the next one not. Fault seen failing: the word never
-    /// lowered.
+    /// The image after a refusal says so, the next one not.
     #[test]
     fn the_image_after_a_rest_says_so_once() {
         let events = ImageEvents::default();
@@ -289,7 +285,7 @@ mod tests {
         assert_eq!(taken(&events), [ImageEvent::AfterRest { image: 7 }]);
     }
 
-    /// A queue full says so, once. Fault seen failing: the notes lost in silence.
+    /// A queue full says so, once.
     #[test]
     fn notes_missed_are_said() {
         let events = ImageEvents::default();

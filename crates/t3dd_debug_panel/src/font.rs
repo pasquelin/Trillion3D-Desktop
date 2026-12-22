@@ -278,8 +278,7 @@ pub(crate) const fn is_drawn(row: u8, across: u32) -> bool {
 mod tests {
     use super::*;
 
-    /// Every letter a line may write is drawn, and no two are the same. Fault seen failing: the
-    /// digit 8 written as the letter B.
+    /// Every letter a line may write is drawn, and no two are the same.
     #[test]
     fn every_letter_is_drawn_and_apart() {
         let letters: Vec<char> = ('A'..='Z')

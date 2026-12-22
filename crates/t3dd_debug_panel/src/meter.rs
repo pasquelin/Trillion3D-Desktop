@@ -210,7 +210,7 @@ mod tests {
     }
 
     /// Ten images of 10 ms and one of 100 ms: 11 images in 200 ms are 55 a second, not the mean of
-    /// their rates (91.8). Fault seen failing: the mean of the rates.
+    /// their rates (91.8).
     #[test]
     fn the_rate_is_a_count_over_a_time() {
         let mut at: Vec<u64> = (0..=10).map(|image| image * 10).collect();
@@ -222,8 +222,7 @@ mod tests {
         assert_eq!(rates.worst_ns, Some(100 * MS));
     }
 
-    /// The worst image leaves the figures with its second. Fault seen failing: the window never
-    /// slid.
+    /// The worst image leaves the figures with its second.
     #[test]
     fn the_worst_image_is_that_of_the_last_second() {
         let slow_then_steady = |steady: u64| -> Vec<u64> {
@@ -241,8 +240,8 @@ mod tests {
         );
     }
 
-    /// Three seconds at rest are no slow image; three seconds that something new waited for its image
-    /// are one. Faults seen failing: the rest counted; every long time left out.
+    /// Three seconds at rest are no slow image; three seconds that something new waited for its
+    /// image are one.
     #[test]
     fn a_rest_is_no_slow_image_and_a_freeze_is_one() {
         let mut rested = meter(&[0, 10, 20]);
@@ -258,7 +257,6 @@ mod tests {
     }
 
     /// An image every 100 ms, nothing new between two: ten images a second are shown, and said.
-    /// Fault seen failing: every time after a refusal left out.
     #[test]
     fn a_slow_source_is_said_at_its_rate() {
         let mut meter = Meter::default();
@@ -275,8 +273,8 @@ mod tests {
         assert!((fps - 10.0).abs() < 0.01, "{fps}");
     }
 
-    /// The image after the rest replaced before it showed: the one shown in its place ends the rest.
-    /// Fault seen failing: the word waited for that very image.
+    /// The image after the rest replaced before it showed: the one shown in its place ends the
+    /// rest.
     #[test]
     fn a_rest_ended_by_a_replaced_image_is_a_rest() {
         let mut meter = meter(&[0, 10]);
@@ -285,8 +283,7 @@ mod tests {
         assert_eq!(meter.rates().fps, None);
     }
 
-    /// Nothing measured is absent, never zero; so is the time of a card that says none. Fault seen
-    /// failing: `unwrap_or(0)` in the mean.
+    /// Nothing measured is absent, never zero; so is the time of a card that says none.
     #[test]
     fn what_is_not_measured_is_absent() {
         assert_eq!(Meter::default().rates(), Rates::default());
@@ -305,8 +302,7 @@ mod tests {
         assert_eq!(meter.rates().gpu_ns, Some(500), "of those that say it");
     }
 
-    /// A system that never says when an image showed: the images handed to it give the rate. Fault seen
-    /// failing: the images handed over left out (every figure absent, the window in movement).
+    /// A system that never says when an image showed: the images handed to it give the rate.
     #[test]
     fn images_without_a_display_time_give_a_rate() {
         let mut meter = Meter::default();
@@ -320,8 +316,8 @@ mod tests {
         assert!((rates.fps.unwrap_or_default() - 50.0).abs() < 0.01);
     }
 
-    /// The instants of display, told, are the ones counted; once they stop coming, those of the images
-    /// handed over are. Fault seen failing: the figures of the display kept for ever.
+    /// The instants of display, told, are the ones counted; once they stop coming, those of the
+    /// images handed over are.
     #[test]
     fn the_times_of_display_go_first_while_they_come() {
         let mut meter = meter(&[0, 10, 20]);
@@ -338,7 +334,7 @@ mod tests {
         assert_eq!(meter.rates().mean_ns, Some(30 * MS));
     }
 
-    /// Notes missed cut the suite of the images. Fault seen failing: the hole counted as one image.
+    /// Notes missed cut the suite of the images.
     #[test]
     fn a_hole_in_the_notes_is_no_slow_image() {
         let mut meter = meter(&[0, 10]);

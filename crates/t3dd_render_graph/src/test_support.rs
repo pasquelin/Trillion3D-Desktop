@@ -124,11 +124,26 @@ pub fn image_by_hand(
     objects: &[CardObject],
     extent: [u32; t3dd_gpu::EXTENT_AXES],
 ) -> (Arc<OutputImage>, OutputOutcome) {
+    image_of_sets_by_hand(device, &[set], objects, extent)
+}
+
+/// [`image_by_hand`], of the contributions `sets`, in their order: a pass laid over what another
+/// contribution writes needs both. `objects` follows the resources of the first, then of the next.
+///
+/// # Panics
+///
+/// When the device or the compilation refuses it.
+pub fn image_of_sets_by_hand(
+    device: &Arc<GpuDevice>,
+    sets: &[PassSet],
+    objects: &[CardObject],
+    extent: [u32; t3dd_gpu::EXTENT_AXES],
+) -> (Arc<OutputImage>, OutputOutcome) {
     let access = device
         .image_access()
         .unwrap_or_else(|error| panic!("the gate: {error}"));
     let form =
-        compile_by_hand(device, &[set], extent).unwrap_or_else(|error| panic!("the form: {error}"));
+        compile_by_hand(device, sets, extent).unwrap_or_else(|error| panic!("the form: {error}"));
     let cases: Vec<Vec<CardObject>> = objects.iter().map(|object| vec![*object]).collect();
     let bound = bind(&form, &cases).unwrap_or_else(|error| panic!("the form bound: {error}"));
     let outcome = OutputOutcome::new(LOST_IMAGES);

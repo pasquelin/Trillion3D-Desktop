@@ -204,8 +204,10 @@ mod tests {
         TextureUsage,
     };
     use t3dd_platform::WindowId;
-    use t3dd_render_graph::test_support::{CURRENT, image_by_hand, play_by_hand};
-    use t3dd_render_graph::{CardObject, OutputImage, PassDecision, SkipReason};
+    use t3dd_render_graph::test_support::{CURRENT, image_of_sets_by_hand, play_by_hand};
+    use t3dd_render_graph::{
+        CardObject, ImportedTexture, OutputImage, PassDecision, SkipReason, TextureCell,
+    };
     use t3dd_tasks::{Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
@@ -214,7 +216,7 @@ mod tests {
     const PANEL: [u32; EXTENT_AXES] = [16, 8];
 
     /// The panel is cut by a small window, never written past it, and never copied into another
-    /// format. Fault seen failing: the margin left out of the room.
+    /// format.
     #[test]
     fn the_panel_stays_in_its_window() {
         let panel = Layout {
@@ -234,6 +236,37 @@ mod tests {
         assert_eq!(part([80, 500], FORMAT), Some([70, 50]));
         assert_eq!(part([10, 500], FORMAT), None, "no room");
         assert_eq!(part([500, 500], TextureFormat::Rgba8Unorm), None);
+    }
+
+    /// What draws the window under the panel: a pass that writes it whole, its commands of no matter
+    /// here.
+    struct Scene;
+
+    impl PassRecord for Scene {
+        fn record(
+            &self,
+            _ctx: &mut PassContext<'_>,
+            _items: core::ops::Range<u32>,
+        ) -> Result<(), RecordFault> {
+            Ok(())
+        }
+    }
+
+    fn scene(window: &TextureCell) -> PassSet {
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let window = builder.import_texture(
+            key("scene_window"),
+            ImportedTexture::Current(window.clone()),
+            Use::CopySource,
+            Use::CopySource,
+        );
+        let mut pass = builder.pass(key("scene"));
+        let written = pass.copy_to(DeclaredResource::Texture(window)).token();
+        pass.full_write(written);
+        pass.record(Box::new(Scene));
+        builder
+            .finish()
+            .unwrap_or_else(|error| panic!("the scene: {error}"))
     }
 
     /// A panel on a window of the reference device, its images played by hand.
@@ -286,7 +319,12 @@ mod tests {
                 index: BindIndex(0),
                 bytes: layout.bytes(),
             };
-            let (image, _) = image_by_hand(&device, set, &[buffer, CURRENT], WINDOW);
+            let (image, _) = image_of_sets_by_hand(
+                &device,
+                &[scene(shared.output_cell()), set],
+                &[CURRENT, buffer, CURRENT],
+                WINDOW,
+            );
             Self {
                 device,
                 shared,
@@ -311,7 +349,8 @@ mod tests {
             if out {
                 OutputCounters::count(&self.shared.counters.presented);
             }
-            [self.image.decision(0), self.image.decision(1)]
+            // The pass of the scene comes first.
+            [self.image.decision(1), self.image.decision(2)]
         }
     }
 
@@ -319,8 +358,7 @@ mod tests {
     const SENT: Option<PassDecision> = Some(PassDecision::Record);
 
     /// A picture is sent by the images themselves, and again until one that sent it is out: the
-    /// images lost do not count. Then the buffer is copied alone. Faults seen failing: the pass of
-    /// the copy due without a picture; a picture sent no more once one image is out.
+    /// images lost do not count. Then the buffer is copied alone.
     #[test]
     fn a_picture_is_sent_until_an_image_that_sent_it_is_out() {
         const LOST: usize = 6;
@@ -359,8 +397,7 @@ mod tests {
         assert_eq!(total, 0);
     }
 
-    /// The buffer goes back to the card with the last form that names it. Fault seen failing: the
-    /// buffer kept as its owner falls.
+    /// The buffer goes back to the card with the last form that names it.
     #[test]
     fn the_buffer_leaves_with_its_passes() {
         let rig = Rig::new();
