@@ -9772,7 +9772,7 @@ fn fault_code(outcome: &RunOutcome) -> Option<t3dd_base::ErrorCode> {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT};
+    use t3dd_base::test_support::{Lift, Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 
     use super::*;
     use crate::conductor::activity::LeaseHold;
@@ -10157,6 +10157,255 @@ mod tests {
         Ok(())
     }
 
+    /// A wait that tells each of its sleeps: the deadline it is given as it begins, what ended it
+    /// as it returns. It sleeps `FAR` at most, so that a sleep nothing ends, late by its own fault,
+    /// is told as ended by its deadline.
+    struct TellsItsSleeps {
+        inner: Box<dyn ConductorWaiter>,
+        clock: MonotonicClock,
+        begun: std::sync::mpsc::Sender<Option<Nanos>>,
+        ended: std::sync::mpsc::Sender<WakeCause>,
+    }
+
+    impl ConductorWaiter for TellsItsSleeps {
+        fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
+            let _told = self.begun.send(deadline);
+            let far = NanoDuration::from_duration(FAR);
+            let bound = self.clock.now().saturating_add(far);
+            let cause = self.inner.wait_until(earlier(deadline, bound));
+            let _told = self.ended.send(cause);
+            cause
+        }
+
+        fn wake_handle(&self) -> WakeHandle {
+            self.inner.wake_handle()
+        }
+
+        fn precision(&self) -> WaitPrecision {
+            self.inner.precision()
+        }
+
+        fn lateness(&self) -> super::super::waiter::LatenessReader {
+            self.inner.lateness()
+        }
+    }
+
+    /// What a loop told of its first sleep, `acted` played by another thread once it began: the
+    /// deadline it was given, and what ended it. The loop is that of a conductor without a track,
+    /// on a scheduler of `service` workers of service and none of the frame; it is stopped once
+    /// it sleeps again.
+    fn first_sleep_while(
+        service: u32,
+        before: impl FnOnce(&Scheduler),
+        acted: impl FnOnce(&Scheduler) + Send,
+    ) -> Outcome<(Option<Nanos>, WakeCause)> {
+        let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, service);
+        config.attached_participants_max = 0;
+        let (scheduler, attached, inner) = scheduler_of(&config)?;
+        let (begun, sleeps) = std::sync::mpsc::channel();
+        let (ended, ends) = std::sync::mpsc::channel();
+        let waiter = Box::new(TellsItsSleeps {
+            inner,
+            clock: scheduler.clock(),
+            begun,
+            ended,
+        });
+        let mut conductor = FrameConductor::new(
+            &FrameSettings::default(),
+            waiter,
+            attached,
+            &scheduler,
+            ConductorDrive::Owned,
+        )?;
+        before(&scheduler);
+        let stop = conductor.stop_handle();
+        let told = std::thread::scope(|scope| {
+            let elsewhere = &scheduler;
+            let driver = scope.spawn(move || {
+                let told = sleeps.recv_timeout(TEST_WAIT_LIMIT).ok().and_then(|given| {
+                    acted(elsewhere);
+                    let cause = ends.recv_timeout(TEST_WAIT_LIMIT).ok()?;
+                    // Asleep again: what woke it is played.
+                    let _again = sleeps.recv_timeout(TEST_WAIT_LIMIT).ok()?;
+                    Some((given, cause))
+                });
+                stop.request();
+                told
+            });
+            let ran = conductor.run(&scheduler, &mut NoServices);
+            let told = driver.join().ok().flatten();
+            ran.map(|_| told)
+        })?;
+        conductor.close(&scheduler, &mut NoServices)?;
+        told.ok_or_else(|| "the loop never slept".into())
+    }
+
+    /// A task of the service posted by another thread while the loop sleeps, without a worker of
+    /// service, wakes the loop, which plays it (`task.service_workers = 0`). Fault caught: the
+    /// loop asleep out of the sleepers of the service, which no post sees.
+    #[test]
+    fn a_task_of_service_posted_in_a_sleep_wakes_the_loop() -> Outcome {
+        let played = Arc::new(AtomicBool::new(false));
+        let plays = Arc::clone(&played);
+        let (_, cause) = first_sleep_while(
+            0,
+            |_| {},
+            move |scheduler| {
+                let task = Box::new(move |_: &t3dd_tasks::TaskContext<'_>| {
+                    plays.store(true, Ordering::Release);
+                });
+                let posted =
+                    scheduler.spawn_boxed(Band::Service, t3dd_tasks::TaskTraits::default(), task);
+                assert!(posted.is_ok(), "the task was refused");
+            },
+        )?;
+        assert_eq!(cause, WakeCause::Woken, "the task waited for the next wake");
+        assert!(played.load(Ordering::Acquire), "the task was never played");
+        Ok(())
+    }
+
+    static NOTHING: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
+        name: "frame_test.nothing",
+        run: |_, _| {},
+    };
+
+    /// Arms on `scheduler` a timer due once at `due`, without tolerance.
+    fn arm_at(scheduler: &Scheduler, due: Nanos) {
+        let armed = scheduler.arm_timer(t3dd_tasks::TimerSpec {
+            name: "frame_test.timer",
+            module: t3dd_base::ModuleName("frame_test"),
+            kind: &NOTHING,
+            payload: t3dd_tasks::TaskPayload::default(),
+            first_due: due,
+            period: None,
+            tolerance_ns: Some(0),
+        });
+        assert!(armed.is_ok(), "the timer was refused");
+    }
+
+    /// Without a worker of service, nobody else keeps time: the loop sleeps until the due of the
+    /// next timer at most.
+    #[test]
+    fn the_loop_without_a_worker_of_service_sleeps_until_the_next_timer() -> Outcome {
+        let due = AtomicU64::new(0);
+        let (given, _) = first_sleep_while(
+            0,
+            |scheduler| {
+                let far = NanoDuration::from_duration(FAR);
+                let at = scheduler.clock().now().saturating_add(far);
+                due.store(at.0, Ordering::Release);
+                arm_at(scheduler, at);
+            },
+            // The loop let go: what ends its sleep is not looked at.
+            |scheduler| arm_at(scheduler, scheduler.clock().now()),
+        )?;
+        assert_eq!(given, Some(Nanos(due.load(Ordering::Acquire))));
+        Ok(())
+    }
+
+    /// A timer armed by another thread while the loop sleeps, due before the end of its sleep,
+    /// wakes the loop, which counts its sleep again.
+    #[test]
+    fn a_timer_armed_in_a_sleep_wakes_the_loop() -> Outcome {
+        let (_, cause) = first_sleep_while(
+            0,
+            |_| {},
+            |scheduler| arm_at(scheduler, scheduler.clock().now()),
+        )?;
+        assert_eq!(
+            cause,
+            WakeCause::Woken,
+            "the timer waited for the next wake"
+        );
+        Ok(())
+    }
+
+    /// The last workers of service taken away while the loop sleeps (`task.service_workers`
+    /// written at 0): the loop is woken, and sleeps from then on among the sleepers of the
+    /// service. Fault caught: the loop asleep on the count read before.
+    #[test]
+    fn the_workers_of_service_taken_away_in_a_sleep_wake_the_loop() -> Outcome {
+        let (_, cause) = first_sleep_while(
+            1,
+            |_| {},
+            |scheduler| {
+                let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
+                config.attached_participants_max = 0;
+                let applied = scheduler.apply(&config, &one_level_machine(TEST_CORES));
+                assert!(applied.is_ok(), "the configuration was refused");
+            },
+        )?;
+        assert_eq!(cause, WakeCause::Woken, "the loop sleeps on the old count");
+        Ok(())
+    }
+
+    /// Fixed (test): the bound of the graphs retired of the scheduler of the test that replaces
+    /// more graphs than it: few enough to fill at once.
+    const RETIRED_MOST: u32 = 8;
+
+    /// Replaces a graph more times than the list of the graphs retired holds, on a scheduler with
+    /// workers of both families, a turn of the loop between two tries, after the conductor helped
+    /// the service once, as at the start of a program: whether every replacement was accepted.
+    /// `turn` plays the turn, at the instant given.
+    fn replaces_past_the_list(
+        drive: ConductorDrive,
+        mut turn: impl FnMut(&mut FrameConductor, &Scheduler, Nanos) -> Outcome,
+    ) -> Outcome<bool> {
+        let mut config = t3dd_tasks::SchedulerConfig::for_tests(1, 1);
+        config.graph.graphs_limit = RETIRED_MOST;
+        let (scheduler, attached, waiter) = scheduler_of(&config)?;
+        let mut conductor = FrameConductor::new(
+            &FrameSettings::default(),
+            waiter,
+            attached,
+            &scheduler,
+            drive,
+        )?;
+        conductor.help_service(&scheduler)?;
+        let slot = scheduler.reserve_graph_slot()?;
+        let graph = || idle_graph(&scheduler, "frame_test.replaced_often");
+        let mut accepted = 0;
+        let all = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            while scheduler.install_graph(slot, graph()).is_ok() {
+                accepted += 1;
+                if accepted > 2 * RETIRED_MOST {
+                    return true;
+                }
+            }
+            let now = conductor.clock.now();
+            assert!(turn(&mut conductor, &scheduler, now).is_ok(), "the turn");
+            false
+        });
+        scheduler.release_graph_slot(slot)?;
+        conductor.close(&scheduler, &mut NoServices)?;
+        Ok(all)
+    }
+
+    /// The conductor that helped the service once, at the start, holds no graph replaced back while
+    /// both families have workers: more graphs are replaced than the list of the graphs retired
+    /// holds (`task.graph_retired_full`). Fault caught: its player, which never plays again, keeps
+    /// its place and says no more that its cache is clean.
+    #[test]
+    fn a_conductor_that_helped_once_holds_no_graph_back() -> Outcome {
+        let all = replaces_past_the_list(ConductorDrive::Owned, |conductor, scheduler, now| {
+            conductor.sleep(scheduler, &mut NoServices, Some(now))?;
+            Ok(())
+        })?;
+        assert!(all, "the list of the graphs retired stays full");
+        Ok(())
+    }
+
+    /// The same under a host that drives the conductor, which never sleeps of its own.
+    #[test]
+    fn a_conductor_driven_by_a_host_holds_no_graph_back() -> Outcome {
+        let all = replaces_past_the_list(ConductorDrive::Host, |conductor, scheduler, now| {
+            conductor.run_one_image(scheduler, &mut NoServices, now, None)?;
+            Ok(())
+        })?;
+        assert!(all, "the list of the graphs retired stays full");
+        Ok(())
+    }
+
     /// Fixed (test): how long a task of the endless flow of service works before it posts the
     /// next.
     const FLOW_TASK: core::time::Duration = core::time::Duration::from_micros(20);
@@ -10217,8 +10466,15 @@ mod tests {
     fn scheduler_alone() -> Outcome<(Scheduler, AttachedThread, Box<ParkWaiter>)> {
         let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
         config.attached_participants_max = 0;
+        scheduler_of(&config)
+    }
+
+    /// `scheduler_alone`, on a scheduler of `config`.
+    fn scheduler_of(
+        config: &t3dd_tasks::SchedulerConfig,
+    ) -> Outcome<(Scheduler, AttachedThread, Box<ParkWaiter>)> {
         let topology = one_level_machine(TEST_CORES);
-        let scheduler = Scheduler::start(&config, &topology)?;
+        let scheduler = Scheduler::start(config, &topology)?;
         let attached =
             scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
         let waiter = Box::new(ParkWaiter::new(

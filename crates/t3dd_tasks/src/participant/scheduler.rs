@@ -2668,7 +2668,7 @@ mod tests {
     use t3dd_base::NanoDuration;
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Lift, held_until};
-    use t3dd_topology::ThreadClass;
+    use t3dd_topology::{Placement, ThreadClass};
 
     use super::{
         AttachedThread, Scheduler, look_at_workers, perf_hint_wake_at, searchers_of,
@@ -2683,7 +2683,7 @@ mod tests {
     use crate::queue::Band;
     use crate::test_support::TEST_POLL;
     use crate::test_support::{threadless_on, threadless_on_one_core};
-    use crate::threads::{DedicatedRole, NativeThreads, ThreadProvider};
+    use crate::threads::{DedicatedRole, NativeThreads, PinState, ThreadKind, ThreadProvider};
     use crate::timer::TimerSpec;
     use t3dd_topology::test_support::{levels_machine, one_level_machine};
 
@@ -2810,6 +2810,74 @@ mod tests {
         fn caller_may_block(&self) -> bool {
             NativeThreads.caller_may_block()
         }
+    }
+
+    /// The threads of the system, the body of each worker of the frame held at its birth until
+    /// `open` is raised.
+    struct HeldAtBirth {
+        open: Arc<AtomicBool>,
+    }
+
+    impl ThreadProvider for HeldAtBirth {
+        fn spawn(
+            &self,
+            name: &str,
+            stack_bytes: usize,
+            body: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), TaskError> {
+            let role = name.strip_prefix(crate::participant::worker::WORKER_THREAD_PREFIX);
+            if !role.is_some_and(|role| role.starts_with(Family::Frame.name())) {
+                return NativeThreads.spawn(name, stack_bytes, body);
+            }
+            let open = Arc::clone(&self.open);
+            NativeThreads.spawn(
+                name,
+                stack_bytes,
+                Box::new(move || {
+                    held_until(&open);
+                    body();
+                }),
+            )
+        }
+
+        fn max_threads(&self) -> u32 {
+            NativeThreads.max_threads()
+        }
+
+        fn caller_may_block(&self) -> bool {
+            NativeThreads.caller_may_block()
+        }
+    }
+
+    /// A placement applied while a worker is being born — its units computed by the thread that
+    /// makes it, its own thread not begun yet — is taken at its first rest: it never keeps the
+    /// placement of before. Fault caught: the worker reads the number of the placements itself,
+    /// after the change, and takes it for the one its units were computed from.
+    #[test]
+    fn a_placement_changed_during_a_birth_reaches_the_worker() {
+        let open = Arc::new(AtomicBool::new(false));
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        config.pin_workers = Some(Placement::Off);
+        let (scheduler, topology) = started_with_provider(
+            &config,
+            Box::new(HeldAtBirth {
+                open: Arc::clone(&open),
+            }),
+        );
+        let _opened = Lift::releasing(&open);
+        config.frame_workers = Count::Set(1);
+        assert!(scheduler.apply(&config, &topology).is_ok());
+        config.pin_workers = Some(Placement::Core);
+        assert!(scheduler.apply(&config, &topology).is_ok());
+        open.store(true, Ordering::Release);
+        // Placed, or refused by the system: either way it was asked.
+        assert!(
+            until(|| scheduler.thread_list().iter().any(|thread| {
+                thread.kind == ThreadKind::Worker(Family::Frame)
+                    && thread.pinned != PinState::NotAsked
+            })),
+            "the worker keeps the placement of before its birth"
+        );
     }
 
     /// The cost of a wake is a property of the machine, calibrated once at the start: without a
