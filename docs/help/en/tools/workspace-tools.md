@@ -1769,6 +1769,9 @@ the engine was built with (the build setting `gpu.shader.trust_key`, read at com
 the variable `T3DD_GPU_SHADER_TRUST_KEY`). The tests that draw read such a package; this command
 makes it, before they are built.
 
+- **The mode of the real numbers.** A source is compiled in the mode the `manifest.toml` beside it
+  asks of its entry points: one `math = "precise"` makes the whole source precise; without a
+  manifest, the mode is `fast`. A mode that changes makes the package again.
 - **The key of development of the machine.** At its first call, the command draws a key and
   keeps its seed in the folder of data of the person: `t3dd/dev-shader-key/seed` under
   `~/Library/Application Support` on macOS, never in the repository nor under `target/`. It
@@ -2300,7 +2303,7 @@ Without an argument, the script runs these steps in this order:
 | `bench-locks` | the lock of each project under `bench/`, outside the workspace, read with `--locked`, offline first: a lock left stale by a crate of the engine that gained a dependency fails, named with the command that writes it again; nothing is built | `cargo xtask call dev.bench.check --arg locks_only true` |
 | `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |
 | `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty. The first command shows the output of every test, and fails on a line `skipped:` but the one of a machine without an adapter at the floor (`skipped: no adapter of this machine meets the floor`, read from `NO_ADAPTER_AT_THE_FLOOR`). On a host of Apple where the seal found no `slangc`, it leaves out `tests::draw::encoding_draws_allocates_nothing_once_warm` of the realization and `draw::tests::drawing_allocates_nothing_once_warm` of the boundary, which both read the package, and says so | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests::`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
-| `sealed-draw` | the sealed tests of drawing of each crate the script lists in `sealed_crates`, each in a module `sealed_tests`, which read the package of the test shaders, under the validation of Metal (`MTL_DEBUG_LAYER=1`, set by the step): for each crate, their count N, listed, then their run one at a time, under the profile `test`, which must say "N passed" and no line `skipped:`; N is never written in the script, so a lot that adds a sealed test does not touch it. Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple where the seal found no `slangc`, nothing runs: the step says "sealed-draw: not run, slangc is missing on this Apple host (install it, or set dev.test_shaders.slangc)" and passes; it never claims the tests ran. Each crate the script lists in `sealed_crates` must have sealed tests: on a host of Apple where the seal compiled, one with none fails the step. The list holds `t3dd_metal_bridge`, `t3dd_gpu_metal`, `t3dd_shader` and `t3dd_gpu_kernels` | for each crate of the list: `cargo test -p <crate> --lib -- --ignored --list sealed_tests::`, then `MTL_DEBUG_LAYER=1 cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::` |
+| `sealed-draw` | the sealed tests of drawing of each crate the script lists in `sealed_crates`, each in a module `sealed_tests`, which read the package of the test shaders, under the validation of Metal (`MTL_DEBUG_LAYER=1`, set by the step): for each crate, their count N, listed, then their run one at a time, under the profile `test`, which must say "N passed" and no line `skipped:`; N is never written in the script, so a lot that adds a sealed test does not touch it. Where the seal compiled nothing (off Apple's systems, or `slangc` missing), nothing runs: the step says "sealed-draw: not run", why, then `== sealed-draw: skipped`; it never claims the tests ran. Each crate the script lists in `sealed_crates` must have sealed tests: on a host of Apple where the seal compiled, one with none fails the step. The list holds `t3dd_metal_bridge`, `t3dd_gpu_metal`, `t3dd_shader`, `t3dd_gpu_kernels` and `t3dd_shader_build`, the last with `--features=signing` | for each crate of the list: `cargo test -p <crate> --lib -- --ignored --list sealed_tests::`, then `MTL_DEBUG_LAYER=1 cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::` |
 | `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling, of the examples and of the benches but the sixteen preparatory ones, blocking | `cargo xtask call dev.hardcoded.check` |
 | `release` | the release profile compiles, the bench targets of the crates linked too, without the key of development of the test shaders | `env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo build --workspace --release`, then the same with `--bench '*'` when a crate has a bench target |
 | `shipped-build` | no shipped program holds a test or an aid of the tests, the test pattern excepted, nor trusts the key of development of the machine: the graph Cargo resolves for each, then the files its own analysis in the release profile read | `env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo xtask call dev.shipped_build.check` |
@@ -2422,10 +2425,13 @@ depend on those touched, and the tests of the tooling that read the whole reposi
 ### Keep the machine usable
 
 The script lowers its priority, and that of every program it starts, by
-`T3DD_CHECK_NICE` (`10`; `0` leaves it). When `CARGO_BUILD_JOBS` is unset, Cargo takes the
+`T3DD_CHECK_NICE` (`10`; `0` leaves it). Under Linux the default is `0`: a class of thread is a
+niceness there, and a program without the right to raise it never leaves the one it inherits; the
+scheduler would then run without its waited workers. When `CARGO_BUILD_JOBS` is unset, Cargo takes the
 logical cores of the machine divided by `T3DD_CHECK_JOBS_DIVISOR` (`2`; one job at least), and
 the tests take as many threads (`RUST_TEST_THREADS`, `NEXTEST_TEST_THREADS`), unless those are
-set. The CI sets `T3DD_CHECK_JOBS_DIVISOR` to `1`: its machines run nothing else.
+set. The CI sets `T3DD_CHECK_JOBS_DIVISOR` to `1` and `T3DD_CHECK_NICE` to `0`: its machines
+run nothing else.
 
 With `T3DD_CHECK_SCCACHE=1`, `sccache` on the `PATH` and `RUSTC_WRAPPER` unset, the script sets
 `RUSTC_WRAPPER` to `sccache`, a cache of compiled objects: it keeps the dependencies of the
@@ -2449,7 +2455,7 @@ runs on a push to `main` and on a pull request.
 | `build-settings` | macOS, Linux and Windows, in a job of its own |
 
 `bridge-alloc` says "skipped" and passes on the machines of the CI, which have no graphics card; the proof is held by the full check before a merge, on a machine that has one. On Linux and Windows its second command runs no test and must say "0 passed".
-`sealed-draw` runs on macOS only: the machines of the CI have neither `slangc` nor a graphics card, so the step says why and passes; the proof is held by the full check on the machine of measure, where `slangc` is installed.
+`sealed-draw` runs on macOS only: the machines of the CI have neither `slangc` nor a graphics card, so the step says why and is skipped; the proof is held by the full check on the machine of measure, where `slangc` is installed.
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
 `bench` does not run in the CI: it needs the machine of the maintainer. `profiler-capture` does
 not run in the CI either: it needs the capture tools of Tracy. Nor does `frame-realtime`: the

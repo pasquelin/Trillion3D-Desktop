@@ -30,7 +30,7 @@ t3dd_topology = { path = "../../../crates/t3dd_topology" }
 # the base settings of a scheduler, the busy threads checked, one run of a graph; built against
 # the `t3dd_tasks` of each copy.
 timed-tasks = { path = "../../timed-tasks" }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 # The step of the clock, read in the measured process (`clock_step_ns`); the reading of the
 # settings a launch is given (`ParamsReader`) and the description of the build
 # (`build_description`), shared by the measured programs. Nothing else of the machine side is

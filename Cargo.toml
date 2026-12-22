@@ -131,19 +131,19 @@ tracy-client = { version = "0.19", default-features = false }
 # The UTCP manual is generated straight from the command registry.
 # No `schemars` key: the engine's reflection describes every type, commands included; the
 # crate only comes into the tree through `rmcp`.
-serde = { version = "1.0.229", default-features = false, features = ["std"] }
+serde = { version = "1.0.230", default-features = false, features = ["std"] }
 # `float_roundtrip`: a `f64` read back exactly, to its last digit (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md,
 # amendment 3, point 1). `raw_value`: a place of a value written as the JSON it holds
 # (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.3.1);
 # only `t3dd_command` names `RawValue`; the option brings no other crate.
-serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip", "raw_value"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip", "raw_value"] }
 # `io-std` comes with `rmcp` (its `transport-io` option); no other crate turns it on.
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync"] }
 mio = { version = "1.2.5", default-features = false, features = ["os-poll", "net", "os-ext"] }
 # Unix only: inherited under `[target.'cfg(unix)'.dependencies]`.
 nix = { version = "0.32.0", default-features = false, features = ["socket", "user"] }
 # Pinned exactly; default features off: they take `macros`, not needed here.
-rmcp = { version = "=3.11.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+rmcp = { version = "=3.12.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 # Windows only: inherited under `[target.'cfg(windows)'.dependencies]`.
 uds_windows = "1.2.1"
 # Windows only: inherited under `[target.'cfg(windows)'.dependencies]` (the buffers of a

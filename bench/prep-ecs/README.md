@@ -180,7 +180,7 @@ elle demande donc quelque chose hors de Cargo. Le résultat le dit (`result.abse
 
 Outils du banc : `glam` 0.34.3 (partie C, `features = ["std", "f64"]`), `memory-stats`
 1.2.0 (A8), `stats_alloc` 0.1.10 (compte des allocations : build `count-allocations`, et
-les tests, où il est une dépendance de test), `serde_json` 1.0.154 ; `atomic_refcell` sert
+les tests, où il est une dépendance de test), `serde_json` 1.0.157 ; `atomic_refcell` sert
 aussi aux tampons par worker de la partie F ; `bevy_tasks` sert aussi au réservoir à part de la forme `iter-batched-pool` de
 `hecs` en A7. Partie D : `serde` 1.0.229 (`derive`), `bevy_reflect` 0.20.1
 (`default-features = false`, `std`), `facet` 0.46.5 (`default-features = false`, `std`,
