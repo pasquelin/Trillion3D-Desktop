@@ -47,6 +47,13 @@ A pass gives a *stamp* of what its recording depends on besides the graph. A pas
 records at every image (always right, counted by `render_graph.status`). Give one to every pass
 that can: it is what lets an unchanged image record nothing.
 
+The stamp follows what the *commands* of the pass depend on: what its code reads outside the graph.
+Leave out the content of the images and buffers the pass reads: the graph follows it. When only
+that content changes, the pass runs again with the commands it kept. A camera that moves therefore
+records only the passes whose stamp follows the camera. The graph itself records a pass again when
+the size of the frame changes, when a current image is replaced by another one, or when the producer
+of an import goes or comes back.
+
 A pass that reads an image block (the camera of a view) records at every image for now.
 
 An imported image or buffer whose producer is gone (another process ended) is read, until it
@@ -70,8 +77,8 @@ output.publish(Some(CurrentTexture { texture, extent, format }));
 ```
 
 - Publishing another image compiles nothing and replaces no graph; the next frame uses it.
-  Publishing the same image again says that its content changed: the passes that touch it record
-  again.
+  Publishing the same image again says that its content changed: the passes that touch it run
+  again, with the commands they kept.
 - A pass copies a current image, or draws into it as a colour target. A shader cannot read it: the
   compilation is refused with `render_graph.current_import_use`.
 - `FirstEntry::WithoutContent` is for an image its owner has just made; `FirstEntry::AsDeclared`
@@ -238,6 +245,13 @@ it, the image is lost and the image before stays on the screen.
 `gpu.tape_full` says that the commands of the image do not fit: raise `gpu.tape.commands_per_image`
 or `gpu.tape.tapes_per_image`. `gpu.kept_tape_names_upload_ring` says that a pass declared unchanged
 sends new data at each image: give it no stamp.
+
+Code that panics never stops the window without a word. A pass that panics as it records is at fault
+like any other, with `render_graph.pass_panicked`. A panic in its stamp or in `due`, or in a node of
+the graph or of the card, loses the image (`render_graph.node_panicked`, `gpu.node_panicked`, said by
+`frame.stage_failed`). The journal, channel `task`, gives the text of the panic once per series.
+After `render_graph.trial.lost_images` images lost so in a row, the output goes back to the graph
+before, or fails and opens again.
 
 A pass that declares more images and buffers than the whole place of a list is refused before any
 image, with `render_graph.pass_over_declared`: the graph in place stays, and `render_graph.status`

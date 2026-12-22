@@ -74,6 +74,18 @@ validation revient à l'agent qui conduit, DEC-233), sans `WorkerLocal` ni accè
 l'appel par lequel le nœud de l'image fait prendre ses réserves se tranchent avant le code de
 `metal-L1`.)*
 
+**Une panique d'un nœud de la carte** (précision du 2026-12-22, #111, écrite avec le code ; la
+conformité la relit). Le prêt, l'encodage, la soumission et la reprise arrêtent leur panique dans le
+nœud (`t3dd_tasks::NodeCatch`). Le tour de l'image échoue par `gpu.node_panicked` ; son étage compte
+la perte. Un plan ne peut pas échouer : sa panique prévoit un seul bloc, qui rend la faute. L'image
+suivante retrouve tout : la liste prêtée, les lots dans leurs cases, les listes remplies, que le nœud
+jette. Les formes gardées déjà mises dans une liste ne sont jamais jetées deux fois.
+
+La panique de la soumission d'un **dépôt** refuse ce dépôt : sa case, ses comptes et sa région sont
+rendus, le drapeau du drainage aussi. Puis elle remonte à celui qui draine. Sans cela, chaque image
+suivante serait refusée avant son enregistrement, sans faute de personne. Essais
+`a_panic_of_a_node_of_the_card_fails_its_image_alone`, `a_panic_of_a_deposit_gives_its_queue_back`.
+
 **La règle des réserves natives, une seule pour tous les lots.** Une réserve (réserve de
 command buffers, allocateur de listes, allocateur de commandes de Metal 4) **n'est remise à
 zéro que si aucun lot pris chez elle n'est ouvert, gardé ou en vol**. La frontière tient, pour

@@ -12,8 +12,7 @@
 //! the newest form waiting in the graph of rendering. A form whose images are lost gives way to
 //! the last one that drew.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{ErrorCode, FrameIndex, HasErrorCode, NameKey};
@@ -29,8 +28,8 @@ use t3dd_render_graph::{
     TextureCell, Use, UseToken,
 };
 use t3dd_tasks::{
-    BoundGraph, ExclusiveOutcome, ExclusiveTask, GraphCompiler, NodeKind, NodeSpec, RunInput,
-    TaskContext, TaskFault,
+    BoundGraph, ExclusiveOutcome, ExclusiveTask, GraphCompiler, NodeCatch, NodeKind, NodeSpec,
+    RunInput, TaskContext, TaskFault,
 };
 
 use crate::counters::{LostReason, OutputCounters};
@@ -70,8 +69,8 @@ const OUTPUT_IMPORT: NameKey = match NameKey::new("present_output") {
     Err(_) => panic!("`present_output` is a name key"),
 };
 
-/// Fixed (format): the stamp of the copy: it depends on its two textures alone, whose
-/// publications the graph follows.
+/// Fixed (format): the stamp of the copy: it depends on its two textures alone, which the graph
+/// follows.
 const COPY_STAMP: Stamp = Stamp(0);
 
 /// Fixed (structure): the views of a window: one.
@@ -101,7 +100,7 @@ impl OutputHooks for PresentHooks {
             Box::new(RootTask {
                 shared: Arc::clone(&self.shared),
                 form: image.number(),
-                panic_said: AtomicBool::new(false),
+                panics: NodeCatch::new(),
             }),
         )]
     }
@@ -120,7 +119,7 @@ impl OutputHooks for PresentHooks {
                 shared: Arc::clone(&self.shared),
                 slot: image.content_slot(OUTPUT_IMPORT),
                 image: Arc::clone(image),
-                panic_said: AtomicBool::new(false),
+                panics: NodeCatch::new(),
             }),
         )]
     }
@@ -132,44 +131,23 @@ fn exclusive(name: &'static str, task: Box<dyn ExclusiveTask>) -> NodeSpec {
 }
 
 /// Runs `body`, what the node `what` of the module does, and turns its panic into the fault
-/// `present.node_panicked`, counted against the form `form` its graph draws: let out of the node,
-/// it would suspend it for good, and the window would show nothing more without a word, or stop the
-/// host; it costs its image alone. The journal says it once a series, `said` holding whether it did
-/// since the last image without one.
+/// `present.node_panicked`, counted against the form `form` its graph draws (`NodeCatch`): it costs
+/// its image alone. The journal says it once a series of images.
 ///
 /// # Errors
 ///
 /// `present.node_panicked`, when `body` panicked.
 fn node_caught(
     shared: &OutputShared,
-    said: &AtomicBool,
+    panics: &NodeCatch,
     form: u64,
     what: &str,
-    body: impl FnOnce(),
+    body: &mut dyn FnMut(),
 ) -> Result<(), TaskFault> {
-    // Unwind safe: the image is lost, and nothing `body` wrote of it is read after.
-    let Err(panic) = catch_unwind(AssertUnwindSafe(body)) else {
-        // Read first: no write of the word at each image.
-        if said.load(Ordering::Relaxed) {
-            said.store(false, Ordering::Relaxed);
-        }
-        return Ok(());
-    };
-    if !said.swap(true, Ordering::Relaxed) {
-        t3dd_journal::journal!(
-            error,
-            PRESENT_CHANNEL,
-            "{} of the window {} panicked, the image {} is lost: {}",
-            what,
-            shared.window().raw(),
-            shared.image.load(Ordering::Relaxed),
-            t3dd_base::panic_text(panic.as_ref())
-        );
-    }
-    shared.panicked.store(form, Ordering::Relaxed);
-    Err(TaskFault {
-        code: crate::codes::NODE_PANICKED,
-    })
+    let what = format_args!("`{what}` of the window {}", shared.window().raw());
+    panics
+        .once(crate::codes::NODE_PANICKED, what, body)
+        .inspect_err(|_| shared.panicked.store(form, Ordering::Relaxed))
 }
 
 /// The head of the graph: says its form, applies the settings of the stage, notes the image.
@@ -177,8 +155,8 @@ struct RootTask {
     shared: Arc<OutputShared>,
     /// The number of its form.
     form: u64,
-    /// Whether its panic was said (`node_caught`).
-    panic_said: AtomicBool,
+    /// Its panics (`node_caught`).
+    panics: NodeCatch,
 }
 
 impl RootTask {
@@ -208,9 +186,13 @@ impl ExclusiveTask for RootTask {
         self.shared.drawing.store(self.form, Ordering::Release);
         #[cfg(test)]
         self.shared.head_fault_for_tests(self.form)?;
-        node_caught(&self.shared, &self.panic_said, self.form, ROOT_NODE, || {
-            self.root(input.as_any_mut().downcast_mut::<ImageInput>());
-        })?;
+        node_caught(
+            &self.shared,
+            &self.panics,
+            self.form,
+            ROOT_NODE,
+            &mut || self.root(input.as_any_mut().downcast_mut::<ImageInput>()),
+        )?;
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -222,8 +204,8 @@ struct NoticeTask {
     image: Arc<OutputImage>,
     /// The output of the window in that form; `None` when no pass of it names the output.
     slot: Option<ContentSlot>,
-    /// Whether its panic was said (`node_caught`).
-    panic_said: AtomicBool,
+    /// Its panics (`node_caught`).
+    panics: NodeCatch,
 }
 
 impl NoticeTask {
@@ -266,10 +248,10 @@ impl ExclusiveTask for NoticeTask {
     ) -> Result<ExclusiveOutcome, TaskFault> {
         node_caught(
             &self.shared,
-            &self.panic_said,
+            &self.panics,
             self.image.number(),
             NOTICE_NODE,
-            || self.notice(),
+            &mut || self.notice(),
         )?;
         Ok(ExclusiveOutcome::Continue)
     }

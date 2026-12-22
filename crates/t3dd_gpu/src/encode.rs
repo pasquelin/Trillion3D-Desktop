@@ -28,7 +28,11 @@ use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch, SkipReason,
 };
 use crate::device::GpuDevice;
-use crate::image_gate::{ImageAccess, ImageShortfall, ShortfallWords, SlotShared, TapesHome};
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+use crate::image_gate::{AskedPanics, CardStep};
+use crate::image_gate::{
+    CardNode, ImageAccess, ImageShortfall, ShortfallWords, SlotShared, TapesHome,
+};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::queue::timeline::TimelinePoint;
@@ -783,6 +787,9 @@ pub(crate) struct ImageWork {
     /// native queue, folded before the choice of the forms: one byte per place of a list of
     /// tapes, reserved at the opening, read again by the marks.
     tape_owed: Box<[AtomicU8]>,
+    /// The panics the tests ask of the nodes of the card.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) asked_panics: AskedPanics,
     /// For the tests: called at the points of stop of the cuts owed.
     #[cfg(test)]
     pub(crate) owed_stop: AtomicRefCell<Option<OwedStopHook>>,
@@ -906,6 +913,8 @@ impl ImageWork {
             owed_read: core::array::from_fn(|_| AtomicU8::new(0)),
             owed_out: core::array::from_fn(|_| AtomicU8::new(0)),
             tape_owed: (0..tape_places).map(|_| AtomicU8::new(0)).collect(),
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            asked_panics: AskedPanics::default(),
             #[cfg(test)]
             owed_stop: AtomicRefCell::new(None),
         })
@@ -1408,6 +1417,8 @@ impl ImageWork {
         let Some(tapes) = self.lent() else {
             return 0;
         };
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        self.asked_panics.play(CardStep::EncodePlan);
         let queues = device.queues();
         let natives = t3dd_base::saturated_u32(self.lists.len());
         let order = match ImageOrder::of(&tapes, queues, natives) {
@@ -1718,6 +1729,8 @@ impl ImageWork {
         let Some(tapes) = self.lent() else {
             return;
         };
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        self.asked_panics.play(CardStep::Encode);
         let handles = device.handles();
         for part in parts {
             let ends = self.starts.iter().skip(1);
@@ -2052,9 +2065,11 @@ fn share(
 /// The node that encodes the tapes of an image (§3.10, §13): its plan shares them in blocks,
 /// queue by queue; its part of rank j encodes the block of rank j of each native queue. It holds
 /// its device through the gate of the image only, for the time of its plan and of each part:
-/// the gate closed, it does nothing.
+/// the gate closed, it does nothing. A panic of either loses the image and fails its run
+/// (`gpu.node_panicked`).
 #[derive(Debug)]
 pub struct NativeEncodeTask {
+    card: CardNode,
     access: ImageAccess,
 }
 
@@ -2062,6 +2077,7 @@ impl NativeEncodeTask {
     /// The encoding node of the device of `access`, off the image.
     pub fn new(access: &ImageAccess) -> Self {
         Self {
+            card: CardNode::new("encoding"),
             access: access.clone(),
         }
     }
@@ -2069,18 +2085,20 @@ impl NativeEncodeTask {
 
 impl FrameTask for NativeEncodeTask {
     fn plan(&self, input: &PlanInput) -> WorkPlan {
-        let blocks = self
-            .access
-            .enter()
-            .map_or(0, |device| device.image.plan(&device, input.participants));
+        let blocks = self.card.plan(&mut || {
+            self.access
+                .enter()
+                .map_or(0, |device| device.image.plan(&device, input.participants))
+        });
         WorkPlan { blocks, rows: None }
     }
 
     fn run(&self, ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
-        if let Some(device) = self.access.enter() {
-            device.image.encode_parts(&device, ctx, blocks);
-        }
-        Ok(())
+        self.card.part(&mut || {
+            if let Some(device) = self.access.enter() {
+                device.image.encode_parts(&device, ctx, blocks.clone());
+            }
+        })
     }
 }
 

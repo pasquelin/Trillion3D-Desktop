@@ -27,7 +27,7 @@ allocation) :
      écrit son image, ni la profondeur, l'éclairage ou le culling qui ne servent qu'à elle. Coût : une
      seconde boucle sur les passes et leurs consommateurs, sans allocation (les listes de
      consommateurs sont des tables de la forme). Essai `unchanged_view_submits_none_of_its_passes` ;
-   - **reprendre la bande gardée** : empreinte inchangée et bande gardée présente (pour une passe qui
+   - **reprendre la bande gardée** : **clé d'encodage** inchangée (ci-dessous) et bande gardée présente (pour une passe qui
      nomme une importation variable ou une couche d'historique, la bande gardée **de cette case** :
      une bande par case d'image en vol ou par rang de couche, §6) ;
    - **enregistrer** : tout le reste ; l'unité entre au plan de `RecordPassesTask`.
@@ -45,6 +45,48 @@ allocation) :
    Et quand rien du tout ne change, **aucune image n'est demandée** : c'est la règle de `frame.md`
    (redessin à la demande), que le graphe ne contredit jamais (il ne demande une image que quand une
    contribution change).
+
+**La clé d'encodage** (précision du 2026-12-22, écrite avec le code ; la conformité la relit). Une
+passe a deux mots à chaque image, et chacun répond à une seule question.
+
+| Mot | Ce qu'il mélange | La question |
+|-----|------------------|-------------|
+| la clé d'encodage | l'empreinte ; l'étendue réelle de l'image ; pour chaque importation courante touchée, sa texture, sa taille et son format ; pour chaque importation fixe, le compte de ses pertes et de ses retours | les commandes gardées sont-elles encore justes ? |
+| l'entrée | la clé d'encodage, puis les versions des ressources lues, puis le compte de publications des importations courantes écrites | la sortie gardée est-elle encore juste ? |
+
+- L'entrée décide de **sauter** une passe `keeps_output`, et donne la version de ce que la passe écrit.
+- La clé d'encodage décide seule entre **reprendre** et **enregistrer**. Un contenu neuf ne change
+  pas les commandes : la bande gardée lit le contenu neuf par le même objet. Une caméra qui bouge
+  n'enregistre donc que les passes dont l'empreinte la suit.
+- Ce qu'une bande nomme et qui n'est pas dans la clé est fixe pour sa case. Les objets du graphe,
+  une importation variable et une couche d'historique tournent avec la case, et chaque case a sa
+  bande. Une forme neuve n'a aucune bande gardée.
+- Une bande qui lit un bloc de l'image ne se garde pas : son adresse change à chaque image.
+- La passe qui porte la première entrée d'une texture (R5.1 (f)) s'enregistre toujours : sa bande
+  gardée part d'une autre disposition.
+- Une passe qui s'enregistre prend d'abord les bandes restées aux places de sa case. Sans cela,
+  l'ancienne bande garderait la place, la neuve serait lâchée, et l'image suivante reprendrait l'ancienne.
+- Le contrat d'une empreinte ne change pas : elle suit tout ce que le code de la passe lit hors du
+  graphe. Le numéro de l'image, sa case et sa région n'entrent pas dans la clé.
+
+Essais : `a_moved_camera_records_its_own_pass_alone`, `what_the_commands_name_records_the_pass_again`,
+`a_first_entry_is_never_a_kept_tape`, `a_tape_taken_back_is_the_last_recorded`.
+
+**Ce que font les autres** (lu sur internet le 2026-12-22). La règle commune : la clé d'une commande
+gardée est ce que la commande nomme, jamais le contenu de ce qu'elle nomme.
+
+- Unreal garde ses commandes de dessin entre les images. Sa documentation dit : ce que l'enregistrement
+  lit est une dépendance de la commande gardée ; quand elle change, la commande est à refaire. Une vue
+  qui bouge n'en est pas une
+  (<https://dev.epicgames.com/documentation/en-us/unreal-engine/mesh-drawing-pipeline-in-unreal-engine>).
+- WebGPU a les paquets de rendu : leurs commandes sont fixes, mais tout tampon et toute texture qu'ils
+  lisent peut changer de contenu sans réencodage. Une texture d'un autre objet oblige à refaire le paquet
+  (<https://toji.dev/webgpu-best-practices/render-bundles.html>).
+- Direct3D 12 permet d'exécuter une liste de commandes plusieurs fois, une fois l'exécution d'avant
+  finie (<https://learn.microsoft.com/en-us/windows/win32/direct3d12/recording-command-lists-and-bundles>).
+
+Nous faisons mieux qu'un cache par objet dessiné : la clé couvre une passe entière, elle se calcule
+sans allocation dans la boucle du plan, et l'auteur n'a aucune invalidation à appeler.
 
 **La bande gardée** est celle de `gpu.md` §3.10 (`CommandTape::keep`, rendue par `TakeBackTapesTask`
 à son rang de l'`ImageTapesSlot`, reprise par `take_kept`). Une bande qui nomme l'anneau d'envoi ne se

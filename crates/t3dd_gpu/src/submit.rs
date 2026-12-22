@@ -41,8 +41,11 @@
 //! background batch reads the cuts owed to its queue at its encoding, counts itself, then lifts
 //! the cuts its tapes leave owed, before its own drain; it never erases any.
 
+use core::any::Any;
 use core::num::NonZeroUsize;
+use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use std::panic::{catch_unwind, resume_unwind};
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode};
@@ -62,7 +65,9 @@ use crate::encode::OwedStop;
 use crate::encode::{
     ENCODED_AGAIN, ImageTapes, KeptNote, add, give_encoding_back, note_wait, queue_at,
 };
-use crate::image_gate::ImageAccess;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+use crate::image_gate::CardStep;
+use crate::image_gate::{CardNode, ImageAccess};
 use crate::memory::upload_ring::{BackgroundRegion, Lease};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
@@ -87,8 +92,11 @@ use crate::watch::image_thread;
 /// (`ImageInput::gpu_ns`, which feeds `FrameLoad::gpu_ns`): an image some images in flight
 /// back, never a wait for the card; empty before the first one timed and while
 /// `gpu.timing.scopes` is `off` (the conductor empties it at each image).
+///
+/// A panic of the submission loses the image and fails its run (`gpu.node_panicked`).
 #[derive(Debug)]
 pub struct SubmitTask {
+    card: CardNode,
     access: ImageAccess,
 }
 
@@ -96,8 +104,27 @@ impl SubmitTask {
     /// The submission node of the device of `access`, off the image.
     pub fn new(access: &ImageAccess) -> Self {
         Self {
+            card: CardNode::new("submission"),
             access: access.clone(),
         }
+    }
+
+    /// Submits the image of `input`; one without a number outside an image of the conductor.
+    fn submit(&self, input: &mut dyn RunInput) {
+        let Some(device) = self.access.enter() else {
+            return;
+        };
+        let Some(input) = input.as_any_mut().downcast_mut::<ImageInput>() else {
+            device.submit_image(None);
+            return;
+        };
+        let image = NumberedImage {
+            output: input.output().to_raw(),
+            generation: input.output_generation(),
+            number: input.image,
+        };
+        device.submit_image(Some(image));
+        input.gpu_ns = device.image_gpu_ns(image.output_key());
     }
 }
 
@@ -107,21 +134,31 @@ impl ExclusiveTask for SubmitTask {
         _ctx: &TaskContext<'_>,
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let Some(device) = self.access.enter() else {
-            return Ok(ExclusiveOutcome::Continue);
-        };
-        let Some(input) = input.as_any_mut().downcast_mut::<ImageInput>() else {
-            device.submit_image(None);
-            return Ok(ExclusiveOutcome::Continue);
-        };
-        let image = NumberedImage {
-            output: input.output().to_raw(),
-            generation: input.output_generation(),
-            number: input.image,
-        };
-        device.submit_image(Some(image));
-        input.gpu_ns = device.image_gpu_ns(image.output_key());
-        Ok(ExclusiveOutcome::Continue)
+        self.card.exclusive(&mut || {
+            self.submit(input);
+            ExclusiveOutcome::Continue
+        })
+    }
+}
+
+/// The kept forms noted by the plan of an image, emptied as they fall: from its submission on they
+/// are in its lists, which give their tokens back whatever way it ends. Left noted after a panic,
+/// the plan of the next image would throw them a second time.
+struct SubmittedNotes<'a>(AtomicRefMut<'a, Vec<KeptNote>>);
+
+impl Drop for SubmittedNotes<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// The flag of the drain of a queue, held: given back as it falls, a panic of a submission
+/// included, or no deposit of the queue would ever leave again.
+struct DrainFlag<'a>(&'a AtomicBool);
+
+impl Drop for DrainFlag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -538,7 +575,11 @@ impl GpuDevice {
             work.discard_list(self, list);
         }
         let mut report = EncodeReport::default();
-        self.fill_lists(&mut lists, &notes, &mut report);
+        // The kept forms are in the lists from here on: discarded with them, their tokens given
+        // back.
+        let notes = SubmittedNotes(notes);
+        let notes = notes.0.as_slice();
+        self.fill_lists(&mut lists, notes, &mut report);
         if let Some(error) = report.refused {
             work.refuse(error.code());
         }
@@ -546,8 +587,6 @@ impl GpuDevice {
         work.count_skipped(&report);
         let tapes = work.lent_mut();
         let Some(tapes) = tapes.filter(|_| !work.is_refused()) else {
-            // The kept forms are in the lists: discarded with them, their tokens given back.
-            notes.clear();
             for list in lists.iter_mut().flatten() {
                 work.discard_list(self, list);
             }
@@ -582,7 +621,7 @@ impl GpuDevice {
                 self.this_image_waits(&tapes, queue, (&values, deposited), (&mut waits, count));
             let waits = waits.get(..count).unwrap_or(&[]);
             self.declare_waits(&tapes, list, &values);
-            match self.send(queue, region, list, (waits, cases), (&notes, image)) {
+            match self.send(queue, region, list, (waits, cases), (notes, image)) {
                 Sent::Value(value) => {
                     if let Some(sent) = values.get_mut(widen(queue.0)) {
                         *sent = Some(value);
@@ -595,7 +634,6 @@ impl GpuDevice {
                 Sent::Refused => {}
             }
         }
-        notes.clear();
         if !on_main && !work.is_refused() {
             let list = lists.get_mut(widen(main.0)).and_then(Option::as_mut);
             self.seal_without_main(region, list, &values, deposited);
@@ -707,6 +745,8 @@ impl GpuDevice {
                 return Err(error);
             }
         };
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        self.image.asked_panics.play(CardStep::Submit);
         let sent = self.backend_ref().submit(queue, list, waits);
         if let (Some(judged), Ok(value)) = (judged, &sent) {
             judged.sent(*value);
@@ -1203,10 +1243,11 @@ impl GpuDevice {
             // A mark left before the flag was taken is served by this drain: cleared, so that a
             // later token held does not cost one turn more.
             deposits.resume.store(false, Ordering::SeqCst);
+            let flag = DrainFlag(&deposits.draining);
             let drained = self.empty_deposits(queue, deposits);
             #[cfg(test)]
             self.stop_before_release(queue, drained);
-            deposits.draining.store(false, Ordering::SeqCst);
+            drop(flag);
             fence(Ordering::SeqCst);
             if drained {
                 // A deposit that came after the last look: its depositor found the flag held.
@@ -1253,6 +1294,29 @@ impl GpuDevice {
         true
     }
 
+    /// `submit_list` for a deposit, which gives its case, its counts and its region back before a
+    /// panic goes on: the list discarded and refused, and the panic, for the caller to let go on
+    /// (`resume_unwind`) once done. Left where it was, the deposit would hold its queue for ever:
+    /// every image after it waits behind it.
+    fn submit_deposited(
+        &self,
+        queue: NativeQueue,
+        list: &mut BatchList,
+        waits: &[NativeWait],
+    ) -> (Result<u64, GpuError>, Option<Box<dyn Any + Send>>) {
+        // Unwind safe: the list is discarded, nothing the submission wrote in it is read after.
+        let sent = catch_unwind(AssertUnwindSafe(|| self.submit_list(queue, list, waits)));
+        match sent {
+            Ok(sent) => (sent, None),
+            Err(panic) => {
+                let _ = self.backend_ref().discard(list);
+                self.serve_after_list(None);
+                let what = "a submission that panicked";
+                (Err(GpuError::UsageMismatch { what }), Some(panic))
+            }
+        }
+    }
+
     /// Submits the deposit of the case `index` of `queue`, then does what the node does around
     /// its submission: the seal of the region of the image, the word of the case written
     /// last, which frees it, the counts, the ask of service; then it resumes every other native
@@ -1284,7 +1348,7 @@ impl GpuDevice {
         let waits = all.get(..count).unwrap_or(&[]);
         // The waits by case of its entry, read now (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4).
         self.finish_case_waits(list, waits);
-        let submitted = self.submit_list(queue, list, waits);
+        let (submitted, panicked) = self.submit_deposited(queue, list, waits);
         // Submitted or discarded: the epoch holds the objects its forms name, and each part is
         // let go.
         if !matches!(submitted, Err(GpuError::QueueBusy)) {
@@ -1344,6 +1408,9 @@ impl GpuDevice {
                 other.resume.store(true, Ordering::SeqCst);
                 self.drain(other_queue, other);
             }
+        }
+        if let Some(panic) = panicked {
+            resume_unwind(panic);
         }
         true
     }
@@ -1421,7 +1488,7 @@ impl GpuDevice {
             core::mem::swap(list.declared_mut(), entry);
         }
         let waits = deposit.waits.get(..deposit.count).unwrap_or(&[]);
-        let submitted = self.submit_list(queue, &mut list, waits);
+        let (submitted, panicked) = self.submit_deposited(queue, &mut list, waits);
         if let Some(entry) = entry.as_deref_mut() {
             core::mem::swap(list.declared_mut(), entry);
         }
@@ -1472,6 +1539,9 @@ impl GpuDevice {
         let _ = deposits.free_tickets.push(deposit.case);
         deposits.pending.fetch_sub(1, Ordering::SeqCst);
         self.objects.ask_service();
+        if let Some(panic) = panicked {
+            resume_unwind(panic);
+        }
         Ok(())
     }
 
@@ -2790,6 +2860,47 @@ pub(crate) mod tests {
             BackgroundSubmit::Queued(ticket) => device.background_state(ticket),
             BackgroundSubmit::Submitted(point) => panic!("submitted at once at {point:?}"),
         }
+    }
+
+    /// A panic of the submission of a deposit refuses the deposit, gives its case and its queue back,
+    /// then goes on to the drainer: the deposits after it leave, in their order, and so does the next
+    /// image. Fault seen failing: the flag of the drain held for good by the panic, the case still
+    /// deposited: every image after refused before its recording, blamed on nobody.
+    #[test]
+    fn a_panic_of_a_deposit_gives_its_queue_back() {
+        use crate::image_gate::CardStep;
+
+        let (device, mut images) = opened();
+        let main = main_of(&device);
+        let (each, last, to) = (buffer(&device, 1), buffer(&device, 2), buffer(&device, 2));
+        let panicking_drain = || {
+            device.panic_for_tests(CardStep::Submit, 1);
+            let drain = core::panic::AssertUnwindSafe(|| device.drain_every_queue());
+            assert!(std::panic::catch_unwind(drain).is_err(), "it goes on");
+        };
+        reference(&device).hold_token(main, true);
+        run_image(&device, &mut images, 1, 2, (each, last));
+        let lost = background(&device, &[&fill_tape(&device, to, 3)]);
+        let after = background(&device, &[&fill_tape(&device, to, 4)]);
+        assert_eq!(device.background_pending(QueueRole::Main), 3);
+        reference(&device).hold_token(main, false);
+        panicking_drain();
+        assert_eq!(device.image_case_word(main, 1), Some(REFUSED), "the image");
+        panicking_drain();
+        assert!(
+            matches!(state_of(&device, lost), Ok(BackgroundState::Refused(_))),
+            "the background submission"
+        );
+        assert_eq!(words(&device, last), [0, 0], "neither ran");
+        device.drain_every_queue();
+        assert!(matches!(
+            state_of(&device, after),
+            Ok(BackgroundState::Submitted(_))
+        ));
+        assert_eq!(words(&device, to), [4, 4]);
+        assert_eq!(device.background_pending(QueueRole::Main), 0);
+        run_image(&device, &mut images, 1, 2, (each, last));
+        assert_eq!(words(&device, last), [1, 2], "the next image of its case");
     }
 
     #[test]

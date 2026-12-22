@@ -1466,8 +1466,10 @@ fn the_output_enters_its_first_image_without_content() {
     window.shown.publish(Some(published(&device)));
     let outcome = OutputOutcome::new(LOST_IMAGES);
     let image = shown_image(&device, &window, ApiFamily::Vulkan, outcome.clone());
+    // Recorded at each image: what its tape holds is what is read.
+    image.set_switches(WITHOUT_KEPT);
     let entry = |image: &OutputImage, left: bool| {
-        // The same texture given again: its copy records at each image.
+        // The same texture given again: its copy runs at each image.
         window.shown.publish(window.shown.read());
         open_upload_regions(&device);
         assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
@@ -1485,6 +1487,7 @@ fn the_output_enters_its_first_image_without_content() {
     assert_eq!(entry(&image, true), first, "the image before never left");
     // Another form of the output, its cell the same.
     let second = shown_image(&device, &window, ApiFamily::Vulkan, outcome);
+    second.set_switches(WITHOUT_KEPT);
     assert_eq!(entry(&second, true), next);
     assert_eq!(entry(&second, true), next);
 }
@@ -1623,4 +1626,153 @@ fn an_import_holds_its_content_once_written_or_unchanged() {
     window.shown.publish(None);
     let _ = play(&image, &device, false);
     assert!(!image.holds_content(output), "withdrawn");
+}
+
+/// A pass that draws as many vertices as its stamp.
+struct DrawsItsStamp(Arc<AtomicU64>);
+
+impl PassRecord for DrawsItsStamp {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp(self.0.load(Ordering::Relaxed))
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        for _ in 0..self.0.load(Ordering::Relaxed) {
+            ctx.recorder().draw(&t3dd_gpu::DrawArgs::default());
+        }
+        Ok(())
+    }
+}
+
+/// The tape taken back is the last one recorded, never an older one its place still held. Fault seen
+/// failing: a pass that records leaves the tape before at its place, the new one finds it taken and
+/// falls, and the next image submits the commands of the stamp before.
+#[test]
+fn a_tape_taken_back_is_the_last_recorded() {
+    let (_scheduler, device) = reference();
+    let (mut builder, out, objects, _) = versioned_window(&device);
+    let stamp = Arc::new(AtomicU64::new(1));
+    let pass = Box::new(DrawsItsStamp(Arc::clone(&stamp)));
+    clear_pass(&mut builder, "draws", out, pass);
+    let set = declared(builder);
+    let image = output_image(&device, set, &[objects], Arc::default(), CutsMode::Precise);
+    let _ = play(&image, &device, false);
+    for (draws, word) in [(2, 2), (3, 3)] {
+        stamp.store(word, Ordering::Relaxed);
+        let _ = play(&image, &device, false);
+        for _ in 0..2 {
+            open_upload_regions(&device);
+            assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
+            assert_eq!(image.unit_count(), 0, "its tape is taken back");
+            assert_eq!(image.taken_back_draws(), draws);
+            assert_eq!(image.gather(), ExclusiveOutcome::Continue);
+            image.played_out();
+        }
+    }
+}
+
+/// Where the code of [`Panics`] panics.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+enum PanicsAt {
+    Nowhere,
+    Stamp,
+    Record,
+}
+
+/// A pass that panics where its test says.
+struct Panics(Arc<core::sync::atomic::AtomicU8>);
+
+impl Panics {
+    /// Panics when it is to at `at`.
+    fn at(&self, at: PanicsAt) {
+        assert!(
+            self.0.load(Ordering::Relaxed) != at as u8,
+            "a panic of the test"
+        );
+    }
+}
+
+impl PassRecord for Panics {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        self.at(PanicsAt::Stamp);
+        Stamp(1)
+    }
+
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        self.at(PanicsAt::Record);
+        ctx.recorder().draw(&t3dd_gpu::DrawArgs::default());
+        Ok(())
+    }
+}
+
+/// A panic of the code of a pass, as its stamp is asked or as it records, loses its image and counts
+/// against its form, each time; the images after it run, on the scheduler that ran them. As it
+/// records, it is a fault of the pass, by its name. Fault seen failing: the panic let out of the node
+/// (issue 111), suspended for good: every image after it `Interrupted`.
+#[test]
+fn a_panic_of_a_pass_loses_its_images_alone() {
+    for (at, loss) in [
+        (PanicsAt::Stamp, ImageLoss::Interrupted),
+        (PanicsAt::Record, ImageLoss::PassFault),
+    ] {
+        let (scheduler, device) = reference();
+        let (mut builder, out, objects, _) = versioned_window(&device);
+        let panics = Arc::new(core::sync::atomic::AtomicU8::new(PanicsAt::Nowhere as u8));
+        clear_pass(
+            &mut builder,
+            "clear",
+            out,
+            Box::new(Panics(Arc::clone(&panics))),
+        );
+        let outcome = OutputOutcome::new(LOST_IMAGES);
+        let image = image_under(
+            &device,
+            declared(builder),
+            &[objects],
+            Arc::default(),
+            &CompileInput {
+                images_in_flight: 1,
+                ..small_input(device.capabilities().profile().column)
+            },
+            outcome.clone(),
+        );
+        image.set_switches(WITHOUT_KEPT);
+        let hooks = Hooks(Log::default());
+        let compiler = scheduler.graph_compiler();
+        let graph = image_graph(&compiler, &image, &hooks, ModuleName("render_graph"))
+            .unwrap_or_else(|error| panic!("the graph of the image: {error}"));
+        let slot = install(&scheduler, graph);
+        let mut me = attach(&scheduler);
+        let mut run = || {
+            open_upload_regions(&device);
+            run_once(&mut me, slot);
+            outcome.last().lost
+        };
+        assert_eq!(run(), None, "{at:?}");
+        for _ in 0..2 {
+            panics.store(at as u8, Ordering::Relaxed);
+            for lost in 1..=3 {
+                assert_eq!(run(), Some(loss), "{at:?}");
+                assert_eq!(outcome.lost_images(), lost, "{at:?}");
+            }
+            panics.store(PanicsAt::Nowhere as u8, Ordering::Relaxed);
+            for _ in 0..4 {
+                assert_eq!(run(), None, "{at:?}: the next image runs");
+            }
+        }
+        let fault = (at == PanicsAt::Record).then_some(crate::nodes::PassFault {
+            pass: name_key("clear"),
+            code: crate::codes::PASS_PANICKED,
+        });
+        assert_eq!(image.take_fault(), fault);
+    }
 }

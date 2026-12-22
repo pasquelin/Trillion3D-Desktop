@@ -29,8 +29,9 @@ use t3dd_frame::conductor::{
 };
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_gpu::{
-    BackendChoice, BackgroundSubmit, GpuBackend, GpuDevice, GpuModule, GpuSettings, HandleKind,
-    HandleWord, PassHeader, QueueRole, Resolved, TextureCopy, TextureRegion, module_device,
+    BackendChoice, BackgroundSubmit, CardStep, GpuBackend, GpuDevice, GpuModule, GpuSettings,
+    HandleKind, HandleWord, PassHeader, QueueRole, Resolved, TextureCopy, TextureRegion,
+    module_device,
 };
 use t3dd_module::test_support::{self, PrepareGiven, host_values, types_of};
 use t3dd_module::{
@@ -3323,6 +3324,46 @@ fn a_panic_of_the_notice_loses_one_image_and_fails_at_the_bound() {
     });
     assert_eq!(listed.failure.as_deref(), Some("present.node_panicked"));
     assert_eq!(presented, 0);
+}
+
+/// A panic of a node of the card, at the encoding or at the submission, costs its image alone,
+/// counted, and the window goes on; at each image, the output fails at the bound, said, and opens
+/// again as often as its policy says. Fault that turns it red: the panic let out of the node (issue
+/// 111: the scheduler suspends it for good, the images after end well without an encoding or a
+/// submission, the window still for ever and nothing said).
+#[test]
+fn a_panic_of_the_card_loses_one_image_and_fails_at_the_bound() {
+    for step in [CardStep::EncodePlan, CardStep::Encode, CardStep::Submit] {
+        let mut bench = Bench::new(true);
+        let window = bench.window();
+        assert!(bench.presented(window, 1), "an image presented");
+        assert!(bench.proved(window), "{}", bench.status());
+        let shared = bench.shared_of(window);
+        let device = bench.strong_device();
+        device.panic_for_tests(step, 1);
+        assert!(
+            bench.until(|_| device.panics_left_for_tests(step) == 0),
+            "{step:?}: the panic played"
+        );
+        assert!(
+            bench.presents_more(window, &shared, IMAGES),
+            "{step:?}: it goes on"
+        );
+        assert_eq!(shared.counters.lost(LostReason::ImageAborted), 1);
+        assert_eq!(bench.listed(window).restarts, 0);
+        drop(device);
+        drop(bench);
+        let mut bench = Bench::new(true);
+        let (listed, presented) = bench.fails_from_its_first_form(|bench, _| {
+            bench.strong_device().panic_for_tests(step, ALL_FAIL);
+        });
+        assert_eq!(
+            listed.failure.as_deref(),
+            Some("render_graph.form_rejected"),
+            "{step:?}"
+        );
+        assert_eq!(presented, 0, "{step:?}");
+    }
 }
 
 /// A graph opened again on the thread that runs on is a run of its own: held as long as

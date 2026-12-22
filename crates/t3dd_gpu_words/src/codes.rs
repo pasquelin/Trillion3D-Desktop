@@ -239,6 +239,10 @@ t3dd_base::error_codes! {
     /// names it as its fallback. Nothing was given back. What to do: give it back once its
     /// creation ended (`gpu.pipeline.list`), after the pipelines that fall back on it.
     pub PIPELINE_IN_USE = "gpu.pipeline_in_use";
+    /// The work of a node of the card panicked during an image (the lend of its tapes, their
+    /// encoding, their submission, their taking back): the image is lost and its run failed; the
+    /// next one runs. What to do: read the text of the panic in the journal, channel `task`.
+    pub NODE_PANICKED = "gpu.node_panicked";
 }
 
 // The codes a boundary gives that the layer does not declare (yet): each written once, here, in
@@ -369,6 +373,7 @@ mod tests {
             "gpu.retired_still_declared",
             "gpu.handoff_missing",
             "gpu.pipeline_in_use",
+            "gpu.node_panicked",
         ];
         assert_eq!(texts(ALL), layer);
         let bridge = [

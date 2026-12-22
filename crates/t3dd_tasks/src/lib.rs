@@ -28,6 +28,7 @@ mod graph;
 mod job;
 mod lane;
 mod local;
+mod node_catch;
 mod opener;
 mod output;
 mod participant;
@@ -84,6 +85,7 @@ pub use job::{
 };
 pub use lane::{Lane, LaneActivity, LaneClosed, LaneConfig, LaneReading, LaneSpec};
 pub use local::WorkerLocal;
+pub use node_catch::NodeCatch;
 pub use opener::{OwnedReport, TaskOpener};
 pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{

@@ -508,9 +508,9 @@ fn a_switched_off_writer_of_a_lost_import_forgets_its_tapes() -> Result<(), Rend
 }
 
 /// An optional pass says itself whether it is due: not due while a texture misses, recorded once
-/// both are there, skipped as unchanged after, recorded for another texture and for the same one
-/// published again. Fault seen failing: the answer « not due » ignored, the copy recorded without
-/// a source.
+/// both are there, skipped as unchanged after, run for another texture and for the same one
+/// published again: the one is recorded, the other, whose content alone changed, taken back. Fault
+/// seen failing: the answer « not due » ignored, the copy recorded without a source.
 #[test]
 fn a_pass_not_due_is_skipped() -> Result<(), RenderGraphError> {
     let window = ShownWindow::new();
@@ -535,7 +535,7 @@ fn a_pass_not_due_is_skipped() -> Result<(), RenderGraphError> {
     window.output.publish(Some(named_texture(3, 4)));
     assert_eq!(decided(4), Some(PassDecision::Record), "another output");
     window.shown.publish(window.shown.read());
-    assert_eq!(decided(5), Some(PassDecision::Record), "published again");
+    assert_eq!(decided(5), Some(PassDecision::Reuse), "published again");
     window.shown.publish(None);
     assert_eq!(decided(6), not_due);
     Ok(())
@@ -593,5 +593,227 @@ fn a_pass_on_an_empty_cell_is_skipped_with_its_readers() -> Result<(), RenderGra
             "{name}"
         );
     }
+    Ok(())
+}
+
+/// A form whose first pass follows the camera, read by passes whose commands do not name it, with a
+/// texture of its own per image in flight and an import read; and what the tests change of it.
+struct Chain {
+    form: CompiledRenderGraph,
+    camera: Arc<AtomicU64>,
+    lighting: Arc<AtomicU64>,
+    /// The version of the import the lighting reads.
+    sky: VersionCell,
+    /// The current import the last pass reads.
+    shown: TextureCell,
+}
+
+/// The passes of [`Chain`] after the camera's, in their order.
+const FOLLOWING: [&str; 3] = ["lighting", "view", "compose"];
+
+/// The chain, compiled for `api`.
+fn chain(api: ApiFamily) -> Result<Chain, RenderGraphError> {
+    let camera = Arc::new(AtomicU64::new(1));
+    let lighting = Arc::new(AtomicU64::new(1));
+    let sky_version = VersionCell::new();
+    let shown = TextureCell::new(FirstEntry::WithoutContent);
+    let desc = whole(TextureFormat::Rgba16Float);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let depth = builder.texture(name_key("depth"), &desc);
+    let lit = builder.texture(name_key("lit"), &desc);
+    let view = builder.texture(name_key("view"), &desc);
+    let sampled = Use::Sampled(ReadStage::Fragment);
+    let sky = builder.import_texture(
+        name_key("sky"),
+        ImportedTexture::Fixed {
+            texture: TextureId::from_raw(handle_at(5)),
+            version: sky_version.clone(),
+        },
+        sampled,
+        sampled,
+    );
+    let taa = builder.import_texture(
+        name_key("taa"),
+        ImportedTexture::Varying(vec![
+            TextureId::from_raw(handle_at(6)),
+            TextureId::from_raw(handle_at(7)),
+        ]),
+        sampled,
+        sampled,
+    );
+    let given = builder.import_texture(
+        name_key("given"),
+        ImportedTexture::Current(shown.clone()),
+        sampled,
+        sampled,
+    );
+    let out = presented_window(&mut builder, VersionCell::new());
+    let still = || Box::new(Stamped(Arc::new(AtomicU64::new(1))));
+    let mut pass = builder.pass(name_key("depth_pass"));
+    pass.depth(depth, LoadAction::Clear([1.0; 4]), StoreAction::Store, true);
+    pass.record(Box::new(Stamped(Arc::clone(&camera))));
+    let mut pass = builder.pass(name_key("lighting"));
+    pass.sample(depth, ReadStage::Fragment, None);
+    pass.sample(sky, ReadStage::Fragment, None);
+    pass.sample(taa, ReadStage::Fragment, None);
+    pass.color(lit, LoadAction::DontCare, StoreAction::Store);
+    pass.record(Box::new(Stamped(Arc::clone(&lighting))));
+    let mut pass = builder.pass(name_key("view"));
+    pass.sample(lit, ReadStage::Fragment, None);
+    pass.color(view, LoadAction::DontCare, StoreAction::Store);
+    pass.keeps_output();
+    pass.record(still());
+    let mut pass = builder.pass(name_key("compose"));
+    pass.sample(view, ReadStage::Fragment, None);
+    pass.sample(given, ReadStage::Fragment, None);
+    pass.color(out, LoadAction::DontCare, StoreAction::Store);
+    pass.record(still());
+    let form = compile(&[builder.finish()?], &small_input(api), &Flat)?;
+    shown.publish(Some(named_texture(8, 8)));
+    Ok(Chain {
+        form,
+        camera,
+        lighting,
+        sky: sky_version,
+        shown,
+    })
+}
+
+/// The decisions of the passes of `chain` after the camera's.
+fn following(plan: &ImagePlan, chain: &Chain) -> [Option<PassDecision>; 3] {
+    FOLLOWING.map(|name| plan.decision(position(&chain.form, name)))
+}
+
+/// A camera that moves at every image records its own pass and no other: what the passes after it
+/// read has another content, of the same objects, and their kept commands read it. They run all the
+/// same, the one that keeps its output too; the content of an import, a texture of another turn, the
+/// same texture given again record nothing either. Fault seen failing: the versions read mixed into
+/// what decides of a kept tape (issue 112), every pass after the camera recorded at each image.
+#[test]
+fn a_moved_camera_records_its_own_pass_alone() -> Result<(), RenderGraphError> {
+    let chain = chain(ApiFamily::Metal)?;
+    let mut plan = ImagePlan::new(&chain.form);
+    let mut kept = Vec::new();
+    // Each turn of the textures of an image in flight has a tape of its own.
+    for image in 0..2 {
+        run(&mut plan, &chain.form, image, &mut kept);
+    }
+    for image in 2..12 {
+        chain.camera.store(image, Ordering::Relaxed);
+        chain.sky.publish(image);
+        chain.shown.publish(chain.shown.read());
+        run(&mut plan, &chain.form, image, &mut kept);
+        assert_eq!(
+            plan.decision(position(&chain.form, "depth_pass")),
+            Some(PassDecision::Record)
+        );
+        assert_eq!(
+            following(&plan, &chain),
+            [Some(PassDecision::Reuse); 3],
+            "image {image}"
+        );
+        assert_eq!((plan.counts().recorded, plan.counts().kept), (1, 3));
+    }
+    Ok(())
+}
+
+/// Whatever the commands of a pass name records it again, at each of its turns, and it alone: its
+/// stamp; the texture of a current import, its size, its format; an import whose producer is gone,
+/// read through another object, then is back; the size of the image, for every pass. Never a tape
+/// recorded before the change, even when it comes back to what it was two images ago in another
+/// turn. Fault seen failing: each of these left out of the encoding in turn, the tape recorded with
+/// the object before submitted.
+#[test]
+fn what_the_commands_name_records_the_pass_again() -> Result<(), RenderGraphError> {
+    let chain = chain(ApiFamily::Metal)?;
+    let [record, reuse] = [PassDecision::Record, PassDecision::Reuse].map(Some);
+    let (lighting, compose) = ([record, reuse, reuse], [reuse, reuse, record]);
+    let texture = |rank: u32, side: u32| named_texture(rank, side);
+    let format = crate::current::CurrentTexture {
+        format: TextureFormat::Rgba16Float,
+        ..texture(9, 4)
+    };
+    let changes: [(&str, &dyn Fn(), [Option<PassDecision>; 3]); 7] = [
+        (
+            "the stamp",
+            &|| chain.lighting.store(2, Ordering::Relaxed),
+            lighting,
+        ),
+        (
+            "the texture",
+            &|| chain.shown.publish(Some(texture(9, 8))),
+            compose,
+        ),
+        (
+            "its size",
+            &|| chain.shown.publish(Some(texture(9, 4))),
+            compose,
+        ),
+        ("its format", &|| chain.shown.publish(Some(format)), compose),
+        (
+            "the texture before",
+            &|| chain.shown.publish(Some(texture(8, 8))),
+            compose,
+        ),
+        ("the producer gone", &|| chain.sky.mark_lost(), lighting),
+        ("the producer back", &|| chain.sky.publish(0), lighting),
+    ];
+    let mut plan = ImagePlan::new(&chain.form);
+    let mut kept = Vec::new();
+    let mut image = 0;
+    let mut two = |what: &str, change: &dyn Fn(), then: [Option<PassDecision>; 3]| {
+        change();
+        // Every pass runs at each image.
+        for turn in 0..4 {
+            chain.camera.store(image + 1, Ordering::Relaxed);
+            run(&mut plan, &chain.form, image, &mut kept);
+            image += 1;
+            let mut wanted = [reuse; 3];
+            for (rank, (wanted, then)) in wanted.iter_mut().zip(then).enumerate() {
+                // The lighting alone reads the textures of the image in flight: two turns.
+                if turn == 0 || (turn == 1 && rank == 0) {
+                    *wanted = then;
+                }
+            }
+            assert_eq!(following(&plan, &chain), wanted, "{what}, turn {turn}");
+        }
+    };
+    two("the first images", &|| {}, [record; 3]);
+    for (what, change, then) in changes {
+        two(what, change, then);
+    }
+    // The size of the image, that the code of every pass reads.
+    let resized = ImageFacts {
+        extent: [4, 8],
+        ..facts(image)
+    };
+    plan.plan(&chain.form, &resized, SWITCHES, &[], &mut |_| true, &[]);
+    assert_eq!(following(&plan, &chain), [record; 3], "the size");
+    Ok(())
+}
+
+/// A pass that takes the first entry of a texture just made records, whatever tape it kept: that
+/// tape leaves from the layout the import declares. Another pass that reads the texture after it is
+/// taken back. Fault seen failing: the tape of an image before taken back for a texture that never
+/// had the layout it leaves from.
+#[test]
+fn a_first_entry_is_never_a_kept_tape() -> Result<(), RenderGraphError> {
+    let chain = chain(ApiFamily::Vulkan)?;
+    let mut plan = ImagePlan::new(&chain.form);
+    let mut kept = Vec::new();
+    // The entry is never confirmed: each image is the first one of the texture.
+    for image in 0..4 {
+        chain.camera.store(image + 1, Ordering::Relaxed);
+        run(&mut plan, &chain.form, image, &mut kept);
+        assert_eq!(
+            plan.decision(position(&chain.form, "compose")),
+            Some(PassDecision::Record),
+            "image {image}"
+        );
+    }
+    assert_eq!(
+        plan.decision(position(&chain.form, "view")),
+        Some(PassDecision::Reuse)
+    );
     Ok(())
 }
