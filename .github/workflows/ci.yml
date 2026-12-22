@@ -155,6 +155,12 @@ jobs:
     steps:
       - *checkout
       - *toolchain
+      # The text of the editor finds the fonts of the system through fontconfig, whose headers
+      # the machines of GitHub leave out under Linux.
+      - &fontconfig
+        name: Headers of fontconfig (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libfontconfig-dev
       - *cache
       # The release profile of cargo-nextest lowered for its build, as for cargo-deny; the cache
       # keeps the binary.
@@ -242,6 +248,7 @@ jobs:
     steps:
       - *checkout
       - *toolchain
+      - *fontconfig
       - *cache
       - name: Build settings at their bounds
         run: tools/check.sh build-settings
@@ -279,6 +286,7 @@ jobs:
     steps:
       - *checkout
       - *toolchain
+      - *fontconfig
       - *cache
       - name: Install the targets
         id: install
@@ -340,6 +348,7 @@ jobs:
     steps:
       - *checkout
       - *toolchain
+      - *fontconfig
       # Its own job, in parallel with the dev build, without a cache: the release profile
       # shares no artifact with the other jobs, and a rerun is rare enough. Proves that
       # the release profile Cargo.toml imposes compiles. Its duration is not a measure.
@@ -368,6 +377,7 @@ jobs:
     steps:
       - *checkout
       - *toolchain
+      - *fontconfig
       # No build cache in this job: each measure builds a copy of the workspace in its
       # own directory, so there is nothing to reuse.
       #
