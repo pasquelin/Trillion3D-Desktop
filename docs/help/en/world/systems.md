@@ -621,6 +621,9 @@ as long as the track still has a system of that name.
 `system.enable` wakes the track. The system sees everything that changed since its last run, once;
 a deadline that passed while it was off is served at once, once.
 
+A system suspended after a panic follows the same rule: it never keeps its track awake, and
+`task.system.resume` wakes the track. A new graph runs it again, and wakes the track too.
+
 While a new graph waits to be installed, `system.list` gives the systems of the graph in force,
 and a switch is refused with `command.unavailable`: call again at the next boundary. A new graph
 the scheduler refuses changes nothing: the systems of the graph before are still listed and

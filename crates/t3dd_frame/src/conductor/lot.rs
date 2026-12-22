@@ -17,7 +17,7 @@ use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, RoomToFree, World};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishedCopies, SettingsEntry, SettingsPublisher};
-use t3dd_tasks::{BoundGraph, RunInput};
+use t3dd_tasks::{BoundGraph, RunInput, SuspensionMark};
 
 use super::activity::OutputBoard;
 use super::consumers::{ConsumerEntry, FeedScratch, LateChannel, LateFiller};
@@ -152,6 +152,9 @@ pub struct TrackLot {
     /// The systems present that kept the track awake at the last decision of node 10, filled
     /// again only when they change (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 14 point 137 (a)).
     pub(crate) awake_by: crate::idle::AwakeBy,
+    /// The systems suspended after a panic, as node 10 of its last step read them: changed since,
+    /// they wake the track asleep (`SleepRule::follow_suspensions`).
+    pub(crate) suspensions: Option<SuspensionMark>,
     /// The lanes the publication of its steps keeps ready (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` amendment 71): marked by
     /// node 10 of each step, brought down by the trim of its lot of service, off the steps.
     pub(crate) reserves: crate::publish::PublishReserves,
@@ -202,6 +205,7 @@ impl TrackLot {
             control: TrackControl::default(),
             history: None,
             awake_by: crate::idle::AwakeBy::default(),
+            suspensions: None,
             reserves: crate::publish::PublishReserves::default(),
             publication: None,
             sheared_rows: 0,
@@ -822,6 +826,8 @@ pub struct ImageInput {
     /// again does not share.
     pub(crate) generation: u32,
     applied: u32,
+    /// Whether every consumer returned from its call at this image.
+    fed: bool,
     /// The number of the image.
     pub image: FrameIndex,
     /// What the stage asked for this image.
@@ -873,6 +879,7 @@ impl ImageInput {
             output,
             generation: 0,
             applied: 0,
+            fed: false,
             image: FrameIndex(0),
             request: ImageRequest::at(Nanos(0)),
             taken: Vec::with_capacity(slots),
@@ -1004,7 +1011,15 @@ impl ImageInput {
                 &mut report,
             );
         }
+        self.fed = true;
         report
+    }
+
+    /// Whether it has a consumer that was not called, or did not return, at the image just home:
+    /// the slots it took are gone for that one.
+    #[inline]
+    pub(crate) fn left_unfed(&self) -> bool {
+        !self.fed && !self.consumers.is_empty()
     }
 
     /// The stage of the image.
@@ -1032,6 +1047,7 @@ impl ImageInput {
     pub(crate) fn prepare(&mut self, notify: bool) {
         self.notify = notify;
         self.applied = 0;
+        self.fed = false;
         self.gpu_ns = None;
         self.shown = None;
         self.late.restart();
