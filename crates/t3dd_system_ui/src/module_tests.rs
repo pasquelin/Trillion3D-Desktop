@@ -177,7 +177,7 @@ fn system_ui_off_costs_nothing() {
         crate::system_ui(&hosted.world).is_none() && line_gone()
     });
     // What was given before says it serves no more, instead of doing nothing.
-    let refused = kept.set_row(own, None).map_err(|error| error.code());
+    let refused = kept.set_row(own, None).map_err(|error| error.code);
     assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
     assert_own_refused(&hosted, t3dd_platform::codes::HEADER_NEEDS_SYSTEM_UI);
 }

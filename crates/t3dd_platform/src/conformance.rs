@@ -1032,7 +1032,15 @@ mod tests {
         // The system layer alone gives the display of an exclusive full screen back.
         told.locked().leaves = true;
         assert_eq!(ask(WindowMode::Exclusive { display: None }), 1);
+        let _ = moments(&told);
         assert_eq!(ask(WindowMode::Windowed), 2);
+        assert_eq!(
+            moments(&told),
+            [
+                (own, HeaderMoment::FullScreenLeft),
+                (own, HeaderMoment::Changed)
+            ]
+        );
     }
 
     #[test]

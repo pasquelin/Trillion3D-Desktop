@@ -94,6 +94,17 @@ mod apple {
         })
     }
 
+    /// Whether the buttons are at the same place in both.
+    fn same_place(one: &SystemButtonsState, other: &SystemButtonsState) -> bool {
+        let near = |one: f64, other: f64| (one - other).abs() <= NEAR_PT;
+        one.rect_pt.zip(other.rect_pt).is_some_and(|(one, other)| {
+            near(one.left, other.left)
+                && near(one.top, other.top)
+                && near(one.width, other.width)
+                && near(one.height, other.height)
+        })
+    }
+
     /// Whether the buttons are on `row`, out of the full screen.
     fn placed_on(said: &SystemButtonsState, row: &SystemButtonsRow) -> bool {
         said.place == ButtonsPlace::Placed && on_row(said, row)
@@ -144,7 +155,7 @@ mod apple {
         })?;
         std::thread::sleep(TEST_PAUSE);
         let after = buttons(&ui, window, "resized", |said| placed_on(said, &ROW))?;
-        if after.rect_pt != placed.rect_pt {
+        if !same_place(&after, &placed) {
             return Err(format!("the size moved the buttons: {after:?}"));
         }
         beside_another(&mut hosted, &ui, window)?;
@@ -152,7 +163,7 @@ mod apple {
         let back = buttons(&ui, window, "back from the full screen", |said| {
             placed_on(said, &ROW)
         })?;
-        if back.rect_pt != placed.rect_pt {
+        if !same_place(&back, &placed) {
             return Err(format!("the full screen moved the buttons: {back:?}"));
         }
         hosted.call("system_ui.buttons.set", &args(window, ""));

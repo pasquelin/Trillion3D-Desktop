@@ -387,9 +387,9 @@ mod set {
     #[event_topic(name = "system_ui.buttons.changed")]
     pub(crate) type ButtonsChanged;
 
-    /// An exit from the full screen asked by a command was given up: the system never took it. The
-    /// window keeps the full screen; ask the exit again.
+    /// An exit from the full screen asked by a command was given up: the system never took it.
     ///
+    /// The window keeps the full screen; ask the exit again.
     /// Its words: the slot and the generation of the window, then how many times it was sent.
     #[event_topic(name = "system_ui.full_screen.exit_given_up")]
     pub(crate) type ExitGivenUp;

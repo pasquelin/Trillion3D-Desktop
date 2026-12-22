@@ -106,10 +106,6 @@ impl SystemButtonsState {
 }
 
 /// An exit from the full screen a request asked, not finished yet.
-#[cfg_attr(
-    not(any(target_os = "macos", test)),
-    expect(dead_code, reason = "no line asks an exit there yet")
-)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ExitAsked {
     /// The times it was sent to the system; 0 while it waits for the end of the entry.

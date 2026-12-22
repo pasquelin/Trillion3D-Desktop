@@ -62,11 +62,11 @@ Les renvois 14.x, 15.x et 16.x nomment des parties validées de la présentation
 13. **L'essai de la ligne en plein écran** : un refus pendant que le plein écran se pose est essayé de nouveau. Il est compté une fois, à la fin des regards.
 14. **Le module dans l'éditeur.** Le manifeste dit « absent par défaut ». La spec 357 l'ajoute à l'éditeur, qui le prend alors actif.
 15. **L'événement `system_ui.buttons.changed`** porte la fenêtre seule ; `system_ui.buttons.get` dit le reste.
-16. **Le plein écran exclusif** se quitte par la bibliothèque des fenêtres, jamais par le service : elle seule rend l'écran qu'elle a pris. Une sortie demandée pendant qu'une sortie est en cours lui revient aussi : elle garde le dernier mode demandé.
+16. **Le plein écran exclusif** se quitte par la bibliothèque des fenêtres, jamais par le service : elle seule rend l'écran qu'elle a pris. Une sortie demandée pendant qu'une sortie est en cours lui revient aussi : elle garde le dernier mode demandé. Elle dit la fenêtre sortie dès le début de l'animation : le service attend donc la fin des regards (`settle_looks` fois `settle_every_ms`) avant de replacer les boutons.
 17. **Un pointeur tenu sur place** (`cursor: locked`) n'est pas sur l'en-tête : son clic reste au jeu.
 18. **`decorations` d'une fenêtre `own`** : `true` est refusé par la commande ; `false` est accepté et ne change rien. La boucle n'envoie aucun des deux au système.
 19. **Un clic sans compte** (un clic fait par un programme) ne déplace pas la fenêtre : la bibliothèque des fenêtres lit l'événement du système en cours, et il n'y en a pas.
-20. **Limite : le module éteint alors qu'une fenêtre `own` est ouverte.** La fenêtre garde sa barre transparente et perd ses zones. Si elle est en plein écran, ses boutons peuvent rester sur la dernière ligne. Rallume le module, puis redonne la ligne et les zones : l'ancien service répond `system_ui.unavailable`.
+20. **Limite : le module éteint alors qu'une fenêtre `own` est ouverte.** La fenêtre garde sa barre transparente et perd ses zones. Si elle est en plein écran, ou en train d'en sortir, ses boutons peuvent rester sur la dernière ligne. Rallume le module, puis redonne la ligne et les zones : l'ancien service répond `system_ui.unavailable`.
 21. **L'essai `window_header` lit les avis du système** par les traces de la bibliothèque des fenêtres (`tracing`, licence MIT, déjà présente par elle). C'est une dépendance d'essai seulement. Elle évite un `unsafe`.
 
 ## Ce que la passe en fenêtre vraie a montré (2026-12-22)

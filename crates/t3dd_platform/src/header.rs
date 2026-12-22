@@ -225,6 +225,9 @@ pub enum HeaderMoment {
     FocusLost,
     /// Its full screen was asked by a request.
     FullScreenAsked,
+    /// Its exit from the full screen was asked of the system layer, which says the window left as
+    /// soon as its animation starts.
+    FullScreenLeft,
     /// It closes: nothing is lent of it any more after this call.
     Closing,
 }

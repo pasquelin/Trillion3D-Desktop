@@ -1195,12 +1195,19 @@ impl PumpCore {
             if !left_by_line && out.change(native, change).is_err() {
                 continue;
             }
+            let full_screen = match change {
+                WindowChange::Mode(WindowMode::Windowed) => (!left_by_line
+                    && described.mode != WindowModeKind::Windowed)
+                    .then_some(HeaderMoment::FullScreenLeft),
+                WindowChange::Mode(_) => Some(HeaderMoment::FullScreenAsked),
+                _ => None,
+            };
             if own_header
-                && matches!(change, WindowChange::Mode(mode) if *mode != WindowMode::Windowed)
+                && let Some(moment) = full_screen
                 && let Some(line) = self.header.as_mut()
                 && let Some(window) = out.header_window(native)
             {
-                line.moment(id, HeaderMoment::FullScreenAsked, window, self.clock.now());
+                line.moment(id, moment, window, self.clock.now());
             }
             applied = true;
             match change {

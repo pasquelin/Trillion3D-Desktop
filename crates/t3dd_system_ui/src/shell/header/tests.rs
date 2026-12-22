@@ -516,6 +516,23 @@ fn a_full_screen_asked_again_during_its_exit_is_held_afresh() {
     assert_eq!(tried.shared.counts.unheld.load(Ordering::Relaxed), 0);
 }
 
+/// An exit left to the system layer, which says at once that the window left: the buttons are not
+/// moved before the time of the animation.
+#[test]
+fn an_exit_of_the_system_layer_moves_nothing_before_the_looks_end() {
+    let mut tried = Tried::new();
+    tried.enter();
+    tried.system(|system| system.window_full = false);
+    tried.moment(HeaderMoment::FullScreenLeft);
+    tried.system(|system| system.style_full = false);
+    tried.after(100);
+    tried.moment(HeaderMoment::Changed);
+    assert_eq!(tried.calls(), []);
+    tried.look_to_the_end();
+    assert!(tried.calls().contains(&Call::Release(true)));
+    assert_eq!(tried.state().place, ButtonsPlace::Placed);
+}
+
 /// A system that has not laid its full screen out yet is asked again, and is no refusal.
 #[test]
 fn full_screen_not_laid_out_yet_is_looked_at_again() {

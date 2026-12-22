@@ -135,6 +135,9 @@ pub(crate) struct Follow {
     /// The style of the window has the full screen, as last read out of a transition.
     full_screen: bool,
     transition: bool,
+    /// The exit is the system layer's, which says the window left before its animation ends:
+    /// nothing is written until the looks end.
+    left_by_layer: bool,
     /// The header is held in full screen; the pointer is over its buttons.
     held: bool,
     inside: bool,
@@ -168,6 +171,7 @@ impl Follow {
             said: SystemButtonsState::default(),
             full_screen: false,
             transition: false,
+            left_by_layer: false,
             held: false,
             inside: false,
             held_out: false,
@@ -398,7 +402,7 @@ impl Follow {
     /// lost the full screen says the exit sent was taken.
     fn read_style(&mut self, window: &dyn HeaderWindow) -> WindowReading {
         let reading = self.bridge.read(window).unwrap_or_default();
-        self.transition = window.full_screen() && !reading.band.full_screen;
+        self.transition = self.left_by_layer || (window.full_screen() && !reading.band.full_screen);
         if self.transition && self.full_screen && matches!(self.exit, Exit::Sent { .. }) {
             self.exit = Exit::Idle;
         }
@@ -488,6 +492,7 @@ impl Follow {
             self.held_out = false;
             if looks {
                 self.looks_left = self.looks_left.saturating_sub(1);
+                self.left_by_layer &= self.looks_left > 0;
             }
             self.moment(window, values);
             if self.transition && self.full_screen {
@@ -603,7 +608,13 @@ impl Follow {
 
     /// The full screen is asked by a request: an exit asked before never undoes it.
     pub(crate) fn full_screen_asked(&mut self) {
-        self.exit = Exit::Idle;
+        (self.exit, self.left_by_layer) = (Exit::Idle, false);
+    }
+
+    /// The exit is asked of the system layer: its animation is given the time of the looks.
+    pub(crate) fn full_screen_left(&mut self, values: &Values) {
+        (self.exit, self.left_by_layer) = (Exit::Idle, true);
+        self.look_afresh(values);
     }
 
     /// When the loop must come back for this window.
@@ -618,7 +629,7 @@ impl Follow {
     /// The window closes, or the module stops: everything given back to the system.
     pub(crate) fn end(&mut self, window: &dyn HeaderWindow, values: &Values) {
         self.give_back(false);
-        // Nothing is written during an animation of the system.
+        // The buttons are not moved during an animation of the system.
         let _reading = self.read_style(window);
         if !self.transition {
             self.restore(window, values.buttons.tolerance_pt);

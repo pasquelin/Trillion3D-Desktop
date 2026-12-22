@@ -124,6 +124,7 @@ impl HeaderLine for ButtonsLine {
         self.with(id, |one, values| {
             match moment {
                 HeaderMoment::FullScreenAsked => one.follow.full_screen_asked(),
+                HeaderMoment::FullScreenLeft => one.follow.full_screen_left(values),
                 HeaderMoment::FocusLost => one.follow.show_signs(false),
                 _ => {}
             }
