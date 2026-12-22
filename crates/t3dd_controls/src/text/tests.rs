@@ -3,6 +3,8 @@
 //! family, as the text does; those that find none skip, said, except under macOS, which always
 //! carries them: there, none found is a fault.
 
+use std::collections::BTreeSet;
+
 use parley::fontique::{Collection, CollectionOptions, SourceCache};
 
 use super::test_font::font_of;
@@ -55,12 +57,11 @@ fn given_text(families: &[(&str, &str)], scale: f64) -> Text {
         .iter()
         .filter_map(|name| fonts.collection.family_id(name))
         .collect();
-    for script in [
-        b"Hira", b"Kana", b"Hani", b"Hang", b"Arab", b"Deva", b"Cyrl",
-    ] {
+    let others = [*b"Hang", *b"Arab", *b"Deva", *b"Cyrl"];
+    for script in HAN_SCRIPTS.into_iter().chain(others) {
         fonts
             .collection
-            .set_fallbacks(Script::from_bytes(*script), next.iter().copied());
+            .set_fallbacks(Script::from_bytes(script), next.iter().copied());
     }
     let mut text = Text::of_fonts(fonts, names[0].clone(), &TextValues::default());
     text.prepare(scale);
@@ -73,13 +74,11 @@ fn letters_of(texts: &[&str], latin: bool) -> String {
     texts
         .iter()
         .flat_map(|text| text.chars())
-        .chain(WARM_SIGNS.chars().filter(|_| latin))
+        .chain(WARM_SIGNS.chars())
         .filter(|letter| {
-            let (past_latin, signs_or_vietnamese) = (
-                *letter > '\u{36F}',
-                ('\u{1E00}'..='\u{2BFF}').contains(letter),
-            );
-            (!past_latin || signs_or_vietnamese) == latin
+            // Vietnamese and the signs are in the second range.
+            let has = *letter <= '\u{36F}' || ('\u{1E00}'..='\u{2BFF}').contains(letter);
+            has == latin
         })
         // The styles in capitals ask the capital of each letter.
         .flat_map(|letter| std::iter::once(letter).chain(letter.to_uppercase()))
@@ -94,14 +93,17 @@ fn has_said(text: &Text, character: char) -> bool {
 }
 
 /// Checks that each letter of `line` is drawn as itself, or, where the fonts of `text` lack it, that
-/// the text says so: never a box without a word.
+/// the text says so: never a box without a word. Under macOS, whose fonts have every letter of the
+/// fifteen languages, a box is a fault, said or not.
 fn drawn_or_said(text: &Text, line: &str) {
     for letter in line.chars() {
         let mut alone = [0; char::MAX_LEN_UTF8];
         let (glyphs, _) = glyphs_of(text, Style::Row, letter.encode_utf8(&mut alone));
         assert!(
-            !glyphs.contains(&GLYPH_OF_NONE) || has_said(text, letter),
-            "{line}: a box in place of {letter:?}, and nothing said"
+            !glyphs.contains(&GLYPH_OF_NONE)
+                || (!cfg!(target_os = "macos") && has_said(text, letter)),
+            "{line}: a box in place of {letter:?}, said: {}",
+            has_said(text, letter)
         );
     }
 }
@@ -197,14 +199,10 @@ fn the_words_of_the_interface_in_french_draw_without_a_question_mark() {
         // Each letter is drawn as itself: a glyph for each, that of no other letter.
         let (glyphs, _) = glyphs_of(&text, Style::Row, word);
         assert!(!glyphs.contains(&GLYPH_OF_NONE), "{word}: {glyphs:?}");
-        let different =
-            |of: &mut dyn Iterator<Item = u32>| of.collect::<std::collections::BTreeSet<_>>().len();
+        let own_glyphs: BTreeSet<u32> = glyphs.iter().copied().collect();
+        let own_letters: BTreeSet<char> = word.chars().collect();
         assert_eq!(glyphs.len(), word.chars().count(), "{word}");
-        assert_eq!(
-            different(&mut glyphs.iter().copied()),
-            different(&mut word.chars().map(u32::from)),
-            "{word}: {glyphs:?}"
-        );
+        assert_eq!(own_glyphs.len(), own_letters.len(), "{word}: {glyphs:?}");
     }
     // The letter with its accent differs from the letter alone, in ink and in place.
     for (plain, accented) in [("e", "é"), ("E", "É"), ("c", "ç"), ("oe", "œ")] {
@@ -935,8 +933,7 @@ fn a_writing_no_font_has_is_said_once_and_the_others_are_drawn() {
     ] {
         assert!(!has_said(&text, letter), "{name}: said before it lacks");
         // In the middle of a line, drawn by the layout and by the direct line alike.
-        let mut line = String::from("Sol ");
-        line.push(letter);
+        let line = format!("Sol {letter}");
         assert!(text.width(Style::Row, &line) > text.width(Style::Row, "Sol "));
         assert!(has_said(&text, letter), "{name}: a box, and nothing said");
         let message = lacking::message(letter);
@@ -944,6 +941,9 @@ fn a_writing_no_font_has_is_said_once_and_the_others_are_drawn() {
         assert!(message.contains(&format!("U+{:04X}", u32::from(letter))));
     }
     assert!(!has_said(&text, 'a'), "the Latin letters are there");
+    // The text of a window on a screen of another density says nothing a second time.
+    let other = text.at_density(2.0);
+    assert!(has_said(&other, 'シ'), "said again at another density");
 }
 
 #[test]

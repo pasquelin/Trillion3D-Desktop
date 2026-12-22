@@ -4,6 +4,9 @@
 //! it: a Linux with no font added draws the Latin, Greek and Cyrillic letters, and none of the
 //! Japanese ones.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 /// A writing the message names.
 struct Writing {
     /// Its name, as the message says it.
@@ -48,17 +51,18 @@ const WRITINGS: [Writing; 7] = [
 /// The name of what belongs to none of [`WRITINGS`]: another writing, a sign, an emoji.
 const OTHER: &str = "another writing or a sign";
 
-/// The writings already said, one place each in [`WRITINGS`], the last for all the others.
-#[derive(Clone, Copy, Debug, Default)]
+/// The writings already said, one place each in [`WRITINGS`], the last for all the others. Its
+/// clones are one: the texts of the same fonts, at other densities, say a writing once among them.
+#[derive(Clone, Debug, Default)]
 pub(super) struct Lacking {
-    said: [bool; WRITINGS.len() + 1],
+    said: Arc<[AtomicBool; WRITINGS.len() + 1]>,
 }
 
 impl Lacking {
     /// Says on the error output that no font has `character`, unless its writing was said already.
-    pub(super) fn say(&mut self, character: char) {
-        let writing = writing_of(character);
-        if !std::mem::replace(&mut self.said[writing], true) {
+    pub(super) fn say(&self, character: char) {
+        // Relaxed: the place holds no other data to order.
+        if !self.said[writing_of(character)].swap(true, Ordering::Relaxed) {
             eprintln!("t3dd_controls: {}", message(character));
         }
     }
@@ -66,7 +70,7 @@ impl Lacking {
     /// Whether the writing of `character` was said.
     #[cfg(test)]
     pub(super) fn has_said(&self, character: char) -> bool {
-        self.said[writing_of(character)]
+        self.said[writing_of(character)].load(Ordering::Relaxed)
     }
 }
 

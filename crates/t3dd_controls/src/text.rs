@@ -560,7 +560,7 @@ struct Smooth {
     sans: String,
     /// The family of the monospace read, if any.
     mono: Option<String>,
-    /// The writings no font has, said already.
+    /// The writings no font has, said already, by this text or another of the same fonts.
     lacking: Lacking,
     /// The lines laid out.
     layouts: Layouts,
@@ -664,12 +664,15 @@ impl Text {
             smooth: self.smooth.as_ref().map(|smooth| {
                 let smooth = smooth.borrow();
                 let fonts = (smooth.fonts.clone(), smooth.system_fallbacks.clone());
-                RefCell::new(Smooth::new(
-                    fonts,
-                    smooth.sans.clone(),
-                    smooth.mono.clone(),
-                    &self.values,
-                ))
+                RefCell::new(Smooth {
+                    lacking: smooth.lacking.clone(),
+                    ..Smooth::new(
+                        fonts,
+                        smooth.sans.clone(),
+                        smooth.mono.clone(),
+                        &self.values,
+                    )
+                })
             }),
             text_scale: self.text_scale,
             icons: RefCell::new(self.icons.borrow().emptied()),

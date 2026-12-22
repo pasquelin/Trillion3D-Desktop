@@ -65,8 +65,8 @@ pub(super) fn font_of(family: &str, letters: &str) -> Vec<u8> {
     let mut loca = Table::default().u32s(&[0]);
     let mut hmtx = Table::default();
     for (glyph, advance) in advances.iter().enumerate() {
-        let empty = glyph > 0 && letters.get(glyph - 1).is_some_and(|letter| *letter == ' ');
-        if !empty {
+        let letter = glyph.checked_sub(1).and_then(|at| letters.get(at));
+        if letter != Some(&' ') {
             let width = advance - 2 * SIDE;
             glyf = glyf
                 // One outline, its bounds, its last point, no instruction.
