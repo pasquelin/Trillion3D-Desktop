@@ -7,7 +7,7 @@ bibliothèques tierces ; aucune logique du moteur, aucune crate.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; choix de `commandes.md` §3.12.2 et §12 : liste MCP servie par `rmcp` ou pages pré-sérialisées (plan B) ; coût de `tools/call` publié pour le budget de latence |
+| **Critères couverts** | aucun critère chiffré ; choix de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §3.12.2 et §12 : liste MCP servie par `rmcp` ou pages pré-sérialisées (plan B) ; coût de `tools/call` publié pour le budget de latence |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-commandes-mcp-liste/Cargo.toml --target-dir target/bench/prep-commandes-mcp-liste --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant |
 | **Sortie** | `bench/resultats/P1/prep-commandes-mcp-liste.json` ; sorties brutes (logs des deux builds, un JSON et un log par lancement, les séries fusionnées avec leurs échantillons) dans `bench/resultats/brut/prep-commandes-mcp-liste/<date>/`, ignoré par git |
