@@ -41,12 +41,27 @@ impl Resolved {
     }
 }
 
+/// Where the pushed data of a tape are taken from.
+#[derive(Clone, Copy)]
+enum PushedFrom {
+    /// The region its header names.
+    Header,
+    /// The region of the upload ring of the image being encoded, for a tape of an image; the one
+    /// its header names for any other.
+    Image(u32),
+    /// Nowhere, refused: a native form is submitted again long after any region it would name opens
+    /// again for another image.
+    NativeForm,
+}
+
 /// The handles of one device, as its encoders read them.
 #[derive(Clone, Copy)]
 pub struct HandleTable<'d> {
     objects: &'d DeviceObjects,
     /// The pipelines: a pipeline resolves once it is ready.
     pipelines: &'d PipelineTable,
+    /// Where the pushed data are taken from.
+    pushed: PushedFrom,
 }
 
 impl core::fmt::Debug for HandleTable<'_> {
@@ -56,23 +71,59 @@ impl core::fmt::Debug for HandleTable<'_> {
 }
 
 impl HandleTable<'_> {
+    /// The same table, for the encoding of the image that holds the region `region`.
+    pub(crate) fn of_image(self, region: u32) -> Self {
+        Self {
+            pushed: PushedFrom::Image(region),
+            ..self
+        }
+    }
+
+    /// The same table, for the making of the native form of a kept tape.
+    pub(crate) fn of_native_form(self) -> Self {
+        Self {
+            pushed: PushedFrom::NativeForm,
+            ..self
+        }
+    }
+
+    /// The region the pushed data of a tape recorded with `region` are taken from: a tape of an
+    /// image takes from the region of the image that encodes it. A kept tape is encoded again by
+    /// images after the one that recorded it, whose region the card may still read, or another
+    /// image hold.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.usage_mismatch` for a native form, whatever the region.
+    fn pushed_region(&self, region: PassRegion) -> Result<PassRegion, GpuError> {
+        match self.pushed {
+            PushedFrom::Image(held) if region.is_image() => Ok(PassRegion::image(held)),
+            PushedFrom::NativeForm => Err(GpuError::UsageMismatch {
+                what: "pushed data in the native form of a kept tape",
+            }),
+            _ => Ok(region),
+        }
+    }
+
     /// Takes the slice of `bytes` of pushed data from the region of the upload ring `region`
-    /// names, by `take`, and returns its offset: the path of an upload of the recording, its
-    /// region checked in the state its pass expects and a refusal for want of room counted (spec
+    /// names, or from that of the image being encoded for a tape of an image, by `take`, and returns
+    /// its offset: the path of an upload of the recording, its region checked in the state its pass
+    /// expects and a refusal for want of room counted (spec
     /// `331-carte-graphique-metal-dessin-et-calcul` point 9). `take` writes the slice as
     /// `ObjectBackend::upload_write` does, given the region and the bytes: the realization keeps
     /// the ring it found there, read once with the slice.
     ///
     /// # Errors
     ///
-    /// Those of `take`; `gpu.usage_mismatch` for a pass without a region, a region not open, or a
-    /// lease spent.
+    /// Those of `take`; `gpu.usage_mismatch` for a pass without a region, a region not open, a
+    /// lease spent, or the native form of a kept tape.
     pub fn take_pushed_slice(
         &self,
         region: PassRegion,
         bytes: u64,
         take: &mut dyn FnMut(u32, u64) -> Result<u64, GpuError>,
     ) -> Result<u64, GpuError> {
+        let region = self.pushed_region(region)?;
         self.objects
             .upload
             .take_slice((region.index(), region.expected()), (bytes, bytes), take)
@@ -121,6 +172,7 @@ impl GpuDevice {
         HandleTable {
             objects: &self.objects,
             pipelines: &self.pipelines.shared.table,
+            pushed: PushedFrom::Header,
         }
     }
 }

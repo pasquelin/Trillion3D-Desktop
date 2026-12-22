@@ -36,8 +36,8 @@ use crate::settings::tape::WORD_BYTES;
 use crate::settings::timing::TimingScopes;
 use crate::tape::chunk_pool::ChunkPool;
 use crate::tape::cut::{
-    AccessMask, PassKinds, RenderCuts, StageMask, SyncCut, command_kinds, ends_border, object_of,
-    object_word, raw_of,
+    AccessMask, PassKinds, RenderCuts, StageMask, SyncCut, command_kinds, draws, ends_border,
+    object_of, object_word, raw_of,
 };
 use crate::tape::format::{
     ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CommandWords,
@@ -46,6 +46,7 @@ use crate::tape::format::{
     ReadKind, RenderCounts, RenderPassDesc, TEXELS_WORDS, TextureCopy, TextureRegion, TimingLabel,
     WIDE_WORDS, WordSink, accel_word, header, pipeline_word, read_header,
 };
+use crate::timing::TimestampMark;
 
 /// The kinds of pass a tape records.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -176,9 +177,9 @@ impl PassRegion {
         }
     }
 
-    /// The index of its region: the one the encoding of pushed data takes its slice from (spec
-    /// `331-carte-graphique-metal-dessin-et-calcul` point 9); outside every ring for a pass without
-    /// one.
+    /// The index of its region; outside every ring for a pass without one. The encoding of pushed data
+    /// takes its slice there for a tape of a lease, and in the region of the image that encodes it for
+    /// a tape of an image (spec `331-carte-graphique-metal-dessin-et-calcul` point 9).
     pub const fn index(self) -> u32 {
         self.index
     }
@@ -333,6 +334,8 @@ pub struct PassRecorder<'d> {
     header: PassHeader<'static>,
     kind: PassKind,
     writes_readback: bool,
+    /// Whether a range of timing was begun.
+    timed: bool,
     names_upload_ring: bool,
     /// The sorts its commands serve, and the sorts of the cuts no command of their sort follows
     /// yet (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1 (a)).
@@ -424,6 +427,7 @@ impl<'d> PassRecorder<'d> {
             },
             kind,
             writes_readback: false,
+            timed: false,
             names_upload_ring: false,
             serves: PassKinds::NONE,
             owes: PassKinds::NONE,
@@ -1119,6 +1123,7 @@ impl<'d> PassRecorder<'d> {
         let depth = self.timing_depth;
         self.timing_depth = depth.saturating_add(1);
         if self.timing.keeps(depth) {
+            self.timed = true;
             self.command(Opcode::BeginTiming, 1, |sink| sink.word(label.0.raw()));
         }
     }
@@ -1183,6 +1188,7 @@ impl<'d> PassRecorder<'d> {
                 header: self.header,
                 kind: self.kind,
                 writes_readback: self.writes_readback,
+                timed: self.timed,
                 names_upload_ring: self.names_upload_ring,
                 serves: self.serves,
                 owes: self.owes,
@@ -1302,6 +1308,8 @@ pub(crate) struct TapeShape {
     pub(crate) kind: PassKind,
     /// Whether it writes a case of a ring of reading back.
     pub(crate) writes_readback: bool,
+    /// Whether it begins a range of timing.
+    pub(crate) timed: bool,
     /// Whether it names the buffer of the upload ring.
     pub(crate) names_upload_ring: bool,
     /// The sorts its commands serve, noted at `finish` (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
@@ -1518,13 +1526,36 @@ impl Drop for CommandTape {
 }
 
 /// The commands of a tape, read in order: each its code and its words.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TapeReader<'t> {
     tape: &'t CommandTape,
     chunk: Option<u32>,
     /// The words of the current chunk, read once when the reader enters it.
     words: &'t [AtomicU32],
     at: u32,
+}
+
+impl TapeReader<'_> {
+    /// The marks of timing among the commands left before their first draw, in their order, read
+    /// without moving this reader: written before a render pass opens, they time its draws, and
+    /// whole the pass of a range that holds them. Without a draw, those before the first end of a
+    /// range: the range still times what the pass does, its clears. Nothing is read in a tape that
+    /// begins no range.
+    pub fn marks_ahead(&self) -> impl Iterator<Item = TimestampMark> {
+        let timed = self.tape.shape.timed;
+        let drawn = timed && self.clone().any(|(opcode, words)| draws(opcode, words));
+        self.clone()
+            .take_while(move |(opcode, words)| {
+                timed && !draws(*opcode, *words) && (drawn || *opcode != Opcode::EndTiming)
+            })
+            .filter_map(|(opcode, mut words)| match opcode {
+                Opcode::BeginTiming => {
+                    TimingLabel::from_word(words.word()).map(TimestampMark::Begin)
+                }
+                Opcode::EndTiming => Some(TimestampMark::End),
+                _ => None,
+            })
+    }
 }
 
 impl<'t> Iterator for TapeReader<'t> {
@@ -1765,6 +1796,88 @@ mod tests {
         drop(tape);
         assert_eq!(device.tape_chunks().free, held.chunks);
         assert!(device.destroy(DeviceObject::Buffer(buffer)).is_ok());
+    }
+
+    /// The marks written before a render pass are those before its first draw, whatever is recorded
+    /// between: a range ended before the draws does not take their time. In a pass without a draw,
+    /// the end of a range stops them: the range times the clears.
+    #[test]
+    fn the_marks_before_the_first_draw_are_read_ahead() {
+        use TimestampMark::{Begin, End};
+
+        use crate::tape::format::{ColorAttachment, LoadAction, StoreAction, TextureRegion};
+        let device = device_of(CHUNKS_LOWEST);
+        // The nested ranges recorded too.
+        let resized = device
+            .timing
+            .carry(&crate::settings::timing::GpuTimingSettings {
+                scopes: TimingScopes::Labels,
+                ..Default::default()
+            });
+        assert!(!resized, "the size of the history unchanged");
+        let colors = [ColorAttachment {
+            target: TextureRegion::corner(texture_of(
+                &device,
+                [4, 4],
+                crate::memory::kinds::TextureUsage::RENDER_TARGET,
+            )),
+            load: LoadAction::DontCare,
+            store: StoreAction::Store,
+        }];
+        let [outer, inner] = ["gpu.test.outer", "gpu.test.inner"].map(|name| {
+            TimingLabel(t3dd_collections::intern(name).unwrap_or_else(|error| panic!("{error:?}")))
+        });
+        let ahead = |record: &dyn Fn(&mut PassRecorder<'_>)| {
+            let pass = RenderPassDesc {
+                colors: &colors,
+                depth: None,
+                resumes: false,
+                suspends: false,
+            };
+            let mut recorder = device
+                .begin_render(&pass, &HEADER)
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            record(&mut recorder);
+            let tape = recorder
+                .finish()
+                .unwrap_or_else(|error| panic!("the tape: {error}"));
+            let mut read = tape.read();
+            assert!(matches!(read.next(), Some((Opcode::BeginRender, _))));
+            let marks: Vec<_> = read.marks_ahead().collect();
+            assert_eq!(
+                read.count() + 1,
+                usize::try_from(tape.commands()).unwrap_or(usize::MAX),
+                "the reader did not move"
+            );
+            marks
+        };
+        let draw = DrawArgs {
+            vertex_count: 3,
+            instance_count: 1,
+            first_vertex: 0,
+            first_instance: 0,
+        };
+        let posed = ahead(&|pass| {
+            pass.begin_timing(outer);
+            assert_eq!(pass.push_data(&[1, 2, 3, 4]), Ok(()));
+            pass.begin_timing(inner);
+            pass.draw(&draw);
+            pass.begin_timing(outer);
+        });
+        assert_eq!(posed, [Begin(outer), Begin(inner)]);
+        let ended = ahead(&|pass| {
+            pass.begin_timing(outer);
+            pass.end_timing();
+            pass.begin_timing(inner);
+            pass.draw(&draw);
+            pass.end_timing();
+        });
+        assert_eq!(ended, [Begin(outer), End, Begin(inner)]);
+        let undrawn = ahead(&|pass| {
+            pass.begin_timing(outer);
+            pass.end_timing();
+        });
+        assert_eq!(undrawn, [Begin(outer)]);
     }
 
     #[test]

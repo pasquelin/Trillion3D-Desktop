@@ -60,9 +60,11 @@ use std::sync::Mutex;
 use atomic_refcell::AtomicRefCell;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{
-    FrameIndex, MonotonicClock, NS_PER_MS, Nanos, low_half, saturated_u32, saturated_u64,
+    FrameIndex, HasErrorCode, MonotonicClock, NS_PER_MS, Nanos, low_half, saturated_u32,
+    saturated_u64,
 };
 use t3dd_collections::{FixedRecord, NameId, RingRead, RingReader, SequencedRing};
+use t3dd_journal::journal;
 use t3dd_profiling::{GpuApi, GpuClock, GpuTimeline};
 
 pub use calibrate::{ClockSample, TickPeriod};
@@ -72,6 +74,7 @@ use crate::backend::objects::NativeQueue;
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::model::identity::GpuApiLevel;
+use crate::module::GPU_CHANNEL;
 use crate::queue::QueueRole;
 use crate::retire::widen;
 use crate::settings::timing::{GpuTimingSettings, TimingScopes};
@@ -1114,7 +1117,14 @@ impl DeviceTiming {
                     break;
                 }
                 Ok(_) => {}
-                Err(_) => {
+                Err(error) => {
+                    // Said once: a realization that refuses is asked no more.
+                    journal!(
+                        warn,
+                        GPU_CHANNEL,
+                        "the card gives no time of its passes: {}",
+                        HasErrorCode::code(&error)
+                    );
                     self.calibration_carried
                         .store(NOT_CARRIED, Ordering::Relaxed);
                     return;

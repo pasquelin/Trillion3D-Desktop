@@ -421,23 +421,14 @@ impl Region {
     /// Sets the image region aside for a switch of the ring, its state kept in its word: `false`
     /// when an image holds it, opens it, or left it in doubt. At the service point.
     fn set_aside(&self) -> bool {
-        let mut word = self.state.load(Ordering::Acquire);
-        loop {
-            let state = state_of(word);
-            if !matches!(state, IDLE | OPEN | SEALED) {
-                return false;
-            }
-            // Lost to an image that takes or opens its region, or to one that ends: read again.
-            match self.state.compare_exchange(
-                word,
-                region_word(SET_ASIDE, u64::from(state)),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return true,
-                Err(now) => word = now,
-            }
-        }
+        // Lost to an image that takes or opens its region, or to one that ends: read again.
+        self.state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                let state = state_of(word);
+                matches!(state, IDLE | OPEN | SEALED)
+                    .then(|| region_word(SET_ASIDE, u64::from(state)))
+            })
+            .is_ok()
     }
 
     /// The word the image region had before it was set aside; `None` for a region that is not.
@@ -461,7 +452,9 @@ impl Region {
 
     /// Its refusals forgotten: at its opening, and when the ring changes.
     fn forget_refusals(&self) {
-        // Relaxed: counts read at the service point, by the thread that writes them here.
+        // Relaxed: counts, written here by the thread that opens the region or changes the ring. A
+        // service point that reads them at the opening by an image may miss one refusal: the next
+        // one asks again.
         self.refused_bytes.store(0, Ordering::Relaxed);
         self.refused_slices.store(0, Ordering::Relaxed);
     }
@@ -535,7 +528,7 @@ pub struct UploadRing {
     reduced_said: AtomicBool,
     /// The slices refused for want of room.
     refused: AtomicU64,
-    /// The most bytes a region took in one turn since the opening, read before it reopens.
+    /// The most bytes a region took in one turn since the opening.
     high: AtomicU64,
     /// The bytes of a region the refusals read since the last change want, raised before the
     /// refusals of a region are forgotten, consumed by the change.
@@ -947,8 +940,9 @@ impl UploadRing {
                 _ => {}
             }
         }
-        // Relaxed: written by the service point and by the opening of an image region, both
-        // before this load in the order of the service.
+        // Relaxed: one raised by an image that opens its region at this moment is read here, at the
+        // next service point, or consumed with a growth held or a change of the ring; the next
+        // refusal asks again.
         Some(self.wanted.load(Ordering::Relaxed))
     }
 
@@ -1055,8 +1049,8 @@ impl UploadRing {
         self.refused.load(Ordering::Relaxed)
     }
 
-    /// The most bytes a region took in one turn since the opening, padding included: read at
-    /// the service point, before a sealed region opens again.
+    /// The most bytes a region took in one turn since the opening, padding included: read by
+    /// whoever opens a sealed region again, before it opens, and when the ring changes.
     pub fn high_bytes(&self) -> u64 {
         self.high.load(Ordering::Relaxed)
     }
@@ -1151,6 +1145,17 @@ impl UploadRing {
         images.all(Region::set_aside)
     }
 
+    /// Keeps what the sealed regions set aside took in their turn, for [`UploadRing::high_bytes`]: the
+    /// new buffer never opens them from their seal, which reads it otherwise. At the service point.
+    fn note_turns_set_aside(&self, backend: &dyn DeviceBackend, align: u64) {
+        for (region, held) in (0_u32..self.images).zip(&self.regions) {
+            if held.before_aside() == Some(u64::from(SEALED)) {
+                // Unread, only the highest misses it.
+                let _ = self.note_turn(backend, region, align);
+            }
+        }
+    }
+
     /// For the tests: whether an image holds its region, which keeps the ring from changing.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn held_by_an_image(&self) -> bool {
@@ -1230,7 +1235,7 @@ impl GpuDevice {
     /// region open for its image already is left as it is, its position and its slices kept,
     /// without calling the realization. At the service point only, by one thread: one atomic
     /// load; for a region never submitted or sealed, one exchange, one indirect call (and, sealed,
-    /// one load of its seal, one indirect call that reads what the card reached and one that reads
+    /// two readings of its seal, one indirect call that reads what the card reached and one that reads
     /// what its turn took, for [`UploadRing::high_bytes`]), and one store once it opened. The image
     /// about to be recorded opens its own ([`GpuDevice::hold_image_region`]).
     ///
@@ -1255,9 +1260,11 @@ impl GpuDevice {
     /// uploads and its pushed data are taken from it: the region open already, else opened here, once
     /// the card reached the end of the image that held it before. An image never depends on a service
     /// point that ran between that end and its recording. `false`, and the service of the module asked:
-    /// the card still reads the region, its end is not proved, or the ring changes at this very moment;
-    /// the image is not to be recorded, its commands that take from the region would all be skipped.
-    /// By the thread of the image, once its cases are claimed: one load for a region it holds already;
+    /// the card still reads the region, its end is not proved, the service point opens it or the ring
+    /// changes at this very moment, or the realization refused to open it; the image is not to be
+    /// recorded, its commands that take from the region would all be skipped. `false` too for a region
+    /// that is not one of an image, the service not asked.
+    /// By the thread of the image, once its cases are claimed: two loads for a region it holds already;
     /// else what [`GpuDevice::begin_upload_region`] costs; no wait, no allocation, no lock.
     pub fn hold_image_region(&self, region: u32) -> bool {
         let ring = &self.objects.upload;
@@ -1304,9 +1311,6 @@ impl GpuDevice {
             _ => return Ok(RegionOutcome::NotYet),
         };
         if sealed {
-            objects
-                .upload
-                .note_turn(backend, region, self.upload_align())?;
             let wait = held.seal_wait(main);
             if backend.completed(wait.queue) < wait.value {
                 return Ok(RegionOutcome::NotYet);
@@ -1330,7 +1334,16 @@ impl GpuDevice {
         #[cfg(test)]
         tests::stop_opening(tests::OpeningStop::Marked);
         let after = sealed.then(|| held.seal_wait(main));
-        let outcome = backend.open_upload_region(region, after);
+        // What its turn took and refused, read once no other thread opens it, before the opening
+        // forgets it.
+        let noted = if sealed {
+            objects
+                .upload
+                .note_turn(backend, region, self.upload_align())
+        } else {
+            Ok(())
+        };
+        let outcome = noted.and_then(|()| backend.open_upload_region(region, after));
         let next = if outcome == Ok(RegionOutcome::Opened) {
             held.forget_refusals();
             u64::from(opened)
@@ -1780,10 +1793,11 @@ impl GpuDevice {
     /// change, once `new` is resident and every background region is ready (none leased): they are
     /// taken out of their queue for the change, so that none is leased under it. Its views are
     /// written into the set of cases out of service, which no view holds and the card does not read;
-    /// the regions no image holds are set aside, so that none opens nor takes a slice of
-    /// the buffer that leaves; the realization switches once no slice of the current buffer lives;
+    /// the regions no image holds are set aside, so that no image opens one nor takes a slice of
+    /// the buffer that leaves, and what the sealed ones took is read; the realization switches once no
+    /// slice of the current buffer lives;
     /// then the set in service changes, the old buffer and its views leave, the regions are never
-    /// opened in the new one, their refusals forgotten; those that were open open there at once, and the
+    /// opened in the new one, their refusals forgotten; those open before the change are opened there at once, and the
     /// background regions too, what they took read on steps of `align`. While a lease, an image
     /// that takes from its region, a slice or the residency holds the change, `new` waits for the
     /// next service point, the regions set aside given back. A view or the switch refused by the
@@ -1827,6 +1841,7 @@ impl GpuDevice {
             .write(backend, new.slot, new.region_bytes)
             .and_then(|()| {
                 if ring.set_aside_unused() {
+                    ring.note_turns_set_aside(backend, align);
                     backend.switch_upload_ring(new.slot)
                 } else {
                     Ok(RegionOutcome::NotYet)
@@ -2623,6 +2638,28 @@ mod tests {
         // Every region open and unused: a trim brings the ring back all the same.
         serve_ring_steps(&device, true);
         assert_eq!((ring.region_bytes(), ring.switched()), (set, 2));
+    }
+
+    /// What an image took is kept when the ring changes before the card ended it: its region leaves
+    /// with the old buffer, never opened from its seal. Fault it catches: the sealed region left
+    /// without its turn read, the highest level at zero.
+    #[test]
+    fn a_change_of_the_ring_keeps_the_level_of_a_sealed_region() {
+        let device = device(&DeviceOptions::default());
+        let ring = device.upload_ring();
+        device.serve_upload_ring(false);
+        let bytes = 3 * device.upload_align();
+        assert!(device.hold_image_region(0));
+        assert!(
+            device
+                .take_upload_chunk(0, bytes, &mut write_nothing)
+                .is_ok()
+        );
+        let _ = submit_image(&device, 0);
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::NotYet));
+        // Made at a first step, served at a later one, the card still reading the region.
+        assert!((0..4).any(|_| device.renew_upload_buffer()), "changed");
+        assert_eq!(ring.high_bytes(), bytes);
     }
 
     /// An image that takes from its region holds a change already prepared: its slice stays in the

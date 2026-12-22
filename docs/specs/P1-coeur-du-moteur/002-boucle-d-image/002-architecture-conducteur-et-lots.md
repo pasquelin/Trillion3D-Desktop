@@ -243,7 +243,7 @@ façade, est au §3.7 de `core.md` (« La pompe d'un fil attaché », amendement
 dans ce design : la signature change dans `tasks-fin-sans-blocage`.
 
 **Sans worker d'une famille, le conducteur joue lui-même ce qui n'a pas de worker** (A34.1). Avant de
-dormir, quand un lot est en vol et que l'ordonnanceur n'a aucun worker de frame, **ou** quand il n'a
+dormir, quand l'ordonnanceur n'a aucun worker de frame, qu'un lot soit en vol ou non (issue #166), **ou** quand il n'a
 aucun worker de service (`Scheduler::worker_counts()`, lu à chaque attente, car `task.frame_workers`
 et `task.service_workers` prennent effet aussitôt, `ordonnanceur.md` §3.15), il regarde d'abord le
 port : un lot déjà rentré passe avant, le cycle suivant le reprend sans rien jouer. Sinon il prend
@@ -262,12 +262,14 @@ fin de la boucle et de `close`. **Avant l'arrêt**, la façade appelle `FrameCon
 le conducteur joue sur son attache tout ce qui reste, tranche après tranche jusqu'au vide, car l'arrêt
 attend ces tâches et aucun autre fil ne les jouerait ; avec un worker de service, une lecture des
 comptes et rien d'autre ; un refus est écrit au journal (`warn`, domaine `engine`). **Pendant son sommeil,
-il compte parmi les dormeurs du service** (issue #161). Sans worker de service, une tâche de service posée
-par un autre fil le réveille donc aussitôt. Son sommeil finit au plus tard à l'échéance des minuteurs de
+il compte parmi les dormeurs de chaque famille sans worker** (issues #161 et #166). Sans worker de service, une tâche de service posée
+par un autre fil le réveille donc aussitôt ; sans worker de frame, une tâche des bandes `Urgent` ou `Frame` aussi, même
+posée hors d'un lot. Sans worker de service, son sommeil finit au plus tard à l'échéance des minuteurs de
 service, et un minuteur armé plus proche le réveille. Un réglage qui retire le dernier worker d'une famille
-le réveille aussi. Avec un worker de service, une lecture d'un compte de plus par sommeil, et rien de plus par
-tâche posée. Une tâche de frame posée par un autre fil ne le réveille pas : les workers de frame la jouent ; sans eux, issue #166.
+le réveille aussi. Avec un worker dans chaque famille, deux lectures d'un compte de plus par sommeil, et rien de plus par
+tâche posée : une tâche de frame ne le réveille pas, les workers de frame la jouent.
 Protocole : `ordonnanceur.md` §3.9. Essais (`t3dd_frame`) : `a_task_of_service_posted_in_a_sleep_wakes_the_loop`,
+`a_task_of_a_frame_posted_in_a_sleep_wakes_the_loop`,
 `the_loop_without_a_worker_of_service_sleeps_until_the_next_timer`, `a_timer_armed_in_a_sleep_wakes_the_loop`,
 `the_workers_of_service_taken_away_in_a_sleep_wake_the_loop`. Un sommeil n'alloue rien : `the_sleep_of_a_conductor_allocates_nothing`. Un
 conducteur conduit par l'hôte (`ConductorDrive::Host`) ne dort pas chez lui : c'est son hôte qui pompe
@@ -280,16 +282,16 @@ service, un travail bloquant, comme la préparation d'un module, reste refusé
 `ordonnanceur.md` (§15.39 point 6). Le conducteur ne joue rien dès qu'il y a un worker de frame
 et un worker de service.
 
-**La boucle d'un hôte sans piste fait de même pour le service** (issue #136). Sans worker de service, elle joue ce
+**La boucle d'un hôte sans piste fait de même** (issues #136 et #166). Sans worker d'une famille, elle joue ce
 travail par la même attache que le conducteur (`t3dd_tasks::LoopPlayer`), sous le nom `service-loop-player`. Elle joue une
 tranche après chaque lot, puis des tranches avant de dormir, jusqu'à ce qu'il ne reste rien. Une tranche dure au plus
 `engine.service_only.lot_budget_us`. L'arrêt passe par la même boucle : le fichier du joueur est donc écrit. Avec un
-worker de service, elle lit les comptes et ne s'attache pas. Le joueur ne pose aucune classe : le fil garde la sienne (`the_player_of_a_loop_poses_no_class`, `t3dd_tasks`). Endormie,
-elle compte aussi parmi les dormeurs du service : une tâche posée ou un minuteur armé la réveille, sans compter un sommeil ni
+worker dans chaque famille, elle lit les comptes et ne s'attache pas. Le joueur ne pose aucune classe : le fil garde la sienne (`the_player_of_a_loop_poses_no_class`, `t3dd_tasks`). Endormie,
+elle compte aussi parmi les dormeurs de chaque famille sans worker : une tâche posée ou un minuteur armé la réveille, sans compter un sommeil ni
 faire tourner un lot (issue #161). Après un refus de l'attache, elle dort sans cela et réessaie à son réveil. Un refus de
 l'attache est écrit une fois au journal (`warn`). Au repos, un tour de la boucle n'alloue rien de plus. Essais :
 `the_stop_without_a_worker_of_service_writes_the_file_of_the_player`,
-`service_only_rest_without_a_worker_allocates_nothing`, `a_task_of_service_posted_in_a_sleep_wakes_the_loop`,
+`service_only_rest_without_a_worker_allocates_nothing`, `a_task_without_a_worker_posted_in_a_sleep_wakes_the_loop`,
 `a_timer_armed_in_a_sleep_is_fired_by_the_loop` (`t3dd_engine`).
 
 **Une tâche qui panique sur le fil d'une de ces deux boucles ne l'arrête pas.** `LoopPlayer` joue derrière la même

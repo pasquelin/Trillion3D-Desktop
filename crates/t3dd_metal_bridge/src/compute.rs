@@ -81,6 +81,7 @@ fn write_dispatch_cut(native: &mut crate::encode::BatchNative) {
             }
             _ => 0,
         };
+        native.cut_written_in_pass(cut, PassKinds::COMPUTE);
         native.count_cut_messages(written);
     }
 }

@@ -1212,7 +1212,8 @@ pub trait SubmitBackend: Send + Sync {
     ///
     /// `gpu.pool_exhausted` when the kept reservoir is empty (the tape is then encoded at each
     /// image); `gpu.path_blocked` where the realization does not carry kept forms; the refusal
-    /// of the first command its encoding would skip, for any reason, its case given back.
+    /// of the first command its encoding would skip, for any reason, its case given back; so the layer
+    /// refuses each `PushData` of it (`HandleTable::take_pushed_slice`).
     fn encode_kept(
         &self,
         tape: &CommandTape,
