@@ -1249,6 +1249,29 @@ fn prepared_apply_runs_when_its_job_fails() -> Outcome {
     Ok(())
 }
 
+/// A job that failed before the stop of the host, its end not applied by a lot, is told failed
+/// with its own error, never cancelled. Fault posed: every end left cancelled → the error of the
+/// storage is lost.
+#[test]
+fn a_failure_not_applied_at_the_stop_stays_a_failure() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
+    let failing = host.save(-1, false)?;
+    host.lot();
+    let job = answer_to(&mut answers, &host.registry, failing)?
+        .job
+        .ok_or("a job")?;
+    host.runner.run_once(&host.registry);
+    assert_eq!(host.registry.end_jobs_left(), 1);
+    let failed = answer_to(&mut answers, &host.registry, failing)?;
+    assert_eq!(failed.error_code(), Some(codes::IO_FAILED));
+    assert_eq!(
+        host.registry.job_info(job).map(|info| info.state),
+        Some(JobState::Failed)
+    );
+    Ok(())
+}
+
 #[test]
 fn prepared_later_waits_without_a_lot_and_keeps_order() -> Outcome {
     let mut host = Prepared3::new()?;
@@ -4411,6 +4434,22 @@ fn every_end_waiting_room_is_woken_the_queue_full() -> Outcome {
     let inbound = end_asleep_the_queue_full(&registry, &runner)?;
     registry.wake_every_end_waiting_room(inbound);
     assert_eq!(runner.held(), 1, "woken, the queue full");
+    assert_eq!(ends_waiting_room(&registry, TrackId::MAIN), 0);
+    Ok(())
+}
+
+/// The table of a track closed by itself, its boundary never played again (the stop of the host),
+/// wakes the end that waits for room in its queue. Fault posed: no wake → the job sleeps, and the
+/// stop waits for it until its due.
+#[test]
+fn closing_a_track_wakes_the_end_waiting_room() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let _main = Track::open(&registry, TrackId::MAIN)?;
+    let mut source = interface();
+    start_job(&registry, &mut source, "gi.track.run")?;
+    let _inbound = end_asleep_the_queue_full(&registry, &runner)?;
+    assert!(registry.close_track(TrackId::MAIN));
+    assert_eq!(runner.held(), 1, "woken");
     assert_eq!(ends_waiting_room(&registry, TrackId::MAIN), 0);
     Ok(())
 }

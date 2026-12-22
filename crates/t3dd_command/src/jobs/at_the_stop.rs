@@ -72,8 +72,8 @@ impl Registry {
     }
 
     /// Tells cancelled, once each, every job not over: the scheduler stopped, no step runs any
-    /// more and no lot comes. A job whose last step had begun ends as it began, unless its end was
-    /// still to be applied. Every checkpoint is kept, to resume; an operation of storage a job
+    /// more and no lot comes. A job whose last step had begun ends as it began, unless it finished
+    /// and its end was still to be applied. Every checkpoint is kept, to resume; an operation of storage a job
     /// waits on is left to the storage. Gives how many it ended.
     pub fn end_jobs_left(&self) -> usize {
         let before = self.jobs_going_on();
@@ -118,14 +118,21 @@ impl Registry {
         self.jobs.slots.iter().filter(on).count()
     }
 
-    /// Ends the job of `task`, which no runner takes any more: as its last step began, or
-    /// cancelled, `error` saying why.
+    /// Ends the job of `task`, which no runner takes any more: as its last step began, a failure
+    /// kept with its error, or cancelled, `error` saying why.
     fn end_task_left(&self, mut task: JobTask, error: CommandError) {
         let Some(slot) = self.jobs.slot(task.control.id) else {
             return;
         };
-        let state = match task.control.closing {
-            Some((state, _)) if state != JobState::Finished || task.decl.apply.is_none() => state,
+        // Its last step begun, or done, the end of a prepared command still to be posted.
+        let prepared = task.envelope.prepared.as_ref();
+        let ended = match task.control.closing {
+            Some((state, _)) => Some(state),
+            None if task.control.ending => prepared.map(|prepared| prepared.outcome),
+            None => None,
+        };
+        let state = match ended {
+            Some(state) if state != JobState::Finished || task.decl.apply.is_none() => state,
             _ => {
                 task.envelope.fail(error);
                 JobState::Cancelled
@@ -136,14 +143,16 @@ impl Registry {
         self.finish_job(slot, task, state);
     }
 
-    /// Ends, cancelled, the job of each end `queue` still holds; the calls stay, in their order.
+    /// Ends the job of each end `queue` still holds, by its own failure when it failed, cancelled
+    /// otherwise; the calls stay, in their order.
     fn cancel_ends_of(&self, queue: &BoundedQueue<Box<Envelope>>) {
         for _ in 0..queue.len() {
             let Some(envelope) = queue.pop() else {
                 break;
             };
             if envelope.kind == CallKind::JobEnd {
-                self.answer_gone(envelope, &cancelled());
+                let error = envelope.error.clone().unwrap_or_else(cancelled);
+                self.answer_gone(envelope, &error);
             } else {
                 // Its place was just freed.
                 let _kept = queue.push(envelope);

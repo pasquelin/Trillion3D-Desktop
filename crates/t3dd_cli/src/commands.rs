@@ -976,7 +976,8 @@ pub(crate) mod tool_commands {
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         Ok(Plan {
-            summary: "switch off the HTTP server of the tool, its connections cut".to_owned(),
+            summary: "switch off the HTTP server of the tool, the calls it accepted answered"
+                .to_owned(),
             ..Plan::default()
         })
     }

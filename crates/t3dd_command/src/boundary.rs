@@ -1816,6 +1816,8 @@ impl Registry {
         }
         // The calls still in its queue answer that it closed (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2).
         self.answer_left(inbound, &crate::gate::track_closed(track));
+        // The ends of jobs that wait for room in it: no boundary makes any for them now.
+        self.wake_every_end_waiting_room(inbound);
         self.wake_replays_asleep_on(track);
         self.closed_main_wakes_the_service(track);
         true

@@ -84,20 +84,28 @@ pub(crate) fn user_files_budget(registry: &SettingsRegistry) -> NanoDuration {
 /// Writes the files of the player that wait, each once: their delay ends now. `lots` runs lots,
 /// asleep between two, until every write started has ended or until `deadline` has passed
 /// (`engine.stop.user_files_budget_ms` from the start of the stop): it sleeps until the end of a write or until that due,
-/// never woken for nothing. Past it, each file not written is counted and named in the
-/// journal; its former file stays whole, the write being atomic.
+/// never woken for nothing. Past it, each file not written is counted; its former file stays
+/// whole, the write being atomic. Called again, it counts what the first call left once. No file
+/// waits: no lot.
 pub(crate) fn write_pending_user_files(
     lots: &mut dyn LotsAtTheStop,
     deadline: Nanos,
     report: &mut StopReport,
 ) {
     let waiting = lots.settings_service().user_saves().len();
-    if waiting == 0 {
-        return;
+    if waiting > 0 {
+        lots.flush_saves(deadline);
+        lots.run_until_settled();
     }
-    lots.flush_saves(deadline);
-    lots.run_until_settled();
-    let left: &[UserSave] = lots.settings_service().user_saves();
+    let left = lots.settings_service().user_saves().len();
+    report.user_files_written = report
+        .user_files_written
+        .saturating_add(waiting.saturating_sub(left));
+    report.user_files_failed = left;
+}
+
+/// Names in the journal each file of the player the stop did not write.
+fn say_files_left(left: &[UserSave]) {
     for save in left {
         let file = save.profile.map_or_else(
             || String::from("of the user"),
@@ -119,8 +127,6 @@ pub(crate) fn write_pending_user_files(
             why
         );
     }
-    report.user_files_written = waiting.saturating_sub(left.len());
-    report.user_files_failed = left.len();
 }
 
 /// Ends the jobs of the commands while the loop still gives lots, once the files of the player
@@ -234,7 +240,8 @@ fn stop_on_panic_taken(commands: &Registry) -> bool {
 
 /// Stops a host without a track: what `serve_without_track` does once its server ended. In
 /// this order: the threads of the server asked to stop, then the files of the player that wait
-/// written, then the jobs of the commands ended (`end_the_jobs`), then the common end (`finish`),
+/// written, then the jobs of the commands ended (`end_the_jobs`) and the files of the player
+/// changed meanwhile written, then the common end (`finish`),
 /// with its last look at the panics of the workers; a
 /// thread of the server is counted as left only when it still runs once all this is done.
 /// Gives the report and the cause the host stopped by: the one its loop took, or a stop on a
@@ -260,6 +267,10 @@ pub fn stop(
     let deadline = clock.now().saturating_add(budget);
     write_pending_user_files(&mut service_loop, deadline, &mut report);
     end_the_jobs(&mut service_loop, deadline);
+    // A lot of the jobs may have applied a change of the player asked meanwhile, answered done: its
+    // file is written too, within the same due.
+    write_pending_user_files(&mut service_loop, deadline, &mut report);
+    say_files_left(service_loop.lent.service.user_saves());
     let ServiceOnlyLoop {
         commands,
         scheduler,
@@ -418,6 +429,35 @@ mod tests {
         assert_eq!(
             told(waiting, &mut heard),
             (1, Some(JobState::Cancelled)),
+            "{report:?}"
+        );
+    }
+
+    /// A value of the player that a lot of the jobs applies at the stop, answered done, is written in
+    /// its file. Fault posed: the files written before the jobs alone → the value is lost.
+    #[test]
+    fn a_value_of_the_player_applied_with_the_jobs_is_written() {
+        let mut test = host_of(TRIAL_PROGRAM, &["--set=setting.user_save_delay_ms=60000"]);
+        test.host.service_loop().lot();
+        let commands = Arc::clone(test.host.commands());
+        let _waiting = trial_job(&commands, "session.trial.wait", JobState::Running);
+        let mut person = t3dd_command::test_support::interface_person();
+        let set = commands.call(
+            &mut person,
+            t3dd_command::CallRequest::json(
+                t3dd_settings::commands::commands::UserSetCommand::NAME,
+                r#"{"name":"setting.list_page_size","value":"42"}"#,
+            ),
+        );
+        assert!(
+            matches!(set, t3dd_command::CallTicket::Queued(_)),
+            "the value waits for a lot"
+        );
+        let threads = Arc::clone(&test.host.threads);
+        let (report, _cause) = super::stop(test.host.service_loop, &threads);
+        assert_eq!(
+            (report.user_files_written, report.user_files_failed),
+            (1, 0),
             "{report:?}"
         );
     }
