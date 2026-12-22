@@ -119,7 +119,15 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   par `journal.rings_max_bytes`, dont le défaut est une règle : **0,1 % de la mémoire que le
   processus a le droit d'utiliser (`memory.allowed_bytes`, §6.3), entre 1 Mio et 256 Mio**.
   Quand une inscription dépasserait ce budget, l'anneau du nouveau thread est réduit, jusqu'à
-  `journal.min_ring_records` (défaut : 64), et le journal le dit. Quand la mémoire permise
+  `journal.min_ring_records` (défaut : 64), et le journal le dit.
+  **L'anneau vide d'un thread fini ne compte plus dans ce budget** (issue #40). Ses octets en
+  sortent à la fin du thread, si l'anneau est vide et ses pertes dites ; sinon, au vidage qui le
+  vide. Une inscription lit la place en une seule opération atomique : elle n'attend jamais, et
+  un autre thread qui rend des anneaux au même moment ne réduit pas le sien. Elle rend les
+  anneaux finis quand ils dépasseraient le budget avec le sien ; si un autre y travaille déjà,
+  ces anneaux restent en mémoire jusqu'à l'inscription ou au vidage suivant. Essais :
+  `two_threads_born_together_beside_two_ended_rings_are_whole` (`loom`) et
+  `rings_born_and_ended_beside_a_drain_at_work`. Quand la mémoire permise
   change en marche, le budget suit pour les anneaux créés ensuite ; un anneau existant ne
   rétrécit jamais (ce serait perdre ce qu'il contient). Exemples : 2 cœurs et 4 Gio → 3 anneaux de 128 Kio,
   budget 4 Mio ; 256 threads et 512 Gio → 32 Mio d'anneaux, budget 256 Mio ; la machine de

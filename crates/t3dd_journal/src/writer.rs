@@ -12,7 +12,8 @@
 //! first write. The rings together stay within a budget (`journal.rings_max_bytes`): past
 //! it, a new ring is cut down, to `journal.min_ring_records` at least, and the journal says
 //! so. There is no greatest number of writers. The ring of a thread that ended is given back
-//! by the first drain that finds it empty, and its place serves again.
+//! by the first drain that finds it empty, and its place serves again; empty at the end of its
+//! thread, it leaves its room in the budget at once.
 
 use core::cell::RefCell;
 use core::num::NonZeroUsize;
@@ -65,6 +66,9 @@ const ENDED: u8 = 1 << 1;
 /// The mark of an entry whose ring was cut down, and for which the service left the ring that
 /// makes it whole (`RingEntry::more`).
 const MORE: u8 = 1 << 2;
+/// The mark of an entry whose thread ended with nothing left to drain: its bytes left the budget
+/// then (`RINGS_BYTES`), and wait in `ENDED_BYTES` for the ring to be given back.
+const ROOM_LEFT: u8 = 1 << 3;
 
 /// Fixed (structure): the state of an entry of the list of rings that no thread holds.
 const ENTRY_FREE: u8 = 0;
@@ -85,7 +89,7 @@ pub(crate) struct RingEntry {
     /// ring of the loop that asks whether a drain is worth it; `ENDED`, set with `PENDING` by
     /// the end of the thread, after its ring is let go, cleared only when the entry is given
     /// back; `MORE`, set by the service once the rest of a ring cut down waits for its
-    /// thread. Every change is a read-modify-write, so that each publishes after the last.
+    /// thread; `ROOM_LEFT`, set with `ENDED`. Every change is a read-modify-write, so that each publishes after the last.
     marks: AtomicU8,
     /// The number of the thread.
     thread: AtomicU32,
@@ -153,6 +157,15 @@ impl RingEntry {
                 .lost
                 .iter()
                 .all(|count| count.load(Ordering::Relaxed) == 0)
+    }
+
+    /// Whether the thread ended with every loss of its ring said, asked by the drain after it took
+    /// records or losses out of the ring. Under the lock the end of the thread takes to look at
+    /// its ring (`WritingEnd`): that end came before, and is read here, or it comes after, finds
+    /// the ring as this drain left it, and leaves its room itself. Never neither.
+    pub(crate) fn ended_as_it_was_drained(&self) -> bool {
+        let _place = self.more.locked();
+        self.ended_without_loss()
     }
 
     /// The records its ring was cut down by, 0 for a whole ring.
@@ -235,10 +248,17 @@ impl RingEntry {
     }
 
     /// Gives the entry back once its thread ended and its ring is empty: the bytes of the
-    /// ring return to the budget, and the place serves a thread registered later.
+    /// ring return to the budget, unless the end of the thread returned them, and the place
+    /// serves a thread registered later. The caller read the end in Acquire, so its marks and
+    /// its counts come before these.
     pub(crate) fn release(&self, ring_records: u32) {
-        self.marks.store(0, Ordering::Relaxed);
-        RINGS_BYTES.fetch_sub(ring_bytes(ring_records), Ordering::Relaxed);
+        let room_left = self.marks.swap(0, Ordering::Relaxed) & ROOM_LEFT != 0;
+        let bytes = if room_left {
+            &ENDED_BYTES
+        } else {
+            &RINGS_BYTES
+        };
+        bytes.fetch_sub(ring_bytes(ring_records), Ordering::Relaxed);
         self.state.store(ENTRY_FREE, Ordering::Release);
     }
 }
@@ -247,8 +267,13 @@ impl RingEntry {
 /// given back serves again.
 pub(crate) static RINGS: boxcar::Vec<CacheAligned<RingEntry>> = boxcar::Vec::new();
 
-/// The bytes of the rings that exist, against `journal.rings_max_bytes`.
+/// The bytes of the rings against `journal.rings_max_bytes`: those of every ring that exists,
+/// but the empty ones of ended threads (`ENDED_BYTES`). Alone it says the room of a new ring.
 static RINGS_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// The bytes of the empty rings of ended threads not given back yet: room for a new ring already,
+/// so that its birth depends on no other thread at work on them.
+static ENDED_BYTES: AtomicU64 = AtomicU64::new(0);
 
 /// Fixed (structure): the number that names no thread: the gap of the records written where
 /// no ring could hold them carries it. The threads are numbered from the next one.
@@ -738,12 +763,10 @@ struct ThreadWriter {
     more: Option<WritingEnd>,
 }
 
-/// The writing end of a ring and its entry. Its fields drop in their order: the ring first, then
-/// the marks of the entry, which ask the next drain to give the ring back, even when the
-/// thread never wrote.
+/// The writing end of a ring and its entry, marked when the thread ends.
 struct WritingEnd {
     ring: SpscRing<RingSlot>,
-    entry: EndOfThread,
+    entry: &'static RingEntry,
 }
 
 impl WritingEnd {
@@ -759,10 +782,7 @@ impl WritingEnd {
             return None;
         };
         entry.goes_live(thread, missing, consumer);
-        Some(Self {
-            ring,
-            entry: EndOfThread(entry),
-        })
+        Some(Self { ring, entry })
     }
 
     /// Marks the ring as holding the record just written. Says whether the idle loop is to be
@@ -773,27 +793,44 @@ impl WritingEnd {
         // mark, never an old one. Marked already, the ring is the loop's to drain: nothing
         // more. Unmarked, the record makes the ring, as the service left it, non-empty: the one
         // branch that may wake the idle loop.
-        self.entry.0.marks.fetch_or(PENDING, Ordering::Release) & PENDING == 0 && take_idle_wake()
+        self.entry.marks.fetch_or(PENDING, Ordering::Release) & PENDING == 0 && take_idle_wake()
     }
 }
 
-/// The entry of a thread's ring, marked when the thread ends.
-struct EndOfThread(&'static RingEntry);
-
-impl Drop for EndOfThread {
-    /// After the ring is let go: both marks in one write, so that no drain sees one without
-    /// the other. The idle loop is not woken: an end says nothing to drain — the records the
+impl Drop for WritingEnd {
+    /// The marks of the end in one write, so that no drain sees one without the others: they ask
+    /// the next drain to give the ring back, even when the thread never wrote. A ring empty, its
+    /// losses said, leaves its room in the budget here, not when it is given back: a ring born
+    /// meanwhile is not cut down because another thread is at work on the rings. The idle loop is not woken: an end says nothing to drain — the records the
     /// thread wrote woke the loop already, when they marked its ring —, and an empty journal
     /// wakes nothing at rest. The ring and its bytes come back at the next drain that finds the
-    /// ring empty, whatever wakes it, or before, empty, at the birth of a ring they would cut
-    /// down (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 13); a thread of a host
+    /// ring empty, whatever wakes it, or before, empty, at the birth of a ring that would exceed
+    /// the budget with them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` point 13); a thread of a host
     /// stopped earlier, ending late, no longer wakes the host that runs now.
     fn drop(&mut self) {
+        let entry = self.entry;
+        let capacity = self.ring.capacity();
         let untaken = {
-            let mut place = self.0.more.locked();
-            // Under the lock, as the service looks at it there (`RingEntry::complete`); the lock
-            // is held for a move only, at the end of a thread.
-            self.0.marks.fetch_or(PENDING | ENDED, Ordering::Release);
+            // Under the lock, as the service looks at it there (`RingEntry::complete`,
+            // `RingEntry::ended_as_it_was_drained`); the lock is held for a few reads and a move,
+            // at the end of a thread.
+            let mut place = entry.more.locked();
+            let mut marks = PENDING | ENDED;
+            // This thread alone fills the ring and counts its losses: empty now, it stays so.
+            let nothing_left = self.ring.free_slots() == capacity
+                && entry
+                    .lost
+                    .iter()
+                    .all(|count| count.load(Ordering::Relaxed) == 0);
+            if nothing_left {
+                marks |= ROOM_LEFT;
+                // Relaxed: the release of the marks comes after both, and who gives the ring back
+                // acquires it, so it never takes out bytes not counted yet.
+                let bytes = ring_bytes(t3dd_base::saturated_u32(capacity));
+                ENDED_BYTES.fetch_add(bytes, Ordering::Relaxed);
+                RINGS_BYTES.fetch_sub(bytes, Ordering::Relaxed);
+            }
+            entry.marks.fetch_or(marks, Ordering::Release);
             place.take()
         };
         // The rest of its ring, never taken, ends with it.
@@ -813,7 +850,7 @@ pub(crate) fn current_ring_thread() -> Option<u32> {
         .try_with(|slot| {
             slot.try_borrow()
                 .ok()
-                .and_then(|slot| slot.as_ref().map(|writer| writer.end.entry.0.thread()))
+                .and_then(|slot| slot.as_ref().map(|writer| writer.end.entry.thread()))
         })
         .ok()
         .flatten()
@@ -834,7 +871,7 @@ impl ThreadWriter {
         let least = settings::min_ring_records().min(wanted);
         let budget = settings::rings_max_bytes();
         let (records, past_budget) = reserve_new_ring(
-            &RINGS_BYTES,
+            (&RINGS_BYTES, &ENDED_BYTES),
             wanted,
             least,
             budget,
@@ -894,7 +931,7 @@ impl ThreadWriter {
     /// whether the idle loop is to be woken.
     #[cold]
     fn push_past_full(&mut self, mut record: RingSlot) -> bool {
-        let entry = self.end.entry.0;
+        let entry = self.end.entry;
         if self.more.is_none() && entry.marks.load(Ordering::Relaxed) & MORE != 0 {
             self.more = entry.more.try_locked().and_then(|mut more| more.take());
         }
@@ -913,39 +950,48 @@ impl ThreadWriter {
     }
 }
 
-/// The count of the bytes of the rings: the engine's atomic, or the one of the model checker
+/// A count of bytes of rings: the engine's atomic, or the one of the model checker
 /// (`ring_budget_model`).
 trait RingsBytes {
+    /// The bytes counted now.
+    fn now(&self) -> u64;
     /// Replaces the bytes used by what `next` makes of them, in one atomic step; leaves them when
     /// it gives nothing. Returns the bytes used before, `Err` when they were left.
     fn update(&self, next: impl FnMut(u64) -> Option<u64>) -> Result<u64, u64>;
 }
 
 impl RingsBytes for AtomicU64 {
+    fn now(&self) -> u64 {
+        self.load(Ordering::Relaxed)
+    }
+
     fn update(&self, next: impl FnMut(u64) -> Option<u64>) -> Result<u64, u64> {
         self.try_update(Ordering::Relaxed, Ordering::Relaxed, next)
     }
 }
 
-/// Reserves the bytes of the ring of a thread being registered: the whole of it when `budget`
-/// has room. Only when it has none, `give_back` gives back the empty rings of ended threads,
-/// whose bytes must cut no ring down, and the ring is cut down to what remains, never under
-/// `least`. The lack of room is read by the reservation itself, never by a look before it: two
-/// threads that looked together would both see the room of one ring, and the second would be cut
-/// down without giving anything back. Returns the records of the ring, and whether it takes the
-/// rings past the budget.
-fn reserve_new_ring(
-    bytes: &impl RingsBytes,
+/// Reserves in `bytes` the ring of a thread being registered, cut down to what remains of `budget`,
+/// never under `least`. The room is read by the reservation itself, in one atomic step on one
+/// count: the empty rings of ended threads, in `ended`, left it at the end of their threads, so
+/// whether the ring is whole never depends on a thread that gives them back. Then, when those
+/// rings and this one together pass the budget, `give_back` gives them back, before this one is
+/// made: without waiting, so while another thread is at work on them they may stay a little longer
+/// past the budget. Returns the records of the ring, and whether the rings of the threads that
+/// live pass the budget with it.
+fn reserve_new_ring<B: RingsBytes>(
+    (bytes, ended): (&B, &B),
     wanted: u32,
     least: u32,
     budget: u64,
     give_back: impl FnOnce(),
 ) -> (u32, bool) {
-    if reserve_whole(bytes, wanted, budget) {
-        return (wanted, false);
+    let (records, used) = reserve_ring(bytes, wanted, least, budget);
+    // Relaxed: a count read too old leaves the rings to the next birth or the next drain.
+    let waiting = ended.now();
+    if waiting != 0 && used.saturating_add(waiting) > budget {
+        give_back();
     }
-    give_back();
-    reserve_ring(bytes, wanted, least, budget)
+    (records, used > budget)
 }
 
 /// Reserves the bytes of a ring of `records` records when the whole of it fits in `budget`. Says
@@ -960,9 +1006,8 @@ fn reserve_whole(bytes: &impl RingsBytes, records: u32, budget: u64) -> bool {
 }
 
 /// Reserves the bytes of a ring of `wanted` records, cut down to what remains of `budget`,
-/// never under `least`. Returns the records of the ring, and whether it takes the rings past
-/// the budget.
-fn reserve_ring(bytes: &impl RingsBytes, wanted: u32, least: u32, budget: u64) -> (u32, bool) {
+/// never under `least`. Returns the records of the ring, and the bytes used with it.
+fn reserve_ring(bytes: &impl RingsBytes, wanted: u32, least: u32, budget: u64) -> (u32, u64) {
     let records_for = |used: u64| {
         let room = budget.saturating_sub(used) / RECORD_BYTES_WIDE;
         t3dd_base::saturated_u32_of(room).clamp(least, wanted)
@@ -971,7 +1016,7 @@ fn reserve_ring(bytes: &impl RingsBytes, wanted: u32, least: u32, budget: u64) -
     // The closure always gives a value: `Ok` holds the bytes used before this ring.
     let (Ok(used) | Err(used)) = reserved;
     let records = records_for(used);
-    (records, used.saturating_add(ring_bytes(records)) > budget)
+    (records, used.saturating_add(ring_bytes(records)))
 }
 
 /// Claims a free entry of the list of rings, or appends one. A live entry is passed over by a
