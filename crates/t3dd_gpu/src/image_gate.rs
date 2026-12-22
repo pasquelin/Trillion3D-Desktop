@@ -1131,7 +1131,9 @@ impl TapesNode {
             }
         }
     }
+}
 
+impl LendTapesTask {
     /// Lends the list of the image to the device.
     fn lend(&self) -> ExclusiveOutcome {
         let Some((case, device)) = self.node.enter() else {
