@@ -648,6 +648,17 @@ impl Bench {
             .unwrap_or_else(|| panic!("an output"))
     }
 
+    /// The entry of `window`, by which a test hides it.
+    #[track_caller]
+    fn entry_of(&self, window: WindowId) -> Arc<crate::handoff::WindowEntry> {
+        self.present_shared()
+            .outputs()
+            .iter()
+            .find(|record| record.window == window)
+            .map(|record| Arc::clone(&record.entry))
+            .unwrap_or_else(|| panic!("the entry of the window"))
+    }
+
     /// What `present.status` says, for a failure.
     fn status(&self) -> String {
         format!(
@@ -3446,13 +3457,7 @@ fn a_hidden_window_takes_its_form_and_proves_it_on_return() {
     assert!(bench.presented(window, 1), "an image presented");
     assert!(bench.proved(window), "{}", bench.status());
     let shared = bench.shared_of(window);
-    let entry = bench
-        .present_shared()
-        .outputs()
-        .iter()
-        .find(|record| record.window == window)
-        .map(|record| Arc::clone(&record.entry))
-        .unwrap_or_else(|| panic!("the entry of the window"));
+    let entry = bench.entry_of(window);
     entry.hide_for_tests(true);
     // The image under way as the window was hidden ends.
     bench.cycle();

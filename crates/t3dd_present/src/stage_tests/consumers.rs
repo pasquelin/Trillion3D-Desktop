@@ -860,6 +860,105 @@ fn a_consumer_leaves_and_comes_back_without_the_window() {
     assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
 }
 
+/// A window made larger keeps its stage and its consumer: each image feeds it once, before, during
+/// and after the resizes, and what is shown never goes back. Fault: the stage added again as the
+/// output is made again (the consumer gone with the first).
+#[test]
+fn a_window_resized_keeps_its_consumer() {
+    let (mut bench, window, stage) = paced(&Setup::new(true), STEPS_HZ);
+    let (mut lease, watched) = bench.inscribe(window, "scene");
+    bench.next_call(&watched);
+    let shared = bench.shared_of(window);
+    let (rendered, calls) = (
+        OutputCounters::read(&shared.counters.rendered),
+        watched.calls(),
+    );
+    for times in [2, 1] {
+        let _ = bench.timed_resize(window, &shared, SIZE.map(|side| side * times));
+        bench.settle();
+        bench.next_call(&watched);
+    }
+    assert_eq!(
+        OutputCounters::read(&shared.counters.rendered) - rendered,
+        watched.calls() - calls,
+        "one call per image"
+    );
+    assert_eq!(lease.state(), ConsumerState::Added, "the consumer kept");
+    assert_eq!(
+        bench.stage_added(window).map(|(now, _)| now),
+        Some(stage),
+        "the stage kept"
+    );
+    let seen = watched.seen.locked();
+    assert!(
+        seen.windows(2)
+            .all(|pair| matches!(pair, [before, after] if after.tau >= before.tau)),
+        "never back: {seen:?}"
+    );
+}
+
+/// A window hidden calls no consumer while the simulation goes on; shown again, its consumer
+/// receives a complete publication first: nothing was kept for it. Fault: the changes alone given
+/// on the return (what moved while hidden stays where it was).
+#[test]
+fn a_hidden_window_feeds_no_consumer_then_the_whole_scene() {
+    let (mut bench, window, _) = paced(&Setup::new(true), STEPS_HZ);
+    let (_lease, watched) = bench.inscribe(window, "scene");
+    let received = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        !bench.next_seen(&watched).taken.is_empty()
+    });
+    assert!(received, "steps received before");
+    let entry = bench.entry_of(window);
+    entry.hide_for_tests(true);
+    // The image under way as the window was hidden ends.
+    bench.cycle();
+    bench.settle();
+    let calls = watched.calls();
+    for _ in 0..SETTLING_IMAGES {
+        bench.play_image(&watched);
+    }
+    assert_eq!(watched.calls(), calls, "no call while hidden");
+    entry.hide_for_tests(false);
+    let received = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        !bench.next_seen(&watched).taken.is_empty()
+    });
+    assert!(received, "steps received again");
+    assert_eq!(
+        watched.last().taken.first().map(|(_, complete)| *complete),
+        Some(true),
+        "a complete publication first: {:?}",
+        watched.last()
+    );
+}
+
+/// `present` stopped takes its stage and the consumers of it away; started again, the consumer
+/// inscribed on the new stage receives a complete publication first. Fault: the consumer kept past
+/// its stage; the changes alone given on the new one.
+#[test]
+fn a_reload_of_present_drops_the_consumer_and_feeds_the_next_whole() {
+    let (mut bench, window, _) = paced(&Setup::new(true), STEPS_HZ);
+    let (lease, watched) = bench.inscribe(window, "scene");
+    bench.next_call(&watched);
+    bench.switch_present(SwitchSense::Off { cascade: false }, ModuleState::Off);
+    assert!(
+        bench.until(|_| watched.dropped.load(Ordering::Acquire)),
+        "the consumer gone with its stage"
+    );
+    drop(lease);
+    bench.switch_present(SwitchSense::On, ModuleState::On);
+    assert!(bench.stage_added(window).is_some(), "{}", bench.status());
+    let (_lease, again) = bench.inscribe(window, "scene");
+    let received = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        !bench.next_seen(&again).taken.is_empty()
+    });
+    assert!(received, "steps received on the new stage");
+    assert_eq!(
+        again.last().taken.first().map(|(_, complete)| *complete),
+        Some(true),
+        "a complete publication first"
+    );
+}
+
 /// A module of the tests that follows the outputs of `present`, as one that draws for the windows
 /// does.
 struct Follower {

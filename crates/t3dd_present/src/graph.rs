@@ -140,19 +140,22 @@ fn exclusive(name: &'static str, task: Box<dyn ExclusiveTask>) -> NodeSpec {
 /// # Errors
 ///
 /// `code`, when `body` panicked.
-fn caught(
+fn caught<T>(
     shared: &OutputShared,
     said: &AtomicBool,
     (what, code): (&str, ErrorCode),
-    body: impl FnOnce(),
-) -> Result<(), TaskFault> {
+    body: impl FnOnce() -> T,
+) -> Result<T, TaskFault> {
     // Unwind safe: the image is lost, and nothing `body` wrote of it is read after.
-    let Err(panic) = catch_unwind(AssertUnwindSafe(body)) else {
-        // Read first: no write of the word at each image.
-        if said.load(Ordering::Relaxed) {
-            said.store(false, Ordering::Relaxed);
+    let panic = match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(done) => {
+            // Read first: no write of the word at each image.
+            if said.load(Ordering::Relaxed) {
+                said.store(false, Ordering::Relaxed);
+            }
+            return Ok(done);
         }
-        return Ok(());
+        Err(panic) => panic,
     };
     if !said.swap(true, Ordering::Relaxed) {
         t3dd_journal::journal!(
@@ -170,13 +173,13 @@ fn caught(
 
 /// `caught` for the node `what` of the module, whose panic counts against the form `form` its graph
 /// draws.
-fn node_caught(
+fn node_caught<T>(
     shared: &OutputShared,
     said: &AtomicBool,
     form: u64,
     what: &str,
-    body: impl FnOnce(),
-) -> Result<(), TaskFault> {
+    body: impl FnOnce() -> T,
+) -> Result<T, TaskFault> {
     let ended = caught(shared, said, (what, crate::codes::NODE_PANICKED), body);
     if ended.is_err() {
         shared.panicked.store(form, Ordering::Relaxed);
@@ -209,15 +212,11 @@ impl RootTask {
     /// image is lost.
     fn place_and_feed(&self, input: &mut ImageInput) -> Result<(), TaskFault> {
         let shared = &self.shared;
-        let mut instant = None;
-        node_caught(shared, &self.panic_said, self.form, ROOT_NODE, || {
+        let instant = node_caught(shared, &self.panic_said, self.form, ROOT_NODE, || {
             input.apply_settings();
             shared.image.store(input.image.0, Ordering::Relaxed);
-            instant = Some(input.place_image());
+            input.place_image()
         })?;
-        let Some(instant) = instant else {
-            return Ok(());
-        };
         caught(
             shared,
             &self.consumer_said,
