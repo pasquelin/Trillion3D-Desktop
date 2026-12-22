@@ -151,11 +151,15 @@ fn tabular_digits(digits: &[usize], letters: usize) -> Table {
     let to: Vec<u16> = (0..digits.len())
         .map(|rank| short(letters + 1 + rank))
         .collect();
-    let mut table = Table::default().u16s(&[1, 0, 10, 30, 44]);
-    // The scripts: the default one, whose only language takes the feature 0.
-    table = table.u16s(&[1]);
-    table.0.extend(*b"DFLT");
-    table = table.u16s(&[8, 4, 0, 0, 0xFFFF, 1, 0]);
+    let mut table = Table::default().u16s(&[1, 0, 10, 36, 50]);
+    // The scripts: the default one and Devanagari, which the shaping orders by its own rules only in
+    // a font that names it. The two share one table, whose only language takes the feature 0.
+    table = table.u16s(&[2]);
+    for script in [*b"DFLT", *b"dev2"] {
+        table.0.extend(script);
+        table = table.u16s(&[14]);
+    }
+    table = table.u16s(&[4, 0, 0, 0xFFFF, 1, 0]);
     // The features: `tnum`, by the lookup 0.
     table = table.u16s(&[1]);
     table.0.extend(*b"tnum");

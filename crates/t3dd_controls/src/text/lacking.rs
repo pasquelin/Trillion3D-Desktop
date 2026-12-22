@@ -29,19 +29,19 @@ const WRITINGS: [Writing; 7] = [
         letters: &[0x0600..=0x06FF, 0x0750..=0x077F, 0x08A0..=0x08FF],
     },
     Writing {
-        name: "the Devanagari letters (Hindi)",
+        name: "the Devanagari letters of Hindi",
         letters: &[0x0900..=0x097F],
     },
     Writing {
-        name: "the kana (Japanese)",
+        name: "the kana of Japanese",
         letters: &[0x3040..=0x30FF, 0x31F0..=0x31FF],
     },
     Writing {
-        name: "the hangul (Korean)",
+        name: "the hangul of Korean",
         letters: &[0x1100..=0x11FF, 0x3130..=0x318F, 0xAC00..=0xD7AF],
     },
     Writing {
-        name: "the ideographs (Chinese, Japanese)",
+        name: "the ideographs of Chinese and Japanese",
         letters: &[0x3400..=0x4DBF, 0x4E00..=0x9FFF, 0x2_0000..=0x3_FFFF],
     },
 ];

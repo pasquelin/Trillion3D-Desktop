@@ -1,6 +1,7 @@
-//! The tests of the text. They ask the fonts of the system by their generic family, as the text
-//! does; those that find none skip, said, except under macOS, which always carries them: there,
-//! none found is a fault.
+//! The tests of the text. What depends on the letters a font has takes a font the tests make
+//! (`test_font`), the same on every machine. The others ask the fonts of the system by their generic
+//! family, as the text does; those that find none skip, said, except under macOS, which always
+//! carries them: there, none found is a fault.
 
 use parley::fontique::{Collection, CollectionOptions, SourceCache};
 
