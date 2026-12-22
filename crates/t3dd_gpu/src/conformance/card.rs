@@ -9,7 +9,7 @@ use std::time::Instant;
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_collections::{NameId, intern};
 
-use super::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device, service_point};
+use super::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device, service_point, tight_rows};
 use crate::*;
 
 /// Fixed (structure): the cases of the ring of reading back: one reading at a time, waited for.
@@ -368,14 +368,10 @@ impl ServedCard {
             Ok(())
         })?;
         let ticket = ticket.ok_or("no reading back")?;
-        let step = usize::try_from(ticket.row_bytes()).map_err(said)?;
-        let row = usize::try_from(u64::from(size[0]) * format.texel_bytes()).map_err(said)?;
+        let row_bytes = ticket.row_bytes();
+        let row = u64::from(size[0]) * format.texel_bytes();
         let mut packed = Vec::new();
-        self.take(ticket, &mut |bytes| {
-            for line in bytes.chunks(step.max(1)) {
-                packed.extend_from_slice(line.get(..row).unwrap_or(line));
-            }
-        })?;
+        self.take(ticket, &mut |bytes| packed = tight_rows(bytes, row_bytes, row))?;
         Ok(packed)
     }
 

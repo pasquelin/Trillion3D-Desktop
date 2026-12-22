@@ -694,10 +694,7 @@ pub fn code_files(folder: &Path) -> std::io::Result<Vec<(PathBuf, String)>> {
     let mut read = Vec::new();
     for path in rust_files(folder)? {
         let inside = path.strip_prefix(folder).unwrap_or(&path);
-        let of_tests = inside
-            .parent()
-            .is_some_and(|parent| parent.iter().any(|part| part == "tests"));
-        if !of_tests {
+        if inside.iter().all(|part| part != "tests") {
             let code = without_comments(&std::fs::read_to_string(&path)?);
             read.push((path, code));
         }

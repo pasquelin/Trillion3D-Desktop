@@ -101,8 +101,8 @@ pub enum SealedRead {
         /// The file, or what else failed.
         what: String,
     },
-    /// The package is signed by another key than the key of this build, or an artifact is not
-    /// in its table.
+    /// The package is signed by another key than the key of this build, its table is not one, or
+    /// an artifact is not in it.
     OtherKey,
     /// The package, verified by the device.
     Read(Box<SealedShaders>),
@@ -112,7 +112,7 @@ impl From<PackageFault> for SealedRead {
     fn from(fault: PackageFault) -> Self {
         match fault {
             PackageFault::Unreadable(what) => Self::Unreadable { what },
-            PackageFault::Unlisted(_) => Self::OtherKey,
+            PackageFault::NotATable(_) | PackageFault::Unlisted(_) => Self::OtherKey,
         }
     }
 }

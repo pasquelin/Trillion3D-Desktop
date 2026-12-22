@@ -35,7 +35,9 @@ const ARTIFACT_ENDING: &str = ".metallib";
 pub enum PackageFault {
     /// A file of the folder is not there, or has not its length: its path, and why.
     Unreadable(String),
-    /// The table is not one, or an artifact is not in it: its name.
+    /// The signed table is not one: its path.
+    NotATable(String),
+    /// An artifact is not in the signed table: its path.
     Unlisted(String),
 }
 
@@ -43,6 +45,7 @@ impl fmt::Display for PackageFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (file, fault) = match self {
             Self::Unreadable(file) => (file, "is unreadable"),
+            Self::NotATable(file) => (file, "is not a signed table"),
             Self::Unlisted(file) => (file, "is not in its signed table"),
         };
         write!(
@@ -52,9 +55,14 @@ impl fmt::Display for PackageFault {
     }
 }
 
+/// The path of the file `name` of `folder`, as a fault says it.
+fn shown(folder: &Path, name: &str) -> String {
+    folder.join(name).display().to_string()
+}
+
 /// The fault of the file `name` of `folder`, unreadable for `why`.
 fn unreadable(folder: &Path, name: &str, why: &dyn fmt::Display) -> PackageFault {
-    PackageFault::Unreadable(format!("{} ({why})", folder.join(name).display()))
+    PackageFault::Unreadable(format!("{} ({why})", shown(folder, name)))
 }
 
 /// The bytes of the file `name` of `folder`.
@@ -104,7 +112,7 @@ impl SealedPackage {
         let mut hashes = Vec::new();
         SealTable::open(&table)
             .and_then(|head| head.read(&mut |entry| hashes.push(entry.hash)))
-            .ok_or_else(|| PackageFault::Unlisted(TABLE_FILE.to_owned()))?;
+            .ok_or_else(|| PackageFault::NotATable(shown(&folder, TABLE_FILE)))?;
         Ok(Self {
             folder,
             table,
@@ -134,7 +142,7 @@ impl SealedPackage {
         let hash = ContentHash::of(&bytes);
         match self.hashes.iter().position(|listed| *listed == hash) {
             Some(rank) => Ok((bytes, t3dd_base::saturated_u32(rank))),
-            None => Err(PackageFault::Unlisted(file)),
+            None => Err(PackageFault::Unlisted(shown(&self.folder, &file))),
         }
     }
 
@@ -145,5 +153,67 @@ impl SealedPackage {
     /// What the layer refuses: a table signed by another key.
     pub fn verified(&self, device: &GpuDevice) -> Result<VerifiedPackage, GpuError> {
         device.verify_package(&self.table, &self.signature)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::TestFolder;
+    use t3dd_gpu_words::{SealWritten, write_seal_table};
+
+    use super::*;
+
+    /// Writes `bytes` in the file `name` of `folder`.
+    fn write(folder: &TestFolder, name: &str, bytes: &[u8]) {
+        std::fs::write(folder.path().join(name), bytes)
+            .unwrap_or_else(|error| panic!("{name} is written: {error}"));
+    }
+
+    /// What reading the package of `folder` refuses.
+    fn refused(folder: &TestFolder) -> Option<PackageFault> {
+        SealedPackage::open_in(folder.path().to_path_buf()).err()
+    }
+
+    /// Each artifact is found at its rank in the table; each fault names its file whole and says
+    /// what is wrong with it.
+    #[test]
+    fn a_package_gives_its_artifacts_and_names_its_faults() {
+        let folder = TestFolder::new("sealed-package");
+        let path = |name: &str| folder.path().join(name).display().to_string();
+        assert!(matches!(
+            refused(&folder),
+            Some(PackageFault::Unreadable(why)) if why.starts_with(&path(TABLE_FILE))
+        ));
+
+        let artifacts: [&[u8]; 2] = [b"first", b"second"];
+        let written = artifacts.map(|bytes| SealWritten {
+            hash: ContentHash::of(bytes),
+            needs: &[],
+        });
+        let mut table = Vec::new();
+        let whole = write_seal_table(&written, &mut |bytes| table.extend_from_slice(bytes));
+        assert_eq!(whole, Ok(()), "the table fits its words");
+        write(&folder, TABLE_FILE, &table);
+        write(&folder, SIGNATURE_FILE, &[0; SIGNATURE_BYTES - 1]);
+        assert!(matches!(
+            refused(&folder),
+            Some(PackageFault::Unreadable(why)) if why.starts_with(&path(SIGNATURE_FILE))
+        ));
+
+        write(&folder, SIGNATURE_FILE, &[0; SIGNATURE_BYTES]);
+        write(&folder, "second.metallib", artifacts[1]);
+        write(&folder, "other.metallib", b"other");
+        let package = SealedPackage::open_in(folder.path().to_path_buf())
+            .unwrap_or_else(|fault| panic!("{fault}"));
+        assert_eq!(package.artifact("second"), Ok((artifacts[1].to_vec(), 1)));
+        assert_eq!(
+            package.artifact("other"),
+            Err(PackageFault::Unlisted(path("other.metallib")))
+        );
+
+        write(&folder, TABLE_FILE, &table[..table.len() - 1]);
+        let fault = PackageFault::NotATable(path(TABLE_FILE));
+        assert!(fault.to_string().ends_with("is not a signed table"));
+        assert_eq!(refused(&folder), Some(fault));
     }
 }

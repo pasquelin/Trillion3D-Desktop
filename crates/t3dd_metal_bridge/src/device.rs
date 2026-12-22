@@ -2390,7 +2390,7 @@ pub(crate) mod tests {
     #[test]
     fn the_validation_is_in_force_when_it_is_asked() {
         if std::env::var_os("MTL_DEBUG_LAYER").is_none_or(|value| value != "1") {
-            eprintln!("the validation of Metal is not asked: nothing to check");
+            eprintln!("skipped: the validation of Metal is not asked (MTL_DEBUG_LAYER=1)");
             return;
         }
         for (_, api) in paths() {
