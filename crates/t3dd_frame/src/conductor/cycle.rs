@@ -10228,6 +10228,8 @@ mod tests {
     ) -> Outcome<(Option<Nanos>, WakeCause)> {
         let mut config = t3dd_tasks::SchedulerConfig::for_tests(workers.0, workers.1);
         config.attached_participants_max = 0;
+        // The loop alone may play a task of a frame: a worker of service would take it first.
+        config.service_helps_frame = t3dd_tasks::Choice::Off;
         let (scheduler, attached, inner) = scheduler_of(&config)?;
         let (begun, sleeps) = std::sync::mpsc::channel();
         let (ended, ends) = std::sync::mpsc::channel();

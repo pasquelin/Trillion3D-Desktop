@@ -1263,6 +1263,13 @@ static PLAYED_BY_THE_LOOP: t3dd_tasks::TaskKind = t3dd_tasks::TaskKind {
 /// The task of the test ran.
 static THE_LOOP_PLAYED: AtomicBool = AtomicBool::new(false);
 
+/// The project of the tests where the loop alone may play a task of a frame: a worker of service,
+/// which helps with the frame on a machine of one level, would play it first.
+const SERVICE_KEEPS_TO_ITSELF: [(&str, &str); 1] = [(
+    t3dd_settings::PROJECT_FILE,
+    "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_helps_frame\" = \"never\"\n",
+)];
+
 /// Runs the loop of a host without a worker of `family` to its rest, then `acted` from another
 /// thread once it sleeps: whether the task of the test (`PLAYED_BY_THE_LOOP`) ran before the bound
 /// of a test, past which the loop is woken by its mark so that the test ends.
@@ -1274,7 +1281,7 @@ fn played_while_asleep(
         t3dd_tasks::Family::Frame => "--set=task.frame_workers=0",
         t3dd_tasks::Family::Service => "--set=task.service_workers=0",
     };
-    let mut test = host(&[without]);
+    let mut test = host_on_project(&SERVICE_KEEPS_TO_ITSELF, &[without]);
     let service_loop = test.host.service_loop();
     at_rest(service_loop);
     THE_LOOP_PLAYED.store(false, Ordering::SeqCst);
