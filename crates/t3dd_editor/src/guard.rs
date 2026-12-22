@@ -34,7 +34,9 @@
 
 use std::path::Path;
 
-use t3dd_base::test_support::{bare_code as read, module_end};
+use t3dd_base::test_support::{
+    TEST_MODULE_START, bare_code as read, comment_end, literal_at, without_items,
+};
 
 use crate::test_kit::text_of;
 
@@ -519,7 +521,7 @@ const TEXTS_ASIDE: [(&str, &str); 13] = [
 ];
 
 /// How a module of tests starts: its code is no text of the window.
-const TEST_MODULES: [&str; 2] = ["#[cfg(test)]\nmod ", "#[cfg(all(test"];
+const TEST_MODULES: [&str; 2] = [TEST_MODULE_START, "#[cfg(all(test"];
 
 /// The texts that go to the terminal or to the journal of the events by a name a function gives
 /// them, never to the window, each with where it goes.
@@ -678,14 +680,7 @@ const TEST_ATTRIBUTE: &str = "[cfg(test)]";
 /// places for values (`{…}`) and a space or a letter beyond ASCII. The signs of the keys of macOS
 /// before a letter (`⌘X`, `⇧⌘G`) are no words.
 fn texts_shown(source: &str) -> Vec<String> {
-    let mut code = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(at) = TEST_MODULES.iter().filter_map(|head| rest.find(head)).min() {
-        code.push_str(&rest[..at]);
-        rest = &rest[at..];
-        rest = &rest[module_end(rest)..];
-    }
-    code.push_str(rest);
+    let code = without_items(source, &TEST_MODULES);
     literals(&code)
         .into_iter()
         .filter(|(_, aside)| !aside)
@@ -729,26 +724,19 @@ fn literals(code: &str) -> Vec<(&str, bool)> {
     let mut test_item: Option<usize> = None;
     let mut at = 0;
     while let Some(&one) = bytes.get(at) {
-        let next = bytes.get(at + 1).copied();
+        if let Some(end) = comment_end(code, at) {
+            at = end;
+            continue;
+        }
+        if let Some(literal) = literal_at(code, at) {
+            if let Some(text) = literal.text {
+                let aside = test_item.is_some() || open.contains(&true);
+                found.push((code.get(text).unwrap_or_default(), aside));
+            }
+            at = literal.end;
+            continue;
+        }
         match one {
-            b'/' if next == Some(b'/') => {
-                at = code[at..].find('\n').map_or(bytes.len(), |end| at + end);
-            }
-            b'/' if next == Some(b'*') => {
-                at = code[at..]
-                    .find("*/")
-                    .map_or(bytes.len(), |end| at + end + "*/".len());
-            }
-            b'\'' => at = past_quote(bytes, at),
-            b'"' | b'r' | b'b' => match string_start(bytes, at) {
-                Some((from, hashes)) => {
-                    let end = string_end(bytes, from, hashes);
-                    let aside = test_item.is_some() || open.contains(&true);
-                    found.push((code.get(from..end).unwrap_or_default(), aside));
-                    at = end + 1 + hashes.unwrap_or(0);
-                }
-                None => at += 1,
-            },
             b'(' | b'[' | b'{' => {
                 let callee = callee_before(code, at);
                 if callee == "#[" && code[at..].starts_with(TEST_ATTRIBUTE) && test_item.is_none() {
@@ -780,77 +768,6 @@ fn literals(code: &str) -> Vec<(&str, bool)> {
         }
     }
     found
-}
-
-/// Past the quote at `at`: a character (`'"'`, `'\''`, `'\u{2318}'`) is skipped whole, a lifetime
-/// (`'a`) by its quote alone.
-fn past_quote(bytes: &[u8], at: usize) -> usize {
-    if bytes.get(at + 1) == Some(&b'\\') {
-        let mut end = at + 3;
-        while bytes.get(end).is_some_and(|one| *one != b'\'') {
-            end += 1;
-        }
-        return end + 1;
-    }
-    // One character, of one to four bytes, then a quote.
-    let width = bytes
-        .get(at + 1)
-        .map_or(1, |lead| match lead.leading_ones() {
-            0 => 1,
-            ones => ones as usize,
-        });
-    if bytes.get(at + 1 + width) == Some(&b'\'') {
-        at + width + 2
-    } else {
-        at + 1
-    }
-}
-
-/// A text that starts at `at` (`"`, `b"`, `r"`, `r#"`, `br"`): where its content starts, and for
-/// a raw text its hashes; none when no text starts there (a name that holds an `r` or a `b`).
-fn string_start(bytes: &[u8], at: usize) -> Option<(usize, Option<usize>)> {
-    let named = at
-        .checked_sub(1)
-        .and_then(|before| bytes.get(before))
-        .is_some_and(|before| before.is_ascii_alphanumeric() || *before == b'_');
-    let mut from = at;
-    if bytes.get(from) != Some(&b'"') {
-        if named {
-            return None;
-        }
-        if bytes.get(from) == Some(&b'b') {
-            from += 1;
-        }
-    }
-    let raw = bytes.get(from) == Some(&b'r');
-    if raw {
-        from += 1;
-    }
-    let mut hashes = 0;
-    while raw && bytes.get(from) == Some(&b'#') {
-        hashes += 1;
-        from += 1;
-    }
-    (bytes.get(from) == Some(&b'"')).then_some((from + 1, raw.then_some(hashes)))
-}
-
-/// The end of the content of a text whose content starts at `from`: its closing quote, past the
-/// escaped ones; for a raw text of `hashes` hashes, the quote they follow.
-fn string_end(bytes: &[u8], from: usize, hashes: Option<usize>) -> usize {
-    let mut at = from;
-    while let Some(&one) = bytes.get(at) {
-        match hashes {
-            None if one == b'\\' => at += 2,
-            None if one == b'"' => return at,
-            Some(count)
-                if one == b'"' && (1..=count).all(|more| bytes.get(at + more) == Some(&b'#')) =>
-            {
-                return at;
-            }
-            _ => at += 1,
-        }
-    }
-    bytes.len()
 }
 
 /// The name of the call or the macro whose bracket opens at `at` (`format!`, `map_err`), or `#[`

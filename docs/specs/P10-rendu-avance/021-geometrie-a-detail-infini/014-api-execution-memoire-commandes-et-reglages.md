@@ -89,7 +89,7 @@ Calculs, à mesurer. Tout en Mio. Budget d'allocation par image : **zéro**.
 | ⊕ `render.dense.status` | `device?` | chaque sous-module : pris, allumé, chemin et sa raison | lecture | non | — |
 | ⊕ `render.dense.memory` | `device?` | mémoire par sous-module : os, représentants, pièces, briques, cache de relief, structures de rayons, plage éparse liée et réservée | lecture | non | — |
 | ✎ `render.mesh.get` | `mesh` | **en plus** : peau (os, plafonds), formes (nombre, erreur ajoutée), feuillage (mode, couverture par niveau, pièces, briques), relief (amplitude), classes de raster de ses matières | lecture | non | — |
-| ✎ `render.cull.stats` | `view?`, `images?` | **en plus** : paquets par classe de raster, paquets animés, instances figées au loin, briques dessinées, morceaux et micro-triangles du relief | lecture | non | — |
+| ✎ `render.cull.read` | `view?`, `images?` | **en plus** : paquets par classe de raster, paquets animés, instances figées au loin, briques dessinées, morceaux et micro-triangles du relief | lecture | non | — |
 
 ### 9.2 Rayons
 
@@ -148,7 +148,7 @@ un point de départ, le banc nommé le fixe.
 
 **Vue d'ombre (`R-OM-11`, §3.6 ter).** La vue d'ombre « profondeur seule » lit son seuil d'erreur dans
 `shadows.pages.lod_bias`, réglage de 025. Ce design ne déclare aucune copie de ce réglage. Son état se
-lit par `render.dense.status` (ligne « vue d'ombre ») et par `render.cull.stats` avec `view` = la vue
+lit par `render.dense.status` (ligne « vue d'ombre ») et par `render.cull.read` avec `view` = la vue
 d'ombre.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
