@@ -11,24 +11,24 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 
 | Banc | Design qu'il informe | Résultat |
 |------|----------------------|----------|
-| `prep-maths` | `core.md` | `resultats/P1/prep-maths.json`, `prep-maths-rotation.json` |
-| `prep-memoire` | `core.md` | `resultats/P1/prep-memoire.json` |
-| `prep-ecs` | `ecs.md` | `resultats/P1/prep-ecs.json` |
-| `prep-ordonnanceur` | `ordonnanceur.md` | `resultats/P1/prep-ordonnanceur.json`, `prep-ordonnanceur-basse-consommation.json` |
-| `prep-frame-attente` | `frame.md` | `resultats/P1/prep-frame-attente.json` |
-| `prep-commandes-compilation` | `commandes.md` | `resultats/P1/prep-commandes-compilation.json` |
-| `prep-commandes-mcp-liste` | `commandes.md` | `resultats/P1/prep-commandes-mcp-liste.json` |
-| `prep-commandes-reveil` | `commandes.md` | `resultats/P1/prep-commandes-reveil.json` |
-| `prep-commandes-socket` | `commandes.md` | `resultats/P1/prep-commandes-socket.json` |
-| `prep-commandes-recherche` | `commandes.md` | `resultats/P1/prep-commandes-recherche.json` (écrit, pas encore mesuré) |
-| `prep-reglages-formats` | `reglages.md` | `resultats/P1/prep-reglages-formats.json` |
-| `prep-reglages-lecture` | `reglages.md` | pas encore mesuré ; sera `resultats/P1/prep-reglages-lecture.json` |
-| `prep-scene-formats` | `scene.md` | `resultats/P1/prep-scene-formats.json` |
-| `prep-temps-rationnel` | `core.md`, lu aussi par `frame.md` | écrit, pas encore mesuré (`resultats/P1/prep-temps-rationnel.json` à venir) |
-| `prep-pistes` | `scene.md` | écrit, pas encore mesuré (`resultats/P1/prep-pistes.json` à venir) |
-| `ordonnanceur` (partie « tir » ; banc du moteur, pas préparatoire : `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 30) | `ordonnanceur.md` | écrit, pas encore mesuré (`resultats/P1/ordonnanceur-tir.json` à venir) |
-| `gpu-plan` (banc du moteur, pas préparatoire : le plan d'une image de `t3dd_gpu`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lignes 7 et 8) | `gpu.md` | écrit, pas encore mesuré (`resultats/P2/gpu-plan-control.json`, le chiffre d'avant, puis `resultats/P2/gpu-plan.json`, à venir) |
-| `gpu-encodage-copies` (banc du moteur, pas préparatoire : l'encodage des copies sous Metal et le tour d'une surface sur une fenêtre, `t3dd_gpu`, `t3dd_gpu_metal` et `t3dd_metal_bridge` remises ensemble, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lignes 1 et 2 (c), amendement 44 point (5) ; sur la carte, la forme `surface` sur un écran) | `gpu.md` | écrit, pas encore mesuré (`resultats/P2/gpu-encodage-copies-ligne-2.json`, la ligne 2 (c) et le « avant » de la ligne 1, puis `resultats/P2/gpu-encodage-copies.json`, à venir) |
+| `prep-maths` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | `resultats/P1/prep-maths.json`, `prep-maths-rotation.json` |
+| `prep-memoire` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | `resultats/P1/prep-memoire.json` |
+| `prep-ecs` | `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | `resultats/P1/prep-ecs.json` |
+| `prep-ordonnanceur` | `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | `resultats/P1/prep-ordonnanceur.json`, `prep-ordonnanceur-basse-consommation.json` |
+| `prep-frame-attente` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | `resultats/P1/prep-frame-attente.json` |
+| `prep-commandes-compilation` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `resultats/P1/prep-commandes-compilation.json` |
+| `prep-commandes-mcp-liste` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `resultats/P1/prep-commandes-mcp-liste.json` |
+| `prep-commandes-reveil` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `resultats/P1/prep-commandes-reveil.json` |
+| `prep-commandes-socket` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `resultats/P1/prep-commandes-socket.json` |
+| `prep-commandes-recherche` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `resultats/P1/prep-commandes-recherche.json` (écrit, pas encore mesuré) |
+| `prep-reglages-formats` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | `resultats/P1/prep-reglages-formats.json` |
+| `prep-reglages-lecture` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` | pas encore mesuré ; sera `resultats/P1/prep-reglages-lecture.json` |
+| `prep-scene-formats` | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | `resultats/P1/prep-scene-formats.json` |
+| `prep-temps-rationnel` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, lu aussi par `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | écrit, pas encore mesuré (`resultats/P1/prep-temps-rationnel.json` à venir) |
+| `prep-pistes` | `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` | écrit, pas encore mesuré (`resultats/P1/prep-pistes.json` à venir) |
+| `ordonnanceur` (partie « tir » ; banc du moteur, pas préparatoire : `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 30) | `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | écrit, pas encore mesuré (`resultats/P1/ordonnanceur-tir.json` à venir) |
+| `gpu-plan` (banc du moteur, pas préparatoire : le plan d'une image de `t3dd_gpu`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lignes 7 et 8) | `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | écrit, pas encore mesuré (`resultats/P2/gpu-plan-control.json`, le chiffre d'avant, puis `resultats/P2/gpu-plan.json`, à venir) |
+| `gpu-encodage-copies` (banc du moteur, pas préparatoire : l'encodage des copies sous Metal et le tour d'une surface sur une fenêtre, `t3dd_gpu`, `t3dd_gpu_metal` et `t3dd_metal_bridge` remises ensemble, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lignes 1 et 2 (c), amendement 44 point (5) ; sur la carte, la forme `surface` sur un écran) | `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | écrit, pas encore mesuré (`resultats/P2/gpu-encodage-copies-ligne-2.json`, la ligne 2 (c) et le « avant » de la ligne 1, puis `resultats/P2/gpu-encodage-copies.json`, à venir) |
 | `editeur-au-repos` (banc de l'éditeur : C-5, l'éditeur au repos en plein écran, lot `editeur-vitesse`) | `editeur.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-au-repos.json` à venir) |
 | `editeur-interface-locale` (banc de l'éditeur : le coût d'un changement local, C-6 et T-LAT-2 en plein écran, lot `editeur-vitesse`) | `editeur.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-interface-locale.json` à venir) |
 
@@ -36,7 +36,7 @@ Quatre bibliothèques les servent, sans rien mesurer : `shared/`, la partie « m
 banc et le cadre des bancs à deux bâtis ; `timed-tasks/`, ce que les programmes mesurés de
 `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies` partagent de l'ordonnanceur ; `timed-gpu/`,
 le graphe d'une image enveloppé et chronométré et les lots d'une forme, que partagent les
-programmes mesurés de `gpu-plan` et `gpu-encodage-copies` ; et `prep-commandes-common/`, ce que les bancs de `commandes.md` partagent (les quatre
+programmes mesurés de `gpu-plan` et `gpu-encodage-copies` ; et `prep-commandes-common/`, ce que les bancs de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` partagent (les quatre
 premiers en entier ; `prep-commandes-recherche` y prend le build de son programme mesuré, ses
 lancements et ses statistiques).
 

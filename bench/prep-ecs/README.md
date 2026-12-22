@@ -8,11 +8,11 @@ référence** écrites dans le banc (prototypes de mesure), en Rust sûr.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; questions Q-ECS1 à Q-ECS11 de `ecs.md` (`[à mesurer : banc préparatoire prep-ecs, Q-ECS…]`) |
+| **Critères couverts** | aucun critère chiffré ; questions Q-ECS1 à Q-ECS11 de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (`[à mesurer : banc préparatoire prep-ecs, Q-ECS…]`) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --`, le second tour (DEC-128) : ses parties, `A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E`, et sa sortie sont celles par défaut ; toutes les parties, dans un résultat à part (sans `--output`, le nom de chaque partie s'ajoute à `prep-ecs-tour2`) : `T3DD_PREP_ECS_PARTS=A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- --output bench/resultats/P1/prep-ecs-toutes-les-parties.json` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-ecs-tour2.json` par défaut (le second tour ; avec d'autres parties, leurs noms s'ajoutent : `prep-ecs-tour2-B2.json` pour B2 seule) ; le premier tour, `bench/resultats/P1/prep-ecs.json`, reste tel quel ; la commande « toutes les parties » écrit dans le fichier donné à `--output`, et la fiche propose `bench/resultats/P1/prep-ecs-toutes-les-parties.json` ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, logs de la partie D, et après un échec `partial-summary.json`, ce qui a passé) dans `bench/resultats/brut/prep-ecs/<date>/`, ignoré par git |
-| **Durée** | le premier tour, toutes les parties, mesuré : 1 092 s de mesure (18 min 12 s, `seconds.run` de `bench/resultats/P1/prep-ecs.json`) et 203 s de builds, de pause et d'attente (3 min 23 s) ; le second tour, estimé, pas mesuré : 15 à 20 minutes, l'estimation de la demande (`ecs.md`), plus l'attente d'une machine calme (voir « Durée ») |
+| **Durée** | le premier tour, toutes les parties, mesuré : 1 092 s de mesure (18 min 12 s, `seconds.run` de `bench/resultats/P1/prep-ecs.json`) et 203 s de builds, de pause et d'attente (3 min 23 s) ; le second tour, estimé, pas mesuré : 15 à 20 minutes, l'estimation de la demande (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`), plus l'attente d'une machine calme (voir « Durée ») |
 
 **Résultats.** Le premier tour est mesuré : `bench/resultats/P1/prep-ecs.json` (commit
 `4979a19`, lu dans `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §12). **Le second tour (DEC-128) n'est pas encore
@@ -38,7 +38,7 @@ l'agent de mesures lit la réponse que donne la règle, l'architecte l'amende.
 | Q-ECS2 | la fraction du cache L1 de données que vise un bloc (`ecs.chunk.l1_fraction`) | B1 |
 | Q-ECS3 | la tranche suivie par défaut, le marquage par ligne par défaut (`ecs.change.default_tracking`) | B2 |
 | Q-ECS4 | la détection de changement à plusieurs niveaux tient-elle ses promesses | A6 |
-| Q-ECS5, Q-ECS6 | blocs par lot, plages contiguës ou blocs entrelacés (information pour `ordonnanceur.md`) | E |
+| Q-ECS5, Q-ECS6 | blocs par lot, plages contiguës ou blocs entrelacés (information pour `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) | E |
 | Q-ECS7 | positions `f64` en une colonne ou en trois | C |
 | Q-ECS8 | budget de compilation de notre dérivation de réflexion | D |
 | Q-ECS9 | mémoire par entité | A8 |
@@ -49,12 +49,12 @@ l'agent de mesures lit la réponse que donne la règle, l'architecte l'amende.
 
 | Question | Règle |
 |----------|-------|
-| Q-ECS1 | **D'abord la capacité** (table du design, §10) : aucune bibliothèque ne gagne sur sa seule vitesse. Puis, **décidé (DEC-114)** : T1 est retenu s'il est **à 10 % près** de la meilleure sur chaque opération chaude ; au-delà, **le seul stockage est pris à une bibliothèque éprouvée** (`ecs.md` §10, « Si le seul stockage bascule »), sans question au mainteneur et sans `unsafe` chez nous. **Lectures de l'architecte, à confirmer par le mainteneur** (DEC-114 ne les dit pas) : (a) T1 doit aussi être **à 25 % près** sur les changements de structure, et au-delà la même bascule s'applique ; (c) avant la bascule, l'agent qui conduit le chantier fait optimiser le témoin et remesure une fois, puis la bascule prend la candidate admissible la plus rapide sur l'opération en cause, si elle n'est pas plus lente de plus de 10 % sur les autres ; (b) si aucune candidate admissible ne fait mieux que le témoin optimisé, notre stockage reste et l'écart est publié. Pour cela, le banc mesure `hecs` aussi dans la forme qu'aurait la bascule : accès concurrent par `&World`, parcours par paquets sur nos workers. **Lue depuis avec DEC-128 et DEC-130** : le témoin optimisé et remesuré (le second tour), puis `hecs` pris s'il est plus rapide que la meilleure forme de T1 au-delà du bruit sur une opération courante, sauf si une combinaison garde les gains des deux ; un gain lisible de `hecs` (ou de `bevy_ecs`) sur un changement de structure ne fait pas basculer le stockage à lui seul : il se traite par une combinaison (son idée reprise dans notre application des changements, ou, en cas de bascule, nos changements appliqués par `hecs/insert-remove`) ; plus de seuil de 10 % ni de 25 % (voir plus bas) |
+| Q-ECS1 | **D'abord la capacité** (table du design, §10) : aucune bibliothèque ne gagne sur sa seule vitesse. Puis, **décidé (DEC-114)** : T1 est retenu s'il est **à 10 % près** de la meilleure sur chaque opération chaude ; au-delà, **le seul stockage est pris à une bibliothèque éprouvée** (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` §10, « Si le seul stockage bascule »), sans question au mainteneur et sans `unsafe` chez nous. **Lectures de l'architecte, à confirmer par le mainteneur** (DEC-114 ne les dit pas) : (a) T1 doit aussi être **à 25 % près** sur les changements de structure, et au-delà la même bascule s'applique ; (c) avant la bascule, l'agent qui conduit le chantier fait optimiser le témoin et remesure une fois, puis la bascule prend la candidate admissible la plus rapide sur l'opération en cause, si elle n'est pas plus lente de plus de 10 % sur les autres ; (b) si aucune candidate admissible ne fait mieux que le témoin optimisé, notre stockage reste et l'écart est publié. Pour cela, le banc mesure `hecs` aussi dans la forme qu'aurait la bascule : accès concurrent par `&World`, parcours par paquets sur nos workers. **Lue depuis avec DEC-128 et DEC-130** : le témoin optimisé et remesuré (le second tour), puis `hecs` pris s'il est plus rapide que la meilleure forme de T1 au-delà du bruit sur une opération courante, sauf si une combinaison garde les gains des deux ; un gain lisible de `hecs` (ou de `bevy_ecs`) sur un changement de structure ne fait pas basculer le stockage à lui seul : il se traite par une combinaison (son idée reprise dans notre application des changements, ou, en cas de bascule, nos changements appliqués par `hecs/insert-remove`) ; plus de seuil de 10 % ni de 25 % (voir plus bas) |
 | Q-ECS2 | la plus **petite** fraction dont A1 et A2 sont à 5 % du meilleur temps, si A4 n'y est pas plus de 10 % au-dessus du meilleur ; c'est le défaut de `ecs.chunk.l1_fraction` (la taille en octets en sort sur chaque machine) |
 | Q-ECS3 | (1) la **tranche suivie** est la forme par défaut des boucles par tranche si son écrivain coûte au plus 10 % de plus que la tranche brute, **ou** si la somme écrivain + lecteur aval est plus petite que celle de la tranche brute à 1 % et à 10 % ; sinon, la tranche brute reste la forme par défaut et la tranche suivie se déclare ; (2) le marquage par ligne est le défaut si la ligne par ligne coûte au plus 10 % de plus que sans marques ; sinon le défaut devient le marquage par bloc, et le marquage par ligne reste déclaré pour les composants répliqués et spatiaux ; (3) publié : à 100 %, ce que la tranche suivie coûte de plus que la tranche brute |
 | Q-ECS4 | à 0 % de lignes modifiées, le lecteur de T1 coûte **moins d'1 µs pour 1 000 000 d'entités** (il saute colonnes et blocs) ; à 1 %, il fait au moins aussi bien que `bevy_ecs` avec son résumé par colonne. Sinon, la forme des marques est revue avant la porte |
-| Q-ECS5 | information pour `ordonnanceur.md` (`tasks.min_blocks_per_batch`) : le plus petit nombre qui atteint 90 % de l'efficacité du plus grand, à chacune des deux tailles de bloc |
-| Q-ECS6 | information pour `ordonnanceur.md` : plages contiguës (son découpage) sauf si l'entrelacement est **plus rapide de 5 %** hors du bruit |
+| Q-ECS5 | information pour `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (`tasks.min_blocks_per_batch`) : le plus petit nombre qui atteint 90 % de l'efficacité du plus grand, à chacune des deux tailles de bloc |
+| Q-ECS6 | information pour `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` : plages contiguës (son découpage) sauf si l'entrelacement est **plus rapide de 5 %** hors du bruit |
 | Q-ECS7 | une colonne (`[f64; 3]` par ligne) sauf si les trois colonnes sont **au moins 1,3 fois plus rapides** sur deux des trois boucles à 1 048 576 ; dans ce cas la dérivation de composant offre une disposition « champs séparés » pour les positions. Le surcoût `f64` face à `f32` est publié, sans seuil |
 | Q-ECS8 | information : le temps par type de `serde` (a) devient le budget de notre dérivation, vérifié après l'implémentation par le banc annoncé `bench/macros-expansion` ; le nombre de versions de `syn` est publié |
 | Q-ECS9 | information : publié pour les quatre formes |
@@ -212,7 +212,7 @@ pour tout le banc.
 - **T1** (`loops/src/t1.rs`) : un magasin par type de composant (`Box<dyn ErasedStore>`,
   retrouvé par conversion vers `dyn Any` puis vers le type concret), une colonne par
   archétype dans chaque magasin, chaque colonne faite de blocs `Vec<T>` de capacité fixe
-  (une puissance de deux de lignes, règle de `ecs.md` §3.5 : la plus grande puissance de
+  (une puissance de deux de lignes, règle de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/003-architecture-crates-identites-et-stockage.md` §3.5 : la plus grande puissance de
   deux dont les lignes tiennent dans la taille visée, bornée par `min_rows`, `max_rows` ; la
   taille réelle, qui peut différer des réglages, est publiée dans chaque cas, `chunk_layout`) ;
   déplacement d'une ligne entre deux colonnes par `<[T]>::get_disjoint_mut`, retrait par
@@ -462,7 +462,7 @@ cellules en plus.
   coût des emprunts se lit net de l'ordonnancement.
 - Chaque tâche prend les magasins une fois, avant ses lots ; les versions de la colonne et
   du magasin sont posées une fois après la passe. Le vol se fait par l'avant, sur le curseur
-  du propriétaire du lot : un choix d'ordonnanceur (celui de `ordonnanceur.md` peut voler par
+  du propriétaire du lot : un choix d'ordonnanceur (celui de `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` peut voler par
   l'arrière), le même pour les deux répartitions.
 - La référence d'efficacité : **le même ordonnanceur sur un seul worker** (plages contiguës,
   son envoi et ses emprunts payés comme sur k), à la même taille de bloc. Efficacité =
@@ -919,7 +919,7 @@ bruit et le budget absolu de Q-ECS4 restent des seuils ; les autres constantes c
 sont celles du premier tour, gardées pour que leurs champs se comparent à lui, et marquées
 comme telles dans le résultat (`thresholds`, `first_round_rule`). Chacune est écrite une fois,
 en constante nommée de `src/stats.rs`, avec sa question en commentaire ; source : la demande
-(`ecs.md`), table « Ce que chaque mesure tranche, et la règle qui décidera », et sa tête pour
+(`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`), table « Ce que chaque mesure tranche, et la règle qui décidera », et sa tête pour
 la règle du bruit :
 
 | Constante | Valeur | Question | Ce que dit la demande |

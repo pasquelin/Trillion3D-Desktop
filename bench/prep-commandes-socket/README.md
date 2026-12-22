@@ -8,7 +8,7 @@ crate.
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; choix de `commandes.md` §3.1.1 et §12 : forme du point d'entrée (avec `prep-commandes-reveil` et `prep-commandes-compilation`), socket de domaine Unix ou TCP, relais dans un processus à part |
+| **Critères couverts** | aucun critère chiffré ; choix de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` §3.1.1 et §12 : forme du point d'entrée (avec `prep-commandes-reveil` et `prep-commandes-compilation`), socket de domaine Unix ou TCP, relais dans un processus à part |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant ; la remesure de la troisième passe : « Remesure » |
 | **Sortie** | `bench/resultats/P1/prep-commandes-socket.json` quand les trois formes sont mesurées ; une partie des formes prend un autre nom (« Format du résultat ») ; sorties brutes (log du build, un JSON et un log par lancement, toutes les séries fusionnées avec leurs échantillons, `timed-merged.json`) dans `bench/resultats/brut/prep-commandes-socket/<date>/`, ignoré par git |
@@ -36,7 +36,7 @@ règle commune, chaque forme A, B, C tient-elle le budget d'aller-retour du desi
 
 | La demande | Ce que fait le banc |
 |------------|---------------------|
-| côté hôte, les trois formes A, B, C | le serveur d'écho de `bench/prep-commandes-common/echo/` (README de la partie commune) : A bibliothèque standard, un lecteur par connexion, un écrivain réveillé par `Thread::unpark`, l'écho passant par une file ; B `mio` 1.2.5, un thread, `Poll` ; C `tokio` 1.54.1 `current_thread` ; chaque forme dans **son propre processus**, ses threads dans la classe `economy` d'`ordonnanceur.md` (`link.thread_class`), posée par `gdt-cpus` avant tout autre code |
+| côté hôte, les trois formes A, B, C | le serveur d'écho de `bench/prep-commandes-common/echo/` (README de la partie commune) : A bibliothèque standard, un lecteur par connexion, un écrivain réveillé par `Thread::unpark`, l'écho passant par une file ; B `mio` 1.2.5, un thread, `Poll` ; C `tokio` 1.54.1 `current_thread` ; chaque forme dans **son propre processus**, ses threads dans la classe `economy` d'`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (`link.thread_class`), posée par `gdt-cpus` avant tout autre code |
 | côté client, bibliothèque standard, sockets bloquantes | `Client` de la partie commune, dans le processus du programme mesuré, threads de classe par défaut |
 | socket de domaine Unix, puis TCP `127.0.0.1`, pour chaque forme | les deux, chaque forme ; TCP avec `TCP_NODELAY` des deux côtés ; les sockets de domaine Unix dans le dossier temporaire du lancement (`T3DD_PREP_COMMANDES_TMPDIR`, `$TMPDIR` par défaut, jamais dans le dépôt), retiré à la fin |
 | messages préfixés par leur longueur (4 octets) | oui, petit-boutiste |
@@ -133,7 +133,7 @@ rapide à l'une et plus lent à l'autre : `mixed` (chaque option gagne une taill
 combiner avant de choisir) ; sinon le domaine Unix reste (un écart dans le bruit le garde, et
 se remesure). La demande ne donne à (b) aucun budget absolu : les 99e centiles des deux
 transports sont publiés à côté de chaque verdict, **sans verdict**. Le design garde la socket
-de domaine Unix pour la seule sécurité, le contrôle du pair (`commandes.md` §3.9.1, un pair
+de domaine Unix pour la seule sécurité, le contrôle du pair (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.1, un pair
 d'un autre utilisateur refusé avant tout échange, ce que TCP ne permet pas), quel que soit ce
 verdict ; c'est le choix de l'architecte, pas celui de la règle, et le résultat le rappelle à
 côté (`design`).
@@ -272,7 +272,7 @@ alors que 4 Mio n'est pas mesuré).
 
 ## Remesure (troisième passe)
 
-Demandée avant la porte de `commandes.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8 ; fiche
+Demandée avant la porte de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8 ; fiche
 `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Ce qui reste à mesurer » ; question 2 du
 §13 du design) : la queue de la forme A au calme (256 octets, un client, et le saut du
 relais). Elle se lance seule sur la machine, depuis un terminal au premier plan, à la racine du
