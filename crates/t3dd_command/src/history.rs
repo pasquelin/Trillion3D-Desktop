@@ -167,6 +167,22 @@ pub trait DocumentAccess: Send + Sync {
     fn check_expectations(&self, expect: &EditExpectations) -> Result<(), CommandError>;
     /// The document, for the entries of its kind to recover its type.
     fn as_any_mut(&mut self) -> &mut dyn Any;
+    /// Follows a batch all or nothing. A document that keeps by itself what its redos need keeps it
+    /// aside while the batch edits it: the history gives back what could be redone before a batch
+    /// put back (`BatchMoment::PutBack`), and the document must be able to redo it. One whose
+    /// entries hold their own redo has nothing to do.
+    fn follow_batch(&mut self, moment: BatchMoment);
+}
+
+/// Where a batch all or nothing is, for the documents open on its track.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BatchMoment {
+    /// It opens, whatever a batch before it that panicked left.
+    Opens,
+    /// Its steps on the document are undone: what could be redone before it can be again.
+    PutBack,
+    /// It ended, or steps of it stay in the document: what could be redone before it is dropped.
+    Ends,
 }
 
 /// The revisions an `edit` call expects: the form of the conditional requests of HTTP.
@@ -251,6 +267,13 @@ impl OpenDocuments {
             .iter_mut()
             .find(|(open, _)| *open == document)
             .map(|(_, access)| access.as_mut() as &mut dyn DocumentAccess)
+    }
+
+    /// Tells every document where the batch all or nothing under way is.
+    pub(crate) fn follow_batch(&mut self, moment: BatchMoment) {
+        for (_, access) in &mut self.documents {
+            access.follow_batch(moment);
+        }
     }
 
     /// Each document of `steps` once, with the first step named for it and its revision now (0
@@ -1774,13 +1797,18 @@ impl StepSink for HistoryStore {
                     if let Some(history) = self.history(left) {
                         history.drop_kept_redoable();
                     }
+                    if let Some(access) = documents.get_mut(left) {
+                        access.follow_batch(BatchMoment::Ends);
+                    }
                 }
+                documents.follow_batch(BatchMoment::PutBack);
                 return Err(self.naming_left(error, &targets[rank..], scope.invocation));
             }
             if let Some(history) = self.history(document) {
                 history.put_redoable_back();
             }
         }
+        documents.follow_batch(BatchMoment::PutBack);
         Ok(())
     }
 

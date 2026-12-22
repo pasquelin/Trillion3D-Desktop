@@ -188,12 +188,22 @@ fn a_resume_during_a_step_reaches_every_pass_from_the_next() {
             }
             Ok(ExclusiveOutcome::Continue)
         });
+        // What the last node of each step reads of the first pass: the mark a track goes to sleep
+        // with, and whether the pass is suspended.
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&reads);
+        let reader = exclusive_node("reader", TEST_MODULE, move |ctx, _| {
+            let mark = ctx.suspensions();
+            kept.locked().push((mark, ctx.is_suspended(NodeRank(0))));
+            Ok(ExclusiveOutcome::Continue)
+        });
         let slot = install(
             &scheduler,
             vec![
                 system_node("system", &passes[0]),
                 between,
                 system_node("system", &passes[1]),
+                reader,
             ],
         );
         for pass in &passes {
@@ -204,6 +214,7 @@ fn a_resume_during_a_step_reaches_every_pass_from_the_next() {
         for pass in &passes {
             pass.panics.store(false, Ordering::Release);
         }
+        reads.locked().clear();
         waits.store(true, Ordering::Release);
         let resumer = &scheduler;
         std::thread::scope(|scope| {
@@ -218,6 +229,15 @@ fn a_resume_during_a_step_reaches_every_pass_from_the_next() {
             });
             play(&mut me, slot, 1);
         });
+        // The step the resume crossed leaves its track told of it: what it read is not of now.
+        let read = core::mem::take(&mut *reads.locked());
+        let crossed = read[0];
+        let last = read[read.len() - 1];
+        let moved = |mark: Option<SuspensionMark>| {
+            mark.is_some_and(|mark| scheduler.suspensions_moved(mark))
+        };
+        assert!(crossed.1 && moved(crossed.0), "{read:?}");
+        assert!(!last.1 && !moved(last.0), "{read:?}");
         let from_the_next = (steps(1) - 1) * u64::from(BLOCKS);
         assert_eq!(
             passes.each_ref().map(System::ran),

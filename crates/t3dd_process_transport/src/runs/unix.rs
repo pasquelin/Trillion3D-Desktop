@@ -190,6 +190,8 @@ struct Born {
     alone: Arc<Alone>,
     /// The thread of every end.
     thread: JoinHandle<()>,
+    /// Why the system reaps the leaders itself, when it may.
+    reaped_by_the_system: Option<&'static str>,
 }
 
 /// The threads of a launch: the leaders to wait for, and the threads asleep.
@@ -380,13 +382,25 @@ impl Backend {
         }
     }
 
-    /// Joins the thread of every end (`join_unless_own`), which stops and reaps every tree, takes
-    /// back what it put on `SIGCHLD`, and joins the threads of a launch.
-    pub(crate) fn close(&self, _shared: &Shared) {
-        let born = self.born.locked().take();
-        if let Some(born) = born {
-            born.signals.nudge();
-            super::join_unless_own(born.thread);
+    /// Joins the thread of every end, which stops and reaps every tree, takes back what it put on
+    /// `SIGCHLD`, and joins the threads of a launch. On that thread itself (`is_own`), stops and reaps
+    /// every tree here: no program outlives the destruction, the rest comes once the wake returns.
+    pub(crate) fn close(&self, shared: &Shared) {
+        let Some(born) = self.born.locked().take() else {
+            return;
+        };
+        born.signals.nudge();
+        if super::is_own(&born.thread) {
+            close_alone_begin(&born.alone);
+            close_every_run(
+                &mut shared.table.locked(),
+                &born.signals,
+                born.reaped_by_the_system,
+            );
+        } else {
+            // A thread that fell has stopped nothing: the trees are stopped by the destruction of
+            // the table, with the last handle of what it shares.
+            let _joined = born.thread.join();
         }
     }
 }
@@ -465,6 +479,7 @@ fn bear(shared: &Arc<Shared>) -> io::Result<Born> {
         signals,
         alone,
         thread,
+        reaped_by_the_system,
     })
 }
 

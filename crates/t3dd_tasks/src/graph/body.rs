@@ -705,6 +705,21 @@ impl GraphBody {
         self.state.get(at).is_some_and(|state| state.is_suspended()) && !self.resumes.is_asked(at)
     }
 
+    /// Whether node `node` is suspended after a panic in a step that obeys the resumes up to
+    /// `obeyed` (`RunState::resumes`).
+    pub(crate) fn is_suspended_in(&self, node: u32, obeyed: &AtomicU64) -> bool {
+        let at = node as usize;
+        self.state.get(at).is_some_and(|state| state.is_suspended())
+            && !self.resumes.reached(at, obeyed.load(Ordering::Relaxed))
+    }
+
+    /// How many resumes were asked past those a step obeys, up to `obeyed`.
+    pub(crate) fn resumes_past(&self, obeyed: &AtomicU64) -> u64 {
+        self.resumes
+            .published()
+            .saturating_sub(obeyed.load(Ordering::Relaxed))
+    }
+
     /// Whether anything holds node `node`, of state `state`, in a step that obeys the resumes up
     /// to `obeyed` (`RunState::resumes`): suspended, switched off, or both. The first step that
     /// obeys its resume clears its suspension. One load while nothing holds it: `obeyed` is read

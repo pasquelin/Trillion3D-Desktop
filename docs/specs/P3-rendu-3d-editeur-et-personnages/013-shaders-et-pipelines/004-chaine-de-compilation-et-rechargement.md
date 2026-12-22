@@ -38,7 +38,8 @@ programme quelconque avec ses arguments, dans un dossier, ses deux sorties dans 
 lancement en vol, né à la demande et gardé endormi ensuite ; échéance, annulation, arrêt de l'arbre et
 récolte comme pour un appel ; la fin remise par `ServiceWaker`, lue par `take_ended`. Un réveil peut
 lâcher la dernière référence de `ToolRuns` : la destruction, jouée alors sur le fil des fins, ne
-l'attend pas ; ce fil arrête et récolte les lancements en vol, puis finit seul (issue 122, essai
+l'attend pas, et ce fil finit seul après le réveil. Sous Unix, la destruction arrête et récolte d'abord elle-même
+les lancements en vol ; sous Windows, elle demande leur arrêt et ce fil attend leur fin (issue 122, essai
 `a_wake_may_let_go_of_the_last_handle`). Rien n'est
 retiré de l'amendement 74. Le nombre de lancements vivants est borné par `shader_build.max_processes`
 (défaut au §9). C'est aussi la réponse de DEC-083 : aucune bibliothèque C++ liée, aucun `unsafe` chez

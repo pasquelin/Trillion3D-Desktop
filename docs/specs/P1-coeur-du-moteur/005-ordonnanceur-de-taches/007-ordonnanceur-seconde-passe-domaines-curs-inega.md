@@ -231,7 +231,8 @@ jeu livré, un système fautif ne doit pas arrêter le jeu :
   Un système en plusieurs passages se reprend entier (issue #124). Un appel vise tous ses passages
   suspendus du graphe, et `task.system_resumed` part une fois par graphe. La reprise porte un numéro,
   publié d'un coup. Chaque pas lit ce numéro à son début et ne suit que les reprises d'avant lui. Un
-  pas en cours ne relance donc aucun passage, et tous repartent au pas suivant
+  pas en cours ne relance donc aucun passage, et tous repartent au pas suivant. Ce que ce pas lit des
+  suspensions est aussi d'avant la reprise : une piste qui s'endort après lui voit la reprise et se réveille
   (`a_resume_during_a_step_reaches_every_pass_from_the_next`, `graph_resume_reaches_every_pass_at_once`).
   Le chemin de la panique peut allouer (le message en alloue déjà) : il
   n'est pas le chemin chaud ;

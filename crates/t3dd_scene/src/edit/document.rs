@@ -10,7 +10,8 @@ use std::sync::Arc;
 use t3dd_base::{FieldPath, IdSource, StableId};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::{
-    ChangeKey, CommandError, DocumentAccess, EditExpectations, GestureId, Revision, UndoEntry,
+    BatchMoment, ChangeKey, CommandError, DocumentAccess, EditExpectations, GestureId, Revision,
+    UndoEntry,
 };
 use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes};
 use t3dd_reflect::{Reflect, ReflectError};
@@ -65,6 +66,18 @@ enum After {
 struct Redo {
     step: u64,
     after: After,
+}
+
+/// What could be redone before the batch all or nothing under way, which its rollback gives back.
+#[derive(Default)]
+enum BeforeBatch {
+    /// No batch all or nothing is under way.
+    #[default]
+    None,
+    /// The batch changed nothing in the document yet: the redo stack is the one of before it.
+    Untouched,
+    /// The redo stack of before the first edit of the batch.
+    Kept(Vec<Redo>),
 }
 
 /// The gesture whose step the next edit may join.
@@ -125,6 +138,8 @@ pub struct EditedDocument {
     types: Arc<FrozenTypes>,
     work: Work,
     redo: Vec<Redo>,
+    /// The redo stack a batch all or nothing under way set aside.
+    before_batch: BeforeBatch,
     /// The redo entries the stack reserves room for when it first grows, and grows by.
     redo_block: usize,
     next_step: u64,
@@ -172,6 +187,7 @@ impl EditedDocument {
             types,
             work: Work::default(),
             redo: Vec::new(),
+            before_batch: BeforeBatch::None,
             redo_block: redo_block_of(settings),
             next_step: 1,
             gesture: None,
@@ -332,7 +348,7 @@ impl EditedDocument {
                         Err(EditError::HalfDone) => {
                             // As a change kept: the document as far as it got, marked.
                             self.mark_half_done(edit);
-                            self.drop_redo();
+                            self.lose_redo();
                             return Err(EditError::HalfDone);
                         }
                         Err(error) => return Err(error),
@@ -372,7 +388,7 @@ impl EditedDocument {
                 self.mark_half_done(edit);
                 // The document is as far as it got: what could be redone no longer applies,
                 // and the world follows what was marked.
-                self.drop_redo();
+                self.lose_redo();
                 return Err(EditError::HalfDone);
             }
             Err(error) => return Err(error),
@@ -383,7 +399,8 @@ impl EditedDocument {
         for before in parts.as_slice() {
             self.mark_before(before, false);
         }
-        // A new step drops what could be redone: the history drops those steps too.
+        // A new step drops what could be redone: the history drops those steps too, in a batch
+        // all or nothing at its end only.
         self.drop_redo();
         // Only the keys of a change a gesture joins go on without a step, each with the kind
         // of its change: a move then a rename of the same object share a key, and the rename
@@ -1658,14 +1675,33 @@ impl EditedDocument {
         Ok(())
     }
 
-    /// Empties the redo stack, a new change dropping what could be redone: the buffers of a
-    /// subtree its entries held go back to the reserve, the room of the stack is kept.
+    /// Empties the redo stack, a new change dropping what could be redone; the first change of a
+    /// batch all or nothing sets it aside instead.
     fn drop_redo(&mut self) {
-        let mut redo = core::mem::take(&mut self.redo);
+        let redo = core::mem::take(&mut self.redo);
+        if let BeforeBatch::Untouched = self.before_batch {
+            self.before_batch = BeforeBatch::Kept(redo);
+        } else {
+            self.redo = self.emptied(redo);
+        }
+    }
+
+    /// Empties the redo stack, and the one a batch set aside: the document is no longer where
+    /// their steps can be redone, whatever is undone.
+    fn lose_redo(&mut self) {
+        self.drop_redo();
+        if let BeforeBatch::Kept(kept) = core::mem::take(&mut self.before_batch) {
+            self.before_batch = BeforeBatch::Kept(self.emptied(kept));
+        }
+    }
+
+    /// `redo` emptied: the buffers of a subtree its entries held go back to the reserve, the room
+    /// of the stack is kept.
+    fn emptied(&mut self, mut redo: Vec<Redo>) -> Vec<Redo> {
         for entry in redo.drain(..) {
             self.spend(entry.after);
         }
-        self.redo = redo;
+        redo
     }
 
     /// Gives the buffers of `after`, spent, back to the pool.
@@ -1751,6 +1787,22 @@ impl DocumentAccess for EditedDocument {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+
+    fn follow_batch(&mut self, moment: BatchMoment) {
+        let next = match moment {
+            BatchMoment::Opens => BeforeBatch::Untouched,
+            BatchMoment::PutBack | BatchMoment::Ends => BeforeBatch::None,
+        };
+        let BeforeBatch::Kept(kept) = core::mem::replace(&mut self.before_batch, next) else {
+            return;
+        };
+        // The stack that goes: that of the steps the batch undid, or the one set aside.
+        let gone = match moment {
+            BatchMoment::PutBack => core::mem::replace(&mut self.redo, kept),
+            BatchMoment::Opens | BatchMoment::Ends => kept,
+        };
+        self.emptied(gone);
     }
 }
 

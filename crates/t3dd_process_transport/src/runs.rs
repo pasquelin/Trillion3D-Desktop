@@ -216,8 +216,9 @@ impl std::error::Error for ToolRunRefused {}
 
 /// The one-shot launches of a program: each returns at once, its end handed by `take_ended`.
 /// Its destruction stops the whole tree of each launch alive, reaps it, takes back what it put
-/// on `SIGCHLD` and joins its threads. Let go by a wake, on the thread that wakes, it returns first
-/// and that thread does the same, then ends.
+/// on `SIGCHLD` and joins its threads. Let go by a wake, on the thread that wakes, it cannot join
+/// that thread, which ends once the wake returns; under Unix, every tree is stopped and reaped before
+/// it returns all the same; under Windows, each is asked to stop, and its end awaited by that thread.
 pub struct ToolRuns {
     /// What the callers and the threads share.
     pub(crate) shared: Arc<Shared>,
@@ -491,16 +492,11 @@ impl Drop for ToolRuns {
     }
 }
 
-/// Waits for the end of `thread`, the one of every end, told to end just before; not when it is
-/// the thread that asks. A wake may hold the last handle of a `ToolRuns`: its destruction then
-/// runs on that thread, which cannot wait for itself. It stops and reaps the launches in flight
-/// once the wake returns, then ends by itself.
-fn join_unless_own(thread: JoinHandle<()>) {
-    if thread.thread().id() != thread::current().id() {
-        // A thread that fell has stopped nothing: the trees are stopped by the destruction of the
-        // table, with the last handle of what it shares.
-        let _joined = thread.join();
-    }
+/// Whether `thread`, the one of every end, is the thread that asks: a wake may hold the last handle
+/// of a `ToolRuns`, whose destruction then runs on that thread, which cannot wait for itself. It
+/// ends by itself once the wake returns.
+fn is_own(thread: &JoinHandle<()>) -> bool {
+    thread.thread().id() == thread::current().id()
 }
 
 /// The output files a launch made, removed when it is refused after they were made.

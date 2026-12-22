@@ -61,6 +61,17 @@ pub struct SuspensionMark {
     changes: u64,
 }
 
+impl SuspensionMark {
+    /// The mark a step that obeys none of the last `resumes` resumes knows: not that of now, so
+    /// that who kept it finds them (`Scheduler::suspensions_moved`).
+    pub(crate) fn before(self, resumes: u64) -> Self {
+        Self {
+            changes: self.changes.wrapping_sub(resumes),
+            ..self
+        }
+    }
+}
+
 /// A port of end, registered once.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PortId(pub(crate) u16);

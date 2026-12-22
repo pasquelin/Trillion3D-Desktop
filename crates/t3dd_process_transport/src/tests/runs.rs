@@ -355,8 +355,11 @@ struct LastHandle {
     held: mpsc::Sender<()>,
     /// Told once the test let go of its own.
     alone: Mutex<mpsc::Receiver<()>>,
-    /// Told whether the destruction returned without a panic.
-    closed: mpsc::Sender<bool>,
+    /// Told whether the destruction returned without a panic, and whether the program in flight
+    /// still lived then.
+    closed: mpsc::Sender<(bool, bool)>,
+    /// The lock the program in flight holds while it lives.
+    lock: std::path::PathBuf,
 }
 
 impl ServiceWaker for LastHandle {
@@ -368,7 +371,7 @@ impl ServiceWaker for LastHandle {
         let _told = self.held.send(());
         let _alone = self.alone.locked().recv_timeout(TEST_WAIT_LIMIT);
         let dropped = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| drop(runs)));
-        let _told = self.closed.send(dropped.is_ok());
+        let _told = self.closed.send((dropped.is_ok(), holds(&self.lock)));
     }
 }
 
@@ -388,6 +391,7 @@ fn a_wake_may_let_go_of_the_last_handle() -> Outcome {
             held,
             alone: Mutex::new(alone),
             closed,
+            lock: trial.dir.0.join("child.lock"),
         }),
     ));
     let _first = made.set(Arc::downgrade(&runs));
@@ -397,10 +401,13 @@ fn a_wake_may_let_go_of_the_last_handle() -> Outcome {
     is_held.recv_timeout(TEST_WAIT_LIMIT)?;
     drop(runs);
     let_go.send(())?;
+    let (returned, lived) = is_closed.recv_timeout(TEST_WAIT_LIMIT)?;
     assert!(
-        is_closed.recv_timeout(TEST_WAIT_LIMIT)?,
+        returned,
         "the destruction on the thread of every end panicked"
     );
+    // Under Windows, the program is asked to stop, and ends once the wake returned.
+    assert!(!cfg!(unix) || !lived, "a program outlives the destruction");
     trial.dir.ended("child")
 }
 
