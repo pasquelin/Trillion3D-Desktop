@@ -334,7 +334,7 @@ pub struct PassRecorder<'d> {
     header: PassHeader<'static>,
     kind: PassKind,
     writes_readback: bool,
-    /// Whether a mark of timing was recorded.
+    /// Whether a range of timing was begun.
     timed: bool,
     names_upload_ring: bool,
     /// The sorts its commands serve, and the sorts of the cuts no command of their sort follows
@@ -1294,7 +1294,7 @@ pub(crate) struct TapeShape {
     pub(crate) kind: PassKind,
     /// Whether it writes a case of a ring of reading back.
     pub(crate) writes_readback: bool,
-    /// Whether it records a mark of timing.
+    /// Whether it begins a range of timing.
     pub(crate) timed: bool,
     /// Whether it names the buffer of the upload ring.
     pub(crate) names_upload_ring: bool,

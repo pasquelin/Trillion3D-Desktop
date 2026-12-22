@@ -74,6 +74,9 @@ Under Metal 4, the card writes its clock between two encoders, never inside one.
 holds the first draw of a render pass therefore measures the whole pass. A range that ends before
 that draw, or opens after a draw, is empty.
 
+A cut can split a render pass into several encoders. A range that ends before the cut then measures
+only the part of the pass before it.
+
 A timestamp the realization cannot keep is lost with the rest of its submission, and counted:
 a lost end never closes an outer range.
 

@@ -28,6 +28,8 @@ lecture sous Metal :
   de portée. Les autres marques s'écrivent à la fin de son encodeur. Une portée qui contient
   le premier dessin mesure donc la passe de rendu entière. Une portée fermée avant lui, ou ouverte
   après un dessin, est vide.
+  Une coupure peut partager la passe en plusieurs encodeurs. Une portée fermée avant la coupure mesure
+  alors seulement la partie de la passe qui la précède.
 - **Les places.** Le tas a `gpu.readback.slots` × images en vol places par file native, réservées à
   l'ouverture. Un lot jeté rend ses places.
 - **La lecture.** Le processeur lit les places au point de service, une fois la valeur de l'envoi
