@@ -1619,6 +1619,12 @@ const SET_WITHOUT_VERSION_WAITS_MOST: u64 = 5;
 /// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 34): the same for a key changed in play, a version sent.
 const SET_WITH_VERSION_WAITS_MOST: u64 = 6;
 
+/// Fixed (test, `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md`
+/// A31.1): the waits up to the hour of a step, on top of the bound, of a call that sends a
+/// version. The version wakes the main track for the last step due; when it played that step
+/// already, as when the call is applied within one step, it waits for the hour of the next.
+const NEXT_STEP_WAITS_MOST: u64 = 1;
+
 /// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (c)): `module.disable` of a module that forms no
 /// graph: W1 the sleep at rest ended by the call, W2 the sleep during the lot of steps that takes
 /// it, W3 the sleep during the lot of service that stops the module.
@@ -1703,6 +1709,11 @@ fn ran_counts(registry: &Registry) -> Result<(u64, u64), String> {
     ))
 }
 
+/// The waits of the conductor of `registry` that ended at their deadline.
+fn deadlines_reached(registry: &Registry) -> Result<u64, String> {
+    Ok(ran_look(registry)?.conductor.cycle.tally.wakes_at_deadline)
+}
+
 /// What `look` says once the loop ran a cycle (`ran_loop_look`).
 fn ran_look(registry: &Registry) -> Result<LoopLook, String> {
     ran_loop_look(registry, &mut interface_person())
@@ -1773,14 +1784,16 @@ impl Effect {
 }
 
 /// Calls `name` with `args` and waits for its final answer, done, and its effect: the waits of
-/// the conductor from its rest before to the first rest after both, and those of the rest of
-/// `IDLE_REST` that follows; when `quiet`, nothing written to the journal during either.
+/// the conductor from its rest before to the first rest after both, those of them that ended at
+/// their deadline, and those of the rest of `IDLE_REST` that follows; when `quiet`, nothing
+/// written to the journal during either.
 fn waits_of_a_call(
     registry: &Registry,
     (name, args, effect): (&str, &str, Effect),
     quiet: bool,
-) -> Result<(u64, u64), String> {
+) -> Result<(u64, u64, u64), String> {
     let before = at_rest(registry)?;
+    let deadlines_before = deadlines_reached(registry)?;
     let opened = journal_mark();
     let invocation = asked(registry, name, args)?;
     let mut patience = Patience::new();
@@ -1805,6 +1818,7 @@ fn waits_of_a_call(
         std::thread::sleep(DRIVER_LOOK);
     }
     let after = at_rest(registry)?;
+    let at_deadline = deadlines_reached(registry)? - deadlines_before;
     if quiet {
         nothing_written(opened, name)?;
     }
@@ -1814,12 +1828,12 @@ fn waits_of_a_call(
     if quiet {
         nothing_written(rest_opened, "the rest")?;
     }
-    Ok((after - before, rested - after))
+    Ok((after - before, at_deadline, rested - after))
 }
 
-/// What a run of counted calls measured: each call with its waits and those of its rest, and
-/// the lots of service that did nothing.
-type CallCosts = (Vec<(&'static str, u64, u64)>, u64);
+/// What a run of counted calls measured: each call with its waits, those of them that ended at
+/// their deadline and those of its rest, and the lots of service that did nothing.
+type CallCosts = (Vec<(&'static str, u64, u64, u64)>, u64);
 
 /// Plays `calls` on the engine `engine`, whose commands are `lent`, each waited for to its final
 /// answer and its effect and followed by a rest: each with its waits and those of its rest, and
@@ -1833,21 +1847,23 @@ fn run_counted(
     driven(engine, lent, move |lent| {
         let mut counted = Vec::new();
         for call in calls {
-            let (waits, rest) = waits_of_a_call(lent, call, quiet)?;
-            counted.push((call.0, waits, rest));
+            let (waits, at_deadline, rest) = waits_of_a_call(lent, call, quiet)?;
+            counted.push((call.0, waits, at_deadline, rest));
         }
         let (_, idle) = ran_counts(lent)?;
         Ok((counted, idle))
     })
 }
 
-/// Asserts each call within its bound, each rest within `REST_WAITS_MOST`, and no lot of service
+/// Asserts each call within its bound, a pair: its waits at most, and how many waits ended at
+/// their deadline it may have on top; each rest within `REST_WAITS_MOST`; and no lot of service
 /// for nothing.
-fn within_bounds(costs: &CallCosts, bounds: &[u64]) {
-    for ((name, waits, rest), most) in costs.0.iter().zip(bounds) {
+fn within_bounds(costs: &CallCosts, bounds: &[(u64, u64)]) {
+    for ((name, waits, at_deadline, rest), (most, deadlines_most)) in costs.0.iter().zip(bounds) {
         assert!(
-            waits <= most,
-            "{name}: {waits} waits, at most {most}: {costs:?}"
+            waits - at_deadline.min(deadlines_most) <= *most,
+            "{name}: {waits} waits, {at_deadline} of them to their deadline, at most {most} and \
+             {deadlines_most} to a deadline: {costs:?}"
         );
         assert!(
             *rest <= REST_WAITS_MOST,
@@ -1900,10 +1916,10 @@ fn a_waiting_call_costs_no_idle_lot() {
     within_bounds(
         &costs,
         &[
-            SET_WITHOUT_VERSION_WAITS_MOST,
-            SET_WITH_VERSION_WAITS_MOST,
-            DISABLE_WITHOUT_GRAPHS_WAITS_MOST,
-            ENABLE_WITHOUT_GRAPHS_WAITS_MOST,
+            (SET_WITHOUT_VERSION_WAITS_MOST, 0),
+            (SET_WITH_VERSION_WAITS_MOST, NEXT_STEP_WAITS_MOST),
+            (DISABLE_WITHOUT_GRAPHS_WAITS_MOST, 0),
+            (ENABLE_WITHOUT_GRAPHS_WAITS_MOST, 0),
         ],
     );
 }
@@ -2327,8 +2343,8 @@ fn a_switch_with_graphs_costs_its_named_waits() {
     within_bounds(
         &costs,
         &[
-            DISABLE_WITH_GRAPHS_WAITS_MOST,
-            ENABLE_WITH_GRAPHS_WAITS_MOST,
+            (DISABLE_WITH_GRAPHS_WAITS_MOST, 0),
+            (ENABLE_WITH_GRAPHS_WAITS_MOST, 0),
         ],
     );
 }
