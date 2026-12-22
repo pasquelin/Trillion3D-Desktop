@@ -94,8 +94,9 @@ pub fn input_by_hand(device: &GpuDevice, extent: [u32; t3dd_gpu::EXTENT_AXES]) -
 }
 
 /// The image of the contribution `set` on `device`, at `extent`, one in flight, and how each of its
-/// images ends: compiled and bound on the calling thread. `objects` gives the object of the card of each resource, in the order `set`
-/// declares them ([`CURRENT`] for an import read at each image); none is a transient of the graph.
+/// images ends: compiled and bound on the calling thread. `objects` gives the object of the
+/// card of each resource, in the order `set` declares them ([`CURRENT`] for an import read at each
+/// image); none is a transient of the graph.
 ///
 /// # Panics
 ///

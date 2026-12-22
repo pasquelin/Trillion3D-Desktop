@@ -23,6 +23,8 @@ pub(crate) mod shaders;
 pub(crate) mod state;
 
 #[cfg(test)]
+mod module_tests;
+#[cfg(test)]
 mod reference;
 // The sealed tests run on the host of the tests alone, a Mac: the realization of Metal opens a device
 // there.

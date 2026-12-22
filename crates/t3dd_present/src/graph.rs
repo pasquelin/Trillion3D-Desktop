@@ -315,11 +315,14 @@ impl NoticeTask {
         }
         #[cfg(test)]
         shared.notice_panic_for_tests();
-        let content = self.slot.filter(|slot| self.image.holds_content(*slot));
-        shared.note_content(content.is_some());
+        let shown = self
+            .slot
+            .filter(|slot| self.image.holds_content(*slot))
+            .and_then(|slot| self.image.texture_read(slot));
+        shared.note_content(shown.is_some());
         let notice = ImageSubmitted {
             image: FrameIndex(shared.image.load(Ordering::Relaxed)),
-            shown: content.and_then(|slot| self.image.texture_read(slot)),
+            shown,
         };
         if shared.push_notice(notice) {
             shared.wake();

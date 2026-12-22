@@ -938,6 +938,7 @@ fn a_form_on_trial_asks_a_bounded_number_of_images() {
                 gpu_ns: None,
                 settings_applied: 0,
                 failed: false,
+                consumer_fault: false,
             },
             &copies,
         );
