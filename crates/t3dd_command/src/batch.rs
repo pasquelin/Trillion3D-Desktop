@@ -632,7 +632,11 @@ fn run_step(
             args.as_ref(),
             result.as_mut(),
             &mut ObserveCtx {
-                site,
+                // A read answers in a batch what it answers alone, the histories included.
+                site: CallSite {
+                    steps: Some(&mut *ctx.steps),
+                    ..site
+                },
                 world: Some(&*ctx.world),
             },
         ),
