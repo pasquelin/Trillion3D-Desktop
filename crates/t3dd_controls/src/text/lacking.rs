@@ -1,6 +1,6 @@
-//! The letters no font of the system has: a box stands in the place of each, and the text says it,
-//! once for each writing, the first time a line that holds one is laid out, so that the person
-//! knows which font to install. A system lacks a whole writing far more often than one letter of
+//! The letters none of the fonts asked has (that of the text and those the system names in its
+//! place): a box stands in the place of each, and the text says it, once for each writing, the
+//! first time a line that holds one is laid out, so that the person knows which font to install. A system lacks a whole writing far more often than one letter of
 //! it: a Linux with no font added draws the Latin, Greek and Cyrillic letters, and none of the
 //! Japanese ones.
 
@@ -15,12 +15,12 @@ struct Writing {
     letters: &'static [(u32, u32)],
 }
 
-/// Fixed (standard): the writings of the languages of the interface, by the blocks of Unicode that
-/// hold their letters.
-const WRITINGS: [Writing; 7] = [
+/// Fixed (standard): the writings of the languages of the interface, then others a name given by
+/// the person often holds, by the blocks of Unicode that hold their letters.
+const WRITINGS: [Writing; 12] = [
     Writing {
         name: "the Latin letters",
-        letters: &[(0x0021, 0x024F), (0x1E00, 0x1EFF)],
+        letters: &[(0x0021, 0x02FF), (0x1E00, 0x1EFF)],
     },
     Writing {
         name: "the Cyrillic letters",
@@ -28,7 +28,13 @@ const WRITINGS: [Writing; 7] = [
     },
     Writing {
         name: "the Arabic letters",
-        letters: &[(0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF)],
+        letters: &[
+            (0x0600, 0x06FF),
+            (0x0750, 0x077F),
+            (0x08A0, 0x08FF),
+            (0xFB50, 0xFDFF),
+            (0xFE70, 0xFEFC),
+        ],
     },
     Writing {
         name: "the Devanagari letters of Hindi",
@@ -43,12 +49,40 @@ const WRITINGS: [Writing; 7] = [
         letters: &[(0x1100, 0x11FF), (0x3130, 0x318F), (0xAC00, 0xD7AF)],
     },
     Writing {
-        name: "the ideographs of Chinese and Japanese",
-        letters: &[(0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0x2_0000, 0x3_FFFF)],
+        name: "the ideographs and the punctuation of Chinese and Japanese",
+        letters: &[
+            (0x3000, 0x303F),
+            (0x3200, 0x33FF),
+            (0x3400, 0x4DBF),
+            (0x4E00, 0x9FFF),
+            (0xF900, 0xFAFF),
+            (0xFF00, 0xFFEF),
+            (0x2_0000, 0x3_FFFF),
+        ],
+    },
+    Writing {
+        name: "the Greek letters",
+        letters: &[(0x0370, 0x03FF), (0x1F00, 0x1FFF)],
+    },
+    Writing {
+        name: "the Hebrew letters",
+        letters: &[(0x0590, 0x05FF), (0xFB1D, 0xFB4F)],
+    },
+    Writing {
+        name: "the Thai letters",
+        letters: &[(0x0E00, 0x0E7F)],
+    },
+    Writing {
+        name: "the accents and the marks",
+        letters: &[(0x0300, 0x036F)],
+    },
+    Writing {
+        name: "the signs and the emoji",
+        letters: &[(0x2000, 0x2BFF), (0x1_F000, 0x1_FAFF)],
     },
 ];
 
-/// The name of what belongs to none of [`WRITINGS`]: another writing, a sign, an emoji.
+/// The name of what belongs to none of [`WRITINGS`].
 const OTHER: &str = "another writing or a sign";
 
 /// The writings already said, one place each in [`WRITINGS`], the last for all the others. Its
@@ -59,7 +93,8 @@ pub(super) struct Lacking {
 }
 
 impl Lacking {
-    /// Says on the error output that no font has `character`, unless its writing was said already.
+    /// Says on the error output that none of the fonts asked has `character`, unless its writing
+    /// was said already.
     pub(super) fn say(&self, character: char) {
         // Relaxed: the place holds no other data to order.
         if !self.said[writing_of(character)].swap(true, Ordering::Relaxed) {
@@ -88,16 +123,16 @@ fn writing_of(character: char) -> usize {
         .unwrap_or(WRITINGS.len())
 }
 
-/// What the person reads when no font has `character`: what is lacking, what is drawn in its
-/// place, what to do.
+/// What the person reads when none of the fonts asked has `character`: what is lacking, what is drawn
+/// in its place, what to do.
 pub(super) fn message(character: char) -> String {
     let name = WRITINGS
         .get(writing_of(character))
         .map_or(OTHER, |writing| writing.name);
     format!(
-        "no font of the system has the letter U+{:04X} ({name}): a box is drawn in its place, and in \
-         that of any other letter lacking; install a font that has these letters, then open the \
-         program again",
+        "none of the fonts asked has the letter U+{:04X} ({name}): a box is drawn in its place, \
+         and in that of any other letter lacking; install a font that has these letters, then open \
+         the program again",
         u32::from(character)
     )
 }

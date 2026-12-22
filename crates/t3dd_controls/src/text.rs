@@ -20,8 +20,8 @@
 //!   quarter of a pixel, in another: past the first image, a text already seen is measured and
 //!   drawn with no allocation. The signs of the interface are laid out when a density is
 //!   prepared.
-//! - A letter no font of the system has is drawn as a box; the text says once, for each writing, that
-//!   a font is lacking (the module `lacking`).
+//! - A letter none of the fonts asked has is drawn as a box; the text says once, for each writing,
+//!   that a font is lacking (the module `lacking`).
 //! - A line is placed by its top (`draw`, `centred`); [`Text::ascent`] gives its baseline.
 //! - The digits of a readout that changes have one width (the feature `tnum` of the font); the
 //!   title of a section is drawn in capitals, spaced by the style; a text too wide is cut between
@@ -560,7 +560,7 @@ struct Smooth {
     sans: String,
     /// The family of the monospace read, if any.
     mono: Option<String>,
-    /// The writings no font has, said already, by this text or another of the same fonts.
+    /// The writings none of the fonts asked has, said already, by this text or another of the same fonts.
     lacking: Lacking,
     /// The lines laid out.
     layouts: Layouts,
@@ -1568,14 +1568,51 @@ impl Smooth {
 /// Fixed (format): the glyph every font keeps for a letter it does not have, drawn as a box.
 const GLYPH_OF_NONE: u32 = 0;
 
-/// The first character of each cluster of `layout`, laid out from `shown`, that no font has.
+/// The character lacking in each cluster of `layout`, laid out from `shown`, drawn as a box.
 fn letters_lacking(layout: &Layout<()>, shown: &str) -> impl Iterator<Item = char> {
     layout
         .lines()
         .flat_map(|line| line.runs())
         .flat_map(|run| run.clusters())
         .filter(|cluster| cluster.glyphs().any(|glyph| glyph.id == GLYPH_OF_NONE))
-        .filter_map(|cluster| shown.get(cluster.text_range())?.chars().next())
+        .filter_map(|cluster| {
+            let run = cluster.run();
+            let font = run.font();
+            letter_lacking(
+                shown.get(cluster.text_range())?,
+                (font.data.data(), font.index),
+            )
+        })
+}
+
+/// The first character of `cluster` the font `index` of the file `data` lacks, those that draw
+/// nothing apart: a letter may be there and its mark lack. The first of all when none is found.
+fn letter_lacking(cluster: &str, (data, index): (&[u8], u32)) -> Option<char> {
+    use skrifa::MetadataProvider as _;
+    let first = cluster.chars().next()?;
+    if cluster.len() == first.len_utf8() {
+        return Some(first);
+    }
+    let Ok(face) = skrifa::FontRef::from_index(data, index) else {
+        return Some(first);
+    };
+    let letters = face.charmap();
+    cluster
+        .chars()
+        .find(|character| !draws_nothing(*character) && letters.map(*character).is_none())
+        .or(Some(first))
+}
+
+/// Whether `character` only tells how its neighbours are drawn (joiners, marks of direction,
+/// selectors of variant): a font may lack it, and no box is drawn for it.
+fn draws_nothing(character: char) -> bool {
+    matches!(
+        character,
+        '\u{200B}'..='\u{200F}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
 }
 
 /// The bounds of the cache of the glyphs in `values`: what makes it again when they change.

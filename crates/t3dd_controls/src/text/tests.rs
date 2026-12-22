@@ -85,7 +85,7 @@ fn letters_of(texts: &[&str], latin: bool) -> String {
         .collect()
 }
 
-/// Whether the text said that no font has `character`.
+/// Whether the text said that none of its fonts has the writing of `character`.
 fn has_said(text: &Text, character: char) -> bool {
     text.smooth
         .as_ref()
@@ -106,6 +106,12 @@ fn drawn_or_said(text: &Text, line: &str) {
             has_said(text, letter)
         );
     }
+    let (glyphs, _) = glyphs_of(text, Style::Row, line);
+    assert!(
+        !glyphs.contains(&GLYPH_OF_NONE)
+            || (!cfg!(target_os = "macos") && line.chars().any(|letter| has_said(text, letter))),
+        "{line}: a box in the whole line: {glyphs:?}"
+    );
 }
 
 /// The leftmost and rightmost columns of `canvas` that hold a pixel other than `background`.
@@ -269,23 +275,29 @@ fn the_width_is_what_is_drawn_and_grows_with_the_text() {
 #[test]
 fn the_digits_of_a_readout_share_one_advance() {
     let letters = letters_of(&[], true);
-    let text = given_text(
+    let given = given_text(
         &[("Given Sans", &letters), (MONO_FALLBACKS[0], &letters)],
         2.0,
     );
-    assert!(text.has_mono());
-    for style in [Style::Value, Style::Readout, Style::Mini, Style::Figures] {
-        let widths: Vec<i64> = ('0'..='9')
-            .map(|digit| text.width(style, digit.encode_utf8(&mut [0; char::MAX_LEN_UTF8])))
-            .collect();
-        assert!(
-            widths.iter().all(|width| *width == widths[0]),
-            "{style:?}: {widths:?}"
-        );
-        assert_eq!(text.width(style, "1111"), text.width(style, "8888"));
+    // The fonts of macOS are known: its own monospace is found, and its digits do the same.
+    let own = cfg!(target_os = "macos")
+        .then(|| system_text(2.0))
+        .flatten();
+    for text in std::iter::once(&given).chain(&own) {
+        assert!(text.has_mono());
+        for style in [Style::Value, Style::Readout, Style::Mini, Style::Figures] {
+            let widths: Vec<i64> = ('0'..='9')
+                .map(|digit| text.width(style, digit.encode_utf8(&mut [0; char::MAX_LEN_UTF8])))
+                .collect();
+            assert!(
+                widths.iter().all(|width| *width == widths[0]),
+                "{style:?}: {widths:?}"
+            );
+            assert_eq!(text.width(style, "1111"), text.width(style, "8888"));
+        }
+        // Elsewhere, the digits of the sans-serif keep their own widths.
+        assert!(text.width(Style::Row, "1111") < text.width(Style::Row, "8888"));
     }
-    // Elsewhere, the digits of the sans-serif keep their own widths.
-    assert!(text.width(Style::Row, "1111") < text.width(Style::Row, "8888"));
 }
 
 #[test]
@@ -929,7 +941,11 @@ fn a_writing_no_font_has_is_said_once_and_the_others_are_drawn() {
         ('द', "Devanagari"),
         ('ا', "Arabic"),
         ('С', "Cyrillic"),
-        ('\u{1F600}', "another writing"),
+        ('\u{3B1}', "Greek"),
+        ('\u{5D0}', "Hebrew"),
+        ('\u{E01}', "Thai"),
+        ('\u{1F600}', "emoji"),
+        ('\u{10A0}', "another writing"),
     ] {
         assert!(!has_said(&text, letter), "{name}: said before it lacks");
         // In the middle of a line, drawn by the layout and by the direct line alike.
@@ -944,6 +960,24 @@ fn a_writing_no_font_has_is_said_once_and_the_others_are_drawn() {
     // The text of a window on a screen of another density says nothing a second time.
     let other = text.at_density(2.0);
     assert!(has_said(&other, 'シ'), "said again at another density");
+}
+
+#[test]
+fn a_mark_no_font_has_is_said_and_not_the_letter_it_is_on() {
+    // A digit in its key: the digit, the selector of its variant, the key.
+    let text = given_text(&[("Given Sans", &letters_of(&["1"], true))], 1.0);
+    assert!(!has_said(&text, '\u{20E3}') && !has_said(&text, '1'));
+    text.width(Style::Row, "1\u{FE0F}\u{20E3}");
+    assert!(has_said(&text, '\u{20E3}'), "the key lacks");
+    assert!(!has_said(&text, '1'), "the digit is there");
+}
+
+#[test]
+fn the_punctuation_of_chinese_and_japanese_is_said_with_their_ideographs() {
+    for sign in ['。', '、', '：', '（'] {
+        let message = lacking::message(sign);
+        assert!(message.contains("Chinese and Japanese"), "{message}");
+    }
 }
 
 #[test]
