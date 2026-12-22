@@ -754,3 +754,5 @@ chemin. Une mémoire de la carte écrite directement par le processeur existe qu
     tard. Sinon, rien ne se redemande (R2.14 (e)).
 21. **La numérotation des changements vient du modèle.** Un maillage construit pendant une image change cette
     numérotation : l'image suivante le porte.
+22. **Le point de service ne prend le lot pour lui seul qu'après la fin de son image.** Avant, il le lit
+    seulement. Une passe qui trouve le lot pris perd son image (`render.scene_not_there`).

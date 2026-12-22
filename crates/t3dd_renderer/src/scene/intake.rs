@@ -161,6 +161,17 @@ impl DeviceScene {
         self.card.set_headroom(headroom_permille);
     }
 
+    /// Whether the image that carried `lot` left with everything.
+    fn has_arrived(&self, lot: &ImageLot, link: &SceneLink) -> bool {
+        // The end read is that of the image that carried the lot, not of the one before it.
+        self.carried_from.is_some()
+            && link.applied(lot.serial).is_some()
+            && self.maker.as_ref().is_some_and(|(maker, begun)| {
+                let end = maker.last();
+                end.begun != *begun && ran(end)
+            })
+    }
+
     /// Reads how the image that carried `lot` ended. One that left with everything: the card has
     /// it. One lost, in the head of the next image: its arrays are written again, the rest stays.
     /// Elsewhere than in a head, an image that did not leave may be under way: nothing changes.
@@ -169,12 +180,7 @@ impl DeviceScene {
             return;
         }
         let over = link.applied(lot.serial);
-        // The end read is that of the image that carried the lot, not of the one before it.
-        let left = self.maker.as_ref().is_some_and(|(maker, begun)| {
-            let end = maker.last();
-            end.begun != *begun && ran(end)
-        });
-        let arrived = over.is_some() && left;
+        let arrived = self.has_arrived(lot, link);
         if !arrived && !in_head {
             return;
         }
@@ -337,8 +343,13 @@ impl DeviceScene {
         now: Nanos,
     ) -> SceneServed {
         let mut served = SceneServed::default();
-        // A lot read by a pass at this instant is settled at a later point of service.
-        let settled = link.lots.change(|lot| self.settle(lot, link, false));
+        // Taken alone once its image is over, never before: a pass under way that finds it taken
+        // loses its image. Read at this instant, it is settled at a later point of service.
+        let settled = match link.lots.read(|lot| self.has_arrived(lot, link)) {
+            Some(true) => link.lots.change(|lot| self.settle(lot, link, false)),
+            Some(false) => Some(()),
+            None => None,
+        };
         served.again |= settled.is_none();
         // What an image lost read is read again by the one that carries it: nothing it names is
         // given to another before.

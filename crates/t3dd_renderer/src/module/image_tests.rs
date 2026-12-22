@@ -4,6 +4,7 @@
 use core::ops::Range;
 use std::sync::Arc;
 
+use t3dd_base::Nanos;
 use t3dd_base::test_support::{allocations_of, name_key, within_limit};
 use t3dd_frame::publish::TransformRecord;
 use t3dd_gpu::reference::ReferenceDevice;
@@ -252,6 +253,32 @@ fn an_image_under_way_is_not_taken_for_over() {
         assert!(rig.passes(0).is_some_and(ran));
         rig.serve();
         assert_eq!(carried(&rig), 0);
+    });
+}
+
+/// The passes of an image read its lot while the point of service runs beside them: it does not ask
+/// for the lot alone before that image is over, for a pass that finds it taken loses its image.
+/// Fault to see failing: the lot taken alone at every point of service.
+#[test]
+fn a_point_of_service_leaves_the_lot_to_the_passes() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let moved = rig.move_to(1, [0.0, 3.0, -8.0]);
+        rig.head(0, &[moved]);
+        let shared = Arc::clone(rig.shared());
+        // As a pass that records.
+        let again = shared.link.lots.read(|_| {
+            shared.scene.with(|scene| {
+                scene
+                    .serve(&rig.device, &shared.link, 0, Nanos::default())
+                    .again
+            })
+        });
+        assert_eq!(again, Some(Some(false)));
+        assert!(rig.passes(0).is_some_and(ran));
     });
 }
 

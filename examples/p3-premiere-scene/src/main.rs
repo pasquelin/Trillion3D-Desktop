@@ -577,6 +577,10 @@ impl Running {
             Capture::Writing(source) => self.answered(source),
         };
         if self.capture.is_some() && now >= self.capture_until {
+            eprintln!(
+                "no image of the scene was written within {} ms",
+                self.settings.capture_wait_ms
+            );
             t3dd_journal::journal!(
                 warn,
                 CHANNEL,
@@ -642,14 +646,12 @@ impl Running {
         Some(Capture::Writing(source))
     }
 
-    /// Says what the command that writes the image answered.
+    /// Says what the command that writes the image answered, in the terminal too: who asked for the
+    /// file there reads why it is not written.
     fn say_image(&self, envelope: &Envelope) {
-        t3dd_journal::journal!(
-            info,
-            CHANNEL,
-            "the image of the scene: {}",
-            envelope.to_json(&self.commands)
-        );
+        let answer = envelope.to_json(&self.commands);
+        eprintln!("the image of the scene: {answer}");
+        t3dd_journal::journal!(info, CHANNEL, "the image of the scene: {}", answer);
     }
 }
 
