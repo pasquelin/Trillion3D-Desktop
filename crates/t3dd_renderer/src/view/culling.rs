@@ -409,7 +409,7 @@ mod tests {
     /// there. Fault to see failing: the whole budget divided.
     #[test]
     fn the_views_hold_in_a_hundredth_of_the_card() {
-        let state = |slots, meshlets| {
+        let state = |slots: u32, meshlets: u32| {
             u64::from(slots) * VISIBLE_INSTANCE_BYTES + u64::from(meshlets) * VISIBLE_MESHLET_BYTES
         };
         let budget = 8_u64 << 30;

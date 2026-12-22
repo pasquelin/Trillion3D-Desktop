@@ -118,7 +118,7 @@ impl Builds {
                 }
                 Err(error) => {
                     for asked in taken {
-                        refused((asked, Err(error.code())));
+                        refused((asked, Err(error.code)));
                     }
                 }
             }

@@ -3,7 +3,7 @@
 //! authored, reflected, written by the commands of the world like any other.
 
 use t3dd_base::{AssetId, NameKey};
-use t3dd_ecs::{AssetRef, Component, ComponentSet, component_set};
+use t3dd_ecs::{AssetRef, Component, ComponentSet, SameBits, component_set};
 use t3dd_geometry::ShapeDesc;
 use t3dd_reflect::Reflect;
 
@@ -15,7 +15,7 @@ const DEFAULT_HALF_SIDE_M: f32 = 0.5;
 
 /// A basic shape, by its dimensions in metres and its subdivisions: the reflected twin of
 /// [`ShapeDesc`], which lives in a library without reflection.
-#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect, SameBits)]
 #[reflect(name = "render.mesh_shape")]
 pub enum MeshShape {
     /// A box, by its half extent on each axis.
@@ -139,7 +139,7 @@ impl MeshShape {
 }
 
 /// Where the mesh of an entity comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect, SameBits)]
 #[reflect(name = "render.mesh_source")]
 pub enum MeshSource {
     /// A mesh asset, by its identity. Not loaded, so not drawn and counted, until the assets are
@@ -166,7 +166,7 @@ impl MeshSource {
 
 /// The set of materials of an entity, one per part of its mesh; none: the plain light draws it
 /// with its tint alone.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, SameBits)]
 #[reflect(name = "render.material_set_ref")]
 pub struct MaterialSetRef {
     /// The asset of the set.
@@ -174,7 +174,7 @@ pub struct MaterialSetRef {
 }
 
 /// How an entity is drawn, each answer said by its name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect, SameBits)]
 #[reflect(name = "render.draw_flags")]
 pub struct DrawFlags {
     /// Whether it is drawn at all.
@@ -202,7 +202,7 @@ impl Default for DrawFlags {
 }
 
 /// What the author knows of the motion of an entity: where the culling keeps its instance.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect, SameBits)]
 #[reflect(name = "render.motion_hint")]
 pub enum MotionHint {
     /// Observed: ranged by what it does.
@@ -215,7 +215,7 @@ pub enum MotionHint {
 }
 
 /// The level of detail an author asks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect, SameBits)]
 #[reflect(name = "render.lod_choice")]
 pub struct LodChoice {
     /// The bias, in eighths of a level.
@@ -225,7 +225,7 @@ pub struct LodChoice {
 }
 
 /// Between which distances of the camera an entity is drawn, in metres.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, SameBits)]
 #[reflect(name = "render.distance_range")]
 pub struct DistanceRange {
     /// Nearer than this, it is not drawn; zero: no bound.

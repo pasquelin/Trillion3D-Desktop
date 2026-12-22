@@ -154,7 +154,7 @@ pub struct RenderPlainLightSettings {
     pub ground_color: SettingList<f64>,
 
     /// The exposure.
-    #[reflect(range(-20.0..=20.0), unit = "count(EV)")]
+    #[reflect(range(-20.0..=20.0), unit = "count(stops)")]
     #[setting(default = 0.0, machine = none,
               origin = "reasoning: the values of the light are chosen for no exposure",
               sources = "project, platform, user, session", writer = author)]

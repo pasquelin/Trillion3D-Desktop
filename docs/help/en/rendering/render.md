@@ -83,14 +83,14 @@ shows the sky, or the ground, of its direction.
 for a slot, meshes and meshlets, the version of the scene, the last step in which something moved,
 and the memory on the card and on the processor.
 
-`render.cull.stats` gives, for each view, what the card kept and left out of the last image it is
+`render.cull.read` gives, for each view, what the card kept and left out of the last image it is
 done with: instances and meshlets tested, kept, left out by their distance or by the field of view,
 triangles drawn. `overflow` is not zero when the list of the visible meshlets was too small: some
 were not drawn.
 
 ```
 render.scene.get {"device": 0}
-render.cull.stats {}
+render.cull.read {}
 ```
 
 A view that never drew gives the error `render.unknown_view`.

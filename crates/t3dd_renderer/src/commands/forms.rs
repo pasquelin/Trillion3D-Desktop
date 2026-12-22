@@ -362,6 +362,15 @@ pub(crate) struct ViewEntry {
     pub image_index: Option<u32>,
 }
 
+/// The views open.
+#[t3dd_command::command_result]
+#[reflect(name = "render.view_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ViewListResult {
+    /// One per view.
+    pub views: Vec<ViewEntry>,
+}
+
 impl ViewEntry {
     pub(crate) fn of(
         view: ViewOutputId,

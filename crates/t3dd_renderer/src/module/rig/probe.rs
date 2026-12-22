@@ -9,7 +9,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{saturated_u32, saturated_u64};
 use t3dd_gpu::{
-    BufferCopy, BufferRange, BufferRef, EXTENT_AXES, GpuDevice, GpuError, ReadOutcome, ReadSource,
+    BufferCopy, BufferRange, BufferRef, EXTENT_AXES, GpuDevice, ReadOutcome, ReadSource,
     ReadTicket, ReadbackRing, TextureFormat, TextureRegion,
 };
 use t3dd_math::VEC4_AXES;
@@ -259,7 +259,7 @@ impl ProbePass {
         ctx.recorder()
             .read_back(&self.probe.ring, source)
             .map(Some)
-            .map_err(fault::<GpuError>)
+            .map_err(fault)
     }
 }
 

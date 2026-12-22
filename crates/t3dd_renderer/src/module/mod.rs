@@ -568,7 +568,7 @@ impl Running {
             match declared {
                 Ok(channels) => self.channels = Some(channels),
                 Err(error) => {
-                    let code = error.code();
+                    let code = error.code;
                     t3dd_journal::journal!(
                         warn,
                         RENDER_CHANNEL,
@@ -636,7 +636,7 @@ impl Running {
             RENDER_CHANNEL,
             "a section {} added to the view {} failed ({}): the view is drawn without it",
             left_out.section.name(),
-            left_out.view,
+            left_out.view.raw(),
             code.as_str()
         );
     }

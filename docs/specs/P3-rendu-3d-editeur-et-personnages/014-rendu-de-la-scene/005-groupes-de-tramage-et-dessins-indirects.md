@@ -32,7 +32,7 @@ n'y a rien à trier : la passe des paquets ajoute chaque paquet gardé à la lis
 atomique, et **écrit elle-même l'enregistrement du dessin indirect** (sommets, instances, premier
 sommet, première instance : la même forme sous Metal, Vulkan et Direct3D 12, §8) ; le processeur
 enregistre **un** dessin indirect par vue. Une surface marquée « deux faces » se trame à une face, le
-compte le dit (`render.cull.stats`, `double_sided_as_one`). `rendu-L2` apporte le groupe à deux faces,
+compte le dit (`render.cull.read`, `double_sided_as_one`). `rendu-L2` apporte le groupe à deux faces,
 le tri par comptage et l'encodage par le noyau commun, et retire l'écriture directe (aucun code gardé
 pour rien).
 
@@ -82,7 +82,7 @@ d'un réglage, dit à la compilation de la vue.
 - **Écriture bornée** : la passe des paquets prend sa case par un compteur atomique et n'écrit que
   sous la capacité.
 - **Débordement compté et dit** : chaque paquet refusé ajoute un au compteur de débordement de la vue,
-  lu en différé (`render.cull.stats`, `overflow`) ; l'événement `render.cull_overflow` part au point de
+  lu en différé (`render.cull.read`, `overflow`) ; l'événement `render.cull_overflow` part au point de
   service (regroupé, jamais un par image) ; `render.status` le dit.
 - **Ce qui se passe au-delà, honnêtement** : **avant `rendu-niveaux`, le débordement est possible** et
   un paquet refusé n'est pas dessiné (un trou, compté et dit, jamais silencieux). Il suffit pour cela

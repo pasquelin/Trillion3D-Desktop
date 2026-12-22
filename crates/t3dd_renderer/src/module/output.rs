@@ -398,7 +398,7 @@ impl DrawnOutput {
                     Ok(lease) => held.lease = Some(lease),
                     Err(_) => full = true,
                 },
-                Err(error) => held.refused = Some(error.code()),
+                Err(error) => held.refused = Some(error.code),
             }
         }
         full

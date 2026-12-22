@@ -225,7 +225,7 @@ d'une vue tels quels pendant que la caméra bouge : on voit ce que la vue avait 
 **Les compteurs (EX-13)**, par vue et par phase, écrits par la carte dans un petit tampon lu au point
 de service, des images plus tard, jamais attendu : blocs testés et gardés, instances testées et
 visibles, paquets candidats, éliminés par tronc, par cône, par taille, par occlusion, tramés,
-triangles tramés, dessins ; débordements. `render.cull.stats` les rend.
+triangles tramés, dessins ; débordements. `render.cull.read` les rend.
 
 **Débordement d'une liste, sans trou dans l'image** (leçon D-13 de Trillion3D). Les listes de paquets
 ont la capacité `render.cull.visible_capacity`, selon la règle de la liste visible (§3.14).

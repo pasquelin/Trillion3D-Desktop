@@ -31,8 +31,8 @@ use t3dd_present::OutputShared;
 use t3dd_render_graph::test_support::compiled_by_hand;
 use t3dd_render_graph::{
     CompilePoster, CompileWork, Footprint, FootprintSource, GraphSettings, ImageEnd, OrderMode,
-    OutputDesc, OutputHooks, OutputImage, PassDecision, PlanSwitches, RenderGraphs, ResourceShape,
-    open_upload_regions,
+    OutputDesc, OutputHooks, OutputImage, PassDecision, PlanSwitches, RenderGraphError,
+    RenderGraphs, ResourceShape, open_upload_regions,
 };
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, GraphSlot, NodeSpec, RunWait, Scheduler,
@@ -85,7 +85,7 @@ const ALIGN: u64 = 65_536;
 struct RoomEnough;
 
 impl FootprintSource for RoomEnough {
-    fn footprint(&self, shape: &ResourceShape) -> Footprint {
+    fn footprint(&self, shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
         let bytes = match *shape {
             ResourceShape::Texture {
                 extent,
@@ -101,10 +101,10 @@ impl FootprintSource for RoomEnough {
             }
             ResourceShape::Buffer { bytes } => bytes,
         };
-        Footprint {
+        Ok(Footprint {
             bytes: (bytes * ROOM).next_multiple_of(ALIGN),
             align: ALIGN,
-        }
+        })
     }
 }
 
@@ -373,7 +373,7 @@ impl Rig {
             graph_settings(),
             NonZeroUsize::new(PLACES).unwrap_or(NonZeroUsize::MIN),
             account("render.tests.graph"),
-            Arc::new(RoomEnough),
+            Box::new(|_| Box::new(RoomEnough)),
             MonotonicClock::start(),
         );
         let outputs = (0..rules.outputs)
@@ -475,7 +475,7 @@ impl Rig {
             .objects
             .remove(&index)
             .unwrap_or_else(|| panic!("the entity {index} is there"));
-        let [position, scale] = [gone.position, gone.scale];
+        let (position, scale) = (gone.position, gone.scale);
         Step {
             head: vec![
                 DrawDelta::header(false),

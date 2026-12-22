@@ -29,7 +29,7 @@ fn view_of(text: &str) -> Result<ViewOutputId, CommandError> {
     ViewOutputId::parse(text).map_err(|_| {
         CommandError::new(
             UNKNOWN_VIEW,
-            t3dd_base::message!("a view is its identifier `<slot>v<generation>`, not {text}"; hint = "render.view.list gives the views open"),
+            t3dd_base::message!("a view is its identifier `<slot>v<generation>`, not {text}", text = text; hint = "render.view.list gives the views open"),
         )
     })
 }
@@ -60,7 +60,7 @@ fn camera_of(world: &World, text: &str) -> Result<EntityHandle, CommandError> {
         .ok_or_else(|| {
             CommandError::new(
                 UNKNOWN_ENTITY,
-                t3dd_base::message!("no entity {text} has a placement in the world of the view"; hint = "an entity is its handle `<index>v<generation>` or its stable identity; give it a placement to see from it"),
+                t3dd_base::message!("no entity {text} has a placement in the world of the view", text = text; hint = "an entity is its handle `<index>v<generation>` or its stable identity; give it a placement to see from it"),
             )
         })
 }
@@ -216,11 +216,11 @@ mod set {
         })
     }
 
-    /// The arguments of `render.cull.stats`.
+    /// The arguments of `render.cull.read`.
     #[t3dd_command::command_args]
-    #[reflect(name = "render.cull_stats_args", default)]
+    #[reflect(name = "render.cull_read_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct CullStatsArgs {
+    pub(crate) struct CullReadArgs {
         /// The view, by its identifier; every view when absent.
         #[reflect(length(1..=64))]
         pub view: Option<String>,
@@ -295,19 +295,19 @@ mod set {
 
     /// The counts of the culling, by view.
     #[t3dd_command::command_result]
-    #[reflect(name = "render.cull_stats_result", default)]
+    #[reflect(name = "render.cull_read_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct CullStatsResult {
+    pub(crate) struct CullReadResult {
         /// One per view that drew an image.
         pub views: Vec<CullEntry>,
     }
 
     /// What the graphics card kept and left out of the last image it is done with, by view.
-    #[command(name = "render.cull.stats", effect = observe, scope = global, idempotent, errors(UNKNOWN_VIEW), example(args = "{}"), example(args = "{\"view\":\"0v1\"}"))]
-    fn render_cull_stats(
-        args: &CullStatsArgs,
+    #[command(name = "render.cull.read", effect = observe, scope = global, idempotent, errors(UNKNOWN_VIEW), example(args = "{}"), example(args = "{\"view\":\"0v1\"}"))]
+    fn render_cull_read(
+        args: &CullReadArgs,
         ctx: &ObserveCtx<'_>,
-    ) -> Result<CullStatsResult, CommandError> {
+    ) -> Result<CullReadResult, CommandError> {
         ctx.with_module_state::<RenderModule, _>(|state| {
             let views: Vec<CullEntry> = state
                 .counts()
@@ -318,10 +318,10 @@ mod set {
             if let (Some(view), true) = (&args.view, views.is_empty()) {
                 return Err(CommandError::new(
                     UNKNOWN_VIEW,
-                    t3dd_base::message!("no view {view} drew an image"; hint = "call render.cull.stats without a view to list them"),
+                    t3dd_base::message!("no view {view} drew an image", view = view; hint = "call render.cull.read without a view to list them"),
                 ));
             }
-            Ok(CullStatsResult { views })
+            Ok(CullReadResult { views })
         })?
     }
 
@@ -422,8 +422,11 @@ mod set {
                     .map(|(view, _)| view)
                     .collect()
             });
-            let views = open.into_iter().map(|view| entry(render, view)).collect();
-            views.map(|views| ViewListResult { views })
+            let views = open
+                .into_iter()
+                .map(|view| entry(render, view))
+                .collect::<Result<_, _>>()?;
+            Ok(ViewListResult { views })
         })?
     }
 
@@ -616,15 +619,17 @@ mod set {
     #[event_topic(name = "render.mesh_failed")]
     pub(crate) type MeshFailed;
 
-    /// The memory of the graphics card has no room for the scene to grow: the instances past it
-    /// wait. Said once until it grows.
+    /// The memory of the graphics card has no room for the scene to grow.
+    ///
+    /// The instances past it wait. Said once until it grows.
     ///
     /// Its words: the device, then the bytes it allows itself.
     #[event_topic(name = "render.scene_over_budget")]
     pub(crate) type SceneOverBudget;
 
-    /// The list of the visible meshlets of a view had no room for some: they are not drawn. Said as
-    /// it begins, never at each image.
+    /// The list of the visible meshlets of a view had no room for some: they are not drawn.
+    ///
+    /// Said as it begins, never at each image.
     ///
     /// Its words: the view, then the meshlets left out.
     #[event_topic(name = "render.cull_overflow")]

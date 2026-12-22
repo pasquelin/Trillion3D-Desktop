@@ -24,7 +24,7 @@ commandes sous le même domaine, et elles n'existent que s'ils sont pris.
 | `render.view.capture` | `view`, `planes` (couleur, visibilité, profondeur, vitesse, identifiants), `path` | numéro de la capture | lecture différée de la carte, fichier écrit hors image, jamais attendu | non | `render.capture_done` |
 | `render.view.pick` | `view`, `x`, `y` | numéro de la demande | une passe de la vue lit l'identifiant d'objet et la profondeur au pixel ; réponse en différé, jamais attendue (§3.20) | non | `render.picked` |
 | `render.view.pick_rect` | `view`, `rect` | numéro de la demande | idem, les objets du rectangle, marqués sur la carte | non | `render.picked` |
-| `render.cull.stats` | `view?`, `images?` | par phase : blocs, instances, paquets testés et gardés, éliminés par raison, triangles, dessins, débordements | lecture | non | — |
+| `render.cull.read` | `view?`, `images?` | par phase : blocs, instances, paquets testés et gardés, éliminés par raison, triangles, dessins, débordements | lecture | non | — |
 | `render.cull.freeze` (`render_diag`) | `view`, `on` | état | garde les listes et les bits de la vue | non | — |
 | `render.debug.view` (`render_diag`) | `view`, `mode` (`none`, `visibility`, `meshlets`, `instances`, `blocks`, `pyramid {level}`, `velocity`, `lod`, `movers`, `triangles`, `plain_light`) | état | une passe de diagnostic remplace la section `Lighting` de la vue (`plain_light` : la lumière simple, §3.16) | non | — |
 | `render.helpers.draw` | `view`, `kind`, `items`, `depth`, `duration_ms?` | identifiant du lot | dépose un lot d'aide (pour un agent ou un script qui veut montrer quelque chose dans la vue) | non | — |
@@ -38,7 +38,7 @@ commandes sous le même domaine, et elles n'existent que s'ils sont pris.
 | `render.mesh.get` (géométrie dense, ce qui s'ajoute) | `mesh` | **en plus** : la hiérarchie (niveaux, groupes, paquets, nœuds, profondeur, octets par triangle de source en mémoire et sur disque, racines, groupes résidents, groupes calés, temps de construction, conteneur), ou pourquoi il n'y en a pas | lecture | non | — |
 | `render.scene.get` (géométrie dense, ce qui s'ajoute) | `device?` | **en plus** : mémoire résidente des maillages à hiérarchie (racines, blocs, place perdue, tableaux), le budget et sa règle, temps de flux par image, chemin de lecture pris, demandes pendantes, bits de la vue | lecture | non | — |
 | `render.mesh.rebuild` (`render_dense`) (géométrie dense) | `mesh` | numéro de la construction | reconstruit en fond ; l'ancien reste dessiné jusqu'au point de service qui pose le neuf | non | `render.mesh_ready`, `render.mesh_failed` |
-| `render.cull.stats` (géométrie dense, ce qui s'ajoute) | `view?`, `images?` | **en plus** : tours, nœuds par tour, rejets, groupes à affiner, paquets de la coupe, paquets et triangles par voie, pixels du dessin logiciel, débordements par cause, régions grossières, instances en racines seules, groupes plus grossiers faute de résidence | lecture | non | — |
+| `render.cull.read` (géométrie dense, ce qui s'ajoute) | `view?`, `images?` | **en plus** : tours, nœuds par tour, rejets, groupes à affiner, paquets de la coupe, paquets et triangles par voie, pixels du dessin logiciel, débordements par cause, régions grossières, instances en racines seules, groupes plus grossiers faute de résidence | lecture | non | — |
 | `render.debug.view` (`render_diag`) (géométrie dense, ce qui s'ajoute) | `mode` | **en plus** : `meshlets` (les paquets de la coupe pour un maillage à hiérarchie), `meshlet_groups`, `cut_level`, `residency`, `raster_path` | une passe de diagnostic | non | — |
 | `render.policy.list`, `render.policy.set`, `render.policy.measure` (géométrie dense, ce qui s'ajoute) | `key` | **en plus** : `micro_raster`, `soft_clear`, `traversal`, `traversal_occlusion`, `disk_codec` | comme au §9 | non | `render.policy_measured` |
 | `render.status` (géométrie dense, ce qui s'ajoute) | — | **en plus** : `render_dense` pris ou non, chaque chemin du point 14 et sa raison | lecture | non | — |
@@ -46,7 +46,7 @@ commandes sous le même domaine, et elles n'existent que s'ils sont pris.
 Toutes les actions du moteur étudié que la spec relève (§16) ont leur équivalent ici ou dans les
 réglages ; celles qu'il n'expose pas (« ajouter, retirer, interroger une primitive côté rendu, vider
 le cache, lire le nombre de dessins et d'instances d'une vue ») le sont : `render.instance.*`,
-`render.scene.trim`, `render.cull.stats`. **Ajouter ou retirer un objet** se fait par les commandes du
+`render.scene.trim`, `render.cull.read`. **Ajouter ou retirer un objet** se fait par les commandes du
 monde (`entity.*`, `component.*`, `ecs.md`) et de la scène (`scene.object.*`) : le renderer n'a pas de
 second chemin. Rien n'est accessible uniquement par l'interface graphique.
 
@@ -65,8 +65,11 @@ capacité), `render.policy_unmeasured`, `render.module_not_chosen` ; `geometry.*
 
 #### Précisions de réalisation des commandes (`rendu-L1`)
 
-- **Écrites** : `render.status`, `render.scene.get`, `render.mesh.list`, `render.cull.stats`,
+- **Écrites** : `render.status`, `render.scene.get`, `render.mesh.list`, `render.cull.read`,
   `render.view.open`, `render.view.set`, `render.view.close`, `render.view.get`, `render.view.list`.
+- **Nom de la lecture de l'élimination** : `render.cull.read`. Le dernier mot d'une commande est un verbe de la
+  liste fermée (`t3dd_command::grammar::VERBS`) ; « stats » n'en est pas un, et la compilation le refuse.
+- **Unité de `render.plain_light.exposure_ev`** : `count(stops)`, la forme d'un compte dans la liste fermée des unités.
 - **Codes ajoutés** : `render.unknown_output`, `render.views_full`, `render.view_invalid`,
   `render.unknown_hook`, `render.scene_not_there`, `render.scene_replaced`, `render.mesh_table_full`,
   `render.mesh_build_lost`, `render.mesh_name_fingerprint` (un second nom de maillage de même empreinte).
@@ -195,7 +198,7 @@ vue 3D de P3b.
 | les lignes de `RenderedMesh` dans l'inspecteur (maillage, teinte, calques, drapeaux, indication de mouvement, niveau, distance) | lignes d'inspecteur (réflexion) | `t3dd_editor` | P3b (l'inspecteur tiré de la réflexion) | `component.set` |
 | le menu de diagnostic de la vue (visibilité, paquets, instances, blocs, pyramide, vitesse, niveau, mobiles) et « figer l'élimination » | vue de diagnostic | `t3dd_editor` | `editeur-rendu-diagnostic` | `render.debug.view`, `render.cull.freeze` |
 | désigner un objet au clic, sélection par rectangle (T-EDI-7) | outil de la vue 3D | `t3dd_editor` | P3b (sélection), sur `rendu-designation` | `render.view.pick`, `render.view.pick_rect` |
-| le panneau « Rendu » : comptes de la scène, statistiques d'élimination par vue, table de politique et le bouton qui la mesure, mémoire | panneau | `t3dd_editor` | `editeur-rendu-diagnostic` | `render.status`, `render.scene.get`, `render.cull.stats`, `render.policy.*`, `render.stats.read` |
+| le panneau « Rendu » : comptes de la scène, statistiques d'élimination par vue, table de politique et le bouton qui la mesure, mémoire | panneau | `t3dd_editor` | `editeur-rendu-diagnostic` | `render.status`, `render.scene.get`, `render.cull.read`, `render.policy.*`, `render.stats.read` |
 
 Rien n'est accessible uniquement par ces panneaux : ils n'appellent que des commandes du tableau
 ci-dessus.

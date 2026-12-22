@@ -14,8 +14,8 @@ use t3dd_gpu::conformance::{
     NO_ADAPTER_AT_THE_FLOOR, NO_TEST_SHADERS, TEST_SHADERS_VARIABLE, open_auto_device,
 };
 use t3dd_gpu::{
-    DeviceOptions, EXTENT_AXES, GpuDevice, PieceUse, PipelineDesc, PipelineFallbacks, PipelineId,
-    PipelineKind, PipelineReads, PipelineState, SIGNATURE_BYTES, SealedArtifact, StageEntry,
+    DeviceOptions, GpuDevice, PieceUse, PipelineDesc, PipelineFallbacks, PipelineId, PipelineKind,
+    PipelineReads, PipelineState, SIGNATURE_BYTES, SealedArtifact, StageEntry,
 };
 use t3dd_gpu_words::SealTable;
 use t3dd_math::{AXES, Quat, Vec3, WorldPosition};
