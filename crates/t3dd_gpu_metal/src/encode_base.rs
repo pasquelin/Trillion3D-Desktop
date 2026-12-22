@@ -1057,7 +1057,7 @@ impl MetalDevice {
         let mut commands = tape.read();
         while let Some((opcode, words)) = commands.next() {
             if opcode == Opcode::BeginRender {
-                self.mark_ranges_ahead(commands.clone(), &mut open.batch, &mut state);
+                self.mark_ranges_ahead(commands.ranges_ahead(), &mut open.batch, &mut state);
             }
             let encoded = if skipping {
                 Err(faulty_command(PASS_COMMAND_REFUSED))

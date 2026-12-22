@@ -5,9 +5,9 @@
 //! **Where a mark is written.** Always between two encoders, by the command buffer: inside one, a
 //! card by tiles gives no true time of a command (see the boundary, `counters.rs`). In a pass of
 //! copies or of compute, the open encoder ends and the next command opens another. A render pass is
-//! never cut for a mark, which would store and load its targets again: the beginnings recorded at
-//! its head, before any draw, are written before it opens; every other mark of it is kept, in its
-//! order, and written once its encoder ends. A range inside a render pass is so as long as the part
+//! never cut for a mark, which would store and load its targets again: the beginnings recorded
+//! before its first draw, and before any end, are written before it opens; every other mark of it is
+//! kept, in its order, and written once its encoder ends. A range inside a render pass is so as long as the part
 //! of the pass it closes with, and one opened after a draw is empty.
 //!
 //! **The places.** The heap has `gpu.readback.slots` × the images in flight places per native queue,
@@ -18,7 +18,8 @@
 //!
 //! **What is lost.** Without a free place, the mark and the rest of its submission are dropped, each
 //! counted; so are a timestamp that reads zero, or the one its place held before (never written),
-//! and the rest of its submission: a lost end never closes an outer range.
+//! and the rest of its submission: a lost end never closes an outer range. That rest is read all the
+//! same, so that each place knows what it held.
 //!
 //! Nothing here waits, locks or allocates once the device is open. Without a range recorded
 //! (`gpu.timing.scopes` `off`), nothing is written and nothing is read.
@@ -96,6 +97,8 @@ struct SubmittedMarks {
     next: u32,
     /// The places left to read.
     left: u32,
+    /// Whether a timestamp before them was lost: they are lost too.
+    broken: bool,
 }
 
 /// The times of the card of a device.
@@ -259,6 +262,7 @@ impl CardTimes {
                     value,
                     next: marks.first,
                     left: marks.held,
+                    broken: false,
                 })
                 .is_ok()
         });
@@ -337,49 +341,42 @@ impl CardTimes {
                 count += 1;
                 next = self.next_of(next);
             }
-            let mut good = 0;
-            let mut broken = false;
+            let before = written;
             let mut place = first;
             let read =
                 device.read_timestamps(queue, marks.value, first..first + count, &mut |ticks| {
-                    let stamp = self.stamp_of(place, ticks);
+                    let stamp = self.stamp_of(place, ticks, &mut marks.broken);
                     place += 1;
-                    match (stamp, out.get_mut(written)) {
-                        (Some(mark), Some(into)) if !broken => {
-                            *into = GpuTimestamp {
-                                queue: NativeQueue(rank),
-                                value: marks.value,
-                                mark,
-                                ticks,
-                            };
-                            written += 1;
-                            good += 1;
-                        }
-                        _ => broken = true,
+                    if let (Some(mark), Some(into)) = (stamp, out.get_mut(written)) {
+                        *into = GpuTimestamp {
+                            queue: NativeQueue(rank),
+                            value: marks.value,
+                            mark,
+                            ticks,
+                        };
+                        written += 1;
                     }
                 });
-            broken |= read != Ok(true);
+            marks.broken |= read != Ok(true);
             for place in first..first + count {
                 // The queue holds every place: none is refused.
                 let _ = self.free.push(place);
             }
             marks.next = next;
             marks.left -= count;
-            if broken {
-                self.count_lost((count - good).saturating_add(marks.left));
-                self.free_chain(marks.next, marks.left);
-                marks.left = 0;
-            }
+            self.count_lost(count - saturated_u32(written - before));
         }
         written
     }
 
     /// What the timestamp `ticks` read from `place` marks; `None` when the card did not write it:
-    /// zero, or what the place held at its last reading.
-    fn stamp_of(&self, place: u32, ticks: u64) -> Option<TimestampMark> {
+    /// zero, or what the place held at its last reading. `broken` says from then on that the
+    /// submission lost one: `None` for each later one, noted all the same as what its place held.
+    fn stamp_of(&self, place: u32, ticks: u64, broken: &mut bool) -> Option<TimestampMark> {
         let held = self.places.get(widen(place))?;
         let before = held.last.swap(ticks, Ordering::Relaxed);
-        if ticks == 0 || ticks == before {
+        *broken |= ticks == 0 || ticks == before;
+        if *broken {
             return None;
         }
         mark_of(held.mark.load(Ordering::Relaxed))
@@ -473,14 +470,33 @@ mod tests {
         assert_eq!(times.lost(), 0);
     }
 
+    /// What `place` marks, read as `ticks` in a submission that lost nothing before it.
+    fn alone(times: &CardTimes, place: u32, ticks: u64) -> Option<TimestampMark> {
+        times.stamp_of(place, ticks, &mut false)
+    }
+
     /// A zero and the value read before are both a place the card did not write.
     #[test]
     fn a_place_never_written_marks_nothing() {
         let times = CardTimes::new(1, 1);
         let _ = ends(&times, 1);
-        assert_eq!(times.stamp_of(0, 0), None);
-        assert_eq!(times.stamp_of(0, 7), Some(TimestampMark::End));
-        assert_eq!(times.stamp_of(0, 7), None);
-        assert_eq!(times.stamp_of(0, 8), Some(TimestampMark::End));
+        assert_eq!(alone(&times, 0, 0), None);
+        assert_eq!(alone(&times, 0, 7), Some(TimestampMark::End));
+        assert_eq!(alone(&times, 0, 7), None);
+        assert_eq!(alone(&times, 0, 8), Some(TimestampMark::End));
+    }
+
+    /// After a timestamp lost, the rest of the submission marks nothing, yet each place notes what
+    /// it held: read again unwritten by a later submission, it gives no old time.
+    #[test]
+    fn a_place_read_after_a_loss_gives_no_old_time_later() {
+        let times = CardTimes::new(1, 2);
+        let _ = ends(&times, 2);
+        let mut broken = false;
+        assert_eq!(times.stamp_of(0, 0, &mut broken), None);
+        assert_eq!(times.stamp_of(1, 7, &mut broken), None);
+        assert!(broken);
+        assert_eq!(alone(&times, 1, 7), None, "not written since");
+        assert_eq!(alone(&times, 1, 8), Some(TimestampMark::End));
     }
 }

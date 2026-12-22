@@ -64,9 +64,9 @@ struct TimestampHeap {
     frequency: NonZeroU64,
 }
 
-// SAFETY: P171 — not verified (Apple's rule on a heap of counters used from several threads is not
-// read): the heap moves with its device, and is used elsewhere without being changed: named as the
-// argument of the command that writes a timestamp, and read.
+// SAFETY: P171 — not verified: `MTL4Counters.h` (SDK of macOS 27.2, read on 2026-12-22) says nothing
+// of the threads that use a heap of counters. The heap moves with its device, and is used elsewhere
+// without being changed: named as the argument of the command that writes a timestamp, and read.
 unsafe impl Send for TimestampHeap {}
 // SAFETY: P171 — the same heap: several threads hold it at once only to name it as an argument, each
 // for a place of its own, while the service point reads other places; no message that changes the

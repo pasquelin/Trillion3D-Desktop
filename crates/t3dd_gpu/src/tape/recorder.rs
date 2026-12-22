@@ -36,8 +36,8 @@ use crate::settings::tape::WORD_BYTES;
 use crate::settings::timing::TimingScopes;
 use crate::tape::chunk_pool::ChunkPool;
 use crate::tape::cut::{
-    AccessMask, PassKinds, RenderCuts, StageMask, SyncCut, command_kinds, ends_border, object_of,
-    object_word, raw_of,
+    AccessMask, PassKinds, RenderCuts, StageMask, SyncCut, command_kinds, draws, ends_border,
+    object_of, object_word, raw_of,
 };
 use crate::tape::format::{
     ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CommandWords,
@@ -1497,13 +1497,31 @@ impl Drop for CommandTape {
 }
 
 /// The commands of a tape, read in order: each its code and its words.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct TapeReader<'t> {
     tape: &'t CommandTape,
     chunk: Option<u32>,
     /// The words of the current chunk, read once when the reader enters it.
     words: &'t [AtomicU32],
     at: u32,
+}
+
+impl TapeReader<'_> {
+    /// The labels of the ranges of timing the commands left open before their first draw and before
+    /// the first end of a range, read without moving this reader: once a render pass begins, the
+    /// ranges that time it whole.
+    pub fn ranges_ahead(&self) -> impl Iterator<Item = TimingLabel> {
+        let ahead = Self {
+            tape: self.tape,
+            chunk: self.chunk,
+            words: self.words,
+            at: self.at,
+        };
+        ahead
+            .take_while(|(opcode, words)| *opcode != Opcode::EndTiming && !draws(*opcode, *words))
+            .filter(|(opcode, _)| *opcode == Opcode::BeginTiming)
+            .filter_map(|(_, mut words)| TimingLabel::from_word(words.word()))
+    }
 }
 
 impl<'t> Iterator for TapeReader<'t> {
@@ -1744,6 +1762,79 @@ mod tests {
         drop(tape);
         assert_eq!(device.tape_chunks().free, held.chunks);
         assert!(device.destroy(DeviceObject::Buffer(buffer)).is_ok());
+    }
+
+    /// The ranges that time a render pass whole are those opened before its first draw, whatever is
+    /// recorded between; the end of a range stops them, so that no mark passes another.
+    #[test]
+    fn the_ranges_before_the_first_draw_are_read_ahead() {
+        use crate::tape::format::{ColorAttachment, LoadAction, StoreAction, TextureRegion};
+        let device = device_of(CHUNKS_LOWEST);
+        // The nested ranges recorded too.
+        let resized = device
+            .timing
+            .carry(&crate::settings::timing::GpuTimingSettings {
+                scopes: TimingScopes::Labels,
+                ..Default::default()
+            });
+        assert!(!resized, "the size of the history unchanged");
+        let colors = [ColorAttachment {
+            target: TextureRegion::corner(texture_of(
+                &device,
+                [4, 4],
+                crate::memory::kinds::TextureUsage::RENDER_TARGET,
+            )),
+            load: LoadAction::DontCare,
+            store: StoreAction::Store,
+        }];
+        let [outer, inner] = ["gpu.test.outer", "gpu.test.inner"].map(|name| {
+            TimingLabel(t3dd_collections::intern(name).unwrap_or_else(|error| panic!("{error:?}")))
+        });
+        let ahead = |record: &dyn Fn(&mut PassRecorder<'_>)| {
+            let pass = RenderPassDesc {
+                colors: &colors,
+                depth: None,
+                resumes: false,
+                suspends: false,
+            };
+            let mut recorder = device
+                .begin_render(&pass, &HEADER)
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            record(&mut recorder);
+            let tape = recorder
+                .finish()
+                .unwrap_or_else(|error| panic!("the tape: {error}"));
+            let mut read = tape.read();
+            assert!(matches!(read.next(), Some((Opcode::BeginRender, _))));
+            let labels: Vec<_> = read.ranges_ahead().collect();
+            assert_eq!(
+                read.count() + 1,
+                usize::try_from(tape.commands()).unwrap_or(usize::MAX),
+                "the reader did not move"
+            );
+            labels
+        };
+        let draw = DrawArgs {
+            vertex_count: 3,
+            instance_count: 1,
+            first_vertex: 0,
+            first_instance: 0,
+        };
+        let posed = ahead(&|pass| {
+            pass.begin_timing(outer);
+            assert_eq!(pass.push_data(&[1, 2, 3, 4]), Ok(()));
+            pass.begin_timing(inner);
+            pass.draw(&draw);
+            pass.begin_timing(outer);
+        });
+        assert_eq!(posed, [outer, inner]);
+        let ended = ahead(&|pass| {
+            pass.begin_timing(outer);
+            pass.end_timing();
+            pass.begin_timing(inner);
+            pass.draw(&draw);
+        });
+        assert_eq!(ended, [outer]);
     }
 
     #[test]

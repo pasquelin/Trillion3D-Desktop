@@ -23,15 +23,16 @@ lecture sous Metal :
 - **Passe de copies ou de calcul.** L'encodeur ouvert se ferme pour l'horodatage ; la commande
   suivante en ouvre un autre.
 - **Passe de rendu.** Elle n'est jamais coupée pour un horodatage. Les débuts posés avant le premier
-  dessin s'écrivent avant l'ouverture de la passe. Les autres marques s'écrivent à la fin de son
-  encodeur. Une portée mesure donc la passe de rendu entière, et une portée ouverte après un dessin
+  dessin, et avant toute fin de portée, s'écrivent avant l'ouverture de la passe. Les autres marques
+  s'écrivent à la fin de son encodeur. Une portée mesure donc la passe de rendu entière, et une portée ouverte après un dessin
   est vide.
 - **Les places.** Le tas a `gpu.readback.slots` × images en vol places par file native, réservées à
   l'ouverture. Un lot jeté rend ses places.
 - **La lecture.** Le processeur lit les places au point de service, une fois la valeur de l'envoi
   atteinte. Il n'attend jamais la carte.
 - **Les pertes.** Une marque sans place, un horodatage nul, ou égal au dernier lu à cette place, est
-  perdu et compté, avec le reste de son envoi.
+  perdu et compté, avec le reste de son envoi. Ce reste est lu quand même : chaque place sait ainsi ce
+  qu'elle contenait, et une place non écrite plus tard ne donne jamais un ancien temps.
 - **Ce qui n'est pas écrit.** Les échantillons aux frontières d'étage de Metal 3 et le repli au début
   et à la fin du command buffer restent dus (issue #194). Sans le tas de compteurs, la carte refuse
   l'étalonnage par `gpu.path_blocked`, et le journal le dit une fois.

@@ -154,7 +154,8 @@ pub(crate) struct TapeEncoding<'r> {
     pub(crate) marks: BatchMarks,
     /// Its ranges of timing whose beginning is marked, not their end.
     ranges_open: u32,
-    /// The beginnings at the head of its render pass, marked before it opened, not reached yet.
+    /// The beginnings before the first draw of its render pass, marked before it opened, not
+    /// reached yet.
     ranges_ahead: u32,
     /// The marks recorded inside its open render pass, written once its encoder ends: the first
     /// place of their chain, and how many.
@@ -448,30 +449,21 @@ impl MetalDevice {
         }
     }
 
-    /// Marks the beginnings at the head of the render pass about to open, those `after` its
-    /// `BeginRender` gives before any other command than a cut: written before the pass, they time
-    /// it whole. A few words read per render pass.
-    pub(crate) fn mark_ranges_ahead<'r>(
+    /// Marks the beginnings `labels` of the render pass about to open, those recorded before its
+    /// first draw (`TapeReader::ranges_ahead`): written before the pass, they time it whole. The
+    /// commands before that draw are read once more per render pass.
+    pub(crate) fn mark_ranges_ahead(
         &self,
-        after: impl Iterator<Item = (Opcode, CommandWords<'r>)>,
+        labels: impl Iterator<Item = TimingLabel>,
         batch: &mut bridge::NativeBatch,
         state: &mut TapeEncoding<'_>,
     ) {
         if self.timing.is_err() || state.refused.is_some() {
             return;
         }
-        for (opcode, mut words) in after {
-            match opcode {
-                Opcode::Cuts => {}
-                Opcode::BeginTiming => {
-                    let Some(label) = TimingLabel::from_word(words.word()) else {
-                        return;
-                    };
-                    self.mark(batch, state, TimestampMark::Begin(label));
-                    state.ranges_ahead += 1;
-                }
-                _ => return,
-            }
+        for label in labels {
+            self.mark(batch, state, TimestampMark::Begin(label));
+            state.ranges_ahead += 1;
         }
     }
 
