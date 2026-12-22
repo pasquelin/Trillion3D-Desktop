@@ -388,6 +388,16 @@ impl HttpSettings {
         Duration::from_millis(u64::from(self.idle_timeout_ms))
     }
 
+    /// The defaults, `http.idle_timeout_ms` at the longest it allows: far above a wait of a test,
+    /// so that a silent connection is never ended by it.
+    #[cfg(test)]
+    pub(crate) fn idle_the_longest() -> Self {
+        Self {
+            idle_timeout_ms: IDLE_TIMEOUT_MS_MOST,
+            ..Self::default()
+        }
+    }
+
     /// `http.local_sources`.
     pub(crate) fn local_sources(&self) -> usize {
         usize::try_from(self.local_sources).unwrap_or(usize::MAX)

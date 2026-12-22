@@ -1267,13 +1267,15 @@ mod tests {
     /// test: a stop that waits for it fails its test.
     const LONGEST_STOP_MS: u32 = t3dd_command::settings::bounds::STOP_WAIT_MAX_MS_MOST;
 
-    /// A server over `held_commands` whose stop waits `stop_wait_ms` at most, and its token.
+    /// A server over `held_commands` whose stop waits `stop_wait_ms` at most, and its token; the
+    /// silence of a client never ends its connection within a test.
     fn held_server(
         folder: &t3dd_base::test_support::TestFolder,
         stop_wait_ms: u32,
     ) -> Result<(HttpRunning, String), Box<dyn std::error::Error>> {
         let sets = &[&t3dd_command::CORE_SET, &held_commands::SET];
         let gate = test_gate_within(sets, Some(stop_wait_ms))?;
+        *gate.settings.locked() = HttpSettings::idle_the_longest();
         let dir = folder.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
         let running = start(gate, 0, &dir)?;
         let token = std::fs::read_to_string(&running.token_file)?;
