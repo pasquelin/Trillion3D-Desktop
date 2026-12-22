@@ -8758,11 +8758,7 @@ impl FrameConductor {
             }
             if !input.consumers.is_empty() {
                 input.main = self.main_steps();
-                // Slots of more steps than before (`frame.pipeline.max_pending_ticks` raised):
-                // the steps an image lends get their room now, before the image leaves; one
-                // comparison per slot otherwise.
-                let steps = input.taken.iter().map(FrameSlot::room).max().unwrap_or(0);
-                input.feed.reserve(input.taken.capacity(), steps);
+                input.ready_feed();
             }
         }
         let Some(stage) = held_at_mut(&mut self.stages, rank) else {

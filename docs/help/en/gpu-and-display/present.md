@@ -2,7 +2,7 @@
 
 The module `present` shows the engine's images in its windows. For each window it keeps one
 output: a stage of the conductor that asks for an image at each refresh of the display, the graph
-of that image, and a thread of presentation (`t3dd-present-<n>`) that owns the surface of the
+of that image, which the module `render_graph` makes, and a thread of presentation (`t3dd-present-<n>`) that owns the surface of the
 window and puts each finished image on screen, by a copy, at the last moment.
 
 ## Not wired yet
@@ -24,15 +24,17 @@ window and puts each finished image on screen, by a copy, at the last moment.
 ## Choosing the module
 
 A new project takes the module for the game and the editor; a dedicated server and the tools
-never have it. It requires `gpu`: it starts after it, stops before it, and a reload of `gpu`
-stops and starts it again. Chosen and switched off, it makes nothing: no thread, no surface. It
+never have it. It requires `gpu` and `render_graph`: it starts after them, stops before them, and
+a reload of either stops and starts it again, the windows open meanwhile. Chosen and switched off, it makes nothing: no thread, no surface. It
 presents only where the module `window` runs and the host has a conductor; otherwise
 `present.status` says why no output exists (`no_window`, `no_output_board`, `no_device`).
 
 ## What happens to a window
 
-- **A window opens**: at its next point of service, `present` poses the window's stage on the
-  conductor and starts its thread. Under the systems of Apple that thread asks the main thread
+- **A window opens**: at its next point of service, `present` opens an output of the graph of
+  rendering for it, whose one pass, `present_copy`, copies the image shown. The pass compiles in
+  the background; once its graph is ready, `present` poses the window's stage on the conductor and
+  starts its thread. Under the systems of Apple that thread asks the main thread
   for a surface, made there and then moved to it; elsewhere it makes the surface itself. The
   surface takes the first format of the standard range it carries (8-bit BGRA in sRGB, else
   8-bit RGBA in sRGB), and the output the same. Whatever gives the output its image to show
@@ -40,9 +42,10 @@ presents only where the module `window` runs and the host has a conductor; other
   image, since a read of the capabilities may change it: an image of another format is not copied
   and counted `format_mismatch` by `present.status`.
 - **A window is resized**: under Apple the surface is lent to the main thread for its new size,
-  then given back, an image finished meanwhile presented late (counted `loan_delayed`), never
-  lost; elsewhere the thread of presentation makes the chain again itself. The card is never
-  waited for.
+  then given back; elsewhere the thread of presentation makes the chain again itself. The card is never
+  waited for, and no graph is compiled for the new size: each image reads the output it copies
+  into, and its size, as it starts. An image drawn at the size before no longer fits: it is counted
+  `recreating` and never shown, and the next one is presented.
 - **The layer changes size before the output hears of it** (the system resizes a window on its
   own): an image of the layer that no longer fits is let go and replaced once in the same turn,
   never more; if the replacement does not fit either, the image is counted `recreating` and the
@@ -54,7 +57,20 @@ presents only where the module `window` runs and the host has a conductor; other
   `no_display` or `unread`. Under macOS the card is asked display by display; a card that lists
   its displays answers from that list.
 - **A window is hidden or minimised**: no image is due (`present.occluded_policy = pause`); shown
-  again, its next image is asked at once.
+  again, its next image is asked at once. A new graph is put in place meanwhile, and tried when the
+  window comes back.
+- **The graph of a window changes** (a module adds, changes or takes back its passes): the new form
+  compiles in the background while the one in place draws, then replaces it between two images. It
+  is on trial until its first image leaves. If its images are lost by a fault of a pass,
+  `render_graph.trial.lost_images` in a row, the form before draws again, the last image presented
+  stays on screen meanwhile, and `render_graph.form_rejected` says it. A texture replaced while an
+  image was drawn, or an image without a reserve, never counts against a form.
+- **A part of `present` panics during an image**: that image alone is lost, the journal says it, and
+  the window goes on. At each image, the output fails with the code `present.node_panicked`.
+- **No form is left to draw** (the first form is refused, its compilation is interrupted, or it loses
+  its images, or a form that drew loses them later): the output fails (`present.output_failed`), and its graph is opened again at
+  most `present.output.max_restarts` times. A module that adds passes deposits them again on the
+  new output of the graph.
 - **A display does not say its cadence** (some systems never do): the output runs on a timer at
   `present.fallback_refresh_hz`.
 - **The capabilities are read again** (`present.output.reread`): the thread of presentation asks
@@ -113,11 +129,25 @@ presents only where the module `window` runs and the host has a conductor; other
 ```
 t3dd call present.status                       # every output: state, images, losses by reason
 t3dd call present.status '{"output":"0v1"}'    # one output, by its window
-t3dd call present.output.list                  # outputs, their state and restarts
+t3dd call present.output.list                  # outputs, their state, restarts and graph
+t3dd call render_graph.graph.get '{"output":"0v1","detail":"passes"}'  # the passes of a window
 t3dd call present.path.list                    # the paths of the clock, taken or blocked
 t3dd call present.output.reread '{"output":"0v1"}'  # read the capabilities of its surface again
 t3dd call present.output.run '{"output":"0v1"}'     # start a failed output again
 ```
+
+`present.output.list` says of each output where its graph stands. `graph_output` is the name the
+commands `render_graph.*` take: it is not the name of the window. `graph_state` is one of:
+
+| `graph_state` | Meaning |
+|---------------|---------|
+| `compiling` | the first form compiles; no image yet |
+| `waiting` | a graph waits for its exchange between two images |
+| `on_trial` | the form in place has no image that left yet |
+| `in_force` | the form in place drew |
+| `refused` | the last form or the last graph was refused; a form in place draws on |
+
+`graph_failure` is the code of the last form refused or given up, while it stands.
 
 Events: `present.output_failed` (the window, the cause, the restarts counted, the bound, whether a
 restart follows), `present.output_restarted` (the window, the cause, the restarts counted, every
@@ -187,10 +217,18 @@ Whatever draws the image an output shows — the first window example, later the
 image — reaches the outputs at its point of service by `t3dd_present::present_outputs(world)`,
 off the image. For each output it reads the size and the format of the output
 (`OutputShared::output`, `OutputShared::output_format`), draws its image in that format off the
-image, and gives it by `OutputShared::show`. It asks to be told when the outputs change by
+image, and gives it by `OutputShared::show`. The texture given is laid out as the source of a copy,
+and stays so while it is shown: each image reads it. The same texture given again says its content
+changed. When nothing new is given and the system asks an image, nothing is copied: the output is
+presented again. It asks to be told when the outputs change by
 `PresentShared::follow_outputs`: its service is asked each time an output is added, made anew (a
 restart, another device, another window) or let go, and each time a surface is made, resized, or
 changes format, so it never looks at each image nor at each lot.
+
+A module may also add passes to the graph of a window: it deposits a contribution on
+`OutputRecord::graph` (`RenderGraphs::sink`), at its point of service, and again when that
+identifier changes. Its passes draw into textures of its own, one of which it may show; no pass of
+another module draws into the output of the window itself yet.
 
 ## The first window example
 

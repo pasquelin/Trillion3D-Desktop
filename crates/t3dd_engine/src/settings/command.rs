@@ -478,14 +478,14 @@ pub struct JobSettings {
     /// The longest wait for a job.
     #[reflect(range(b::JOB_WAIT_MAX_MS_LEAST..=b::JOB_WAIT_MAX_MS_MOST), unit = "ms")]
     #[setting(default = d::JOB_WAIT_MAX_MS, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6, a wait under a delay of transport of 60 s",
+              origin = "trillion3d: §3.6 of the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, a wait under a delay of transport of 60 s",
               sources = "project, user, session", writer = author)]
     pub wait_max_ms: u32,
 
     /// The ended jobs kept.
     #[reflect(range(b::JOB_FINISHED_KEPT_LEAST..=b::JOB_FINISHED_KEPT_MOST), unit = "count(jobs)")]
     #[setting(default = d::JOB_FINISHED_KEPT, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6",
+              origin = "trillion3d: §3.6 of the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md",
               sources = "project", writer = author)]
     pub finished_kept: u32,
 
@@ -565,7 +565,7 @@ pub struct EventSettings {
     /// The longest wait of a read.
     #[reflect(range(b::EVENT_READ_WAIT_MAX_MS_LEAST..=b::EVENT_READ_WAIT_MAX_MS_MOST), unit = "ms")]
     #[setting(default = d::EVENT_READ_WAIT_MAX_MS, machine = none,
-              origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6, the reason of job.wait_max_ms",
+              origin = "trillion3d: §3.6 of the study of the actions and of MCP, reported in docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, the reason of job.wait_max_ms",
               sources = "project, user, session", writer = author)]
     pub read_wait_max_ms: u32,
 

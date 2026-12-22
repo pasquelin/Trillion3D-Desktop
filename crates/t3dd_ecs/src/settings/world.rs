@@ -305,7 +305,7 @@ pub struct EcsApplySettings {
     /// boundary: about 1 ms at 120 steps per second.
     #[reflect(range(0.01..=1.0), unit = "ratio")]
     #[setting(default = 0.125, machine = none,
-              origin = "to_measure: with scene.md, a share of the step",
+              origin = "to_measure: with docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md, a share of the step",
               scope = track, sources = "project, scene", writer = author)]
     pub batch_budget_fraction: f64,
 

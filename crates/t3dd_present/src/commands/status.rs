@@ -8,6 +8,7 @@ use t3dd_command::CommandError;
 use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_platform::WindowId;
 use t3dd_reflect::Reflect;
+use t3dd_render_graph::RenderOutputId;
 
 use crate::counters::{LostReason, OutputCounters};
 use crate::module::{OutputRecord, PresentShared};
@@ -319,6 +320,18 @@ pub(crate) struct OutputEntry {
     pub failure: Option<String>,
     /// Every restart since it was made.
     pub restarts: u32,
+    /// Its output of the graph of rendering, as the commands `render_graph.*` name it; absent
+    /// while it is not open.
+    #[reflect(trusted)]
+    pub graph_output: Option<String>,
+    /// Where its graph stands: `compiling` (its first form), `waiting` (a graph waits for its
+    /// exchange), `on_trial` (no image of the new form left yet), `in_force`, or `refused` (the
+    /// last one; a form in place draws on).
+    #[reflect(trusted)]
+    pub graph_state: Option<String>,
+    /// The code its last form or its last graph was refused or given up by, while it stands.
+    #[reflect(trusted)]
+    pub graph_failure: Option<String>,
 }
 
 /// What `present.output.list` answers.
@@ -410,6 +423,14 @@ impl PresentState {
                     state: record.shared.state().name().to_owned(),
                     failure: record.failure.map(|code| code.as_str().to_owned()),
                     restarts: record.restarts.total,
+                    graph_output: record.graph.map(RenderOutputId::to_text),
+                    graph_state: record
+                        .graph_facts
+                        .map(|facts| facts.state.name().to_owned()),
+                    graph_failure: record
+                        .graph_facts
+                        .and_then(|facts| facts.failure)
+                        .map(|code| code.as_str().to_owned()),
                 })
                 .collect(),
         }
