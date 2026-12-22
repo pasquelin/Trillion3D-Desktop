@@ -610,11 +610,13 @@ mod tests {
 
     #[test]
     fn takes_the_last_linker_the_compiler_receives() {
-        let log = format!(
-            "{}{}",
-            log_with("-C linker=first"),
-            log_with("'-C' 'linker=/a b/second'")
-        );
+        // Quoted as Cargo quotes on the system of the test.
+        let quoted = if cfg!(windows) {
+            r#""-C" "linker=/a b/second""#
+        } else {
+            "'-C' 'linker=/a b/second'"
+        };
+        let log = format!("{}{}", log_with("-C linker=first"), log_with(quoted));
         assert_eq!(named_linker(&log).as_deref(), Some("/a b/second"));
         assert_eq!(named_linker("no command\n"), None);
     }

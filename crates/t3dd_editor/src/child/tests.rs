@@ -713,6 +713,30 @@ fn a_lock_removed_under_a_few_takings_is_taken_after_them() {
     assert_eq!(asked, 3);
 }
 
+/// A lock another program tries to remove as it is taken is, once taken, the file its path names:
+/// on Unix the removal is seen and the lock taken again; on Windows the removal is refused. The
+/// fault (issue #77): on Windows the removal passed unseen, and the lock taken was of no place.
+#[test]
+fn a_lock_removed_during_its_taking_is_never_believed_held() {
+    let folder = TestFolder::new("lock-removed-as-taken");
+    let lock = folder.path().join("held");
+    let asked = std::cell::Cell::new(0_u32);
+    let taken = take_lock_by(&lock, lock_tries(), |held, path| {
+        if asked.replace(asked.get() + 1) == 0 {
+            // Refused or not, the path is asked next.
+            let _ = std::fs::remove_file(path);
+        }
+        t3dd_base::still_names(held, path)
+    });
+    let Ok(Some(held)) = taken else {
+        panic!("the lock is taken: {taken:?}");
+    };
+    assert!(lock.exists(), "the lock taken is of no place");
+    assert!(matches!(take_lock(&lock, lock_tries()), Ok(None)), "held");
+    let_go(held, &lock);
+    assert!(!lock.exists(), "let go, its file is removed");
+}
+
 /// A lock that the disk does not keep (a network share without its service of locks) is told by
 /// its error, its file removed when the taking made it, kept when it was there; one that another
 /// program holds is none, its file kept. The fault (issue #70): both were none, so a rescue copy on

@@ -1930,17 +1930,19 @@ mod tests {
         ]
         .map(str::to_owned)
         .to_vec();
+        // Made absolute with the separator of the system.
+        let here = |name: &str| Path::new("/here").join(name).display().to_string();
         assert_eq!(
             private_folder_words(&taken, Path::new("/here")),
             [
                 "--project",
                 "/p",
                 "--fact",
-                "os.user_config_dir=/here/c",
+                &format!("os.user_config_dir={}", here("c")),
                 "--fact",
                 "os.user_runtime_dir=/r",
-                "--fact=os.user_runtime_dir=/here/s",
-                "--project=/here/q"
+                &format!("--fact=os.user_runtime_dir={}", here("s")),
+                &format!("--project={}", here("q")),
             ]
         );
     }
