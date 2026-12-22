@@ -234,6 +234,9 @@ jeu livré, un système fautif ne doit pas arrêter le jeu :
   pas en cours ne relance donc aucun passage, et tous repartent au pas suivant. Ce que ce pas lit des
   suspensions est aussi d'avant la reprise : une piste qui s'endort après lui voit la reprise et se réveille
   (`a_resume_during_a_step_reaches_every_pass_from_the_next`, `graph_resume_reaches_every_pass_at_once`).
+  Une piste éveillée au pas variable demande l'image suivante à son maître au cycle qui voit la reprise :
+  son pas s'y joue, même si la sortie ne dessine qu'à la demande
+  (`a_resume_at_a_variable_step_asks_for_its_image`).
   Le chemin de la panique peut allouer (le message en alloue déjà) : il
   n'est pas le chemin chaud ;
 - **ce qui n'est pas suspendu** : les nœuds du gabarit du pas (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.7 : nœuds 1, 2, 9, 10) et
