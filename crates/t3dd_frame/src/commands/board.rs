@@ -1246,6 +1246,9 @@ struct BoardTopics {
     master_fallback: Option<TopicId>,
     cadence_changed: Option<TopicId>,
     state_published: Option<TopicId>,
+    /// The looks at whether a topic is read: what proves a topic nobody reads costs one.
+    #[cfg(test)]
+    looks: Arc<AtomicU64>,
 }
 
 /// Fixed (format): the word of a value an event does not hold (no group, no end to a sleep).
@@ -1276,6 +1279,8 @@ impl BoardTopics {
             master_fallback: topic(super::PHASE_MASTER_FALLBACK.name),
             cadence_changed: topic(super::CADENCE_CHANGED.name),
             state_published: topic(super::STATE_PUBLISHED.name),
+            #[cfg(test)]
+            looks: Arc::default(),
             registry,
         }
     }
@@ -1294,6 +1299,8 @@ impl BoardTopics {
         let Some(topic) = topic else {
             return;
         };
+        #[cfg(test)]
+        self.looks.fetch_add(1, Ordering::Relaxed);
         let [first, second, third, fourth] = words;
         let _ = self.registry.emit(
             topic,

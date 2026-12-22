@@ -326,6 +326,14 @@ impl TrackClock {
         self.real
     }
 
+    /// The real anchor its steps are due under, none in the modes whose steps do not follow the
+    /// real time (`as_fast_as_possible`, `lockstep`, `external`): the instant a step is due at says
+    /// nothing there, and an image placed by it would drift from the steps.
+    #[inline]
+    pub(crate) fn real_pace(&self) -> Option<RealAnchor> {
+        (self.mode == ClockMode::Realtime).then_some(self.real)
+    }
+
     /// The clock mode.
     #[inline]
     pub fn mode(&self) -> ClockMode {
