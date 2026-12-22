@@ -122,6 +122,16 @@ struct Blend {
     span_ns: u64,
 }
 
+/// What the image placed last really showed: past the newest step, a state goes no further than
+/// the steps extrapolated.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Shown {
+    /// The instant of the state shown.
+    instant: SimInstant,
+    /// The end of the newest step published then: an end before it is a simulated time gone back.
+    published_to: SimInstant,
+}
+
 /// The cadence of one output stage: its case, its measure of D, the blend under way, the image
 /// it last placed and the mode that image is drawn in.
 #[derive(Debug)]
@@ -134,6 +144,8 @@ pub struct OutputCadence {
     changes: u64,
     delay_ns: u64,
     steps: TakenSteps,
+    shown: Option<Shown>,
+    extrapolate_max_ticks: u32,
 }
 
 impl OutputCadence {
@@ -153,7 +165,16 @@ impl OutputCadence {
             changes: 0,
             delay_ns: 0,
             steps: TakenSteps::default(),
+            shown: None,
+            extrapolate_max_ticks: 0,
         })
+    }
+
+    /// Sets the steps the stage shows past the newest one in `extrapolate`
+    /// (`frame.interpolation.extrapolate_max_ticks`), what its interpolation is given too. None at
+    /// first: a stage whose consumers hold the newest state shows nothing past it.
+    pub fn set_extrapolate_max_ticks(&mut self, ticks: u32) {
+        self.extrapolate_max_ticks = ticks;
     }
 
     /// The measure of D.
@@ -237,43 +258,71 @@ impl OutputCadence {
                 self.meter.record(taken.0.saturating_sub(due.0));
                 self.steps.note(step.clock, real);
             } else if !self.steps.is_empty() {
-                self.forget_steps();
+                self.steps = TakenSteps::default();
             }
         }
     }
 
-    /// Forgets the steps taken: the next ones are of another track, whose simulated time is its
-    /// own.
+    /// Forgets the steps taken and what they showed: the next ones are of another track, whose
+    /// simulated time is its own.
     pub(crate) fn forget_steps(&mut self) {
         self.steps = TakenSteps::default();
+        self.shown = None;
     }
 
-    /// The instant the image that starts at the real instant `start` shows when the steps do not
-    /// follow the real time: the end of `newest`, the newest step published, whatever the mode. No
-    /// delay places it, no blend goes on, and the delay of display is taken whole again at the
-    /// first image placed by it.
-    fn newest_shown(&mut self, start: Nanos, newest: SimClock) -> DisplayInstant {
+    /// Where an image falls when the steps do not follow the real time, and the mode it is drawn in:
+    /// the end of `newest`, the newest step published, whatever the mode. No delay places it, no
+    /// blend goes on, and the delay of display is taken whole again at the first image placed by it.
+    fn placed_on_newest(&mut self, newest: SimClock) -> (SimInstant, InterpolationMode) {
         self.delay_ns = 0;
         self.meter.forget_delay();
         self.blend = None;
-        self.last = Some((start, newest.end));
-        self.drawn = InterpolationMode::Latest;
-        DisplayInstant {
-            tau: newest.end,
-            fraction: 1.0,
+        (newest.end, InterpolationMode::Latest)
+    }
+
+    /// The instant `tau` drawn in `drawn`, or the instant the image before showed when `tau` would
+    /// show an older one: an image that extrapolated is held there, extrapolated still, until the
+    /// steps catch up, for the steps extrapolated at most. A simulated time gone back (a state of
+    /// the world restored) holds nothing.
+    fn never_back(
+        &mut self,
+        newest: SimClock,
+        tau: SimInstant,
+        drawn: InterpolationMode,
+    ) -> (SimInstant, InterpolationMode) {
+        let ahead_ns = if drawn == InterpolationMode::Extrapolate {
+            let step_ns = newest.end.0.saturating_sub(newest.start.0);
+            step_ns.saturating_mul(u64::from(self.extrapolate_max_ticks))
+        } else {
+            0
+        };
+        let instant = tau.min(SimInstant(newest.end.0.saturating_add(ahead_ns)));
+        let held = self
+            .shown
+            .filter(|before| newest.end >= before.published_to && instant < before.instant)
+            .map(|before| before.instant);
+        self.shown = Some(Shown {
+            instant: held.unwrap_or(instant),
+            published_to: newest.end,
+        });
+        match held {
+            Some(before) if before > newest.end => (before, InterpolationMode::Extrapolate),
+            Some(before) => (before, drawn),
+            None => (tau, drawn),
         }
     }
 
     /// The instant the image that starts at the real instant `start` shows, with `newest` the
     /// newest step published, `real` its real anchor, and whether the image before was starved.
     /// Without an anchor, the steps do not follow the real time: the end of `newest`, whatever the
-    /// mode (`newest_shown`). Under one: the step just published in the modes that show it
+    /// mode (`placed_on_newest`). Under one: the step just published in the modes that show it
     /// (`latest`, `follow_sim`), the start less D otherwise, D moved for this image; a return to
     /// the measure takes the D aimed at then, whole, never one left from before. An image placed
     /// before `real` goes on under the anchor of the steps before it (`take_slot`). Past the first
     /// image of a new case, the instant passes from the former rule to the new one by the
     /// blend, never to an instant older than that of the image before; the mode the image is
-    /// drawn in is then `mode`.
+    /// drawn in is then `mode`. Whatever placed it, an image never shows an older instant than the
+    /// one before (`never_back`).
     pub fn instant(
         &mut self,
         start: Nanos,
@@ -281,9 +330,28 @@ impl OutputCadence {
         newest: SimClock,
         starved: bool,
     ) -> DisplayInstant {
-        let Some(real) = real else {
-            return self.newest_shown(start, newest);
+        let (tau, drawn) = match real {
+            Some(real) => self.placed_by_delay(start, real, newest, starved),
+            None => self.placed_on_newest(newest),
         };
+        let (tau, drawn) = self.never_back(newest, tau, drawn);
+        self.last = Some((start, tau));
+        self.drawn = drawn;
+        DisplayInstant {
+            tau,
+            fraction: self.steps.fraction(newest, tau),
+        }
+    }
+
+    /// Where an image falls when the steps follow the real time under `real`, and the mode it is
+    /// drawn in: by the delay of display, and by the blend under way.
+    fn placed_by_delay(
+        &mut self,
+        start: Nanos,
+        real: RealAnchor,
+        newest: SimClock,
+        starved: bool,
+    ) -> (SimInstant, InterpolationMode) {
         let mode = self.choice.mode;
         let rule = if shows_latest(mode) {
             self.delay_ns = 0;
@@ -309,7 +377,7 @@ impl OutputCadence {
             blend.offset_ns =
                 Some(former.map_or(0, |former| i128::from(former.0) - i128::from(rule.0)));
         }
-        let (tau, drawn) = match self.blend {
+        match self.blend {
             Some(blend) if blend.span_ns > 0 => {
                 let elapsed = start.0.saturating_sub(blend.from.0).min(blend.span_ns);
                 let left = i128::from(blend.span_ns - elapsed);
@@ -341,12 +409,6 @@ impl OutputCadence {
                 self.blend = None;
                 (rule, mode)
             }
-        };
-        self.last = Some((start, tau));
-        self.drawn = drawn;
-        DisplayInstant {
-            tau,
-            fraction: self.steps.fraction(newest, tau),
         }
     }
 }

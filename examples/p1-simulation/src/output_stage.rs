@@ -867,6 +867,9 @@ impl RootNode {
             state
                 .interpolation
                 .set_extrapolate_max_ticks(rules.extrapolate_max_ticks);
+            state
+                .cadence
+                .set_extrapolate_max_ticks(rules.extrapolate_max_ticks);
         }
         changed
     }
