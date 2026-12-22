@@ -63,7 +63,7 @@ pub struct ProbeSettings {
 
     /// A distance.
     #[reflect(range(0.5..=100.0), unit = "m")]
-    #[setting(default = 10.0, machine = none, origin = "trillion3d: docs/regles/11-trillion3d.md §4",
+    #[setting(default = 10.0, machine = none, origin = "trillion3d: docs/regles/11-trillion3d.md",
               sources = "project, session", writer = author)]
     pub distance: f32,
 

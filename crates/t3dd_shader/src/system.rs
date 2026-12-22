@@ -26,7 +26,7 @@ use t3dd_shader_package::format::{
 use t3dd_shader_package::{PackageBytes, read_package};
 
 use crate::durations::Durations;
-use crate::error::ShaderError;
+use crate::error::{LOADED_PART, SEAL_PART, ShaderError};
 use crate::fill;
 use crate::gate::LoadGate;
 use crate::known::{Drained, KnownCases};
@@ -34,6 +34,7 @@ use crate::order::{PrepareItem, PrepareOrder, PrepareQueue};
 use crate::recipe::{
     AxisKind, AxisValues, Need, PackageId, PipelineQuality, RecipeId, Resolved, axis_kind,
 };
+use crate::refusals::place_of;
 use crate::variants::{Candidate, UnforeseenFallback, UnforeseenQueue, VariantTableBuilder};
 
 /// What a creation asked after the loading does (`shader.after_load.policy`, §3.9).
@@ -901,16 +902,16 @@ impl ShaderSystem {
             .flatten()
             .any(|decl| names.contains(&decl.name_id))
         {
-            return Err(refused("recipe name loaded already"));
+            return Err(refused(LOADED_PART));
         }
         let table = prepared
             .bytes
             .as_slice()
             .get(prepared.table.clone())
-            .ok_or(refused("seal"))?;
+            .ok_or(refused(SEAL_PART))?;
         let verified = device
             .verify_package(table, &prepared.signature)
-            .map_err(|_| refused("seal"))?;
+            .map_err(|_| refused(SEAL_PART))?;
         let package_index = free_slot(&mut self.packages, &mut self.package_generations);
         let generation = self.package_generations[package_index] + 1;
         let package = PackageId::from_raw(
@@ -1513,6 +1514,19 @@ impl ShaderSystem {
     /// The line of the live `recipe`, read in its slot.
     pub(crate) fn recipe_line(&self, recipe: RecipeId) -> Option<RecipeLine> {
         self.recipe(recipe).map(line_of)
+    }
+
+    /// The file of the loaded `package`.
+    pub(crate) fn package_path(&self, package: PackageId) -> Option<&Path> {
+        package_in(&self.packages, package).map(|loaded| &*loaded.path)
+    }
+
+    /// Whether `prepared` is a loaded package read again from its own file, byte for byte: the hash
+    /// of its whole form, since the signature covers its programs alone.
+    pub(crate) fn holds(&self, prepared: &PreparedPackage) -> bool {
+        self.packages.iter().flatten().any(|loaded| {
+            loaded.hash == prepared.hash && place_of(&loaded.path) == place_of(&prepared.path)
+        })
     }
 
     /// The loaded packages.
