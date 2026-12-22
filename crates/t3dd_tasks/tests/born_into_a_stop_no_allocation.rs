@@ -120,6 +120,9 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
     let config = SchedulerConfig {
         frame_workers: Count::Set(1),
         service_workers: Count::Set(SERVICE_WORKERS),
+        // A waited worker at rest is not waited for either: it would be counted among those left
+        // or not, as the system gives it a core before the stop returns.
+        waited_workers: 0,
         ..quiet_config()
     };
     let kept_off = KeptOff::default();

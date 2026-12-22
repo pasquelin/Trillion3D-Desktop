@@ -168,6 +168,24 @@ fn probe_length_follows_clock_resolution() {
     assert!(slow.iterations < windows.iterations);
 }
 
+/// A clock that steps by 100 ns and is said to step by 1 ns (a scheduler made by hand under
+/// Windows): the length grows until its best run is read as something. Fault seen failing: the
+/// length kept as soon as its median is long enough, its best run read as nothing — a reference
+/// of 1 ns, from which the room of a measure of the levels came to gigabytes.
+#[test]
+fn a_length_whose_best_run_reads_as_nothing_is_not_kept() {
+    const CLOCK_STEP_NS: u64 = 100;
+    // The least length lasts less than a step of the clock: most runs read one, some none.
+    let clock = TestClock::new(PS_PER_NS * 3 / 10, CLOCK_STEP_NS);
+    let length = calibrated(&clock, 1);
+    assert!(length.iterations > LENGTH_RULE.least_iterations);
+    assert!(
+        length.reference.0 >= CLOCK_STEP_NS,
+        "{:?}",
+        length.reference
+    );
+}
+
 /// `task.throttle.calibration_runs`: the runs of each length tried. One run in three loses
 /// its core: five runs a length never let an interruption be the median, one run does, and
 /// the length then stops short.

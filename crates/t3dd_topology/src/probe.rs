@@ -192,8 +192,10 @@ impl ProbeBlocked {
 
 /// The derived length of the loop (`probe_length_rule`, reads `clock.resolution_ns`): the
 /// length is doubled from `least_iterations` until the median of `calibration_runs` runs
-/// lasts at least `min_resolution_multiple` times `resolution`; the ceiling reached without
-/// it, the probe is blocked. Off the frame, at start: it allocates the durations of one
+/// lasts at least `min_resolution_multiple` times `resolution` and the best of them is no longer
+/// read as nothing by the clock, whatever step it was said to have: a reference of nothing would
+/// make every later run slower than any factor, and the room of a measure without bound. The
+/// ceiling reached without it, the probe is blocked. Off the frame, at start: it allocates the durations of one
 /// length once.
 ///
 /// # Errors
@@ -220,10 +222,11 @@ pub fn calibrate_probe_length(
         durations.sort_unstable();
         if let (Some(median), Some(best)) = (durations.get(middle), durations.first())
             && median.0 >= wanted
+            && best.0 > 0
         {
             return Ok(ProbeLength {
                 iterations,
-                reference: (*best).max(NanoDuration(1)),
+                reference: *best,
             });
         }
         if iterations >= most {
