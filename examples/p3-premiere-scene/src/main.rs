@@ -142,9 +142,9 @@ pub const CAPTURE_WAIT_LEAST_MS: u32 = 1_000;
 pub const CAPTURE_WAIT_MOST_MS: u32 = 3_600_000;
 /// Setting bound (first_scene.offscreen_width): the least side, of the height too.
 pub const OFFSCREEN_LEAST_PX: u32 = 1;
-/// Setting bound (first_scene.offscreen_width): the largest side of a texture of the cards of
-/// today, of the height too.
-pub const OFFSCREEN_MOST_PX: u32 = 16_384;
+/// Setting bound (first_scene.offscreen_width): half the largest side of a texture of the cards of
+/// today, of the height too: the graph adds a margin (`render_graph.extent.headroom_permille`).
+pub const OFFSCREEN_MOST_PX: u32 = 8_192;
 /// Setting bound (first_scene.offscreen_image_ms): the least time between two images.
 pub const OFFSCREEN_IMAGE_LEAST_MS: u32 = 1;
 /// Setting bound (first_scene.offscreen_image_ms): the most, a minute.
@@ -546,24 +546,22 @@ impl Running {
 
     /// The size of the output without a window, and the time between its images.
     fn offscreen_rules(&self) -> OffscreenRules {
-        let extent: [u32; EXTENT_AXES] = [
-            self.settings.offscreen_width,
-            self.settings.offscreen_height,
-        ];
         OffscreenRules {
-            extent,
+            extent: [
+                self.settings.offscreen_width,
+                self.settings.offscreen_height,
+            ],
             period: NanoDuration::from_millis(u64::from(self.settings.offscreen_image_ms)),
         }
     }
 
     /// Follows the output no window shows, when there is one. The output, and whether to come back.
     fn serve_offscreen(&mut self, ctx: &mut ServiceContext<'_>) -> (Option<RenderOutputId>, bool) {
-        let rules = self.offscreen_rules();
         let service = self.opener.service_requester();
         let Some(offscreen) = &mut self.offscreen else {
             return (None, false);
         };
-        let served = offscreen.serve(ctx, &rules, &service);
+        let served = offscreen.serve(ctx, &service);
         if let Some(code) = served.failure {
             eprintln!("the scene is not drawn: {}", code.as_str());
             t3dd_journal::journal!(
@@ -579,18 +577,11 @@ impl Running {
     /// Opens the view of the scene on the output without a window, `offscreen`, or on the first one
     /// there is, once for each: its window gone, the next one shows the scene.
     fn open_view(&mut self, world: &World, offscreen: Option<RenderOutputId>) {
-        let windows: Vec<(WindowId, Option<RenderOutputId>)> = self
-            .present
-            .iter()
-            .flat_map(|(present, _)| {
-                let outputs = present.outputs();
-                let held = outputs.iter().map(|held| (held.window, held.graph));
-                held.collect::<Vec<_>>()
-            })
-            .collect();
         if let Some((view, shown)) = self.view {
             let there = match shown {
-                Shown::Window(window) => windows.iter().any(|(held, _)| *held == window),
+                Shown::Window(window) => self.present.as_ref().is_some_and(|(present, _)| {
+                    present.outputs().iter().any(|held| held.window == window)
+                }),
                 Shown::Offscreen(output) => offscreen == Some(output),
             };
             if there {
@@ -605,9 +596,11 @@ impl Running {
         let first = offscreen
             .map(|output| (output, Shown::Offscreen(output)))
             .or_else(|| {
-                windows
+                let (present, _) = self.present.as_ref()?;
+                let outputs = present.outputs();
+                outputs
                     .iter()
-                    .find_map(|(window, graph)| Some(((*graph)?, Shown::Window(*window))))
+                    .find_map(|held| Some((held.graph?, Shown::Window(held.window))))
             });
         let Some((output, shown)) = first else {
             return;
@@ -661,11 +654,11 @@ impl Running {
         let whole = drawn + 1 == self.scene.len()
             && counts.mesh_pending == 0
             && counts.meshlets_overflow == 0;
+        if !whole {
+            return None;
+        }
         let views = render.views();
-        views
-            .texture(view)
-            .zip(views.drawn_extent(view))
-            .filter(|_| whole)
+        Some((views.texture(view)?, views.drawn_extent(view)?))
     }
 
     /// Writes the image once the whole scene is in it, then stops the engine; stops it without a file
@@ -699,21 +692,23 @@ impl Running {
         if self.capture.is_none() {
             let _ = self.call(STOP, "{}");
         }
-        self.next_look = self.capture.as_ref().map(|_| {
-            let look = NanoDuration::from_millis(u64::from(self.settings.look_ms));
-            now.saturating_add(look)
-        });
+        self.next_look = self.capture.is_some().then(|| self.look_after(now));
+    }
+
+    /// When to look again, `now` being the last look.
+    fn look_after(&self, now: Nanos) -> Nanos {
+        now.saturating_add(NanoDuration::from_millis(u64::from(self.settings.look_ms)))
     }
 
     /// Asks the file of the image of `texture`, drawn at `size`: the texture is larger, the margin
     /// past the image holds nothing of the scene. What is left to wait for; nothing when it is
     /// refused, which is said.
-    fn write(&self, texture: TextureId, [width, height]: [u32; EXTENT_AXES]) -> Option<Capture> {
+    fn write(&self, texture: TextureId, size: [u32; EXTENT_AXES]) -> Option<Capture> {
         let raw = texture.raw();
         let args = export_args(
             &format!("texture:{}v{}", raw.index(), raw.generation()),
             &self.settings.capture,
-            [width, height],
+            size,
         );
         let mut source = match self.commands.open_local_source(
             CallOrigin::Local,
@@ -813,12 +808,16 @@ impl RunningModule for Running {
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         if !self.window_asked {
-            self.window_asked = true;
             if t3dd_platform::window_client(ctx.world).is_some() {
+                self.window_asked = true;
+                // The module `window` was switched on: its window shows the scene from now on.
+                if let Some(mut offscreen) = self.offscreen.take() {
+                    offscreen.close(ctx.world);
+                }
                 let _ = self.call(CREATE_WINDOW, "{}");
-            } else {
+            } else if self.offscreen.is_none() {
                 // The module `window` starts before this one: absent here, it is off.
-                self.offscreen = Some(Offscreen::default());
+                self.offscreen = Some(Offscreen::new(self.offscreen_rules()));
             }
         }
         self.follow_present(ctx.world);
@@ -826,8 +825,7 @@ impl RunningModule for Running {
         self.open_view(ctx.world, offscreen);
         self.serve_capture(ctx.world);
         if awaits && self.next_look.is_none() {
-            let look = NanoDuration::from_millis(u64::from(self.settings.look_ms));
-            self.next_look = Some(self.clock.now().saturating_add(look));
+            self.next_look = Some(self.look_after(self.clock.now()));
         }
     }
 
