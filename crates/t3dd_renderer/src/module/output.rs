@@ -566,6 +566,7 @@ fn shown_worlds(
             cull,
             generation,
             link,
+            images: Arc::clone(&world.images),
             reader,
             views: views.collect(),
         });

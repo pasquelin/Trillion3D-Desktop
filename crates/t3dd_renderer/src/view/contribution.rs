@@ -13,6 +13,7 @@ use t3dd_screen_pass::{ScreenPassPlan, ScreenSource, SourceExtent};
 use crate::error::RenderError;
 use crate::pipelines::Pipelines;
 use crate::scene::card::Generation;
+use crate::scene::intake::ImagesMade;
 use crate::scene::lot::SceneLink;
 use crate::scene::passes::{SceneShape, declare_scene};
 use crate::view::counts::{CountsReader, ViewColor, declare_reading};
@@ -50,6 +51,7 @@ pub(crate) struct ShownWorld {
     pub(crate) cull: CullShape,
     pub(crate) generation: Arc<Generation>,
     pub(crate) link: Arc<SceneLink>,
+    pub(crate) images: Arc<ImagesMade>,
     pub(crate) reader: Arc<CountsReader>,
     pub(crate) views: Vec<ShownPart>,
 }
@@ -150,7 +152,7 @@ impl Contribution<'_> {
                 &mut set,
                 &world.scene,
                 &world.generation,
-                &world.link,
+                (&world.link, &world.images),
                 &self.pipelines.scene,
             );
             let values: Vec<Arc<ViewValues>> = world

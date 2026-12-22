@@ -24,6 +24,7 @@ use crate::codes::{SCENE_NOT_THERE, SCENE_REPLACED};
 use crate::scene::array::CardArray;
 use crate::scene::at;
 use crate::scene::card::Generation;
+use crate::scene::intake::ImagesMade;
 use crate::scene::lot::{ImageLot, SceneLink};
 use crate::scene::step_records::StepUnit;
 use crate::shaders::generated::{PlacementMove, SceneApplyPush};
@@ -157,6 +158,8 @@ fn send_unit(
 /// The arrays sent, by differences; where the memory is not shared, the records of the steps too.
 struct UploadPass {
     link: Arc<SceneLink>,
+    /// The images of the output.
+    images: Arc<ImagesMade>,
     generation: Arc<Generation>,
     arrays: Box<[Arc<CardArray>]>,
     /// The units the pass declares, and the buffer of the records, where the memory is not shared.
@@ -206,7 +209,16 @@ impl PassRecord for UploadPass {
     ) -> Result<(), RecordFault> {
         let _zone = t3dd_profiling::cpu_zone!("render.scene.upload");
         let arrays = t3dd_base::saturated_u32(self.arrays.len());
-        for array in items.start..items.end.min(arrays) {
+        // An image whose head missed the scene sends nothing of it: the scene, which does not follow
+        // it, would not know what is lost with it.
+        let missed = self.images.has_missed();
+        // Arrays the card never had whole would be read empty: the image before stays. Asked by one
+        // part alone: two at once would find the arrays lent.
+        if missed && items.start == 0 && !self.generation.is_readable() {
+            return Err(refusal(SCENE_REPLACED));
+        }
+        let sent = if missed { 0 } else { arrays };
+        for array in items.start..items.end.min(sent) {
             if let Some(array) = self.arrays.get(at(array)) {
                 array.send(ctx.recorder()).map_err(fault)?;
             }
@@ -352,7 +364,7 @@ pub fn declare_scene(
     set: &mut PassSetBuilder,
     shape: &SceneShape,
     generation: &Arc<Generation>,
-    link: &Arc<SceneLink>,
+    (link, images): (&Arc<SceneLink>, &Arc<ImagesMade>),
     pipelines: &ScenePipelines,
 ) -> DeclaredBuffer {
     const COMPUTE: ReadStage = ReadStage::Compute;
@@ -405,6 +417,7 @@ pub fn declare_scene(
     pass.splittable(count + written.map_or(0, |(units, _)| units));
     pass.record(Box::new(UploadPass {
         link: Arc::clone(link),
+        images: Arc::clone(images),
         generation: Arc::clone(generation),
         arrays,
         records: written,
