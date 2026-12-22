@@ -7,8 +7,8 @@ mod status;
 #[cfg(test)]
 pub(crate) use set::PresentOutputRereadCommand;
 pub(crate) use set::{
-    HDR_CHANGED, MODE_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED, PresentOutputListCommand,
-    PresentOutputRunCommand, SET,
+    HDR_CHANGED, IN_FLIGHT_CHANGED, MODE_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED,
+    PresentOutputListCommand, PresentOutputRunCommand, SET,
 };
 #[cfg(test)]
 pub(crate) use status::{OutputAsked, OutputEntry, OutputStatus};
