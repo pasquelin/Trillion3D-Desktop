@@ -1680,8 +1680,8 @@ const QUIET_PROJECT: &str = "format = \"t3dd.settings.v1\"\n[values]\n\"frame.se
 /// channel the host, the conductor, the scheduler, the host of the modules and the settings
 /// write, named, at the level `warning`, so that no record written at rest wakes the loop; the
 /// host of the modules at the level `error`, since it warns of a unit past its share
-/// (`module.service_overran`), which the system makes long when it suspends the thread; and the
-/// speed probe off, with it the measure of the ratio of the levels: their facts
+/// (`module.service_overran`), which the system makes long when it suspends the thread: these tests
+/// then see no other warning of that channel either; and the speed probe off, with it the measure of the ratio of the levels: their facts
 /// (`cpu.throttled`, `cpu.level_ratio`) come back by the pump of the scheduler whenever the
 /// probe or the measure ends — on a loaded machine, seconds after the start, inside the window
 /// of a call —, and wake the conductor for a lot of facts the call never asked.
