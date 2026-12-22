@@ -73,7 +73,8 @@ unused_workspace_dependencies = "allow"
 # `loom`, `allocation-counter` and `cap` are for tests only.
 glam = { version = "0.34.3", default-features = false, features = ["std", "f64", "i32", "u32"] }
 wide = { version = "1.7.1", default-features = false, features = ["std"] }
-# The latest 3.x of mimalloc (DEC-154, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/013-core-vider-les-caches-du-moteur-sur-c.md §6.7 and point C-M5 of §13): the newest
+# The latest 3.x of mimalloc (DEC-154, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/013-core-vider-les-caches-du-moteur-sur-c.md §6.7, and
+# docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/019-core-ecarts-risques-questions-ouvertes.md §13, point C-M5): the newest
 # release of the crate, 0.1.52, embeds mimalloc 3.3.2; none embeds 3.4.1 or later yet
 # (crates.io, read on 2026-11-19). Version 2 is its `v2` option, never a second key. Its
 # option `extended` (the reading of its version and of its statistics) is not here: Cargo

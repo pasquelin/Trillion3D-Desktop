@@ -537,8 +537,8 @@ demande D5.
 | `[lints.cargo] unused_dependencies = "deny"` dans les bancs | §15.6 |
 
 **Les renvois vers un fichier absent** (précision du 2026-12-22, issues #41, #76, #102 et #107).
-Un renvoi mort ne dit plus où lire la raison. Le contrôle le refuse à trois endroits, sans lire
-un fichier de plus : il compare les chemins à la liste des fichiers qu'il a déjà.
+Un renvoi mort ne dit plus où lire la raison. Le contrôle le refuse à trois endroits. Il
+compare les chemins à la liste des fichiers qu'il a déjà : il n'ouvre pas le fichier visé.
 
 | Refus | Section | Ce qui est refusé |
 |-------|:-:|-------------------|
