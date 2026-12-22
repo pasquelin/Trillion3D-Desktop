@@ -311,7 +311,8 @@ pub trait DeviceBackend:
     /// Moves into `out` the timestamps the card wrote at the `begin_timing` and `end_timing`
     /// of the batches that ended, oldest first on each native queue, never one of a batch not
     /// ended: their count. At the service point of the module, off the image, called again while
-    /// it fills `out`. No wait, no allocation. By default, none.
+    /// it fills `out`. No wait, no allocation but what the native interface gives for the reading,
+    /// released before the return. By default, none.
     ///
     /// **A submission whole.** Once a submission ended, every timestamp of it is handed back
     /// within the calls of one service point, never some at one and the rest at a later one:
