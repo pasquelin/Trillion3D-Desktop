@@ -2343,8 +2343,7 @@ tools/check.sh --cargo-nextest-install
 
 `cargo-nextest` reads its settings from `.config/nextest.toml`: every test runs, after a failure
 too; a test that runs longer than 30 seconds is said `SLOW` while it runs and listed again at
-the end, without being stopped, but under Windows, where it is stopped after five minutes and
-fails; the programs of tests that open real windows run one at a time,
+the end; after ten minutes it is stopped and fails; the programs of tests that open real windows run one at a time,
 beside the other tests.
 
 ### Steps that run only when named

@@ -5,10 +5,12 @@
 [profile.default]
 # Every test runs, after a failure too: the step lists every test that failed.
 fail-fast = false
-# A test that runs longer than this is said slow while it runs, and listed again at the end; it
-# is not stopped. Half a minute is far beyond a test of a unit, and within a test that builds or
-# starts a program.
-slow-timeout = { period = "30s" }
+# A test that runs longer than the period is said slow while it runs, and listed again at the end.
+# Half a minute is far beyond a test of a unit, and within a test that builds or starts a program.
+# After twenty periods, ten minutes, on every system, it is stopped and fails under its name: a
+# test that waits for ever would else hold the run until the limit of its machine, which says
+# nothing of any test. Twice the longest a test took under Windows.
+slow-timeout = { period = "30s", terminate-after = 20 }
 # The tests listed again at the end: those that failed, and the slow ones.
 final-status-level = "slow"
 # What a test that failed wrote, as it fails and again at the end.
@@ -24,10 +26,3 @@ windows = { max-threads = 1 }
 # Named with their crate: `t3dd_mcp` has a program `surface` of its own, without a window.
 filter = 'binary_id(/^(t3dd_gpu_metal::(surface_on_main|presents_alone)|t3dd_metal_bridge::(surface|window_buttons)|t3dd_platform::winit_wait|t3dd_present::(winit_child_view|stale_layer_image))$/)'
 test-group = "windows"
-
-[[profile.default.overrides]]
-# Under Windows a test may wait for ever on a program that outlives it: it is stopped after five
-# minutes and said failed, so that the run ends and says every other test.
-platform = 'cfg(windows)'
-filter = 'all()'
-slow-timeout = { period = "30s", terminate-after = 10 }
