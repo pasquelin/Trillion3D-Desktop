@@ -2104,6 +2104,10 @@ fn every_due_at_rest_is_served() {
         let ((opened, idle_before, _), first) = counts_after_a_service(lent)?;
         wait_until(lent, "every due is served", |_| {
             TICKS.load(Ordering::Relaxed) - first >= TICK_SERVICES
+        })
+        .map_err(|said| {
+            let came = TICKS.load(Ordering::Relaxed) - first;
+            format!("{said}: {came} of the {TICK_SERVICES} services came")
         })?;
         let ((closed, idle_after, asleep), last) = counts_after_a_service(lent)?;
         let lasted = began.elapsed();

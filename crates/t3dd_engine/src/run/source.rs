@@ -5205,32 +5205,25 @@ mod tests {
             what: &str,
             mut done: impl FnMut(&t3dd_frame::conductor::FrameConductor) -> Option<T>,
         ) -> T {
-            let clock = self.running().scheduler.clock();
-            self.cycle_until_by(
-                what,
-                |driven| {
-                    let _report = driven.cycle_at(clock.now());
-                },
-                |running| done(&running.conductor),
-            )
+            self.cycle_until_running(what, |running| done(&running.conductor))
         }
 
-        /// Plays `cycle` until `done` gives something, looked at after each.
-        fn cycle_until_by<T>(
+        /// Cycles until `done` gives something of the engine that runs, looked at after each.
+        fn cycle_until_running<T>(
             &mut self,
             what: &str,
-            mut cycle: impl FnMut(&mut Self),
             mut done: impl FnMut(&super::super::Running) -> Option<T>,
         ) -> T {
+            let clock = self.running().scheduler.clock();
             let mut found = None;
             wait_until(
                 || {
-                    cycle(self);
+                    let _report = self.cycle_at(clock.now());
                     found = done(self.running());
                     found.is_some()
                 },
                 what,
-                t3dd_base::test_support::TEST_WAIT_LIMIT,
+                TEST_WAIT_LIMIT,
             );
             found.unwrap_or_else(|| panic!("{what}"))
         }
@@ -5248,16 +5241,21 @@ mod tests {
         /// to the due the host of the modules holds, after `served` services of the module that
         /// gives dues: that due.
         fn sleeps_to_its_due(&mut self, now: Nanos, served: u32) -> Nanos {
-            let deadline = core::cell::Cell::new(None);
-            self.cycle_until_by(
-                &format!("the loop sleeps to the due given by the service {served}"),
-                |driven| deadline.set(driven.cycle_at(now).deadline),
-                |running| {
-                    let due = running.services.host.as_deref()?.service_due()?;
-                    (DUES_SERVED.load(Ordering::Acquire) == served && deadline.get() == Some(due))
-                        .then_some(due)
-                },
-            )
+            let (mut deadline, mut due) = (None, None);
+            let sleeps = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                deadline = self.cycle_at(now).deadline;
+                let host = self.running().services.host.as_deref();
+                due = host.and_then(|host| host.service_due());
+                DUES_SERVED.load(Ordering::Acquire) == served && due.is_some() && deadline == due
+            });
+            let seen = DUES_SERVED.load(Ordering::Acquire);
+            match due {
+                Some(due) if sleeps => due,
+                _ => panic!(
+                    "after the service {served}, led at {now:?}: the loop sleeps to {deadline:?}, \
+                     the due of the modules is {due:?}, {seen} services came"
+                ),
+            }
         }
 
         /// Cycles until `track` lives (`lives`), or is gone.
@@ -5497,20 +5495,14 @@ mod tests {
         let commands = commands_of(&engine);
         let mut driven = Driven { engine, commands };
         let clock = driven.running().scheduler.clock();
-        driven.cycle_until_by(
-            "the main track sleeps, no due held",
-            |driven| {
-                let _report = driven.cycle_at(clock.now());
-            },
-            |running| {
-                let host = running.services.host.as_deref()?;
-                let main = running.conductor.tracks().find(TrackId::MAIN).ok()?;
-                (main.state != t3dd_frame::track::TrackState::Awake
-                    && host.service_due().is_none()
-                    && DUES_REQUESTER.locked().is_some())
-                .then_some(())
-            },
-        );
+        driven.cycle_until_running("the main track sleeps, no due held", |running| {
+            let host = running.services.host.as_deref()?;
+            let main = running.conductor.tracks().find(TrackId::MAIN).ok()?;
+            (main.state != t3dd_frame::track::TrackState::Awake
+                && host.service_due().is_none()
+                && DUES_REQUESTER.locked().is_some())
+            .then_some(())
+        });
         let mut now = clock.now();
         let served_before = DUES_SERVED.load(Ordering::Acquire);
         // Taken, so that no static keeps the board of the engine once it stopped.

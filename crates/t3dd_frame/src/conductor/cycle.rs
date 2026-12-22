@@ -9766,7 +9766,7 @@ mod tests {
     use crate::conductor::{NoServices, ParkWaiter, StageState};
     use crate::test_support::NeverDueStage;
     use crate::track::TrackRole;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
     /// The step mode asked follows its setting in lockstep too: a variable step asked again is
@@ -10028,17 +10028,18 @@ mod tests {
         Ok(())
     }
 
-    /// A wait that asks the loop to stop in its first sleep, as another thread does while the
-    /// conductor sleeps, and is woken by it; then waits as the wait it wraps.
-    struct StopsInItsSleep {
+    /// A wait that calls `first` in its first sleep, with the deadline that sleep is given, and
+    /// comes back at once, as woken: the time never passes in it. It then waits as the wait it
+    /// wraps.
+    struct WokenInItsFirstSleep<F> {
         inner: Box<dyn ConductorWaiter>,
-        stop: Option<ConductorStop>,
+        first: Option<F>,
     }
 
-    impl ConductorWaiter for StopsInItsSleep {
+    impl<F: FnOnce(Option<Nanos>) + Send> ConductorWaiter for WokenInItsFirstSleep<F> {
         fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-            if let Some(stop) = self.stop.take() {
-                stop.request();
+            if let Some(first) = self.first.take() {
+                first(deadline);
                 return WakeCause::Woken;
             }
             self.inner.wait_until(deadline)
@@ -10069,9 +10070,10 @@ mod tests {
             NonZeroUsize::MIN,
         ));
         let wrapped = core::mem::replace(&mut conductor.waiter, placeholder);
-        conductor.waiter = Box::new(StopsInItsSleep {
+        // Asked in the sleep, as another thread does while the conductor sleeps.
+        conductor.waiter = Box::new(WokenInItsFirstSleep {
             inner: wrapped,
-            stop: Some(stop),
+            first: Some(move |_: Option<Nanos>| stop.request()),
         });
         let mut services = NoServices;
         let _ = conductor.run(&scheduler, &mut services)?;
@@ -10085,6 +10087,36 @@ mod tests {
             status.waits + status.tally.sleeps_skipped,
             "no cycle after the sleep the stop came in: {status:?}"
         );
+        conductor.close(&scheduler, &mut services)?;
+        Ok(())
+    }
+
+    /// The loop gives its wait the very instant its cycle sleeps to: a loop that adds to it, late
+    /// by its own fault at each due, is seen here, without a bound on the time of the machine.
+    #[test]
+    fn the_wait_is_given_the_very_deadline_of_the_cycle() -> Outcome {
+        let (scheduler, mut conductor) = conductor_alone()?;
+        // The deadline given, 0 for none.
+        let given = Arc::new(AtomicU64::new(0));
+        let kept = Arc::clone(&given);
+        conductor.waiter = Box::new(WokenInItsFirstSleep {
+            inner: Box::new(ParkWaiter::new(
+                scheduler.clock(),
+                NanoDuration(0),
+                NonZeroUsize::MIN,
+            )),
+            first: Some(move |deadline: Option<Nanos>| {
+                kept.store(deadline.map_or(0, |due| due.0), Ordering::Relaxed);
+            }),
+        });
+        let mut services = NoServices;
+        let due = scheduler
+            .clock()
+            .now()
+            .saturating_add(NanoDuration::from_duration(FAR));
+        conductor.sleep(&scheduler, &mut services, Some(due))?;
+        assert_eq!(conductor.status().waits, 1, "the loop waited");
+        assert_eq!(given.load(Ordering::Relaxed), due.0, "the deadline given");
         conductor.close(&scheduler, &mut services)?;
         Ok(())
     }
