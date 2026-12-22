@@ -540,6 +540,13 @@ pub struct RenderPassDesc<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TimingLabel(pub NameId);
 
+impl TimingLabel {
+    /// The label of the word a `BeginTiming` carries, or `None` for a number no name has.
+    pub fn from_word(word: u32) -> Option<Self> {
+        NameId::from_raw(word).map(Self)
+    }
+}
+
 /// An acceleration structure built or updated.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct AccelBuild {

@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 
 use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_collections::{BoundedQueue, NameId, RankStock};
+use t3dd_collections::{BoundedQueue, RankStock};
 use t3dd_math::half::to_half;
 
 use crate::UploadBytes;
@@ -2659,9 +2659,8 @@ impl ReferenceDevice {
             }
             Opcode::ReadBack => self.execute_read_back(words),
             Opcode::BeginTiming => {
-                let label = NameId::from_raw(words.word())?;
-                self.timing
-                    .write(queue, value, TimestampMark::Begin(TimingLabel(label)));
+                let label = TimingLabel::from_word(words.word())?;
+                self.timing.write(queue, value, TimestampMark::Begin(label));
                 Some(())
             }
             Opcode::EndTiming => {

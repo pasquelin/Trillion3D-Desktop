@@ -906,8 +906,8 @@ mod tests {
     }
 
     /// The stop of a host with a conductor writes the file of the player that waits for its delay,
-    /// with workers of the service or without, a job of a command going on beside it. Faults posed:
-    /// no write at the stop, or the jobs ended first → the file is not written.
+    /// with workers of the service or without, a job of a command going on beside it. Fault posed:
+    /// no write started at the stop → the file is not written.
     #[test]
     fn the_stop_writes_the_file_of_the_player_that_waits() {
         use crate::service_only::test_host::trial_job;

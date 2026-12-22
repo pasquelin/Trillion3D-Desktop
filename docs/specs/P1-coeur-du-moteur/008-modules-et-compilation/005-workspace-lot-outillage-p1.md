@@ -549,8 +549,7 @@ premières lisent des textes et tournent sous Linux ; la dernière demande Metal
 
 **La durée limite d'un essai** (précision du 2026-12-22, issue #160). Sur tous les systèmes,
 `cargo-nextest` arrête un essai après dix minutes et le dit en échec, par son nom. Sans cela, un essai
-qui attend sans fin cache le résultat de tous les autres. Sous Windows, l'essai de l'issue #160 a sa
-propre limite, cinq minutes, jusqu'à la correction. Les limites sont dans `.config/nextest.toml`.
+qui attend sans fin cache le résultat de tous les autres. La limite est dans `.config/nextest.toml`.
 
 **Les renvois vers un fichier absent** (précision du 2026-12-22, issues #41, #76, #102 et #107).
 Un renvoi mort ne dit plus où lire la raison. Le contrôle le refuse à trois endroits. Il

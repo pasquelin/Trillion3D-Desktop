@@ -442,6 +442,12 @@ fn program() -> ProgramCommands {
 
 /// Runs the tool on the command line `arguments`, the name of the program left out.
 pub fn run(arguments: Vec<OsString>) -> ExitCode {
+    // First of all: no thread of the tool holds a stream yet.
+    #[cfg(windows)]
+    if let Err(error) = crate::own_streams::keep_from_launched_programs() {
+        t3dd_base::say_error!("error: a standard stream could not be replaced: {error}");
+        return ExitCode::from(exit_status::FAILED);
+    }
     let mode = match read_mode(&arguments) {
         Ok(mode) => mode,
         Err(status) => return ExitCode::from(status),

@@ -33,8 +33,11 @@ t3dd launch path/to/p1-simulation
 `launch` asks the scope `admin` (it runs a program you choose); it waits at most
 `cli.call_timeout_ms` for the host to announce itself, looking every `cli.launch_look_ms`. The
 host outlives the tool; while the tool runs, it waits for the end of each host it launched, so
-that none stays behind as a process of the tool's. The program may be a launcher that starts the
-host in turn (`t3dd launch cargo --args '{"host_args": ["run", "-p", "p1-simulation"]}'`): on
+that none stays behind as a process of the tool's. What the host writes goes to the error stream
+of the tool: a pipe that reads the output of the tool alone (`t3dd launch … | more`) ends with the
+tool; one that reads its errors too (`2>&1`) ends with the host. The program may be a launcher
+that starts the host in turn
+(`t3dd launch cargo --args '{"host_args": ["run", "-p", "p1-simulation"]}'`): on
 Linux and macOS the launched program leads a group of its own, the host is recognised by that
 group, and a host that does not announce itself in time is stopped with the whole group. Under
 Windows, launch the program of the host itself.

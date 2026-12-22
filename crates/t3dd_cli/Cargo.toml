@@ -73,5 +73,9 @@ signal-hook = { workspace = true }
 # of a call and kills it when the call ends, while a host launched outlives the tool.
 rustix = { workspace = true, features = ["process"] }
 
+# The standard streams of the tool, replaced by copies that a host launched does not receive.
+[target.'cfg(windows)'.dependencies]
+filedescriptor = { workspace = true }
+
 [lints]
 workspace = true
