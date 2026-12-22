@@ -1686,6 +1686,13 @@ impl RenderGraphs {
         self.output(id).ok()?.failed
     }
 
+    /// Whether a form of the output `id` compiles, or waits to: a refusal that stands is then that
+    /// of a form before it.
+    pub fn compiles(&self, id: RenderOutputId) -> bool {
+        self.output(id)
+            .is_ok_and(|output| output.in_flight.is_some() || output.waiting.is_some())
+    }
+
     /// The table of policy of the device of `group`.
     pub fn policy(&self, group: u32) -> MeasuredPolicy {
         self.policies
@@ -2183,6 +2190,9 @@ impl RenderGraphs {
             && output
                 .image()
                 .is_some_and(|image| image.timing_images() != ring);
+        // Interrupted during a window of loading that ended before it started again: said now.
+        let unsaid =
+            interrupted && tried && !in_place && !wants && !flying && output.failed.is_none();
         if let Some(generation) = moved {
             output.rebound = generation;
             if self.rebind(slot, compiler, code_due, report) {
@@ -2191,6 +2201,9 @@ impl RenderGraphs {
         }
         if code_due || resized {
             self.give_code(slot, compiler, report, (code_due, resized.then_some(ring)));
+        }
+        if unsaid {
+            self.say_no_form(slot);
         }
     }
 

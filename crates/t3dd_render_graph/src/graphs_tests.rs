@@ -3264,9 +3264,10 @@ fn four_forms_at_most_for_one_window() {
 }
 
 /// `an_arena_of_a_dead_device_is_never_used_again`: a device opened again under the number of one
-/// that ended has an arena of its own: its first form makes its heaps, on it, and draws. Fault
-/// seen failing: the arena found by the number alone, its heaps those of a card gone, its gate
-/// closed.
+/// that ended has an arena of its own: its first form makes its heaps, on it, and draws; that of
+/// the first is forgotten once it ends. The first is held past the opening of the second, as by a
+/// work that finishes: its arena is there to be found. Fault seen failing: the arena found by the
+/// number alone, its heaps those of the other card.
 #[test]
 fn an_arena_of_a_dead_device_is_never_used_again() {
     /// Fixed (test): the number the module `gpu` gives its device at each opening.
@@ -3286,13 +3287,16 @@ fn an_arena_of_a_dead_device_is_never_used_again() {
     );
     let set = contribution(&device, &opened.log, 1_000);
     assert!(opened.graphs.close_output(opened.id).is_ok());
-    // The first device ends: its last reference goes.
-    drop(core::mem::replace(&mut opened.device, Arc::clone(&device)));
+    let first = core::mem::replace(&mut opened.device, Arc::clone(&device));
     opened.deposit_set(id, set);
     opened.compiler = scheduler.graph_compiler();
     let report = opened.serve(1);
     assert_eq!((report.compiled, report.arenas), (1, 1), "heaps of its own");
     assert_eq!(live_heaps(&device), 1);
+    assert_eq!(opened.graphs.device_memory().count(), 2, "one per device");
+    // The first device ends: its last reference goes.
+    drop(first);
+    let _ = opened.serve(1);
     assert_eq!(
         opened.graphs.device_memory().count(),
         1,

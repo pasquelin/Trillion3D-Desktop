@@ -957,6 +957,95 @@ fn a_form_on_trial_asks_a_bounded_number_of_images() {
     assert_eq!(shared.take_proved_form(), Some(FORM));
 }
 
+/// Plays the images of a form through `stage`, each ended as told: `None` whole, else what the
+/// card was not given.
+fn play_images(
+    stage: &mut PresentStage,
+    outcome: &t3dd_render_graph::OutputOutcome,
+    form: u64,
+    images: &[Option<t3dd_gpu::ImageShortfall>],
+) {
+    use t3dd_frame::conductor::{ImageReport, OutputStage};
+    for short in images {
+        outcome
+            .gathered_for_tests(form)
+            .taken_back_for_tests(*short);
+        stage.image_done(
+            &ImageReport {
+                image: 0,
+                launched: t3dd_base::Nanos(0),
+                returned: t3dd_base::Nanos(0),
+                gpu_ns: None,
+                settings_applied: 0,
+                failed: false,
+            },
+            &t3dd_settings::PublishedCopies::default(),
+        );
+    }
+}
+
+/// A form put back in force after a rejection was proved before, under another number: an object
+/// gone for good never gives it up (P1.21 (k)). Fault that turns it red: the number of the form
+/// proved compared alone (the output fails, the window that showed empties).
+#[test]
+fn a_form_put_back_in_force_is_not_on_trial() {
+    use t3dd_gpu::ImageShortfall::ObjectGone;
+    let rig = Rig::new();
+    let (entry, shared, _) = rig.output_parts();
+    let (_, outcome) = rig.image_of(&shared);
+    let mut stage = rig.stage_of(&entry, &shared, outcome.clone());
+    let gone = [Some(ObjectGone); 4];
+    play_images(&mut stage, &outcome, 1, &gone);
+    assert_eq!(shared.take_given_up_form(), Some(1), "on trial: given up");
+    shared.say_restored(2);
+    play_images(&mut stage, &outcome, 2, &gone);
+    assert_eq!(shared.take_given_up_form(), None, "proved before: kept");
+}
+
+/// A form given up that draws before the point of service reads it is given up no more. Fault that
+/// turns it red: the word left (a window that draws well fails).
+#[test]
+fn a_form_that_draws_after_all_is_not_given_up() {
+    use t3dd_gpu::ImageShortfall::Faulty;
+    let rig = Rig::new();
+    let (entry, shared, _) = rig.output_parts();
+    let (_, outcome) = rig.image_of(&shared);
+    let mut stage = rig.stage_of(&entry, &shared, outcome.clone());
+    play_images(&mut stage, &outcome, 1, &[Some(Faulty), Some(Faulty)]);
+    play_images(&mut stage, &outcome, 1, &[None]);
+    assert_eq!(shared.take_given_up_form(), None);
+    assert_eq!(shared.take_proved_form(), Some(1));
+}
+
+/// The stage of a graph opened again asks an image for the image shown, whose producer gives it
+/// once. Fault that turns it red: the word of `show` left taken by the images lost (a window at
+/// rest stays empty).
+#[test]
+fn a_stage_posed_again_asks_for_the_image_shown() {
+    use t3dd_frame::conductor::OutputStage;
+    let rig = Rig::new();
+    let (entry, shared, _) = rig.output_parts();
+    let asks = |now: u64| {
+        let (_, mut stage) = rig.stage(&entry, &shared);
+        stage
+            .image_due(t3dd_base::Nanos(now * period().0))
+            .is_some_and(|request| request.redraw)
+    };
+    shared.show_again();
+    assert!(!asks(1), "nothing shown: nothing asked");
+    let shown = rig
+        .access
+        .enter()
+        .unwrap_or_else(|| panic!("the device"))
+        .create_texture(&test_texture_desc([1, 1]), None)
+        .unwrap_or_else(|error| panic!("the image shown: {error}"));
+    shared.show(Some((shown, [1, 1], crate::test_support::SDR_FORMAT)));
+    assert!(asks(2));
+    assert!(!asks(3), "taken by the image before");
+    shared.show_again();
+    assert!(asks(4));
+}
+
 /// The nodes of no owner: the graph of an image without those of the module.
 struct NoHooks;
 

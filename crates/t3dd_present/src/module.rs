@@ -1255,6 +1255,10 @@ impl Life {
         match board.add_stage(request) {
             Ok(lease) => {
                 output.lease = Some(lease);
+                // Its thread runs on, its graph opened again: a run of its own, as long as it holds.
+                if output.thread.is_some() {
+                    output.restarts.started(self.clock.now());
+                }
                 output.entry.present_with(Some(access.clone()), None);
             }
             Err(request) => {
@@ -1414,6 +1418,7 @@ impl Output {
         if let Some(graph) = self.graph.take() {
             graph.close(graphs);
         }
+        self.shared.show_again();
     }
 
     /// Whether its stage is asked of the board and not answered yet: the one cause that passes

@@ -410,6 +410,38 @@ fn interrupted_compilation_is_restarted_during_a_window() {
     assert_eq!(bench.done(), 2);
 }
 
+/// A compilation cut during a window that ends before it starts again is said at the point of
+/// service that sees the window ended. Fault that turns it red: nothing said (the output without a
+/// form compiles for ever in the eyes of its owner, its window empty).
+#[test]
+fn a_compilation_cut_as_its_window_ends_is_said() {
+    let mut bench = Bench::new(1);
+    bench.open(1);
+    bench.deposit(bench.opened.id, &[pipeline(1)]);
+    let mut poster = FakePoster::default();
+    bench.post(&mut poster);
+    let Some(cut) = poster.posted.pop() else {
+        panic!("a work posted");
+    };
+    let _ = bench.opened.graphs.compile_ended(
+        cut.ticket,
+        CompileEnd::Interrupted,
+        &bench.opened.compiler,
+        0,
+    );
+    assert_eq!(bench.opened.graphs.failure(bench.opened.id), None);
+    bench.open(0);
+    bench.post(&mut poster);
+    assert!(poster.posted.is_empty(), "not started again");
+    let interrupted = crate::RenderGraphError::Refused {
+        code: crate::codes::COMPILE_INTERRUPTED,
+    };
+    assert_eq!(
+        bench.opened.graphs.failure(bench.opened.id),
+        Some(interrupted)
+    );
+}
+
 /// `late_taker_receives_every_live_shape` (R2.3 (e)): forms in place before any
 /// taker are posted, all of them, in the order of their outputs, once a taker starts. Fault seen
 /// failing: a taker that starts after the forms receives none.

@@ -3325,6 +3325,42 @@ fn a_panic_of_the_notice_loses_one_image_and_fails_at_the_bound() {
     assert_eq!(presented, 0);
 }
 
+/// A graph opened again on the thread that runs on is a run of its own: held as long as
+/// `present.output.healthy_run_ms`, its next failure is counted from nothing. Fault that turns it
+/// red: the run counted from the start of a thread alone (failures days apart add up to the bound,
+/// and the window stays failed).
+#[test]
+fn a_graph_that_ran_well_since_it_was_opened_again_counts_from_nothing() {
+    /// Fixed (test): the least of `present.output.healthy_run_ms`, and what passes it.
+    const HEALTHY_MS: u64 = 1_000;
+    const PAST_MS: u64 = 1_100;
+    let mut bench = Bench::new(true);
+    bench.change_setting(
+        "present.output.healthy_run_ms",
+        SettingValue::Unsigned(HEALTHY_MS),
+    );
+    bench.change_setting("present.output.max_restarts", SettingValue::Unsigned(1));
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    let lost = t3dd_render_graph::settings::RenderGraphTrialSettings::default().lost_images;
+    for restarts in 1..=2 {
+        assert!(bench.proved(window), "{}", bench.status());
+        std::thread::sleep(Duration::from_millis(PAST_MS));
+        shared.notice_panics.store(lost, Ordering::Release);
+        assert!(
+            bench.until(|bench| bench.listed(window).restarts == restarts),
+            "started again, {restarts}: {}",
+            bench.status()
+        );
+        assert!(
+            bench.presents_more(window, &shared, IMAGES),
+            "{}",
+            bench.status()
+        );
+    }
+}
+
 /// A command the card skips for a fault of its own is a fault of the form that recorded it: the
 /// new form never proves itself by images the card did not run whole, and gives way to the one
 /// before at the bound; first of its output, it fails it by the code of the command. Fault that turns
@@ -3415,6 +3451,8 @@ fn a_hidden_window_takes_its_form_and_proves_it_on_return() {
         bench.serve();
         bench.ask_images();
         bench.cycle();
+        // The turn an image needs to end, were one asked: cycles run at once would count none.
+        std::thread::sleep(HELD_STEP_GAP);
     }
     assert_eq!(
         OutputCounters::read(&shared.counters.rendered),
