@@ -10,8 +10,8 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{allocations_of, name_key};
 use t3dd_base::{ModuleName, MonotonicClock};
 use t3dd_gpu::{
-    BindIndex, BufferDesc, BufferId, BufferUsage, GpuDevice, LoadAction, MemoryKind, StoreAction, TextureDesc,
-    TextureFormat, TextureId, TextureUsage,
+    BindIndex, BufferDesc, BufferId, BufferUsage, GpuDevice, LoadAction, MemoryKind, StoreAction,
+    TextureDesc, TextureFormat, TextureId, TextureUsage,
 };
 use t3dd_module::BackgroundTicket;
 use t3dd_tasks::{AttachedThread, BoundGraph, GraphCompiler, GraphSlot, Scheduler};
@@ -3998,6 +3998,25 @@ fn an_import_gone_is_refused_without_a_view() {
     );
 }
 
+/// A pass left out of the form asks nothing of an import: a target drawn into, which only a pass
+/// left out samples, has no view. Fault seen failing: the uses of every pass declared summed.
+#[test]
+fn an_import_asks_nothing_for_a_culled_pass() {
+    let mut opened = Opened::sized(PLACES, WINDOW);
+    let (mut builder, out) = Window::on(&opened.device).builder();
+    clear_pass(&mut builder, "clear", out, Clear::of(&opened.log));
+    let unread = builder.texture(name_key("unread"), &whole(TextureFormat::Rgba8Unorm));
+    let mut left_out = builder.pass(name_key("left_out"));
+    left_out.sample(out, ReadStage::Fragment, None);
+    left_out.color(unread, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    left_out.record(Box::new(Nothing));
+    let id = opened.id;
+    assert_eq!(
+        first_use_named_by(&mut opened, id, declared(builder)),
+        Ok([NamedBy::Neutral; 2])
+    );
+}
+
 /// An import made without the use of a read, which the passes write then read, is refused by
 /// Metal. Fault seen failing: the view that writes asked alone.
 #[cfg(target_os = "macos")]
@@ -4013,8 +4032,7 @@ fn an_import_read_without_its_use_is_refused_on_metal() {
         };
         let (mut builder, out) = Window::on(&opened.device).builder();
         let written = Use::StorageWrite(ReadStage::Compute);
-        let import =
-            builder.import_texture(name_key("import"), imported, Use::Undefined, written);
+        let import = builder.import_texture(name_key("import"), imported, Use::Undefined, written);
         let mut write = builder.pass(name_key("write"));
         write.storage_write(import, ReadStage::Compute, None);
         write.record(Box::new(Nothing));
@@ -4068,7 +4086,10 @@ fn an_index_asked_without_a_use_of_the_shaders_is_counted() {
     assert!(t3dd_gpu::conformance::service_point(&opened.device).is_ok());
     let given = Arc::new(Mutex::new(None));
     let mut pass = builder.pass(name_key("draw"));
-    let buffers = [pass.indirect_args(arguments), pass.vertex_or_index(vertices)];
+    let buffers = [
+        pass.indirect_args(arguments),
+        pass.vertex_or_index(vertices),
+    ];
     pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
     pass.record(Box::new(AsksIndices {
         buffers,
@@ -4080,7 +4101,9 @@ fn an_index_asked_without_a_use_of_the_shaders_is_counted() {
     let image = opened.image();
     run_once(&mut me, slot);
     let neutral = image.neutral().buffer_index;
-    let asked = given.locked().map(|asked| asked.map(|index| index == neutral));
+    let asked = given
+        .locked()
+        .map(|asked| asked.map(|index| index == neutral));
     assert_eq!(asked, Some([true, false]));
     assert_eq!(image.counts.tokens_refused.load(Ordering::Relaxed), 1);
 }

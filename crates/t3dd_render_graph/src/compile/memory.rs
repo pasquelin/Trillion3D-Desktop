@@ -75,7 +75,8 @@ pub(crate) fn extent_at(
 
 /// The uses of the card each resource needs, from the uses its passes declare, the use it
 /// leaves with, and for a history the uses of both of its layers, which are the same objects
-/// turned from one image to the next: one pass over the uses.
+/// turned from one image to the next: one pass over the uses. An import, made by others for what
+/// is done to it, takes the uses of the passes alive only.
 fn card_usages(graph: &Graph) -> Vec<TextureUsage> {
     let mut usages: Vec<TextureUsage> = graph
         .resources
@@ -86,9 +87,19 @@ fn card_usages(graph: &Graph) -> Vec<TextureUsage> {
                 .map_or(TextureUsage::NONE, crate::declare::Use::card_usage)
         })
         .collect();
-    for used in &graph.uses {
-        if let Some(usage) = usages.get_mut(to_index(used.resource)) {
-            *usage = usage.with(used.kind.card_usage());
+    for pass in &graph.passes {
+        for used in graph.uses.get(pass.uses.clone()).unwrap_or_default() {
+            let imported = graph.resource(used.resource).is_some_and(|resource| {
+                matches!(
+                    resource.origin,
+                    ResourceOrigin::ImportedTexture(_) | ResourceOrigin::ImportedBuffer(_)
+                )
+            });
+            if (pass.alive || !imported)
+                && let Some(usage) = usages.get_mut(to_index(used.resource))
+            {
+                *usage = usage.with(used.kind.card_usage());
+            }
         }
     }
     for resource in 0..graph.resources.len() {

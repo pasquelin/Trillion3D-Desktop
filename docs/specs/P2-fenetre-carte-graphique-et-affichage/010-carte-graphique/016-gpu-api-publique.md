@@ -547,8 +547,10 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
     de l'objet neutre, et ce refus est compté (`tokens_refused`), comme un jeton étranger. Essai :
     `an_index_asked_without_a_use_of_the_shaders_is_counted`.
 11. **La carte refuse toujours une importation fausse**, avec ou sans vue (`index_of_import`). Lue et écrite par des
-    shaders : la vue qui écrit ne vérifie que l'écriture, une vue qui lit est donc demandée aussi. Sans vue : une
-    ressource détruite, ou un tampon pas encore résident, est refusé avec le même code qu'une vue. Essais :
+    shaders : la vue qui écrit ne vérifie que l'écriture. Une vue qui lit est donc demandée aussi, puis rendue aussitôt.
+    Sans vue : une ressource détruite est refusée avec le même code qu'une vue. Un tampon pas encore résident est
+    accepté : la carte saute les commandes qui le nomment. Une passe écartée ne demande rien à une importation. Essais :
+    `an_import_asks_nothing_for_a_culled_pass`,
     `an_import_gone_is_refused_without_a_view` et, sur Metal, `an_import_read_without_its_use_is_refused_on_metal`.
     Fichiers ajoutés : `declare.rs`, `bind.rs`, `record.rs`, et
     `docs/help/en/rendering/render-graph.md`.

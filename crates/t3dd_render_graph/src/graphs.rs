@@ -38,7 +38,6 @@ use t3dd_collections::{BoundedQueue, NameId};
 use t3dd_gpu::{
     AccessMask, BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId,
     ImageAccess, Layout, MemoryKind, PassHeader, PassRegion, Placement, QueueRole, ResourceDesc,
-    ResourceState,
     StageMask, SyncCut, TextureDesc, TextureFormat, TextureUsage, ViewDesc, ViewResource,
 };
 use t3dd_module::{BackgroundTicket, JobPriority, ServiceRequester};
@@ -3513,7 +3512,8 @@ fn index_for_shaders(
 
 /// The index of `index_for_shaders` for an import, which others made: the card is asked first what
 /// that index alone would not ask. A view that writes asks the use of a write only: an import read
-/// too is asked by a view that reads. An import without a view is asked whether it is there.
+/// too is asked by a view that reads, given back at once. An import without a view is asked
+/// whether it is there; one that awaits its residency is taken (the card skips what names it).
 fn index_of_import(
     device: &GpuDevice,
     resource: ViewResource,
@@ -3524,32 +3524,31 @@ fn index_of_import(
     let reads = usage.contains(TextureUsage::SHADER_READ);
     let writes = usage.contains(TextureUsage::SHADER_WRITE);
     if reads && writes {
-        noted_view(device, resource, false, made)?;
+        let asked = device.create_view(&ViewDesc {
+            resource,
+            writable: false,
+        })?;
+        let asked = DeviceObject::View(asked);
+        if device.destroy(asked).is_err() {
+            // No room to retire it now: it goes with the form.
+            made.objects.push(asked);
+        }
     } else if !reads && !writes {
-        nameable(device, resource)?;
+        still_there(device, resource)?;
     }
     index_for_shaders(device, resource, usage, unread, made)
 }
 
-/// Whether the card holds `resource`, not retiring, and a buffer resident: the refusals of a view
-/// of it, without the view.
-fn nameable(device: &GpuDevice, resource: ViewResource) -> Result<(), t3dd_gpu::GpuError> {
+/// Refuses `resource` as a view of it would when the card no longer holds it, or retires it.
+fn still_there(device: &GpuDevice, resource: ViewResource) -> Result<(), t3dd_gpu::GpuError> {
     let (named, object) = match resource {
         ViewResource::Buffer(buffer) => (DeviceObject::Buffer(buffer), "buffer"),
         ViewResource::Texture(texture) => (DeviceObject::Texture(texture), "texture"),
     };
     match device.resource(named) {
-        None => return Err(t3dd_gpu::GpuError::StaleHandle { object }),
-        Some(entry) if entry.retiring => {
-            return Err(t3dd_gpu::GpuError::UseAfterDestroy { object });
-        }
-        Some(_) => {}
-    }
-    match resource {
-        ViewResource::Buffer(buffer) if device.buffer_state(buffer) != ResourceState::Ready => {
-            Err(t3dd_gpu::GpuError::NotResidentYet)
-        }
-        _ => Ok(()),
+        None => Err(t3dd_gpu::GpuError::StaleHandle { object }),
+        Some(entry) if entry.retiring => Err(t3dd_gpu::GpuError::UseAfterDestroy { object }),
+        Some(_) => Ok(()),
     }
 }
 
