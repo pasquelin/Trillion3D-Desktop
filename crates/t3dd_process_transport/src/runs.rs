@@ -471,6 +471,13 @@ impl ToolRuns {
         self.backend.cancel(&self.shared, run);
     }
 
+    /// Makes the deadline of every launch in flight pass now: what a test does once its programs
+    /// have done what it looks at, so that no speed of the machine changes what it sees.
+    #[cfg(all(unix, any(test, all(feature = "test-support", debug_assertions))))]
+    pub fn pass_deadlines(&self) {
+        self.backend.pass_deadlines(&self.shared);
+    }
+
     /// Hands the ends not taken yet into `into`, at a service point after a wake.
     pub fn take_ended(&self, into: &mut Vec<(ToolRunId, ToolRunEnd)>) {
         into.append(&mut self.shared.table.locked().ended);

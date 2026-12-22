@@ -359,8 +359,29 @@ impl Backend {
         }
     }
 
-    /// Joins the thread of every end (`join_unless_own`), which stops and reaps every tree, takes back what it put on
-    /// `SIGCHLD`, and joins the threads of a launch.
+    /// Makes the deadline of every launch in flight pass now, and wakes the thread of every end.
+    #[cfg(all(unix, any(test, all(feature = "test-support", debug_assertions))))]
+    pub(crate) fn pass_deadlines(&self, shared: &Shared) {
+        let mut table = shared.table.locked();
+        let now = Instant::now();
+        let mut places = Vec::new();
+        for (run, live) in table.runs_mut() {
+            if let Some((at, _)) = &mut live.deadline {
+                *at = now;
+                places.push(run.raw().index());
+            }
+        }
+        for place in places {
+            table.deadlines.insert(place, now);
+        }
+        drop(table);
+        if let Some(born) = &*self.born.locked() {
+            born.signals.nudge();
+        }
+    }
+
+    /// Joins the thread of every end (`join_unless_own`), which stops and reaps every tree, takes
+    /// back what it put on `SIGCHLD`, and joins the threads of a launch.
     pub(crate) fn close(&self, _shared: &Shared) {
         let born = self.born.locked().take();
         if let Some(born) = born {

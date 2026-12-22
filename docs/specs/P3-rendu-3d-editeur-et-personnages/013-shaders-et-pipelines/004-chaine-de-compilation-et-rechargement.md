@@ -23,7 +23,7 @@ fois, dans `t3dd_process_transport` (`core.md` amendement [`072-le-transport-d-u
   avec tout son arbre à son échéance, le travail échoue en le disant (`shader_build.job_timed_out`,
   avec le réglage qui l'a fixée), les autres travaux continuent. Essai
   `hung_compiler_tree_stopped_at_deadline` : un faux compilateur qui lance un enfant puis dort ; à
-  l'échéance, ni lui ni son enfant ne vivent, l'issue est `TimedOut`, aucun worker n'a été tenu.
+  l'échéance, que l'essai fait passer lui-même quand les compilateurs dorment (issue 121), ni lui ni son enfant ne vivent, l'issue est `TimedOut`, aucun worker n'a été tenu.
 
 **Ce que la surface publique de la crate n'offre pas encore, et qui se demande à `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`.**
 L'amendement 74 n'ouvre que deux choses : le transport d'un **fournisseur de commandes**

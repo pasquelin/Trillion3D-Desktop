@@ -12,7 +12,7 @@ use t3dd_command::ServiceWaker;
 use t3dd_shader_package::format::PackageApi;
 
 use super::{Outcome, module_of};
-use crate::codes::{CANCELLED, COMPILE_FAILED, JOB_TIMED_OUT};
+use crate::codes::{CANCELLED, COMPILE_FAILED};
 use crate::job_cache::JobCache;
 use crate::metal_chain::MetalRoute;
 use crate::request::{
@@ -25,10 +25,6 @@ use crate::{BuildError, BuildJob};
 
 /// Fixed (test): the pause between two looks at a process.
 const PAUSE: Duration = Duration::from_millis(5);
-
-/// Fixed (test): a deadline a compiler that never ends passes, and that a version on a busy machine
-/// does not.
-const SHORT_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The wake of a test: the thread of the test waits for it, and asks nothing at intervals.
 struct Wake(Sender<()>);
@@ -369,18 +365,26 @@ fn compiler_crash_fails_one_job() -> Outcome {
 }
 
 /// A compiler past its deadline is stopped with what it launched, and its job alone fails. Faults:
-/// the deadline not given to the launch; the leader alone stopped.
+/// the deadline not given to the launch; the leader alone stopped. No speed of the machine changes
+/// it: the test makes the deadlines pass once only the compilers that hang are left, each with what
+/// it launched. Under Unix, as the compiler of the tests, a script of the shell.
+#[cfg(unix)]
 #[test]
 fn hung_compiler_tree_stopped_at_deadline() -> Outcome {
     let (_folder, folder, kept) = place("deadline", &["hang", "fill"])?;
     let mut request = request(&folder, &kept);
-    request.options.deadline = SHORT_DEADLINE;
     request.options.max_processes = NonZeroU32::MIN.saturating_add(VALUES);
-    let report = built(&request)?;
+    let mut driven = Driven::start(&request)?;
+    let hanging = usize::try_from(VALUES)?;
+    until_hanging(&mut driven, &folder, hanging, &|done, total| {
+        done + VALUES == total
+    });
+    driven.job.pass_deadlines();
+    let report = driven.end()??;
     assert_eq!(report.failures.len(), usize::try_from(VALUES)?);
     assert_eq!(report.timed_out().count(), report.failures.len());
     for failure in &report.failures {
-        assert_eq!(failure.error.code(), JOB_TIMED_OUT);
+        assert_eq!(failure.error.code(), crate::codes::JOB_TIMED_OUT);
         assert!(
             failure
                 .error
@@ -421,16 +425,26 @@ fn work_folders(kept: &Path) -> usize {
     std::fs::read_dir(kept.join("cache/work")).map_or(0, Iterator::count)
 }
 
+/// Moves the build of `driven` until `hanging` compilers of `folder` hang and its jobs, ended and
+/// known, are as `jobs` says.
+fn until_hanging(
+    driven: &mut Driven,
+    folder: &Path,
+    hanging: usize,
+    jobs: &dyn Fn(u32, u32) -> bool,
+) {
+    let came = until_within(TEST_WAIT_LIMIT, PAUSE, &mut || {
+        let BuildProgress::Running { done, total } = driven.job.advance() else {
+            panic!("the build ended while its compilers hang");
+        };
+        jobs(done, total) && lines(folder, "processes.log").len() == hanging
+    });
+    assert!(came, "{hanging} compilers hang");
+}
+
 /// Moves the build of `driven` until its two compilers of `folder` hang.
 fn until_two_hang(driven: &mut Driven, folder: &Path) {
-    let came = until_within(TEST_WAIT_LIMIT, PAUSE, &mut || {
-        assert!(matches!(
-            driven.job.advance(),
-            BuildProgress::Running { .. }
-        ));
-        lines(folder, "processes.log").len() == 2
-    });
-    assert!(came, "two compilers run");
+    until_hanging(driven, folder, 2, &|_, _| true);
 }
 
 /// The start of a build and each of its steps return while its compilers run: no thread of the

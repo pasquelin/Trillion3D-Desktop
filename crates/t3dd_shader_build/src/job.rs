@@ -332,6 +332,12 @@ impl BuildJob {
         }
     }
 
+    /// Makes the deadline of every compiler in flight pass now.
+    #[cfg(all(test, unix))]
+    pub(crate) fn pass_deadlines(&self) {
+        self.runs.pass_deadlines();
+    }
+
     /// Stops everything for `error`; the first one said stays.
     fn stop(&mut self, error: BuildError) {
         self.stopped.get_or_insert(error);
