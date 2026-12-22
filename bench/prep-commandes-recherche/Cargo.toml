@@ -21,7 +21,7 @@ exclude = ["timed", "ranking"]
 bench-runner = { path = "../shared" }
 prep-commandes-common = { path = "../prep-commandes-common" }
 prep-commandes-recherche-ranking = { path = "ranking" }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [dev-dependencies]
 # The pieces the tests of the benches share (`bench_runner::test_support`).
