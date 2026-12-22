@@ -19,6 +19,7 @@ use t3dd_math::PAIR_PARTS;
 
 use crate::client::{WindowChange, WindowSpec};
 use crate::display::{DisplayKey, DisplaySource};
+use crate::header::{HeaderMoment, HeaderWindow};
 use crate::keepalive::WindowKeepAlive;
 
 /// What identifies a window of the system for its realisation, as it gives it at its creation:
@@ -202,6 +203,28 @@ pub trait PumpHost {
     /// and lets the lines registered ask their next turn.
     fn take_requests(&mut self, out: &mut dyn NativeWindows);
 
+    /// The moment `moment` of the window `window` for the header the interface draws in it, if it
+    /// does.
+    fn header_moment(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        moment: HeaderMoment,
+    );
+
+    /// The pointer of the window `window` is at `at_px` (pixels from its top-left corner), or left
+    /// it.
+    fn header_pointer(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        at_px: Option<[f64; PAIR_PARTS]>,
+    );
+
+    /// The main button went down in the window `window`: whether its header took the press, which
+    /// then goes to no one else. Called while the press is being received: a drag starts from it.
+    fn header_pressed(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId) -> bool;
+
     /// The system notified a change of the displays (§3.8 point 1: a display plugged or
     /// unplugged, a mode, a cadence, a range): they are read again at the next `take_requests`.
     fn displays_notified(&mut self);
@@ -250,6 +273,17 @@ pub trait NativeWindows {
     /// The display the system gives the window `id` (`current_monitor`); none when it gives
     /// none.
     fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey>;
+
+    /// The window `id` as the service of the headers reads it; `None` when the realisation holds no
+    /// such window.
+    fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn HeaderWindow>;
+
+    /// The system drags the window `id` with the pointer, from the press being received.
+    ///
+    /// # Errors
+    ///
+    /// `window.system_refused`.
+    fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError>;
 
     /// The displays of the system, read on the main thread.
     fn displays(&mut self) -> &mut dyn DisplaySource;
