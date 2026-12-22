@@ -1,8 +1,8 @@
 //! The module `screen_pass`: a module a project chooses, which requires `present`, `render_graph` and
 //! `shader` (PF.3). At rest it costs nothing: its point of service runs when a creation of a pipeline
-//! ends, when a package is loaded, or when the window of loading opens or closes, never by a period. It asks its pipelines
-//! while the game loads, says once those that will not draw, and tells its followers when a plan may
-//! give something else.
+//! ends, when a package is loaded, or when the window of loading opens or closes, never by a period.
+//! It asks its pipelines while the game loads, says once those that will not draw, and tells its
+//! followers when a plan may give something else.
 
 use std::sync::{Arc, Weak};
 
@@ -18,7 +18,7 @@ use t3dd_reflect::Reflect;
 use t3dd_shader::ShaderState;
 
 use crate::pipelines::{OWNER, Shaders, Unavailable};
-use crate::state::ScreenPass;
+use crate::state::{ScreenPass, stretched_sampler};
 
 /// Fixed (format): the name a project takes the module under, its domain of commands.
 pub const MODULE_NAME: ModuleName = ModuleName("screen_pass");
@@ -198,9 +198,13 @@ impl RunningModule for Running {
                 unserved: false,
             };
             let emitter = &self.unavailable;
-            changed |= self.pass.serve(&mut shaders, &mut |said| {
-                let _ = emitter.emit(event_words(said));
-            });
+            changed |= self.pass.serve(
+                &mut shaders,
+                &mut || stretched_sampler(device),
+                &mut |said| {
+                    let _ = emitter.emit(event_words(said));
+                },
+            );
             if shaders.unserved {
                 // A cause that passes: `shader` takes the device at its own next service.
                 self.opener.request_service();

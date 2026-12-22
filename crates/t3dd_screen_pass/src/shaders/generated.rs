@@ -1,108 +1,188 @@
-//! What the final pass shares with its shaders: its block of pushed data and its recipes
-//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/002-architecture.md`
-//! §3.5, §3.7), mirrors of `shaders/final_pass.slang` and `shaders/manifest.toml`.
-//!
-//! The command `shader_build.bindings.generate` writes this file from the sources, with the hash of
-//! the layout of the block, which each recipe then names among its structures. Until that command is
-//! there (`shader-build-L1`) the file is written by hand, field for field, under the names the command
-//! gives; the test `the_block_follows_its_slang_source` compares it with the sources.
+//! What this crate shares with its shaders, generated from `shaders/manifest.toml` by the
+//! command `shader_build.bindings.generate`: never changed by hand.
 
 use bytemuck::{Pod, Zeroable};
-use t3dd_gpu::{
-    CullMode, DepthBias, EXTENT_AXES, FillMode, FixedState, FrontFace, PrimitiveKind, RasterState,
-    TARGET_SHAPE_COLORS, TargetBlend, TargetShape, TextureFormat, WRITE_ALL,
-};
-use t3dd_math::VEC4_AXES;
-use t3dd_shader::RecipeDecl;
-use t3dd_shader_package::format::Stage;
 
-/// The block of pushed data of the final pass: 80 bytes, in the closed form of §3.7.
+// The hash of the manifest and of the sources of the structures, then that of this text,
+// its line left out.
+// SOURCE_HASH: acac4abf4c22835a4a6d6e55245aab5862688957b933ce6b82b8c92deadd4b32
+// GENERATED_HASH: 08f552ca07447ad581a62d8b13de1d773c4c370316d434e69d9beac551f88ef9
+
+/// Fixed (format): a length the shaders give a field.
+const LENGTH_2: usize = 2;
+
+/// Fixed (format): a length the shaders give a field.
+const LENGTH_4: usize = 4;
+
+/// `FinalPassPush` of `shaders/final_pass.slang`: 80 bytes, in scalar alignment.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
-pub(crate) struct FinalPassPush {
-    /// The line of the red of the matrix from the space of the source to linear sRGB; its fourth part
-    /// is zero.
-    pub to_srgb_red: [f32; VEC4_AXES],
-    /// Its line of the green.
-    pub to_srgb_green: [f32; VEC4_AXES],
-    /// Its line of the blue.
-    pub to_srgb_blue: [f32; VEC4_AXES],
-    /// The texels of the source per pixel of the output, across and down.
-    pub source_scale: [f32; EXTENT_AXES],
-    /// The part of the source drawn, in texels.
-    pub source_size: [u32; EXTENT_AXES],
-    /// The index of the texture of the source.
+pub struct FinalPassPush {
+    /// At the byte 0.
+    pub to_srgb_red: [f32; LENGTH_4],
+    /// At the byte 16.
+    pub to_srgb_green: [f32; LENGTH_4],
+    /// At the byte 32.
+    pub to_srgb_blue: [f32; LENGTH_4],
+    /// At the byte 48.
+    pub source_scale: [f32; LENGTH_2],
+    /// At the byte 56.
+    pub source_size: [u32; LENGTH_2],
+    /// At the byte 64, the index of a resource.
     pub source: u32,
-    /// The index of the sampler of a stretched read.
+    /// At the byte 68, the index of a sampler.
     pub sampler: u32,
-    /// The bits `FLAG_*`.
+    /// At the byte 72.
     pub flags: u32,
-    /// The light of a white sheet: 1 in the standard range.
+    /// At the byte 76.
     pub paper_white: f32,
 }
 
-/// Fixed (format): the state every recipe of the pass fixes: one triangle, no depth, no blending.
-const FIXED: FixedState = FixedState {
-    raster: RasterState {
-        cull: CullMode::None,
-        front: FrontFace::CounterClockwise,
-        fill: FillMode::Solid,
-        bias: DepthBias {
-            constant: 0,
-            slope: 0.0,
-            clamp: 0.0,
-        },
-        depth_clamp: false,
-    },
-    depth: None,
-    stencil: None,
-    blend: {
-        let mut blend = [TargetBlend {
-            blend: None,
-            write_mask: 0,
-        }; TARGET_SHAPE_COLORS];
-        blend[0].write_mask = WRITE_ALL;
-        blend
-    },
-    topology: PrimitiveKind::Triangles,
-    samples: 1,
-    alpha_to_coverage: false,
-};
+impl FinalPassPush {
+    /// Fixed (format): the hash of its fields, their types and their offsets, which a package
+    /// of shaders holds too.
+    pub const LAYOUT_HASH: [u8; 32] = [
+        0xef, 0x0d, 0xa1, 0xf1, 0xb7, 0xf4, 0xdb, 0xd0, 0xaa, 0x2a, 0x75, 0x9c, 0xde, 0x14, 0x25,
+        0x7a, 0xe9, 0xdb, 0xab, 0x16, 0xe7, 0xc3, 0xfa, 0x45, 0xb9, 0x45, 0x69, 0x2d, 0x55, 0xdf,
+        0x00, 0x05,
+    ];
 
-/// The recipe `name` of the pass, for one target of `format`, varying by `axes`.
-const fn recipe(
-    name: &'static str,
-    format: TextureFormat,
-    axes: &'static [&'static str],
-) -> RecipeDecl {
-    let mut colors = [None; TARGET_SHAPE_COLORS];
-    colors[0] = Some(format);
-    RecipeDecl {
-        name,
-        entries: &[
-            (Stage::Vertex, "final_vertex"),
-            (Stage::Fragment, "final_fragment"),
-        ],
-        axes,
-        fixed: FIXED,
-        targets: TargetShape::Fixed {
-            colors,
-            depth: None,
-        },
-        structures: &[],
+    /// Writes the index of the resource `source`.
+    pub fn set_source(&mut self, index: t3dd_gpu::BindIndex) {
+        self.source = index.0;
+    }
+
+    /// Writes the index of the sampler `sampler`.
+    pub fn set_sampler(&mut self, index: t3dd_gpu::SamplerIndex) {
+        self.sampler = index.0;
     }
 }
 
-/// The recipe that writes an output of 8 bits in the order BGRA, in the standard range.
-pub(crate) static SCREEN_PASS_FINAL_BGRA8: RecipeDecl =
-    recipe("screen_pass.final_bgra8", TextureFormat::Bgra8Unorm, &[]);
-/// The recipe that writes an output of 8 bits in the order RGBA, in the standard range.
-pub(crate) static SCREEN_PASS_FINAL_RGBA8: RecipeDecl =
-    recipe("screen_pass.final_rgba8", TextureFormat::Rgba8Unorm, &[]);
-/// The recipe that writes a target of half floats. Its axis `profile` chooses the program, by the rank
-/// of `FinalProfile`: the profiles of a high range are tried in it, off screen.
-pub(crate) static SCREEN_PASS_FINAL_RGBA16F: RecipeDecl = recipe(
-    "screen_pass.final_rgba16f",
-    TextureFormat::Rgba16Float,
-    &["profile"],
-);
+/// Fixed (format): the bytes of `FinalPassPush` in the shaders.
+const _: () = assert!(size_of::<FinalPassPush>() == 80);
+
+/// Fixed (format): the recipe `screen_pass.final_bgra8`, as its manifest declares it.
+#[rustfmt::skip]
+pub const SCREEN_PASS_FINAL_BGRA8: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
+    name: "screen_pass.final_bgra8",
+    entries: &[
+        (t3dd_shader_package::format::Stage::Vertex, "final_vertex"),
+        (t3dd_shader_package::format::Stage::Fragment, "final_fragment"),
+    ],
+    axes: &[],
+    fixed: t3dd_gpu::FixedState {
+        raster: t3dd_gpu::RasterState {
+            cull: t3dd_gpu::CullMode::None,
+            front: t3dd_gpu::FrontFace::CounterClockwise,
+            fill: t3dd_gpu::FillMode::Solid,
+            bias: t3dd_gpu::DepthBias { constant: 0, slope: 0.0, clamp: 0.0 },
+            depth_clamp: false,
+        },
+        depth: None,
+        stencil: None,
+        blend: [
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 15 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+        ],
+        topology: t3dd_gpu::PrimitiveKind::Triangles,
+        samples: 1,
+        alpha_to_coverage: false,
+    },
+    targets: t3dd_gpu::TargetShape::Fixed {
+        colors: [Some(t3dd_gpu::TextureFormat::Bgra8Unorm), None, None, None, None, None, None, None],
+        depth: None,
+    },
+    structures: &[
+        ("FinalPassPush", t3dd_collections::ContentHash(FinalPassPush::LAYOUT_HASH)),
+    ],
+};
+
+/// Fixed (format): the recipe `screen_pass.final_rgba8`, as its manifest declares it.
+#[rustfmt::skip]
+pub const SCREEN_PASS_FINAL_RGBA8: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
+    name: "screen_pass.final_rgba8",
+    entries: &[
+        (t3dd_shader_package::format::Stage::Vertex, "final_vertex"),
+        (t3dd_shader_package::format::Stage::Fragment, "final_fragment"),
+    ],
+    axes: &[],
+    fixed: t3dd_gpu::FixedState {
+        raster: t3dd_gpu::RasterState {
+            cull: t3dd_gpu::CullMode::None,
+            front: t3dd_gpu::FrontFace::CounterClockwise,
+            fill: t3dd_gpu::FillMode::Solid,
+            bias: t3dd_gpu::DepthBias { constant: 0, slope: 0.0, clamp: 0.0 },
+            depth_clamp: false,
+        },
+        depth: None,
+        stencil: None,
+        blend: [
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 15 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+        ],
+        topology: t3dd_gpu::PrimitiveKind::Triangles,
+        samples: 1,
+        alpha_to_coverage: false,
+    },
+    targets: t3dd_gpu::TargetShape::Fixed {
+        colors: [Some(t3dd_gpu::TextureFormat::Rgba8Unorm), None, None, None, None, None, None, None],
+        depth: None,
+    },
+    structures: &[
+        ("FinalPassPush", t3dd_collections::ContentHash(FinalPassPush::LAYOUT_HASH)),
+    ],
+};
+
+/// Fixed (format): the recipe `screen_pass.final_rgba16f`, as its manifest declares it.
+#[rustfmt::skip]
+pub const SCREEN_PASS_FINAL_RGBA16F: t3dd_shader::RecipeDecl = t3dd_shader::RecipeDecl {
+    name: "screen_pass.final_rgba16f",
+    entries: &[
+        (t3dd_shader_package::format::Stage::Vertex, "final_vertex"),
+        (t3dd_shader_package::format::Stage::Fragment, "final_fragment"),
+    ],
+    axes: &["profile"],
+    fixed: t3dd_gpu::FixedState {
+        raster: t3dd_gpu::RasterState {
+            cull: t3dd_gpu::CullMode::None,
+            front: t3dd_gpu::FrontFace::CounterClockwise,
+            fill: t3dd_gpu::FillMode::Solid,
+            bias: t3dd_gpu::DepthBias { constant: 0, slope: 0.0, clamp: 0.0 },
+            depth_clamp: false,
+        },
+        depth: None,
+        stencil: None,
+        blend: [
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 15 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+            t3dd_gpu::TargetBlend { blend: None, write_mask: 0 },
+        ],
+        topology: t3dd_gpu::PrimitiveKind::Triangles,
+        samples: 1,
+        alpha_to_coverage: false,
+    },
+    targets: t3dd_gpu::TargetShape::Fixed {
+        colors: [Some(t3dd_gpu::TextureFormat::Rgba16Float), None, None, None, None, None, None, None],
+        depth: None,
+    },
+    structures: &[
+        ("FinalPassPush", t3dd_collections::ContentHash(FinalPassPush::LAYOUT_HASH)),
+    ],
+};

@@ -24,9 +24,8 @@ use t3dd_gpu::{
     GpuDevice, GpuError, LoadAction, PassHeader, PassRegion, PieceUse, PipelineDesc,
     PipelineFallbacks, PipelineId, PipelineKind, PipelineReads, PipelineState, QueueRole,
     ReadOutcome, ReadSource, ReadbackRing, RenderPassDesc, ResourceState, SIGNATURE_BYTES,
-    SamplerDesc, SealedArtifact, StageEntry, StoreAction, TARGET_SHAPE_COLORS, TargetShape,
-    TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, ViewDesc,
-    ViewResource,
+    SealedArtifact, StageEntry, StoreAction, TARGET_SHAPE_COLORS, TargetShape, TextureCopy,
+    TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, ViewDesc, ViewResource,
 };
 use t3dd_gpu_words::SealTable;
 use t3dd_math::half::from_half;
@@ -34,6 +33,7 @@ use t3dd_math::{AXES, VEC4_AXES};
 use t3dd_present::FinalProfile;
 
 use crate::pass::{SourceSpace, TRIANGLE, push_of};
+use crate::shaders::FLAG_EXACT_READ;
 use crate::shaders::generated::{FinalPassPush, SCREEN_PASS_FINAL_BGRA8};
 
 /// Fixed (format): the file of the signed table of the package.
@@ -147,7 +147,7 @@ fn served(device: &GpuDevice, what: &str, done: &mut dyn FnMut() -> bool) {
 /// The block pushed for a source of the size of the output, in `space`, with `flags`.
 fn pushed(space: ColorSpace, flags: u32, size: [u32; EXTENT_AXES]) -> FinalPassPush {
     let space = SourceSpace::of(space).unwrap_or_else(|error| panic!("a linear space: {error}"));
-    push_of(&space, flags, size, size, (0, 0))
+    push_of(&space, flags, size, size)
 }
 
 /// A device of Metal, the package of the four programs and a ring of reading back.
@@ -293,11 +293,12 @@ impl Card {
     }
 
     /// The bytes the program `profile` writes into an output of `size` and `format`, of the source
-    /// `picture`, `push` completed by the indices of the source and of a sampler; by rows, packed.
+    /// `picture`, `push` completed by the index of the source, which it reads by an exact read; by
+    /// rows, packed.
     fn drawn(
         &self,
         (profile, format): (FinalProfile, TextureFormat),
-        push: FinalPassPush,
+        mut push: FinalPassPush,
         picture: &Picture,
         size: [u32; EXTENT_AXES],
     ) -> Vec<u8> {
@@ -311,17 +312,13 @@ impl Card {
             source = self.device.create_view(&view).ok().map(|view| view.index());
             source.is_some()
         });
-        let sampler = self
-            .device
-            .create_sampler(&SamplerDesc::default())
-            .unwrap_or_else(|error| panic!("a sampler: {error:?}"));
-        let push = FinalPassPush {
-            source: source
-                .unwrap_or_else(|| panic!("the index of the source"))
-                .0,
-            sampler: sampler.index().0,
-            ..push
-        };
+        push.set_source(source.unwrap_or_else(|| panic!("the index of the source")));
+        // No sampler: the boundary of Metal makes none yet, and an exact read takes none.
+        assert_ne!(
+            push.flags & FLAG_EXACT_READ,
+            0,
+            "a source of the size of the output"
+        );
         let usage = TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE);
         let output = self.texture(size, format, usage);
         self.submit(&mut |region| {

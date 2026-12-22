@@ -186,7 +186,7 @@ impl Line {
 }
 
 /// The recipe that writes `format`; `None` for a format the pass does not write.
-fn recipe_for(format: TextureFormat) -> Option<&'static RecipeDecl> {
+pub(crate) fn recipe_for(format: TextureFormat) -> Option<&'static RecipeDecl> {
     match format {
         TextureFormat::Bgra8Unorm => Some(&SCREEN_PASS_FINAL_BGRA8),
         TextureFormat::Rgba8Unorm => Some(&SCREEN_PASS_FINAL_RGBA8),
@@ -235,15 +235,20 @@ impl Pipelines {
     }
 
     /// Moves every line by what `supply` says now, telling `say` each one that will not draw, once
-    /// as it becomes so. Whether a line moved.
+    /// as it becomes so. Without the sampler of a stretched read, refused by the code `sampler`, a
+    /// pipeline made draws nothing: its line is refused by that code. Whether a line moved.
     pub(crate) fn serve(
         &mut self,
         supply: &mut dyn Supply,
+        sampler: Option<ErrorCode>,
         say: &mut dyn FnMut(Unavailable),
     ) -> bool {
         let mut moved = false;
         for line in &mut self.lines {
-            let next = line.next(supply);
+            let next = match (line.next(supply), sampler) {
+                (LineState::Ready(_), Some(code)) => LineState::Refused(code),
+                (next, _) => next,
+            };
             if next == line.state {
                 continue;
             }

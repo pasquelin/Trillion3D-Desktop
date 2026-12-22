@@ -55,7 +55,7 @@ impl fmt::Display for ScreenPassError {
             }
             Self::PipelineRefused { cause } => write!(
                 f,
-                "the pipeline of the final pass could not be made: {}",
+                "the pipeline of the final pass, or its sampler, could not be made: {}",
                 cause.as_str()
             ),
             Self::ProfileBlocked => f.write_str("no output takes that profile yet"),

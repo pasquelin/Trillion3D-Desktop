@@ -32,6 +32,8 @@ initial-state = { development = "on", shipped = "on" }
 # The block of pushed data, read as its bytes.
 bytemuck = { workspace = true }
 t3dd_base = { path = "../t3dd_base" }
+# The hash of the block of pushed data, which a recipe names.
+t3dd_collections = { path = "../t3dd_collections" }
 # The command of the module and its event.
 t3dd_command = { path = "../t3dd_command" }
 # The world its state lives in.
@@ -59,10 +61,11 @@ allocation-counter = { workspace = true }
 # The account and the names of the objects of the tests.
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
-t3dd_collections = { path = "../t3dd_collections" }
 # The host of the modules the module is tried in: its world, its commands, its settings.
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+# The context of a service of the main track without a board of the outputs.
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_settings = { path = "../t3dd_settings" }
 # The reference device the tests record on, and its pipelines that run nothing.

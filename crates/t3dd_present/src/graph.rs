@@ -105,8 +105,8 @@ impl OutputHooks for PresentHooks {
             ROOT_NODE,
             Box::new(RootTask {
                 shared: Arc::clone(&self.shared),
-                form: image.number(),
                 drawn: image.content_slot(DRAWN_OUTPUT).is_some(),
+                form: image.number(),
                 panic_said: AtomicBool::new(false),
                 consumer_said: AtomicBool::new(false),
             }),
@@ -202,10 +202,10 @@ fn node_caught<T>(
 /// presented late (`ImageInput::late_mut`) are written between the note and the place.
 struct RootTask {
     shared: Arc<OutputShared>,
-    /// The number of its form.
-    form: u64,
     /// Whether a pass of another module fills the output in this form.
     drawn: bool,
+    /// The number of its form.
+    form: u64,
     /// Whether its panic was said (`node_caught`).
     panic_said: AtomicBool,
     /// Whether the panic of a consumer was said (`caught`).
@@ -226,6 +226,7 @@ impl RootTask {
         let instant = node_caught(shared, &self.panic_said, self.form, ROOT_NODE, || {
             input.apply_settings();
             shared.image.store(input.image.0, Ordering::Relaxed);
+            shared.note_drawn(self.drawn);
             input.place_image()
         })?;
         caught(
@@ -255,7 +256,6 @@ impl ExclusiveTask for RootTask {
             #[cfg(not(test))]
             self.place_and_feed(input)?;
         }
-        self.shared.note_drawn(self.drawn);
         #[cfg(test)]
         self.shared.note_node_thread();
         #[cfg(test)]

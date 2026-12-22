@@ -40,6 +40,7 @@ option	t3dd_controls/self-test	the aids of the controls the self-test of the edi
 module	*/test_support	the module of the aids a crate shares with the tests of other crates
 module	t3dd_gpu/test_images	the graph of the images the tests of the card run
 module	*/conformance	the conformance suites of the card, of the window and of the input
+module	t3dd_gpu/unrun	the pipeline that runs nothing, the tests of the image give a pass in place of a compiled one
 module	*/test_kit	the kit the tests of a crate share; that of the controls opens its public part to the tests of other crates
 module	t3dd_frame/context	the context of the main track without a board the tests lend a host of modules (`ServiceContext::main`)
 module	t3dd_tasks/test_waits	the waits of the tests of the scheduler and the holds the shared aids give a worker
