@@ -12,13 +12,12 @@
 
 use t3dd_base::{Chromaticity, ColorSpace};
 
+use crate::double::{Double3, cross, dot};
+use crate::fixed::AXES;
 use crate::{Mat3, Vec3};
 
-/// Fixed (math): the parts of a colour, and the lines and columns of a matrix between two spaces.
-const PARTS: usize = 3;
-
 /// A matrix of `f64`, line after line.
-type Lines = [[f64; PARTS]; PARTS];
+type Lines = [Double3; AXES];
 
 /// Fixed (math): the matrix that changes nothing.
 const IDENTITY: Lines = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -78,12 +77,12 @@ fn adaptation(from: Chromaticity, to: Chromaticity) -> Option<Lines> {
 }
 
 /// The three coordinates of a chromaticity, whose sum is one.
-fn coordinates(point: Chromaticity) -> [f64; PARTS] {
+fn coordinates(point: Chromaticity) -> Double3 {
     [point.x, point.y, 1.0 - point.x - point.y]
 }
 
 /// The tristimulus values of the white `point`, its luminance one.
-fn white_xyz(point: Chromaticity) -> [f64; PARTS] {
+fn white_xyz(point: Chromaticity) -> Double3 {
     coordinates(point).map(|part| part / point.y)
 }
 
@@ -91,20 +90,8 @@ fn transposed(m: &Lines) -> Lines {
     core::array::from_fn(|line| core::array::from_fn(|column| m[column][line]))
 }
 
-fn dot(a: [f64; PARTS], b: [f64; PARTS]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f64; PARTS], b: [f64; PARTS]) -> [f64; PARTS] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
 /// `m · v`.
-fn applied(m: &Lines, v: [f64; PARTS]) -> [f64; PARTS] {
+fn applied(m: &Lines, v: Double3) -> Double3 {
     m.map(|line| dot(line, v))
 }
 
@@ -139,11 +126,11 @@ mod tests {
     /// Fixed (test): how far a term may be from its published value, printed with four decimals.
     const PUBLISHED_STEP: f32 = 0.000_1;
 
-    fn close(found: Mat3, lines: [[f32; PARTS]; PARTS]) {
+    fn close(found: Mat3, lines: [[f32; AXES]; AXES]) {
         let found = found.to_cols_array();
         for (line, terms) in lines.iter().enumerate() {
             for (column, wanted) in terms.iter().enumerate() {
-                let term = found[column * PARTS + line];
+                let term = found[column * AXES + line];
                 assert!(
                     (term - wanted).abs() <= PUBLISHED_STEP,
                     "line {line}, column {column}: {term}, published {wanted}"

@@ -41,14 +41,14 @@ pub enum FinalProfile {
     Hlg,
 }
 
-// `FinalProfile::ALL`, every profile, and `FinalProfile::rank`, its place there: the value of the
-// axis `profile` of the recipes of the pass.
+// `FinalProfile::ALL`, every profile, and `FinalProfile::rank`, its place there, which `wide_word`
+// gives as the value of the axis `profile` of the recipes of the pass.
 t3dd_base::define_choice_table!(FinalProfile {
     Sdr,
     ExtendedLinear,
     Hdr10Pq,
     Hlg
-});
+} wide);
 
 impl FinalProfile {
     /// The profile of every output, until the profiles of a high range open.

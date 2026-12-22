@@ -11,7 +11,6 @@ use t3dd_shader::{
     AxisValues, Need, OwnerKey, PipelineQuality, RecipeDecl, ShaderError, ShaderSystem,
 };
 
-use crate::codes;
 use crate::error::ScreenPassError;
 use crate::shaders::generated::{
     SCREEN_PASS_FINAL_BGRA8, SCREEN_PASS_FINAL_RGBA8, SCREEN_PASS_FINAL_RGBA16F,
@@ -151,7 +150,7 @@ impl Line {
 
     /// Its value of the axis `profile`: 0, the standard range, for a recipe without that axis.
     fn values(&self) -> AxisValues {
-        AxisValues(u64::from(t3dd_base::saturated_u32(self.profile.rank())))
+        AxisValues(self.profile.wide_word())
     }
 
     /// Its state now: what draws and what is closed stay; a creation is read; everything else is
@@ -289,15 +288,14 @@ impl Pipelines {
 /// cause when the module `shader` or the layer gave one.
 pub(crate) fn reason_of(line: &Line) -> Option<String> {
     let refusal = line.state.refusal()?;
-    Some(match refusal {
-        ScreenPassError::PipelineRefused { cause } => {
-            format!("{}: {}", codes::PIPELINE_REFUSED.as_str(), cause.as_str())
-        }
-        ScreenPassError::ProfileBlocked => format!(
-            "{}: {}",
-            codes::PROFILE_BLOCKED.as_str(),
-            line.profile.blocked().unwrap_or_default()
-        ),
-        other => other.code().as_str().to_owned(),
+    let code = refusal.code().as_str();
+    let cause = match refusal {
+        ScreenPassError::PipelineRefused { cause } => Some(cause.as_str()),
+        ScreenPassError::ProfileBlocked => line.profile.blocked(),
+        _ => None,
+    };
+    Some(match cause {
+        Some(cause) => format!("{code}: {cause}"),
+        None => code.to_owned(),
     })
 }

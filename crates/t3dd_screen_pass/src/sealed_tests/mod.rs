@@ -20,8 +20,8 @@ use t3dd_gpu::conformance::{
     service_point,
 };
 use t3dd_gpu::{
-    BackgroundSubmit, BufferTexels, ColorAttachment, CommandTape, DeviceOptions, DrawArgs,
-    EXTENT_AXES, GpuDevice, GpuError, LoadAction, PassHeader, PassRegion, PieceUse, PipelineDesc,
+    BackgroundSubmit, BufferTexels, ColorAttachment, CommandTape, DeviceOptions, EXTENT_AXES,
+    GpuDevice, GpuError, LoadAction, PassHeader, PassRegion, PieceUse, PipelineDesc,
     PipelineFallbacks, PipelineId, PipelineKind, PipelineReads, PipelineState, QueueRole,
     ReadOutcome, ReadSource, ReadbackRing, RenderPassDesc, ResourceState, SIGNATURE_BYTES,
     SamplerDesc, SealedArtifact, StageEntry, StoreAction, TARGET_SHAPE_COLORS, TargetShape,
@@ -33,7 +33,7 @@ use t3dd_math::half::from_half;
 use t3dd_math::{AXES, VEC4_AXES};
 use t3dd_present::FinalProfile;
 
-use crate::pass::{SourceSpace, push_of};
+use crate::pass::{SourceSpace, TRIANGLE, push_of};
 use crate::shaders::generated::{FinalPassPush, SCREEN_PASS_FINAL_BGRA8};
 
 /// Fixed (format): the file of the signed table of the package.
@@ -46,13 +46,6 @@ const READ_BYTES: u64 = 1 << 18;
 const READ_SLOTS: u32 = 2;
 /// Fixed (test): no pause between two looks of a wait: the thread yields.
 const NO_PAUSE: Duration = Duration::ZERO;
-/// Fixed (test): the one triangle of the pass.
-const TRIANGLE: DrawArgs = DrawArgs {
-    vertex_count: 3,
-    instance_count: 1,
-    first_vertex: 0,
-    first_instance: 0,
-};
 
 /// An image of the tests: its colours by rows, and its size.
 #[derive(Clone, Debug)]

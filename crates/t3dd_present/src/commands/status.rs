@@ -310,6 +310,16 @@ const TIMER_TAKEN: &str = "the fallback, at the cadence of the display read";
 /// Fixed (format): why the profile of the standard range is taken.
 const STANDARD_RANGE: &str = "the range every screen shows";
 
+/// The line of `path` of `capability`, taken or blocked, and why.
+fn path_row(capability: &str, path: &str, taken: bool, reason: &str) -> PathRow {
+    PathRow {
+        capability: capability.to_owned(),
+        path: path.to_owned(),
+        state: if taken { "taken" } else { "blocked" }.to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
 /// One output, as `present.output.list` says it.
 #[t3dd_command::command_result]
 #[reflect(name = "present.output_entry", default)]
@@ -416,26 +426,13 @@ impl PresentState {
     pub(crate) fn paths() -> PathList {
         let clocks = ClockPath::ALL.iter().map(|path| {
             let taken = *path == crate::source::CLOCK;
-            PathRow {
-                capability: "clock".to_owned(),
-                path: path.name().to_owned(),
-                state: if taken { "taken" } else { "blocked" }.to_owned(),
-                reason: if taken { TIMER_TAKEN } else { SIGNALS_LATER }.to_owned(),
-            }
+            let reason = if taken { TIMER_TAKEN } else { SIGNALS_LATER };
+            path_row("clock", path.name(), taken, reason)
         });
         let profiles = FinalProfile::ALL.iter().map(|profile| {
             let blocked = profile.blocked();
-            PathRow {
-                capability: "final_profile".to_owned(),
-                path: profile.name().to_owned(),
-                state: if blocked.is_none() {
-                    "taken"
-                } else {
-                    "blocked"
-                }
-                .to_owned(),
-                reason: blocked.unwrap_or(STANDARD_RANGE).to_owned(),
-            }
+            let reason = blocked.unwrap_or(STANDARD_RANGE);
+            path_row("final_profile", profile.name(), blocked.is_none(), reason)
         });
         PathList {
             rows: clocks.chain(profiles).collect(),

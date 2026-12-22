@@ -32,8 +32,13 @@ pub const FINAL_PASS: NameKey = match NameKey::new("present_final") {
     Err(_) => panic!("`present_final` is a name key"),
 };
 
-/// Fixed (math): the corners of the one triangle that covers the output.
-const CORNERS: u32 = 3;
+/// Fixed (math): the one triangle that covers the output, its three corners made by the shader.
+pub(crate) const TRIANGLE: DrawArgs = DrawArgs {
+    vertex_count: 3,
+    instance_count: 1,
+    first_vertex: 0,
+    first_instance: 0,
+};
 
 /// Fixed (standard): the light of a white sheet in the standard range.
 const SDR_PAPER_WHITE: f32 = 1.0;
@@ -289,12 +294,7 @@ impl PassRecord for FinalPass {
         ctx.recorder()
             .push_data(bytemuck::bytes_of(&push))
             .map_err(|error| fault(error.code()))?;
-        ctx.recorder().draw(&DrawArgs {
-            vertex_count: CORNERS,
-            instance_count: 1,
-            first_vertex: 0,
-            first_instance: 0,
-        });
+        ctx.recorder().draw(&TRIANGLE);
         Ok(())
     }
 }
