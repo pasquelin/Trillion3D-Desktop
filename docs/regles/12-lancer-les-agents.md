@@ -109,7 +109,7 @@ Textes à donner tels quels. Remplace ce qui est entre chevrons. Chaque consigne
 
 ### Reprendre les corrections d'une relecture complète
 
-> La relecture complète de ton lot (DEC-078) a modifié des fichiers dans ton arbre, sans committer : <liste, `fichier:ligne` et raison>. Relis chaque correction. Si l'une casse le design ou le brief, retire-la et dis pourquoi. Repasse `tools/check.sh --lot`, puis committe sur la branche de ton lot ; ni `develop` ni `main`, aucun push.
+> La relecture complète de ton lot (DEC-078) a modifié des fichiers dans ton arbre, sans committer : <liste, `fichier:ligne` et raison>. Relis chaque correction. Si l'une casse le design ou le brief, retire-la et dis pourquoi. Committe sur la branche de ton lot, pousse-la, puis lis son contrôle sur GitHub ; ni `develop` ni `main`.
 
 ### Mesurer et rapporter
 

@@ -144,8 +144,8 @@ slept.
 
 A track sleeps only when its last step wrote nothing and no system keeps it awake: a
 system that reads the clock, for instance, is called at every step and keeps its track
-awake; a system switched off (`system.disable`) never does, nor does its deadline. A system that
-asks to be called back at a step (`WakeAt`) does not: the track sleeps
+awake; a system switched off (`system.disable`) or suspended after a panic never does, nor does its
+deadline. A system that asks to be called back at a step (`WakeAt`) does not: the track sleeps
 until the earliest step its systems asked for, its next dated setting, or the step of its
 nearest game action dated for a step, and plays that step on time; a game action dated by an
 instant of another time base (a sample, a time code) keeps it awake until it plays. If that system cannot run at that step because its family is off its cadence, the
@@ -565,7 +565,10 @@ allocating, and without copying a single record.
   lanes of a slot is exchanged against an empty one of the reserve, three words whatever the
   number of lanes. The consumer then holds them — its **packages** — until it gives them back
   (`ConsumerReserve::release_through`, with the last image the graphics card finished): their
-  lanes are emptied and kept with their room, ready for the next exchange.
+  lanes are emptied and kept with their room, ready for the next exchange. Until then it reads
+  them again by the number of their image (`ConsumerReserve::kept`), without a copy: a consumer
+  whose image was lost before its passes copied them applies them again at a later one. Given
+  back, they are read no more: the answer is `None`. A slot lent for its call only is not kept.
 - **A short reserve makes nothing wait.** When a reserve has no empty package (more images in
   flight than it said), the slot is lent for the call only (`TakenSlot::held` is false): the
   consumer copies what it keeps of it. It is counted, said once per image
@@ -581,7 +584,10 @@ allocating, and without copying a single record.
   reach its reserve: they are thrown when the image is home, and `frame.consumer.list` counts them
   (`packages_thrown`) and the calls that panicked (`consumer_panics`). The journal says the first
   panic of a consumer, and nothing more until one of its calls returns. The report of the image
-  given to its stage says it too (`ImageReport::consumer_fault`).
+  given to its stage says it too (`ImageReport::consumer_fault`). The consumers after it are not
+  called at that image: each track gives a complete publication at its next step, so that none of
+  them keeps a scene without the steps of the image lost. An image that fails before its consumers
+  are called does the same.
 - **One taking per key.** What a key took of a slot is no longer in it for the stages after: a
   consumer of the same key on another stage of the same device receives the numbers of the steps
   (`already_taken`) and nothing else, its scene having them already. A key takes the same on

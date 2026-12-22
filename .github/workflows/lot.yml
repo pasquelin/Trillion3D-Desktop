@@ -43,6 +43,11 @@ jobs:
           fetch-depth: 0
       - name: Toolchain of rust-toolchain.toml
         run: rustup toolchain install --no-self-update --profile minimal
+      # The text of the editor finds the fonts of the system through fontconfig, whose headers
+      # the machines of GitHub leave out under Linux.
+      - name: Headers of fontconfig (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libfontconfig-dev
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true

@@ -982,7 +982,7 @@ impl Placing<'_, '_> {
         self.gathered
             .add(rank, system.decl, &built)
             .map_err(|error| errors::of_system(error, system.decl.name))?;
-        self.awake.note(&built, system.presence.as_ref());
+        self.awake.note(&built, rank, system.presence.as_ref());
         let followed = self.followed_by(place, after);
         if built.left_out() {
             // No node, so no rank: the writers of its parameters never run. What follows it
