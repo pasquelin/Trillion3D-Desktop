@@ -3,10 +3,8 @@
 //! §3.2). Moved at points of service only; an image finds them made or declares nothing.
 
 use t3dd_base::{ErrorCode, HasErrorCode as _};
-use t3dd_gpu::{GpuDevice, PipelineId, PipelineState};
-use t3dd_shader::{
-    AxisValues, Need, OwnerKey, PipelineQuality, RecipeDecl, ShaderError, ShaderSystem,
-};
+use t3dd_gpu::{GpuDevice, OwnerHead, OwnerKey, PipelineId, PipelineState};
+use t3dd_shader::{AxisValues, Need, PipelineQuality, RecipeDecl, ShaderError, ShaderSystem};
 
 use crate::scene::passes::ScenePipelines;
 use crate::shaders::generated::{
@@ -16,9 +14,8 @@ use crate::shaders::generated::{
 };
 use crate::view::passes::ViewPipelines;
 
-/// Fixed (structure): the owner of the pipelines of the render in `shader`: a head of eight bits of
-/// its own, so that two modules never share an owner.
-pub(crate) const OWNER: OwnerKey = OwnerKey(0x03 << 56);
+/// Fixed (structure): the owner of the pipelines of the render in `shader`.
+pub(crate) const OWNER: OwnerKey = OwnerKey::new(OwnerHead::Render, 0);
 
 /// Fixed (structure): every recipe of the render.
 pub(crate) const RECIPES: [&RecipeDecl; 9] = [
