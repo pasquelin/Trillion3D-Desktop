@@ -23,7 +23,7 @@ A project takes it for its outputs for development only. It is not in a game shi
 - `--` means that the figure is not measured. It never means zero.
 - The times and the images per second are those of the last second (`debug_panel.window_ms`).
 - A window with nothing new to show draws no image. The panel then keeps its last figures, and does
-  not ask for an image: its last line, `STILL WINDOW KEEPS LAST FIGURES`, recalls it. Such a rest is not counted as a slow image.
+  not ask for an image, not even to say so. Such a rest is not counted as a slow image.
 - A window that was never in movement has no images per second: `FPS --` is right, and the last line
   says `NO IMAGE DRAWN: NOTHING MOVES`.
 - The times are those the images showed, when the system says them. Otherwise they are those the

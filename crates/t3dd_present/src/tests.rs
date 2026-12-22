@@ -1837,7 +1837,7 @@ fn a_read_asked_while_the_device_is_away_never_spins_the_thread() {
 /// image that came back does not. Fault seen failing: the word never lowered at the return.
 #[test]
 fn the_image_after_a_refusal_follows_a_rest() {
-    use t3dd_frame::conductor::OutputStage;
+    use t3dd_frame::conductor::{ImageReport, OutputStage};
 
     let rig = Rig::new();
     let (entry, shared) = rig.output();

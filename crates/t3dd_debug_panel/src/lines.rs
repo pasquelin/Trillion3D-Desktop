@@ -13,10 +13,9 @@ pub(crate) const COLUMNS: u32 = 34;
 pub(crate) const ROWS: u32 = 9;
 /// Fixed (format): the letters of the name of a line, the spaces after it included.
 pub(crate) const NAME_COLUMNS: usize = 11;
-/// Fixed (format): the last line. A window at rest draws no image, not even to say so: before any
-/// movement, why there is no rate; from then on, what its figures are once it stops.
+/// Fixed (format): the last line before any movement: why there is no rate. Blank from then on: a
+/// window that stops draws no image, not even to say that it stopped.
 const NOTHING_MOVED: &str = "NO IMAGE DRAWN: NOTHING MOVES";
-const REST_NOTE: &str = "STILL WINDOW KEEPS LAST FIGURES";
 
 /// Fixed (math): the nanoseconds of a tenth of a millisecond, and the bytes of a megabyte.
 const TENTH_OF_MS: u64 = 100_000;
@@ -129,7 +128,7 @@ pub(crate) fn lines_of(figures: &Figures) -> Vec<String> {
         })
         .collect();
     let note = if figures.rates.fps.is_some() {
-        REST_NOTE
+        ""
     } else {
         NOTHING_MOVED
     };
@@ -161,6 +160,15 @@ mod tests {
         for line in &lines[..LINES.len()] {
             assert!(line.ends_with(ABSENT) && !line.contains('0'), "{line}");
         }
+    }
+
+    /// Why there is no rate is said before any movement, and never over an image that moves. Fault seen
+    /// failing: the note kept with a rate.
+    #[test]
+    fn the_note_of_a_still_window_leaves_with_a_rate() {
+        let note = |figures: &Figures| lines_of(figures).pop();
+        assert_eq!(note(&Figures::default()).as_deref(), Some(NOTHING_MOVED));
+        assert_eq!(note(&at(60.0, 60.0)).as_deref(), Some(""));
     }
 
     /// The panel says when the screen holds the images back, and only then. Fault seen failing: the

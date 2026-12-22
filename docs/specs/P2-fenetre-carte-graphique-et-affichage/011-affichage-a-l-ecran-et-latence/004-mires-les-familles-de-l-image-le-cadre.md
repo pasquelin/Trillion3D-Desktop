@@ -191,8 +191,8 @@ Essai `images_without_a_display_time_give_a_rate`.
 **Le repos.** Une fenêtre sans nouveauté ne dessine pas. Le temps qui la sépare de l'image suivante n'est pas une lenteur. Il sort
 du calcul si deux conditions tiennent : la boucle a refusé une image faute de nouveauté (ou la fenêtre était cachée), et ce temps
 passe `debug_panel.rest_gap_ms`. Sans refus, il compte, même long : c'est un vrai blocage. Au repos, le panneau garde ses derniers
-chiffres et ne demande aucune image, pas même pour le dire. Sa dernière ligne donne donc la règle. Avant tout mouvement :
-`NO IMAGE DRAWN: NOTHING MOVES`. Dès qu'il y a une cadence : `STILL WINDOW KEEPS LAST FIGURES`.
+chiffres et ne demande aucune image, pas même pour le dire. L'aide le dit. Avant tout mouvement, la dernière ligne
+dit pourquoi il n'y a pas de cadence : `NO IMAGE DRAWN: NOTHING MOVES`. Elle s'efface dès qu'il y en a une.
 
 **Le coût.** Le fil `t3dd-debug-panel` fait tout hors de l'image : mémoire lue au système, calcul, écriture des lettres, envoi à la
 carte. L'image paie une copie d'une petite texture, sans shader. Au repos, le fil dort sans délai ; l'heure de l'image suivante le
