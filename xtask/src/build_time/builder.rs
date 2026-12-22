@@ -1138,7 +1138,9 @@ impl<'a> Watch<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{self, TemporaryDirectory};
+    #[cfg(unix)]
+    use crate::test_support;
+    use crate::test_support::TemporaryDirectory;
 
     const MESSAGES_TEXT: &str = concat!(
         r#"{"reason":"compiler-artifact","package_id":"path+file:///w/crates/alpha#0.1.0","#,

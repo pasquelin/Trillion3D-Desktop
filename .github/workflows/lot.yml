@@ -38,8 +38,10 @@ jobs:
       fail-fast: false
       matrix:
         # A branch `lot/<name>-faute` holds a fault on purpose, to see its test fail: Linux alone,
-        # which has no queue. Such a branch is never merged, and it is deleted once read.
-        os: ${{ endsWith(github.ref_name, '-faute') && fromJSON('["ubuntu-latest"]') || fromJSON('["macos-latest", "ubuntu-latest"]') }}
+        # which has no queue. Such a branch is never merged, and it is deleted once read. A branch
+        # `lot/windows-<name>` corrects Windows: Windows and Linux, without the queue of macOS; its
+        # branch of a fault, Windows alone, where the test must fail.
+        os: ${{ startsWith(github.ref_name, 'lot/windows-') && (endsWith(github.ref_name, '-faute') && fromJSON('["windows-latest"]') || fromJSON('["windows-latest", "ubuntu-latest"]')) || endsWith(github.ref_name, '-faute') && fromJSON('["ubuntu-latest"]') || fromJSON('["macos-latest", "ubuntu-latest"]') }}
     steps:
       # The whole history: the check compares the lot with the commit of develop it left from.
       - uses: actions/checkout@v7

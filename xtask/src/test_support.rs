@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process;
 
 use bench_runner::test_support::{ABSENT_GIT_CONFIGURATION, isolated_git};

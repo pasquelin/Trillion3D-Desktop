@@ -536,6 +536,10 @@ demande D5.
 | `&'static mut` pris pour un `static mut`, **tranché** (A6 (a), DEC-224) | `syn` distingue l'élément `static mut` (refusé) du type `&'static mut` (admis, le compilateur en tient la sûreté) ; l'alias de `prep-ecs` peut partir |
 | `[lints.cargo] unused_dependencies = "deny"` dans les bancs | §15.6 |
 
+**Le contrôle d'un lot qui corrige Windows** (précision du 2026-12-22, issue #134). GitHub contrôle
+une branche `lot/windows-…` sous Windows et Linux, sans macOS, dont la file est longue. Sa branche de
+faute, `lot/windows-…-faute`, est contrôlée sous Windows seul : c'est là que l'essai doit échouer.
+
 **Les renvois vers un fichier absent** (précision du 2026-12-22, issues #41, #76, #102 et #107).
 Un renvoi mort ne dit plus où lire la raison. Le contrôle le refuse à trois endroits. Il
 compare les chemins à la liste des fichiers qu'il a déjà : il n'ouvre pas le fichier visé.
