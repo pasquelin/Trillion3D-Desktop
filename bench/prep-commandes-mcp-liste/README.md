@@ -268,7 +268,7 @@ ce peut être moins. La durée de la remesure sera dans `seconds` et `runs[].sec
 
 `cargo deny` avec le `deny.toml` de la racine, sans exclusion (`tools/check.sh bench`).
 `rmcp` 3.10.0 (Apache-2.0), `tokio` 1.54.1 (MIT), `hyper` 1.12.0 (MIT), `hyper-util`
-0.1.21 (MIT), `serde` 1.0.229 et `serde_json` 1.0.154 (MIT OR Apache-2.0), `stats_alloc`
+0.1.21 (MIT), `serde` 1.0.229 et `serde_json` 1.0.157 (MIT OR Apache-2.0), `stats_alloc`
 0.1.10 (MIT) ; pour la liaison, `http` 1.5.0 (MIT OR Apache-2.0), `http-body` 1.1.0,
 `http-body-util` 0.1.5, `bytes` 1.12.1 et `tower-service` 0.3.3 (MIT) ; par la partie
 commune (`prep-commandes-probe`), `gdt-cpus` 0.2606.1 (MIT OR Apache-2.0) et `nix` 0.32.0

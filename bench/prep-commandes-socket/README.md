@@ -316,7 +316,7 @@ pause et l'attente d'une machine calme.
 
 Toutes les dépendances passent `cargo deny` avec le `deny.toml` de la racine, sans
 exclusion (`tools/check.sh bench`) : `tokio` 1.54.1 (MIT), `mio` 1.2.5 (MIT), `nix` 0.32.0
-(MIT), `gdt-cpus` 0.2606.1 (MIT OR Apache-2.0), `serde_json` 1.0.154 (MIT OR Apache-2.0).
+(MIT), `gdt-cpus` 0.2606.1 (MIT OR Apache-2.0), `serde_json` 1.0.157 (MIT OR Apache-2.0).
 
 ## Comparaison avec l'app de référence
 
