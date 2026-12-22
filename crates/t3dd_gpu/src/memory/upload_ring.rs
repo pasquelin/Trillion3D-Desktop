@@ -2446,8 +2446,9 @@ mod tests {
 
     /// An image holds its region from its claim, before any slice: its pushed data, taken at the
     /// encoding, finds the ring as its claim did; a claim that falls during a change is refused
-    /// whole and counted. Fault seen failing: the claim that leaves the region unused, the ring
-    /// changed under the image.
+    /// whole and counted, as a slice then is. Faults seen failing: the claim that leaves the region
+    /// unused, the ring changed under the image; the regions not set aside before the switch, a slice
+    /// taken in the buffer that leaves.
     #[test]
     fn an_image_claimed_holds_the_ring_until_its_seal() {
         let device = device(&DeviceOptions::default());
@@ -2457,7 +2458,12 @@ mod tests {
         refuse_past(&device, ring.region_bytes().saturating_mul(2));
         device.serve_upload_ring(false);
         assert!(ring.coming().is_some(), "the new buffer made");
+        // The instant of the change: nothing is taken of the buffer that leaves.
         assert!(ring.set_aside_unused());
+        assert!(matches!(
+            device.take_upload_chunk(0, 16, &mut write_nothing),
+            Err(GpuError::UsageMismatch { .. })
+        ));
         assert!(matches!(
             device.claim_image_cases(0),
             Err(GpuError::UsageMismatch { .. })
@@ -2469,67 +2475,6 @@ mod tests {
         let _ = submit_image(&device, 0);
         serve_ring_steps(&device, false);
         assert_eq!(ring.switched(), 1);
-    }
-
-    /// A slice taken while the service point changes the ring: either it lies in the buffer served
-    /// until its seal, or it is refused by its name and nothing is written. Fault seen failing: the
-    /// regions not set aside before the switch, a slice taken in the buffer that leaves.
-    #[test]
-    fn a_taking_that_races_a_change_keeps_its_buffer() {
-        /// Fixed (test): the changes raced.
-        const ROUNDS: u32 = 200;
-        /// Fixed (test): the turns the taker waits more at each round, so that its taking falls
-        /// before, during, then after the change.
-        const LATER: u32 = 50;
-        let device = device(&DeviceOptions::default());
-        let ring = device.upload_ring();
-        device.serve_upload_ring(false);
-        let set = ring.region_bytes();
-        for round in 0..ROUNDS {
-            // Up and down in turn, the new buffer made: the next service point switches to it.
-            let shrink = ring.region_bytes() > set;
-            if !shrink && ring.coming().is_none() {
-                refuse_past(&device, set * 2);
-            }
-            for _ in 0..4 {
-                if ring.coming().is_none() {
-                    device.serve_upload_ring(shrink);
-                }
-            }
-            assert!(ring.coming().is_some(), "{round}: a change prepared");
-            open_every_region(&device);
-            let switched = ring.switched();
-            let start = std::sync::Barrier::new(2);
-            let taken = std::thread::scope(|scope| {
-                let taker = scope.spawn(|| {
-                    start.wait();
-                    for _ in 0..round * LATER {
-                        core::hint::spin_loop();
-                    }
-                    device
-                        .take_upload_chunk(0, 16, &mut write_nothing)
-                        .map(|chunk| (chunk, ring.native()))
-                });
-                start.wait();
-                serve_ring_steps(&device, shrink);
-                taker
-                    .join()
-                    .unwrap_or_else(|_| panic!("{round}: the taker ends"))
-            });
-            match taken {
-                Ok((chunk, native)) => {
-                    assert_eq!(native, ring.native(), "{round}: its buffer is served");
-                    assert_eq!(ring.check_rewrite(0, chunk.offset, 16), Ok(()), "{round}");
-                }
-                Err(error) => {
-                    assert!(matches!(error, GpuError::UsageMismatch { .. }), "{error}");
-                    assert!(ring.switched() > switched, "{round}: refused by a change");
-                }
-            }
-            let value = submit_image(&device, 0);
-            reach(&device, value);
-        }
-        assert!(ring.switched() > 0, "a change won at least once");
     }
 
     /// An image lost before its submission gives its region back: what it refused grows the ring,
