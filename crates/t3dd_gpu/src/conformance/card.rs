@@ -371,7 +371,9 @@ impl ServedCard {
         let row_bytes = ticket.row_bytes();
         let row = u64::from(size[0]) * format.texel_bytes();
         let mut packed = Vec::new();
-        self.take(ticket, &mut |bytes| packed = tight_rows(bytes, row_bytes, row))?;
+        self.take(ticket, &mut |bytes| {
+            packed = tight_rows(bytes, row_bytes, row)
+        })?;
         Ok(packed)
     }
 
