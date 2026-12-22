@@ -677,8 +677,14 @@ fn chain(api: ApiFamily) -> Result<Chain, RenderGraphError> {
     })
 }
 
+/// What a test changes of a chain: its name, the change, and the decisions of [`FOLLOWING`] then.
+type Change<'a> = (&'static str, &'a dyn Fn(), Decisions);
+
+/// The decisions of the passes of [`FOLLOWING`].
+type Decisions = [Option<PassDecision>; 3];
+
 /// The decisions of the passes of `chain` after the camera's.
-fn following(plan: &ImagePlan, chain: &Chain) -> [Option<PassDecision>; 3] {
+fn following(plan: &ImagePlan, chain: &Chain) -> Decisions {
     FOLLOWING.map(|name| plan.decision(position(&chain.form, name)))
 }
 
@@ -731,7 +737,7 @@ fn what_the_commands_name_records_the_pass_again() -> Result<(), RenderGraphErro
         format: TextureFormat::Rgba16Float,
         ..texture(9, 4)
     };
-    let changes: [(&str, &dyn Fn(), [Option<PassDecision>; 3]); 7] = [
+    let changes: [Change<'_>; 7] = [
         (
             "the stamp",
             &|| chain.lighting.store(2, Ordering::Relaxed),
@@ -759,7 +765,7 @@ fn what_the_commands_name_records_the_pass_again() -> Result<(), RenderGraphErro
     let mut plan = ImagePlan::new(&chain.form);
     let mut kept = Vec::new();
     let mut image = 0;
-    let mut two = |what: &str, change: &dyn Fn(), then: [Option<PassDecision>; 3]| {
+    let mut two = |what: &str, change: &dyn Fn(), then: Decisions| {
         change();
         // Every pass runs at each image.
         for turn in 0..4 {
