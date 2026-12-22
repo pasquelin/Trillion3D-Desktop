@@ -46,7 +46,7 @@ Toute livraison de code passe par une relecture complète avant le mainteneur (D
 - **Les corrections d'un lot** restent dans les fichiers du lot. L'implémenteur les vérifie, repasse les contrôles et les committe sur la branche du lot (DEC-062). Une correction qui ferait dévier du design ne s'applique pas : l'agent écrit la précision dans le texte du design, et la conformité la relit.
 - **Un banc** est relu avant la publication de ses chiffres. Relance un banc que la relecture corrige ; ne publie pas un chiffre d'un banc corrigé depuis.
 - **Le compte rendu** accompagne la livraison : corrigé, cas rares notés, non vérifié.
-- La relecture ne pousse rien et ne fusionne rien. La fusion vient après, par celui qui conduit (DEC-079), qui pousse ensuite `develop` (DEC-085, DEC-089).
+- La relecture ne fusionne rien. Elle pousse seulement la branche du lot, pour son contrôle sur GitHub. La fusion vient après, par celui qui conduit (DEC-079), qui pousse ensuite `develop` (DEC-085, DEC-089).
 
 ## Règles de parallélisme
 
