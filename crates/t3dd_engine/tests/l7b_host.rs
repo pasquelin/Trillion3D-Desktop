@@ -2716,6 +2716,11 @@ const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
     "\"task.service.start_wait_ms\" = 10000\n\"task.service.max_blocking\" = 4\n"
 );
 
+/// Fixed (test condition): places of participants past the workers of the start. The rule gives as
+/// many as the machine has units, taken once at the start: on three units, a second worker of
+/// service would find none, and its value would never be taken.
+const ROOM_FOR_A_SECOND_SERVICE: &str = "--set=task.max_participants=8";
+
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
 /// service asked at `idle` and one waited worker (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` amendment 51), its module the
 /// noting one: `drive` runs once that one worker of service is held; the main track goes on
@@ -2728,7 +2733,10 @@ fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Se
     let _alone = alone();
     let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
     let (engine, lent) = started_with(
-        builder(&project, &["--set=frame.idle.sleep=false"]),
+        builder(
+            &project,
+            &["--set=frame.idle.sleep=false", ROOM_FOR_A_SECOND_SERVICE],
+        ),
         &NOTING_LIST,
     );
     driven(engine, lent, move |lent| {
