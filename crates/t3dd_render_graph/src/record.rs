@@ -15,7 +15,9 @@ use crate::declare::{BufferRead, ContributionId, ImageBlockId, UseToken};
 use crate::error::{RenderGraphError, refused};
 
 /// The stamp of what a recording depends on besides the graph: equal stamps, same commands
-/// (§3.13).
+/// (§3.13). What the code of the pass reads outside the graph is in it; the content of the resources
+/// the pass reads is not, the graph follows it, nor is the size of the image. A code that names the
+/// number of the image, its case or its region gives `ALWAYS`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Stamp(pub u64);
 

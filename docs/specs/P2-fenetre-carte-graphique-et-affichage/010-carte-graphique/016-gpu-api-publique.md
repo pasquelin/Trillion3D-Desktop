@@ -447,8 +447,8 @@ changement : l'anneau ne grandissait jamais et `gpu.memory.trim` ne le réduisai
   d'avant. Le point de service lit alors ce qu'elle a refusé. Le graphe l'appelle quand il perd
   une image déjà réservée : ses blocs refusés, son plan interrompu, une passe en faute. Sans cela, un envoi refusé à chaque image
   tiendrait toutes les régions, et l'anneau ne grandirait jamais.
-- **Limite dite.** Une image arrêtée par une panique d'une passe, ou entre le rassemblement de ses bandes et sa
-  soumission, garde sa région prise jusqu'au prochain tour de cette région. Le changement attend ce tour.
+- **Une image arrêtée par une panique** rend aussi sa région (#111, 2026-12-22). Une région que la carte
+  lit peut-être attend d'abord la preuve de sa fin (« Une panique d'un nœud de la carte », §3.10).
 - **Écarté : n'ouvrir que la région de l'image suivante.** Cette région serait encore ouverte à chaque point de
   service, et un point de service manqué perdrait une image.
 
