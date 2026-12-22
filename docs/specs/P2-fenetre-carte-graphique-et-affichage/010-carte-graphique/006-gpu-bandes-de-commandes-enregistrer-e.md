@@ -95,6 +95,15 @@ image. Sous Metal, la panique rend aussi la place de sa file : perdue, la file r
 toujours. Essais `a_region_the_card_may_read_waits_for_the_proof_of_its_end`,
 `a_panic_of_a_submission_gives_its_queue_back`.
 
+**La région d'une image n'a qu'une file lectrice** *(précision du 2026-12-22, issue #144)*. Seule la liste
+de la file principale lit la région de son image. Une passe d'une autre file native ne peut ni y prendre une
+tranche, ni la nommer dans une commande, ni obtenir son `UploadSpan` : chaque voie est refusée par
+`gpu.usage_mismatch`. Un `UploadSpan` donné à la main à une passe d'une autre file est hors contrat : il vaut
+pour la file de la passe qui l'a pris. La région s'ouvre donc quand la file principale a fini, même si une file qui
+la suit travaille encore : cette file lit un tampon de la carte. Attendre toutes les files retiendrait l'anneau pour une
+lecture que personne ne fait. Une file nouvelle qui lirait la région devrait d'abord entrer dans le sceau. Essais
+`an_image_pass_off_the_main_queue_reads_no_region`, `a_region_waits_for_no_queue_that_cannot_read_it`.
+
 La panique de la soumission d'un **dépôt** refuse ce dépôt : sa case, ses comptes et sa région sont
 rendus, le drapeau du drainage aussi. Puis elle remonte à celui qui draine. Sans cela, chaque image
 suivante serait refusée avant son enregistrement, sans faute de personne. Essais

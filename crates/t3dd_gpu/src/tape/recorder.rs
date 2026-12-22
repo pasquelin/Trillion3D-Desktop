@@ -1594,6 +1594,27 @@ mod tests {
             compute.finish(),
             Err(GpuError::UsageMismatch { .. })
         ));
+        // Where a shader reads a slice the main queue took: refused in a pass of the compute queue.
+        assert_eq!(
+            crate::conformance::service_point(&device).map(drop),
+            Ok(()),
+            "the views of the ring written"
+        );
+        let mut main = device
+            .begin_compute(&on(QueueRole::Main))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let taken = main
+            .upload(16, &mut |_| {})
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        assert!(main.upload_span(&taken).is_ok());
+        let mut compute = device
+            .begin_compute(&on(QueueRole::Compute))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        assert!(matches!(
+            compute.upload_span(&taken),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        drop((main, compute));
         // A copy pass of the image that names no ring passes.
         let mut quiet = device
             .begin_copy(&on(QueueRole::Copy))

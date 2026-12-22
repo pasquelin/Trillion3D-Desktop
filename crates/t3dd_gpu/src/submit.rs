@@ -3099,6 +3099,46 @@ pub(crate) mod tests {
         assert!(device.last_submitted(main) > before, "proved");
     }
 
+    /// Another queue that follows the main one in the image never reads the region: what the main
+    /// queue sends goes to it by a buffer of the card, its tape refused when it names the ring
+    /// (`an_image_pass_off_the_main_queue_reads_no_region`). The region opens again once the card
+    /// ended the list of the main queue, the other still running. Fault to be seen: a wait for the
+    /// lists of every queue, which would hold the ring back for a reading no one does.
+    #[test]
+    fn a_region_waits_for_no_queue_that_cannot_read_it() {
+        let (device, mut images) = opened();
+        let (main, copy) = (main_of(&device), device.queues().native(QueueRole::Copy));
+        assert_ne!(main, copy, "a queue of its own");
+        let (sent, read) = (buffer(&device, 1), buffer(&device, 1));
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        let upload = tape_on(&device, QueueRole::Main, 1, |pass| {
+            let from = pass
+                .upload(4, &mut |bytes| {
+                    assert!(bytes.write(0, &7_u32.to_ne_bytes()).is_ok());
+                })
+                .unwrap_or_else(|error| panic!("an upload: {error}"));
+            pass.copy_buffer(&BufferCopy {
+                from,
+                to: sent,
+                to_offset: 0,
+            });
+        });
+        reference(&device).hold_queue(copy, true);
+        crate::encode::tests::run_waiting(
+            &device,
+            &mut images,
+            vec![
+                ImageTape::Recorded(upload),
+                crate::encode::tests::copy_on(&device, QueueRole::Copy, sent, read),
+            ],
+            &[(QueueRole::Copy, QueueRole::Main)],
+        );
+        assert_eq!(refused_images(&device), 0);
+        assert_eq!(words(&device, read), [7], "by the buffer of the card");
+        assert!(device.completed(QueueRole::Copy) < device.last_submitted(copy));
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+    }
+
     #[test]
     fn a_background_submission_gives_its_point() {
         use crate::memory::kinds::DeviceObject;
