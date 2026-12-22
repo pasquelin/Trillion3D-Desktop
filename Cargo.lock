@@ -2317,6 +2317,7 @@ dependencies = [
  "t3dd_platform",
  "t3dd_present",
  "t3dd_reflect",
+ "t3dd_render_graph",
  "t3dd_settings",
  "t3dd_tasks",
 ]
@@ -3929,6 +3930,7 @@ dependencies = [
  "t3dd_platform",
  "t3dd_present",
  "t3dd_reflect",
+ "t3dd_render_graph",
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",
@@ -4023,6 +4025,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_frame",
  "t3dd_gpu",
+ "t3dd_gpu_metal",
  "t3dd_gpu_module",
  "t3dd_module",
  "t3dd_profiling",

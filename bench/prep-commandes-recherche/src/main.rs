@@ -1049,8 +1049,8 @@ mod tests {
         assert_eq!(part("absent/09-01"), None);
         // The written form is the same whatever the separators of the folder given.
         assert_eq!(
-            written_path("docs\\design\\x\\/", PART),
-            format!("docs/design/x/{PART}")
+            written_path("docs\\specs\\x\\/", PART),
+            format!("docs/specs/x/{PART}")
         );
     }
 

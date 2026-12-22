@@ -26,7 +26,7 @@ use crate::memory::kinds::DeviceObject;
 use crate::memory::kinds::TextureFormat;
 use crate::memory::range_buffer::RangeBuffer;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::memory::upload_ring::{IMAGE_OFF_MAIN, Lease, NO_REGION, OPEN};
+use crate::memory::upload_ring::{IMAGE_OFF_MAIN, Lease, NO_REGION, OPEN, UploadSpan};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, PipelineId, TextureId};
 use crate::queue::QueueRole;
@@ -633,6 +633,31 @@ impl<'d> PassRecorder<'d> {
             offset: chunk.offset,
             bytes: chunk.bytes,
         })
+    }
+
+    /// Where a shader reads `range`, a range [`Self::upload`] gave to a pass of the same region: the
+    /// case of the view of that region and the offset in it, to push to the shader. The tape names
+    /// the upload ring from then on: it is not kept (`gpu.kept_tape_names_upload_ring`). No cut is
+    /// due: the processor writes before the submission, the card only reads, and the region opens
+    /// again only once the card passed the submission. One atomic load and a few comparisons.
+    ///
+    /// # Errors
+    ///
+    /// Nothing recorded: `gpu.usage_mismatch` for a range outside the ring or a pass without a
+    /// region; `gpu.not_resident_yet` until a service point wrote the views of the ring;
+    /// `gpu.out_of_bounds` for a range of another region.
+    pub fn upload_span(&mut self, range: &BufferRange) -> Result<UploadSpan, GpuError> {
+        if range.buffer != BufferRef::Upload {
+            return Err(GpuError::UsageMismatch {
+                what: "a span of a range outside the upload ring",
+            });
+        }
+        let span =
+            self.device
+                .upload_ring()
+                .span(self.header.region.index, range.offset, range.bytes)?;
+        self.names_upload_ring = true;
+        Ok(span)
     }
 
     /// Sends what `ranges` marked through the upload ring, in the region of the pass: for each
@@ -1736,6 +1761,73 @@ mod tests {
             for _ in 0..10 {
                 let tape = record();
                 assert!(tape.words() > 0);
+            }
+        });
+        assert_eq!(counted, 0);
+    }
+
+    /// `a_tape_that_reads_the_ring_is_not_kept` (G-R3.7): a tape whose pass took a span of the upload
+    /// ring, and names it by no command, is refused at its keeping, as one that copies from it: the
+    /// region is written again for the next images. The same tape without the span is kept. Fault
+    /// seen failing: the mark taken out of `upload_span`.
+    #[test]
+    fn a_tape_that_reads_the_ring_is_not_kept() {
+        let device = device(&DeviceOptions::default());
+        device.serve_upload_ring(false);
+        assert!(device.begin_upload_region(0).is_ok());
+        let recorded = |read: bool| {
+            let mut pass = device
+                .begin_compute(&HEADER)
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            let block = pass
+                .upload(64, &mut |_| {})
+                .unwrap_or_else(|error| panic!("an upload: {error}"));
+            if read {
+                let span = pass
+                    .upload_span(&block)
+                    .unwrap_or_else(|error| panic!("a span: {error}"));
+                assert_eq!(u64::from(span.offset), block.offset);
+            }
+            pass.dispatch([1, 1, 1]);
+            pass.finish()
+                .unwrap_or_else(|error| panic!("a tape: {error}"))
+        };
+        assert_eq!(
+            recorded(true).keep().map(|_| ()),
+            Err(GpuError::KeptTapeNamesUploadRing)
+        );
+        assert_eq!(recorded(false).keep().map(|_| ()), Ok(()));
+    }
+
+    /// `reading_the_ring_allocates_nothing_once_warm` (G-R3.8): once a first pass ran, uploads and
+    /// the spans a shader reads them by allocate nothing. Fault seen failing: a list of spans made
+    /// at each reading.
+    #[test]
+    fn reading_the_ring_allocates_nothing_once_warm() {
+        let device = device(&DeviceOptions::default());
+        device.serve_upload_ring(false);
+        assert!(device.begin_upload_region(0).is_ok());
+        let record = || {
+            let mut pass = device
+                .begin_compute(&HEADER)
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            for _ in 0..100 {
+                let block = pass
+                    .upload(16, &mut |_| {})
+                    .unwrap_or_else(|error| panic!("an upload: {error}"));
+                let span = pass
+                    .upload_span(&block)
+                    .unwrap_or_else(|error| panic!("a span: {error}"));
+                assert!(pass.push_data(&span.offset.to_le_bytes()).is_ok());
+            }
+            pass.finish()
+                .unwrap_or_else(|error| panic!("a tape: {error}"))
+        };
+        // Warm: the first pass of the thread.
+        drop(record());
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            for _ in 0..10 {
+                drop(record());
             }
         });
         assert_eq!(counted, 0);

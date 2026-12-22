@@ -523,14 +523,14 @@ mod tests {
         "metadata": {"t3dd": {
             "kind": "module",
             "public-deps": ["t3dd_math"],
-            "build-script": "docs/design/sky.md#3.2",
+            "build-script": "docs/specs/sky.md#3.2",
             "web-target": true,
             "module": {
                 "name": "sky", "extra-domains": ["weather"], "hosts": ["game", "editor"],
                 "requires": ["renderer"], "default-only-in": "all", "needs": ["gpu.compute"]
             },
             "platform-features": {
-                "metal": {"platforms": ["macos"], "design": "docs/design/sky.md#4"}
+                "metal": {"platforms": ["macos"], "design": "docs/specs/sky.md#4"}
             }
         }}
     }"#;
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(package.public_deps, ["t3dd_math"]);
         assert_eq!(
             package.build_script.as_deref(),
-            Some("docs/design/sky.md#3.2")
+            Some("docs/specs/sky.md#3.2")
         );
         assert!(package.web_target && package.has_build_script);
         let module = package.module.clone().unwrap_or_default();
@@ -557,7 +557,7 @@ mod tests {
             [PlatformFeature {
                 feature: "metal".to_owned(),
                 platforms: vec!["macos".to_owned()],
-                design: Some("docs/design/sky.md#4".to_owned()),
+                design: Some("docs/specs/sky.md#4".to_owned()),
             }]
         );
         let metal = ["maths/simd".to_owned(), "dep:maths".to_owned()];

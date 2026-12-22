@@ -18,18 +18,20 @@ kind = "module"
 # t3dd_base through the instants and the images it counts; t3dd_frame through the output stage it
 # implements; t3dd_gpu through the surface, the gate of the image and the nodes of the card;
 # t3dd_platform through the line of the main thread and the notices of the windows; t3dd_module
-# and t3dd_settings through the module and its settings; t3dd_tasks through the nodes of its
-# graph. Its commands, their results and the state they read stay inside the crate.
-public-deps = ["t3dd_base", "t3dd_frame", "t3dd_gpu", "t3dd_platform", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_tasks"]
+# and t3dd_settings through the module and its settings; t3dd_tasks through the class of its
+# threads; t3dd_render_graph through the output of the graph of each window, where a module
+# deposits its passes, and the outcome its stage reads. Its commands, their results and the state
+# they read stay inside the crate.
+public-deps = ["t3dd_base", "t3dd_frame", "t3dd_gpu", "t3dd_platform", "t3dd_module", "t3dd_render_graph", "t3dd_settings", "t3dd_reflect", "t3dd_tasks"]
 
 # The module "present" (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.3, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1). It owns the domain
-# `present`. It requires `gpu`: it starts after it, stops before it, and a reload of `gpu` stops
-# and starts it again. It lives in the game and the editor, never on a dedicated server nor in a
+# `present`. It requires `gpu` and `render_graph`, which makes the graph of the image of each
+# window: it starts after them, stops before them, and a reload of one stops and starts it again. It lives in the game and the editor, never on a dedicated server nor in a
 # tool. A new project takes it, switched on.
 [package.metadata.t3dd.module]
 name = "present"
 hosts = ["game", "editor"]
-requires = ["gpu"]
+requires = ["gpu", "render_graph"]
 active-by-default = true
 initial-state = { development = "on", shipped = "on" }
 
@@ -38,7 +40,7 @@ initial-state = { development = "on", shipped = "on" }
 # surface, the gate of the image and the nodes of the card (t3dd_gpu), and the crate of the
 # module `gpu`, the dependency `requires` asks (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 28);
 # the contract of the modules (t3dd_module); the windows
-# (t3dd_platform); the settings `present.*` (t3dd_settings, t3dd_reflect); the nodes and the
+# (t3dd_platform); the graph of the image of each window (t3dd_render_graph); the settings `present.*` (t3dd_settings, t3dd_reflect); the nodes and the
 # threads (t3dd_tasks).
 [dependencies]
 t3dd_alloc = { path = "../t3dd_alloc" }
@@ -54,6 +56,7 @@ t3dd_journal = { path = "../t3dd_journal" }
 t3dd_module = { path = "../t3dd_module" }
 t3dd_platform = { path = "../t3dd_platform" }
 t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_render_graph = { path = "../t3dd_render_graph" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 # The handles of a window a surface owns, read through the hold of the module `window`.
@@ -85,6 +88,8 @@ t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
 # The lines of the journal a test reads.
 t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
+# The list of the tapes of an output taken away, as a fault of a node loses it.
+t3dd_render_graph = { path = "../t3dd_render_graph", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # The window of the test of the view of winit (`tests/winit_child_view.rs`).
 winit = { workspace = true }

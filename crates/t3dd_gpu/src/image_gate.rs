@@ -30,11 +30,14 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::thread::{self, Thread};
 use std::time::Instant;
 
+use atomic_refcell::AtomicRefCell;
+use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::BoundedQueue;
 use t3dd_journal::journal;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler, TaskContext, TaskFault};
 
 use crate::backend::DeviceOptions;
+use crate::backend::submit::{EncodeReport, SkipReason};
 use crate::commands::status::ImageGateStatus;
 use crate::device::GpuDevice;
 use crate::encode::{ImageTape, ImageTapes};
@@ -328,6 +331,12 @@ impl ImageAccess {
         self.gate.device().0
     }
 
+    /// Whether `other` is an access through this same gate: of the same opening of a device. A
+    /// device opened again under the number of one that ended has another gate.
+    pub fn same_gate(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.gate, &other.gate)
+    }
+
     /// Whether `other` names the device of this gate.
     pub fn same_device(&self, other: &Weak<GpuDevice>) -> bool {
         self.gate
@@ -424,6 +433,14 @@ impl GpuDevice {
         self.watch.withhold(on);
     }
 
+    /// Gives this device the number `number`, as the module gives it one: the hook of a test that
+    /// plays a device opened again under the number of one that ended (under the option of the
+    /// tests only, absent otherwise).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn number_for_tests(&self, number: u32) {
+        self.gate.note_group(number);
+    }
+
     /// Starts the watcher of a device opened outside the module (a bench, a tool, the aid of
     /// the tests) on a dedicated thread of `scheduler`, then readies its gate; its images take a
     /// group of their own, which no device of a module shares. Its owner runs its
@@ -488,6 +505,195 @@ t3dd_base::define_choice_table!(pub(crate) ImageTapesOutcome {
     NoList
 } read byte);
 
+/// What the card was not given of an image that went to its end: the first of these that holds. A
+/// command on an object gone or not resident yet may put those after it at fault (a use the cut
+/// skipped never declared): it is said before them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ImageShortfall {
+    /// The card refused the image.
+    Refused,
+    /// A command was skipped that names an object gone or destroyed since its recording.
+    ObjectGone,
+    /// A command was skipped that names a resource not resident yet.
+    NotResidentYet,
+    /// A command at fault of itself was skipped (`SkipReason::Faulty`): recorded wrong, it is
+    /// skipped again each time.
+    Faulty,
+    /// A command was skipped that this card does not encode.
+    PathBlocked,
+}
+
+t3dd_base::define_choice_table!(pub(crate) ImageShortfall {
+    Refused,
+    ObjectGone,
+    NotResidentYet,
+    Faulty,
+    PathBlocked
+} read byte);
+
+/// Fixed (format): the byte of an image given whole, past every one of `ImageShortfall`.
+const WHOLE: u8 = u8::MAX;
+
+impl ImageShortfall {
+    /// What the commands `report` counts skipped lack to their image, and the code of the first
+    /// when it blames one; `None` when none was skipped.
+    pub(crate) fn of(report: &EncodeReport) -> Option<(Self, Option<ErrorCode>)> {
+        let skipped = |reason: SkipReason| {
+            report
+                .skipped
+                .get(reason.rank())
+                .is_some_and(|commands| *commands > 0)
+        };
+        let (reason, short) = [
+            (SkipReason::StaleHandle, Self::ObjectGone),
+            (SkipReason::UseAfterDestroy, Self::ObjectGone),
+            (SkipReason::NotResidentYet, Self::NotResidentYet),
+            (SkipReason::Faulty, Self::Faulty),
+            (SkipReason::PathBlocked, Self::PathBlocked),
+        ]
+        .into_iter()
+        .find(|(reason, _)| skipped(*reason))?;
+        // The code of a command at fault is its own: the first refusal kept, unless a command this
+        // card does not encode came before it.
+        let own = || {
+            report
+                .first_skip
+                .map(|error| error.code())
+                .filter(|code| SkipReason::PathBlocked.code() != Some(*code))
+        };
+        Some((short, reason.code().or_else(own)))
+    }
+}
+
+/// What the card was not given of one image, and the code that says it when one does: written by
+/// the image, read without a wait.
+#[derive(Debug)]
+pub(crate) struct ShortfallWords {
+    /// The byte of the `ImageShortfall`, `WHOLE` for nothing.
+    short: AtomicU8,
+    /// The code that says it. Written by the image, taken off it: never waited for.
+    code: AtomicRefCell<Option<ErrorCode>>,
+}
+
+impl ShortfallWords {
+    /// Those of an image given whole.
+    pub(crate) fn whole() -> Self {
+        Self {
+            short: AtomicU8::new(WHOLE),
+            code: AtomicRefCell::new(None),
+        }
+    }
+
+    /// Writes what the image fell short by, with its code; `None` for one given whole, which
+    /// leaves the code held.
+    pub(crate) fn write(&self, short: Option<(ImageShortfall, Option<ErrorCode>)>) {
+        if let Some((_, code)) = short
+            && let Ok(mut held) = self.code.try_borrow_mut()
+        {
+            *held = code;
+        }
+        // Relaxed: read after the image, which the graph orders before.
+        self.short.store(
+            short.map_or(WHOLE, |(shortfall, _)| shortfall.byte()),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// What the image written last fell short by; `None` for one given whole. One atomic load.
+    pub(crate) fn read(&self) -> Option<ImageShortfall> {
+        ImageShortfall::from_byte(self.short.load(Ordering::Relaxed))
+    }
+
+    /// The code held, taken; `None` without one, and while an image writes it.
+    pub(crate) fn take_code(&self) -> Option<ErrorCode> {
+        self.code.try_borrow_mut().ok()?.take()
+    }
+}
+
+/// The last `ImageTapesOutcome` of an output, shared by the cases made with it
+/// (`ImageTapesSlot::reporting`): an output that changes of graph changes of case, and whoever
+/// reads the end of its images keeps one report for all of them. One image of an output runs at
+/// a time: its nodes are the only writers.
+#[derive(Clone)]
+pub struct ImageTapesReport {
+    words: Arc<ReportWords>,
+}
+
+/// The words of a report, shared by its clones.
+struct ReportWords {
+    /// The outcome, by its value.
+    outcome: AtomicU8,
+    /// What the card was not given of the image taken back last (`ImageTapesReport::shortfall`).
+    short: ShortfallWords,
+}
+
+impl Default for ImageTapesReport {
+    fn default() -> Self {
+        Self {
+            words: Arc::new(ReportWords {
+                outcome: AtomicU8::new(ImageTapesOutcome::NoImageYet.byte()),
+                short: ShortfallWords::whole(),
+            }),
+        }
+    }
+}
+
+impl core::fmt::Debug for ImageTapesReport {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("ImageTapesReport")
+            .field(&self.last())
+            .finish()
+    }
+}
+
+impl ImageTapesReport {
+    /// Forgets the outcome of the image before, at the start of an image: an image that ends
+    /// before its lend never reads as the one before it did. One atomic store.
+    pub fn begin_image(&self) {
+        self.say(ImageTapesOutcome::NoImageYet);
+    }
+
+    /// What the last image said of its tapes. One atomic load.
+    pub fn last(&self) -> ImageTapesOutcome {
+        ImageTapesOutcome::from_byte(self.words.outcome.load(Ordering::Relaxed))
+            .unwrap_or(ImageTapesOutcome::NoImageYet)
+    }
+
+    /// What the card was not given of the last image, once taken back (`TakenBack`); `None` when
+    /// it was given whole. An image that fell short went to its end, but what it draws is not what
+    /// its passes recorded. One atomic load.
+    pub fn shortfall(&self) -> Option<ImageShortfall> {
+        self.words.short.read()
+    }
+
+    /// The code of the first command that made an image fall short by a command at fault or an
+    /// object gone, since the last call: read off the image, by who gives its graph up. `None`
+    /// without one, and while an image writes it.
+    pub fn take_code(&self) -> Option<ErrorCode> {
+        self.words.short.take_code()
+    }
+
+    /// Writes the outcome of the image.
+    fn say(&self, outcome: ImageTapesOutcome) {
+        // Relaxed: read after the image returned, which the end of the run orders.
+        self.words.outcome.store(outcome.byte(), Ordering::Relaxed);
+    }
+
+    /// Says the list taken back, what the card was not given of its image, with its code.
+    fn say_taken_back(&self, short: Option<(ImageShortfall, Option<ErrorCode>)>) {
+        self.words.short.write(short);
+        self.say(ImageTapesOutcome::TakenBack);
+    }
+
+    /// Says the list taken back, its image having fallen `short` or not, as the last node of an
+    /// image does: for the tests of another crate that play the nodes of an image without those
+    /// of the card (under the option of the tests only, absent otherwise).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn taken_back_for_tests(&self, short: Option<ImageShortfall>) {
+        self.say_taken_back(short.map(|short| (short, None)));
+    }
+}
+
 /// The case of the tapes of one output, shared by its nodes and named by its list.
 pub(crate) struct SlotShared {
     /// The list of the tapes of the image, between two nodes: one place.
@@ -497,8 +703,8 @@ pub(crate) struct SlotShared {
     /// Per place of the list, the rank of the kept tape `push_kept` placed there, plus one; 0
     /// for none.
     ranks: Box<[AtomicU32]>,
-    /// The last `ImageTapesOutcome`, by its value.
-    outcome: AtomicU8,
+    /// The last outcome, shared with the other cases of its output.
+    report: ImageTapesReport,
     /// The gate of its device, whose counts it raises.
     access: ImageAccess,
 }
@@ -506,8 +712,7 @@ pub(crate) struct SlotShared {
 impl SlotShared {
     /// Writes the outcome of the image.
     fn say(&self, outcome: ImageTapesOutcome) {
-        // Relaxed: read after the image returned, which the end of the run orders.
-        self.outcome.store(outcome.byte(), Ordering::Relaxed);
+        self.report.say(outcome);
     }
 
     /// Empties `tapes`, a list of this case: each recorded tape dropped, each kept tape given
@@ -622,6 +827,20 @@ impl ImageTapesSlot {
     ///
     /// `gpu.device_unwatched` when the gate is closed: the device ends.
     pub fn new(access: &ImageAccess, kept_places: u32) -> Result<Self, GpuError> {
+        Self::reporting(access, kept_places, &ImageTapesReport::default())
+    }
+
+    /// The case of `new`, which says the outcome of each image into `report`: one report for the
+    /// cases of every graph of one output.
+    ///
+    /// # Errors
+    ///
+    /// As `new`.
+    pub fn reporting(
+        access: &ImageAccess,
+        kept_places: u32,
+        report: &ImageTapesReport,
+    ) -> Result<Self, GpuError> {
         let device = access.enter().ok_or(GpuError::DeviceUnwatched {
             why: "its gate is closed, the device ending",
         })?;
@@ -633,7 +852,7 @@ impl ImageTapesSlot {
                 .map(|_| BoundedQueue::new(NonZeroUsize::MIN))
                 .collect(),
             ranks,
-            outcome: AtomicU8::new(ImageTapesOutcome::NoImageYet.byte()),
+            report: report.clone(),
             access: access.clone(),
         });
         tapes.set_home(TapesHome(Arc::downgrade(&shared)));
@@ -708,8 +927,7 @@ impl ImageTapesSlot {
 
     /// What the last image of the output said of its tapes.
     pub fn last_outcome(&self) -> ImageTapesOutcome {
-        let value = self.shared.outcome.load(Ordering::Relaxed);
-        ImageTapesOutcome::from_byte(value).unwrap_or(ImageTapesOutcome::NoImageYet)
+        self.shared.report.last()
     }
 }
 
@@ -840,7 +1058,7 @@ impl ExclusiveTask for TakeBackTapesTask {
             return Ok(ExclusiveOutcome::EndRun);
         };
         case.give_back(tapes);
-        case.say(ImageTapesOutcome::TakenBack);
+        case.report.say_taken_back(device.image.shortfall());
         Ok(ExclusiveOutcome::Continue)
     }
 }

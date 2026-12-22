@@ -1104,6 +1104,10 @@ static UNSAID_AGAIN_EDIT: CommandDecl =
 static UNSAID_FOREVER_EDIT: CommandDecl =
     edit_of_document("demo.forever.set", forever_edit).takes_several_boundaries(false);
 
+/// An edit whose undo fails.
+static STUCK_EDIT: CommandDecl =
+    edit_of_document("demo.stuck.set", stuck_edit).takes_several_boundaries(false);
+
 static LONG_SET_OF: CommandSet = CommandSet {
     module: Some(ModuleName("demo")),
     commands: &[
@@ -1111,6 +1115,7 @@ static LONG_SET_OF: CommandSet = CommandSet {
         &UNSAID_LONG_EDIT,
         &UNSAID_AGAIN_EDIT,
         &UNSAID_FOREVER_EDIT,
+        &STUCK_EDIT,
     ],
     topics: &[],
 };
@@ -1152,6 +1157,131 @@ impl crate::history::UndoEntry for LongStep {
     fn as_any(&self) -> &dyn core::any::Any {
         self
     }
+}
+
+/// Fixed (test): why the undo of `StuckStep` fails.
+const STUCK: &str = "the undo is stuck";
+
+/// Adds one to its document, in a step whose undo fails.
+fn stuck_edit(
+    raw: &dyn t3dd_reflect::Reflect,
+    _out: &mut dyn t3dd_reflect::Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    let applied = write_in_document(raw, ctx, |value| value + 1)?;
+    let named = &value_as::<EditArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .document;
+    let document =
+        crate::ids::DocumentId::parse(named).map_err(|_| crate::history::unknown_document())?;
+    ctx.record_step(document, Box::new(StuckStep))?;
+    Ok(applied)
+}
+
+/// A step whose undo and redo fail.
+struct StuckStep;
+
+impl crate::history::UndoEntry for StuckStep {
+    fn label(&self) -> &'static str {
+        "demo.stuck.set"
+    }
+    fn bytes(&self) -> usize {
+        0
+    }
+    fn keys(&self) -> &[crate::history::ChangeKey] {
+        &[]
+    }
+    fn takes_several_boundaries(&self) -> bool {
+        false
+    }
+    fn revert(
+        &self,
+        _target: &mut dyn crate::history::DocumentAccess,
+        _ctx: &mut crate::history::UndoCtx<'_>,
+    ) -> Result<crate::history::UndoProgress, CommandError> {
+        Err(crate::error::built(codes::STEP_FAILED, STUCK.to_owned()))
+    }
+    fn reapply(
+        &self,
+        target: &mut dyn crate::history::DocumentAccess,
+        ctx: &mut crate::history::UndoCtx<'_>,
+    ) -> Result<crate::history::UndoProgress, CommandError> {
+        self.revert(target, ctx)
+    }
+    fn absorb(&mut self, _next: &dyn crate::history::UndoEntry) -> bool {
+        false
+    }
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+}
+
+/// An atomic batch whose rollback stops at a document it cannot put back says the step of the
+/// batch at fault and why, why the rollback stopped, and each document it leaves with steps of
+/// the batch: the one that failed and those after it, never one put back; then to undo them by
+/// hand. Faults caught: the documents left not named, so that a person does not know what to undo;
+/// the step at fault not said.
+#[test]
+fn a_batch_not_put_back_whole_names_its_step_and_the_documents_left() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&LONG_SET_OF).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let documents: Vec<crate::ids::DocumentId> = (0..3)
+        .map(|index| crate::ids::DocumentId::from_raw(t3dd_base::test_support::handle_at(index)))
+        .collect();
+    for document in &documents {
+        let open = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+        open.open(
+            *document,
+            Box::new(TestDocument {
+                value: 0,
+                revision: 0,
+            }),
+        );
+    }
+    let [first, stuck, last] = documents[..] else {
+        return Err("three documents".into());
+    };
+    let set = |document: &str| {
+        format!(r#"{{"name":"demo.set_value","args":{{"document":"{document}","value":5}}}}"#)
+    };
+    let steps = format!(
+        r#"{{"atomic":true,"steps":[{},{{"name":"demo.stuck.set","args":{{"document":"{stuck}"}}}},{},{}]}}"#,
+        set(&first.to_string()),
+        set(&last.to_string()),
+        // A document that is not open: the step at fault.
+        set("9v9"),
+    );
+    let request = CallRequest::json(crate::RUN_BATCH, &steps);
+    let answer = call_on_track(&registry, &mut track, &mut interface(), request)?;
+    assert_eq!(answer.status, Status::Failed, "{answer:?}");
+    let said = answer.error_text().ok_or("a reason")?;
+    assert!(
+        said.starts_with("step 3: ") && said.contains("no open document of that handle"),
+        "the step at fault and why: {said}"
+    );
+    assert!(said.contains(STUCK), "why the rollback stopped: {said}");
+    let (_, left) = said
+        .split_once("steps of the batch still applied:")
+        .ok_or_else(|| format!("the documents left: {said}"))?;
+    for document in [stuck, last] {
+        assert!(
+            left.contains(&format!("document {document} down to step 1")),
+            "{document} is left: {said}"
+        );
+    }
+    assert!(
+        !said.contains(&format!("document {first}")),
+        "{first} is put back: {said}"
+    );
+    // What it says is what the documents hold.
+    let open = track.world.resource::<OpenDocuments>().ok_or("documents")?;
+    for (document, value) in [(first, 0), (stuck, 1), (last, 5)] {
+        let access = open.get_mut(document).ok_or("the document")?;
+        assert_eq!(test_document(access)?.value, value, "{document}");
+    }
+    Ok(())
 }
 
 /// Plays `call` on a track at a budget of a few reads of the clock, each read a step later, then

@@ -390,11 +390,21 @@ pub struct FrameOutputSettings {
               sources = "project", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub names_limit: u32,
+    /// How long after the graph of a stage a module replaces was put off the conductor tries its
+    /// exchange again at the latest: a worker held the place of the graph an instant more, or the
+    /// list of the graphs retired was full. It tries at each of its cycles, this one included; at
+    /// rest, this delay alone brings it. The graph before draws meanwhile.
+    #[reflect(range(1..=1000), unit = "ms")]
+    #[setting(default = 1, machine = none,
+              origin = "reasoning: a worker holds the place an instant only; a millisecond wakes a conductor at rest without a busy loop",
+              sources = "project", writer = author,
+              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+    pub graph_retry_ms: u32,
 }
 
 /// The settings `frame.output.*` of the board of the outputs (`OutputBoard`): its places of
-/// activity, read when a stage is added, and the requests of stages it holds in flight, read when
-/// it is made.
+/// activity, read when a stage is added, and the requests of stages and of graphs it holds in
+/// flight, read when it is made.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.output_board_settings", version = 1, default)]
 #[settings(domain = "frame.output", group = none)]
@@ -406,7 +416,7 @@ pub struct OutputBoardSettings {
     /// (`frame.activity_holders_full`) and draws by its requests.
     #[reflect(range(1..=1024), unit = "count(holders)")]
     #[setting(default = 32, machine = none,
-              origin = "reasoning: a few modules per stage hold an activity (camera, effects, interface, temporal render), and each place comes back when its key drops at the end of its module: stops and restarts never use them up (frame.md amendment 22 point 3)",
+              origin = "reasoning: a few modules per stage hold an activity (camera, effects, interface, temporal render), and each place comes back when its key drops at the end of its module: stops and restarts never use them up (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 22 point 3)",
               scope = output, sources = "project", writer = author,
               takes_effect = reload(resource("output_activity"), reason = "the places of a stage are reserved when the stage is added"))]
     pub activity_holders_max: u32,
@@ -419,10 +429,22 @@ pub struct OutputBoardSettings {
     /// keeps the declared value.
     #[reflect(range(1..=256), unit = "count(requests)")]
     #[setting(default = 16, machine = none,
-              origin = "reasoning: an editor that opens its layout again asks its main window and its floating panels at once, about half a dozen, doubled for the margin; a request past the bound comes back to its module, which asks again, never lost (frame.md amendment 39 point 8)",
+              origin = "reasoning: an editor that opens its layout again asks its main window and its floating panels at once, about half a dozen, doubled for the margin; a request past the bound comes back to its module, which asks again, never lost (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 39 point 8)",
               sources = "project", writer = author,
               takes_effect = reload(host, reason = "not in effect yet: the board keeps the declared value, its queue reserved when it is made"))]
     pub stage_requests_max: u32,
+
+    /// The graphs in flight on the board that replace the one of an output stage: deposited by a
+    /// module (`OutputBoard::replace_graph`) and whose answer the module has not read yet. It
+    /// bounds the queue of the requests and their cases of answer together. Past it, the graph
+    /// comes back whole to its module, which deposits it again at its next point of service. Not
+    /// in effect yet: the board keeps the declared value.
+    #[reflect(range(1..=256), unit = "count(requests)")]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: a change of the level of rendering compiles the graph of every window again at once, as many as the requests of stages frame.output.stage_requests_max bounds; a graph past the bound comes back to its module, never lost",
+              sources = "project", writer = author,
+              takes_effect = reload(host, reason = "not in effect yet: the board keeps the declared value, its queue reserved when it is made"))]
+    pub graph_requests_max: u32,
 }
 
 /// The settings `frame.pacing.*` that the conductor reads.
@@ -467,7 +489,7 @@ pub struct FrameWaitSettings {
     /// wait again.
     #[reflect(range(50..=50000), unit = "us")]
     #[setting(default = 500, machine = none,
-              origin = "to_measure: the loop without a worker, frame.md amendment 34; reasoning: a lot back is taken within half a millisecond, a sixteenth of a step at 120 steps a second, while a turn of the pump of a participant costs a few microseconds, about 1 % of a slice",
+              origin = "to_measure: the loop without a worker, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md amendment 34; reasoning: a lot back is taken within half a millisecond, a sixteenth of a step at 120 steps a second, while a turn of the pump of a participant costs a few microseconds, about 1 % of a slice",
               sources = "project, platform", writer = author,
               takes_effect = next_boundary)]
     pub play_slice_us: u32,
@@ -649,7 +671,7 @@ mod tests {
         Reload(ReloadTarget),
     }
 
-    /// The ten settings the conductor reads when it is made take effect when the host starts,
+    /// The eleven settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
     /// clock of a track, the clock mode and the most tracks take effect as the §9 says, by the
     /// resources the loop reloads, and the share a trim keeps at the next trim.
@@ -687,7 +709,7 @@ mod tests {
             }
         }
         assert_eq!(
-            at_start, 10,
+            at_start, 11,
             "the settings the conductor reads when it is made"
         );
         assert_eq!(

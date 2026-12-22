@@ -1,8 +1,8 @@
 //! The systems of a track, read and switched by the commands `system.*`
 //! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` A40.1): the table of
 //! the graph in force joined with what the scheduler reads, a switch in force from the step of
-//! its boundary and kept by a graph compiled again, what a system switched on catches up, and the
-//! refusals that keep two worlds alike.
+//! its boundary and kept by a graph compiled again, what a system switched on catches up, the sleep
+//! of a track whose systems are switched off, and the refusals that keep two worlds alike.
 
 #[expect(
     dead_code,
@@ -21,8 +21,8 @@ use t3dd_command::{
 };
 use t3dd_ecs::{
     AuthorityCheck, Component, ComponentSet, DeferredWriter, EcsError, FingerprintForm, Query,
-    ReflectedValues, Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, World,
-    component_set, system,
+    ReflectedValues, Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt,
+    World, component_set, system,
 };
 use t3dd_frame::clock::{SimStep, StepMode};
 use t3dd_frame::commands::{
@@ -39,6 +39,7 @@ use t3dd_frame::step::{
     BoundarySettingsReader, CompiledStep, STEP_RESOURCES, SideNodes, StepSystem, StepTarget,
     StepTemplate, StepVariant,
 };
+use t3dd_frame::track::TrackState;
 use t3dd_reflect::Reflect;
 use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
@@ -65,6 +66,13 @@ struct Seen {
     runs: u64,
 }
 
+/// How many times `ring` was called back.
+#[derive(Clone, Copy, Default, Reflect, Resource)]
+#[reflect(name = "switches.rung")]
+struct Rung {
+    times: u64,
+}
+
 /// What `grow` raises at each step.
 #[derive(Clone, Copy, Default, Reflect, Component)]
 #[reflect(name = "switches.height")]
@@ -76,7 +84,7 @@ static TYPES: ComponentSet = component_set!(switches: Height);
 
 static RESOURCES: ResourceSet = ResourceSet {
     module: "switches",
-    resources: &[FeedLevel::DECL, Seen::DECL],
+    resources: &[FeedLevel::DECL, Seen::DECL, Rung::DECL],
     events: &[],
 };
 
@@ -85,6 +93,9 @@ const FEED_TOP: u64 = 6;
 
 /// The level `stumble` panics at: past the top, so that only a test writes it.
 const PANIC_LEVEL: u64 = 2 * FEED_TOP;
+
+/// The steps a sleep is watched for: past every deadline of the tests.
+const LONG_AFTER: u64 = 100;
 
 /// The steps a switch is watched for.
 const WATCHED: u64 = 3;
@@ -129,6 +140,16 @@ fn stumble(level: ResourceRead<'_, FeedLevel>) {
     assert!(level.value != PANIC_LEVEL, "the panic of the test");
 }
 
+/// The steps `ring` asks to be called back after.
+const RING_AFTER: u32 = 4;
+
+/// Called back at a deadline, and asks the next.
+#[system(module = "switches")]
+fn ring(mut wake: WakeAt<'_>, mut rung: ResourceWrite<'_, Rung>) {
+    rung.times += 1;
+    wake.after(RING_AFTER);
+}
+
 /// The systems of the tests.
 fn systems() -> [StepSystem; 7] {
     [&FEED, &FOLLOW, &GROW, &BREED, &GUESS, &SPARKLE, &STUMBLE].map(StepSystem::core)
@@ -145,6 +166,7 @@ fn world() -> World {
     let placed = world
         .insert_resource(FeedLevel::default())
         .and_then(|()| world.insert_resource(Seen::default()))
+        .and_then(|()| world.insert_resource(Rung::default()))
         .and_then(|()| world.create_now(&mut ReflectedValues(&[(Height::DECL, &height)])));
     assert!(placed.is_ok(), "the world is filled");
     world
@@ -171,10 +193,17 @@ struct Bench {
     source: CallSource,
     answers: KeptAnswers,
     now: u64,
+    /// The systems of its graphs.
+    systems: Vec<StepSystem>,
 }
 
 impl Bench {
     fn new() -> Self {
+        Self::of(systems().into())
+    }
+
+    /// A bench whose graphs hold `systems`.
+    fn of(systems: Vec<StepSystem>) -> Self {
         let Rig {
             conductor,
             scheduler,
@@ -191,6 +220,7 @@ impl Bench {
             registry: Arc::new(registry),
             source: CallSource::interface(9),
             answers: KeptAnswers::default(),
+            systems,
         }
     }
 
@@ -202,7 +232,7 @@ impl Bench {
         };
         StepTemplate::new(variant)
             .with_commands(Arc::clone(&self.registry), READER)
-            .assemble(target, &systems())
+            .assemble(target, &self.systems)
             .and_then(|graph| graph.compile(&self.scheduler, None))
             .unwrap_or_else(|error| panic!("the step compiles: {error}"))
     }
@@ -320,6 +350,34 @@ impl Bench {
             Ok(seen) => *seen,
             Err(error) => panic!("what `follow` saw: {error}"),
         }
+    }
+
+    /// How many times `ring` was called back in the world of `track`.
+    fn rung(&mut self, track: TrackId) -> u64 {
+        match self.world(track).resource::<Rung>() {
+            Ok(rung) => rung.times,
+            Err(error) => panic!("what `ring` counts: {error}"),
+        }
+    }
+
+    fn state(&self, track: TrackId) -> TrackState {
+        match self.conductor.tracks().get(track) {
+            Some(sim) => sim.state,
+            None => panic!("no track {track}"),
+        }
+    }
+
+    /// `track` sleeps with nothing to wake it, and plays no step however long.
+    fn sleeps_for_good(&mut self, track: TrackId) {
+        self.play(WATCHED);
+        let state = self.state(track);
+        assert!(
+            matches!(state, TrackState::Asleep { until: None, .. }),
+            "{state:?}"
+        );
+        let played = self.conductor.track_steps(track);
+        self.play(LONG_AFTER);
+        assert_eq!(self.conductor.track_steps(track), played);
     }
 
     /// Whether the scheduler holds the node of `system` of `track` switched off, read off a step.
@@ -696,6 +754,106 @@ fn a_system_switched_on_sees_what_changed_while_off() {
         // Once: nothing changed since.
         bench.play(WATCHED);
         assert_eq!(bench.seen(track), caught_up);
+    });
+}
+
+/// A track kept awake by two systems sleeps once both are off, not before; the one switched on
+/// again wakes it and keeps it awake. Fault caught: the sleep that never reads the switches.
+#[test]
+fn a_system_switched_off_never_keeps_its_track_awake() {
+    within(|| {
+        let mut bench = Bench::of([&FEED, &FOLLOW, &SPARKLE].map(StepSystem::core).into());
+        let track = bench.track("systems.sleep");
+        bench.play(FEED_TOP + WATCHED);
+        assert_eq!(bench.state(track), TrackState::Awake);
+        bench.switch(track, "switches.feed", false);
+        // The other still keeps it awake: it plays every step.
+        let played = bench.conductor.track_steps(track).unwrap_or(0);
+        bench.play(LONG_AFTER);
+        assert_eq!(bench.state(track), TrackState::Awake);
+        assert_eq!(
+            bench.conductor.track_steps(track),
+            Some(played + LONG_AFTER)
+        );
+        bench.switch(track, "switches.sparkle", false);
+        bench.sleeps_for_good(track);
+        // On again: awake from the step of the call on.
+        assert!(bench.switch(track, "switches.sparkle", true).changed);
+        let played = bench.conductor.track_steps(track).unwrap_or(0);
+        bench.play(LONG_AFTER);
+        assert_eq!(bench.state(track), TrackState::Awake);
+        assert_eq!(
+            bench.conductor.track_steps(track),
+            Some(played + LONG_AFTER)
+        );
+    });
+}
+
+/// Off, a system on change misses what moves; its track, asleep since, is woken by the switch,
+/// the system runs once on what changed, and the track sleeps again.
+#[test]
+fn a_system_switched_on_wakes_its_track_and_catches_up_once() {
+    within(|| {
+        let mut bench = Bench::of([&FEED, &FOLLOW].map(StepSystem::core).into());
+        let track = bench.track("systems.wake");
+        bench.play(1);
+        bench.switch(track, "switches.follow", false);
+        bench.play(FEED_TOP + WATCHED);
+        bench.switch(track, "switches.feed", false);
+        bench.sleeps_for_good(track);
+        assert_eq!(bench.seen(track), Seen { value: 1, runs: 1 });
+        bench.switch(track, "switches.follow", true);
+        bench.sleeps_for_good(track);
+        let caught_up = Seen {
+            value: FEED_TOP,
+            runs: 2,
+        };
+        assert_eq!(bench.seen(track), caught_up);
+    });
+}
+
+/// The deadline of a system switched off wakes nothing, nor keeps the track awake once its step
+/// has passed; switched on, the system is called back at once, once, then at its deadlines.
+/// Fault caught: the deadline passed that keeps the track awake for as long as the system is off.
+#[test]
+fn the_deadline_of_a_system_switched_off_wakes_nothing() {
+    within(|| {
+        let mut bench = Bench::of([&RING].map(StepSystem::core).into());
+        let track = bench.track("systems.deadline");
+        bench.play(LONG_AFTER);
+        let rung = bench.rung(track);
+        assert!(rung > 1, "called back {rung} times");
+        bench.switch(track, "switches.ring", false);
+        let rung = bench.rung(track);
+        bench.sleeps_for_good(track);
+        assert_eq!(bench.rung(track), rung);
+        bench.switch(track, "switches.ring", true);
+        assert_eq!(bench.rung(track), rung + 1, "due at once");
+        bench.play(u64::from(RING_AFTER));
+        assert_eq!(bench.rung(track), rung + 2, "then at its next deadline");
+    });
+}
+
+/// A graph compiled again keeps the systems switched off, and they keep nothing awake there
+/// either. Fault caught: the new graph born with its systems on for the sleep alone.
+#[test]
+fn a_new_graph_sleeps_without_the_systems_switched_off() {
+    within(|| {
+        let mut bench = Bench::of([&FEED, &FOLLOW, &RING].map(StepSystem::core).into());
+        let track = bench.track("systems.sleep_again");
+        bench.play(FEED_TOP + WATCHED);
+        for system in ["switches.feed", "switches.ring"] {
+            bench.switch(track, system, false);
+        }
+        bench.sleeps_for_good(track);
+        bench.compile_again(track);
+        // A call wakes the track, and its lot of service installs the graph.
+        let row = bench.row(track, "switches.feed");
+        assert_eq!((row.state.as_str(), row.runs), ("off", Some(0)));
+        bench.sleeps_for_good(track);
+        assert!(bench.switch(track, "switches.feed", true).changed);
+        bench.play(LONG_AFTER);
+        assert_eq!(bench.state(track), TrackState::Awake);
     });
 }
 

@@ -69,8 +69,9 @@ use crate::backend::submit::{
     KeptBatch, KeptStale, NativeBatch, PASS_COMMAND_REFUSED, PIPELINE_ON_ANOTHER_OBJECT,
     READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId,
     SKIPPED_CUT_BEFORE_NEXT_TAPE, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
-    SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination, check_copy_source,
-    check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command, misused_command,
+    SlotRead, SubmitBackend, WaitOutcome, check_apart, check_clear, check_copy_destination,
+    check_copy_source, check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command,
+    misused_command,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
@@ -749,6 +750,8 @@ fn clear_texel(format: TextureFormat, colour: [f32; CHANNELS]) -> ([u8; MAX_TEXE
             }
         }
         TextureFormat::R32Float | TextureFormat::Depth32Float => put(&r.to_le_bytes()),
+        // Cleared to zero alone (`check_clear`, at the encoding).
+        TextureFormat::R32Uint => put(&0_u32.to_le_bytes()),
     }
     (texel, at)
 }
@@ -1031,9 +1034,10 @@ impl ReferenceExecution {
                 cell.format.store(desc.format.word(), Ordering::Relaxed);
                 (Sort::Texture, desc.packed_bytes(), desc.usage.bits())
             }
-            CreateRequest::Heap(_) | CreateRequest::View { .. } | CreateRequest::Sampler { .. } => {
-                (Sort::None, 0, 0)
-            }
+            CreateRequest::Heap(_)
+            | CreateRequest::View { .. }
+            | CreateRequest::UploadView { .. }
+            | CreateRequest::Sampler { .. } => (Sort::None, 0, 0),
         };
         publish(cell, slot, (sort, bytes, usage));
     }
@@ -2231,6 +2235,7 @@ impl ReferenceDevice {
                         {
                             return Err(faulty_command(ATTACHMENT_WITHOUT_TARGET_USE));
                         }
+                        check_clear(shape.format, load)?;
                         let transient = shape.usage & TextureUsage::TRANSIENT.bits() != 0;
                         if transient && (load == LoadAction::Load || stored) {
                             return Err(misused_command("a transient attachment loaded or stored"));

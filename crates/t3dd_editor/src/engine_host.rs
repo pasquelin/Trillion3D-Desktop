@@ -110,9 +110,15 @@ static WINDOW: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_platform::MODULE,
 );
+static RENDER_GRAPH: PresentModule = PresentModule::new(
+    t3dd_render_graph::MODULE_NAME,
+    &[t3dd_gpu::MODULE_NAME.0],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &t3dd_render_graph::MODULE,
+);
 static PRESENT: PresentModule = PresentModule::new(
     t3dd_present::MODULE_NAME,
-    &[t3dd_gpu::MODULE_NAME.0],
+    &[t3dd_gpu::MODULE_NAME.0, t3dd_render_graph::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_present::MODULE,
 );
@@ -135,16 +141,17 @@ static LINK: PresentModule = PresentModule {
 /// channels of their journal, their codes. The editor opens the entry point of `link` itself
 /// ([`crate::link`]), on the values of its set and its switch as the host resolved them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
-pub(crate) static MODULES: [&PresentModule; 5] = [&GPU, &INPUT, &WINDOW, &PRESENT, &LINK];
+pub(crate) static MODULES: [&PresentModule; 6] =
+    [&GPU, &INPUT, &WINDOW, &RENDER_GRAPH, &PRESENT, &LINK];
 
 /// The directory of the modules of the engine the editor knows: none beyond those it links.
 static DIRECTORY: [KnownModule; 0] = [];
 
 /// The sets of settings of the crates the facade does not link, passed by the editor
 /// (`HostLaunch::sets`): its own and the controls' (which it follows), the scene's (its documents,
-/// its loading, its edits), the server of MCP's, the render graph's, the shaders' and those of
-/// their build, which `t3dd` runs (carried for their declarations alone); never those of the tool `t3dd_project`,
-/// which no host links
+/// its loading, its edits), the server of MCP's, the shaders' and those of their build, which the
+/// tool `t3dd` runs (carried for their declarations alone: the editor does not run them yet); never
+/// those of the tool `t3dd_project`, which no host links
 /// (`engine_settings::LEFT_OUT`). Made once per process: the facade takes a list that lives as
 /// long as it.
 pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
@@ -171,7 +178,6 @@ pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
             )
             .chain([t3dd_scene::settings::SceneEditSettings::DECL])
             .chain([t3dd_mcp::McpSettings::DECL])
-            .chain(t3dd_render_graph::settings::SETTING_SETS.iter().copied())
             .chain(t3dd_shader::settings::SETTING_SETS.iter().copied())
             .chain(t3dd_shader_build::settings::SETTING_SETS.iter().copied())
             .collect()
@@ -549,6 +555,21 @@ impl HostStart {
     /// once: the start goes on beside what the editor opens. At the opening: it allocates.
     pub(crate) fn begin(
         arguments: Vec<String>,
+        waits: (Duration, Duration),
+        follow: &'static [(
+            &'static SettingSetDecl,
+            &'static t3dd_reflect::TypeDesc,
+            Copier,
+        )],
+        hands: (Arc<HostWake>, ProgramCommands),
+    ) -> Self {
+        Self::begin_with(passed_sets(), arguments, waits, follow, hands)
+    }
+
+    /// [`Self::begin`], the host given the sets `sets` in place of [`passed_sets`].
+    pub(crate) fn begin_with(
+        sets: &'static [&'static SettingSetDecl],
+        arguments: Vec<String>,
         (bound, stop_wait): (Duration, Duration),
         follow: &'static [(
             &'static SettingSetDecl,
@@ -574,7 +595,7 @@ impl HostStart {
                     kind: HostKind::Editor,
                     profile: HostProfile::Development,
                     arguments,
-                    sets: passed_sets(),
+                    sets,
                     program,
                 };
                 let host = match start_declaring(launch, &MODULES, &DIRECTORY) {

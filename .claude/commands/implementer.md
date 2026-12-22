@@ -21,13 +21,13 @@ Design et lot : $ARGUMENTS
    performance relevé se corrige. Renvoie ses corrections à l'implémenteur, qui les
    vérifie et les committe sur sa branche.
 4. Confie ensuite la relecture du code final au sous-agent `conformite`.
-5. Lance `tools/check.sh` dans l'arbre du lot.
+5. Lance `tools/check.sh --lot` dans l'arbre du lot.
 6. Si tout passe, fusionne la branche du lot dans `develop` (DEC-079, DEC-089), repasse les
    contrôles sur `develop`, mets `docs/specs/A-FAIRE-DANS-L-ORDRE.md` à jour dans le dossier principal et committe.
    Rends compte : la branche du lot et ses commits, fichiers touchés, tests, compte rendu
    de la relecture complète, écarts au design relevés sans être appliqués. Pousse
-   ensuite `develop` (DEC-085, DEC-089) : `develop` seulement, jamais une branche de lot,
-   jamais en force.
+   ensuite `develop` (DEC-085, DEC-089) : jamais en force. La branche
+   du lot, elle, est poussée par son auteur pour son contrôle sur GitHub.
 
 L'implémenteur peut lire le source de l'app de référence pour comprendre, jamais pour faire pareil, et
 aucun nom de l'app de référence n'entre dans le code. Si le design est muet sur un détail,

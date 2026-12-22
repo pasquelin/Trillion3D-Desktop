@@ -161,9 +161,7 @@ impl Package {
         self.image = image;
         self.track = slot.track();
         TakenStep::copy_index(slot, &mut self.steps);
-        if taking.placements {
-            slot.mark_placements_had(taking.key);
-        }
+        slot.mark_had(taking);
         let publication = slot.publication_mut();
         self.used = publication.transforms().used();
         if taking.placements {

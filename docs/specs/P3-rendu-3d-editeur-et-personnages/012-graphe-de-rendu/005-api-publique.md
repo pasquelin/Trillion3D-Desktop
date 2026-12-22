@@ -150,7 +150,7 @@ pub enum RenderGraphError { /* each with its code, render_graph.* */ }
 `FrameTask`, `ExclusiveTask`, `BlockOutput` d'`ordonnanceur.md` ; `ImageAccess`, `ImageTapesSlot`,
 `PassRecorder`, `UploadBytes`, `SyncCut`, `TextureId`, `BufferId`, `PipelineId`, `BindIndex`,
 `BufferRange`, `Extent2d` de `gpu.md` ; `OutputBoard` de `frame.md`. **`present` ne donne jamais
-l'appareil** : il donne sa porte de l'image (`gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md) ligne 2) ; le module monte la
+l'appareil** : il donne sa porte de l'image (`gpu.md` amendement `046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image` ligne 2) ; le module monte la
 référence de l'appareil seulement le temps de créer ses objets, au point de service, et la lâche avant
 d'en sortir.
 
@@ -226,16 +226,17 @@ impl OutputImage { pub fn content_slot(&self, import: NameKey) -> Option<Content
 pub struct OutputDesc { /* unchanged, and */ pub owner: ServiceRequester }
 #[derive(Clone)] pub struct OutputOutcome { /* shared by every form of one output */ }
 pub struct ImageEnd { pub form: u64, pub lost: Option<ImageLoss> }
-pub enum ImageLoss { NoReserve, DeviceEnded, TapesLost, LendRefused, Retaken, PassFault, Interrupted }
+pub enum ImageLoss { NoReserve, DeviceEnded, TapesLost, LendRefused, Retaken, Incomplete, PassFault, Interrupted }
 impl OutputOutcome { pub fn last(&self) -> ImageEnd; pub fn lost_images(&self) -> u32; }
 impl RenderGraphs {
     pub fn outcome_handle(&self, output: RenderOutputId) -> Result<OutputOutcome, RenderGraphError>;
     pub fn graph_in_force(&mut self, output: RenderOutputId) -> Result<(), RenderGraphError>;
     pub fn graph_refused(&mut self, output: RenderOutputId, code: ErrorCode) -> Result<(), RenderGraphError>;
     pub fn form_proved(&mut self, output: RenderOutputId, form: u64) -> Result<(), RenderGraphError>;
-    pub fn graph_before(&mut self, output: RenderOutputId, form: u64, compiler: &GraphCompiler) -> Result<Option<BoundGraph>, RenderGraphError>;
+    pub fn graph_before(&mut self, output: RenderOutputId, form: u64, compiler: &GraphCompiler) -> Result<GraphBefore, RenderGraphError>;
     pub fn set_period(&mut self, output: RenderOutputId, period: NanoDuration) -> Result<(), RenderGraphError>;
 }
+pub enum GraphBefore { Graph(BoundGraph), NoFormBefore, AlreadyRejected, NotOnTrial }
 // t3dd_gpu
 #[derive(Clone)] pub struct ImageTapesReport { /* the last ImageTapesOutcome, shared by the cases made with it */ }
 impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, report: &ImageTapesReport) -> Result<Self, GpuError>; }
@@ -272,8 +273,17 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    reprise écrivent dans l'`ImageTapesReport` commun aux cases de toutes les formes de la sortie. `last` lit
    les deux ; une image commencée que rien ne finit est `Interrupted`. Une seule image d'une sortie tourne à
    la fois, et l'échange attend son retour (F1.5) : aucun mot n'a deux écrivains. `take_for_new_image` qui ne
-   rend rien se dit `DeviceEnded` si la porte est fermée, `TapesLost` sinon. Une passe qui échoue alors qu'une cellule
-   lue par le plan a une publication plus récente écrit `Retaken`, jamais `PassFault`
+   rend rien se dit `DeviceEnded` si la porte est fermée, `TapesLost` sinon. Une perte est `Retaken` seulement si les
+   deux conditions tiennent : (1) la passe qui échoue touche elle-même une cellule publiée de nouveau depuis la
+   lecture du plan ; (2) la couche graphique refuse un objet qui n'existe plus (`gpu.stale_handle`), ou détruit et
+   pas encore retiré (`gpu.use_after_destroy`) : pour la personne, c'est le même cas. Tout autre refus
+   est `PassFault`, et une seule faute de cette sorte suffit dans l'image. Un producteur qui publie à chaque image
+   ne cache donc pas une forme fautive (essai `a_publication_at_each_image_never_hides_a_fault`).
+   **Une image incomplète** (`Incomplete`) va à son terme, mais la carte n'a pas tout reçu : un objet a été détruit entre
+   l'enregistrement et l'encodage, et ses commandes sont sautées ; ou la carte a refusé l'image. Elle ne prouve pas la
+   forme et ne compte pas contre elle. L'image suivante enregistre tout. `holds_content` ne change pas : la fenêtre montre
+   l'image, sans les commandes sautées, car un objet détruit pour de bon ne doit pas figer la fenêtre. La reprise des bandes le lit dans `ImageTapesReport::shortfall`, deux mots atomiques (essai
+   `an_image_the_card_skipped_proves_no_form`). Les autres commandes sautées et l'objet détruit pour toujours : R5.12 (p)
 
 **R5.5** **Le propriétaire est réveillé** (`OutputDesc::owner`) quand un graphe est prêt, quand une compilation est
    refusée, et quand une forme en place prend le code d'un dépôt. Avant, rien ne lui disait de revenir
@@ -286,7 +296,9 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    sont notés comme refusés. (d) `form_proved` : la forme d'avant est rendue ; un numéro qui n'est plus en
    vigueur ne fait rien. (e) `graph_before` : rend un graphe neuf de la dernière forme éprouvée (ses objets et
    sa liaison gardés, une case de bandes neuve, l'étape 12 seule, ses plages reprises par une coupure
-   d'alias), ou `None`. La forme rejetée est tenue jusqu'à la réponse, puis rendue ; ses mots ne se reposent
+   d'alias). Sans graphe, la réponse dit pourquoi : `NoFormBefore` (rejetée, aucune forme éprouvée avant elle : la
+   sortie échoue), `AlreadyRejected` (un appel d'avant l'a rejetée et a déjà répondu), `NotOnTrial` (ce numéro n'est
+   pas à l'essai : rien n'est rejeté). La forme rejetée est tenue jusqu'à la réponse, puis rendue ; ses mots ne se reposent
    que sur une contribution. Quatre formes au plus : l'éprouvée,
    celle à l'essai, celle en dépôt, celle qui est prête. Une forme tenue garde les tas de son réservoir, comme un
    passage (`in_passage`). Le retrait de mémoire (`memory.trim`, la pression) lâche la forme éprouvée : il n'y
@@ -317,3 +329,63 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    refusée (R1.5 (a)). La forme de la fenêtre ne tient que deux importations : elle passe. **G6 retient la
    première forme du renderer** (la profondeur est une transitoire), et aucune ligne du plan ne le porte au
    2026-12-21. Les essais de ce lot qui demandent deux formes emploient des importations
+
+**R5.12** **Précisions de réalisation du temps 1** (2026-12-21, écrites avec le code ; la conformité les relit).
+   (a) *Lecture d'une cellule* (R5.1) : les mots s'écrivent entre deux valeurs d'un compte, impaire pendant
+   l'écriture. Une lecture qui trouve une écriture à chaque essai rend une cellule vide pour cette image.
+   (b) *Première entrée* : le premier des passes **qui tournent** à cette image la porte. Elle part d'une
+   disposition indéfinie, même si l'importation entre déjà dans la disposition que la passe demande (une
+   coupure s'ajoute, sa place est réservée). Une API sans disposition n'a pas de première entrée, et garde
+   la bande. Une cellule appartient à une seule sortie. (c) *Cellule vide* (R5.2) : ce qui lit une transitoire
+   qu'une passe sautée aurait écrite est sauté aussi, avec le même mot. Ces sauts sont dans `skipped`, jamais
+   dans l'événement `render_graph.pass_skipped`. (d) *`holds_content`* (R5.3) : une passe éteinte ou non due
+   laisse la réponse à la passe qui écrit l'importation avant elle. (e) *Image perdue* : ce que son plan a noté
+   ne prouve rien ; l'image suivante de la forme enregistre tout. Sans cela, une passe `keeps_output` serait
+   sautée comme inchangée sans avoir jamais atteint la carte. (f) *Pertes comptées* (R5.4, R5.6) :
+   `lost_images` compte de suite `PassFault` et `Interrupted` ; une perte passagère ne compte pas et ne rompt
+   pas la suite ; une image partie, ou une autre forme, la remet à zéro. `OutputOutcome::gives_up` compare ce
+   compte à `render_graph.trial.lost_images` : le réglage a un seul lecteur. Un second `graph_before` pour la même
+   forme ne compte pas de second rejet et rend `AlreadyRejected`. Une erreur de `graph_before` laisse la forme rejetée :
+   la sortie échoue. `render_graph.status` ne compte pas une image encore en cours. (g) *Numéro de forme* : chaque
+   graphe fait en porte un, celui de `graph_before` et celui d'un code repris aussi. (h) *Un seul dépôt* :
+   `take_ready_graph` rend `None` tant que ni `graph_in_force` ni `graph_refused` n'a répondu. (i) *Mots
+   rejetés* : ils sont gardés jusqu'à la contribution suivante, tous, pour qu'une capacité qui change deux
+   fois ne ramène pas une forme rejetée. (j) *Capacité sans borne* (R5.7) : `render_graph.status` montre le plus
+   grand nombre. (k) *Couche graphique* : `ImageTapesReport` gagne `begin_image`, `last`, `shortfall` et `take_code` ; `ImageAccess`
+   gagne `same_gate`, que R5.9 demande ; deux aides n'existent que sous l'option des essais
+
+   Avec le temps 2 : (l) *`RenderGraphs::form_in_force(id)`* rend le numéro de la forme dont le graphe est en
+   vigueur, celle à l'essai ou l'éprouvée ; le possesseur y compare la forme qu'il abandonne. (m)
+   *`OutputOutcome::gives_up_after(forme, échecs)`* compare à la borne le plus grand de deux comptes : les pertes de
+   cette forme et ses images dont le tour du graphe a échoué (`ImageReport::failed`), que seul l'étage connaît. Les
+   pertes d'une autre forme ne comptent pas. (n)
+   *Option `test-support`* de la crate : `test_support::image_of_currents` fait l'image d'une contribution sans
+   hôte, et `OutputImage::lose_tapes_for_tests` retire la liste des bandes. Les deux n'existent que dans un
+   essai ou sous l'option avec les assertions de débogage. `RenderGraphs::faults` et `OutputOutcome::gathered_for_tests` jouent les
+   fautes, aux mêmes conditions. (o) *`ImageEnd::begun`* est le nombre d'images commencées, et `OutputOutcome::bound` la
+   borne en vigueur : une image qui finit avant son plan ne laisse aucun mot, et le possesseur le voit à ce nombre.
+   (p) *Commandes sautées* : une image a une seule cause, la première de cette liste.
+
+   | Ce que la carte n'a pas reçu (`ImageShortfall`) | Perte | Forme à l'essai |
+   |---|---|---|
+   | toute l'image (`Refused`) | `Incomplete` | ne prouve rien, ne compte pas |
+   | un objet détruit (`ObjectGone`) | `Incomplete` | ne prouve rien ; abandonnée au bout de la borne, voir plus bas |
+   | une ressource pas encore résidente (`NotResidentYet`) | `NotResidentYet` | ne prouve rien, ne compte pas |
+   | une commande fautive d'elle-même (`Faulty`) | `CommandFault` | compte comme une faute de passe : elle revient à chaque image |
+   | une commande que cette carte n'encode pas (`PathBlocked`) | `PathBlocked` | ne prouve rien, ne compte pas ; l'image suivante ne réenregistre pas tout |
+
+   Un objet détruit passe avant une commande fautive, car il peut la causer : une coupure sautée laisse un usage non
+   déclaré. *Objet détruit pour toujours* (`names_gone_objects`) : la forme à l'essai est abandonnée quand
+   `render_graph.trial.lost_images` images de suite, avant la dernière, ont nommé un objet détruit, et la dernière aussi.
+   Au défaut, c'est la troisième image. Une image ne compte pas si une texture que son plan a lue a été remplacée **et**
+   n'existe plus : c'est un glissé de fenêtre. Une texture remplacée mais encore là n'explique rien : un producteur qui
+   publie à chaque image ne cache donc pas la faute. Une forme éprouvée n'est jamais abandonnée pour cela. Limite : un
+   possesseur qui détruit et remplace sa texture à chaque image retarde l'abandon jusqu'à la fin de ce changement.
+   (q) *`RenderGraphs::loss_code(id, forme)`* rend le code de la passe en faute, ou de la première commande sautée,
+   lu avant `graph_before` ; `None` quand la perte n'a pas d'autre cause connue de la crate. (r)
+   *`OutputImage::texture_read(place)`* rend la texture que le plan a lue pour une importation. (s) *Compilation qui finit
+   sans forme* (interrompue, annulée par une commande, refusée pour de bon par l'ordonnanceur) : `failure` rend
+   `render_graph.compile_interrupted`, le possesseur est réveillé et `render_graph.compile_failed` part. La forme en place
+   reste. Le module ne le dit pas quand il annule lui-même pour une demande plus neuve, ni quand la fenêtre de chargement
+   relance la compilation (R2.4). (t) *L'étendue écrite* (`OutputExtent::write`) demande le service du module si elle
+   change : sans cela, une fenêtre agrandie garderait la capacité d'avant jusqu'à une autre demande

@@ -466,6 +466,7 @@ fn records_read_back_as_written() {
             step_lots_refused: 126,
             service_lots_refused: 127,
             dated_entries: 128,
+            sheared_rows: 1_301,
         },
         due: DueWord::NextBeat,
         due_at: Some(129),
@@ -541,6 +542,8 @@ fn records_read_back_as_written() {
             leaving: true,
             group: Some(4_000_000_001),
             phase_master: true,
+            graphs_replaced: 114,
+            graph_waiting: true,
         },
         images: OutputImages {
             images: 102,
@@ -578,6 +581,13 @@ fn records_read_back_as_written() {
     read_back([false, true].map(|leaving| OutputRecord {
         place: OutputPlace {
             leaving,
+            ..output.place
+        },
+        ..output
+    }));
+    read_back([false, true].map(|graph_waiting| OutputRecord {
+        place: OutputPlace {
+            graph_waiting,
             ..output.place
         },
         ..output
@@ -660,11 +670,16 @@ fn records_read_back_as_written() {
                 stages_added: 135,
                 stages_removed: 136,
                 stage_names_not_kept: 137,
+                graph_swaps_put_off: 143,
             },
             stage_requests_refused: 138,
             stage_requests_cancelled: 139,
             stage_requests_in_flight: 140,
             stage_requests_max: 141,
+            graph_requests_refused: 144,
+            graph_requests_cancelled: 145,
+            graph_requests_in_flight: 146,
+            graph_requests_max: 147,
             group_waits: 142,
         },
     };
@@ -702,11 +717,12 @@ fn records_read_back_as_written() {
     // Each record keeps as many words as when its words were written field by field; a track,
     // three more since, those of its hold, then six for the values asked of its clock, nine
     // for the systems that keep it awake, one for the step its control began at, two for
-    // its lots that failed, one for the step the steps of its last control ended at and one for
-    // its lots of service that failed in a row; a stage, one more since, its name, then one for its images that
-    // failed and three for its cadence; the conductor, four for the name of the phase master
-    // asked, then one for the names of stages not kept, then one for the waits of a track for
-    // the line of a replay (spec 379).
+    // its lots that failed, one for the step the steps of its last control ended at, one for
+    // its lots of service that failed in a row and one for its rows published sheared; a stage, one more since, its name, then one for its images that
+    // failed and three for its cadence, then two for the exchanges of its graph; the conductor, four
+    // for the name of the phase master asked, then one for the names of stages not kept, then one
+    // for the waits of a track for the line of a replay (spec 379), then five for the graphs that
+    // replace the one of a stage.
     assert_eq!(
         [
             TrackRecord::WORDS,
@@ -714,7 +730,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [60, 22, 4, 51]
+        [61, 24, 4, 56]
     );
 }
 

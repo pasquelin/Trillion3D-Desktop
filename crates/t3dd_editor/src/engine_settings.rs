@@ -2258,7 +2258,8 @@ impl EngineSettings {
     }
 
     /// The line of `event` changed, by a call of the window's (`own`) or of another writer: its
-    /// value when the event carries one of its kind, else read again ([`Self::read_events`]).
+    /// value when the event carries one of its kind and its source alone says what gives it
+    /// (`SettingChangedEvent::told_by_source`), else read again ([`Self::read_events`]).
     fn changed_by(&mut self, event: &SettingChangedEvent, own: bool) {
         let key = event.key;
         let Some(line) = self.lines.get_mut(key.index()) else {
@@ -2293,12 +2294,13 @@ impl EngineSettings {
         let changed = event.source != t3dd_settings::Source::Declared;
         // What gives the value, compared in place: made (allocated) only when it moved.
         let source = event.source.as_str();
-        // A platform is named by the position a reading gives, not by the event.
+        // A profile, a platform and a value imposed are named by the position a reading gives, not
+        // by the event, whose source alone would say another level.
         let value = event
             .new
             .as_ref()
             .and_then(|value| fitted(line.kind, value))
-            .filter(|_| !matches!(GivenWords::of(source), GivenWords::Platform(_)));
+            .filter(|_| event.told_by_source);
         match value {
             Some(value) => {
                 // The window's own write comes back as an event too: no new reading for it.
@@ -3642,6 +3644,10 @@ mod module_tests;
 #[cfg(test)]
 mod declared_names_tests;
 
+// What a line says gives its value, when a profile does.
+#[cfg(test)]
+mod profile_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3682,6 +3688,7 @@ mod tests {
             target: None,
             cause: t3dd_settings::Cause::Write,
             source: t3dd_settings::Source::Session,
+            told_by_source: true,
             version,
             invocation,
             old: None,
@@ -5711,6 +5718,7 @@ mod tests {
             "t3dd_gpu_module",
             "t3dd_input",
             "t3dd_platform",
+            "t3dd_render_graph",
             "t3dd_present",
             "t3dd_link",
         ];

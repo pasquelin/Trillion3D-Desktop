@@ -12,9 +12,10 @@ use core::hash::{Hash, Hasher};
 use t3dd_collections::ContentHasher;
 use t3dd_gpu::LoadAction;
 
+use crate::current::FirstEntry;
 use crate::declare::{
-    DeclaredPass, DeclaredResourceEntry, DeclaredUse, ImportedBuffer, ImportedTexture, PassSet,
-    ResourceOrigin, UseKind,
+    DeclaredPass, DeclaredResourceEntry, DeclaredUse, Extent, ImportedBuffer, ImportedTexture,
+    PassSet, ResourceOrigin, UseKind,
 };
 use crate::version::VersionCell;
 
@@ -80,6 +81,15 @@ impl Feed {
             ResourceOrigin::ImportedTexture(ImportedTexture::Varying(textures)) => {
                 self.tag("imported_textures");
                 textures.hash(self);
+            }
+            // The cell alone, never the texture it holds: a texture changed is no other content.
+            ResourceOrigin::ImportedTexture(ImportedTexture::Current(cell)) => {
+                self.tag("imported_current");
+                self.write_u64(cell.identity());
+                self.tag(match cell.first() {
+                    FirstEntry::AsDeclared => "as_declared",
+                    FirstEntry::WithoutContent => "without_content",
+                });
             }
             ResourceOrigin::ImportedBuffer(ImportedBuffer::Fixed { buffer, version }) => {
                 self.tag("imported_buffer");
@@ -185,6 +195,23 @@ impl Feed {
             block.bytes.hash(self);
         }
     }
+}
+
+/// Whether a resource of the contributions `sets` follows the extent of the output: without one,
+/// the extent shapes nothing, and a form is never compiled again for a size (R5.7).
+pub(crate) fn follows_extent(sets: &[PassSet]) -> bool {
+    sets.iter()
+        .flat_map(|set| &set.resources)
+        .any(|entry| match &entry.origin {
+            ResourceOrigin::Texture(desc)
+            | ResourceOrigin::HistoryPrevious(desc, _)
+            | ResourceOrigin::HistoryCurrent(desc, _) => {
+                matches!(desc.extent, Extent::OutputScaled { .. })
+            }
+            ResourceOrigin::Buffer(_)
+            | ResourceOrigin::ImportedTexture(_)
+            | ResourceOrigin::ImportedBuffer(_) => false,
+        })
 }
 
 /// The content word of the contributions `sets`, in their order: the first word of the content

@@ -182,6 +182,13 @@ the default's value, `"auto"` over a rule that gives the same value. Its event c
 `setting.changed` (the key, the source, the cause, the version, the target, the call), without a
 value: read the value with `setting.get` if you need its whole origin.
 
+The source in the events of both topics is not always the whole origin. A value a profile gives
+has the source where its selector is chosen; a value of a platform does not name the platform; a
+value a world imposes counts as the session. The event marks these cases
+(`SettingChangedEvent::told_by_source` is false; in the raw words, the highest bit of the byte of
+the source is set). Read the value with `setting.get` then: its position names the profile, the
+platform or the world.
+
 ## The files
 
 The author's files are TOML, one key per line, the full name of each setting in quotes:
@@ -285,7 +292,12 @@ in their profile. A session value (a test, the CI) changes nothing in the profil
 
 - **next step**: at the next step of each world, and at the next image of the renderer;
 - **reload**: when the named resource, the scene or the module is loaded again, or when the
-  program restarts; until then the setting reports both the running and the waiting value;
+  program restarts; until then the setting reports both the running and the waiting value.
+  When the reload was refused, write the value again, the same or another: it is asked once
+  more. Every command that writes a value does so (`setting.set`, `setting.user.set`,
+  `setting.project.set`, `setting.all_projects.set`, `setting.platform.set`,
+  `setting.profile.set`, `setting.save`), as long as the waiting value is the one written. A
+  value already in force, or hidden by a stronger one, asks nothing;
 - **build**: fixed when the program is built; it is read, never written while the program runs,
   and no file can set it. `setting.get` and the editor show the value this program was built
   with, read-only. When it is not the default, its position is `default, by the build`;

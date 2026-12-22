@@ -645,8 +645,9 @@ impl World {
 
     /// The least step a system of the graph `graph` asked to be called back at (`WakeAt`), in
     /// the steps of the track, if one asked: what the end of the last step of a lot reads to
-    /// put its track to sleep. One read per system of the graph that asks to be called back
-    /// (its due step and a flag), none for the others; nothing allocated. A deadline whose gate
+    /// put its track to sleep. Three reads per system of the graph that asks to be called back
+    /// (its due step and two flags), none for the others; nothing allocated. A system switched
+    /// off (`GraphSystems::switch_deadline`) gives nothing. A deadline whose gate
     /// a cadence shut when it came gives the step the gate reopens at, the first step that ends
     /// at or after the instant the cadence opens again: the track sleeps until it, and the
     /// system is called back there, as by a track that never sleeps. A deadline whose gate shut
@@ -663,6 +664,7 @@ impl World {
             .get(graph)?
             .deadlines
             .iter()
+            .filter(|(_, cell)| !cell.is_off())
             .filter_map(|(_, cell)| cell.earliest_call(next))
             .min()
     }
@@ -673,8 +675,9 @@ impl World {
     /// (`after_duration`, or the instant a gate shut by a cadence reopens at, at a variable
     /// step); a gate shut for another reason gives nothing (amendment 77 point 1). What a track at a variable step
     /// reads at the end of its step: a step is reached only by playing the steps before it, an
-    /// instant by one step that covers the time up to it. Three reads per system that asks to
-    /// be called back, none for the others; nothing allocated.
+    /// instant by one step that covers the time up to it. A system switched off gives nothing.
+    /// Four reads per system that asks to be called back, none for the others; nothing
+    /// allocated.
     pub fn next_deadlines(&self, graph: GraphSlot) -> (Option<TickIndex>, Option<SimInstant>) {
         let next = TickIndex(self.cells.run_versions.tick().0.saturating_add(1));
         let Some(slot) = self.node_writes.graphs.get(graph) else {
@@ -682,6 +685,7 @@ impl World {
         };
         slot.deadlines
             .iter()
+            .filter(|(_, cell)| !cell.is_off())
             .fold((None, None), |(step, instant), (_, cell)| {
                 (
                     earlier_of(step, cell.asked_step(next)),

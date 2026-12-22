@@ -20,5 +20,5 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 Lot `frame-systemes`, fusionné le 2026-12-21.
 
 - **Fait** : `system.list`, `system.describe`, `system.enable` et `system.disable` lisent et basculent les systèmes d'une piste. Un nouveau graphe garde les bascules.
-- **Relecture complète et conformité** : 2 tours, trois défauts corrigés (graphe refusé, place vidée, réponse d'une bascule faite). Reste ouvert : un système éteint tient encore sa piste éveillée (issue #86).
+- **Relecture complète et conformité** : 2 tours, trois défauts corrigés (graphe refusé, place vidée, réponse d'une bascule faite). Un système éteint tenait encore sa piste éveillée : corrigé ensuite (issue #86, `003-graphe-d-un-pas.md` A40.1).
 - **Contrôle complet des lots réunis du 2026-12-21 (nuit)** : toutes les étapes passent ; quatre essais ou listes corrigés à la réunion, puis relancés.

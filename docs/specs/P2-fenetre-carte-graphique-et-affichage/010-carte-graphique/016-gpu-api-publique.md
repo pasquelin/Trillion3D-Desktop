@@ -311,7 +311,7 @@ La table pleine refuse l'ouverture par `gpu.table_full`.
 
 **G-R3.5** **La croissance se fait en deux points de service.** Point N : la couche fait le tampon neuf, sous le
 budget. Point N+1 : le tampon est résident ; la couche écrit ses vues, puis change d'anneau, aucune région d'image
-ouverte. Une vue refusée laisse l'ancien anneau en service (`upload.switch_refused`). À l'ouverture, les vues sont
+prise par son image (G-R3.19). Une vue refusée laisse l'ancien anneau en service (`upload.switch_refused`). À l'ouverture, les vues sont
 écrites au premier point de service qui trouve l'anneau résident.
 
 **G-R3.6** **Les erreurs de `upload_span`.** `gpu.not_resident_yet` avant les vues ; `gpu.usage_mismatch` pour une plage
@@ -399,8 +399,58 @@ que `graphe-sortie` (`crates/t3dd_render_graph/src/nodes.rs`) : le second part d
 | `a_half_float_image_is_exported_and_says_what_it_clamped` | le PNG et le compte | la fonction sRGB oubliée |
 
 **G-R3.17** **Critère de fin** : ces essais ; les étapes `sealed-draw`, `gpu-metal` et `bridge-alloc` ;
-`tools/check.sh --changed` ; le manuel ; relecture complète et conformité. Vulkan et Direct3D 12 réalisent
+`tools/check.sh --lot` ; le manuel ; relecture complète et conformité. Vulkan et Direct3D 12 réalisent
 `UploadView`, les deux limites et le format à leur lot de dessin ; d'ici là, chaque essai s'y dit « non joué ».
+
+**G-R3.18** **Précisions écrites par le lot, là où le texte est muet.**
+
+- **La taille d'une région** est arrondie au plus petit multiple commun de `buffer_view_align_bytes` et de
+  `upload_align_bytes` : la couche et la réalisation comptent alors les mêmes régions.
+- **L'effacement d'une cible entière** est refusé à l'encodage, par `check_clear` (`backend/submit.rs`), une seule
+  écriture pour toute réalisation. L'enregistrement ne lit pas le format d'une texture : il prendrait un verrou.
+  La passe est sautée et comptée.
+- **Le graphe de rendu.** Une image dont la tranche de blocs n'a pas encore de vue est perdue, comme celle dont la
+  région n'est pas ouverte. `PassContext::image_block` prend `&mut self`. Un bloc refusé à une passe met la passe
+  en faute, même si son code l'oublie.
+- **`gpu.surface.export`** partage le chemin de `gpu.texture.export` : sa réponse gagne aussi `clamped`.
+- **Le bloc récrit.** La fonction promise (`rewrite_before_submit`, §3.20 demande 7 (a), P166) n'est pas encore écrite.
+  L'essai récrit donc le bloc pendant que sa tranche est prêtée. Ce lot ne l'ajoute pas : le tableau des lots la donne
+  à `metal-pont-L2` pour Metal.
+- **Un pipeline à cibles souples** (`TargetShape::Flexible`) ne dit pas ses formats : le refus du mélange (G-R3.9) ne
+  peut pas les lire. Metal refuse aujourd'hui tout pipeline de rendu de cette forme. Le lot qui l'acceptera contrôle le
+  mélange à l'encodage, sur le format des cibles de la passe.
+- **L'alignement d'un `UploadSpan` sous Metal** est de 16 octets. Un shader n'y lit donc pas directement un vecteur de
+  trois ou quatre valeurs de 64 bits, aligné sur 32.
+- **Les fichiers en plus de G-R3.15**, chacun par nécessité : `crates/t3dd_gpu/src/{backend,backend/submit}.rs` et
+  `crates/t3dd_gpu_metal/src/encode_draw.rs` (`check_clear`) ; `crates/t3dd_gpu/src/commands/surface.rs` (`clamped`) ;
+  `crates/t3dd_metal_bridge/src/lib.rs` (la plage d'une vue) ; `crates/t3dd_gpu_kernels/src/kernel/tests.rs` (les deux
+  limites) ; `crates/t3dd_shader/src/sealed_tests/{load,mod}.rs` (les deux shaders d'essai) ;
+  `docs/help/en/gpu-and-display/gpu-readback.md`.
+
+**G-R3.19** **Une région ouverte et inutilisée ne retient pas l'anneau** (précision du 2026-12-22, issue 103). Le
+graphe de rendu ouvre d'avance toutes les régions libres (R1.12 du graphe). Une région ouverte retenait tout
+changement : l'anneau ne grandissait jamais et `gpu.memory.trim` ne le réduisait jamais.
+
+- **Deux états.** Une région d'image est ouverte, puis prise. La réservation de l'image (`claim_image_cases`) la marque
+  par un échange atomique, sinon la première tranche ; les tranches suivantes paient une lecture. Une image tient ainsi
+  l'anneau avant son encodage, où ses données poussées prennent leurs tranches. Seule une région prise retient le
+  changement, jusqu'à son sceau.
+- **Le changement.** Au point de service, la couche met de côté chaque région ouverte et inutilisée, par un échange
+  atomique, puis change d'anneau. Elle rouvre ces régions dans le tampon neuf, au même point. Si une région est prise,
+  la couche rouvre les autres dans l'ancien tampon et réessaie au point suivant.
+- **La course.** La prise et la mise de côté échangent le même mot : une seule gagne. Une tranche prise reste donc dans
+  le tampon servi jusqu'à la soumission de son image.
+- **Le choix.** Une image qui réserve pendant la mise de côté est refusée en entier (`gpu.usage_mismatch`), avant tout
+  enregistrement, sans attente. Le graphe perd alors cette image et la compte. Cela arrive au plus à un changement de
+  tampon, jamais en régime établi.
+- **L'image perdue avant sa soumission.** `GpuDevice::abandon_upload_region` rend sa région, scellée à son sceau
+  d'avant. Le point de service lit alors ce qu'elle a refusé. Le graphe l'appelle quand il perd
+  une image déjà réservée : ses blocs refusés, son plan interrompu, une passe en faute. Sans cela, un envoi refusé à chaque image
+  tiendrait toutes les régions, et l'anneau ne grandirait jamais.
+- **Limite dite.** Une image arrêtée par une panique d'une passe, ou entre le rassemblement de ses bandes et sa
+  soumission, garde sa région prise jusqu'au prochain tour de cette région. Le changement attend ce tour.
+- **Écarté : n'ouvrir que la région de l'image suivante.** Cette région serait encore ouverte à chaque point de
+  service, et un point de service manqué perdrait une image.
 
 #### G6 : l'empreinte mémoire d'une ressource
 
@@ -483,4 +533,27 @@ Il part de la fusion de `graphe-sortie`, qui change `graphs.rs`. **Fichiers** : 
 | `a_refused_description_names_its_resource` | `render_graph.footprint_refused`, la ressource nommée | l'erreur avalée |
 
 **G6.12** **Critère de fin** : ces essais ; `a_form_with_a_transient_compiles_off_the_image` joué aussi sur Metal ;
-`tools/check.sh --changed` ; le manuel ; relecture complète et conformité.
+`tools/check.sh --lot` ; le manuel ; relecture complète et conformité.
+
+**G6.13** **Précisions du lot `gpu-empreinte`** (2026-12-21).
+
+1. **Une texture qu'aucun shader ne lit ni n'écrit n'a pas de vue.** Le graphe faisait une vue pour chaque texture.
+   Metal refuse la vue d'une texture sans usage de shader (`crates/t3dd_metal_bridge/src/memory.rs`). Une profondeur
+   seulement testée était donc refusée, même avec sa vraie taille. L'indice d'une telle texture est celui de la texture
+   neutre, comme pour une importation courante. Aucun usage n'est ajouté à la description.
+2. **La description est une seule fonction**, `CardDesc::of` (`graphs.rs`), pour la texture et pour le tampon. Elle tient
+   la place de `texture_desc` et de `buffer_desc` (G6.5) : la question et la création l'appellent toutes les deux.
+3. **Une question par ressource que la forme crée.** Une transitoire qu'aucune passe gardée ne touche n'est pas créée :
+   elle n'est pas demandée et ne pèse rien. Les couches d'un historique ont une seule description : une question.
+   Essai : `a_transient_of_a_culled_pass_is_not_asked` ; sa faute : chaque ressource demandée.
+4. **La compilation nomme la ressource.** La source rend le code de la carte ; la compilation, qui connaît le nom, en
+   fait `render_graph.footprint_refused`.
+5. **La fonction qui fait les sources** a un type public, `FootprintsOf`. `RenderGraphs::new` la reçoit.
+6. **Fichiers ajoutés à G6.10** : `crates/t3dd_render_graph/Cargo.toml` et `Cargo.lock` (`t3dd_gpu_metal`, dépendance
+   des essais seulement, sur macOS, pour jouer l'essai de G6.12 sur la carte) ; un commentaire de
+   `crates/t3dd_render_graph/src/bind.rs`.
+7. **`two_outputs_ask_their_own_device`** donne une taille de page à chaque appareil par la fonction de l'essai : la
+   référence rend la même empreinte sur tous ses appareils.
+8. **`neighbours_placed_by_their_footprint_keep_their_bytes`** est un cas de la suite de conformité : la référence et
+   chaque réalisation le jouent. Sa faute se voit sur la carte seulement : la référence garde chaque ressource dans des
+   octets à elle.

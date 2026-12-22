@@ -27,7 +27,8 @@ use crate::backend::objects::{
     NativeWait, NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
 };
 use crate::memory::upload_bytes::UploadBytes;
-use crate::model::capability::GpuCapabilities;
+use crate::memory::upload_ring::RegionFit;
+use crate::model::capability::{GpuCapabilities, GpuLimits, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::{BindIndex, SamplerIndex};
 use crate::queue::QueueMap;
@@ -116,20 +117,20 @@ impl Drop for LiveSlice<'_> {
 
 impl ReferenceRing {
     /// The ring of a device sized by `sizes`: one region per image in flight, then the
-    /// background regions, all of one size, its bytes set to zero now, off the frame.
-    fn new(sizes: &ObjectSizes, align: u32) -> Self {
+    /// background regions, all of one size, the one the layer fits to `limits` (`RegionFit`), its
+    /// bytes set to zero now, off the frame.
+    fn new(sizes: &ObjectSizes, limits: &GpuLimits) -> Self {
         let count = sizes
             .images_in_flight
             .saturating_add(sizes.upload_background_regions);
         let regions = widen(count);
-        let bytes = sizes
-            .upload_bytes_per_image
-            .saturating_mul(u64::from(count));
+        let region_bytes = RegionFit::of(limits).fit(sizes.upload_bytes_per_image);
+        let bytes = region_bytes.saturating_mul(u64::from(count));
         Self {
-            region_bytes: AtomicU64::new(sizes.upload_bytes_per_image),
+            region_bytes: AtomicU64::new(region_bytes),
             marked: Mutex::new(None),
             serving: Mutex::new(None),
-            align: u64::from(align.max(1)),
+            align: widen_limit(limits.upload_align_bytes),
             words: (0..regions)
                 .map(|_| AtomicU64::new(ring_word(CLOSED, 0)))
                 .collect(),
@@ -399,7 +400,7 @@ pub(super) fn objects_of(
             max_rings,
             profile.memory.budget_bytes,
         )?,
-        ReferenceRing::new(&sizes, profile.limits.upload_align_bytes),
+        ReferenceRing::new(&sizes, &profile.limits),
         sizes,
     ))
 }

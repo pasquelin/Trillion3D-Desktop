@@ -10,7 +10,7 @@
 //! sum of the sizes live at the worst pass of the order found, is published beside the arena: the
 //! floor of a placement of that order, never the optimum over every order.
 
-use t3dd_base::PERMILLE;
+use t3dd_base::{NameKey, PERMILLE};
 use t3dd_gpu::TextureUsage;
 
 use crate::compile::graph::{Graph, GraphResource, ResourceRole};
@@ -33,7 +33,8 @@ const CLASS_TARGETS: u8 = 1;
 const CLASS_TEXTURES: u8 = 2;
 
 /// The shape and the footprint of each resource of the graph sized here (graph textures and
-/// buffers, histories); `None` for an import.
+/// buffers, histories); `None` for an import, and no footprint for a transient the form does not
+/// make.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Sizes {
     pub(crate) shapes: Vec<Option<ResourceShape>>,
@@ -106,16 +107,48 @@ fn texture_usages(graph: &Graph) -> Vec<TextureUsage> {
     usages
 }
 
+/// Whether each resource is touched by a pass alive: a transient none touches is never made.
+fn touched_alive(graph: &Graph) -> Vec<bool> {
+    let mut touched = vec![false; graph.resources.len()];
+    let alive = graph.passes.iter().filter(|pass| pass.alive);
+    for used in alive.flat_map(|pass| graph.uses.get(pass.uses.clone()).unwrap_or_default()) {
+        if let Some(touched) = touched.get_mut(to_index(used.resource)) {
+            *touched = true;
+        }
+    }
+    touched
+}
+
+/// The footprint of `shape`, the shape of the resource `resource`, asked of `source`: a refusal of
+/// the card names the resource.
+fn asked(
+    source: &dyn FootprintSource,
+    shape: &ResourceShape,
+    resource: NameKey,
+) -> Result<Footprint, RenderGraphError> {
+    source.footprint(shape).map_err(|error| match error {
+        RenderGraphError::Refused { code } => RenderGraphError::FootprintRefused { resource, code },
+        other => other,
+    })
+}
+
 /// The shapes and the footprints of the resources of `graph`, sized at the capacity of `input`
-/// by `source`.
+/// by `source`, asked once per resource the form makes: a transient no pass alive touches is
+/// not made, and weighs nothing.
+///
+/// # Errors
+///
+/// The refusal of `source`: `render_graph.device_ended`, or `render_graph.footprint_refused`,
+/// which names the resource.
 pub(crate) fn footprints(
     graph: &Graph,
     input: &CompileInput,
     source: &dyn FootprintSource,
-) -> Sizes {
+) -> Result<Sizes, RenderGraphError> {
     let mut sizes = Sizes::default();
     let usages = texture_usages(graph);
-    for (resource, &usage) in graph.resources.iter().zip(&usages) {
+    let touched = touched_alive(graph);
+    for ((resource, &usage), touched) in graph.resources.iter().zip(&usages).zip(touched) {
         let texture = |desc: &DeclaredTextureDesc| ResourceShape::Texture {
             extent: extent_at(desc, input.capacity),
             mips: desc.mips.max(1),
@@ -133,12 +166,15 @@ pub(crate) fn footprints(
             | ResourceOrigin::ImportedTexture(_)
             | ResourceOrigin::ImportedBuffer(_) => None,
         };
-        sizes
-            .footprints
-            .push(shape.map(|shape| source.footprint(&shape)));
+        let made = touched || resource.role != ResourceRole::Transient;
+        let footprint = shape
+            .filter(|_| made)
+            .map(|shape| asked(source, &shape, resource.name))
+            .transpose()?;
+        sizes.footprints.push(footprint);
         sizes.shapes.push(shape);
     }
-    sizes
+    Ok(sizes)
 }
 
 /// The first and the last position in the order of each transient its passes alive touch.

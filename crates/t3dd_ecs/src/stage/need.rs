@@ -881,7 +881,8 @@ const COMPARE_INSTANT: u64 = 0;
 /// (`after_duration`); and the step due, the one word a plan and `World::next_deadline` read at
 /// a fixed step: the earlier of the step asked and of the step the instant falls on, or
 /// `COMPARE_INSTANT` while an instant is compared under a variable step. `NO_DEADLINE` for none.
-/// And two flags, out of the words: whether the words are the step a gate shut by a cadence
+/// And three flags, out of the words: whether its system is switched off (`off`), so that nothing
+/// waits for it; whether the words are the step a gate shut by a cadence
 /// reopens at (`reopen`), found under the anchor and the step mode of the world, so found again
 /// when either changes; and whether its node waits for its gate in a world no track stepped
 /// yet, which has no anchor to make a step of the reopening (`held`), seen by
@@ -895,10 +896,11 @@ pub struct DeadlineCell {
     instant: AtomicU64,
     held: AtomicBool,
     reopen: AtomicBool,
+    off: AtomicBool,
 }
 
 /// Fixed (structure): the alignment of `DeadlineCell`, in bytes: the least power of two that
-/// holds its three words of 8 bytes and its two flags. A block of a power of two of bytes,
+/// holds its three words of 8 bytes and its three flags. A block of a power of two of bytes,
 /// aligned on its size, lies within one line of cache of any size from it up; every line of
 /// cache known is at least this long. The shared block of the cell of a system that asks to be called back takes
 /// 64 bytes: its two counts, then the cell on its own alignment.
@@ -991,7 +993,20 @@ impl DeadlineCell {
             instant: AtomicU64::new(NO_DEADLINE),
             held: AtomicBool::new(false),
             reopen: AtomicBool::new(false),
+            off: AtomicBool::new(false),
         }
+    }
+
+    /// Its system is switched off (`off`) or on again: its words are kept, so that a system
+    /// switched on finds its deadline where it left it, due at once when its step has passed.
+    /// One store, out of a step or at its first node, when no task of it runs.
+    pub(crate) fn set_off(&self, off: bool) {
+        self.off.store(off, Ordering::Release);
+    }
+
+    /// Whether its system is switched off: nothing waits for its deadline. One read.
+    pub(crate) fn is_off(&self) -> bool {
+        self.off.load(Ordering::Acquire)
     }
 
     /// Its node waits for its gate in a world without an anchor (`held`), or no longer does:
@@ -1012,7 +1027,8 @@ impl DeadlineCell {
         self.reopen.load(Ordering::Acquire)
     }
 
-    /// It holds no deadline and no flag, as the plan of its node leaves it: five stores.
+    /// It holds no deadline and neither flag of its gate, as the plan of its node leaves it: five
+    /// stores. Whether its system is switched off stays.
     pub(crate) fn clear(&self) {
         self.store(DeadlineWords::NONE);
         self.set_held(false);

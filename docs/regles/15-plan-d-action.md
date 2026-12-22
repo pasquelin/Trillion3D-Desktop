@@ -142,7 +142,7 @@ Identique pour tous, sauf P0 (pas de porte design avant le code).
 | 1. Relire les specs et les références Trillion3D, lever les `[à vérifier]` décisifs | lecteur-spec | specs et références amendées | — |
 | 2. Rédiger les designs | architecte | designs `BROUILLON` | — |
 | 3. Relire | conformité | designs `SOUMIS` | — |
-| 4. Valider | **mainteneur**, ou l'agent qui conduit, par délégation (`CLAUDE.md`) | designs `VALIDÉ` | **STOP-design** |
+| 4. Valider | **mainteneur**, ou l'agent qui conduit, par délégation (`docs/regles/19-conduire-le-travail.md`) | designs `VALIDÉ` | **STOP-design** |
 | 5. Implémenter par lots | implémenteurs, en parallèle, un arbre de travail git par lot | code, tests, exemple | — |
 | 5 bis. Relecture complète de chaque livraison de code (DEC-078) | l'agent qui a lancé l'auteur, avec des relecteurs qui n'ont rien écrit du code | corrections committées par l'implémenteur sur la branche du lot, compte rendu | — |
 | 6. Relire le code final | conformité | liste des écarts, lot par lot | — |

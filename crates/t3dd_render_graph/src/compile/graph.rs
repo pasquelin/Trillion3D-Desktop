@@ -162,6 +162,8 @@ pub(crate) struct GraphPass {
     pub(crate) record: Arc<dyn PassRecord>,
     /// The image blocks of its contribution, a range of `Graph::blocks`.
     pub(crate) blocks: core::ops::Range<usize>,
+    /// The resources of its contribution, a range of `Graph::resources`.
+    pub(crate) resources: core::ops::Range<usize>,
     /// Whether it reaches a root: a pass that does not is culled.
     pub(crate) alive: bool,
 }
@@ -259,6 +261,7 @@ impl Graph {
                     exits: resource.leave.is_some(),
                 });
             }
+            let resources = to_index(base)..graph.resources.len();
             for (local, pass) in set.passes.iter().enumerate() {
                 if graph.passes.iter().any(|other| other.name == pass.name) {
                     return Err(RenderGraphError::NameTaken { name: pass.name });
@@ -269,9 +272,20 @@ impl Graph {
                 let index = rank(graph.passes.len());
                 let first = graph.uses.len();
                 for used in &pass.uses {
+                    let resource = base.saturating_add(used.resource);
+                    // A current import has no view: a shader never reads nor writes it.
+                    if let Some(entry) = graph.resource(resource)
+                        && entry.origin.current().is_some()
+                        && !used.kind.takes_current()
+                    {
+                        return Err(RenderGraphError::CurrentImportUse {
+                            pass: pass.name,
+                            resource: entry.name,
+                        });
+                    }
                     graph.uses.push(GraphUse {
                         pass: index,
-                        resource: base.saturating_add(used.resource),
+                        resource,
                         kind: used.kind,
                         access: used.kind.access(used.full_write),
                         interval: Interval::of(used.range),
@@ -295,6 +309,7 @@ impl Graph {
                     record,
                     alive: true,
                     blocks: blocks.clone(),
+                    resources: resources.clone(),
                 });
             }
         }

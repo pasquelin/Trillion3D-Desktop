@@ -101,7 +101,7 @@ Les règles communes à tous les rôles sont dans `AGENTS.md` : on ne les répè
 **Relire du code** (écart si…).
 - Le code précède la validation du design.
 - La livraison n'a pas son compte rendu de relecture complète ; des corrections ne sont pas committées sur la branche du lot ; l'auteur a fait lui-même la relecture (DEC-078).
-- Un commit ou une fusion de l'implémenteur sur `develop` ou `main` ; une fusion avant relecture complète, conformité ou contrôles (DEC-079, DEC-089) ; un push par un autre que celui qui conduit, d'autre chose que `develop` (ou de `main` hors fin de chantier), d'une branche de lot, ou en force (DEC-085, DEC-089) ; `docs/specs/A-FAIRE-DANS-L-ORDRE.md` modifié dans un arbre de lot (DEC-062).
+- Un commit ou une fusion de l'implémenteur sur `develop` ou `main` ; une fusion avant relecture complète, conformité ou contrôles (DEC-079, DEC-089) ; un push de `develop` par un autre que celui qui conduit, de `main` hors fin de chantier, d'une branche qui n'est pas celle de son lot, ou en force (DEC-085, DEC-089) ; `docs/specs/A-FAIRE-DANS-L-ORDRE.md` modifié dans un arbre de lot (DEC-062).
 - Types publics, frontières ou dépendances diffèrent du design sans précision écrite dans le texte du design ; des fichiers d'un autre lot sont modifiés.
 - Une crate autre que `t3dd_math` dépend d'une bibliothèque de maths ; un outil du socle est réécrit ailleurs (DEC-072).
 - Référence comptée dans les données de jeu, mutex sur le chemin d'une frame, allocation ou attente bloquante dans un système chaud, générique dans une API publique entre crates ; un système chaud sans test d'allocation.
@@ -140,13 +140,13 @@ Les règles communes à tous les rôles sont dans `AGENTS.md` : on ne les répè
 **Si le design est muet, faux ou incomplet.** Le texte est muet sur un détail : écris la précision dans son texte, sur ta branche ; la conformité la relit. Le texte est faux, ou une promesse ne tient pas : arrête-toi, décris l'écart, rends la main. Une promesse ne se retire pas sans le mainteneur.
 
 **Avant de rendre.**
-- [ ] `tools/check.sh` passe dans ton arbre (cargo-deny : `tools/check.sh --cargo-deny-install`) ;
+- [ ] `tools/check.sh --lot` passe dans ton arbre (cargo-deny : `tools/check.sh --cargo-deny-install`) ;
 - [ ] travail committé sur la branche du lot, seulement ses fichiers ;
 - [ ] chaque système chaud a son test d'allocation ; chaque action a sa commande, le test de parité passe ;
 - [ ] aucun nom de l'app de référence ; aucune valeur en dur (les constantes admises sont nommées et commentées) ;
 - [ ] aucun `unsafe` hors crate-frontière, aucun `#[allow]`, aucun `todo!`, aucun code mort.
 
-**Après la livraison** (DEC-078). Tu ne fais pas la relecture complète. Ses corrections arrivent dans ton arbre, sans commit, avec leur raison. Relis chacune ; retire celle qui casse le design ou le brief, et dis pourquoi. Repasse `tools/check.sh`, committe sur ta branche. La conformité relit ensuite.
+**Après la livraison** (DEC-078). Tu ne fais pas la relecture complète. Ses corrections arrivent dans ton arbre, sans commit, avec leur raison. Relis chacune ; retire celle qui casse le design ou le brief, et dis pourquoi. Repasse `tools/check.sh --lot`, committe sur ta branche. La conformité relit ensuite.
 
 **Rendre.** Branche et commits, fichiers créés ou modifiés, tests et résultat, reste à faire, écarts au design relevés sans application, mise à jour à porter dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`. Tu ne mesures pas la performance.
 
