@@ -9784,7 +9784,7 @@ mod tests {
     use crate::conductor::{NoServices, ParkWaiter, StageState};
     use crate::test_support::NeverDueStage;
     use crate::track::TrackRole;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
     use t3dd_tasks::CoreOccupancy;
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
@@ -10047,17 +10047,18 @@ mod tests {
         Ok(())
     }
 
-    /// A wait that asks the loop to stop in its first sleep, as another thread does while the
-    /// conductor sleeps, and is woken by it; then waits as the wait it wraps.
-    struct StopsInItsSleep {
+    /// A wait that calls `first` in its first sleep, with the deadline that sleep is given, and
+    /// comes back at once, as woken: the time never passes in it. It then waits as the wait it
+    /// wraps.
+    struct WokenInItsFirstSleep<F> {
         inner: Box<dyn ConductorWaiter>,
-        stop: Option<ConductorStop>,
+        first: Option<F>,
     }
 
-    impl ConductorWaiter for StopsInItsSleep {
+    impl<F: FnOnce(Option<Nanos>) + Send> ConductorWaiter for WokenInItsFirstSleep<F> {
         fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-            if let Some(stop) = self.stop.take() {
-                stop.request();
+            if let Some(first) = self.first.take() {
+                first(deadline);
                 return WakeCause::Woken;
             }
             self.inner.wait_until(deadline)
@@ -10088,9 +10089,10 @@ mod tests {
             NonZeroUsize::MIN,
         ));
         let wrapped = core::mem::replace(&mut conductor.waiter, placeholder);
-        conductor.waiter = Box::new(StopsInItsSleep {
+        // Asked in the sleep, as another thread does while the conductor sleeps.
+        conductor.waiter = Box::new(WokenInItsFirstSleep {
             inner: wrapped,
-            stop: Some(stop),
+            first: Some(move |_: Option<Nanos>| stop.request()),
         });
         let mut services = NoServices;
         let _ = conductor.run(&scheduler, &mut services)?;
@@ -10104,6 +10106,58 @@ mod tests {
             status.waits + status.tally.sleeps_skipped,
             "no cycle after the sleep the stop came in: {status:?}"
         );
+        conductor.close(&scheduler, &mut services)?;
+        Ok(())
+    }
+
+    /// A facade that wants its next cycle by an instant.
+    struct WantsACycleAt(Nanos);
+
+    impl ServiceSource for WantsACycleAt {
+        fn pending(&self, _track: TrackId) -> ServiceDemand {
+            ServiceDemand::NONE
+        }
+
+        fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+            ServiceBundle::new(track, demand)
+        }
+
+        fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+        fn at_cycle_end(&mut self, _now: Nanos) -> Option<Nanos> {
+            Some(self.0)
+        }
+    }
+
+    /// The loop gives its wait the very instant asked of it: a loop that adds to it between its
+    /// cycle and its wait, late by its own fault at each due, is seen here, without a bound on the
+    /// time of the machine. How late the wait itself comes back is not looked at.
+    #[test]
+    fn the_wait_is_given_the_very_deadline_of_the_cycle() -> Outcome {
+        let (scheduler, mut conductor) = conductor_alone()?;
+        let stop = conductor.stop_handle();
+        // The deadline given, 0 for none.
+        let given = Arc::new(AtomicU64::new(0));
+        let kept = Arc::clone(&given);
+        conductor.waiter = Box::new(WokenInItsFirstSleep {
+            inner: Box::new(ParkWaiter::new(
+                scheduler.clock(),
+                NanoDuration(0),
+                NonZeroUsize::MIN,
+            )),
+            first: Some(move |deadline: Option<Nanos>| {
+                kept.store(deadline.map_or(0, |due| due.0), Ordering::Relaxed);
+                stop.request();
+            }),
+        });
+        let due = scheduler
+            .clock()
+            .now()
+            .saturating_add(NanoDuration::from_duration(FAR));
+        let mut services = WantsACycleAt(due);
+        let _ = conductor.run(&scheduler, &mut services)?;
+        assert_eq!(conductor.status().waits, 1, "the loop waited once");
+        assert_eq!(given.load(Ordering::Relaxed), due.0, "the deadline given");
         conductor.close(&scheduler, &mut services)?;
         Ok(())
     }

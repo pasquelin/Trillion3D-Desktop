@@ -74,7 +74,7 @@ The event `screen_pass.unavailable` says once each format the pass will not draw
 |------|---------|------------|
 | `screen_pass.not_ready` | the output has no surface yet, or the pipeline is being made | wait to be asked by `follow` |
 | `screen_pass.shader_absent` | the loading ended and no package of shaders holds the pass | prepare the shaders of the project |
-| `screen_pass.pipeline_refused` | the package or the card refused the pipeline, or the card refused the sampler; the cause follows the code | read `screen_pass.status` |
+| `screen_pass.pipeline_refused` | the package or the card refused the pipeline, or the card refused the sampler of a stretched read; the cause follows the code | read `screen_pass.status`; for `gpu.table_full`, raise `gpu.table.sampler_slots` |
 | `screen_pass.format_unserved` | the output has a format the pass does not write | read the formats it writes in `screen_pass.status` |
 | `screen_pass.profile_blocked` | a profile of a high range, closed for now | use the standard range |
 | `screen_pass.color_space_unserved` | the source is not in linear light, or its space is one a project named | give a linear space of the engine |
@@ -83,15 +83,11 @@ The event `screen_pass.unavailable` says once each format the pass will not draw
 
 The pass reads three words, pushes 80 bytes and draws one triangle per image. It allocates nothing,
 takes no lock and waits for nothing. Its pipelines, one per format an output of the standard range
-may take, are made while the game loads and never after. For now the loading also makes the four
-pipelines of the half float target, which no window uses: the build of the shaders cannot leave them
-out of a shipped game yet. Read the time of the pass on the card with `render_graph.timing.read`.
+may take, are made while the game loads and never after: two in a shipped game. A host of development
+also makes the four pipelines of the half float target, which serve tests off screen and which no
+window uses. Read the time of the pass on the card with `render_graph.timing.read`.
 
 ## What it does not do yet
 
 The outputs of a high range (`extended_linear`, `hdr10_pq`, `hlg`) are listed and blocked:
 `screen_pass.status` and `present.path.list` say so.
-
-Under Metal, the layer of the card makes no sampler yet, and a stretched read needs one. The pass
-then draws no window: `plan` refuses, `present` keeps its copy, and `screen_pass.status` says
-`refused`, by `screen_pass.pipeline_refused: gpu.path_blocked`.
