@@ -902,7 +902,7 @@ impl ModuleDefinition for &'static Follower {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         Ok(Box::new(Following {
-            follower: *self,
+            follower: self,
             service: context.opener().service_requester(),
         }))
     }
