@@ -738,7 +738,7 @@ enum BeforeSession {
 }
 
 /// What becomes of `message` before the session of `rmcp`, read with the types of `rmcp` and
-/// its rule (`serve_server_with_ct_inner` of `rmcp` 3.11.0): `initialize` opens the session;
+/// its rule (`serve_server_with_ct_inner` of `rmcp` 3.12.0): `initialize` opens the session;
 /// `ping` and `server/discover` do not; any other request does when its `_meta` holds every
 /// key the revision `2026-07-28` asks and names a revision this server implements.
 fn before_session(message: &[u8]) -> BeforeSession {
@@ -955,7 +955,7 @@ fn output_queue(settings: &McpSettings) -> (mpsc::Sender<Line>, mpsc::Receiver<L
 /// When the input ends, `rmcp` reads that end only once it took every message before it, and
 /// every call it handed over has ended, the cancellation of its job included, as has every
 /// cancellation being dealt with (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.12.2): a long `job.wait` loses no answer to
-/// the drain of `rmcp` (5 s in `rmcp` 3.11.0), a job its client cancelled is cancelled, and no
+/// the drain of `rmcp` (5 s in `rmcp` 3.12.0), a job its client cancelled is cancelled, and no
 /// job is cancelled because the server stops. A message `rmcp` refuses or drops is never
 /// waited for. `rmcp` reads lines of at most `mcp.max_message_bytes` too: the bound of a
 /// message is the same on both servers.
