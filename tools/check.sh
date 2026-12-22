@@ -697,31 +697,35 @@ sealed_for_steps() {
     [ "$seal_state" = passed ]
 }
 
+# Whether the step `$1` finds the package it reads: `sealed-draw` alone cannot run without the test
+# shaders compiled; `skip_reason` then says why none were.
+sealed_package_there() {
+    [ "$1" = sealed-draw ] || return 0
+    case "$seal_skipped" in
+        '') return 0 ;;
+        not_apple) skip_reason="no test shader is compiled off Apple's systems" ;;
+        no_slangc)
+            skip_reason="slangc is missing on this host (install it, or set dev.test_shaders.slangc)" ;;
+        *) skip_reason="no test shader is compiled ($seal_skipped)" ;;
+    esac
+    return 1
+}
+
 # The sealed tests of drawing, ignored by default, under the profile `test` with its debug
 # assertions: for each crate of `sealed_crates`, the count N of its tests under `sealed_tests::`,
 # listed with `--ignored`, then their run, one at a time, under the validation of Metal
 # (`MTL_DEBUG_LAYER=1`), which must say "N passed" and no line `skipped:`. N is never written
 # here: a lot that adds a sealed test does not touch this script.
-# Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple
-# where the seal found no `slangc`, nothing runs, and the step says so and passes: it never claims
-# that the tests ran (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6).
+# Where the seal compiled nothing, off Apple's systems or without `slangc`, the step is said skipped,
+# with its reason (`sealed_package_there`): it never claims that the tests ran (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6).
 sealed_draw() {
     local crate listed count output status
-    if [ "$seal_skipped" = no_slangc ]; then
-        printf '%s %s\n' 'sealed-draw: not run, slangc is missing on this Apple host' \
-            '(install it, or set dev.test_shaders.slangc)'
-        return 0
-    fi
     for crate in $sealed_crates; do
         listed="$(cargo test -p "$crate" --lib -- --ignored --list sealed_tests::)" || return 1
         count="$(printf '%s\n' "$listed" | grep -c ': test$')"
         if [ "$count" -eq 0 ]; then
-            if [ -z "$seal_skipped" ]; then
-                printf 'sealed-draw: %s must have sealed tests, and has none\n' "$crate" >&2
-                return 1
-            fi
-            printf 'sealed-draw: %s has no sealed test yet\n' "$crate"
-            continue
+            printf 'sealed-draw: %s must have sealed tests, and has none\n' "$crate" >&2
+            return 1
         fi
         output="$(env MTL_DEBUG_LAYER=1 cargo test -p "$crate" --lib -- --ignored \
             --test-threads=1 --show-output sealed_tests:: 2>&1)"
@@ -1104,6 +1108,12 @@ for step_name in $requested; do
         printf '== %s: FAILED\n' "$step_name"
         failed="$failed $step_name"
         add_duration "$step_name" FAILED "$SECONDS"
+        continue
+    fi
+    if ! sealed_package_there "$step_name"; then
+        printf '%s: not run, %s\n' "$step_name" "$skip_reason"
+        printf '== %s: skipped\n' "$step_name"
+        add_duration "$step_name" skipped "$SECONDS"
         continue
     fi
     started="$SECONDS"
