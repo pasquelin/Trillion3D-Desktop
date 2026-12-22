@@ -441,7 +441,7 @@ pub struct RoomSettings {
     /// The lots the room holds.
     #[reflect(range(1..=64), unit = "count(lots)")]
     #[setting(default = 4, machine = none, origin = "reasoning: a test",
-              sources = "project", writer = author,
+              sources = "project, platform, user, session", writer = player,
               takes_effect = reload(resource("room"), reason = "the room is reserved again"))]
     pub lots: u32,
     /// The shelves of the room of each track.

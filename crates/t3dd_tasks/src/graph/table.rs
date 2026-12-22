@@ -473,6 +473,20 @@ fn segment_size(segment: usize, initial: u32) -> usize {
     (initial as usize) << segment
 }
 
+/// Keeps in the table of names the names of the nodes of `body` it does not hold yet, off the
+/// frame: an outcome names its node by that number. A name kept already costs one read; a new one
+/// takes the lock of the table and allocates. A name the table refuses is asked again at the next
+/// call.
+pub(crate) fn keep_names(body: &GraphBody) {
+    for (node, node_state) in body.nodes.iter().zip(body.state.iter()) {
+        if node_state.name.load(Ordering::Relaxed) == NO_TEXT
+            && let Ok(name) = t3dd_collections::intern(node.name)
+        {
+            node_state.name.store(name.raw(), Ordering::Relaxed);
+        }
+    }
+}
+
 impl GraphRuntime {
     /// The table of `config`, for `places` places of participant; its first segment made now.
     /// Its values are within the bounds of their declarations, which `Scheduler::start`
@@ -687,15 +701,8 @@ impl GraphRuntime {
             Ok(state) => state,
             Err(error) => return Err((error, body)),
         };
-        // The names of its nodes kept by the table of names, off the frame and before the cell is
-        // taken, which stays held only for the swap: an outcome names its node by that number.
-        for (node, node_state) in body.nodes.iter().zip(body.state.iter()) {
-            if node_state.name.load(Ordering::Relaxed) == NO_TEXT
-                && let Ok(name) = t3dd_collections::intern(node.name)
-            {
-                node_state.name.store(name.raw(), Ordering::Relaxed);
-            }
-        }
+        // Before the cell is taken, which stays held only for the swap.
+        keep_names(&body);
         // A run in flight, or a signal of a milestone still to be played, read with the cell held:
         // it would read the new body.
         if state.run.busy.load(Ordering::Acquire) {

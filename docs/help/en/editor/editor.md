@@ -440,7 +440,8 @@ The window of settings is a client of that host, as a terminal or an agent is: i
 settings by `setting.get_schema` and `setting.list`, and follows what another writer changes by the
 topic `setting.changed`. When another writer moves only the origin of a value (it writes the
 default's value, or clears a level that held it), the topic `setting.origin.changed` tells the
-window: the line then shows the new level and its « modified » mark at once. It never waits for an
+window: the line then shows the new level and its « modified » mark at once. When a profile gives
+the value, the line names the profile, not the level where its selector is chosen. It never waits for an
 answer: a line shows the value the host gives back.
 
 **Where a value is kept.** The head of the window chooses it: « Auto », « Global », « This

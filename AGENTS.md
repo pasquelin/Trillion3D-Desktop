@@ -91,14 +91,15 @@ Moteur, éditeur, outils et jeux : Rust. Aucun script visuel ni C++. Exception :
 
 ```
 tools/check.sh                       # le contrôle complet (avant le push de develop, et avant main)
-tools/check.sh --changed             # le contrôle d'un lot : crates touchées et leurs dépendantes
+tools/check.sh --lot                 # le contrôle d'un lot : essais des crates touchées ; dépendantes compilées
+tools/check.sh --lot --base <commit> # le même, depuis ce commit
 tools/check.sh --help                # les étapes
 tools/check.sh <étape>...            # fmt, clippy, test, conformity, deny…
 tools/check.sh --cargo-deny-install  # installe cargo-deny
 tools/check.sh --cargo-nextest-install  # installe cargo-nextest
 ```
 
-`tools/check.sh` doit passer avant de rendre la main. La CI appelle les mêmes étapes à chaque porte (DEC-089).
+`tools/check.sh --lot` doit passer avant de rendre un lot. Chaque contrôle finit par la durée de chaque étape. La CI appelle les mêmes étapes à chaque porte (DEC-089).
 
 **Contrôle à trois niveaux (mainteneur, 2026-12-21).** Ne refais jamais le même travail deux fois : c'est une priorité.
 
@@ -109,8 +110,8 @@ tools/check.sh --cargo-nextest-install  # installe cargo-nextest
 | avant le push de `develop` | le contrôle complet, une fois pour tous les lots prêts, réunis sur une branche | l'agent qui conduit |
 
 - Le contrôle complet tourne seul : aucun agent ne compile pendant ce temps. Il passe aussi avant `main`.
+- `--lot` dit « full check needed before develop » si le lot touche un fichier commun (`Cargo.toml`, `Cargo.lock`, `tools/`…).
 - Un échec : corrige le lot en cause ou retire-le de la branche, puis relance seulement ce que la correction touche. Rien de rouge n'entre dans `develop`.
-- Tant que `--lot` n'existe pas dans l'outil, lance les essais des crates touchées et `clippy`.
 - Outils retenus, chacun gardé seulement si sa mesure montre un gain : `cargo-nextest`, moins d'informations de débogage dans les essais, étapes regroupées par profil pour compiler une fois, cache `sccache` entre arbres.
 
 ## Livraison

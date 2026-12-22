@@ -1,7 +1,7 @@
 //! The sealed test shaders, read through the layer for the cases that draw and for the tests of a
 //! realization (spec `331-carte-graphique-metal-dessin-et-calcul` points 2 and 16;
 //! `057-workspace-decision-049-validation.md` points 5 and 6): the package the tooling seals from
-//! the three sources of the boundary of Metal, its table verified for real by the device, under the
+//! the sources of the boundary of Metal, its table verified for real by the device, under the
 //! key of the build. Written once here: the suite and the tests of each realization describe their
 //! pipelines through it, never by a copy of their own.
 //!
@@ -38,13 +38,22 @@ const DEPTH_PAIR_FILE: &str = "depth_pair.metallib";
 const KERNELS_FILE: &str = "write_args.metallib";
 /// Fixed (format): the file of the artifact of the kernel that reads a texture.
 const READ_TEXELS_FILE: &str = "read_texels.metallib";
+/// Fixed (format): the file of the artifact of the kernel that reads the upload ring.
+const READ_SPAN_FILE: &str = "read_span.metallib";
+/// Fixed (format): the file of the artifact of the triangle that writes an integer.
+const WRITE_ID_FILE: &str = "write_id.metallib";
 /// Fixed (format): the functions of the triangle, of vertices and of fragments.
 const TRIANGLE_ENTRIES: [&str; 2] = ["triangle_vertex", "triangle_fragment"];
 /// Fixed (format): the functions of the pair of triangles.
 const DEPTH_PAIR_ENTRIES: [&str; 2] = ["depth_pair_vertex", "depth_pair_fragment"];
+/// Fixed (format): the functions of the triangle that writes an integer.
+const WRITE_ID_ENTRIES: [&str; 2] = ["write_id_vertex", "write_id_fragment"];
 /// Fixed (format): the bytes of the block of pushed data the triangle reads, one colour of four
 /// floats.
 pub const TRIANGLE_PUSH_BYTES: u32 = 16;
+/// Fixed (format): the bytes of the block of pushed data of the triangle that writes an integer: the
+/// integer, padded as a block of constants is.
+pub const WRITE_ID_PUSH_BYTES: u32 = 16;
 /// Fixed (format): the bytes of the block of pushed data of the kernels: four words and the case
 /// of the buffer they write, padded as a block of constants is.
 pub const KERNEL_PUSH_BYTES: u32 = 32;
@@ -64,6 +73,10 @@ pub enum SealedKernel {
     /// case its second pushed word names, and writes its first channel, scaled to 0..255, at the
     /// index of the group, rows as wide as its first pushed word.
     ReadTexels,
+    /// Copies a word for each group it runs: read at its first pushed word, in bytes, and the index
+    /// of the group, in the region of the upload ring whose case its second pushed word names;
+    /// written at its third pushed word, in words, and that index.
+    ReadSpan,
 }
 
 impl SealedKernel {
@@ -73,6 +86,7 @@ impl SealedKernel {
             Self::WriteArgs => "write_args",
             Self::MarkGroups => "mark_groups",
             Self::ReadTexels => "read_texels",
+            Self::ReadSpan => "read_span",
         }
     }
 }
@@ -91,16 +105,18 @@ pub enum SealedRead {
     /// in its table.
     OtherKey,
     /// The package, verified by the device.
-    Read(SealedShaders),
+    Read(Box<SealedShaders>),
 }
 
-/// The package of the sealed test shaders, verified by a device, and its four artifacts.
+/// The package of the sealed test shaders, verified by a device, and its artifacts.
 pub struct SealedShaders {
     package: VerifiedPackage,
     triangle: (Vec<u8>, u32),
     depth_pair: (Vec<u8>, u32),
     kernels: (Vec<u8>, u32),
     read_texels: (Vec<u8>, u32),
+    read_span: (Vec<u8>, u32),
+    write_id: (Vec<u8>, u32),
     names: Names,
 }
 
@@ -113,6 +129,9 @@ struct Names {
     write_args: NameId,
     mark_groups: NameId,
     read_texels: NameId,
+    read_span: NameId,
+    /// Of vertices, then of fragments.
+    write_id: (NameId, NameId),
 }
 
 impl SealedShaders {
@@ -126,15 +145,18 @@ impl SealedShaders {
         let read = |name: &'static str| std::fs::read(folder.join(name)).map_err(|_| name);
         let files = (|| {
             Ok::<_, &'static str>((
-                read(TABLE_FILE)?,
-                read(SIGNATURE_FILE)?,
-                read(TRIANGLE_FILE)?,
-                read(DEPTH_PAIR_FILE)?,
-                read(KERNELS_FILE)?,
-                read(READ_TEXELS_FILE)?,
+                [read(TABLE_FILE)?, read(SIGNATURE_FILE)?],
+                [
+                    read(TRIANGLE_FILE)?,
+                    read(DEPTH_PAIR_FILE)?,
+                    read(KERNELS_FILE)?,
+                    read(READ_TEXELS_FILE)?,
+                    read(READ_SPAN_FILE)?,
+                    read(WRITE_ID_FILE)?,
+                ],
             ))
         })();
-        let (table, signature, triangle, depth_pair, kernels, read_texels) = match files {
+        let ([table, signature], artifacts) = match files {
             Ok(files) => files,
             Err(what) => return SealedRead::Unreadable { what },
         };
@@ -151,18 +173,28 @@ impl SealedShaders {
         let Ok(package) = device.verify_package(&table, &signature) else {
             return SealedRead::OtherKey;
         };
-        let ranks = ranks_of(&table, [&triangle, &depth_pair, &kernels, &read_texels]);
-        let Some([triangle_at, pair_at, kernels_at, texels_at]) = ranks else {
+        let Some(ranks) = ranks_of(&table, artifacts.each_ref().map(Vec::as_slice)) else {
             return SealedRead::OtherKey;
         };
-        SealedRead::Read(Self {
+        let mut ranks = ranks.into_iter();
+        let [
+            triangle,
+            depth_pair,
+            kernels,
+            read_texels,
+            read_span,
+            write_id,
+        ] = artifacts.map(|bytes| (bytes, ranks.next().unwrap_or_default()));
+        SealedRead::Read(Box::new(Self {
             package,
-            triangle: (triangle, triangle_at),
-            depth_pair: (depth_pair, pair_at),
-            kernels: (kernels, kernels_at),
-            read_texels: (read_texels, texels_at),
+            triangle,
+            depth_pair,
+            kernels,
+            read_texels,
+            read_span,
+            write_id,
             names,
-        })
+        }))
     }
 
     /// The render pipeline of the triangle, which covers its whole target of `color` in the colour
@@ -201,6 +233,19 @@ impl SealedShaders {
         )
     }
 
+    /// The render pipeline of the triangle that writes the integer its pushed data gives
+    /// ([`WRITE_ID_PUSH_BYTES`]) over its whole target, of `r32_uint`; named `name`, counted in
+    /// `account`.
+    pub fn write_id(&self, name: NameId, account: MemoryAccount) -> PipelineDesc<'_> {
+        let (vertex, fragment) = self.names.write_id;
+        self.render(
+            (&self.write_id, vertex, fragment),
+            (TextureFormat::R32Uint, None),
+            None,
+            (WRITE_ID_PUSH_BYTES, name, account),
+        )
+    }
+
     /// The compute pipeline of `kernel`, one thread a group, its block of pushed data of
     /// [`KERNEL_PUSH_BYTES`].
     pub fn kernel(
@@ -213,6 +258,7 @@ impl SealedShaders {
             SealedKernel::WriteArgs => (&self.kernels, self.names.write_args),
             SealedKernel::MarkGroups => (&self.kernels, self.names.mark_groups),
             SealedKernel::ReadTexels => (&self.read_texels, self.names.read_texels),
+            SealedKernel::ReadSpan => (&self.read_span, self.names.read_span),
         };
         Self::desc(
             PipelineKind::Compute {
@@ -308,12 +354,15 @@ impl Names {
         let name = |text| intern(text).ok();
         let [triangle_vertex, triangle_fragment] = TRIANGLE_ENTRIES;
         let [pair_vertex, pair_fragment] = DEPTH_PAIR_ENTRIES;
+        let [id_vertex, id_fragment] = WRITE_ID_ENTRIES;
         Some(Self {
             triangle: (name(triangle_vertex)?, name(triangle_fragment)?),
             depth_pair: (name(pair_vertex)?, name(pair_fragment)?),
             write_args: name(SealedKernel::WriteArgs.function())?,
             mark_groups: name(SealedKernel::MarkGroups.function())?,
             read_texels: name(SealedKernel::ReadTexels.function())?,
+            read_span: name(SealedKernel::ReadSpan.function())?,
+            write_id: (name(id_vertex)?, name(id_fragment)?),
         })
     }
 }

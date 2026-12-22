@@ -26,6 +26,8 @@ fn a_device_with_small_groups_is_refused() {
         resource_slots: 0,
         sampler_slots: 0,
         max_buffer_bytes: 0,
+        buffer_view_bytes: 0,
+        buffer_view_align_bytes: 1,
         max_texture_2d_side: 0,
         max_group_threads: most,
         descriptor_bytes: 0,

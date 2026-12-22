@@ -30,19 +30,20 @@ use super::tests::{
     Start, commands, host_of, new_world, present, realization, scheduler, serve_point,
 };
 use super::*;
-use crate::BufferId;
 use crate::backend::GpuBackend;
 use crate::commands::status::{GpuState, module_device};
 use crate::encode::tests::{blocks_of, buffer, fill_word, kept_copy_word, words};
 use crate::encode::{ImageTape, NativeEncodeTask};
 use crate::image_gate::{
-    DeviceId, ImageAccess, ImageTapesOutcome, ImageTapesSlot, LendTapesTask, TakeBackTapesTask,
+    DeviceId, ImageAccess, ImageTapesOutcome, ImageTapesReport, ImageTapesSlot, LendTapesTask,
+    TakeBackTapesTask,
 };
 use crate::queue::QueueRole;
 use crate::retire::tests::{DEVICE_ENDED, EndLog, SYSTEM_ENDED, device, ends_noted_in};
 use crate::settings::watch::IMAGE_EXIT_WARN_MS_HIGHEST;
 use crate::submit::SubmitTask;
 use crate::tape::kept::KeptTape;
+use crate::{BufferId, DeviceObject};
 
 /// Fixed (structure): the name of the module of the nodes of the images: the module `gpu`.
 const MODULE: ModuleName = MODULE_NAME;
@@ -817,6 +818,40 @@ fn image_nodes_lend_encode_submit_take_back_in_order() -> Outcome {
 
 /// Fixed (test): the images run before the count, so that what is made once is made.
 const WARM_IMAGES: u32 = 8;
+/// The report of an output says whether its image was given whole to the card: not when a command
+/// names a buffer destroyed after its recording, though the image goes to its end; again once an
+/// image names live objects alone. Fault seen failing: the image with a command skipped said
+/// whole; the word kept from one image to the next.
+#[test]
+fn an_image_with_a_command_on_an_object_gone_is_not_whole() -> Outcome {
+    let mut images = Images::new(1)?;
+    let device = Arc::new(device(&DeviceOptions::default()));
+    device.start_watch_on(&images.scheduler)?;
+    let access = device.image_access()?;
+    let report = ImageTapesReport::default();
+    let slot = ImageTapesSlot::reporting(&access, 0, &report)?;
+    let (gone, kept) = (buffer(&device, 1), buffer(&device, 1));
+    let given = given_fill(&device, gone, 5);
+    device.destroy(DeviceObject::Buffer(gone))?;
+    let image = images.graph(image_nodes(first_recorder(&slot, &given), &access, &slot))?;
+    assert_eq!(images.run(image)?, RunOutcome::Done);
+    assert_eq!(
+        (report.last(), report.ran_whole()),
+        (ImageTapesOutcome::TakenBack, false)
+    );
+    given
+        .locked()
+        .push(ImageTape::Recorded(fill_word(&device, kept, 7)));
+    assert_eq!(images.run(image)?, RunOutcome::Done);
+    assert_eq!(
+        (report.last(), report.ran_whole()),
+        (ImageTapesOutcome::TakenBack, true)
+    );
+    assert_eq!(words(&device, kept), [7]);
+    images.scheduler.stop();
+    Ok(())
+}
+
 /// Fixed (test): the images counted.
 const COUNTED_IMAGES: u32 = 16;
 

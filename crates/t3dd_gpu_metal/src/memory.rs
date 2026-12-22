@@ -204,7 +204,7 @@ impl MetalDevice {
                 sizes.max_textures,
                 GpuHandleSettings::MAX_TEXTURES_NAME,
             ),
-            CreateRequest::View { .. } => (
+            CreateRequest::View { .. } | CreateRequest::UploadView { .. } => (
                 "views",
                 sizes.resource_slots,
                 GpuTableSettings::RESOURCE_SLOTS_NAME,
@@ -362,6 +362,32 @@ impl MetalDevice {
                         case: case.0,
                         writable: desc.writable,
                     })
+                    .map_err(refused)?;
+                Ok(Native::View { slot })
+            }
+            CreateRequest::UploadView {
+                ring,
+                offset,
+                bytes,
+                case,
+            } => {
+                let held = self.objects().live(ring, "the ring of a view")?;
+                let Some(Native::Ring { ring, .. }) = held.as_deref() else {
+                    return Err(GpuError::UsageMismatch {
+                        what: "a view of a region of a buffer that is not an upload ring",
+                    });
+                };
+                // The memory of the ring is the processor's: a view of it is read alone.
+                let slot = self
+                    .bridge()
+                    .create_view_of_part(
+                        &bridge::ViewDesc {
+                            resource: ring.ring.slot(),
+                            case: case.0,
+                            writable: false,
+                        },
+                        bridge::ViewPart { offset, bytes },
+                    )
                     .map_err(refused)?;
                 Ok(Native::View { slot })
             }

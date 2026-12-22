@@ -9,12 +9,12 @@ pub use set::{
     ConductorEntry, ConsumerListArgs, FrameStatus, HistoryFingerprintEntry, HistoryImageEntry,
     HistoryPage, HistoryQuotaEntry, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs,
     IdleCheckResult, IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED,
-    OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, PHASE_MASTER_FALLBACK,
-    PauseResult, RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED, STATE_PUBLISHED, SYSTEM_DISABLED,
-    SYSTEM_ENABLED, SourceEntry, StatusArgs, StepArgs, StepResult, TRACK_PAUSED,
-    TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT, TRACK_STEPPED, TRACK_TICKED,
-    TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
-    WaitArgs, WaitResult,
+    OUTPUT_ADDED, OUTPUT_GRAPH_REPLACED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
+    PHASE_MASTER_FALLBACK, PauseResult, RELOAD_OVERRAN, RequestImageArgs, RequestImageResult,
+    ResumeResult, SET, STAGE_FAILED, STATE_PUBLISHED, SYSTEM_DISABLED, SYSTEM_ENABLED, SourceEntry,
+    StatusArgs, StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
+    TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList,
+    TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
 };
 
 pub use set::markers;
@@ -79,7 +79,12 @@ mod set {
 
     /// The board the host published, or why there is none.
     fn reader_of(ctx: &ObserveCtx<'_>) -> Result<StatusReader, CommandError> {
-        published::<StatusReader>(ctx.registry())
+        reader_in(ctx.registry())
+    }
+
+    /// As `reader_of`, in the registry of any call.
+    fn reader_in(registry: &t3dd_command::Registry) -> Result<StatusReader, CommandError> {
+        published::<StatusReader>(registry)
             .cloned()
             .ok_or_else(|| {
                 CommandError::new(
@@ -841,6 +846,102 @@ mod set {
         })
     }
 
+    /// The arguments of `frame.output.request_image`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.output_request_image_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct RequestImageArgs {
+        /// Only this output stage, by its name or its number (the stage of that exact name first,
+        /// else the stage of that number); every stage when absent.
+        #[reflect(length(1..=TRACK_ARG_MAX_BYTES))]
+        pub output: Option<String>,
+    }
+
+    /// What `frame.output.request_image` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.output_request_image_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct RequestImageResult {
+        /// The output stages asked, by their numbers, in their order.
+        pub outputs: Vec<u32>,
+    }
+
+    /// The board of the outputs of `registry`, and the stage `args` names; none for every stage.
+    fn image_asked<'r>(
+        args: &RequestImageArgs,
+        registry: &'r t3dd_command::Registry,
+    ) -> Result<(&'r OutputBoard, Option<OutputId>), CommandError> {
+        let board = output_board_of(registry)?;
+        let Some(text) = args.output.as_deref() else {
+            return Ok((board, None));
+        };
+        let reader = reader_in(registry)?;
+        conductor_of(&reader)?;
+        let raw = named_output(&reader, text)?;
+        // The state is the one of the last cycle: the stage may have left since.
+        let output = OutputId(raw);
+        if board.holds_stage(output) {
+            Ok((board, Some(output)))
+        } else {
+            Err(no_output(u32::from(raw)))
+        }
+    }
+
+    /// Ask for one image of an output stage, or of every stage.
+    ///
+    /// The route a window shown again takes: the next cycle of the loop has the stage draw one
+    /// image from the last state published, however many requests come before it. No step is
+    /// played for it, a sleeping track stays asleep, and a loop at rest is woken once.
+    #[command(
+        name = "frame.output.request_image",
+        effect = control,
+        phase = immediate,
+        scope = global,
+        errors(UNKNOWN_OUTPUT),
+        example(args = "{\"output\":\"main\"}"),
+    )]
+    fn frame_output_request_image(
+        args: &RequestImageArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<RequestImageResult, CommandError> {
+        let (board, output) = image_asked(args, ctx.registry())?;
+        let requests = board.image_requests();
+        let outputs = match output {
+            Some(output) => {
+                requests.request(output);
+                vec![u32::from(output.to_raw())]
+            }
+            None => {
+                requests.request_all();
+                board
+                    .list(None)
+                    .iter()
+                    .map(|stage| u32::from(stage.output))
+                    .collect()
+            }
+        };
+        Ok(RequestImageResult { outputs })
+    }
+
+    /// What `frame.output.request_image` would ask.
+    #[plan]
+    fn frame_output_request_image_plan(
+        args: &RequestImageArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let (_, output) = image_asked(args, ctx.registry())?;
+        Ok(Plan {
+            summary: match output {
+                Some(output) => format!(
+                    "one image of the output stage {} would be asked for",
+                    output.to_raw()
+                ),
+                None => "one image of every output stage would be asked for".to_owned(),
+            },
+            ..Plan::default()
+        })
+    }
+
     /// The arguments of `frame.consumer.list`.
     #[t3dd_command::command_args]
     #[reflect(name = "frame.consumer_list_args", default)]
@@ -940,6 +1041,15 @@ mod set {
     /// `conductor_closed`.
     #[event_topic(name = "frame.output_removed")]
     pub type OutputRemoved;
+
+    /// The graph of the image of an output stage was replaced by its module, between two images.
+    ///
+    /// Its place, the generation of its place, how many times its graph was replaced, this one
+    /// included, and the first image the new graph draws.
+    ///
+    /// Its words: `{output, generation, replaced, image}`.
+    #[event_topic(name = "frame.output_graph_replaced")]
+    pub type OutputGraphReplaced;
 
     /// A consumer of the slots of an output stage was inscribed by its module.
     ///
@@ -1654,15 +1764,17 @@ mod set {
     /// track alone. Per track: its role and group, whether it plays and since which step, its next step and
     /// simulated time, rate, step mode, clock mode and speed, the limits of its catching up in
     /// effect, the time it dropped, the steps it played and slept, the slots of its ring asked
-    /// and in effect, its lots, and when its next step is due. Per stage: the generation of its
-    /// place, whether it leaves, its group of images, its images, the steps it skipped, the load
-    /// of its last image, and, for a stage that may skip, whether it counts as hidden and its run
-    /// of publications on each track with the complete publications it opened on. The
+    /// and in effect, its lots, the rows it published sheared, and when its next step is due. Per stage: the generation of its
+    /// place, whether it leaves, its group of images, the times its graph was replaced and whether
+    /// a new one waits, its images, the steps it skipped, the load of its last image, and, for a
+    /// stage that may skip, whether it counts as hidden and its run of publications on each track
+    /// with the complete publications it opened on. The
     /// conductor: its cycles and wakes, the lots it had refused or failed, what held back its
     /// service, the main track, the phase master and whether its name fell back, the precision of
     /// its wait, the external source, the swaps of the game code, the stages added and removed,
-    /// the requests of stages refused, cancelled and in flight with their bound, and the waits of
-    /// a stage for its group. Read as the last cycle of the conductor left it.
+    /// the requests of stages, and of the graphs that replace theirs, refused, cancelled and in
+    /// flight with their bound, the exchanges of graphs put off, and the waits of a stage for its
+    /// group. Read as the last cycle of the conductor left it.
     #[command(
         name = "frame.status",
         effect = observe,
@@ -2120,14 +2232,20 @@ mod set {
         conductor: &ConductorRecord,
         text: Option<&str>,
     ) -> Result<u16, CommandError> {
-        let Some(text) = text else {
-            return conductor.phase_master.ok_or_else(|| {
+        match text {
+            Some(text) => named_output(reader, text),
+            None => conductor.phase_master.ok_or_else(|| {
                 CommandError::new(
                     UNKNOWN_OUTPUT,
                     t3dd_base::message!("the frame loop has no output stage: name one"; hint_command = FrameStatusCommand::NAME),
                 )
-            });
-        };
+            }),
+        }
+    }
+
+    /// The stage held that `text` names: the stage of that exact name first, else the stage of
+    /// that number.
+    fn named_output(reader: &StatusReader, text: &str) -> Result<u16, CommandError> {
         let name = t3dd_collections::find_name(text).map(t3dd_collections::NameId::raw);
         let mut found = None;
         reader.outputs(|record| {
@@ -2630,13 +2748,14 @@ mod set {
 #[cfg(test)]
 mod declared_names {
     /// The names of the set, in their order.
-    const NAMES: [&str; 17] = [
+    const NAMES: [&str; 18] = [
         "frame.channel.list",
         "frame.consumer.list",
         "frame.history.read",
         "frame.idle.check",
         "frame.output.activity.clear",
         "frame.output.activity.list",
+        "frame.output.request_image",
         "frame.pause",
         "frame.resume",
         "frame.status",

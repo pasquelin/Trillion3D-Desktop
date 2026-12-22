@@ -917,6 +917,7 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
                     gpu_ns: None,
                     settings_applied: 0,
                     failed: false,
+                    consumer_fault: false,
                 },
                 &copies,
             );

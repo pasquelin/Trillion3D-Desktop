@@ -82,6 +82,7 @@ pub const VERBS: &[&str] = &[
     "merge",
     "move",
     "copy",
+    "request",
 ];
 
 /// The domains of the foundation: owned by the crates of the foundation, never by a module.
