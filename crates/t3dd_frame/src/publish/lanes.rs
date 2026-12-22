@@ -1993,18 +1993,19 @@ impl SlotPublication {
         self.through
     }
 
-    /// The real anchor of the lot under way, when the conductor gave it at its launch: each
-    /// step closed keeps it in the slot's index.
+    /// The real anchor of the lot under way, when the conductor gave one at its launch: each
+    /// step closed keeps it in the slot's index. None when its steps do not follow the real time.
     pub fn real_anchor(&self) -> Option<RealAnchor> {
         self.real
     }
 
-    /// Sets the real anchor of the lot under way: at the launch of each lot of steps. A lot
+    /// Sets the real anchor of the lot under way, none when its steps do not follow the real time
+    /// (`TrackClock::real_pace`): at the launch of each lot of steps. A lot
     /// that adds its steps to a slot already published gives its own; the steps closed before
     /// keep theirs.
     #[inline]
-    pub fn set_real_anchor(&mut self, real: RealAnchor) {
-        self.real = Some(real);
+    pub fn set_real_anchor(&mut self, real: Option<RealAnchor>) {
+        self.real = real;
     }
 
     /// The lanes of the typed channels.

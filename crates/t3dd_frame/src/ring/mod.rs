@@ -63,7 +63,8 @@ pub const MIN_RING_SLOTS: u16 = 2;
 pub struct SlotStep {
     /// The step and its instants.
     pub clock: SimClock,
-    /// The real anchor of its lot, when the conductor gave one.
+    /// The real anchor of its lot, when the conductor gave one: none for a step that does not
+    /// follow the real time.
     pub real: Option<RealAnchor>,
     /// Where its segments end in the two families of lanes.
     pub ends: SegmentEnds,
@@ -495,10 +496,11 @@ impl FrameSlot {
     }
 
     /// The same slot, its steps to come due under `real`, the real anchor of the lot of steps
-    /// that takes it: given by the conductor at the launch of each lot.
+    /// that takes it, none when they do not follow the real time: given by the conductor at the
+    /// launch of each lot.
     #[inline]
     #[must_use]
-    pub fn anchored(mut self, real: RealAnchor) -> Self {
+    pub fn anchored(mut self, real: Option<RealAnchor>) -> Self {
         self.publication.set_real_anchor(real);
         self
     }
