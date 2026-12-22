@@ -6,13 +6,11 @@ use core::num::NonZeroU32;
 #[cfg(unix)]
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-#[cfg(unix)]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-#[cfg(unix)]
 use t3dd_base::sync::MutexThroughPoison;
+use t3dd_command::ServiceWaker;
 
 use super::roles::{SEVEN, TRIAL_VARIABLE};
 use super::{
@@ -317,6 +315,65 @@ fn dropping_tool_runs_leaves_no_process() -> Outcome {
     );
     wait_until("the grandchild ended", || !holds(&lock("grandchild")))?;
     Ok(())
+}
+
+/// A wake that holds the last handle of the launches it wakes for: it takes a handle, says so,
+/// waits until the test has let go of its own, then lets go of the last, and says whether that
+/// destruction went to its end.
+struct LastHandle {
+    /// The launches, once they are made.
+    runs: Arc<OnceLock<Weak<ToolRuns>>>,
+    /// Told once the wake holds its handle.
+    held: mpsc::Sender<()>,
+    /// Told once the test let go of its own.
+    alone: Mutex<mpsc::Receiver<()>>,
+    /// Told whether the destruction returned without a panic.
+    closed: mpsc::Sender<bool>,
+}
+
+impl ServiceWaker for LastHandle {
+    fn wake(&self) {
+        let Some(runs) = self.runs.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        // A test that gave up listens no more.
+        let _told = self.held.send(());
+        let _alone = self.alone.locked().recv_timeout(TEST_WAIT_LIMIT);
+        let dropped = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| drop(runs)));
+        let _told = self.closed.send(dropped.is_ok());
+    }
+}
+
+/// The last handle let go by a wake, on the thread of every end itself: the destruction returns,
+/// and the launches in flight are stopped all the same.
+#[test]
+fn a_wake_may_let_go_of_the_last_handle() -> Outcome {
+    let trial = TrialRuns::of(CAPACITY)?;
+    let made = Arc::new(OnceLock::new());
+    let (held, is_held) = mpsc::channel();
+    let (let_go, alone) = mpsc::channel();
+    let (closed, is_closed) = mpsc::channel();
+    let runs = Arc::new(ToolRuns::new(
+        CAPACITY,
+        Box::new(LastHandle {
+            runs: Arc::clone(&made),
+            held,
+            alone: Mutex::new(alone),
+            closed,
+        }),
+    ));
+    let _first = made.set(Arc::downgrade(&runs));
+    runs.start(trial.launch("hold", "child"))?;
+    trial.dir.ready("child")?;
+    runs.start(trial.launch("exit7", "seven"))?;
+    is_held.recv_timeout(TEST_WAIT_LIMIT)?;
+    drop(runs);
+    let_go.send(())?;
+    assert!(
+        is_closed.recv_timeout(TEST_WAIT_LIMIT)?,
+        "the destruction on the thread of every end panicked"
+    );
+    trial.dir.ended("child")
 }
 
 #[test]

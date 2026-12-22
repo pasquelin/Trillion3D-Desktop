@@ -29,6 +29,7 @@ use std::fs::File;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 
 use t3dd_base::RawHandle;
 use t3dd_base::sync::MutexThroughPoison;
@@ -215,7 +216,8 @@ impl std::error::Error for ToolRunRefused {}
 
 /// The one-shot launches of a program: each returns at once, its end handed by `take_ended`.
 /// Its destruction stops the whole tree of each launch alive, reaps it, takes back what it put
-/// on `SIGCHLD` and joins its threads.
+/// on `SIGCHLD` and joins its threads. Let go by a wake, on the thread that wakes, it returns first
+/// and that thread does the same, then ends.
 pub struct ToolRuns {
     /// What the callers and the threads share.
     pub(crate) shared: Arc<Shared>,
@@ -479,6 +481,18 @@ impl Drop for ToolRuns {
     fn drop(&mut self) {
         self.shared.table.locked().closing = true;
         self.backend.close(&self.shared);
+    }
+}
+
+/// Waits for the end of `thread`, the one of every end, told to end just before; not when it is
+/// the thread that asks. A wake may hold the last handle of a `ToolRuns`: its destruction then
+/// runs on that thread, which cannot wait for itself. It stops and reaps the launches in flight
+/// once the wake returns, then ends by itself.
+fn join_unless_own(thread: JoinHandle<()>) {
+    if thread.thread().id() != thread::current().id() {
+        // A thread that fell has stopped nothing: the trees are stopped by the destruction of the
+        // table, with the last handle of what it shares.
+        let _joined = thread.join();
     }
 }
 

@@ -359,15 +359,13 @@ impl Backend {
         }
     }
 
-    /// Joins the thread of every end, which stops and reaps every tree, takes back what it put on
+    /// Joins the thread of every end (`join_unless_own`), which stops and reaps every tree, takes back what it put on
     /// `SIGCHLD`, and joins the threads of a launch.
     pub(crate) fn close(&self, _shared: &Shared) {
         let born = self.born.locked().take();
         if let Some(born) = born {
             born.signals.nudge();
-            // A thread that fell has stopped nothing: the trees are stopped by the destruction of
-            // the table, with the last handle of what it shares.
-            let _joined = born.thread.join();
+            super::join_unless_own(born.thread);
         }
     }
 }
