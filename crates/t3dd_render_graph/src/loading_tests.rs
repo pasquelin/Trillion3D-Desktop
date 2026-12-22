@@ -11,11 +11,12 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{handle_at, name_key};
 use t3dd_gpu::{
-    DeviceId, LoadAction, PipelineId, ShapePipelines, ShapeReleased, StoreAction, TextureFormat,
+    DeviceId, LoadAction, OWNER_NUMBER_BITS, OwnerHead, PipelineId, ShapePipelines, ShapeReleased,
+    StoreAction, TextureFormat,
 };
 use t3dd_module::{DepotFull, LoadingPhase};
 
-use super::{GraphLoading, LoadingSide, OWNER_BITS, OWNER_PREFIX_RENDER_GRAPH};
+use super::{GraphLoading, LoadingSide};
 use crate::compile_work::CompileEnd;
 use crate::compile_work::fake::{FakePoster, serve_through};
 use crate::declare::{PassSet, ReadStage};
@@ -219,7 +220,7 @@ fn pipeline(index: u32) -> PipelineId {
 
 /// `compiled_shape_is_posted_with_its_pipelines` (R2.3 (a)): a form that comes
 /// into place is posted with the list of the pipelines its passes declare, on its device, under an
-/// owner whose eight bits of head are the prefix of the module. Fault seen failing: nothing posted
+/// owner whose eight bits of head are the head of the module. Fault seen failing: nothing posted
 /// at the end of the compilation.
 #[test]
 fn compiled_shape_is_posted_with_its_pipelines() {
@@ -231,7 +232,10 @@ fn compiled_shape_is_posted_with_its_pipelines() {
         panic!("one shape posted: {posted:?}");
     };
     assert_eq!(pipelines, &[pipeline(3), pipeline(5)]);
-    assert_eq!(owner >> OWNER_BITS, OWNER_PREFIX_RENDER_GRAPH);
+    assert_eq!(
+        owner >> OWNER_NUMBER_BITS,
+        OwnerHead::RenderGraph.key(0) >> OWNER_NUMBER_BITS
+    );
 }
 
 /// `dropped_variant_is_posted_released` (R2.3 (b); spec 334, point 5): a form replaced — no variant is

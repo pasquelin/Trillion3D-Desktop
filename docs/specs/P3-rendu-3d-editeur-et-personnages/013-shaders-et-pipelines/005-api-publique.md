@@ -25,7 +25,8 @@ pub fn write_seal_table(/* entries */) -> Result<(Vec<u8>, SealWritten), /* the 
 pub struct ShaderSystem { /* packages, recipes, per device: variant tables, load gates, known-miss set, owner counts, stats */ }
 define_handle! { pub struct RecipeId; }
 define_handle! { pub struct PackageId; }
-pub struct OwnerKey(pub u64);                     // who holds pipelines: a compiled shape, an asset, an output
+pub struct OwnerKey(/* u64 */);                   // who holds pipelines: a compiled shape, an asset, an output
+impl OwnerKey { pub const fn new(head: t3dd_gpu::OwnerHead, number: u64) -> OwnerKey; }   // the head of the module: one line per module in OwnerHead, a duplicate does not compile
 pub struct AxisValues(pub u64);                   // a recipe's axis values packed by declared bit ranges
 pub enum AxisKind { Program, Constant, Branch }
 pub enum Need { ForLoad, Ahead, Reconfigure, OnDemand }

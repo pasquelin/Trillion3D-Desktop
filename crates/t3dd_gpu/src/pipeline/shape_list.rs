@@ -14,13 +14,35 @@ use crate::model::handles::PipelineId;
 /// render graph posts in it, `shader` takes from it (core decision 090, row 3 (d)).
 pub const SHAPE_PIPELINES_DEPOT: &str = "render.shape_pipelines";
 
+/// Fixed (format): the bits of the number of an owner, under its head.
+pub const OWNER_NUMBER_BITS: u32 = 56;
+
+/// The module an owner of pipelines comes from: the eight bits of head of its key, so that the
+/// owners of two modules (shapes, assets, outputs) never meet in `shader`. The one table of the
+/// heads: a module that owns pipelines adds its line here, and the compiler refuses two lines of
+/// the same value.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum OwnerHead {
+    /// The render graph: a compiled shape of one of its outputs.
+    RenderGraph = 0x01,
+}
+
+impl OwnerHead {
+    /// The key of the owner the module numbers `number`, on `OWNER_NUMBER_BITS` bits: the bits
+    /// above are dropped, never written over the head.
+    pub const fn key(self, number: u64) -> u64 {
+        ((self as u64) << OWNER_NUMBER_BITS) | (number & ((1 << OWNER_NUMBER_BITS) - 1))
+    }
+}
+
 /// A compiled shape that came into place: the pipelines its passes declare, on its device, under
 /// the key of its owner, unique for the life of the module that posts it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ShapePipelines {
     /// The device of the shape.
     pub device: DeviceId,
-    /// The owner of the shape: the eight bits of its head name the module that posts it.
+    /// The owner of the shape (`OwnerHead::key`): its head names the module that posts it.
     pub owner: u64,
     /// The pipelines the shape declares, in the order of its passes.
     pub pipelines: Box<[PipelineId]>,

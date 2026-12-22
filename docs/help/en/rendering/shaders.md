@@ -165,3 +165,7 @@ published `table` and `variant_table` of a device), `VariantTable` (`get`, `fill
 (`RecipeId`, `PackageId`, `OwnerKey`, `AxisValues`, `AxisKind`, `Need`, `PipelineQuality`,
 `Resolved`), the module (`MODULE`, `MODULE_NAME`, `ShaderModule`) and its settings
 (`settings::SETTING_SETS`); nothing else leaves the crate.
+
+An `OwnerKey` is made with `OwnerKey::new(head, number)`. The head names the module that owns the
+pipelines, and `t3dd_gpu::OwnerHead` is the one table of the heads: a new module that owns pipelines
+adds its line there. Two lines of the same value do not compile.

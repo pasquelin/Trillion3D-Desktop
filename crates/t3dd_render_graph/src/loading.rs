@@ -23,29 +23,26 @@
 use core::any::Any;
 use std::collections::VecDeque;
 
-use t3dd_gpu::{DeviceId, PipelineId, ShapePipelines, ShapeReleased};
+use t3dd_gpu::{
+    DeviceId, OWNER_NUMBER_BITS, OwnerHead, PipelineId, ShapePipelines, ShapeReleased,
+};
 use t3dd_module::{DepotFull, LoadingDepot, LoadingHold, LoadingPhase, LoadingWatch};
 
 use crate::graphs::RenderGraphs;
 
-/// Fixed (structure): the eight bits of head of the owner of a shape this module posts, so that the
-/// owners of `shader` (shapes, assets, outputs) never meet between modules
-/// (render graph R2.3 (a); spec 334, point 5).
-pub(crate) const OWNER_PREFIX_RENDER_GRAPH: u64 = 0x01;
-/// Fixed (format): the bits of the owner under its prefix.
-pub(crate) const OWNER_BITS: u32 = 56;
 /// Fixed (format): the bits of the number of the form, under the place of its output.
 const FORM_BITS: u32 = 36;
 /// Fixed (format): the mask of the number of the form.
 const FORM_MASK: u64 = (1 << FORM_BITS) - 1;
 /// Fixed (format): the mask of the place of the output, above the number of the form.
-const SLOT_MASK: u64 = (1 << (OWNER_BITS - FORM_BITS)) - 1;
+const SLOT_MASK: u64 = (1 << (OWNER_NUMBER_BITS - FORM_BITS)) - 1;
 
-/// The owner of the form numbered `form` of the output at `slot`: the prefix of the module, the
-/// place of the output, the number of the form, never used again for the life of the module.
+/// The owner of the form numbered `form` of the output at `slot`: the head of the module
+/// (render graph R2.3 (a); spec 334, point 5), the place of the output, the number of the form,
+/// never used again for the life of the module.
 fn owner_of(slot: usize, form: u64) -> u64 {
     let slot = u64::try_from(slot).unwrap_or(u64::MAX) & SLOT_MASK;
-    (OWNER_PREFIX_RENDER_GRAPH << OWNER_BITS) | (slot << FORM_BITS) | (form & FORM_MASK)
+    OwnerHead::RenderGraph.key((slot << FORM_BITS) | (form & FORM_MASK))
 }
 
 /// A value owed to the depot, boxed only as it is posted.

@@ -1,7 +1,7 @@
 //! The words of a recipe (§3.5, §4): its handle, its axes and their kinds, the values of a variant
 //! packed in one word, who holds a pipeline, why it is asked, and how good what is drawn is.
 
-use t3dd_gpu::PipelineId;
+use t3dd_gpu::{OwnerHead, PipelineId};
 use t3dd_shader_package::format::{ArchivedAxis, ArchivedAxisKindRecord};
 
 t3dd_base::define_handle! {
@@ -14,9 +14,32 @@ t3dd_base::define_handle! {
     pub struct PackageId;
 }
 
-/// Who holds pipelines: a compiled shape of the graph of rendering, an asset, an output.
+/// Who holds pipelines: a compiled shape of the graph of rendering, an asset, an output. Made
+/// from the head of its module (`t3dd_gpu::OwnerHead`, the one table of the heads), never from a
+/// bare word, so that no module takes the head of another:
+///
+/// ```compile_fail,E0423
+/// let owner = t3dd_shader::OwnerKey(0x01 << 56);
+/// ```
+///
+/// ```
+/// use t3dd_gpu::OwnerHead;
+/// use t3dd_shader::OwnerKey;
+///
+/// assert_ne!(
+///     OwnerKey::new(OwnerHead::RenderGraph, 1),
+///     OwnerKey::new(OwnerHead::RenderGraph, 2)
+/// );
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-pub struct OwnerKey(pub u64);
+pub struct OwnerKey(pub(crate) u64);
+
+impl OwnerKey {
+    /// The owner that the module of `head` numbers `number`.
+    pub const fn new(head: OwnerHead, number: u64) -> Self {
+        Self(head.key(number))
+    }
+}
 
 /// The values of the axes of a recipe, packed by their declared bit ranges in one word of 64
 /// bits (a recipe whose axes need more is refused when its package is read).
