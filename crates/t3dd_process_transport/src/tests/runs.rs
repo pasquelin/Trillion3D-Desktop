@@ -31,13 +31,17 @@ const IN_FLIGHT: usize = 8;
 /// Fixed (test): the setting of the deadline the tests name.
 const DEADLINE_SETTING: &str = "trial.run_deadline_ms";
 
-/// Fixed (test): the deadline of `tool_run_past_its_deadline_stops_its_tree`, long beside the
-/// launch of a child and of its grandchild.
-const SHORT_DEADLINE: Duration = Duration::from_secs(5);
+/// Fixed (test): the deadline of `stops_its_tree_at_its_deadline`. Under Unix, the test
+/// makes it pass itself; under Windows, a real one, long beside the launch of a child and of its
+/// grandchild.
+const TREE_DEADLINE: Duration = if cfg!(unix) {
+    TEST_WAIT_LIMIT
+} else {
+    Duration::from_secs(5)
+};
 
-/// Fixed (test): the deadline of `alone_launch_past_its_deadline_times_out`: the thread of every
-/// end must wake for it, with no other end to wake it.
-#[cfg(unix)]
+/// Fixed (test): the deadline of `times_out_by_itself`: the thread of every end must
+/// wake for it, with no other end to wake it.
 const ALONE_DEADLINE: Duration = Duration::from_millis(500);
 
 /// Fixed (test): how long a test looks whether the thread of every end wakes at rest.
@@ -243,31 +247,55 @@ fn immediately_ending_child_is_seen() -> Outcome {
     Ok(())
 }
 
-/// A tool run of `hang` under a deadline of `deadline`: it ends timed out, past its deadline and
-/// naming its setting, and its whole tree is stopped.
-#[track_caller]
-fn timed_out_after(trial: &mut TrialRuns, deadline: Duration) -> Outcome {
-    let mut launch = trial.launch("hang", "child");
+/// A tool run of `role` under the deadline `after`.
+fn started_due(trial: &TrialRuns, role: &str, after: Duration) -> Outcome<ToolRunId> {
+    let mut launch = trial.launch(role, "child");
     launch.deadline = Some(RunDeadline {
-        after: deadline,
+        after,
         setting: DEADLINE_SETTING,
     });
-    let run = trial.runs.start(launch)?;
+    Ok(trial.runs.start(launch)?)
+}
+
+/// The deadline passes once the child and its grandchild are there, so that no speed of the machine
+/// changes what the test sees: both are stopped, and the end names the setting.
+#[track_caller]
+fn stops_its_tree_at_its_deadline(trial: &mut TrialRuns) -> Outcome {
+    let run = started_due(trial, "hang", TREE_DEADLINE)?;
+    trial.dir.ready("child")?;
+    trial.dir.ready("grandchild")?;
+    #[cfg(unix)]
+    trial.runs.pass_deadlines();
     let end = trial.end_of(run)?;
     assert!(
-        matches!(end, ToolRunEnd::TimedOut { waited_ms, setting }
-            if setting == DEADLINE_SETTING && u128::from(waited_ms) >= deadline.as_millis()),
+        matches!(end, ToolRunEnd::TimedOut { setting, .. } if setting == DEADLINE_SETTING),
         "{end:?}"
     );
     trial.dir.ended("child")?;
-    trial.dir.ended("grandchild")?;
-    Ok(())
+    trial.dir.ended("grandchild")
 }
 
 #[test]
 fn tool_run_past_its_deadline_stops_its_tree() -> Outcome {
-    let mut trial = TrialRuns::of(CAPACITY)?;
-    timed_out_after(&mut trial, SHORT_DEADLINE)
+    stops_its_tree_at_its_deadline(&mut TrialRuns::of(CAPACITY)?)
+}
+
+/// The clock of the machine: a tool run ends timed out by itself, never before its deadline.
+#[track_caller]
+fn times_out_by_itself(trial: &mut TrialRuns) -> Outcome {
+    let run = started_due(trial, "hold", ALONE_DEADLINE)?;
+    let end = trial.end_of(run)?;
+    assert!(
+        matches!(end, ToolRunEnd::TimedOut { waited_ms, setting }
+            if setting == DEADLINE_SETTING && u128::from(waited_ms) >= ALONE_DEADLINE.as_millis()),
+        "{end:?}"
+    );
+    trial.dir.ended("child")
+}
+
+#[test]
+fn launch_past_its_deadline_times_out() -> Outcome {
+    times_out_by_itself(&mut TrialRuns::of(CAPACITY)?)
 }
 
 #[test]
@@ -573,16 +601,7 @@ fn launches_with_sigchld_ignored() -> Outcome {
     trial.runs.cancel(held);
     assert_eq!(trial.end_of(held)?, ToolRunEnd::Cancelled);
     trial.dir.ended("held")?;
-    let mut launch = trial.launch("hang", "child");
-    launch.deadline = Some(RunDeadline {
-        after: ALONE_DEADLINE,
-        setting: DEADLINE_SETTING,
-    });
-    let run = trial.runs.start(launch)?;
-    assert!(matches!(trial.end_of(run)?, ToolRunEnd::TimedOut { .. }));
-    trial.dir.ended("child")?;
-    trial.dir.ended("grandchild")?;
-    Ok(())
+    stops_its_tree_at_its_deadline(&mut trial)
 }
 
 #[cfg(unix)]
@@ -611,7 +630,7 @@ fn alone_launches_never_wait_for_each_other() -> Outcome {
 fn alone_launch_past_its_deadline_times_out() -> Outcome {
     let mut trial = TrialRuns::of(CAPACITY)?;
     trial.probe().alone.store(true, Ordering::Relaxed);
-    timed_out_after(&mut trial, ALONE_DEADLINE)
+    times_out_by_itself(&mut trial)
 }
 
 #[cfg(unix)]

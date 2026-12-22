@@ -1157,8 +1157,7 @@ impl<'a> Exec<'a> {
             .presence
             .as_ref()
             .is_some_and(|presence| !presence.is_present());
-        let obeyed = self.state.run.resumes.load(Ordering::Relaxed);
-        if self.failed() || absent || body.holds(node, state, obeyed) {
+        if self.failed() || absent || body.holds(node, state, &self.state.run.resumes) {
             // No plan in this run (the rule: `NO_PLAN`).
             state.set_plan(NO_PLAN, 0);
             self.end_node(node, false);

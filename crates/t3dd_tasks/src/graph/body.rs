@@ -706,14 +706,18 @@ impl GraphBody {
     }
 
     /// Whether anything holds node `node`, of state `state`, in a step that obeys the resumes up
-    /// to `obeyed`: suspended, switched off, or both. The first step that obeys its resume clears
-    /// its suspension. One load while nothing holds it.
+    /// to `obeyed` (`RunState::resumes`): suspended, switched off, or both. The first step that
+    /// obeys its resume clears its suspension. One load while nothing holds it: `obeyed` is read
+    /// past it only.
     #[inline]
-    pub(super) fn holds(&self, node: u32, state: &NodeState, obeyed: u64) -> bool {
+    pub(super) fn holds(&self, node: u32, state: &NodeState, obeyed: &AtomicU64) -> bool {
         if !state.is_held() {
             return false;
         }
-        if self.resumes.reached(node as usize, obeyed) {
+        if self
+            .resumes
+            .reached(node as usize, obeyed.load(Ordering::Relaxed))
+        {
             state.resume();
         }
         state.is_held()
