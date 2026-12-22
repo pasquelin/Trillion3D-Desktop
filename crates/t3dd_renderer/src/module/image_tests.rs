@@ -216,8 +216,9 @@ fn a_mesh_built_during_an_image_is_carried_by_the_next_one() {
         rig.serve();
         rig.serve();
         assert!(rig.passes(0).is_some_and(ran));
-        rig.head(0, &[]);
-        // The card has the geometry: the mesh is ready while the next image is under way.
+        let moved = rig.move_to(1, [0.0, 3.0, -8.0]);
+        rig.head(0, &[moved]);
+        // The card has the geometry: the mesh is ready while the image of the move is under way.
         let before = rig.with_scene(|scene| scene.model.revision());
         rig.serve();
         assert_ne!(rig.with_scene(|scene| scene.model.revision()), before);
