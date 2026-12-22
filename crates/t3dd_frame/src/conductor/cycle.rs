@@ -6931,6 +6931,7 @@ impl FrameConductor {
             return;
         };
         self.touched.stage(usize::from(output.0));
+        let took = !input.taken.is_empty();
         // On through the rings in their order now: a stage added since it left reads them too.
         for slot in input.taken.drain(..) {
             if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
@@ -6992,6 +6993,9 @@ impl FrameConductor {
         let thrown = input.feed.take_thrown();
         let panicked = input.feed.take_panicked();
         let consumer_fault = panicked.is_some();
+        // The steps it took never come back, and a consumer the image left before its call cannot
+        // know it missed them.
+        let steps_lost = took && (failed || consumer_fault) && input.left_unfed();
         if let Some(panicked) = panicked {
             let desk = self.board.consumers();
             desk.count_thrown(thrown);
@@ -7144,6 +7148,10 @@ impl FrameConductor {
         if redraw_changed {
             // Another rule of drawing from its settings: the rings told, no allocation.
             self.tell_news_only();
+        }
+        if steps_lost {
+            // On the path of an image lost only: a complete publication, as at an inscription.
+            self.resume_for_a_consumer(ConsumerTracks::All);
         }
     }
 

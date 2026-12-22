@@ -85,6 +85,10 @@ pub struct OutputCounters {
     /// The images whose image shown was given in another format than the output's
     /// (`OutputShared::output_format`): nothing copied, the image not presented (`empty`).
     pub format_mismatch: AtomicU64,
+    /// The images lost on the panic of a consumer of the simulation: each counted lost too
+    /// (`LostReason::ImageAborted`), never charged to the form of the graph that would have drawn
+    /// them.
+    pub consumer_faults: AtomicU64,
     lost: [AtomicU64; LostReason::ALL.len()],
 }
 

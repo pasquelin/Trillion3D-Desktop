@@ -198,7 +198,7 @@ impl OutputStatus {
             restart_with: failed.then(|| format!("present.output.run {{\"output\":\"{window}\"}}")),
             window,
             state: state.name().to_owned(),
-            stage: record.stage.map(|(stage, _)| u32::from(stage)),
+            stage: record.stage.map(|(stage, _)| u32::from(stage.to_raw())),
             generation: record.stage.map(|(_, generation)| generation),
             clock: crate::source::CLOCK.name().to_owned(),
             rendered: OutputCounters::read(&counters.rendered),
@@ -349,6 +349,9 @@ pub(crate) struct OutputEntry {
     pub failure: Option<String>,
     /// Every restart since it was made.
     pub restarts: u32,
+    /// The images lost on the panic of a consumer of the simulation (`frame.consumer.list` says
+    /// which): counted among the images lost too.
+    pub consumer_faults: u64,
     /// Its output of the graph of rendering, as the commands `render_graph.*` name it; absent
     /// while it is not open.
     #[reflect(trusted)]
@@ -455,6 +458,7 @@ impl PresentState {
                     state: record.shared.state().name().to_owned(),
                     failure: record.failure.map(|code| code.as_str().to_owned()),
                     restarts: record.restarts.total,
+                    consumer_faults: OutputCounters::read(&record.shared.counters.consumer_faults),
                     graph_output: record.graph.map(RenderOutputId::to_text),
                     graph_state: record
                         .graph_facts

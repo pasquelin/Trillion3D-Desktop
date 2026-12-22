@@ -6,22 +6,28 @@ use bytemuck::{Pod, Zeroable};
 // The hash of the manifest and of the sources of the structures, then that of this text,
 // its line left out.
 // SOURCE_HASH: acac4abf4c22835a4a6d6e55245aab5862688957b933ce6b82b8c92deadd4b32
-// GENERATED_HASH: c8d65796f242be04f6b007e5b0f3dca1307a1165a24c0ee30bc246bdf3733ab6
+// GENERATED_HASH: b2cd106234c5efc64b89d020654ea9f6490d5590d7d78e1ef21153bbacda35b4
+
+/// Fixed (format): a length the shaders give a field.
+const LENGTH_2: usize = 2;
+
+/// Fixed (format): a length the shaders give a field.
+const LENGTH_4: usize = 4;
 
 /// `FinalPassPush` of `shaders/final_pass.slang`: 80 bytes, in scalar alignment.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct FinalPassPush {
     /// At the byte 0.
-    pub to_srgb_red: [f32; 4],
+    pub to_srgb_red: [f32; LENGTH_4],
     /// At the byte 16.
-    pub to_srgb_green: [f32; 4],
+    pub to_srgb_green: [f32; LENGTH_4],
     /// At the byte 32.
-    pub to_srgb_blue: [f32; 4],
+    pub to_srgb_blue: [f32; LENGTH_4],
     /// At the byte 48.
-    pub source_scale: [f32; 2],
+    pub source_scale: [f32; LENGTH_2],
     /// At the byte 56.
-    pub source_size: [u32; 2],
+    pub source_size: [u32; LENGTH_2],
     /// At the byte 64, the index of a resource.
     pub source: u32,
     /// At the byte 68, the index of a sampler.
@@ -33,8 +39,8 @@ pub struct FinalPassPush {
 }
 
 impl FinalPassPush {
-    /// The hash of its fields, their types and their offsets, which a package of shaders holds
-    /// too.
+    /// Fixed (format): the hash of its fields, their types and their offsets, which a package
+    /// of shaders holds too.
     pub const LAYOUT_HASH: [u8; 32] = [
         0xef, 0x0d, 0xa1, 0xf1, 0xb7, 0xf4, 0xdb, 0xd0, 0xaa, 0x2a, 0x75, 0x9c, 0xde, 0x14, 0x25,
         0x7a, 0xe9, 0xdb, 0xab, 0x16, 0xe7, 0xc3, 0xfa, 0x45, 0xb9, 0x45, 0x69, 0x2d, 0x55, 0xdf,
@@ -52,6 +58,7 @@ impl FinalPassPush {
     }
 }
 
+/// Fixed (format): the bytes of `FinalPassPush` in the shaders.
 const _: () = assert!(size_of::<FinalPassPush>() == 80);
 
 /// The recipe `screen_pass.final_bgra8`.
