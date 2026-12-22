@@ -41,7 +41,7 @@ elle n'est pas une porte.
 | 1 | Lire les fichiers de l'app de référence concernés | trace locale `.ue-ref/lecture/<systeme>.md` | lecteur-spec | — |
 | 2 | Spécifier | `docs/specs/P#-<chantier>/NNN-<sujet>/` | lecteur-spec | relecture de conformité |
 | 3 | Concevoir | le design, dans le dossier de la spec (`*-sommaire-et-validation.md` et ses parties) | architecte | relecture de conformité |
-| 4 | **STOP** | bloc « Validation » du design rempli | **mainteneur**, ou l'agent qui conduit par délégation (`CLAUDE.md`) | statut `VALIDÉ` |
+| 4 | **STOP** | bloc « Validation » du design rempli | **mainteneur**, ou l'agent qui conduit par délégation (`docs/regles/19-conduire-le-travail.md`) | statut `VALIDÉ` |
 | 5 | Implémenter puis mesurer | code, tests, exemple, bancs, `rapport.md` dans le dossier du chantier (`docs/specs/P#-…/000-presentation-du-chantier/`) | implémenteur, mesures | relecture complète du code (DEC-078), relecture de conformité, critères chiffrés |
 
 Règles de passage :
@@ -182,7 +182,7 @@ Gabarit : `docs/regles/gabarits/design.md`. Un design contient au minimum :
 | STOP-chantier | fin de chaque chantier | dépose `rapport.md` (dossier de présentation du chantier), s'arrête ; le chantier suivant ne démarre qu'après accord |
 
 Un design est validé quand son bloc « Validation » porte la ligne
-`Statut : VALIDÉ`, la date et la décision du mainteneur. Le mainteneur l'écrit ; l'agent qui conduit l'écrit pour une spec RELUE, par délégation du mainteneur (`CLAUDE.md`, DEC-323, DEC-366). Un sous-agent ne l'écrit jamais.
+`Statut : VALIDÉ`, la date et la décision du mainteneur. Le mainteneur l'écrit ; l'agent qui conduit l'écrit pour une spec RELUE, par délégation du mainteneur (`docs/regles/19-conduire-le-travail.md`, DEC-323, DEC-366). Un sous-agent ne l'écrit jamais.
 
 ## 8. Vérification automatique
 

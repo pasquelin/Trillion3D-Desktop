@@ -20,7 +20,7 @@ Rappels impératifs :
   aussi ;
 - chaque dépendance a sa licence contrôlée sur toute sa chaîne : seules les licences de
   la liste blanche de `deny.toml` sont admises ;
-- le bloc « Validation » reste vide : seul le mainteneur le remplit, ou l'agent qui conduit par délégation (`CLAUDE.md`).
+- le bloc « Validation » reste vide : seul le mainteneur le remplit, ou l'agent qui conduit par délégation (`docs/regles/19-conduire-le-travail.md`).
 Supprimer ce commentaire une fois le design rédigé.
 -->
 
@@ -304,7 +304,7 @@ repasse par le mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264).
 
 ## 16. Validation
 
-> Réservé au mainteneur, et à l'agent qui conduit par délégation (`CLAUDE.md`). Un sous-agent ne le remplit jamais.
+> Réservé au mainteneur, et à l'agent qui conduit par délégation (`docs/regles/19-conduire-le-travail.md`). Un sous-agent ne le remplit jamais.
 
 - Statut :
 - Date :

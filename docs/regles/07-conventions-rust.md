@@ -243,8 +243,8 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 - Rien n'est fusionné sans relecture complète, sans relecture de conformité, ni sans
   passer `tools/check.sh`, qui comprend le contrôle de conformité (étape `conformity`). Un lot relu est
   fusionné par l'agent qui conduit le chantier, sans attendre de demande (DEC-079), dans
-  `develop` ; il pousse ensuite `develop` (DEC-085, DEC-089), jamais en force, jamais une
-  branche de lot. `main` est la branche de la CI : elle n'avance qu'à la fin de chaque
+  `develop` ; il pousse ensuite `develop` (DEC-085, DEC-089), jamais en force. L'auteur
+  pousse la branche de son lot pour son contrôle sur GitHub. `main` est la branche de la CI : elle n'avance qu'à la fin de chaque
   chantier, avant la porte, quand l'agent y fusionne `develop` et pousse `main`. La CI
   tourne alors une fois ; l'agent regarde son résultat, corrige si elle échoue, et l'écrit
   dans le rapport (DEC-089).
