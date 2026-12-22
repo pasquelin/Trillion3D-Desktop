@@ -94,7 +94,8 @@ const RETIRING: u64 = 2;
 const AWAITING_DEPENDANTS: u64 = 3;
 
 // The count of a word never overflows: an object is named at most by every view of the
-// resource table, or by every buffer and texture placed in a heap, all at their highest bounds.
+// resource table, or by every buffer and texture placed in a heap, all at their highest bounds. No
+// table bounds the uses of a sampler: `take_dependant` refuses the one past the end.
 const _: () = assert!(
     RESOURCE_SLOTS_HIGHEST as u64 <= COUNT_MAX
         && OBJECTS_HIGHEST as u64 + OBJECTS_HIGHEST as u64 <= COUNT_MAX
@@ -643,8 +644,7 @@ impl<I: Copy> ObjectSlots<I> {
     ) -> Result<(u32, NativeSlot), GpuError> {
         let generation = handle.generation().get();
         match self.update(handle, |word| {
-            // The count at its end is refused, never carried out of the word: only the uses of a
-            // shared object, which no table bounds, reach it.
+            // The count at its end is refused, never carried out of the word.
             (state_of(word) == LIVE && count_of(word) < COUNT_MAX)
                 .then(|| word_of(generation, LIVE, count_of(word) + 1))
         }) {
@@ -1277,9 +1277,10 @@ impl GpuDevice {
     /// request enters the queue of retirements, so that no service point asks the release of
     /// an object the realization has not marked. Accepted, it asks the service of the module of
     /// the device, when it is one's. A sampler asked several times leaves at the last of its
-    /// destructions: each one before gives a use back and nothing else, its handle still live. No lock, no allocation: one compare-exchange for its place,
-    /// one on the word of its handle, one indirect call, one push, and the three atomic
-    /// operations of the ask, with a wake only when nothing was asked yet.
+    /// destructions: each one before gives a use back and nothing else, its handle still live.
+    /// No lock, no allocation: one compare-exchange for its place, one on the word of its handle,
+    /// one indirect call, one push, and the three atomic operations of the ask, with a wake only
+    /// when nothing was asked yet.
     ///
     /// # Errors
     ///

@@ -88,11 +88,10 @@ pub(crate) fn read(
         (from_center.floor() as u32, from_center.fract())
     });
     let row = |y: u32| {
-        let (left, right) = (texel([across.0, y]), texel([across.0 + 1, y]));
-        core::array::from_fn(|part| left[part] + (right[part] - left[part]) * across.1)
+        let [left, right] = [across.0, across.0 + 1].map(|x| Vec3::from_array(texel([x, y])));
+        left.lerp(right, across.1)
     };
-    let (above, below): ([f32; AXES], [f32; AXES]) = (row(down.0), row(down.0 + 1));
-    core::array::from_fn(|part| above[part] + (below[part] - above[part]) * down.1)
+    row(down.0).lerp(row(down.0 + 1), down.1).to_array()
 }
 
 /// The colour the pass writes at `pixel` for the colour `source` it reads there.

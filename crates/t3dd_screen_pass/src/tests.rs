@@ -571,8 +571,8 @@ fn the_reference_mixes_the_texels_of_a_stretched_source() {
 }
 
 /// The stamp follows everything the commands name besides the graph, the case of the sampler
-/// included: a kept tape never reads a case given to another description. Fault to be seen: the case
-/// left out of the stamp.
+/// included: a kept tape never reads a case given to another description. Faults to be seen: the case
+/// left out of the stamp; the case added to bits no mix spread.
 #[test]
 fn the_stamp_follows_the_case_of_the_sampler() {
     let read = |flags, space, size, case| stamp_of(flags, space, size, SamplerIndex(case));
@@ -586,6 +586,12 @@ fn the_stamp_follows_the_case_of_the_sampler() {
     ] {
         assert_ne!(changed, kept);
     }
+    // One less in the flags, one more in the case.
+    assert_ne!(
+        read(FLAG_NEUTRAL_CURVE, 1, SIZE, 0),
+        read(0, 1, SIZE, 1),
+        "two changes that make up for each other"
+    );
 }
 
 /// Nothing new: the pass is skipped, image after image; the source drawn again, it draws with the

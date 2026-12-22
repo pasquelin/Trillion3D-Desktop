@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use t3dd_base::mix::{mix_into, split_mix};
 use t3dd_base::{ColorSpace, ErrorCode, HasErrorCode as _, NameKey, TransferCurve};
 use t3dd_gpu::{
     DrawArgs, EXTENT_AXES, LoadAction, PipelineId, SamplerIndex, StoreAction, TextureFormat,
@@ -215,8 +216,9 @@ impl FinalPass {
 }
 
 /// The stamp of what a recording depends on besides the graph: the flags, the space and the drawn
-/// part of the source, each in its bits, then the case of the sampler, mixed in: its commands name
-/// it. A mix equal to `Stamp::ALWAYS`, one in 2^64, only records again.
+/// part of the source, each in its bits, then the case of the sampler: its commands name it. The
+/// bits are mixed before the case joins them, which is added: the next case never passes for the next
+/// flag. A mix equal to `Stamp::ALWAYS`, one in 2^64, only records again.
 pub(crate) fn stamp_of(
     flags: u32,
     space: u8,
@@ -226,7 +228,7 @@ pub(crate) fn stamp_of(
     let side = |side: u32| u64::from(side) & SIDE_MASK;
     let sizes = (side(height) << SIDE_BITS) | side(width);
     let read = (((sizes << SPACE_BITS) | u64::from(space)) << FLAG_BITS) | u64::from(flags);
-    Stamp(t3dd_base::mix::mix_into(read, u64::from(sampler.0)))
+    Stamp(mix_into(split_mix(read), u64::from(sampler.0)))
 }
 
 /// The block of pushed data of an image: `flags` of the settings, the source drawn over

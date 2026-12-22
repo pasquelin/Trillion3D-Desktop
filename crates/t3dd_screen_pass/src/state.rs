@@ -154,7 +154,8 @@ impl ScreenPass {
     /// Gives its sampler back to `device`, as the module stops.
     pub(crate) fn give_back(&self, device: &GpuDevice) {
         if let Some(sampler) = self.prepared.locked().sampler.take() {
-            // Refused only for a sampler gone already.
+            // Refused for a sampler gone already, or by a queue of retirements that is full: the case
+            // then stays taken until the device closes.
             let _ = device.destroy(DeviceObject::Sampler(sampler));
         }
     }
