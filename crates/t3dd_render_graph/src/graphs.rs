@@ -738,6 +738,10 @@ struct Output {
     /// Whether a contribution was deposited since the last point of service: its code is taken
     /// even when its declarations are those of the form in place.
     code_deposited: bool,
+    /// Whether its compilation was cut and not said, a window of loading being there to start it
+    /// again: said at the first point of service that asks its shape and does not; none once a form
+    /// arrives.
+    cut_unsaid: bool,
     /// The optional passes switched off, by name: applied again to each new form.
     switched_off: Vec<NameKey>,
 }
@@ -766,6 +770,8 @@ struct InFlight {
 /// A demand waiting for its post (amendment 3 point 4 (a)).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Waiting {
+    /// The words of the shape asked: the demand stands until it is posted, or another replaces it.
+    words: [u64; SHAPE_WORDS],
     priority: JobPriority,
     since_ns: u64,
     /// When a post refused is tried again, on the clock of the engine; `None`: at the next point
@@ -1361,6 +1367,7 @@ impl RenderGraphs {
             compiled: 0,
             refused: 0,
             code_deposited: false,
+            cut_unsaid: false,
             switched_off: Vec::new(),
         };
         let slot = match self.outputs.iter().position(Option::is_none) {
@@ -1523,6 +1530,13 @@ impl RenderGraphs {
             .as_ref()
             .or(forms.proved.as_ref())
             .map(|held| held.image.number())
+    }
+
+    /// The number of the form of the output `id` whose graph its owner took and has not said in force
+    /// or refused; `None` without one.
+    pub fn form_deposited(&self, id: RenderOutputId) -> Option<u64> {
+        let deposited = self.output(id).ok()?.forms.deposited.as_ref()?;
+        Some(deposited.image.number())
     }
 
     /// Why the form `form` of the output `id`, held, lost the last image its plan ran, by the most
@@ -1695,6 +1709,13 @@ impl RenderGraphs {
     /// The refusal of the last compilation of the output `id`, while it stands.
     pub fn failure(&self, id: RenderOutputId) -> Option<RenderGraphError> {
         self.output(id).ok()?.failed
+    }
+
+    /// Whether a form of the output `id` compiles, or waits to: a refusal that stands is then that
+    /// of a form before it.
+    pub fn compiles(&self, id: RenderOutputId) -> bool {
+        self.output(id)
+            .is_ok_and(|output| output.in_flight.is_some() || output.waiting.is_some())
     }
 
     /// The table of policy of the device of `group`.
@@ -2139,7 +2160,9 @@ impl RenderGraphs {
         {
             output.failed = None;
         }
+        // A demand its post refused for a place that comes waits on: what asked it is taken.
         let retried = (deposited && (output.failed.is_some() || interrupted))
+            || output.waiting.is_some_and(|waiting| waiting.words == words)
             || (interrupted && tried && self.shapes.restarts(slot));
         let flying = output.in_flight.is_some_and(|flight| flight.words == words);
         let nothing = output.sets.is_empty() && output.forms.latest().is_none();
@@ -2155,17 +2178,23 @@ impl RenderGraphs {
         if wants {
             let priority = demand_priority(output, &demand);
             let waiting = output.waiting.get_or_insert(Waiting {
+                words,
                 priority,
                 since_ns: now,
                 retry_at_ns: None,
                 refused: false,
             });
+            waiting.words = words;
             waiting.priority = higher(waiting.priority, priority);
         } else {
             // The demand is the work in flight, the form in place, or none: a refusal of a demand
             // that goes away no longer stands; one for good, its demand gone already, stays.
             if output.waiting.take().is_some() {
                 output.last_refused = None;
+                // Its owner waited for that demand: a refusal before it stands again.
+                if output.failed.is_some() {
+                    output.desc.owner.request();
+                }
             }
         }
         // A flight for other words, under a newer demand or back to the form in place: cancelled
@@ -2194,6 +2223,8 @@ impl RenderGraphs {
             && output
                 .image()
                 .is_some_and(|image| image.timing_images() != ring);
+        // Interrupted during a window of loading that ended before it started again: said now.
+        let unsaid = output.cut_unsaid && interrupted && tried && !in_place && !wants && !flying;
         if let Some(generation) = moved {
             output.rebound = generation;
             if self.rebind(slot, compiler, code_due, report) {
@@ -2202,6 +2233,9 @@ impl RenderGraphs {
         }
         if code_due || resized {
             self.give_code(slot, compiler, report, (code_due, resized.then_some(ring)));
+        }
+        if unsaid {
+            self.say_no_form(slot);
         }
     }
 
@@ -2571,6 +2605,11 @@ impl RenderGraphs {
         if !(cancelled && flight.cancel_asked) {
             self.note_tried(slot, flight.words, true);
             self.say_no_form(slot);
+        } else if let Some(output) = self.outputs.get(slot).and_then(Option::as_ref)
+            && output.failed.is_some()
+        {
+            // Its owner waited for that compilation: a refusal before it stands again.
+            output.desc.owner.request();
         }
     }
 
@@ -2579,6 +2618,9 @@ impl RenderGraphs {
     /// nothing would say it. Not said while a window of loading starts it again.
     fn say_no_form(&mut self, slot: usize) {
         if self.shapes.would_restart(slot) {
+            if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+                output.cut_unsaid = true;
+            }
             return;
         }
         let id = id_at(&self.generations, slot);
@@ -2586,6 +2628,7 @@ impl RenderGraphs {
             code: crate::codes::COMPILE_INTERRUPTED,
         };
         if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+            output.cut_unsaid = false;
             output.failed = Some(error);
             output.desc.owner.request();
             self.said.push(Said::Refused { output: id, error });
@@ -2931,6 +2974,7 @@ impl RenderGraphs {
         let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) else {
             return Err(RenderGraphError::UnknownOutput);
         };
+        output.cut_unsaid = false;
         output.failed = None;
         // The wait of a capacity too large begins again from a form of another capacity only: a
         // form bound again, or of the same capacity, keeps it, so that steady changes never keep

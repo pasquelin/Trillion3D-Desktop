@@ -1084,7 +1084,7 @@ pub struct TaskSettings {
     /// back to the workers of service, until its end; read at each step.
     #[reflect(range(1..=JOB_WAIT_MAX_MS_MOST), unit = "ms")]
     #[setting(default = 2_000, machine = none,
-              origin = "measure: the largest write of persist (commandes.md 3.4.1), 256 files of 1 MiB in 1.29 s on the machine of measure, taken one and a half times and rounded up to the thousand; provisional until TM-15, to measure again on each machine",
+              origin = "measure: the largest write of persist (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md 3.4.1), 256 files of 1 MiB in 1.29 s on the machine of measure, taken one and a half times and rounded up to the thousand; provisional until TM-15, to measure again on each machine",
               sources = "project", writer = author)]
     pub waited_job_budget_ms: u32,
 
@@ -1666,7 +1666,7 @@ pub struct TaskServiceSettings {
     /// goes on and says so once to the journal. 0 waits for none.
     #[reflect(range(0..=10000), unit = "ms")]
     #[setting(default = 100, machine = none,
-              origin = "measure: commit a637bde98, Apple M2 Max (macOS), a temporary instrumentation of the birth of the workers of service run by cargo test -p t3dd_tasks (40 starts of 4 workers of service, 200 births each time), from the spawn to what they keep: machine loaded by other work (load 76 to 104) median 0.09 ms, worst 0.80 ms; 24 more busy loops (load 126) median 0.07 ms, worst 7.2 ms; the default holds more than ten times the worst; the wait for the waited workers to come into their turns, within the same bound (ordonnanceur.md amendment 56): a temporary test on branch lot/lancement-travail-attendu at 0136c608e, 40 whole starts of one worker of service at economy and one waited worker, load 54 to 110: median 3.1 ms, worst 13.3 ms; 24 more busy loops (load 72 to 110): median 2.4 ms, worst 4.5 ms — the whole start, both waits included, under the default",
+              origin = "measure: commit a637bde98, Apple M2 Max (macOS), a temporary instrumentation of the birth of the workers of service run by cargo test -p t3dd_tasks (40 starts of 4 workers of service, 200 births each time), from the spawn to what they keep: machine loaded by other work (load 76 to 104) median 0.09 ms, worst 0.80 ms; 24 more busy loops (load 126) median 0.07 ms, worst 7.2 ms; the default holds more than ten times the worst; the wait for the waited workers to come into their turns, within the same bound (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md amendment 56): a temporary test on branch lot/lancement-travail-attendu at 0136c608e, 40 whole starts of one worker of service at economy and one waited worker, load 54 to 110: median 3.1 ms, worst 13.3 ms; 24 more busy loops (load 72 to 110): median 2.4 ms, worst 4.5 ms — the whole start, both waits included, under the default",
               sources = "project, platform", writer = author,
               takes_effect = reload(host, reason = "the start waits once"))]
     pub start_wait_ms: u32,
@@ -2279,7 +2279,7 @@ pub struct TaskPreparationSettings {
     /// The prudent cost of one creation, until a measure lowers it.
     #[reflect(range(CREATION_BYTES_LEAST..=CREATION_BYTES_MOST), unit = "bytes")]
     #[setting(default = CREATION_BYTES_DECLARED, machine = none,
-              origin = "reasoning: a thread that compiles pipelines may hold up to 2 GB (ordonnanceur.md amendment 72 point 6 (a)); no public source gives one per platform",
+              origin = "reasoning: a thread that compiles pipelines may hold up to 2 GB; no public source gives one per platform",
               sources = "project, platform", writer = author)]
     pub creation_bytes: u64,
 
