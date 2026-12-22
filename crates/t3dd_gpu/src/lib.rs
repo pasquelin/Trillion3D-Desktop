@@ -105,18 +105,18 @@ pub use backend::{
     DECLARED_WAITS, DRAW_WITHOUT_PIPELINE, DeclaredPass, DeclaredUse, DeclaredView, DeclaredWait,
     DeviceBackend, DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
     DisplayLinkSink, EncodeReport, EntryPlaces, FinalPath, FinalStep, Footprint, FrameRateRange,
-    GpuBackend, HdrMetadata, HeadCuts, INDIRECT_ALIGN, KeptBatch, KeptEntry, KeptStale, LinkUpdate,
-    MemoryReading, NativeBatch, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
-    OUTSIDE_ITS_RESOURCE, ObjectBackend, OutputLastWrite, PASS_COMMAND_REFUSED,
-    PIPELINE_ON_ANOTHER_OBJECT, PresentMode, PresentModes, PresentedKind, PresentedTime,
-    READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId, Realization,
-    RegionOutcome, Released, ResourceDesc, RuntimeConstraints, RuntimeImages,
+    GpuBackend, HdrMetadata, HeadCuts, INDIRECT_ALIGN, INTEGER_CLEAR_PAST_ZERO, KeptBatch,
+    KeptEntry, KeptStale, LinkUpdate, MemoryReading, NativeBatch, NativePlacement, NativeQueue,
+    NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE, ObjectBackend, OutputLastWrite,
+    PASS_COMMAND_REFUSED, PIPELINE_ON_ANOTHER_OBJECT, PresentMode, PresentModes, PresentedKind,
+    PresentedTime, READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId,
+    Realization, RegionOutcome, Released, ResourceDesc, RuntimeConstraints, RuntimeImages,
     SKIPPED_CUT_BEFORE_NEXT_TAPE, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
     SlotRead, SubmitBackend, SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc,
     SurfaceFormat, SurfaceMaking, SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome,
-    WindowKind, check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
-    check_rows_hold, check_rows_steps, faulty_command, misused_command, presented_history,
-    presented_window, push_presented_time,
+    WindowKind, check_apart, check_clear, check_copy_destination, check_copy_source, check_fill,
+    check_inside, check_rows_hold, check_rows_steps, faulty_command, misused_command,
+    presented_history, presented_window, push_presented_time,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,
@@ -130,8 +130,8 @@ pub use device::GpuDevice;
 pub use encode::{ImageTape, ImageTapes, NativeEncodeTask};
 pub use handle_table::{HandleTable, Resolved};
 pub use image_gate::{
-    DeviceId, ImageAccess, ImageTapesOutcome, ImageTapesReport, ImageTapesSlot, ImageUse,
-    LendTapesTask, TakeBackTapesTask,
+    DeviceId, ImageAccess, ImageShortfall, ImageTapesOutcome, ImageTapesReport, ImageTapesSlot,
+    ImageUse, LendTapesTask, TakeBackTapesTask,
 };
 pub use memory::budget::{BudgetChange, MemoryPressure, MemoryStatus};
 pub use memory::heap::TrimReport;
@@ -141,7 +141,7 @@ pub use memory::kinds::{
 };
 pub use memory::range_buffer::{RangeBuffer, RangeId, SendSpan};
 pub use memory::upload_bytes::UploadBytes;
-pub use memory::upload_ring::{BackgroundRegion, UploadChunk, UploadRing};
+pub use memory::upload_ring::{BackgroundRegion, UploadChunk, UploadRing, UploadSpan};
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};
 pub use model::handles::{

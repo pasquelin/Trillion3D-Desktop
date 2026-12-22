@@ -82,6 +82,23 @@ output.publish(Some(CurrentTexture { texture, extent, format }));
   itself: `PassRecord::due` receives the current images of the frame and answers whether there is
   something to do.
 
+### An image block a shader reads
+
+An image block is a small block of data of one image, the camera for one, declared with
+`image_block(name, bytes)`. In the code of a pass, `ctx.image_block(id)` gives its address:
+
+- `shader`, an `UploadSpan`: push its `index` and its `offset` to the shader, which reads the block in
+  place, with no copy;
+- `region` and `offset`: the place of the block in the upload ring, for the node that writes it before
+  the submission.
+
+A pass that reads a block is recorded at each image: its tape is not kept. When no shader can read the
+upload ring yet, just after the opening of the device, the image is lost, and the next one goes. When
+the blocks of an image are larger than a region of the ring, the images are lost until the ring grew,
+which takes a few service points; so it is when a pass gives back the refusal of an upload too large.
+When the card refuses the block of one pass, `ctx.image_block` gives nothing, and the pass is skipped
+with its group and counted, whatever its code gives back.
+
 ### The nodes of the owner of an output
 
 The owner of an output (the module `present` for a window) places its own nodes around the graph
@@ -104,6 +121,17 @@ then a smaller graph gives the memory back. A graph whose images and buffers do 
 size of the window is never compiled again for a size; its capacity is shown as the largest
 number. The working memory of a graphics card that no window
 needs any more is given back after `render_graph.memory.release_after_ms`.
+
+The size of each working image and buffer is read from the graphics card of the window, when the
+graph is compiled: each API adds its own bytes and alignment to the texels. `render_graph.status`
+shows the result in `arena_bytes`. When the sum passes the budget of the card, the compilation is
+refused with `render_graph.memory_over_budget`. When the card refuses the description of a resource
+(a side of zero, too large, a format it does not take), it is refused with
+`render_graph.footprint_refused`, which names the resource and gives the code of the card. When the
+card is ending, the code is `render_graph.device_ended`. The graph in place stays in every case.
+
+A working image that no shader reads or writes (a depth that is only tested) has no index of its
+own: its token gives the index of the neutral image.
 
 ## Compiling in the background
 
@@ -163,6 +191,13 @@ leaves. The graph before it keeps its memory until then.
   of the output.
 - A frame lost for a passing reason (the card had no room for it, an image replaced during the
   frame) does not count.
+- A command the card skips because it was recorded wrong counts as a fault of its pass. One on a
+  resource not resident yet does not count, and proves nothing.
+- A new graph that names a destroyed object, frame after frame, is given up too, one frame later. An
+  image its owner replaces while a window is dragged does not count.
+- A compilation that ends without a graph (`module.background.cancel`, an interruption) leaves the
+  graph in place and is said by `render_graph.compile_failed`, code
+  `render_graph.compile_interrupted`; an output without a graph fails.
 - A frame the card did not run whole (an image or a buffer destroyed after the frame was recorded)
   neither proves the new graph nor counts against it. The window shows it without the skipped
   commands, and the next frame records everything again.
@@ -178,7 +213,8 @@ The owner of the output drives the exchange: `take_ready_graph` gives it the new
 and `graph_before` asks for the graph before: it gives that graph, or says that there is none
 (`NoFormBefore`: the output fails), that the new graph was rejected already (`AlreadyRejected`), or
 that the number is not the one of the graph on trial (`NotOnTrial`). `outcome_handle` gives how the last frame ended and
-`gives_up` whether to go back.
+`gives_up` and
+`names_gone_objects` whether to go back; `loss_code` says why, by the most precise code known.
 
 ## During a loading
 

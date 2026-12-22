@@ -35,6 +35,12 @@ impl RestartBook {
         self.started = Some(now);
     }
 
+    /// The output runs again at `now` without a start of its thread: a start after a failure; a
+    /// run under way goes on.
+    pub fn runs(&mut self, now: Nanos) {
+        self.started.get_or_insert(now);
+    }
+
     /// The restarts counted against the bound.
     pub fn counted(&self) -> u32 {
         self.counted
@@ -123,6 +129,11 @@ mod tests {
         // A healthy run: the count starts again from nothing.
         book.started(Nanos(100));
         let healthy = Nanos(100 + settings.healthy_run_ms as u64 * t3dd_base::NS_PER_MS);
+        assert_eq!(book.failed(healthy, &settings), AfterFailure::Restart);
+        assert_eq!(book.counted(), 1);
+        // Run on after that failure, its stage added again long after: the run counts from the first.
+        book.runs(Nanos(0));
+        book.runs(healthy);
         assert_eq!(book.failed(healthy, &settings), AfterFailure::Restart);
         assert_eq!(book.counted(), 1);
         let stay = PresentOutputSettings {

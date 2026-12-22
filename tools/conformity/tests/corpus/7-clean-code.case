@@ -442,7 +442,7 @@ package.name = "probe"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-### case a-quoted-workspace-table-makes-a-workspace-without-its-lints | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+### case a-quoted-workspace-table-makes-a-workspace-without-its-lints | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 15, point 6)
 === tools/x/Cargo.toml
 [package]
 name = "probe"
@@ -450,7 +450,7 @@ name = "probe"
 [lints]
 workspace = true
 
-### case a-quoted-key-after-a-prefix-lets-unsafe-through | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+### case a-quoted-key-after-a-prefix-lets-unsafe-through | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 15, point 6)
 === tools/x/Cargo.toml
 [package]
 name = "probe"
@@ -459,7 +459,7 @@ workspace = true
 [workspace.'lints'.rust]
 unsafe_code = "allow"
 
-### case a-quoted-package-key-makes-a-package-that-does-not-inherit | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+### case a-quoted-package-key-makes-a-package-that-does-not-inherit | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 15, point 6)
 === tools/x/Cargo.toml
 "package".name = "probe"
 [workspace]
@@ -581,7 +581,7 @@ unsafe_code = "allow"
 [lints.rust]
 unsafe_code = "forbid"
 
-### case a-quoted-table-name-is-the-table | tool: - | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+### case a-quoted-table-name-is-the-table | tool: - | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 15, point 6)
 === tools/x/Cargo.toml
 [package]
 name = "probe"

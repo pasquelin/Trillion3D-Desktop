@@ -18,20 +18,22 @@ use crate::compile_work::fake::{FakePoster, serve_through};
 use crate::compile_work::{CompileEnd, CompileWork};
 use crate::current::{CurrentTexture, FirstEntry, TextureCell};
 use crate::declare::{
-    ContributionId, DeclaredTexture, ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
-    UseToken,
+    ContributionId, DeclaredBufferDesc, DeclaredTexture, DeclaredTextureDesc, Extent,
+    ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use, UseToken,
 };
+use crate::error::RenderGraphError;
 use crate::graphs::{
-    GraphBefore, GraphSettings, OutputFacts, RenderGraphs, RenderOutputId, Said, ServeReport,
-    TrialState,
+    CardDesc, DESCRIBED, FootprintsOf, GraphBefore, GraphSettings, OutputFacts, RenderGraphs,
+    RenderOutputId, Said, ServeReport, TrialState, device_footprints,
 };
 use crate::nodes::OutputImage;
 use crate::nodes_tests::{Clear, Hooks, Log, reference, run_once, target};
 use crate::output::{ImageLoss, OutputDesc, OutputExtent, OutputHooks, OutputOutcome};
 use crate::record::{ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
 use crate::test_kit::{
-    Owner, SWITCHES, ShownWindow, attach, clear_pass, copy_pass, declared, install, install_at,
-    owner_service, position, reserve, scaled, test_account, test_name, texel_bytes, whole,
+    Nothing, Owner, SWITCHES, ShownWindow, attach, clear_pass, copy_pass, declared, install,
+    install_at, owner_service, position, reserve, scaled, test_account, test_name, texel_bytes,
+    whole,
 };
 use crate::version::VersionCell;
 
@@ -49,12 +51,26 @@ const PLACES: usize = 4;
 struct Generous;
 
 impl FootprintSource for Generous {
-    fn footprint(&self, shape: &ResourceShape) -> Footprint {
-        Footprint {
+    fn footprint(&self, shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
+        Ok(Footprint {
             bytes: (texel_bytes(shape) * ROOM).div_ceil(ALIGN) * ALIGN,
             align: ALIGN,
-        }
+        })
     }
+}
+
+/// A share of one source of footprints, given to a compilation.
+struct Share(Arc<dyn FootprintSource + Send + Sync>);
+
+impl FootprintSource for Share {
+    fn footprint(&self, shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
+        self.0.footprint(shape)
+    }
+}
+
+/// `footprints` shared by every compilation, whatever the device of its output.
+fn shared(footprints: Arc<dyn FootprintSource + Send + Sync>) -> FootprintsOf {
+    Box::new(move |_| Box::new(Share(Arc::clone(&footprints))))
 }
 
 /// A builder of a contribution and its window, `imported`, drawn into then sampled.
@@ -79,7 +95,7 @@ pub(crate) fn fixed_window(
 }
 
 /// The settings of the tests.
-fn settings() -> GraphSettings {
+pub(crate) fn settings() -> GraphSettings {
     GraphSettings {
         order: OrderMode::Memory,
         alias: true,
@@ -103,12 +119,8 @@ fn settings() -> GraphSettings {
 }
 
 /// The outputs of the tests under `settings`, their contributions through a queue of `places`,
-/// their footprints read by `footprints`.
-fn graphs_of(
-    settings: GraphSettings,
-    places: usize,
-    footprints: Arc<dyn FootprintSource + Send + Sync>,
-) -> RenderGraphs {
+/// the source of the footprints of each compilation made by `footprints`.
+fn graphs_of(settings: GraphSettings, places: usize, footprints: FootprintsOf) -> RenderGraphs {
     RenderGraphs::new(
         ModuleName("render_graph"),
         settings,
@@ -121,11 +133,18 @@ fn graphs_of(
 
 /// The outputs of the tests, their contributions through a queue of `places`.
 fn graphs(places: usize) -> RenderGraphs {
-    graphs_of(settings(), places, Arc::new(Generous))
+    graphs_of(settings(), places, shared(Arc::new(Generous)))
 }
 
 /// The outputs of the tests, their footprints read by `footprints`.
 fn graphs_with(footprints: Arc<dyn FootprintSource + Send + Sync>) -> RenderGraphs {
+    graphs_of(settings(), PLACES, shared(footprints))
+}
+
+/// The outputs of the tests, their footprints asked of the device of each, as the module does.
+fn graphs_on_devices() -> RenderGraphs {
+    let footprints =
+        device_footprints(test_account()).unwrap_or_else(|error| panic!("the sources: {error}"));
     graphs_of(settings(), PLACES, footprints)
 }
 
@@ -137,7 +156,7 @@ fn graphs_per_image() -> RenderGraphs {
             ..settings()
         },
         PLACES,
-        Arc::new(Generous),
+        shared(Arc::new(Generous)),
     )
 }
 
@@ -1012,6 +1031,8 @@ fn the_objects_of_a_form_stay_until_the_new_one_draws() {
         panic!("a graph of the new form");
     };
     assert_eq!(opened.facts().trial, TrialState::Waiting);
+    let in_force = |opened: &Opened| opened.graphs.form_in_force(id);
+    assert_eq!(in_force(&opened), Some(first.number()));
     // Taken, not exchanged: the old graph still draws.
     run_once(&mut me, slot);
     assert_eq!(opened.outcome().last().lost, None, "the old graph passes");
@@ -1020,6 +1041,8 @@ fn the_objects_of_a_form_stay_until_the_new_one_draws() {
     install_at(&opened.scheduler, slot, graph);
     assert_eq!(opened.graphs.graph_in_force(id), Ok(()));
     assert_eq!(opened.facts().trial, TrialState::OnTrial);
+    // Fault that turns it red: the newest form said, whether or not its graph draws.
+    assert_eq!(in_force(&opened), Some(opened.image().number()));
     assert!(
         alive(&opened.device, scene),
         "kept while the new form is tried"
@@ -2152,7 +2175,7 @@ struct HeldFootprints {
 }
 
 impl FootprintSource for HeldFootprints {
-    fn footprint(&self, shape: &ResourceShape) -> Footprint {
+    fn footprint(&self, shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
         if !self.gate.load(Ordering::Acquire) {
             if let Ok(mut thread) = self.thread.lock() {
                 *thread = Some(std::thread::current().id());
@@ -3322,9 +3345,10 @@ fn four_forms_at_most_for_one_window() {
 }
 
 /// `an_arena_of_a_dead_device_is_never_used_again`: a device opened again under the number of one
-/// that ended has an arena of its own: its first form makes its heaps, on it, and draws. Fault
-/// seen failing: the arena found by the number alone, its heaps those of a card gone, its gate
-/// closed.
+/// that ended has an arena of its own: its first form makes its heaps, on it, and draws; that of
+/// the first is forgotten once it ends. The first is held past the opening of the second, as by a
+/// work that finishes: its arena is there to be found. Fault seen failing: the arena found by the
+/// number alone, its heaps those of the other card.
 #[test]
 fn an_arena_of_a_dead_device_is_never_used_again() {
     /// Fixed (test): the number the module `gpu` gives its device at each opening.
@@ -3344,13 +3368,16 @@ fn an_arena_of_a_dead_device_is_never_used_again() {
     );
     let set = contribution(&device, &opened.log, 1_000);
     assert!(opened.graphs.close_output(opened.id).is_ok());
-    // The first device ends: its last reference goes.
-    drop(core::mem::replace(&mut opened.device, Arc::clone(&device)));
+    let first = core::mem::replace(&mut opened.device, Arc::clone(&device));
     opened.deposit_set(id, set);
     opened.compiler = scheduler.graph_compiler();
     let report = opened.serve(1);
     assert_eq!((report.compiled, report.arenas), (1, 1), "heaps of its own");
     assert_eq!(live_heaps(&device), 1);
+    assert_eq!(opened.graphs.device_memory().count(), 2, "one per device");
+    // The first device ends: its last reference goes.
+    drop(first);
+    let _ = opened.serve(1);
     assert_eq!(
         opened.graphs.device_memory().count(),
         1,
@@ -3433,6 +3460,60 @@ fn the_owner_is_asked_when_there_is_something_for_it() {
     opened.deposit_set(id, window.refused_clear(&opened.log, "bad"));
     assert_eq!(opened.serve(3).failed, 1);
     assert!(owner.asked(), "a compilation refused");
+}
+
+/// A first compilation that ends without a form, interrupted or refused for good by the scheduler,
+/// is said: the output shows why, its owner is asked and an event leaves; a contribution deposited
+/// again compiles and clears it. Fault that turns it red: the end only counted (the owner waits
+/// for ever for a graph no one makes).
+#[test]
+fn a_compilation_without_a_form_is_said_to_the_owner() {
+    let (scheduler, device) = reference();
+    let owner = Owner::on(&scheduler);
+    let mut opened =
+        Opened::around_device((scheduler, device), graphs(PLACES), |graphs, on, log| {
+            let desc = OutputDesc {
+                owner: owner.service.clone(),
+                ..output_desc(on.0, on.1, "window", WINDOW)
+            };
+            open_desc(graphs, desc, hooks(log))
+        });
+    let error = crate::RenderGraphError::Refused {
+        code: crate::codes::COMPILE_INTERRUPTED,
+    };
+    let mut poster = FakePoster::default();
+    let ticket = opened.deposit_and_post(&mut poster);
+    let _ = (owner.asked(), opened.graphs.take_said().count());
+    opened.interrupt(&mut poster, ticket, 0);
+    assert!(owner.asked(), "its owner asked");
+    assert_eq!(opened.graphs.failure(opened.id), Some(error));
+    let said: Vec<_> = opened.graphs.take_said().collect();
+    assert_eq!(
+        said,
+        [crate::graphs::Said::Refused {
+            output: opened.id,
+            error
+        }]
+    );
+    opened.deposit(500);
+    assert_eq!(opened.serve(1).compiled, 1);
+    assert_eq!(opened.graphs.failure(opened.id), None);
+}
+
+/// Another extent asks the point of service of the module, the same one does not. Fault that turns
+/// it red: the word alone written (a window made larger draws its scene at the size before until
+/// something else asks the module).
+#[test]
+fn another_extent_asks_the_service_of_the_module() {
+    let mut opened = Opened::new(PLACES);
+    let module = Owner::on(&opened.scheduler);
+    opened.graphs.set_service(module.service.clone());
+    let _ = module.asked();
+    let extent = opened.extent();
+    extent.write(extent.read());
+    assert!(!module.asked(), "the same");
+    extent.write(extent.read().map(|side| side * 2));
+    assert!(module.asked(), "another");
 }
 
 /// A graph refused for good by the conductor lets its form go: the one in force stays, its words
@@ -3597,4 +3678,269 @@ fn an_image_the_card_skipped_proves_no_form() {
     run_once(&mut me, slot);
     assert_eq!(outcome.last().lost, None, "the new texture");
     assert!(image.holds_content(content));
+}
+
+/// Fixed (test): the extent of the window the tests draw into (`Window::on`), which a depth beside
+/// it takes.
+const TARGET: [u32; 2] = [8, 8];
+
+/// The window of the tests cleared with a transient depth of `extent` beside it, no shader reading
+/// the depth: a form that holds a resource of its own, placed in the arena of its device.
+fn with_depth(device: &GpuDevice, log: &Log, extent: [u32; 2]) -> PassSet {
+    let (mut builder, out) = Window::on(device).builder();
+    let depth = builder.texture(
+        name_key("depth"),
+        &DeclaredTextureDesc {
+            extent: Extent::Explicit(extent),
+            ..whole(TextureFormat::Depth32Float)
+        },
+    );
+    let mut pass = builder.pass(name_key("draw"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.depth(depth, LoadAction::Clear([1.0; 4]), StoreAction::Store, true);
+    pass.record(Clear::of(log));
+    declared(builder)
+}
+
+/// On the device of `pair`, asked as the module asks it: a form with a transient depth is compiled
+/// on another thread, comes into place with an arena of its true size, and its image leaves.
+#[track_caller]
+fn a_transient_depth_comes_into_service(pair: (Scheduler, Arc<GpuDevice>)) {
+    let mut opened = Opened::around_device(pair, graphs_on_devices(), |graphs, on, log| {
+        open(graphs, on, "window", WINDOW, log)
+    });
+    let id = opened.id;
+    opened.deposit_set(id, with_depth(&opened.device, &opened.log, TARGET));
+    let mut poster = FakePoster::default();
+    let report = opened.post(0, &mut poster);
+    assert_eq!((report.posted, report.compiled), (1, 0), "posted, not made");
+    let ticket = last_ticket(&poster);
+    let mut work = taken(&mut poster, ticket);
+    let compiling = std::thread::spawn(move || {
+        work.run(false);
+        work
+    });
+    let work = compiling
+        .join()
+        .unwrap_or_else(|_| panic!("the compilation ended"));
+    let report =
+        opened
+            .graphs
+            .compile_ended(ticket, CompileEnd::Finished(work), &opened.compiler, 0);
+    assert_eq!(report.compiled, 1, "{:?}", opened.graphs.failure(id));
+    let [width, height] = TARGET.map(u64::from);
+    let texels = width * height * TextureFormat::Depth32Float.texel_bytes();
+    let arena = opened.image().form().region_arena_bytes();
+    assert!(arena >= texels, "{arena} bytes hold the depth");
+    // What the module `gpu` plays before the first image of new objects.
+    assert!(t3dd_gpu::conformance::service_point(&opened.device).is_ok());
+    let (mut me, slot) = opened.install_ready();
+    run_once(&mut me, slot);
+    assert_eq!(opened.outcome().last().lost, None);
+}
+
+/// A form that holds a transient depth, its footprint asked of the device by the compilation, off
+/// the image, comes into service. Fault seen failing: a source without footprints, every size
+/// infinite; the form is refused by its memory budget.
+#[test]
+fn a_form_with_a_transient_compiles_off_the_image() {
+    a_transient_depth_comes_into_service(reference());
+}
+
+/// The same on the card, through Metal. Faults seen failing: a source without footprints; a view
+/// asked for the depth no shader reads, which Metal refuses.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_form_with_a_transient_compiles_off_the_image_on_metal() {
+    use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
+    use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
+
+    let watched = t3dd_gpu::test_support::watched_device(
+        &t3dd_tasks::SchedulerConfig::for_tests(1, 1),
+        &one_level_machine(TEST_CORES),
+        &|| {
+            open_auto_device(
+                &t3dd_gpu_metal::REALIZATION,
+                &t3dd_gpu::DeviceOptions::default(),
+            )
+        },
+    );
+    match watched {
+        Ok(Some(pair)) => a_transient_depth_comes_into_service(pair),
+        Ok(None) => eprintln!("{NO_ADAPTER_AT_THE_FLOOR}"),
+        Err(refusal) => panic!("the device of Metal: {refusal}"),
+    }
+}
+
+/// Each resource the form makes is asked for its footprint once, by the very description it is
+/// created by: a depth, a target a shader reads, a buffer, a history. Fault seen failing: a use
+/// left out of the question.
+#[test]
+fn the_question_and_the_creation_say_the_same_resource() {
+    let mut opened = Opened::with(graphs_on_devices());
+    let id = opened.id;
+    let (mut builder, out) = Window::on(&opened.device).builder();
+    let depth = builder.texture(name_key("depth"), &whole(TextureFormat::Depth32Float));
+    let scene = scene_texture(&mut builder, 1_000);
+    let lights = builder.buffer(name_key("lights"), &DeclaredBufferDesc { bytes: 64 });
+    let taa = builder.history(name_key("taa"), &whole(TextureFormat::Rgba16Float), 2);
+    let mut pass = builder.pass(name_key("gather"));
+    pass.storage_write_buffer(lights, ReadStage::Compute);
+    pass.previous(taa, ReadStage::Compute);
+    pass.current(taa);
+    pass.record(Box::new(Nothing));
+    let mut pass = builder.pass(name_key("draw"));
+    pass.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.depth(depth, LoadAction::Clear([1.0; 4]), StoreAction::Store, true);
+    pass.record(Box::new(Nothing));
+    let mut pass = builder.pass(name_key("show"));
+    pass.sample(scene, ReadStage::Fragment, None);
+    pass.storage_read_buffer(lights, ReadStage::Fragment);
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Nothing));
+    opened.deposit_set(id, declared(builder));
+    let _ = DESCRIBED.take();
+    opened.compile_once();
+    let mut described = DESCRIBED.take();
+    assert_eq!(described.asked.len(), 4, "one question per resource");
+    let buffers = described
+        .asked
+        .iter()
+        .filter(|desc| matches!(desc, CardDesc::Buffer(_)))
+        .count();
+    assert_eq!(buffers, 1);
+    assert_eq!(described.created.len(), 5, "the two layers of the history");
+    // The layers of the history, made one after the other by one description.
+    described.created.dedup();
+    assert_eq!(described.asked, described.created);
+}
+
+/// Footprints rounded up to pages of so many bytes, as a card of large pages asks.
+struct Paged(u64);
+
+impl FootprintSource for Paged {
+    fn footprint(&self, shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
+        Ok(Footprint {
+            bytes: texel_bytes(shape).next_multiple_of(self.0),
+            align: self.0,
+        })
+    }
+}
+
+/// Two outputs on two devices whose sizes differ each ask their own: the same scene takes another
+/// place on each. Fault seen failing: the source of the first output shared by both.
+#[test]
+fn two_outputs_ask_their_own_device() {
+    /// Fixed (test): the pages of the two devices, each past the scene of the tests.
+    const PAGES: [u64; 2] = [1 << 16, 1 << 18];
+    let (scheduler, device) = reference();
+    let (other_scheduler, other) = reference();
+    for (number, device) in [(0, &device), (1, &other)] {
+        device.number_for_tests(number);
+    }
+    let first = device
+        .image_access()
+        .unwrap_or_else(|error| panic!("the gate: {error}"));
+    let footprints: FootprintsOf = Box::new(move |access| {
+        let [page, other_page] = PAGES;
+        Box::new(Paged(if access.same_gate(&first) {
+            page
+        } else {
+            other_page
+        }))
+    });
+    let mut opened = Opened::around_device(
+        (scheduler, device),
+        graphs_of(settings(), PLACES, footprints),
+        |graphs, on, log| open(graphs, on, "window", WINDOW, log),
+    );
+    let id = open(
+        &mut opened.graphs,
+        (&other_scheduler, &other),
+        "other",
+        WINDOW,
+        &opened.log,
+    );
+    opened.deposit(1_000);
+    opened.deposit_set(id, contribution(&other, &opened.log, 1_000));
+    let report = opened.serve(0);
+    assert_eq!((report.compiled, report.arenas), (2, 2));
+    let arenas = [opened.id, id].map(|id| {
+        opened
+            .graphs
+            .image(id)
+            .map_or(0, |image| image.form().region_arena_bytes())
+    });
+    assert_eq!(arenas, PAGES);
+}
+
+/// A device that ends while a compilation is in flight refuses the form by its name, and the form
+/// in place stays. Fault seen failing: the closed gate given as an infinite size, the form refused
+/// as past the memory budget.
+#[test]
+fn a_device_that_ends_refuses_the_form_by_its_name() {
+    let (_scheduler, another) = reference();
+    let mut opened = Opened::with(graphs_on_devices());
+    let id = opened.id;
+    let window = Window::on(&opened.device);
+    opened.deposit_set(id, window.clear(&opened.log, "before"));
+    opened.compile_once();
+    let _ = opened.takes(id);
+    let before = opened.image_held(id);
+    opened.deposit_set(id, with_depth(&opened.device, &opened.log, TARGET));
+    let mut poster = FakePoster::default();
+    assert_eq!(opened.post(1, &mut poster).posted, 1);
+    let access = opened
+        .device
+        .image_access()
+        .unwrap_or_else(|error| panic!("the gate: {error}"));
+    // The device ends: its last reference goes.
+    drop(core::mem::replace(&mut opened.device, another));
+    let source = device_footprints(test_account())
+        .unwrap_or_else(|error| panic!("the sources: {error}"))(&access);
+    assert_eq!(
+        source.footprint(&ResourceShape::Buffer { bytes: 64 }),
+        Err(RenderGraphError::DeviceEnded)
+    );
+    assert_eq!(opened.end_last(&mut poster, 2).failed, 1);
+    assert_eq!(
+        opened.graphs.failure(id),
+        Some(RenderGraphError::DeviceEnded)
+    );
+    assert!(opened.same_image(id, before.as_ref()), "the form in place");
+}
+
+/// A description the card refuses, a depth without a texel here, refuses the form with the name of
+/// the resource and the code of the card, and the form in place stays. Fault seen failing: the
+/// refusal swallowed, a resource of no byte placed.
+#[test]
+fn a_refused_description_names_its_resource() {
+    let mut opened = Opened::with(graphs_on_devices());
+    let id = opened.id;
+    opened.deposit_set(id, with_depth(&opened.device, &opened.log, TARGET));
+    opened.compile_once();
+    let _ = opened.takes(id);
+    let before = opened.image_held(id);
+    opened.deposit_set(id, with_depth(&opened.device, &opened.log, [0, 8]));
+    assert_eq!(opened.serve(1).failed, 1);
+    let Some(failure) = opened.graphs.failure(id) else {
+        panic!("the form is refused");
+    };
+    assert_eq!(
+        failure,
+        RenderGraphError::FootprintRefused {
+            resource: name_key("depth"),
+            code: t3dd_gpu::codes::INVALID_DESCRIPTION,
+        }
+    );
+    assert_eq!(failure.resource(), Some(name_key("depth")));
+    let said = failure.to_string();
+    for part in [
+        crate::codes::FOOTPRINT_REFUSED.as_str(),
+        "resource depth",
+        t3dd_gpu::codes::INVALID_DESCRIPTION.as_str(),
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    assert!(opened.same_image(id, before.as_ref()), "the form in place");
 }

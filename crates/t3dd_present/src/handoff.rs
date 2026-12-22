@@ -276,6 +276,13 @@ impl WindowEntry {
         self.made_images.load(Ordering::Relaxed)
     }
 
+    /// Writes whether the window is hidden from sight, as the main thread does at the notice of the
+    /// system, for the tests.
+    #[cfg(test)]
+    pub(crate) fn hide_for_tests(&self, hidden: bool) {
+        self.occluded.store(hidden, Ordering::Release);
+    }
+
     /// Whether the window is hidden from sight, as the main thread last wrote it.
     pub(crate) fn occluded(&self) -> bool {
         self.occluded.load(Ordering::Acquire)

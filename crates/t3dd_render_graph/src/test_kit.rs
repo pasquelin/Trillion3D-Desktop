@@ -24,6 +24,7 @@ use crate::declare::{
     ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, Extent,
     ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use, UseToken,
 };
+use crate::error::RenderGraphError;
 use crate::image::PlanSwitches;
 use crate::record::{ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
 
@@ -57,11 +58,11 @@ impl PassRecord for Nothing {
 pub(crate) struct Flat;
 
 impl FootprintSource for Flat {
-    fn footprint(&self, _shape: &ResourceShape) -> Footprint {
-        Footprint {
+    fn footprint(&self, _shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
+        Ok(Footprint {
             bytes: 1_024,
             align: 256,
-        }
+        })
     }
 }
 

@@ -38,6 +38,8 @@ pub mod record;
 pub mod settings;
 #[cfg(test)]
 mod test_kit;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 pub mod version;
 
 pub use bind::{BoundCase, BoundForm, CardObject, bind};
@@ -57,8 +59,8 @@ pub use declare::{
 };
 pub use error::RenderGraphError;
 pub use graphs::{
-    ContributionSink, GraphBefore, GraphSettings, PolicyLine, RenderGraphs, RenderOutputId,
-    ServeReport,
+    ContributionSink, FootprintsOf, GraphBefore, GraphSettings, PolicyLine, RenderGraphs,
+    RenderOutputId, ServeReport,
 };
 pub use image::{ImageCounts, ImagePlan, PassDecision, PlanSwitches, SkipReason};
 pub use module::{MODULE, MODULE_NAME, RenderGraphModule, RenderGraphState};
@@ -151,6 +153,10 @@ pub mod codes {
         /// A new form lost its images while it was tried: it is not tried again before a
         /// contribution is deposited or its shape changes.
         pub FORM_REJECTED = "render_graph.form_rejected";
+        /// A compilation ended without its form: cancelled by a command, interrupted, or refused
+        /// for good by the scheduler. It is not tried again before a contribution is deposited or
+        /// its shape changes; an output without a form in place fails, and starts again.
+        pub COMPILE_INTERRUPTED = "render_graph.compile_interrupted";
         /// The device of the output ends: its gate is closed.
         pub DEVICE_ENDED = "render_graph.device_ended";
         /// A pass declares more buffers and textures than the whole place of a list of the device
@@ -162,5 +168,9 @@ pub mod codes {
         /// The plan took the kept tape of a pass back and the gathering no longer found it: a fault
         /// of the graph itself. The pass is recorded again at the next image.
         pub KEPT_TAPE_MISSING = "render_graph.kept_tape_missing";
+        /// The graphics card refused the description of a resource asked for its size in memory: a
+        /// size of zero, or too large, a format it does not take. The resource is named, with the
+        /// code of the card; the form in place stays.
+        pub FOOTPRINT_REFUSED = "render_graph.footprint_refused";
     }
 }

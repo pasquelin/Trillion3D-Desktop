@@ -1459,7 +1459,7 @@ pub(crate) fn save_to_file(
     };
     Ok(AuthorWork::new(service, vec![file])
         .writes(keys, aim)
-        .then_clear_session(moved))
+        .saving_session(moved))
 }
 
 #[cfg(test)]

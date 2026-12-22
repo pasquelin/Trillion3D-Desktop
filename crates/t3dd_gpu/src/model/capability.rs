@@ -46,6 +46,14 @@ pub struct GpuLimits {
     /// bytes from a row to the next are a common multiple of it and of the texel (1 under Metal and
     /// Vulkan; 256 under Direct3D 12 without unrestricted pitches and under WebGPU).
     pub copy_row_pitch_align_bytes: u32,
+    /// The most bytes one view of a buffer names, at least 1 (the largest buffer under Metal, whose
+    /// view is an address; Vulkan `maxStorageBufferRange`, 2^27 bytes guaranteed): a region of the
+    /// upload ring never passes it, so that one view reads it whole.
+    pub buffer_view_bytes: u64,
+    /// The step of the first byte of a view of a part of a buffer, at least 1 (16 under Metal;
+    /// Vulkan `minStorageBufferOffsetAlignment`, at most 256): a region of the upload ring starts on
+    /// it.
+    pub buffer_view_align_bytes: u32,
     /// The targets of color a pass of the device writes at once, as the API reads them (Metal 8,
     /// Direct3D 12 8, Vulkan `maxColorAttachments`); a pipeline is compared with it brought to
     /// `TARGET_SHAPE_COLORS` at most (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 2 (b)).
