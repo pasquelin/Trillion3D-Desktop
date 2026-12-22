@@ -603,8 +603,8 @@ mod tests {
     /// the same commit serves.
     #[test]
     fn a_commit_that_holds_the_user_s_name_is_compared_whole() {
-        let Ok(user) = std::env::var("USER") else {
-            panic!("USER is not set: the mask of the result cannot be tried");
+        let Some(user) = crate::user_name(|name| std::env::var(name)) else {
+            panic!("no variable holds the user's name: the mask of the result cannot be tried");
         };
         let commit = format!("0a{user}f1");
         let mut control = control_file("h", true, "2026-12-03T08:00:00Z");
