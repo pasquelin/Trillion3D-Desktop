@@ -427,7 +427,7 @@ mod tests {
             [RENAMED_PRIVATE, "folder synced"]
         );
         assert_eq!(std::fs::read(&path)?, b"token");
-        assert!(of_the_user_alone(&path));
+        assert_eq!(of_the_user_alone(&path), cfg!(unix));
         assert_eq!(std::fs::read_dir(folder.path())?.count(), 1);
         Ok(())
     }
