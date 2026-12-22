@@ -1343,7 +1343,8 @@ impl OutputImage {
     }
 
     /// Why an image is lost once a pass on which it depends failed: the device that ends; its
-    /// passes, when one of its faults `blames` them; a texture replaced meanwhile otherwise.
+    /// passes, when one of its faults `blames` them; what they read, replaced or not there yet,
+    /// otherwise.
     fn fault_loss(&self, blames: bool) -> ImageLoss {
         if self.access.enter().is_none() {
             ImageLoss::DeviceEnded
@@ -1518,7 +1519,8 @@ impl OutputImage {
                     // again at the next image.
                     if !broken {
                         self.note_fault(pass.name, refused);
-                        blames |= !self.failed_for_a_replacement(position, refused);
+                        blames |= pass.record.blames(refused)
+                            && !self.failed_for_a_replacement(position, refused);
                     }
                     state.plan.forget(&self.form, position);
                     if let Some(flag) = state.broken.get_mut(position) {
