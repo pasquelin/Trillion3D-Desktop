@@ -1817,8 +1817,8 @@ fn device_of_growing_blocks() -> GpuDevice {
 }
 
 /// The blocks follow the need: whatever the budget, what is open is at most the first block and
-/// twice what is taken, by a few creations. Faults seen failing: a first block of the largest size;
-/// blocks that never grow, one creation per first block of content.
+/// twice what is taken, by a few creations. Faults not posed yet: a first block of the largest
+/// size; blocks that never grow, one creation per first block of content.
 #[test]
 fn the_blocks_open_follow_the_need() {
     let device = device_of_growing_blocks();
@@ -1843,8 +1843,8 @@ fn the_blocks_open_follow_the_need() {
 }
 
 /// The empty blocks past one per kind go back at the service point, without any pressure: the
-/// memory a scene no longer needs is not held; the smallest stays. Fault seen failing: nothing given
-/// back outside a critical pressure.
+/// memory a scene no longer needs is not held; the smallest stays. Fault not posed yet: nothing
+/// given back outside a critical pressure.
 #[test]
 fn the_empty_blocks_past_one_are_given_back() {
     let device = device_of_growing_blocks();

@@ -1865,8 +1865,8 @@ fn the_images_in_flight_are_taken_while_the_output_runs() {
 
 /// A refresh that finds an image in flight waits for its end, not for the next refresh: the image
 /// leaves as soon as the conductor looks again, once, and the conductor is woken by the notice
-/// handled. Faults seen failing: the refresh dropped (the image leaves a whole period later: half
-/// the rate); the conductor not woken; the same refresh served twice.
+/// handled. Fault seen failing: the refresh dropped (the image leaves a whole period later: half
+/// the rate). Faults not posed yet: the conductor not woken; the same refresh served twice.
 #[test]
 fn a_refresh_held_by_an_image_in_flight_leaves_at_its_end() {
     use t3dd_frame::conductor::{OutputStage, WakeHandle};
@@ -1899,8 +1899,8 @@ fn a_refresh_held_by_an_image_in_flight_leaves_at_its_end() {
 }
 
 /// `auto` goes to two images in flight once images are late again and again, on the stage: the
-/// image that waited leaves beside the one in flight. Fault seen failing: the images in flight not
-/// given to the rule.
+/// image that waited leaves beside the one in flight. Fault seen failing: a switch at the first
+/// image late. Fault not posed yet: the images in flight not given to the rule.
 #[test]
 fn images_late_again_and_again_take_two_images() {
     use t3dd_frame::conductor::OutputStage;

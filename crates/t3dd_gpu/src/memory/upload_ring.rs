@@ -2462,8 +2462,8 @@ mod tests {
     }
 
     /// An image that takes more than the share of its region makes the ring grow to twice its size,
-    /// before anything is refused; one under the share leaves it. Faults seen failing: the growth
-    /// after a refusal only; a growth whatever the share taken.
+    /// before anything is refused; one under the share leaves it. Fault seen failing: the growth
+    /// after a refusal only. Fault not posed yet: a growth whatever the share taken.
     #[test]
     fn a_ring_grows_before_it_refuses() {
         use crate::retire::tests::reference;
@@ -2769,8 +2769,7 @@ mod tests {
     /// Two images in preparation, the ring that grows for the first while the card still reads it:
     /// the image after them opens no region the card reads, the second keeps its slices until it
     /// leaves, then each opens its region in the larger buffer once the card is done with it, the
-    /// buffer that left kept until then. Faults seen failing: a region opened whatever the card
-    /// reached; the growth after a refusal only.
+    /// buffer that left kept until then. Fault seen failing: the growth after a refusal only.
     #[test]
     fn a_ring_grows_between_two_images_while_the_card_reads_the_first() {
         let device = device(&DeviceOptions::default());

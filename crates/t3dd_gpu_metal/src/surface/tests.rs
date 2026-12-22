@@ -115,8 +115,8 @@ fn a_time_finds_the_image_it_was_presented_for() {
 }
 
 /// A time comes once the parts of the batch that presented its drawable open again, a whole turn of
-/// the parts of the queue later: it still finds its image. Fault seen failing: a room of the images
-/// of the layer alone (no time ever entered, no rate by the display).
+/// the parts of the queue later: it still finds its image. Fault seen on a card, not posed yet here:
+/// a room of the images of the layer alone (no time ever entered, no rate by the display).
 #[test]
 fn a_time_a_turn_of_the_parts_late_finds_its_image() {
     const MADE: usize = 3;

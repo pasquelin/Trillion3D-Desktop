@@ -145,9 +145,9 @@ mod tests {
     }
 
     /// `auto` keeps one image while the work holds, goes to two once images are late again and
-    /// again, stays there while one still is, and comes back to one
-    /// after the whole hysteresis without one. Faults seen failing: a switch at the first image
-    /// late; a return without the hysteresis; two kept for ever.
+    /// again, stays there while one still is, and comes back to one after the whole hysteresis
+    /// without one. Fault seen failing: a switch at the first image late. Faults not posed yet: a
+    /// return without the hysteresis; two kept for ever.
     #[test]
     fn in_flight_auto_switches_with_hysteresis() {
         let mut sim = Sim::default();
@@ -169,8 +169,8 @@ mod tests {
         assert_eq!(sim.switches, 2);
     }
 
-    /// Images late far apart never add up. Fault seen failing: a count that is never started
-    /// again.
+    /// Images late far apart never add up. Fault seen failing: a switch at the first image late.
+    /// Fault not posed yet: a count that is never started again.
     #[test]
     fn images_late_far_apart_do_not_switch() {
         let mut sim = Sim::default();
@@ -182,8 +182,8 @@ mod tests {
         assert_eq!(sim.switches, 0);
     }
 
-    /// Known work past the share of the period asks two images before one is late; work
-    /// just under it keeps one. Fault seen failing: the work not read.
+    /// Known work past the share of the period asks two images before one is late; work just under
+    /// it keeps one. Fault not posed yet: the work not read.
     #[test]
     fn work_past_the_budget_takes_two_images() {
         let mut sim = Sim::default();
@@ -193,8 +193,8 @@ mod tests {
         assert_eq!(sim.auto.reason(), InFlightReason::AutoTwoLong);
     }
 
-    /// Two switches are never closer than the hysteresis, whatever the refreshes say. Fault seen
-    /// failing: the time since the last switch not read.
+    /// Two switches are never closer than the hysteresis, whatever the refreshes say. Fault not
+    /// posed yet: the time since the last switch not read.
     #[test]
     fn two_switches_are_an_hysteresis_apart() {
         let mut sim = Sim::default();
