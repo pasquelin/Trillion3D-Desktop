@@ -522,6 +522,8 @@ la voie sûre, `crates/t3dd_cli/src/own_streams.rs`).
   3. Pour fermer un original, la crate demande aux sockets du système s'il en est un. Avant le premier
      socket du programme, cette question échoue. Un tube que la crate ne reconnaît pas passe alors pour
      un socket et reste ouvert. `t3dd` ouvre donc d'abord un socket local, qu'il referme.
+     Aucun essai ne voit ce cas : il est lu dans le source de la crate. L'essai passe aussi sans ce
+     socket (Windows, 2026-12-22), car la crate reconnaît seule un tube de `CreatePipe`.
 - **Ce qui reste vrai.** L'hôte garde la sortie d'erreur de `t3dd`. Un tuyau qui lit aussi cette sortie
   (`2>&1`) finit avec l'hôte, comme sous Unix. Un descripteur transmissible que `t3dd` a reçu en dehors
   de ses trois flux passe encore à l'hôte : `t3dd` ne le connaît pas.
