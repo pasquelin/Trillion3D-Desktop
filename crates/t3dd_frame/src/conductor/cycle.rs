@@ -6290,6 +6290,11 @@ impl FrameConductor {
             );
             self.rest.moved(before, sim.state);
         }
+        // A module switched on, or a graph installed, while the track slept: its systems of each
+        // step play from the next one, and none is there to wake the track.
+        if matches!(sim.state, TrackState::Asleep { .. }) && StepSystems::keep_awake(&lot.world) {
+            self.rest.wake(sim, now);
+        }
         entry.carrier = Some(back.input);
         if authority != entry.authority_told {
             entry.authority_told = authority;

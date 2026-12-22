@@ -195,6 +195,18 @@ impl StepSystems {
         before
     }
 
+    /// Whether a system of the graph of steps installed in `world` keeps its track awake. An asleep
+    /// track had none: true after a lot of service, the lot installed the graph or switched on the
+    /// module that brings one.
+    pub(crate) fn keep_awake(world: &World) -> bool {
+        world.resource::<Self>().is_ok_and(|table| {
+            table
+                .graphs
+                .iter()
+                .any(|of| of.graph == STEP_GRAPH && of.installed.is_some() && of.awake.keep_awake())
+        })
+    }
+
     /// The scheduler refused the graph of steps bound last to `world`, and the graph before
     /// stays: its systems are again the only ones.
     pub(crate) fn refused(world: &mut World) {

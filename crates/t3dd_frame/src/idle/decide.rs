@@ -226,6 +226,11 @@ impl AwakeSystems {
         bits
     }
 
+    /// Whether one of them is present and runs: the track stays awake.
+    pub(crate) fn keep_awake(&self) -> bool {
+        self.present() != 0
+    }
+
     /// Fills `by`, taken under this graph with the modules present as `present` says, unless it
     /// was already: off the steady state of a game, whose modules come and go and whose systems
     /// stop rarely; no allocation.
