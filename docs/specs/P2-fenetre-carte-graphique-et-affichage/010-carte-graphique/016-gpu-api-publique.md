@@ -441,10 +441,11 @@ changement : l'anneau ne grandissait jamais et `gpu.memory.trim` ne le réduisai
 - **Le choix.** Une prise qui tombe pendant la mise de côté est refusée (`gpu.usage_mismatch`), sans attente. Le graphe
   perd alors cette image et la compte. Cela arrive au plus à un changement de tampon, jamais en régime établi.
 - **L'image perdue avant sa soumission.** `GpuDevice::abandon_upload_region` rend sa région, scellée à son sceau
-  d'avant. Le point de service lit alors ce qu'elle a refusé. Sans cela, des blocs plus grands qu'une région ne
-  feraient jamais grandir l'anneau.
-- **Limite dite.** Une image arrêtée après la prise de ses blocs, mais jamais soumise, garde sa région prise jusqu'au
-  prochain tour de cette région. Le changement attend ce tour.
+  d'avant. Le point de service lit alors ce qu'elle a refusé. Le graphe l'appelle dans deux cas : les blocs de l'image
+  sont refusés ; une passe en faute perd l'image après l'enregistrement. Sans cela, un envoi refusé à chaque image
+  tiendrait toutes les régions, et l'anneau ne grandirait jamais.
+- **Limite dite.** Une image arrêtée entre le rassemblement de ses bandes et sa soumission garde sa région prise
+  jusqu'au prochain tour de cette région. Le changement attend ce tour.
 - **Écarté : n'ouvrir que la région de l'image suivante.** Cette région serait encore ouverte à chaque point de
   service, et un point de service manqué perdrait une image.
 

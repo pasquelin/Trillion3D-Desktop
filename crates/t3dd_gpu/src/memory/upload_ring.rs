@@ -30,7 +30,8 @@
 //! The caller never holds a slice: it gives the function that writes it, and the realization
 //! lends the slice to that function for the time of the call. An upload takes its exact bytes,
 //! at an offset the realization aligns on `GpuLimits::upload_align_bytes`; nothing is kept from
-//! one upload to the next. What a slice pays here: one atomic load, one indirect call to the
+//! one upload to the next. What a slice pays here: one atomic load (and, for the first of an
+//! image, one compare-exchange), one indirect call to the
 //! realization, which calls the function once (a second indirect call); in the realization,
 //! one compare-exchange for the count of the live slices, one for the position, one
 //! subtraction at the end; never anything per byte, no message, no copy, no allocation, no
@@ -525,8 +526,9 @@ fn say_reduced(asked: u64, given: u64, fit: &RegionFit) {
 
 impl UploadRing {
     /// The region `region` an upload takes from, once its word is `expected`, the word the header
-    /// of its pass says: the same load and the same comparison for every kind of region, and for
-    /// the uploads of the recording and those of the encoding (pushed data). A pass without a
+    /// of its pass says: the same load for every kind of region, and for the uploads of the
+    /// recording and those of the encoding (pushed data); an image region is marked taken by its
+    /// first slice ([`Region::take_for_image`]). A pass without a
     /// region names an index outside the ring: the bounds check refuses it, and the refusal says
     /// so, on the path of the refusal only.
     fn region_expected(&self, region: u32, expected: u64) -> Result<&Region, GpuError> {
@@ -996,7 +998,8 @@ impl UploadRing {
     /// Seals the image region `region`: its image was submitted at `point` of the main queue; it
     /// opens again once the GPU reached it. Only a region open: a region its image did not open
     /// keeps its seal before, as `seal_thrown` keeps it. By the thread that submits the image, or
-    /// the drainer of its deposit, the only ones that change an open region.
+    /// the drainer of its deposit, the only ones that change a region taken once its image is
+    /// recorded.
     ///
     /// # Errors
     ///
@@ -1022,7 +1025,7 @@ impl UploadRing {
     /// (its image refused), at `value` of the main queue, the highest submitted there: no batch
     /// of the image read it. Only a region open: by a compare-exchange to sealed, so
     /// that a region its image never opened keeps its seal before. By the thread that submits
-    /// the image, or the drainer of its deposit, the only ones that change an open region.
+    /// the image, or the drainer of its deposit, as [`UploadRing::seal`].
     pub(crate) fn seal_thrown(&self, region: u32, value: u64) {
         if region < self.images
             && let Ok(held) = self.region(region)
@@ -1179,7 +1182,7 @@ impl GpuDevice {
     /// The taking common to every pass: exactly `bytes` from `region`, once its word is
     /// `expected`, the word the header of the pass says (an image region open, a background
     /// region leased under the number of its lease, so that a lease spent takes nothing from
-    /// the lease after it); the same load and the same comparison for every kind of region. A
+    /// the lease after it). A
     /// pass without a region names an index outside the ring: the bounds check refuses it, and
     /// the refusal says so, on the path of the refusal only. A refusal for want of room counts
     /// `counted` bytes refused to the region: `bytes`, unless the caller counts its refusals
@@ -1577,8 +1580,8 @@ impl GpuDevice {
     /// opened in the new one, their refusals forgotten; those set aside open there at once, and the
     /// background regions too, what they took read on steps of `align`. While a lease, an image
     /// that takes from its region, a slice or the residency holds the change, `new` waits for the
-    /// next service point, the regions set aside open again. A view or the switch refused by the realization leaves the ring on its
-    /// current buffer: counted ([`UploadRing::switch_refused`]), said in the journal once per run of
+    /// next service point, the regions set aside open again. A view or the switch refused by the
+    /// realization leaves the ring on its current buffer: counted ([`UploadRing::switch_refused`]), said in the journal once per run of
     /// refusals, `new` and its views leaving. Returns whether the ring changed.
     fn switch_upload_buffer(&self, new: NewBuffer, align: u64) -> bool {
         let objects = &self.objects;
@@ -1628,7 +1631,8 @@ impl GpuDevice {
         }
         match switched {
             Ok(RegionOutcome::Opened) => {}
-            // A slice or a region taken meanwhile: the buffer and its views wait for the next service point.
+            // A slice or a region taken meanwhile: the buffer and its views wait for the next
+            // service point.
             Ok(RegionOutcome::NotYet) => {
                 put_back(&taken_out[..count]);
                 return false;

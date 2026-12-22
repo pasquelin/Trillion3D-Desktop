@@ -4,9 +4,9 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use t3dd_base::ModuleName;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{allocations_of, handle_at, name_key};
+use t3dd_base::{HasErrorCode, ModuleName};
 use t3dd_gpu::conformance::{open_reference_with, service_point};
 use t3dd_gpu::test_support::watched_device;
 use t3dd_gpu::{
@@ -385,6 +385,8 @@ struct Sends {
     log: Log,
     block: ImageBlockId,
     bytes: usize,
+    /// Whether an upload refused fails the pass, and loses its image.
+    fails: bool,
 }
 
 impl PassRecord for Sends {
@@ -396,7 +398,10 @@ impl PassRecord for Sends {
         let _ = ctx.image_block(self.block);
         let sent = ctx.recorder().upload(self.bytes, &mut |_| {});
         note(&self.log, if sent.is_ok() { "sent" } else { "refused" });
-        Ok(())
+        match sent {
+            Err(error) if self.fails => Err(RecordFault { code: error.code() }),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -436,19 +441,24 @@ fn grows_once(rig: &mut Rig, word: &str) {
 }
 
 /// A graph with image blocks keeps every free region of the ring open for its next images; an
-/// upload a region refused grows the ring all the same, once, and passes after. Fault seen
-/// failing: a region open and unused holds the change, the upload refused at every image.
+/// upload a region refused grows the ring all the same, once, and passes after, whether its pass
+/// goes on without it or fails, its image lost after the recording. Faults seen failing: a region
+/// open and unused holds the change, the upload refused at every image; the region of the image lost
+/// kept as taken, every region held in turn.
 #[test]
 fn an_upload_refused_grows_the_ring_under_a_graph_with_blocks() {
     let bytes = usize::try_from(opening_region_bytes() * 2).unwrap_or(usize::MAX);
-    let mut rig = Rig::of(64, |rig, block| {
-        Box::new(Sends {
-            log: Arc::clone(rig.log),
-            block,
-            bytes,
-        })
-    });
-    grows_once(&mut rig, "sent");
+    for (fails, word) in [(false, "sent"), (true, "notice")] {
+        let mut rig = Rig::of(64, |rig, block| {
+            Box::new(Sends {
+                log: Arc::clone(rig.log),
+                block,
+                bytes,
+                fails,
+            })
+        });
+        grows_once(&mut rig, word);
+    }
 }
 
 /// The image blocks themselves larger than a region: the image is lost before it records, its

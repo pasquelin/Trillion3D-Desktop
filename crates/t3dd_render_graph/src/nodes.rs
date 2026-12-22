@@ -1173,10 +1173,25 @@ impl OutputImage {
             let outcome = self.gather_with(state);
             if outcome == ExclusiveOutcome::Continue {
                 self.note_times(state, watch.elapsed().0);
+            } else {
+                self.give_region_back();
             }
             outcome
         })
         .unwrap_or_else(|| self.lose(ImageLoss::Interrupted))
+    }
+
+    /// Gives back the region of the upload ring of an image lost once its passes recorded, before
+    /// anything of it was submitted: kept, a loss at each image would hold every region, and the ring
+    /// would never grow for the upload a pass was refused. Asks the point of service, which opens it
+    /// again.
+    fn give_region_back(&self) {
+        if let Some(device) = self.access.enter() {
+            device.abandon_upload_region(self.region.load(Ordering::Acquire));
+        }
+        if let Some(service) = self.service.get() {
+            service.request();
+        }
     }
 
     /// Why an image is lost once a pass on which it depends failed: the device that ends; its
