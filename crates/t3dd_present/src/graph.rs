@@ -290,10 +290,18 @@ impl ExclusiveTask for NoticeTask {
 /// their two sizes share.
 struct ShownCopy {
     shared: Arc<OutputShared>,
-    /// The image shown and the output, as the contribution declares them.
-    imports: [DeclaredTexture; 2],
-    /// Their uses by the pass, in the same order.
-    tokens: [UseToken; 2],
+    /// The image shown.
+    shown: CopySide,
+    /// The output of the window.
+    output: CopySide,
+}
+
+/// One of the two textures of the copy.
+struct CopySide {
+    /// The texture, as the contribution declares it.
+    import: DeclaredTexture,
+    /// Its use by the pass.
+    token: UseToken,
 }
 
 impl PassRecord for ShownCopy {
@@ -304,7 +312,10 @@ impl PassRecord for ShownCopy {
     /// Due when both textures are there, of one format: the rule of a copy. An image shown of
     /// another format is counted, and nothing is presented for it.
     fn due(&self, _image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
-        let [Some(shown), Some(output)] = self.imports.map(|import| current.get(import)) else {
+        let (Some(shown), Some(output)) = (
+            current.get(self.shown.import),
+            current.get(self.output.import),
+        ) else {
             return false;
         };
         let same = shown.format == output.format;
@@ -319,7 +330,10 @@ impl PassRecord for ShownCopy {
         ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
-        let [Some(shown), Some(output)] = self.tokens.map(|token| ctx.current(token)) else {
+        let (Some(shown), Some(output)) = (
+            ctx.current(self.shown.token),
+            ctx.current(self.output.token),
+        ) else {
             // Never recorded without its two textures: not due then.
             return Err(RecordFault {
                 code: t3dd_render_graph::codes::UNKNOWN_RESOURCE,
@@ -356,22 +370,23 @@ pub(crate) fn output_contribution(shared: &Arc<OutputShared>) -> Result<PassSet,
             Use::CopySource,
         )
     };
-    let imports = [
-        import(SHOWN_IMPORT, shared.shown_cell()),
-        import(OUTPUT_IMPORT, shared.output_cell()),
-    ];
-    let [shown, output] = imports;
+    let shown = import(SHOWN_IMPORT, shared.shown_cell());
+    let output = import(OUTPUT_IMPORT, shared.output_cell());
     let mut pass = builder.pass(COPY_PASS);
-    let tokens = [
-        pass.copy_from(DeclaredResource::Texture(shown)).token(),
-        pass.copy_to(DeclaredResource::Texture(output)).token(),
-    ];
+    let shown = CopySide {
+        import: shown,
+        token: pass.copy_from(DeclaredResource::Texture(shown)).token(),
+    };
+    let output = CopySide {
+        import: output,
+        token: pass.copy_to(DeclaredResource::Texture(output)).token(),
+    };
     // Nothing new, nothing copied: the output keeps its image, presented again when asked.
     pass.optional().keeps_output();
     pass.record(Box::new(ShownCopy {
         shared: Arc::clone(shared),
-        imports,
-        tokens,
+        shown,
+        output,
     }));
     builder.finish()
 }
