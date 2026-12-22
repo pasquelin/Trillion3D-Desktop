@@ -142,4 +142,24 @@ mod tests {
         };
         assert_eq!(book.failed(healthy, &stay), AfterFailure::StayFailed);
     }
+
+    /// A stage made anew with its thread kept starts the run after a failure, and leaves the run
+    /// under way as it is without one. Faults: a run never started again (failures apart add up); a
+    /// run started at each stage (a healthy one forgotten).
+    #[test]
+    fn a_stage_made_anew_starts_a_run_only_after_a_failure() {
+        let settings = settings(1);
+        let healthy = settings.healthy_run_ms as u64 * t3dd_base::NS_PER_MS;
+        let mut book = RestartBook::default();
+        book.started(Nanos(0));
+        assert_eq!(book.failed(Nanos(1), &settings), AfterFailure::Restart);
+        book.runs(Nanos(2));
+        // A rebuild that is no failure, just before the next one.
+        book.runs(Nanos(1 + healthy));
+        assert_eq!(
+            book.failed(Nanos(2 + healthy), &settings),
+            AfterFailure::Restart
+        );
+        assert_eq!(book.counted(), 1, "the healthy run counted from its start");
+    }
 }

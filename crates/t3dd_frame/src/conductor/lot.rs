@@ -822,6 +822,8 @@ pub struct ImageInput {
     /// again does not share.
     pub(crate) generation: u32,
     applied: u32,
+    /// Whether every consumer returned from its call at this image.
+    fed: bool,
     /// The number of the image.
     pub image: FrameIndex,
     /// What the stage asked for this image.
@@ -873,6 +875,7 @@ impl ImageInput {
             output,
             generation: 0,
             applied: 0,
+            fed: false,
             image: FrameIndex(0),
             request: ImageRequest::at(Nanos(0)),
             taken: Vec::with_capacity(slots),
@@ -1004,7 +1007,15 @@ impl ImageInput {
                 &mut report,
             );
         }
+        self.fed = true;
         report
+    }
+
+    /// Whether it has a consumer that was not called, or did not return, at the image just home:
+    /// the slots it took are gone for that one.
+    #[inline]
+    pub(crate) fn left_unfed(&self) -> bool {
+        !self.fed && !self.consumers.is_empty()
     }
 
     /// The stage of the image.
@@ -1032,6 +1043,7 @@ impl ImageInput {
     pub(crate) fn prepare(&mut self, notify: bool) {
         self.notify = notify;
         self.applied = 0;
+        self.fed = false;
         self.gpu_ns = None;
         self.shown = None;
         self.late.restart();
