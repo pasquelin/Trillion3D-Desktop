@@ -255,11 +255,17 @@ fn topics_cost_one_read_without_subscriber() -> Outcome {
         .track_mut(track)
         .ok_or("the track")?
         .pause(now);
-    drop(paused);
     for _ in 0..20 {
         rig.cycle(now)?;
         now = now.saturating_add(NanoDuration(STEP_120));
     }
+    let next = rig
+        .conductor
+        .track_mut(track)
+        .ok_or("the track")?
+        .clock
+        .next_tick();
+    assert_eq!(next, paused, "the track stays paused");
     assert_eq!(looks(), before + 1, "a pause: one look, at `frame.paused`");
     assert!(!registry.events_pending(), "no event written");
     Ok(())
