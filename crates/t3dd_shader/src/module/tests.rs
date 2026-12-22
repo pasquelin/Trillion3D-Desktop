@@ -24,7 +24,7 @@ fn reading(path: PathBuf) -> ReadWork {
     ReadWork {
         path,
         reading: Reading::Path,
-        layouts: system().layouts(),
+        layouts: system().layouts().into(),
         max_bytes: u64::MAX,
         part_bytes: usize::MAX,
         given: None,

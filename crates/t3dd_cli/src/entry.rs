@@ -20,11 +20,11 @@ use std::time::{Duration, Instant};
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
-use t3dd_base::{HostKind, HostProfile, exit_status};
+use t3dd_base::{CodeList, HostKind, HostProfile, exit_status};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallSource, CommandError, EVENT_SUBSCRIBE, Grants, JobState, Registry,
-    Status, WakeThroughRegistry, WrittenEnvelope,
+    AuthorKind, CallOrigin, CallSource, CommandError, CommandSet, EVENT_SUBSCRIBE, Grants,
+    JobState, Registry, Status, WakeThroughRegistry, WrittenEnvelope,
 };
 use t3dd_engine::{
     HostLaunch, LaunchGrants, MainTrackHolder, ProgramCommands, ServedBy, error_text, start,
@@ -46,6 +46,7 @@ use crate::remote::RemoteHost;
 use crate::settings::{
     CliSettings, ColorMode, HttpSettings, OutputMode, ProviderSettings, tool_sets,
 };
+use crate::shader_build::BuildPlace;
 use crate::terminal::{
     ATTACH, ATTACH_ID, FOLLOW, JSON, JSON_ID, call_of, cli_tree, code_status, envelope_status,
     follow_of, for_a_person, global_arguments, leak_catalog, status_of,
@@ -95,7 +96,7 @@ pub(crate) static HOST_FLAGS: &[HostFlag] = &[
     },
     HostFlag {
         id: "t3dd:fact",
-        name: FACT_FLAG.split_at(2).1,
+        name: FACT_FLAG_NAME,
         value: "NAME=VALUE",
         help: "A fact given (development)",
     },
@@ -104,6 +105,9 @@ pub(crate) static HOST_FLAGS: &[HostFlag] = &[
 /// Fixed (structure): the argument of the facade that names the folder of the project, without its
 /// dashes.
 pub(crate) const PROJECT_FLAG: &str = "project";
+
+/// Fixed (structure): the argument of the facade that gives a fact, without its dashes.
+pub(crate) const FACT_FLAG_NAME: &str = FACT_FLAG.split_at(2).1;
 
 /// The words among `taken`, the words of the facade ([`host_arguments`]), that choose the private
 /// folder where the hosts announce themselves: `--project`, and the facts of the folders of the
@@ -378,6 +382,27 @@ pub(crate) fn host_flag_of(word: &str) -> Option<(&'static HostFlag, bool)> {
     })
 }
 
+/// The values the words `taken` ([`host_arguments`]) give the flag `name`, in their order.
+pub(crate) fn given<'a>(taken: &'a [String], name: &'a str) -> impl Iterator<Item = &'a str> {
+    let mut words = taken.iter();
+    std::iter::from_fn(move || {
+        loop {
+            let word = words.next()?;
+            let Some((flag, inline)) = host_flag_of(word) else {
+                continue;
+            };
+            let value = if inline {
+                word.split_once('=').map(|(_, value)| value)
+            } else {
+                words.next().map(String::as_str)
+            };
+            if flag.name == name && value.is_some() {
+                return value;
+            }
+        }
+    })
+}
+
 /// The words of the command line the facade reads, taken out of `words`; the first word of them
 /// that is not UTF-8, which the facade cannot read, as the error.
 fn host_arguments(words: &[OsString]) -> Result<Vec<String>, OsString> {
@@ -404,11 +429,16 @@ fn host_arguments(words: &[OsString]) -> Result<Vec<String>, OsString> {
 
 /// The program of the tool, as the facade takes it: the commands of its domains and its codes;
 /// the main track left to the facade.
-const PROGRAM: ProgramCommands = ProgramCommands {
-    sets: &[&tool_commands::SET],
-    codes: &[&crate::codes::LIST],
-    main_track: MainTrackHolder::Facade,
-};
+fn program() -> ProgramCommands {
+    const OWN: &[&CommandSet] = &[&tool_commands::SET];
+    const CODES: &[&CodeList] = &[&crate::codes::LIST, &t3dd_shader_build::codes::LIST];
+    static SETS: OnceLock<Vec<&'static CommandSet>> = OnceLock::new();
+    ProgramCommands {
+        sets: SETS.get_or_init(|| [OWN, t3dd_shader_build::commands::COMMAND_SETS].concat()),
+        codes: CODES,
+        main_track: MainTrackHolder::Facade,
+    }
+}
 
 /// Runs the tool on the command line `arguments`, the name of the program left out.
 pub fn run(arguments: Vec<OsString>) -> ExitCode {
@@ -426,13 +456,15 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
             return ExitCode::from(exit_status::USAGE);
         }
     };
-    let folder_words = private_folder_words(&taken, &std::env::current_dir().unwrap_or_default());
+    let here = std::env::current_dir().unwrap_or_default();
+    let folder_words = private_folder_words(&taken, &here);
+    let build_place = BuildPlace::read(&taken, &here);
     let launch = HostLaunch {
         kind: HostKind::Tool,
         profile: HostProfile::Headless,
         arguments: taken,
         sets: tool_sets(),
-        program: PROGRAM,
+        program: program(),
     };
     // The status the server gives, once it returned: told to the thread of the facade, which
     // may end its stop before the server (a stop signal heard by both).
@@ -444,6 +476,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     match start(launch) {
         Ok(host) => {
             let stopped = host.serve_without_track(Box::new(move |served| {
+                crate::shader_build::serve(&served, build_place);
                 let outcome = serve(&served, &arguments, &folder_words, mode, transports_told);
                 // The thread that takes jobs again stopped and joined first: the last hold of the
                 // registry is never on it.

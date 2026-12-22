@@ -194,8 +194,9 @@ unsealed_steps="fmt conformity deny advisories release shipped-build"
 # added `t3dd_metal_bridge`; `metal-dessin` adds `t3dd_gpu_metal`
 # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 50, point 16); `shader-L1` adds `t3dd_shader`
 # (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md, amendment 3); `noyaux-L1` adds
-# `t3dd_gpu_kernels` (docs/specs/P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri).
-sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader t3dd_gpu_kernels"
+# `t3dd_gpu_kernels` (docs/specs/P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri); `shader-build-L1` adds
+# `t3dd_shader_build` (docs/specs/P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal).
+sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader t3dd_gpu_kernels t3dd_shader_build"
 
 # What a test of the card says, after `skipped: `, on a machine where no adapter meets the floor:
 # read once from its one writing, `NO_ADAPTER_AT_THE_FLOOR`, so that the step `bridge-alloc` lets
@@ -703,6 +704,13 @@ sealed_for_steps() {
     [ "$seal_state" = passed ]
 }
 
+# Says that the step `$1` does not run, for `skip_reason`.
+say_skipped() {
+    printf '%s: not run, %s\n' "$1" "$skip_reason"
+    printf '== %s: skipped\n' "$1"
+    add_duration "$1" skipped "$SECONDS"
+}
+
 # Whether the step `$1` finds the package it reads: `sealed-draw` alone cannot run without the test
 # shaders compiled; `skip_reason` then says why none were.
 sealed_package_there() {
@@ -725,15 +733,18 @@ sealed_package_there() {
 # Where the seal compiled nothing, off Apple's systems or without `slangc`, the step is said skipped,
 # with its reason (`sealed_package_there`): it never claims that the tests ran (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6).
 sealed_draw() {
-    local crate listed count output status
+    local crate listed count output status features
     for crate in $sealed_crates; do
-        listed="$(cargo test -p "$crate" --lib -- --ignored --list sealed_tests::)" || return 1
+        # The build of the shaders draws only with its packages signed, an option of its own.
+        features=""
+        [ "$crate" = t3dd_shader_build ] && features="--features=signing"
+        listed="$(cargo test -p "$crate" $features --lib -- --ignored --list sealed_tests::)" || return 1
         count="$(printf '%s\n' "$listed" | grep -c ': test$')"
         if [ "$count" -eq 0 ]; then
             printf 'sealed-draw: %s must have sealed tests, and has none\n' "$crate" >&2
             return 1
         fi
-        output="$(env MTL_DEBUG_LAYER=1 cargo test -p "$crate" --lib -- --ignored \
+        output="$(env MTL_DEBUG_LAYER=1 cargo test -p "$crate" $features --lib -- --ignored \
             --test-threads=1 --show-output sealed_tests:: 2>&1)"
         status=$?
         printf '%s\n' "$output"
@@ -845,7 +856,7 @@ step() {
             shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests::, which must say no line skipped: but the one of no adapter at the floor; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
             set -- bridge_alloc ;;
         sealed-draw)
-            description="the sealed tests of drawing of each crate of the list sealed_crates, which read the package of the test shaders, under the validation of Metal (MTL_DEBUG_LAYER=1, set by the step): their count N listed for each crate, then their run one at a time, which must say N passed and no line skipped:; none off Apple's systems; not run, and said, on a host of Apple without slangc"
+            description="the sealed tests of drawing of each crate of the list sealed_crates, which read the package of the test shaders, under the validation of Metal (MTL_DEBUG_LAYER=1, set by the step): their count N listed for each crate, then their run one at a time, which must say N passed and no line skipped:; skipped, with its reason, where the seal compiled nothing (off Apple's systems, or without slangc)"
             shown="for each of $sealed_crates: cargo test -p <crate> --lib -- --ignored --list sealed_tests:: (N), then MTL_DEBUG_LAYER=1 cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::, which must say \"N passed\" and no line skipped:"
             set -- sealed_draw ;;
         gpu-metal)
@@ -1104,9 +1115,7 @@ for step_name in $requested; do
     left_out=""
     played_tests=""
     if ! step_concerned "$step_name"; then
-        printf '%s: not run, %s\n' "$step_name" "$skip_reason"
-        printf '== %s: skipped\n' "$step_name"
-        add_duration "$step_name" skipped "$SECONDS"
+        say_skipped "$step_name"
         continue
     fi
     if needs_seal "$step_name" && ! sealed_for_steps; then
@@ -1117,9 +1126,7 @@ for step_name in $requested; do
         continue
     fi
     if ! sealed_package_there "$step_name"; then
-        printf '%s: not run, %s\n' "$step_name" "$skip_reason"
-        printf '== %s: skipped\n' "$step_name"
-        add_duration "$step_name" skipped "$SECONDS"
+        say_skipped "$step_name"
         continue
     fi
     started="$SECONDS"

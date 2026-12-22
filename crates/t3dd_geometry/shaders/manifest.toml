@@ -1,0 +1,6 @@
+# What the shaders of the meshes share with Rust: `shader_build.bindings.generate` writes
+# `src/shaders/generated.rs` from it.
+
+[[structure]]
+name = "MeshletHeader"
+source = "meshlet.slang"
