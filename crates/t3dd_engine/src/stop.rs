@@ -542,6 +542,38 @@ mod tests {
         assert!(lots.user_saves().is_empty(), "{:?}", lots.user_saves());
     }
 
+    /// A save refused because the queue of the calls is full is tried again once a lot emptied it.
+    /// Fault posed: the refusal taken for a write tried → the file is left.
+    #[test]
+    fn a_full_queue_never_loses_a_file_at_the_stop() {
+        use super::LotsAtTheStop as _;
+        /// Fixed (test): the places of the queue, few enough to fill it.
+        const PLACES: usize = 16;
+        let places = format!("--set=command.inbound_capacity={PLACES}");
+        let mut test = host(&["--set=setting.user_save_delay_ms=60000", places.as_str()]);
+        test.host.service_loop().lot();
+        let commands = Arc::clone(test.host.commands());
+        let mut person = t3dd_command::test_support::interface_person();
+        let full = (0..=PLACES).any(|_| {
+            let asked = commands.call(
+                &mut person,
+                t3dd_command::CallRequest::json(
+                    t3dd_settings::commands::commands::UserSetCommand::NAME,
+                    r#"{"name":"setting.list_page_size","value":"42"}"#,
+                ),
+            );
+            matches!(asked, t3dd_command::CallTicket::Ready(_))
+        });
+        assert!(full, "the queue of the calls is full");
+        drop(commands);
+        let lots = test.host.service_loop();
+        let deadline = far_due(lots);
+        lots.lent.service.mark_user_changed(None);
+        lots.write_saves(deadline);
+        assert!(!lots.stop_due_past(), "the stop waited for its due");
+        assert!(lots.user_saves().is_empty(), "{:?}", lots.user_saves());
+    }
+
     /// A write that fails at the stop is tried once, even without a delay between two writes
     /// (`setting.user_save_delay_ms = 0`), and never holds the stop until its due. Fault posed: a
     /// file tried as long as it is due → the stop waits for its due.

@@ -714,12 +714,17 @@ impl SettingsService {
                 source,
                 CallRequest::json(super::commands::UserSaveCommand::NAME, &args),
             );
-            let refused = match ticket {
-                CallTicket::Ready(envelope) => envelope.status == Status::Failed,
-                CallTicket::Queued(_) => false,
+            let (refused, busy) = match ticket {
+                CallTicket::Ready(envelope) => (
+                    envelope.status == Status::Failed,
+                    envelope.error_code() == Some(t3dd_command::codes::BUSY),
+                ),
+                CallTicket::Queued(_) => (false, false),
             };
             if let Some(held) = self.users.get_mut(at) {
-                if at_the_stop {
+                // The queue of the calls full: nothing was tried, the next pass, which empties it,
+                // tries.
+                if at_the_stop && !busy {
                     held.tried_at_the_stop = save.generation;
                 }
                 if refused {
