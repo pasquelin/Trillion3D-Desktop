@@ -576,6 +576,32 @@ fn a_full_screen_after_an_exit_of_the_system_layer_is_held_once_entered() {
     assert_eq!(tried.line.due(), None);
 }
 
+/// An exit, a full screen, then an exit again before the window is back in full screen: the system
+/// layer starts the last one by itself, and it is given its time too.
+#[test]
+fn an_exit_after_a_full_screen_asked_again_is_given_its_time() {
+    let mut tried = Tried::new();
+    tried.enter();
+    assert!(tried.leave());
+    tried.system(|system| system.style_full = false);
+    tried.serve();
+    tried.moment(HeaderMoment::FullScreenAsked);
+    assert!(!tried.leave());
+    tried.moment(HeaderMoment::FullScreenLeft);
+    tried.system(|system| system.style_full = true);
+    tried.serve();
+    tried.look_to_the_end();
+    tried.calls();
+    tried.full_screen(false);
+    tried.serve();
+    tried.only_moves_at_the_last_look();
+    // The exit after it, taken by the service, is followed to its end: no look is waited.
+    tried.enter();
+    tried.full_screen(false);
+    tried.serve();
+    assert_eq!(tried.state().place, ButtonsPlace::Placed);
+}
+
 /// A system that has not laid its full screen out yet is asked again, and is no refusal.
 #[test]
 fn full_screen_not_laid_out_yet_is_looked_at_again() {

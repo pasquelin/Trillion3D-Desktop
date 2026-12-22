@@ -138,6 +138,9 @@ pub(crate) struct Follow {
     /// The exit is the system layer's, which says the window left before its animation ends:
     /// nothing is written until the looks end.
     left_by_layer: bool,
+    /// The full screen was asked again during an exit: the window may be entering it already, which
+    /// nothing tells from the end of that exit.
+    asked_again: bool,
     /// The header is held in full screen; the pointer is over its buttons.
     held: bool,
     inside: bool,
@@ -172,6 +175,7 @@ impl Follow {
             full_screen: false,
             transition: false,
             left_by_layer: false,
+            asked_again: false,
             held: false,
             inside: false,
             held_out: false,
@@ -407,6 +411,7 @@ impl Follow {
         } else {
             self.left_by_layer
         };
+        self.asked_again &= self.transition;
         if self.transition && self.full_screen && matches!(self.exit, Exit::Sent { .. }) {
             self.exit = Exit::Idle;
         }
@@ -617,14 +622,17 @@ impl Follow {
     pub(crate) fn full_screen_asked(&mut self, window: &dyn HeaderWindow) {
         self.exit = Exit::Idle;
         self.left_by_layer &= !window.full_screen();
+        let _reading = self.read_style(window);
+        self.asked_again = self.transition && self.full_screen;
     }
 
     /// The exit is asked of the system layer: started already, or kept by it until the entry ends.
-    /// Its animation is given the time of the looks. An exit under way is said at its end.
+    /// Its animation is given the time of the looks. An exit under way is said at its end, unless
+    /// the full screen was asked again since: the window may then be entering it.
     pub(crate) fn full_screen_left(&mut self, window: &dyn HeaderWindow, values: &Values) {
         self.exit = Exit::Idle;
         let _reading = self.read_style(window);
-        self.left_by_layer = !(self.transition && self.full_screen);
+        self.left_by_layer = self.asked_again || !(self.transition && self.full_screen);
         if !window.full_screen() {
             self.look_afresh(values);
         }
