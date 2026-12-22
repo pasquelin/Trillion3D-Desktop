@@ -827,11 +827,12 @@ const POINTS_OF_A_SLEEP: [SleepPoint; 3] = [
 ];
 
 /// The points of a boundary where a sleep on its track may run whole, in their order.
-const POINTS_OF_A_BOUNDARY: [SleepPoint; 5] = [
+const POINTS_OF_A_BOUNDARY: [SleepPoint; 6] = [
     SleepPoint::StepRead,
     SleepPoint::StepRaised,
     SleepPoint::ArrivalTaken,
     SleepPoint::BitLowered,
+    SleepPoint::StateRead,
     SleepPoint::EntrySet,
 ];
 

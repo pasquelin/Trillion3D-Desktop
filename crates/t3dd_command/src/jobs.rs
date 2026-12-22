@@ -244,7 +244,9 @@ pub(crate) enum SleepPoint {
     ArrivalTaken,
     /// In a boundary, after that bit is lowered, before the state of the place is read.
     BitLowered,
-    /// In a boundary, the state of the place read and its entry set, before the next arrival.
+    /// In a boundary, the state of the place read, before its entry is set.
+    StateRead,
+    /// In a boundary, that entry set, before the next arrival.
     EntrySet,
 }
 
@@ -4166,7 +4168,10 @@ impl Registry {
                     .lower(crate::boundary::index_of(place), Ordering::SeqCst);
                 #[cfg(test)]
                 self.at_sleep_point(SleepPoint::BitLowered);
-                match self.sleep_of(place, track) {
+                let asleep = self.sleep_of(place, track);
+                #[cfg(test)]
+                self.at_sleep_point(SleepPoint::StateRead);
+                match asleep {
                     Some(due) => sleepers.set(place, due),
                     None => sleepers.remove(place),
                 }
