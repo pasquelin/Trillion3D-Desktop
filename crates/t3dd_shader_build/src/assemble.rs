@@ -47,11 +47,15 @@ pub(crate) fn package(
     sign: Sign<'_>,
 ) -> Result<BuiltPackage, BuildError> {
     let missing = |what: &str| BuildError::new(COMPILE_FAILED, format!("{what} is missing"));
+    // Reckoned once: a program is taken by many variants.
+    let hashes: Vec<Option<ContentHash>> = programs
+        .iter()
+        .map(|program| program.map(|program| ContentHash::of(program.artifact(api).0)))
+        .collect();
     let program = |rank: usize| {
-        programs
-            .get(rank)
-            .copied()
-            .flatten()
+        let given = programs.get(rank).copied().flatten();
+        given
+            .zip(hashes.get(rank).copied().flatten())
             .ok_or_else(|| missing("a program"))
     };
     let mut interfaces: Vec<Interface> = Vec::new();
@@ -76,9 +80,10 @@ pub(crate) fn package(
         let rank = t3dd_base::saturated_u32(rank);
         interface_ranks.push(rank);
         for stage in used.variants.iter().flatten() {
-            let (bytes, needs) = program(*stage)?.artifact(api);
+            let (given, hash) = program(*stage)?;
+            let (bytes, needs) = given.artifact(api);
             let (_, known) = held
-                .entry((ContentHash::of(bytes), rank))
+                .entry((hash, rank))
                 .or_insert_with(|| (bytes, Vec::new()));
             known.extend(needs.iter().map(String::as_str));
         }
@@ -114,9 +119,9 @@ pub(crate) fn package(
         for (variant, stages) in used.plan.variants.iter().zip(&used.variants) {
             let mut records = Vec::with_capacity(stages.len());
             for (entry, stage) in recipe.entries.iter().zip(stages) {
-                let (bytes, _) = program(*stage)?.artifact(api);
+                let (_, hash) = program(*stage)?;
                 let artifact = ranks
-                    .get(&(ContentHash::of(bytes), *interface))
+                    .get(&(hash, *interface))
                     .ok_or_else(|| missing("an artifact"))?;
                 records.push(StageRecord {
                     artifact: *artifact,

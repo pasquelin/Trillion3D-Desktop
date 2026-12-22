@@ -129,6 +129,13 @@ pub struct RecipeSource {
     pub line: u32,
 }
 
+impl RecipeSource {
+    /// Whether one of its entry points is in the source `source`.
+    pub(crate) fn takes(&self, source: &str) -> bool {
+        self.entries.iter().any(|entry| entry.source == source)
+    }
+}
+
 /// A manifest read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -218,6 +225,21 @@ impl Manifest {
         self.shown
             .rsplit_once('/')
             .map_or(SHADERS_FOLDER, |(folder, _)| folder)
+    }
+
+    /// What its source `source` is said by: with its folder of shaders.
+    pub(crate) fn shown_source(&self, source: &str) -> String {
+        format!("{}/{source}", self.shown_folder())
+    }
+
+    /// The sources it names, those of its structures then those of its entry points: one is given
+    /// as many times as it is named.
+    pub(crate) fn sources(&self) -> impl Iterator<Item = &str> {
+        let entries = self.recipes.iter().flat_map(|recipe| &recipe.entries);
+        self.structures
+            .iter()
+            .map(|structure| structure.source.as_str())
+            .chain(entries.map(|entry| entry.source.as_str()))
     }
 
     /// The structure `name`.

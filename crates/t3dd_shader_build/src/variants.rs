@@ -235,7 +235,7 @@ pub fn check_budgets(manifest: &Manifest, budgets: Budgets) -> Result<(), BuildE
             let owners = manifest
                 .recipes
                 .iter()
-                .filter(|recipe| recipe.entries.iter().any(|entry| entry.source == source));
+                .filter(|recipe| recipe.takes(source));
             return Err(BuildError::new(
                 BUDGET_EXCEEDED,
                 format!(

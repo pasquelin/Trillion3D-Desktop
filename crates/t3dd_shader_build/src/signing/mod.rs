@@ -265,15 +265,17 @@ pub fn find_slangc(
             by: by.to_owned(),
             path,
         }),
-        None => Ok(path.and_then(|path| {
-            t3dd_process_transport::programs_on_path(
-                path,
-                &format!("{SLANGC_PROGRAM}{}", std::env::consts::EXE_SUFFIX),
-            )
-            .into_iter()
-            .next()
-        })),
+        None => Ok(path.and_then(|path| first_on_path(path, SLANGC_PROGRAM))),
     }
+}
+
+/// The first program `program` of the folders of `path`, the extension of the system's programs
+/// added.
+pub(crate) fn first_on_path(path: &OsStr, program: &str) -> Option<PathBuf> {
+    let file = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+    t3dd_process_transport::programs_on_path(path, &file)
+        .into_iter()
+        .next()
 }
 
 /// The version `slangc -v` wrote in `output`, one of its streams: the first line that is not

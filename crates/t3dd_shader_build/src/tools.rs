@@ -86,12 +86,10 @@ impl Tool {
             )
             .map_err(|error| BuildError::new(TOOL_MISSING, error.to_string()))?
         } else if named.is_empty() {
-            paths.search.as_deref().and_then(|search| {
-                let file = format!("{}{}", self.program(), std::env::consts::EXE_SUFFIX);
-                t3dd_process_transport::programs_on_path(search, &file)
-                    .into_iter()
-                    .next()
-            })
+            paths
+                .search
+                .as_deref()
+                .and_then(|search| crate::signing::first_on_path(search, self.program()))
         } else {
             Some(root.join(named)).filter(|path| path.is_file())
         };
@@ -106,6 +104,12 @@ impl Tool {
             )
         })
     }
+}
+
+/// What a program of the chain says of its version, in `out` or, when that says nothing, in `err`,
+/// its two streams.
+pub(crate) fn version_said<'t>(out: &'t str, err: &'t str) -> Option<&'t str> {
+    crate::signing::slangc_version_of(out).or_else(|| crate::signing::slangc_version_of(err))
 }
 
 /// A program found, its version read.
@@ -132,8 +136,7 @@ impl KnownTool {
                 format!("`{}` ({}) {why}", tool.program(), path.display()),
             )
         };
-        let version = crate::signing::slangc_version_of(out)
-            .or_else(|| crate::signing::slangc_version_of(err))
+        let version = version_said(out, err)
             .ok_or_else(|| missing("says no version".to_owned()))?
             .to_owned();
         let file =

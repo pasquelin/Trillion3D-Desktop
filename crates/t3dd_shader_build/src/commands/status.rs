@@ -11,8 +11,8 @@ use t3dd_process_transport::{
 
 use super::host::{JobWaker, refusal, serving};
 use super::views::ToolRow;
-use crate::job::DEADLINE_SETTING;
-use crate::tools::Tool;
+use crate::job::{DEADLINE_SETTING, stream_files, text_of};
+use crate::tools::{Tool, version_said};
 
 /// The programs asked, and those that did not answer yet.
 struct Asking {
@@ -64,15 +64,13 @@ fn ask(ctx_job: t3dd_command::JobId) -> Result<Asking, CommandError> {
             Err(error) => row.problem = error.to_string(),
             Ok(program) => {
                 row.path = program.to_string_lossy().into_owned();
+                let (stdout, stderr) = stream_files(&asking.folder, rank);
                 let launched = asking.runs.start(ToolLaunch {
                     program,
                     folder: asking.folder.clone(),
                     args: tool.version_args().iter().map(Into::into).collect(),
                     env: Vec::new(),
-                    outputs: RunOutputs::Files {
-                        stdout: asking.folder.join(format!("out-{rank}")),
-                        stderr: asking.folder.join(format!("err-{rank}")),
-                    },
+                    outputs: RunOutputs::Files { stdout, stderr },
                     deadline: Some(RunDeadline {
                         after: options.deadline,
                         setting: DEADLINE_SETTING,
@@ -104,14 +102,9 @@ pub(super) fn step(ctx: &mut JobCtx<'_>) -> Result<Option<Vec<ToolRow>>, Command
             continue;
         };
         let (_, rank) = asking.waiting.swap_remove(place);
-        let text = |stream: &str| {
-            std::fs::read(asking.folder.join(format!("{stream}-{rank}")))
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .unwrap_or_default()
-        };
-        let (out, err) = (text("out"), text("err"));
-        let said = crate::signing::slangc_version_of(&out)
-            .or_else(|| crate::signing::slangc_version_of(&err));
+        let (out, err) = stream_files(&asking.folder, rank);
+        let (out, err) = (text_of(&out), text_of(&err));
+        let said = version_said(&out, &err);
         let Some(row) = asking.rows.get_mut(rank) else {
             continue;
         };

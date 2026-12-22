@@ -214,9 +214,8 @@ impl BuildJob {
         let loaded = load(&request)?;
         let rows_known = |shown: &String| {
             loaded.iter().any(|loaded| {
-                let folder = loaded.manifest.shown_folder();
                 let mut sources = loaded.closures.keys();
-                sources.any(|source| *shown == format!("{folder}/{source}"))
+                sources.any(|source| *shown == loaded.manifest.shown_source(source))
             })
         };
         if let Some(unknown) = request.first.iter().find(|shown| !rows_known(shown)) {
@@ -583,8 +582,8 @@ impl BuildJob {
         if self.request.goal != BuildGoal::Bindings {
             let asked_first = |rank: &usize| {
                 let program = &self.programs[*rank];
-                let folder = self.loaded[program.manifest].manifest.shown_folder();
-                let shown = format!("{folder}/{}", program.entry.source);
+                let manifest = &self.loaded[program.manifest].manifest;
+                let shown = manifest.shown_source(&program.entry.source);
                 self.request.first.contains(&shown)
             };
             let (first, others): (Vec<usize>, Vec<usize>) =
@@ -616,14 +615,15 @@ impl BuildJob {
         let closure = loaded.closures.get(&program.entry.source).ok_or_else(|| {
             BuildError::new(COMPILE_FAILED, format!("`{}` was not read", program.said))
         })?;
-        let needs =
-            |api| capabilities::needs(&program.said, api, program.entry.stage, &module, closure);
-        Ok(Compiled {
-            vulkan_needs: if self.request.apis.contains(&PackageApi::Vulkan) {
-                needs(PackageApi::Vulkan)?
+        let needs = |api| {
+            if self.request.apis.contains(&api) {
+                capabilities::needs(&program.said, api, program.entry.stage, &module, closure)
             } else {
-                Vec::new()
-            },
+                Ok(Vec::new())
+            }
+        };
+        Ok(Compiled {
+            vulkan_needs: needs(PackageApi::Vulkan)?,
             metal_needs: needs(PackageApi::Metal)?,
             reads: module.push_reads(),
             module: bytes,
@@ -701,7 +701,7 @@ impl BuildJob {
         let error = BuildError::new(COMPILE_FAILED, what);
         match (first_place(text), self.manifest_of(work)) {
             (Some((file, line)), Some(manifest)) if Path::new(file).is_relative() => {
-                error.at(format!("{}/{file}", manifest.shown_folder()), line)
+                error.at(manifest.shown_source(file), line)
             }
             (Some((file, line)), _) => error.at(file, line),
             (None, _) => error,
@@ -728,9 +728,10 @@ impl BuildJob {
         match work {
             Work::Version(tool) => tool.program().to_owned(),
             Work::Probe(manifest, rank) => format!(
-                "{}/{} (structures)",
-                self.loaded[manifest].manifest.shown_folder(),
-                self.probed[manifest][rank]
+                "{} (structures)",
+                self.loaded[manifest]
+                    .manifest
+                    .shown_source(&self.probed[manifest][rank])
             ),
             Work::Module(rank) => self.programs[rank].said.clone(),
             Work::Library(rank) => format!("{} (metal)", self.programs[rank].said),
@@ -744,7 +745,7 @@ impl BuildJob {
             Work::Probe(manifest, rank) => &self.probed[manifest][rank],
             Work::Module(rank) | Work::Library(rank) => &self.programs[rank].entry.source,
         };
-        let shown = format!("{}/{source}", self.manifest_of(work)?.shown_folder());
+        let shown = self.manifest_of(work)?.shown_source(source);
         self.rows.get_mut(&shown)
     }
 
@@ -784,7 +785,7 @@ impl BuildJob {
             .manifest
             .recipes
             .iter()
-            .filter(|recipe| recipe.entries.iter().any(|entry| entry.source == *source))
+            .filter(|recipe| recipe.takes(source))
             .flat_map(|recipe| recipe.axes.iter().map(|axis| &*axis.name))
             .collect();
         names
@@ -1156,24 +1157,14 @@ fn load(request: &BuildRequest) -> Result<Vec<Loaded>, BuildError> {
                 .at(&*file.shown, recipe.line));
             }
         }
-        let sources = manifest
-            .structures
-            .iter()
-            .map(|structure| &structure.source)
-            .chain(
-                manifest
-                    .recipes
-                    .iter()
-                    .flat_map(|recipe| recipe.entries.iter().map(|entry| &entry.source)),
-            );
         let mut closures = BTreeMap::new();
-        for source in sources {
+        for source in manifest.sources() {
             if closures.contains_key(source) {
                 continue;
             }
             check_language(request, &manifest, source)?;
-            let closure = Closure::read(&manifest.folder, manifest.shown_folder(), [&**source])?;
-            closures.insert(source.clone(), closure);
+            let closure = Closure::read(&manifest.folder, manifest.shown_folder(), [source])?;
+            closures.insert(source.to_owned(), closure);
         }
         for structure in &manifest.structures {
             let row_major = closures
@@ -1212,7 +1203,7 @@ fn check_language(
     manifest: &Manifest,
     source: &str,
 ) -> Result<(), BuildError> {
-    let shown = format!("{}/{source}", manifest.shown_folder());
+    let shown = manifest.shown_source(source);
     match request.options.language.of(&shown) {
         Ok(LanguageChoice::Slang) => Ok(()),
         Ok(LanguageChoice::Rust) => Err(BuildError::new(
@@ -1324,12 +1315,7 @@ fn programs_of(
 
 /// What a program is said by: its source, its entry point, its values.
 fn said_program(manifest: &Manifest, entry: &EntryDecl, defines: &[String]) -> String {
-    let mut said = format!(
-        "{}/{} {}",
-        manifest.shown_folder(),
-        entry.source,
-        entry.name
-    );
+    let mut said = format!("{} {}", manifest.shown_source(&entry.source), entry.name);
     for define in defines {
         said.push(' ');
         said.push_str(define.trim_start_matches(AXIS_DEFINE));
@@ -1342,7 +1328,7 @@ fn rows_of(loaded: &[Loaded], programs: &[Program]) -> BTreeMap<String, SourceRe
     let mut rows = BTreeMap::new();
     for (rank, loaded) in loaded.iter().enumerate() {
         for source in loaded.closures.keys() {
-            let shown = format!("{}/{source}", loaded.manifest.shown_folder());
+            let shown = loaded.manifest.shown_source(source);
             let owned = programs
                 .iter()
                 .filter(|program| program.manifest == rank && program.entry.source == *source);
@@ -1350,7 +1336,7 @@ fn rows_of(loaded: &[Loaded], programs: &[Program]) -> BTreeMap<String, SourceRe
                 .manifest
                 .recipes
                 .iter()
-                .filter(|recipe| recipe.entries.iter().any(|entry| entry.source == *source))
+                .filter(|recipe| recipe.takes(source))
                 .fold(0, |sum: u64, recipe| {
                     sum.saturating_add(pipeline_count(&recipe.axes))
                 });
@@ -1396,15 +1382,17 @@ const fn spirv_cross_stage(stage: Stage) -> &'static str {
     }
 }
 
-/// The files of the two streams of the launch of `folder` that `left` launches follow.
-fn stream_files(folder: &Path, left: usize) -> (PathBuf, PathBuf) {
+/// The files of the two streams of the launch `launch` of `folder`: a number each launch of the
+/// folder has alone.
+pub(crate) fn stream_files(folder: &Path, launch: usize) -> (PathBuf, PathBuf) {
     (
-        folder.join(format!("out-{left}")),
-        folder.join(format!("err-{left}")),
+        folder.join(format!("out-{launch}")),
+        folder.join(format!("err-{launch}")),
     )
 }
 
-fn text_of(path: &Path) -> String {
+/// The text of the file of a stream; empty when it does not read.
+pub(crate) fn text_of(path: &Path) -> String {
     fs::read(path)
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default()

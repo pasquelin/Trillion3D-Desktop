@@ -33,6 +33,8 @@ const SLANG_EXTENSION: &str = ".slang";
 pub struct Closure {
     /// The files, in the order of their names.
     files: BTreeMap<String, String>,
+    /// The hash of the files, reckoned once: each job of a source takes it.
+    hash: ContentHash,
 }
 
 impl Closure {
@@ -73,18 +75,21 @@ impl Closure {
             }
             files.insert(name, text);
         }
-        Ok(Self { files })
+        let mut hasher = ContentHasher::new();
+        for (name, text) in &files {
+            hash_text(&mut hasher, name);
+            hash_text(&mut hasher, text);
+        }
+        Ok(Self {
+            files,
+            hash: hasher.finish(),
+        })
     }
 
     /// The hash of its files: each name and each text behind its length, in the order of the
     /// names.
     pub fn hash(&self) -> ContentHash {
-        let mut hasher = ContentHasher::new();
-        for (name, text) in &self.files {
-            hash_text(&mut hasher, name);
-            hash_text(&mut hasher, text);
-        }
-        hasher.finish()
+        self.hash
     }
 
     /// The text of each of its files.
