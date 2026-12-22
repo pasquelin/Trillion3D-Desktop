@@ -95,14 +95,14 @@ impl SealedKernel {
 pub enum SealedRead {
     /// The variable is not set: nothing was asked.
     Absent,
-    /// The folder the variable names, or a file of it, cannot be read: the package was asked for
-    /// and is not there.
+    /// The folder the variable names, or a file of it, cannot be read, its signed table among them:
+    /// the package was asked for and is not there.
     Unreadable {
         /// The file, or what else failed.
         what: String,
     },
-    /// The package is signed by another key than the key of this build, its table is not one, or
-    /// an artifact is not in it.
+    /// The package is signed by another key than the key of this build, or an artifact is not
+    /// in its table.
     OtherKey,
     /// The package, verified by the device.
     Read(Box<SealedShaders>),
@@ -112,7 +112,7 @@ impl From<PackageFault> for SealedRead {
     fn from(fault: PackageFault) -> Self {
         match fault {
             PackageFault::Unreadable(what) => Self::Unreadable { what },
-            PackageFault::NotATable(_) | PackageFault::Unlisted(_) => Self::OtherKey,
+            PackageFault::Unlisted(_) => Self::OtherKey,
         }
     }
 }

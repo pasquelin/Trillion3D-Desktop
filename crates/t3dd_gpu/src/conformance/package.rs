@@ -33,10 +33,8 @@ const ARTIFACT_ENDING: &str = ".metallib";
 /// What is wrong in a package that was asked for.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PackageFault {
-    /// A file of the folder is not there, or has not its length: its path, and why.
+    /// A file of the folder is not there, or is not what its name says: its path, and why.
     Unreadable(String),
-    /// The signed table is not one: its path.
-    NotATable(String),
     /// An artifact is not in the signed table: its path.
     Unlisted(String),
 }
@@ -45,7 +43,6 @@ impl fmt::Display for PackageFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (file, fault) = match self {
             Self::Unreadable(file) => (file, "is unreadable"),
-            Self::NotATable(file) => (file, "is not a signed table"),
             Self::Unlisted(file) => (file, "is not in its signed table"),
         };
         write!(
@@ -112,7 +109,7 @@ impl SealedPackage {
         let mut hashes = Vec::new();
         SealTable::open(&table)
             .and_then(|head| head.read(&mut |entry| hashes.push(entry.hash)))
-            .ok_or_else(|| PackageFault::NotATable(shown(&folder, TABLE_FILE)))?;
+            .ok_or_else(|| unreadable(&folder, TABLE_FILE, &"not a signed table"))?;
         Ok(Self {
             folder,
             table,
@@ -201,10 +198,12 @@ mod tests {
         ));
 
         write(&folder, SIGNATURE_FILE, &[0; SIGNATURE_BYTES]);
+        write(&folder, "first.metallib", artifacts[0]);
         write(&folder, "second.metallib", artifacts[1]);
         write(&folder, "other.metallib", b"other");
         let package = SealedPackage::open_in(folder.path().to_path_buf())
             .unwrap_or_else(|fault| panic!("{fault}"));
+        assert_eq!(package.artifact("first"), Ok((artifacts[0].to_vec(), 0)));
         assert_eq!(package.artifact("second"), Ok((artifacts[1].to_vec(), 1)));
         assert_eq!(
             package.artifact("other"),
@@ -212,8 +211,7 @@ mod tests {
         );
 
         write(&folder, TABLE_FILE, &table[..table.len() - 1]);
-        let fault = PackageFault::NotATable(path(TABLE_FILE));
-        assert!(fault.to_string().ends_with("is not a signed table"));
-        assert_eq!(refused(&folder), Some(fault));
+        let fault = format!("{} (not a signed table)", path(TABLE_FILE));
+        assert_eq!(refused(&folder), Some(PackageFault::Unreadable(fault)));
     }
 }
