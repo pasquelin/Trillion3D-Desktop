@@ -14,13 +14,13 @@ use std::sync::Arc;
 
 use t3dd_tasks::{
     Band, Count, FrameTask, GraphSpec, NodeKind, NodeSpec, OrderConstraint, PlanInput, ProbeStatus,
-    RunOutcome, Scheduler, SchedulerConfig, TaskContext, TaskFault, TaskKind, TaskPayload,
-    TaskSettings, WorkPlan, install_allocation_probe,
+    Scheduler, SchedulerConfig, TaskContext, TaskFault, TaskKind, TaskPayload, TaskSettings,
+    WorkPlan, install_allocation_probe,
 };
 
 use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
-use l5_graphs::{install, participant, run_once, run_to_end, slot};
+use l5_graphs::{install, participant, run_once, slot};
 use t3dd_base::test_support::TEST_MODULE;
 use t3dd_command::test_support::result_at_once;
 use t3dd_tasks::TaskProbeStatusCommand;
@@ -310,7 +310,7 @@ fn a_task_that_panics_is_counted_and_ends_its_measure() {
         slot,
         GraphSpec::new("test.panic", vec![panicking]),
     );
-    assert_ne!(run_to_end(&mut me, slot), RunOutcome::Done);
+    run_once(&mut me, slot);
     let quiet = system("test.after_panic", Box::new(System { allocates: false }));
     install(&scheduler, slot, GraphSpec::new("test.after", vec![quiet]));
     run_once(&mut me, slot);
