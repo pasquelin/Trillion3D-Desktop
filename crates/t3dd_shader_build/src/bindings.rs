@@ -189,11 +189,11 @@ fn check_structure(
     }
     for field in &layout.fields {
         if let Some(held) = field.kind.structure()
-            && manifest.structure(held).is_none()
+            && manifest.structure(&held.name).is_none()
         {
             return refuse(format!(
-                "the field `{}` of `{}` is `{held}`, which the manifest does not declare",
-                field.name, structure.name
+                "the field `{}` of `{}` is `{}`, which the manifest does not declare",
+                field.name, structure.name, held.name
             ));
         }
     }

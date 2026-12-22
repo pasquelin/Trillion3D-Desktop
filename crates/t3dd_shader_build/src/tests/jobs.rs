@@ -347,7 +347,14 @@ fn cancel_stops_every_compiler_tree() -> Outcome {
     let left = processes(&folder);
     assert_eq!(left.len(), 4, "two compilers, each with what it launched");
     all_ended(&left);
+    drop(driven);
+    assert_eq!(work_folders(&kept), 0, "their folders are removed");
     Ok(())
+}
+
+/// The folders of work left in the cache of the place `kept`.
+fn work_folders(kept: &Path) -> usize {
+    std::fs::read_dir(kept.join("cache/work")).map_or(0, Iterator::count)
 }
 
 /// Moves the build of `driven` until its two compilers of `folder` hang.
@@ -378,5 +385,6 @@ fn no_worker_waits_on_a_process() -> Outcome {
     // The build dropped leaves none.
     drop(driven);
     all_ended(&running);
+    assert_eq!(work_folders(&kept), 0, "nor a folder of work");
     Ok(())
 }

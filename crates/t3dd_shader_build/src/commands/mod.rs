@@ -261,6 +261,7 @@ fn variant_of(
     check_budgets(owner, budgets).map_err(|error| refusal(&error))?;
     let plan = plan(&owner.recipes[recipe], &owner.shown).map_err(|error| refusal(&error))?;
     let mut word = 0_u64;
+    let mut given = std::collections::BTreeSet::new();
     for value in values {
         let (axis, value) = value
             .split_once('=')
@@ -281,6 +282,9 @@ fn variant_of(
                     known.join(", ")
                 ))
             })?;
+        if !given.insert(axis) {
+            return Err(unknown(format!("`{axis}` is given two values")));
+        }
         word |= u64::from(value) << held.first_bit;
     }
     Ok((manifest, recipe, word))

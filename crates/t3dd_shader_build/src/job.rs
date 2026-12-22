@@ -97,6 +97,8 @@ pub(crate) struct Compiled {
     pub(crate) metal_needs: Vec<String>,
     /// The fields of its block of pushed data it reads.
     pub(crate) reads: PushReads,
+    /// The layout of that block as this program was compiled.
+    push: Option<Layout>,
 }
 
 impl Compiled {
@@ -142,6 +144,24 @@ enum Work {
     Library(usize),
 }
 
+/// A folder of work, removed when its job ends, however it ends. The runs of a build are dropped
+/// before its jobs (the order of [`BuildJob`]): no compiler still writes in it.
+struct WorkFolder(PathBuf);
+
+impl core::ops::Deref for WorkFolder {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for WorkFolder {
+    fn drop(&mut self) {
+        remove(&self.0);
+    }
+}
+
 /// A job whose compilers run.
 struct Running {
     run: ToolRunId,
@@ -153,7 +173,7 @@ struct Begun {
     work: Work,
     /// The key its result is published under; none for the version of a program.
     key: Option<ContentHash>,
-    folder: PathBuf,
+    folder: WorkFolder,
     /// The launches to come.
     next: VecDeque<Command>,
     began: Instant,
@@ -349,7 +369,7 @@ impl BuildJob {
             }
             return self.complete(work, files);
         }
-        let folder = self.cache.work_folder()?;
+        let folder = WorkFolder(self.cache.work_folder()?);
         if let Work::Probe(manifest, rank) = work {
             let path = folder.join(PROBE_FILE);
             fs::write(&path, self.probe_text(manifest, rank)).map_err(|error| {
@@ -423,15 +443,11 @@ impl BuildJob {
     /// Reads the end of a compiler: the next one of its job, or its result, or its failure.
     fn ended(&mut self, job: Begun, end: ToolRunEnd) {
         let work = job.work;
-        let folder = job.folder.clone();
         let (key, began) = (job.key, job.began);
-        let (out, err) = stream_files(&folder, job.next.len());
+        let (out, err) = stream_files(&job.folder, job.next.len());
         let outcome = match end {
             // The build says why it stopped, once.
-            ToolRunEnd::Cancelled => {
-                remove(&folder);
-                return;
-            }
+            ToolRunEnd::Cancelled => return,
             ToolRunEnd::TimedOut { waited_ms, setting } => Err(BuildError::new(
                 JOB_TIMED_OUT,
                 format!("stopped after {waited_ms} ms, the deadline of `{setting}`"),
@@ -443,16 +459,13 @@ impl BuildJob {
                 &status,
             )),
             // It ended as the build was stopped: its next compiler is not launched.
-            ToolRunEnd::Exited { .. } if self.stopped.is_some() => {
-                remove(&folder);
-                return;
-            }
+            ToolRunEnd::Exited { .. } if self.stopped.is_some() => return,
             ToolRunEnd::Exited { .. } if !job.next.is_empty() => match self.launch(job) {
                 Ok(()) => return,
                 Err(error) => Err(error),
             },
             ToolRunEnd::Exited { .. } => {
-                self.result_of(work, &folder, &out, &err)
+                self.result_of(work, &job.folder, &out, &err)
                     .and_then(|files| match job.expected {
                         Some(expected) if expected != files => Err(BuildError::new(
                             COMPILE_FAILED,
@@ -463,7 +476,6 @@ impl BuildJob {
                     })
             }
         };
-        remove(&folder);
         if let Some(row) = self.row(work) {
             row.compiled += 1;
             row.duration += began.elapsed();
@@ -633,6 +645,7 @@ impl BuildJob {
             reads: module.push_reads(),
             module: bytes,
             library: Vec::new(),
+            push,
         })
     }
 
@@ -670,6 +683,45 @@ impl BuildJob {
                 return refuse(format!(
                     "the `group` of `{}` is not that of `{}`",
                     recipe.name, self.programs[rank].said
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses two layouts of one structure: a package and the game know it by its name and by one
+    /// hash. Two manifests may declare it apart; a program may lay its block out by its axes.
+    fn check_layouts(&self) -> Result<(), BuildError> {
+        for (rank, loaded) in self.loaded.iter().enumerate() {
+            for (name, layout) in &loaded.layouts {
+                let mut before = self.loaded[..rank].iter();
+                if let Some(other) =
+                    before.find(|other| other.layouts.get(name).is_some_and(|held| held != layout))
+                {
+                    return Err(BuildError::new(
+                        STRUCTURE_SHAPE,
+                        format!(
+                            "`{name}` has other fields in {}: name one of them otherwise",
+                            other.manifest.shown
+                        ),
+                    )
+                    .at(&*loaded.manifest.shown, 0));
+                }
+            }
+        }
+        for program in &self.programs {
+            let push = program.result.as_ref().and_then(|made| made.push.as_ref());
+            if let Some(push) = push
+                && let Some(declared) = self.loaded[program.manifest].layouts.get(&push.name)
+                && declared.fields != push.fields
+            {
+                return Err(BuildError::new(
+                    crate::codes::PUSH_BLOCK_SHAPE,
+                    format!(
+                        "`{}` lays the pushed data `{}` out otherwise than its source alone: a \
+                         field may not depend on an axis",
+                        program.said, push.name
+                    ),
                 ));
             }
         }
@@ -821,6 +873,8 @@ impl BuildJob {
             )
             .chain(texts(["-I"]))
             .chain([Argument::EngineFolder])
+            // The folder of the shaders, where a compiler runs: what `closure` finds there too.
+            .chain(texts(["-I", "."]))
             .collect()
     }
 
@@ -857,8 +911,6 @@ impl BuildJob {
             Work::Probe(manifest, rank) => {
                 let mut args =
                     self.slangc_args(Argument::Work(PROBE_FILE), PROBE_ENTRY, Stage::Compute);
-                // The probe is in the folder of work: its source is found from that of the shaders.
-                args.extend(texts(["-I", "."]));
                 args.extend(self.probe_axes(manifest, rank));
                 vec![to_module(args)]
             }
@@ -994,6 +1046,7 @@ impl BuildJob {
             report.artifacts = self.exported();
             return Ok(report);
         }
+        self.check_layouts()?;
         for loaded in &self.loaded {
             let Some(path) = loaded.manifest.generated_file() else {
                 continue;

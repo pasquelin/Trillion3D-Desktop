@@ -147,8 +147,9 @@ impl fmt::Display for SigningError {
             Self::Damaged { path, bytes } => write!(
                 f,
                 "{} is damaged: it holds {bytes} bytes, not the {SEED_BYTES} of a seed of \
-                 Ed25519; it is never replaced by the tool: remove it to draw a new key, which \
-                 refuses every package made before",
+                 Ed25519; it is never replaced by the tool. A seed of delivery: put its copy back, \
+                 never remove it. The seed of development of this machine: remove it to draw a new \
+                 key, which refuses every package made before",
                 path.display()
             ),
             Self::WideRights {

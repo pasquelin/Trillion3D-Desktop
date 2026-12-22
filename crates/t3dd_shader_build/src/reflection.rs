@@ -37,8 +37,8 @@ pub(crate) enum FieldType {
     },
     /// Elements side by side.
     Array(Box<FieldType>, u32),
-    /// Another structure, by its name.
-    Struct(String),
+    /// Another structure.
+    Struct(Box<Layout>),
 }
 
 impl FieldType {
@@ -53,14 +53,18 @@ impl FieldType {
                 columns,
             } => format!("[[{scalar}; {rows}]; {columns}]"),
             Self::Array(element, count) => format!("[{}; {count}]", element.rust()),
-            Self::Struct(name) => name.clone(),
+            Self::Struct(held) => held.name.clone(),
         }
     }
 
     /// The most elements of an array in it: past 32, the standard library gives no default.
     pub(crate) fn longest(&self) -> u32 {
         match self {
-            Self::Scalar(_) | Self::Struct(_) => 0,
+            Self::Scalar(_) => 0,
+            Self::Struct(held) => {
+                let fields = held.fields.iter().map(|field| field.kind.longest());
+                fields.max().unwrap_or(0)
+            }
             Self::Vector(_, count) => *count,
             Self::Matrix { rows, columns, .. } => (*rows).max(*columns),
             Self::Array(element, count) => element.longest().max(*count),
@@ -68,9 +72,9 @@ impl FieldType {
     }
 
     /// The structure it holds, when it holds one.
-    pub(crate) fn structure(&self) -> Option<&str> {
+    pub(crate) fn structure(&self) -> Option<&Layout> {
         match self {
-            Self::Struct(name) => Some(name),
+            Self::Struct(held) => Some(held),
             Self::Array(element, _) => element.structure(),
             _ => None,
         }
@@ -95,12 +99,16 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// The hash of its fields, their types and their offsets, in their order, and of its size.
+    /// The hash of its fields, their types and their offsets, in their order, and of its size; that
+    /// of a structure it holds is of its fields too.
     pub(crate) fn hash(&self) -> ContentHash {
         let mut hasher = ContentHasher::new();
         for field in &self.fields {
             hash_text(&mut hasher, &field.name);
             hash_text(&mut hasher, &field.kind.rust());
+            if let Some(held) = field.kind.structure() {
+                hasher.update(&held.hash().0);
+            }
             hasher.update(&field.offset.to_le_bytes());
         }
         hasher.update(&self.size.to_le_bytes());
@@ -234,6 +242,26 @@ impl Reflection {
                 ));
             }
         }
+        // What an entry point takes for itself has a place no recipe knows.
+        for entry in list(&self.value, "entryPoints") {
+            let bound = list(entry, "parameters").iter().find(|parameter| {
+                bindings(parameter)
+                    .iter()
+                    .any(|binding| !text(binding, "kind").starts_with("varying"))
+            });
+            if let Some(parameter) = bound {
+                return Err(BuildError::new(
+                    BINDING_OUTSIDE_CONVENTION,
+                    format!(
+                        "the entry point `{}` of `{}` takes `{}` for itself: write it in the \
+                         pushed data",
+                        text(entry, "name"),
+                        self.shown,
+                        text(parameter, "name")
+                    ),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -301,7 +329,7 @@ impl Reflection {
             };
             let field_kind = field
                 .get("type")
-                .and_then(field_type)
+                .and_then(|kind| self.field_type(kind))
                 .ok_or_else(|| refuse(field_name, "is of a type Rust does not mirror"))?;
             fields.push(Field {
                 name: field_name.to_owned(),
@@ -335,29 +363,29 @@ impl Reflection {
         }
         Ok(Layout { name, fields, size })
     }
-}
 
-/// The type `kind` of a field; `None` for one Rust does not mirror (a truth value, a resource, a
-/// pointer).
-fn field_type(kind: &Value) -> Option<FieldType> {
-    let element = || kind.get("elementType");
-    match text(kind, "kind") {
-        "scalar" => scalar(kind).map(FieldType::Scalar),
-        "vector" => Some(FieldType::Vector(
-            scalar(element()?)?,
-            number(kind, "elementCount")?,
-        )),
-        "matrix" => Some(FieldType::Matrix {
-            scalar: scalar(element()?)?,
-            rows: number(kind, "rowCount")?,
-            columns: number(kind, "columnCount")?,
-        }),
-        "array" => Some(FieldType::Array(
-            Box::new(field_type(element()?)?),
-            number(kind, "elementCount").filter(|count| *count > 0)?,
-        )),
-        "struct" => Some(FieldType::Struct(text(kind, "name").to_owned())),
-        _ => None,
+    /// The type `kind` of a field; `None` for one Rust does not mirror (a truth value, a resource, a
+    /// pointer).
+    fn field_type(&self, kind: &Value) -> Option<FieldType> {
+        let element = || kind.get("elementType");
+        match text(kind, "kind") {
+            "scalar" => scalar(kind).map(FieldType::Scalar),
+            "vector" => Some(FieldType::Vector(
+                scalar(element()?)?,
+                number(kind, "elementCount")?,
+            )),
+            "matrix" => Some(FieldType::Matrix {
+                scalar: scalar(element()?)?,
+                rows: number(kind, "rowCount")?,
+                columns: number(kind, "columnCount")?,
+            }),
+            "array" => Some(FieldType::Array(
+                Box::new(self.field_type(element()?)?),
+                number(kind, "elementCount").filter(|count| *count > 0)?,
+            )),
+            "struct" => Some(FieldType::Struct(Box::new(self.layout(kind).ok()?))),
+            _ => None,
+        }
     }
 }
 

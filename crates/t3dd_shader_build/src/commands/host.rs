@@ -297,7 +297,12 @@ impl Serving {
             apis,
             profile,
             first: Vec::new(),
-            last_axes: self.last_axes(),
+            // Only the report of the packages says what an axis adds.
+            last_axes: if goal == BuildGoal::Packages {
+                self.last_axes()
+            } else {
+                BTreeMap::new()
+            },
             goal,
             options,
         }
