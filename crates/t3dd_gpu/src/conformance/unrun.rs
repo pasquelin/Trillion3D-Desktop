@@ -20,7 +20,7 @@ const FRAGMENT_ENTRY: &str = "unrun_fragment";
 
 /// Fixed (test): its function of computation.
 const KERNEL_ENTRY: &str = "unrun_kernel";
-/// Fixed (test): the group of its function of computation.
+/// Fixed (structure): the group of its function of computation: one thread, never run.
 const KERNEL_GROUP: [u32; 3] = [1; 3];
 
 /// A pipeline of `device`, a device of the reference, that draws into one target of `color` with a

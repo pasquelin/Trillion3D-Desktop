@@ -3068,30 +3068,31 @@ fn default_metal_device_refuses_a_missing_cut() {
             },
             writes,
         };
-        let pass = |rank: u32, accesses: &[t3dd_gpu::DeclaredAccess], cut: Option<SyncCut>, copy: bool| {
-            let header = PassHeader {
-                accesses,
-                ..PassHeader::main(rank, PassRegion::without())
+        let pass =
+            |rank: u32, accesses: &[t3dd_gpu::DeclaredAccess], cut: Option<SyncCut>, copy: bool| {
+                let header = PassHeader {
+                    accesses,
+                    ..PassHeader::main(rank, PassRegion::without())
+                };
+                let mut recorder = device
+                    .begin_copy(&header)
+                    .unwrap_or_else(|error| panic!("a pass: {error:?}"));
+                if let Some(cut) = cut {
+                    recorder.cuts(&[cut]);
+                }
+                if copy {
+                    recorder.copy_buffer(&BufferCopy {
+                        from: whole(written),
+                        to: copied,
+                        to_offset: 0,
+                    });
+                } else {
+                    recorder.fill_buffer(whole(written), rank);
+                }
+                recorder
+                    .finish()
+                    .unwrap_or_else(|error| panic!("a tape: {error:?}"))
             };
-            let mut recorder = device
-                .begin_copy(&header)
-                .unwrap_or_else(|error| panic!("a pass: {error:?}"));
-            if let Some(cut) = cut {
-                recorder.cuts(&[cut]);
-            }
-            if copy {
-                recorder.copy_buffer(&BufferCopy {
-                    from: whole(written),
-                    to: copied,
-                    to_offset: 0,
-                });
-            } else {
-                recorder.fill_buffer(whole(written), rank);
-            }
-            recorder
-                .finish()
-                .unwrap_or_else(|error| panic!("a tape: {error:?}"))
-        };
         let mut images = images(&device);
         let mut run = |cut: Option<SyncCut>| {
             let fill = pass(1, &[access(written, true)], cut, false);
@@ -3118,7 +3119,10 @@ fn default_metal_device_refuses_a_missing_cut() {
             after: DeviceObject::Buffer(written),
         };
         for cut in [AFTER_COPY, taken, taken] {
-            assert!(run(Some(cut)), "{api:?}: the image with {cut:?} is submitted");
+            assert!(
+                run(Some(cut)),
+                "{api:?}: the image with {cut:?} is submitted"
+            );
         }
     }
 }
