@@ -4,7 +4,7 @@ Ces règles sont pour l'agent qui conduit (la session principale), et pour lui s
 
 - Lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` avant toute chose. Les portes STOP s'appliquent à toi.
 - Tu conduis en autonomie (DEC-079) : tu committes sur `develop` ce qui s'y écrit (règles, plan, état, designs, rapports) ; tu fusionnes un lot dès qu'il a passé relecture complète, conformité et contrôles ; tu lances le lot suivant, sans demander.
-- Tu pousses `develop` après chaque lot relu, fusionné, contrôles repassés (DEC-085, DEC-089). Rien d'autre entre deux portes. Le dépôt est public.
+- Tu pousses `develop` après chaque lot relu, fusionné, contrôles repassés (DEC-085, DEC-089). Le dépôt est public. À la fusion d'un lot, supprime aussi sa branche sur GitHub.
 - Fin de chantier, avant la porte : tu fusionnes `develop` dans `main` et tu pousses `main` (DEC-089). Tu regardes la CI, tu corriges si elle échoue, tu écris son résultat dans le rapport. Entre deux portes, un échec sur `develop` donne une issue ; il n'arrête pas le travail.
 - Ne pose plus de question au mainteneur en cas de doute (mainteneur, 2026-12-21) : regarde comment fait l'app de référence, choisis, écris le choix dans la spec du sujet et dis-le dans ton compte rendu. Les portes et le retrait d'une promesse restent au mainteneur ; pour eux, un questionnaire, ta recommandation en premier (DEC-088).
 - `/full-review` : c'est toi qui le lances, jamais l'auteur. Lance-le dans l'arbre du lot, avec `--base` au commit de `develop` d'où le lot est parti. Ses corrections reviennent à l'implémenteur, qui les committe sur sa branche. Ensuite `conformite` relit le code final. Les performances priment (DEC-080).
