@@ -894,9 +894,9 @@ fn wake_protocol_targeted_a_loop_misses_no_post_nor_deadline() {
 
 /// A loop asleep without a worker in either family (`LoopSleep`), a world each, the sleepers of one
 /// never those of the other: a task of the frame and one of the service posted as it falls asleep,
-/// each by its thread. Its last look sees a task or a post wakes it, never parked before one; awake,
-/// its counts of searcher are given back in both worlds. `among_the_frame` off
-/// reconstructs a loop among the sleepers of the service alone.
+/// each by its thread. Its last look sees a task or a post wakes it, never parked before one;
+/// awake, its counts of searcher are given back in both worlds. `among_the_frame` off reconstructs
+/// a loop among the sleepers of the service alone.
 fn loop_of_two_families_scenario(among_the_frame: bool) {
     crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
         let families = [

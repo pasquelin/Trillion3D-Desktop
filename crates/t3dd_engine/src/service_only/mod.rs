@@ -344,11 +344,11 @@ impl ServicePlayer {
         }
     }
 
-    /// While a family of `scheduler` has no worker, plays one slice of at most `slice` of its
-    /// work — a drain of the journal, the write of a file of the player, a task of a frame another
-    /// thread posts —; with a worker in both, reads the counts and gives back the place it may hold.
-    /// Whether it played anything, a task that panicked included. Refused, the work waits, and that
-    /// is said.
+    /// While a family of `scheduler` has no worker, plays one slice of at most `slice` of its work
+    /// — a drain of the journal, the write of a file of the player, a task of a frame another
+    /// thread posts —; with a worker in both, reads the counts and gives back the place it may
+    /// hold. Whether it played anything, a task that panicked included. Refused, the work waits,
+    /// and that is said.
     fn play(&mut self, scheduler: &Scheduler, slice: NanoDuration) -> bool {
         let workers = scheduler.worker_counts();
         if workers.frame != 0 && workers.service != 0 {

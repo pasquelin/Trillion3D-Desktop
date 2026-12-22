@@ -1650,9 +1650,9 @@ const ENABLE_WITHOUT_GRAPHS_WAITS_MOST: u64 = 5;
 /// graphs: W1 to W3, W4 the sleep to the compilation ended, W5 the lot that carries the graphs.
 const DISABLE_WITH_GRAPHS_WAITS_MOST: u64 = 5;
 
-/// Fixed (test): the lots of `module.disable` of a module that forms the graphs a unit past its share
-/// may split: the one that stops the module, whose recipe then waits for the next lot. The other
-/// lots of a switch hold one unit.
+/// Fixed (test): the lots of `module.disable` of a module that forms the graphs a unit past its
+/// share may split: the one that stops the module, whose recipe then waits for the next lot. The
+/// other lots of a switch hold one unit.
 const DISABLE_SPLITS_MOST: u64 = 1;
 
 /// Fixed (test, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 35 point 5 (d)): `module.enable` of a module that forms the
@@ -1942,8 +1942,8 @@ fn run_counted(
 
 /// Asserts each call within its bound: its waits at most; how many waits ended at the hour of a
 /// step it may have on top; and how many lots it may have split on top, each by a unit that lasted
-/// past its share, whose rest waits for the next lot — never more than the units that did, so that a
-/// call without one has no wait on top. Each rest within `REST_WAITS_MOST`; and no lot of service
+/// past its share, whose rest waits for the next lot — never more than the units that did, so that
+/// a call without one has no wait on top. Each rest within `REST_WAITS_MOST`; and no lot of service
 /// for nothing.
 fn within_bounds(costs: &CallCosts, bounds: &[(u64, u64, u64)]) {
     for (cost, &(most, hours_most, splits_most)) in costs.0.iter().zip(bounds) {
@@ -2312,8 +2312,8 @@ fn switches_with_graphs(present: &'static [&'static PresentModule]) -> CallCosts
     run_counted(engine, lent, calls, true).unwrap_or_else(|said| panic!("{said}"))
 }
 
-/// Fixed (test): how long the thread of node S3 is suspended in the stop of a module: past the whole
-/// nominal step, the largest share the settings admit.
+/// Fixed (test): how long the thread of node S3 is suspended in the stop of a module: past the
+/// whole nominal step, the largest share the settings admit.
 const SUSPENDED_FOR: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The module `budgeted`, whose stop lasts `SUSPENDED_FOR`, as when a loaded machine suspends its
@@ -2352,10 +2352,10 @@ static SUSPENDED_LIST: [&PresentModule; 1] = [&PresentModule {
     ..BUDGETED
 }];
 
-/// The counts of the waits do not depend on the speed of the machine (issue #185): the thread
-/// suspended in the stop of a module past its share, nothing is written to the journal, whose record
-/// would wake the loop, and the call costs one more wait at most, that of the lot split. Faults
-/// posed: the overrun written to the journal; the split not counted.
+/// A unit made long by a loaded machine does not fail the counts of the waits (issue #185): the
+/// thread suspended in the stop of a module past its share, nothing is written to the journal, whose
+/// record would wake the loop, and the call costs one more wait at most, that of the lot split.
+/// Faults posed: the overrun written to the journal; the split not counted.
 #[test]
 fn a_suspended_thread_costs_a_call_its_split_lot_alone() {
     let _alone = alone();

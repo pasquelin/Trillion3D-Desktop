@@ -371,6 +371,7 @@ fn module_change_waits_for_graphs() -> Outcome {
             Some(ModuleState::Starting),
             "on before its preparation ended"
         );
+        assert!(STEADY.locked().is_empty(), "its node played uninstalled");
     }
     drop(steady_held);
     play.turns_until_on("steady")?;

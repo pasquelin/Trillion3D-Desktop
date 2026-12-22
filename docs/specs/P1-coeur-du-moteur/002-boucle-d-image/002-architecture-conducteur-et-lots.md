@@ -266,7 +266,7 @@ il compte parmi les dormeurs de chaque famille sans worker** (issues #161 et #16
 par un autre fil le réveille donc aussitôt ; sans worker de frame, une tâche des bandes `Urgent` ou `Frame` aussi, même
 posée hors d'un lot. Sans worker de service, son sommeil finit au plus tard à l'échéance des minuteurs de
 service, et un minuteur armé plus proche le réveille. Un réglage qui retire le dernier worker d'une famille
-le réveille aussi. Avec un worker dans chaque famille, deux lectures d'un compte par sommeil, et rien de plus par
+le réveille aussi. Avec un worker dans chaque famille, deux lectures d'un compte de plus par sommeil, et rien de plus par
 tâche posée : une tâche de frame ne le réveille pas, les workers de frame la jouent.
 Protocole : `ordonnanceur.md` §3.9. Essais (`t3dd_frame`) : `a_task_of_service_posted_in_a_sleep_wakes_the_loop`,
 `a_task_of_a_frame_posted_in_a_sleep_wakes_the_loop`,

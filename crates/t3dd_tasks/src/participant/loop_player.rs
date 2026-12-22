@@ -91,9 +91,9 @@ impl<'a> LoopSleep<'a> {
 }
 
 impl Drop for LoopSleep<'_> {
-    /// Its bits taken off. One taken by who woke it, it counted as searching in that family from then
-    /// on: the count is given back by the rule of a participant that leaves, so that a wake left to it
-    /// is passed on.
+    /// Its bits taken off. One taken by who woke it, it counted as searching in that family from
+    /// then on: the count is given back by the rule of a participant that leaves, so that a wake
+    /// left to it is passed on.
     fn drop(&mut self) {
         let Some((shared, place, families)) = self.among else {
             return;
