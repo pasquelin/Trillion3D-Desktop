@@ -2,6 +2,9 @@
 //! does; those that find none skip, said, except under macOS, which always carries them: there,
 //! none found is a fault.
 
+use parley::fontique::{Collection, CollectionOptions, SourceCache};
+
+use super::test_font::font_of;
 use super::*;
 use crate::canvas::rgb;
 use crate::settings::TextValues;
@@ -24,6 +27,79 @@ fn system_text(scale: f64) -> Option<Text> {
             eprintln!("skipped: {error}");
             None
         }
+    }
+}
+
+/// The text at `scale` pixels to the point of the fonts of `families` alone (each a family and its
+/// letters), none of the system: the first is the sans-serif, the next ones are what it falls back
+/// to, for each writing of the fifteen languages past the Latin letters.
+fn given_text(families: &[(&str, &str)], scale: f64) -> Text {
+    let mut fonts = FontContext {
+        collection: Collection::new(CollectionOptions {
+            system_fonts: false,
+            ..CollectionOptions::default()
+        }),
+        source_cache: SourceCache::default(),
+    };
+    let names: Vec<String> = families
+        .iter()
+        .map(
+            |(family, letters)| match register_bytes(&mut fonts, font_of(family, letters)) {
+                Ok(name) => name,
+                Err(why) => panic!("the font {family} of the tests: {why}"),
+            },
+        )
+        .collect();
+    let next: Vec<FamilyId> = names[1..]
+        .iter()
+        .filter_map(|name| fonts.collection.family_id(name))
+        .collect();
+    for script in [
+        b"Hira", b"Kana", b"Hani", b"Hang", b"Arab", b"Deva", b"Cyrl",
+    ] {
+        fonts
+            .collection
+            .set_fallbacks(Script::from_bytes(*script), next.iter().copied());
+    }
+    let mut text = Text::of_fonts(fonts, names[0].clone(), &TextValues::default());
+    text.prepare(scale);
+    text
+}
+
+/// The letters of `texts` a font of a Linux with no font added has (`true`: Latin, signs), or
+/// those it lacks (`false`).
+fn letters_of(texts: &[&str], latin: bool) -> String {
+    texts
+        .iter()
+        .flat_map(|text| text.chars())
+        .chain(WARM_SIGNS.chars().filter(|_| latin))
+        .filter(|letter| {
+            let (kana_or_after, vietnamese) = (
+                *letter > '\u{36F}',
+                ('\u{1E00}'..='\u{2BFF}').contains(letter),
+            );
+            (!kana_or_after || vietnamese) == latin
+        })
+        .collect()
+}
+
+/// Whether the text said that no font has `character`.
+fn has_said(text: &Text, character: char) -> bool {
+    text.smooth
+        .as_ref()
+        .is_some_and(|smooth| smooth.borrow().lacking.has_said(character))
+}
+
+/// Checks that each letter of `line` is drawn as itself, or, where the fonts of `text` lack it, that
+/// the text says so: never a box without a word.
+fn drawn_or_said(text: &Text, line: &str) {
+    for letter in line.chars() {
+        let mut alone = [0; char::MAX_LEN_UTF8];
+        let (glyphs, _) = glyphs_of(text, Style::Row, letter.encode_utf8(&mut alone));
+        assert!(
+            !glyphs.contains(&GLYPH_OF_NONE) || has_said(text, letter),
+            "{line}: a box in place of {letter:?}, and nothing said"
+        );
     }
 }
 
@@ -95,11 +171,7 @@ fn a_font_that_cannot_be_read_leaves_the_dots() {
 
 #[test]
 fn the_words_of_the_interface_in_french_draw_without_a_question_mark() {
-    let Some(text) = system_text(2.0) else {
-        return;
-    };
-    let question = text.width(Style::Row, "?");
-    for word in [
+    let words = [
         "Propriétés",
         "Scène",
         "Créer",
@@ -109,13 +181,27 @@ fn the_words_of_the_interface_in_french_draw_without_a_question_mark() {
         "Œuvre, cœur, ça, où, île, naïf, août",
         "« Lumière » — l’éclairage – 90° × 2 … ‹ › ·",
         "▸ ▾",
-    ] {
-        let mut canvas = filled_canvas(900, 60, BLACK);
-        let end = text.draw(&mut canvas, (0, 0), Style::Row, WHITE, word);
-        assert_eq!(end, text.width(Style::Row, word), "{word}");
-        // Each letter is drawn as itself: a word does not measure as many question marks.
-        let count = i64::try_from(word.chars().count()).unwrap_or(i64::MAX);
-        assert_ne!(text.width(Style::Row, word), count * question, "{word}");
+    ];
+    let text = given_text(&[("Given Sans", &letters_of(&words, true))], 2.0);
+    let own = system_text(2.0);
+    for word in words {
+        for text in std::iter::once(&text).chain(&own) {
+            let mut canvas = filled_canvas(900, 60, BLACK);
+            let end = text.draw(&mut canvas, (0, 0), Style::Row, WHITE, word);
+            assert_eq!(end, text.width(Style::Row, word), "{word}");
+            drawn_or_said(text, word);
+        }
+        // Each letter is drawn as itself: a glyph for each, that of no other letter.
+        let (glyphs, _) = glyphs_of(&text, Style::Row, word);
+        assert!(!glyphs.contains(&GLYPH_OF_NONE), "{word}: {glyphs:?}");
+        let different =
+            |of: &mut dyn Iterator<Item = u32>| of.collect::<std::collections::BTreeSet<_>>().len();
+        assert_eq!(glyphs.len(), word.chars().count(), "{word}");
+        assert_eq!(
+            different(&mut glyphs.iter().copied()),
+            different(&mut word.chars().map(u32::from)),
+            "{word}: {glyphs:?}"
+        );
     }
     // The letter with its accent differs from the letter alone, in ink and in place.
     for (plain, accented) in [("e", "é"), ("E", "É"), ("c", "ç"), ("oe", "œ")] {
@@ -181,9 +267,11 @@ fn the_width_is_what_is_drawn_and_grows_with_the_text() {
 
 #[test]
 fn the_digits_of_a_readout_share_one_advance() {
-    let Some(text) = system_text(2.0) else {
-        return;
-    };
+    let letters = letters_of(&[], true);
+    let text = given_text(
+        &[("Given Sans", &letters), (MONO_FALLBACKS[0], &letters)],
+        2.0,
+    );
     assert!(text.has_mono());
     for style in [Style::Value, Style::Readout, Style::Mini, Style::Figures] {
         let widths: Vec<i64> = ('0'..='9')
@@ -702,21 +790,32 @@ fn glyphs_of(text: &Text, style: Style, line: &str) -> (Vec<u32>, bool) {
     (glyphs, right_to_left)
 }
 
+/// A line of the interface in each of the languages whose letters are not those of French.
+const LINES: [(&str, &str); 8] = [
+    ("ja", "シーンを開く"),
+    ("ko", "장면 열기"),
+    ("zh", "打开场景"),
+    ("ar", "افتح المشهد"),
+    ("hi", "दृश्य खोलें"),
+    ("ru", "Открыть сцену"),
+    ("vi", "Mở cảnh"),
+    ("tr", "Sahneyi aç"),
+];
+
 #[test]
 fn every_script_of_the_fifteen_languages_finds_its_letters() {
-    let Some(text) = system_text(2.0) else {
-        return;
-    };
-    for (language, line) in [
-        ("ja", "シーンを開く"),
-        ("ko", "장면 열기"),
-        ("zh", "打开场景"),
-        ("ar", "افتح المشهد"),
-        ("hi", "दृश्य खोलें"),
-        ("ru", "Открыть сцену"),
-        ("vi", "Mở cảnh"),
-        ("tr", "Sahneyi aç"),
-    ] {
+    let words = FIFTEEN.map(|(_, words)| words);
+    let lines = LINES.map(|(_, line)| line);
+    let all = [words.as_slice(), lines.as_slice()].concat();
+    let latin = letters_of(&all, true);
+    let text = given_text(
+        &[
+            ("Given Sans", &latin),
+            ("Given Writings", &letters_of(&all, false)),
+        ],
+        2.0,
+    );
+    for (language, line) in LINES {
         let (glyphs, _) = glyphs_of(&text, Style::Row, line);
         assert!(!glyphs.is_empty(), "{language}: no glyph");
         assert!(
@@ -727,6 +826,7 @@ fn every_script_of_the_fifteen_languages_finds_its_letters() {
         let mut canvas = filled_canvas(600, 60, BLACK);
         text.draw(&mut canvas, (4, 4), Style::Row, WHITE, line);
         assert!(ink(&canvas) > 0, "{language}: nothing drawn");
+        assert!(line.chars().all(|letter| !has_said(&text, letter)));
     }
     // Arabic runs right to left, its letters joined: shaping gives another count of glyphs
     // than of letters, or the same glyphs in another order than letter by letter.
@@ -788,7 +888,8 @@ fn the_sheet_of_the_fifteen_languages() {
         let mut y = 10;
         for (code, words) in FIFTEEN {
             let (glyphs, _) = glyphs_of(text, Style::Row, words);
-            assert!(glyphs.iter().all(|glyph| *glyph != 0), "{code}: {words}");
+            assert!(!glyphs.is_empty(), "{code}: {words}");
+            drawn_or_said(text, words);
             text.draw(
                 &mut canvas,
                 (x, y),
@@ -807,6 +908,36 @@ fn the_sheet_of_the_fifteen_languages() {
         }
     }
     keep_sheet(&canvas, "T3DD_CONTROLS_LANGUAGES_SHEET");
+}
+
+#[test]
+fn a_writing_no_font_has_is_said_once_and_the_others_are_drawn() {
+    // A Linux with no font added: the Latin letters, and none of the other writings.
+    let words = FIFTEEN.map(|(_, words)| words);
+    let text = given_text(&[("Given Sans", &letters_of(&words, true))], 1.0);
+    assert!(!has_said(&text, 'a'), "nothing lacks before a letter does");
+    text.width(Style::Row, "Scène");
+    assert!(!has_said(&text, 'a') && !has_said(&text, 'シ'));
+    for (letter, name) in [
+        ('シ', "kana"),
+        ('景', "ideographs"),
+        ('장', "hangul"),
+        ('द', "Devanagari"),
+        ('ا', "Arabic"),
+        ('С', "Cyrillic"),
+        ('\u{1F600}', "a sign"),
+    ] {
+        assert!(!has_said(&text, letter), "{name}: said before it lacks");
+        // In the middle of a line, drawn by the layout and by the direct line alike.
+        let mut line = String::from("Sol ");
+        line.push(letter);
+        assert!(text.width(Style::Row, &line) > text.width(Style::Row, "Sol "));
+        assert!(has_said(&text, letter), "{name}: a box, and nothing said");
+        let message = lacking::message(letter);
+        assert!(message.contains(name), "{message}");
+        assert!(message.contains(&format!("U+{:04X}", u32::from(letter))));
+    }
+    assert!(!has_said(&text, 'a'), "the Latin letters are there");
 }
 
 #[test]

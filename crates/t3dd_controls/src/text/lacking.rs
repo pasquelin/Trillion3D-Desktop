@@ -1,0 +1,94 @@
+//! The letters no font of the system has: a box stands in the place of each, and the text says it,
+//! once for each writing, the first time a line that holds one is laid out, so that the person
+//! knows which font to install. A system lacks a whole writing far more often than one letter of
+//! it: a Linux with no font added draws the Latin, Greek and Cyrillic letters, and none of the
+//! Japanese ones.
+
+use std::ops::RangeInclusive;
+
+/// A writing the message names.
+struct Writing {
+    /// Its name, as the message says it.
+    name: &'static str,
+    /// Its letters, by their numbers in Unicode.
+    letters: &'static [RangeInclusive<u32>],
+}
+
+/// Fixed (Unicode): the writings of the languages of the interface, by the blocks of their letters.
+const WRITINGS: [Writing; 7] = [
+    Writing {
+        name: "the Latin letters",
+        letters: &[0x0021..=0x024F, 0x1E00..=0x1EFF],
+    },
+    Writing {
+        name: "the Cyrillic letters",
+        letters: &[0x0400..=0x052F],
+    },
+    Writing {
+        name: "the Arabic letters",
+        letters: &[0x0600..=0x06FF, 0x0750..=0x077F, 0x08A0..=0x08FF],
+    },
+    Writing {
+        name: "the Devanagari letters (Hindi)",
+        letters: &[0x0900..=0x097F],
+    },
+    Writing {
+        name: "the kana (Japanese)",
+        letters: &[0x3040..=0x30FF, 0x31F0..=0x31FF],
+    },
+    Writing {
+        name: "the hangul (Korean)",
+        letters: &[0x1100..=0x11FF, 0x3130..=0x318F, 0xAC00..=0xD7AF],
+    },
+    Writing {
+        name: "the ideographs (Chinese, Japanese)",
+        letters: &[0x3400..=0x4DBF, 0x4E00..=0x9FFF, 0x2_0000..=0x3_FFFF],
+    },
+];
+
+/// The name of what belongs to none of [`WRITINGS`]: another writing, a sign, an emoji.
+const OTHER: &str = "a sign";
+
+/// The writings already said, one place each in [`WRITINGS`], the last for all the others.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Lacking {
+    said: [bool; WRITINGS.len() + 1],
+}
+
+impl Lacking {
+    /// Says on the error output that no font has `character`, unless its writing was said already.
+    pub(super) fn say(&mut self, character: char) {
+        let writing = writing_of(character);
+        if !std::mem::replace(&mut self.said[writing], true) {
+            eprintln!("t3dd_controls: {}", message(character));
+        }
+    }
+
+    /// Whether the writing of `character` was said.
+    #[cfg(test)]
+    pub(super) fn has_said(&self, character: char) -> bool {
+        self.said[writing_of(character)]
+    }
+}
+
+/// The place of the writing of `character` in [`WRITINGS`]; past its end for any other.
+fn writing_of(character: char) -> usize {
+    let number = u32::from(character);
+    WRITINGS
+        .iter()
+        .position(|writing| writing.letters.iter().any(|block| block.contains(&number)))
+        .unwrap_or(WRITINGS.len())
+}
+
+/// What the person reads when no font has `character`: what is lacking, what is drawn in its
+/// place, what to do.
+pub(super) fn message(character: char) -> String {
+    let name = WRITINGS
+        .get(writing_of(character))
+        .map_or(OTHER, |writing| writing.name);
+    format!(
+        "no font of the system has {name} (U+{:04X}): a box is drawn in place of each letter \
+         lacking; install a font that has them, then open the program again",
+        u32::from(character)
+    )
+}
