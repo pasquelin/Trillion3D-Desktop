@@ -16,8 +16,9 @@
 //! every source no call holds and hands each answer to the call that waits for it, by its
 //! invocation. An answer nobody waits for (the end of a job answered `pending` already) is kept by
 //! the registry for `job.status` and let go here. A local source never holds a wait (`wait_ms` is
-//! read 0): `job.wait` and `event.read` answer at once. Closed, every call that waits and every
-//! call that comes after is answered `link.interrupted`: never a silence.
+//! read 0): `job.wait` and `event.read` answer at once. Closed, a call that waits takes its answer
+//! when it came already; every other, and every call that comes after, is answered
+//! `link.interrupted`: never a silence.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,7 +62,9 @@ struct WaitState {
     /// Raised at each wake of the registry alone (`WakeTheCalls`), never when a call gives its
     /// source back: what the pause of the terminal waits for ([`LocalGate::pause`]).
     registry_wakes: u64,
-    /// Closed: every call answered `link.interrupted`.
+    /// The gate closes: no call is taken any more, the answers that came are still handed.
+    closing: bool,
+    /// Closed: every call that waits still is answered `link.interrupted`.
     closed: bool,
     /// The answer of each call that waits, once it came.
     awaited: HashMap<InvocationId, Option<Box<Envelope>>>,
@@ -172,22 +175,57 @@ impl LocalGate {
         Ok(Arc::new(Mutex::new(Some(source))))
     }
 
-    /// Answers every call that waits, and every call that comes after, `link.interrupted`; each
-    /// source is closed and its place given back, once the call that holds it ends. Called again,
-    /// it does nothing.
+    /// `command.stop_wait_max_ms` of its registry: the longest a stop waits for who does not move.
+    pub(crate) fn stop_wait_max(&self) -> Duration {
+        self.registry.stop_wait_max()
+    }
+
+    /// Takes no call any more; hands each answer that came already to the call that waits for it,
+    /// and closes each source, its place given back, once the call that holds it ends; then every
+    /// call that waits still is answered `link.interrupted`. Called again, it does nothing.
     pub(crate) fn close(&self) {
-        self.shared.state.locked().closed = true;
-        self.shared.told.notify_all();
+        if std::mem::replace(&mut self.shared.state.locked().closing, true) {
+            return;
+        }
         let places = std::mem::take(&mut *self.places.locked());
         for place in places {
             // Closed once its lock is given back.
             let source = place.locked().take();
-            if let Some(source) = source {
+            if let Some(mut source) = source {
+                let _handed = self.hand_answers(&mut source);
                 // A source of another registry cannot be: its place goes back at its drop all the
                 // same.
                 let _closed = source.close(&self.registry);
             }
         }
+        self.shared.state.locked().closed = true;
+        self.shared.told.notify_all();
+    }
+
+    /// Hands each answer in the queue of `source` to the call that waits for it. Whether one was
+    /// handed.
+    fn hand_answers(&self, source: &mut LocalSource) -> bool {
+        let mut handed = false;
+        while let Some(envelope) = source.next_answer(&self.registry) {
+            let mut state = self.shared.state.locked();
+            match state.awaited.get_mut(&envelope.invocation) {
+                // The `pending` of a job whose end its caller waits for: the end comes after.
+                Some(None) if self.waits_for_its_end(&envelope) => {
+                    drop(state);
+                    source.give_back(envelope);
+                }
+                Some(slot @ None) => {
+                    *slot = Some(envelope);
+                    handed = true;
+                }
+                // Nobody waits for it: the registry kept the end of a job already.
+                _ => {
+                    drop(state);
+                    source.give_back(envelope);
+                }
+            }
+        }
+        handed
     }
 
     /// Reads the queue of each source no call holds, each answer handed to the call that waits for
@@ -202,25 +240,7 @@ impl LocalGate {
             let Some(source) = held.as_mut() else {
                 continue;
             };
-            while let Some(envelope) = source.next_answer(&self.registry) {
-                let mut state = self.shared.state.locked();
-                match state.awaited.get_mut(&envelope.invocation) {
-                    // The `pending` of a job whose end its caller waits for: the end comes after.
-                    Some(None) if self.waits_for_its_end(&envelope) => {
-                        drop(state);
-                        source.give_back(envelope);
-                    }
-                    Some(slot @ None) => {
-                        *slot = Some(envelope);
-                        handed = true;
-                    }
-                    // Nobody waits for it: the registry kept the end of a job already.
-                    _ => {
-                        drop(state);
-                        source.give_back(envelope);
-                    }
-                }
-            }
+            handed |= self.hand_answers(source);
         }
         if handed {
             self.shared.told.notify_all();
@@ -229,7 +249,7 @@ impl LocalGate {
 
     /// `request` given to the gate by a source no other call holds — one opened when every source
     /// is held and the bound allows —, its lock held for the call alone: its ticket, or `None`
-    /// once the gate is closed.
+    /// once the gate closes.
     ///
     /// # Errors
     ///
@@ -239,7 +259,7 @@ impl LocalGate {
         loop {
             let seen = {
                 let state = self.shared.state.locked();
-                if state.closed {
+                if state.closing {
                     return Ok(None);
                 }
                 state.wakes
@@ -289,7 +309,7 @@ impl LocalGate {
                 }
             }
             let mut state = self.shared.state.locked();
-            while state.wakes == seen && !state.closed {
+            while state.wakes == seen && !state.closing {
                 state = self.shared.told.wait_locked(state);
             }
         }
@@ -683,6 +703,42 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&refused)
         );
         assert_ne!(read(&refused).1, "command.needs_confirmation");
+        Ok(())
+    }
+
+    /// An answer that came to a source and that nobody read yet is handed to the call that waits
+    /// for it when the gate closes: never `link.interrupted` in its place. Fault posed: the
+    /// sources closed without reading their queues → `link.interrupted`.
+    #[test]
+    fn an_answer_that_came_is_handed_when_the_gate_closes() -> Outcome {
+        let registry = Arc::new(registry(&["archive"], None)?);
+        let gate = LocalGate::open(
+            Arc::clone(&registry),
+            CallOrigin::Local,
+            Arc::new(Grants::interface),
+            (AuthorKind::Person, 0),
+            1,
+        )?;
+        let first = gate
+            .answer(&HostCall::new("archive.destroy", "{}"))
+            .ok_or("an answer")?;
+        let asked = first.json_value(&registry);
+        let token = asked[ERROR_FIELD][DETAILS_FIELD][TOKEN_FIELD]
+            .as_str()
+            .ok_or("a token")?;
+        gate.shared
+            .state
+            .locked()
+            .awaited
+            .insert(first.invocation, None);
+        // Refused: the cancellation of the call comes to the queue of its source, not read yet.
+        let args = serde_json::json!({ TOKEN_FIELD: token }).to_string();
+        let _told = gate.answer(&HostCall::new(REJECT, &args));
+        gate.close();
+        let answer = gate
+            .wait_for(first.invocation, &|| false)
+            .ok_or("an answer")?;
+        assert_eq!(answer.error_code(), Some(codes::CANCELLED), "{answer:?}");
         Ok(())
     }
 

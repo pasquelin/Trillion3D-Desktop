@@ -267,9 +267,12 @@ closed. A connection of HTTP has the scopes of `http.grants` (by default every c
 `destroy` and `external`), judged as those of an agent are (see above), a class of
 `http.confirm_classes` answering `command.needs_confirmation`; a change of those two settings
 takes effect at the next call; `http.enable` and `http.disable`
-ask `admin`. `http.disable` called through the server itself ends: the files go, then the
-connections are cut, its own answer with them. `t3dd serve` runs until a stop signal (Ctrl-C)
-or `engine.stop`.
+ask `admin`. When the server stops — `http.disable`, called through the server itself or not,
+`engine.stop`, a stop signal — its files go first and it accepts no more. Each request it had
+read whole is answered, `http.disable` and `engine.stop` included. The answers have
+`command.stop_wait_max_ms` (one second by default), all together; past it, what is left is cut.
+A client whose request never came whole is cut at once. `t3dd serve` runs until a stop signal
+(Ctrl-C) or `engine.stop`.
 
 ## The settings of the tool
 

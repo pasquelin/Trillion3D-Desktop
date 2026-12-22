@@ -67,7 +67,12 @@ Index : [commandes.md](001-commandes-sommaire-et-validation.md)
 - Chaque refus porte une enveloppe d'erreur d'un code stable du domaine `http` : `http.unauthorized` 401, `http.forbidden` 403, `http.too_many_requests` 429, `http.bad_request` 400, `http.body_timeout` 408, `http.body_too_large` 413, `http.route_unknown` 404.
 - Le jeton porteur est tiré au démarrage du serveur. `t<pid>.http.token` puis `t<pid>.http.json` du dossier privé sont écrits **en dernier**, une fois le serveur à l'écoute, chacun par un fichier voisin en 0600 puis renommé ; le fichier voisin est synchronisé avant le renommage et le dossier après, pour qu'une coupure de courant ne laisse jamais un fichier vide (issue #35 ; le catalogue gardé de même, par `put_by_temporary` du registre ; essai `a_file_is_synced_before_it_takes_its_name_and_its_folder_after`) ; à l'arrêt ils partent d'abord. Le serveur s'annonce une fois tenu par l'outil, sous le verrou du serveur.
 - `http.enable`, `http.disable` (`control`, `admin`) et `http.status` ; `t3dd http on|off` en sont les alias. `http.enable` est refusé (`command.unavailable`) une fois l'outil arrêté. La porte HTTP tient jusqu'à `http.local_sources` sources locales (défaut 2, de 1 à 64), ouvertes à la demande : un appel lent ne bloque pas les autres.
-- **L'arrêt n'attend rien** : `http.disable` et la fin de l'outil retirent les fichiers, lèvent la marque et réveillent la boucle ; le fil du serveur n'est jamais attendu.
+- **L'arrêt répond à ce qu'il a accepté** (issue #173).
+  - `http.disable` et la fin de l'outil retirent les fichiers, lèvent la marque et réveillent la boucle. `http.disable` n'attend jamais le fil du serveur : appelée par le serveur lui-même, elle finit.
+  - Le fil du serveur n'accepte plus rien. Il coupe tout de suite chaque connexion dont la requête n'est pas arrivée entière.
+  - Une requête lue entière reçoit sa réponse. Le fil attend ces réponses `command.stop_wait_max_ms` au plus, toutes ensemble, puis coupe ce qui reste. Un client muet ou lent ne retient donc jamais l'arrêt plus longtemps.
+  - La fin du processus attend le fil, dans la même borne et dans celle de `cli.call_timeout_ms`. Sinon elle couperait la réponse de `engine.stop`.
+  - À la fermeture de la porte, une réponse déjà arrivée dans la file d'une source va à l'appel qui l'attend. Seul un appel sans réponse reçoit `link.interrupted`.
 
 **Le nom du projet** vient du registre (`Registry::project`, donné par la façade ; vide pour un registre construit hors d'elle). L'annonce et `session.info` le portent. Le champ `project` de `session.info` est **marqué non fiable** (§3.9.4) : c'est un nom de dossier qu'un tiers peut choisir. `host.list` le marque de même.
 

@@ -99,7 +99,9 @@ impl ToolContext {
         // closes its sources, which waits for a call in flight, and such a call (`http.status`)
         // may wait for this lock.
         let running = self.http.locked().take();
-        drop(running);
+        if let Some(running) = running {
+            running.stop_with_the_tool();
+        }
         for action in actions {
             action();
         }
@@ -941,9 +943,10 @@ pub(crate) mod tool_commands {
 
     /// Switch off the HTTP server of the tool.
     ///
-    /// Its announcement and its token are removed first; then its connections are cut and its
-    /// calls in flight let go, without waiting for them: called through the server itself, it
-    /// ends all the same. The answer gives the port it had, which `http.enable` takes again.
+    /// Its announcement and its token are removed first; then it accepts no more, and the command
+    /// ends without waiting. The calls it accepted are answered, this one included, within
+    /// `command.stop_wait_max_ms`; what is left then is cut. The answer gives the port it had,
+    /// which `http.enable` takes again.
     #[command(
         name = "http.disable",
         effect = control,

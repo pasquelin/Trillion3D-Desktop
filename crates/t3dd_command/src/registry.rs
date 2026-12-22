@@ -3550,6 +3550,13 @@ impl Registry {
         u64::from(LiveSettings::get(&self.live.script_hold_max_ms)).saturating_mul(NS_PER_MS)
     }
 
+    /// `command.stop_wait_max_ms`: the longest a stop waits for who does not move, the calls
+    /// stuck before it as the client of a server that does not read its answer.
+    pub fn stop_wait_max(&self) -> core::time::Duration {
+        let wait_ms = LiveSettings::get(&self.live.stop_wait_max_ms);
+        core::time::Duration::from_millis(u64::from(wait_ms))
+    }
+
     /// Whether calls wait for the boundary of `track`: its mark of wake raised, or calls in its
     /// queue it can read (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` §3.10): what the conductor reads for a track in pause or
     /// asleep, to give it its lot, and the node that closes a step for a track that would fall

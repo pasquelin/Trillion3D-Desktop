@@ -225,15 +225,18 @@ fn http_disable_through_the_server_itself_ends() -> Outcome {
         folder.path(),
         &["--set", r#"http.grants=["observe","control","admin"]"#],
     )?;
-    // The answer may be cut with its connection: the server stops while it answers.
-    let _answered = request(
+    // The server stops while it answers: the answer comes whole all the same.
+    let (status, body) = request(
         &server.address,
         &format!(
             "POST /v1/commands/http.disable HTTP/1.1\r\nAuthorization: Bearer {}",
             server.token
         ),
         "{}",
-    );
+    )?;
+    assert!(status.contains("200"), "{status} {body}");
+    let envelope: Value = serde_json::from_str(&body)?;
+    assert_eq!(envelope["status"], "done", "{envelope}");
     let gone = seen(&mut || !server.announcement.exists());
     assert!(gone, "the announcement of the server stays");
     let pid = server.child.id().to_string();
