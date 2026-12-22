@@ -161,6 +161,11 @@ impl Generation {
         self.written().all(|array| array.landed())
     }
 
+    /// Whether the card had the first content of every array the steps or the elimination read.
+    pub(crate) fn is_readable(&self) -> bool {
+        self.scene().all(|array| array.landed())
+    }
+
     /// Whether an array the steps or the elimination read waits to be sent.
     pub fn waits(&self) -> bool {
         self.scene().any(|array| array.waits())

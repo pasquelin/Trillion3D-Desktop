@@ -211,7 +211,13 @@ impl PassRecord for UploadPass {
         let arrays = t3dd_base::saturated_u32(self.arrays.len());
         // An image whose head missed the scene sends nothing of it: the scene, which does not follow
         // it, would not know what is lost with it.
-        let sent = if self.images.has_missed() { 0 } else { arrays };
+        let missed = self.images.has_missed();
+        // Arrays the card never had whole would be read empty: the image before stays. Asked by one
+        // part alone: two at once would find the arrays lent.
+        if missed && items.start == 0 && !self.generation.is_readable() {
+            return Err(refusal(SCENE_REPLACED));
+        }
+        let sent = if missed { 0 } else { arrays };
         for array in items.start..items.end.min(sent) {
             if let Some(array) = self.arrays.get(at(array)) {
                 array.send(ctx.recorder()).map_err(fault)?;

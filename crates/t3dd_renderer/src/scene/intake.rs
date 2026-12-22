@@ -128,6 +128,12 @@ pub(crate) fn ran(end: ImageEnd) -> bool {
     end.lost.is_none_or(|lost| lost == ImageLoss::PathBlocked)
 }
 
+/// The number of the image that ended so, among those of its output, if the card ran it; else zero,
+/// which numbers none.
+fn left(end: ImageEnd) -> u64 {
+    if ran(end) { end.begun } else { 0 }
+}
+
 impl DeviceScene {
     /// A scene the card holds nothing of yet.
     pub fn new(setup: SceneSetup, card: CardScene, upload_unit: u32) -> Self {
@@ -151,7 +157,8 @@ impl DeviceScene {
     }
 
     /// The bytes a complete publication asks of the upload ring: it names every entity with a
-    /// placement, and each instance twice, as moved and as added.
+    /// placement, and each instance twice, as moved and as added. The instances are those of now, the
+    /// rest that of the last complete publication.
     pub(crate) fn whole_bytes(&self) -> u64 {
         let instances = self.model.instances_named();
         self.placed_apart
@@ -185,6 +192,14 @@ impl DeviceScene {
     /// then: a pass under way that finds it taken loses its image. `false` when a pass reads it at
     /// this instant: it is settled at a later point of service.
     pub(crate) fn settle_beside_the_images(&mut self, link: &SceneLink) -> bool {
+        // The image under way did not take the lot, and its passes read it: the next head settles.
+        if self
+            .maker
+            .as_ref()
+            .is_some_and(|maker| maker.images.has_missed())
+        {
+            return true;
+        }
         match link.lots.read(|lot| self.has_arrived(lot, link)) {
             Some(true) => link
                 .lots
@@ -466,20 +481,17 @@ struct Maker {
 }
 
 impl Maker {
-    /// Whether it left with everything. The end read is its own, neither that of the image before it
-    /// nor that of one after it whose head missed the scene.
+    /// Whether it left with everything. The end read is its own alone: not that of the image before
+    /// it, nor that of one after it, whose head missed the scene or did not read it.
     fn has_left(&self) -> bool {
         // Before the word that says which one it is of: an image begun meanwhile said it first.
-        let end = self.outcome.last();
-        let (begun, ran) = if self.images.has_missed() {
-            (
-                self.images.reached.load(Ordering::Relaxed),
-                self.images.reached_ran.load(Ordering::Relaxed),
-            )
+        let last = left(self.outcome.last());
+        let left = if self.images.has_missed() {
+            self.images.reached.load(Ordering::Relaxed)
         } else {
-            (end.begun, ran(end))
+            last
         };
-        begun != self.begun && ran
+        left == self.begun.wrapping_add(1)
     }
 }
 
@@ -491,11 +503,10 @@ pub struct ImagesMade {
     read: AtomicBool,
     begun: AtomicU64,
     done: AtomicU64,
-    /// Whether the head of the last image missed the scene: its passes send none of the arrays. The
-    /// two others say how the last image whose head reached it ended, read before they change.
+    /// Whether the head of the last image missed the scene: its passes send none of the arrays.
     missed: AtomicBool,
+    /// The last image whose head reached it, as `left` says it; written before `missed`.
     reached: AtomicU64,
-    reached_ran: AtomicBool,
 }
 
 impl ImagesMade {
@@ -503,8 +514,7 @@ impl ImagesMade {
     /// an image that reached the scene is kept through all those that miss it.
     fn note_missed(&self, end: ImageEnd) {
         if !self.missed.load(Ordering::Relaxed) {
-            self.reached.store(end.begun, Ordering::Relaxed);
-            self.reached_ran.store(ran(end), Ordering::Relaxed);
+            self.reached.store(left(end), Ordering::Relaxed);
             // Release: a point of service that reads it missed reads the end kept.
             self.missed.store(true, Ordering::Release);
         }
@@ -625,17 +635,17 @@ impl IntakeOutput {
                 self.images.missed.store(false, Ordering::Release);
                 steps(scene, lot, link);
             });
-            if taken.is_none() {
-                self.images.note_missed(self.outcome.last());
-                scene.left_out = true;
-            }
+            scene.left_out |= taken.is_none();
             write(Some(&scene.cameras));
+            taken.is_some()
         });
         if written.is_none() {
             // The point of service holds the scene: its steps are published again.
-            self.images.note_missed(self.outcome.last());
             link.note_missed();
             write(None);
+        }
+        if written != Some(true) {
+            self.images.note_missed(self.outcome.last());
         }
         self.service.request();
     }
