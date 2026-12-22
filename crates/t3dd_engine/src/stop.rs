@@ -560,15 +560,21 @@ mod tests {
         test.host.service_loop().lot();
         let commands = Arc::clone(test.host.commands());
         let mut person = t3dd_command::test_support::interface_person();
+        // Dry runs: a call that changed the file would have it written again, and hide the loss.
         let full = (0..=PLACES).any(|_| {
             let asked = commands.call(
                 &mut person,
                 t3dd_command::CallRequest::json(
                     t3dd_settings::commands::commands::UserSetCommand::NAME,
                     r#"{"name":"setting.list_page_size","value":"42"}"#,
-                ),
+                )
+                .dry_run(),
             );
-            matches!(asked, t3dd_command::CallTicket::Ready(_))
+            matches!(
+                asked,
+                t3dd_command::CallTicket::Ready(refused)
+                    if refused.error_code() == Some(t3dd_command::codes::BUSY)
+            )
         });
         assert!(full, "the queue of the calls is full");
         drop(commands);
