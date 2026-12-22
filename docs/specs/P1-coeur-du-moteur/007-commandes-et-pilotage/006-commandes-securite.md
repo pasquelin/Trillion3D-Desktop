@@ -73,7 +73,8 @@ Index : [commandes.md](001-commandes-sommaire-et-validation.md)
   - Une requête lue entière reçoit sa réponse. Le fil attend ces réponses `command.stop_wait_max_ms` au plus, toutes ensemble, puis coupe ce qui reste. Un client muet ou lent ne retient donc jamais l'arrêt plus longtemps.
   - La fin du processus attend le fil, dans la même borne et dans celle de `cli.call_timeout_ms`. Sinon elle couperait la réponse de `engine.stop`.
   - À la fermeture de la porte, une réponse déjà arrivée dans la file d'une source va à l'appel qui l'attend. Seul un appel sans réponse reçoit `link.interrupted`.
-  - La porte ferme d'abord les sources libres. Un appel lent ne retient que sa source, jamais la fin des autres appels. La fermeture ne se fait pas sur le fil qui lit la borne.
+  - La porte ferme d'abord les sources libres. Un appel lent ne retient que sa source, jamais la fin des autres appels. La fermeture n'attend aucun appel : l'appel lent ferme sa source en finissant.
+  - Chaque réponse coupée est dite : le journal donne le nombre de connexions coupées. À la fin de l'outil, le journal est fermé : l'erreur standard le donne.
 
 **Le nom du projet** vient du registre (`Registry::project`, donné par la façade ; vide pour un registre construit hors d'elle). L'annonce et `session.info` le portent. Le champ `project` de `session.info` est **marqué non fiable** (§3.9.4) : c'est un nom de dossier qu'un tiers peut choisir. `host.list` le marque de même.
 

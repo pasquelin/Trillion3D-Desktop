@@ -518,7 +518,13 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
             // The answers of the calls its server of HTTP accepted, `engine.stop` first, are
             // written before the process ends: at most `command.stop_wait_max_ms` from its stop,
             // and what is left of the same wait.
-            let _written = crate::http::servers_ended(wait.saturating_sub(began.elapsed()));
+            let cut = crate::http::servers_ended(wait.saturating_sub(began.elapsed()));
+            // The journal of the host is closed: the standard error is the one place left.
+            if cut > 0 {
+                t3dd_base::say_error!(
+                    "warning: the server of HTTP cut {cut} connections as the tool stopped: their answers were not written in time"
+                );
+            }
             status.map_or(stopped, ExitCode::from)
         }
         Err(refused) => {

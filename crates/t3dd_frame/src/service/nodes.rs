@@ -308,20 +308,38 @@ impl ExclusiveTask for SettingsPublication {
     }
 }
 
-/// The pass of node S2 without a lot, at the stop of the host, on the load `load` and the lot
-/// `lot` of the main track, both at home: the global commands and the ends of jobs that wait are
+/// The pass of the service without a lot, at the stop of the host, on the load `load` and the lot
+/// `lot` of the main track, both at home, its plan holding no step: at `now`, the entries of the
+/// settings that wait are applied and, with `starts_saves`, the write of every file of the player
+/// that waits starts, its delay ended; the calls of the main track are played as in a lot without
+/// a step, which hands the global ones on; the global commands and the ends of jobs that wait are
 /// applied, none begun past `until`; the version of the settings it closes goes back at once, no
-/// track playing a step any more.
+/// track playing a step any more. Whether it served: `false` without the settings service.
 pub(crate) fn global_pass_at_the_stop(
     load: &mut MainServiceLoad,
     lot: &mut TrackLot,
     commands: &Registry,
-    tick: TickIndex,
-    until: Nanos,
-) {
+    (now, until): (Nanos, Nanos),
+    starts_saves: bool,
+) -> bool {
     let (Some(service), Some(global)) = (load.settings.as_deref_mut(), load.global.as_mut()) else {
-        return;
+        return false;
     };
+    service.begin_lot(now, commands);
+    service.apply_waiting();
+    if starts_saves && let Some(source) = load.saves.as_mut() {
+        // Every file that waits is due.
+        service.start_due_saves(commands, source, Nanos(u64::MAX));
+    }
+    if let Err(fault) = play_calls(lot) {
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the calls of the main track were not played at the stop: {}",
+            fault.code.as_str()
+        );
+    }
+    let tick = TickIndex(lot.plan.first.0.saturating_sub(1));
     let mut lent = ServiceLent {
         service,
         world: &mut lot.world,
@@ -341,6 +359,7 @@ pub(crate) fn global_pass_at_the_stop(
     if let Some(version) = version {
         service.give_back_version(version);
     }
+    true
 }
 
 /// The notes of the series `service` closed in this lot in the journal, one line each: what a

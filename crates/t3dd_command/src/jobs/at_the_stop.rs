@@ -50,13 +50,22 @@ impl Registry {
         left
     }
 
-    /// Closes the table of every open track (`Registry::close_track`): what a host whose tracks
-    /// play no boundary any more does before it waits for its jobs, so that the end of a job of a
-    /// track is told at once, its track closed, never left in a queue nobody reads.
-    pub fn close_every_track(&self) {
+    /// Closes the table of every open track but the main one (`Registry::close_track`): what a
+    /// host whose main track alone still plays its boundary does before it waits for its jobs, so
+    /// that the end of a job of another track is told at once, its track closed, never left in a
+    /// queue nobody reads.
+    pub fn close_every_other_track(&self) {
+        self.close_tracks(|track| track != TrackId::MAIN);
+    }
+
+    /// Closes the table of every open track that `closes` names.
+    fn close_tracks(&self, closes: impl Fn(TrackId) -> bool) {
         for number in 0..self.tracks.iter().count() {
             if let Ok(number) = u16::try_from(number) {
-                let _closed = self.close_track(TrackId::from_raw(number));
+                let track = TrackId::from_raw(number);
+                if closes(track) {
+                    let _closed = self.close_track(track);
+                }
             }
         }
     }
@@ -97,7 +106,7 @@ impl Registry {
         ] {
             self.cancel_ends_of(queue);
         }
-        self.close_every_track();
+        self.close_tracks(|_every| true);
         // What the queues above do not hold: a job whose `pending` never found room, held with it.
         for id in self.jobs.listed() {
             if let Some(slot) = self.jobs.slot(id)

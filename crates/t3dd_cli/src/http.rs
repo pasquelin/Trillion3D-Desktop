@@ -162,39 +162,78 @@ struct Shared {
     connections: AtomicU64,
     /// The requests read whole whose answer is not made yet.
     calls: AtomicU64,
+    /// Raised: it stops as the tool stops, once the journal may be closed: the process says the
+    /// connections it cut (`servers_ended`).
+    with_the_tool: AtomicBool,
 }
 
-/// The threads of the servers of the process not ended yet, and what tells the end of one.
-static SERVER_THREADS: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
+/// The servers of the process whose thread has not ended, and the connections cut by those that
+/// ended with the tool.
+struct Servers {
+    running: Vec<Arc<Shared>>,
+    cut: u64,
+}
+
+/// The servers of the process, and what tells the end of one.
+static SERVERS: (Mutex<Servers>, Condvar) = (
+    Mutex::new(Servers {
+        running: Vec::new(),
+        cut: 0,
+    }),
+    Condvar::new(),
+);
 
 /// Counts the thread of a server until it wrote its last answer.
-struct ServerThread;
+struct ServerThread(Arc<Shared>);
 
 impl ServerThread {
-    fn new() -> Self {
-        let mut threads = SERVER_THREADS.0.locked();
-        *threads = threads.saturating_add(1);
-        Self
+    fn new(shared: &Arc<Shared>) -> Self {
+        SERVERS.0.locked().running.push(Arc::clone(shared));
+        Self(Arc::clone(shared))
     }
 }
 
 impl Drop for ServerThread {
     fn drop(&mut self) {
-        let mut threads = SERVER_THREADS.0.locked();
-        *threads = threads.saturating_sub(1);
-        drop(threads);
-        SERVER_THREADS.1.notify_all();
+        let mut servers = SERVERS.0.locked();
+        servers
+            .running
+            .retain(|shared| !Arc::ptr_eq(shared, &self.0));
+        drop(servers);
+        SERVERS.1.notify_all();
     }
 }
 
 /// Waits, `most` at most, until each server that was stopped wrote its answers and ended: what
-/// the process does before it ends, which would cut them. Whether all did.
-pub(crate) fn servers_ended(most: Duration) -> bool {
-    let (_threads, waited) =
-        SERVER_THREADS
+/// the process does before it ends, which would cut them. How many connections were cut before
+/// their answer was written: those a server that stopped with the tool cut at its limit, and
+/// those of each server that has not ended.
+pub(crate) fn servers_ended(most: Duration) -> u64 {
+    let (servers, _waited) =
+        SERVERS
             .1
-            .wait_timeout_while_locked(SERVER_THREADS.0.locked(), most, |threads| *threads > 0);
-    !waited.timed_out()
+            .wait_timeout_while_locked(SERVERS.0.locked(), most, |servers| {
+                !servers.running.is_empty()
+            });
+    servers.running.iter().fold(servers.cut, |cut, shared| {
+        cut.saturating_add(shared.connections.load(Ordering::Acquire))
+    })
+}
+
+/// Says that the server of `shared` cut `left` connections at `command.stop_wait_max_ms`: in the
+/// journal, or by the process as it ends (`servers_ended`) when the tool stops with it.
+fn say_cut(shared: &Shared, left: u64) {
+    if shared.with_the_tool.load(Ordering::Acquire) {
+        let mut servers = SERVERS.0.locked();
+        servers.cut = servers.cut.saturating_add(left);
+        return;
+    }
+    t3dd_journal::journal!(
+        warn,
+        crate::CHANNEL,
+        "the server of HTTP cut {} connections as it stopped: their answers were not written within command.stop_wait_max_ms",
+        left
+    );
 }
 
 /// A server of HTTP that runs; stopped when dropped.
@@ -248,10 +287,11 @@ impl HttpRunning {
     }
 
     /// Stops it as the tool stops: its calls are ended too, since no host answers them any more;
-    /// their answers are still written (`servers_ended`).
+    /// their answers are still written (`servers_ended`). Never waits for a call.
     pub(crate) fn stop_with_the_tool(self) {
         let gate = Arc::clone(&self.gate);
-        // Its files gone and its loop told first: the closing waits for a call that holds a source.
+        self.shared.with_the_tool.store(true, Ordering::Release);
+        // Its files gone and its loop told first.
         drop(self);
         gate.close();
     }
@@ -316,7 +356,7 @@ pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<Ht
         shared,
         port: address.port(),
     };
-    let counted = ServerThread::new();
+    let counted = ServerThread::new(&running.shared);
     std::thread::Builder::new()
         .name(HTTP_THREAD.to_owned())
         .spawn(move || {
@@ -330,7 +370,6 @@ pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<Ht
             drop(counted);
             // The connections left and the calls they wait for are let go, never waited for.
             runtime.shutdown_background();
-            // Last: it waits for a call that still holds a source.
             gate.close();
         })?;
     make_private_folder(dir)?;
@@ -422,7 +461,7 @@ impl Drop for EndedByTheStop {
 }
 
 /// Lets the connections of a server that stopped accepting write their answers, until none is
-/// left or `command.stop_wait_max_ms` has passed. Its gate is closed as soon as no call is left,
+/// left or `command.stop_wait_max_ms` has passed: those left then are cut, and said. Its gate is closed as soon as no call is left,
 /// so that its places in the registry serve the next server while a slow client still reads.
 async fn drain(served: &Served) {
     let shared = &served.shared;
@@ -432,14 +471,12 @@ async fn drain(served: &Served) {
         let mut woken = pin!(shared.woken.notified());
         // Enabled before the counts are read: an end told after the read wakes this wait.
         woken.as_mut().enable();
-        if shared.connections.load(Ordering::Acquire) == 0 {
+        let left = shared.connections.load(Ordering::Acquire);
+        if left == 0 {
             return;
         }
         if !closed && shared.calls.load(Ordering::Acquire) == 0 {
-            // Off this thread, which writes the answers left and looks at the limit: the call of a
-            // client that left may still hold its source, and the closing waits for it.
-            let gate = Arc::clone(&served.gate);
-            let _closing = tokio::task::spawn_blocking(move || gate.close());
+            served.gate.close();
             closed = true;
         }
         let over = std::future::poll_fn(|context| {
@@ -450,6 +487,7 @@ async fn drain(served: &Served) {
         })
         .await;
         if over {
+            say_cut(shared, left);
             return;
         }
     }
@@ -1226,7 +1264,7 @@ mod tests {
 
     /// Where the command of a test of the stop is: 0 not called, 1 holding its caller, 2 let go,
     /// 3 ended (`session.left.get` alone).
-    static HOLDS: [(Mutex<u8>, Condvar); 3] = [const { (Mutex::new(0), Condvar::new()) }; 3];
+    static HOLDS: [(Mutex<u8>, Condvar); 4] = [const { (Mutex::new(0), Condvar::new()) }; 4];
 
     /// Moves the hold `at` to `step`.
     fn hold_at(at: usize, step: u8) {
@@ -1274,6 +1312,15 @@ mod tests {
             super::hold_at(2, 1);
             let _let_go = super::hold_reached(2, 2);
             super::hold_at(2, 3);
+            Ok(NoResult::default())
+        }
+
+        /// Hold the caller until the test of the stop of the tool lets it go.
+        #[command(name = "session.slow.get", effect = observe, phase = immediate, scope = global,
+                  example(args = "{}"))]
+        fn slow_get(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+            super::hold_at(3, 1);
+            let _let_go = super::hold_reached(3, 2);
             Ok(NoResult::default())
         }
     }
@@ -1399,17 +1446,8 @@ mod tests {
         Ok(())
     }
 
-    /// A call whose client left still holds its source, and is counted no more: the stop closes
-    /// its gate without waiting for it on the thread that looks at the limit. Fault posed: the
-    /// gate closed on that thread → the stop ends once the call did, whatever its bound.
-    #[test]
-    fn a_call_whose_client_left_never_holds_the_stop() -> t3dd_base::test_support::Outcome {
-        let sets = &[&t3dd_command::CORE_SET, &held_commands::SET];
-        let gate = test_gate_within(sets, Some(0))?;
-        let host = Arc::clone(&gate.host);
-        let calling =
-            std::thread::spawn(move || host.call(&HostCall::new("session.left.get", "{}")));
-        assert!(hold_reached(2, 1), "the call never came");
+    /// A server over `gate` with a client that still reads its answer, no call left.
+    fn served_to_a_reader(gate: Arc<HttpGate>) -> io::Result<Served> {
         let served = Served {
             gate,
             token: Arc::new(
@@ -1418,8 +1456,114 @@ mod tests {
             shared: Arc::new(Shared::default()),
             port: 0,
         };
-        // A client that still reads its answer, no call left.
         served.shared.connections.store(1, Ordering::Release);
+        Ok(served)
+    }
+
+    /// While a client still reads its answer, no call left, the gate of a server that stops is
+    /// closed, its places given back, and the stop goes on waiting for the client. Fault posed: the
+    /// gate closed once the client ended → a call still passes meanwhile.
+    #[test]
+    fn the_gate_closes_while_a_slow_client_reads() -> t3dd_base::test_support::Outcome {
+        use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+        let gate = test_gate_within(&[&t3dd_command::CORE_SET], Some(LONGEST_STOP_MS))?;
+        let served = served_to_a_reader(Arc::clone(&gate))?;
+        let shared = Arc::clone(&served.shared);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let draining = std::thread::spawn(move || runtime.block_on(drain(&served)));
+        let closed = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            let answer = gate
+                .host
+                .call(&HostCall::new(t3dd_command::COMMAND_LIST, "{}"));
+            String::from_utf8_lossy(&answer).contains("link.interrupted")
+        });
+        let waits = !draining.is_finished();
+        // The client ends.
+        shared.connections.store(0, Ordering::Release);
+        shared.woken.notify_one();
+        assert!(draining.join().is_ok(), "the stop ends");
+        assert!(closed, "the gate stays open while the client reads");
+        assert!(waits, "the client is not awaited");
+        Ok(())
+    }
+
+    /// The stop of the tool while a call runs: the announcement, the token and the port are gone
+    /// and the stop is over before the call ends, which is answered whole. Faults posed: the gate
+    /// closed first, waiting for the call → the announcement is still there; the gate closed last,
+    /// waiting for the call → the stop is not over.
+    #[test]
+    fn the_stop_of_the_tool_never_waits_for_a_call() -> t3dd_base::test_support::Outcome {
+        use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+        let folder = t3dd_base::test_support::TestFolder::new("cli-http-tool-stop");
+        let (running, token) = held_server(&folder, LONGEST_STOP_MS)?;
+        running.announce()?;
+        let files = [running.announcement.clone(), running.token_file.clone()];
+        assert!(files.iter().all(|file| file.exists()), "announced");
+        let address = running.address();
+        let mut waiting = client(&running, &asked(&running, &token, "session.slow.get", 2))?;
+        assert!(hold_reached(3, 1), "the call never came");
+        let (told, over) = std::sync::mpsc::channel();
+        let stopping = std::thread::spawn(move || {
+            running.stop_with_the_tool();
+            let _told = told.send(());
+        });
+        let gone = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            files.iter().all(|file| !file.exists())
+                && std::net::TcpStream::connect(address).is_err()
+        });
+        let over = over.recv_timeout(TEST_WAIT_LIMIT);
+        hold_at(3, 2);
+        let mut answer = String::new();
+        let _read = io::Read::read_to_string(&mut waiting, &mut answer);
+        assert!(stopping.join().is_ok(), "the stop ends");
+        assert!(gone, "a file or the port waits for the call");
+        assert!(over.is_ok(), "the stop waits for the call");
+        assert!(answer.contains(r#""status":"done""#), "{answer:?}");
+        Ok(())
+    }
+
+    /// The connections a server cuts at its limit are counted for the process when the tool stops
+    /// with it, and said in the journal otherwise. Fault posed: `drain` ends without a word → none
+    /// is counted, nothing is said.
+    #[test]
+    fn the_connections_cut_are_said() -> t3dd_base::test_support::Outcome {
+        use t3dd_journal::test_support::{messages_after, settle};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        settle();
+        let before = messages_after(0, None).1.last;
+        let gate = test_gate_within(&[&t3dd_command::CORE_SET], Some(0))?;
+        runtime.block_on(drain(&served_to_a_reader(gate)?));
+        settle();
+        let told = messages_after(before, Some(crate::CHANNEL)).0;
+        assert!(
+            told.iter().any(|told| told.contains("cut 1 connections")),
+            "{told:?}"
+        );
+        let cut = servers_ended(Duration::ZERO);
+        let gate = test_gate_within(&[&t3dd_command::CORE_SET], Some(0))?;
+        let served = served_to_a_reader(gate)?;
+        served.shared.with_the_tool.store(true, Ordering::Release);
+        runtime.block_on(drain(&served));
+        assert!(servers_ended(Duration::ZERO) > cut, "no connection counted");
+        Ok(())
+    }
+
+    /// A call whose client left still holds its source, and is counted no more: the stop closes
+    /// its gate without waiting for it. Fault posed: a closing that waits for the call → the stop
+    /// ends once the call did, whatever its bound.
+    #[test]
+    fn a_call_whose_client_left_never_holds_the_stop() -> t3dd_base::test_support::Outcome {
+        let sets = &[&t3dd_command::CORE_SET, &held_commands::SET];
+        let gate = test_gate_within(sets, Some(0))?;
+        let host = Arc::clone(&gate.host);
+        let calling =
+            std::thread::spawn(move || host.call(&HostCall::new("session.left.get", "{}")));
+        assert!(hold_reached(2, 1), "the call never came");
+        let served = served_to_a_reader(gate)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;

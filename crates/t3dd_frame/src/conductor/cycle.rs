@@ -4975,12 +4975,14 @@ impl FrameConductor {
         .map_err(|refused| errors::scheduler(&refused))
     }
 
-    /// Applies, at the stop of the host, the global commands and the ends of jobs that wait, on
-    /// this thread and without a step, until `ended` says that nothing is left to wait for or
-    /// until `until` (§3.7.1 of the commands, « L'arrêt de l'hôte dit la fin de chaque
-    /// travail »). It looks at least once, and sleeps between two looks: the registry wakes it
-    /// when work comes. Without a worker of the service it plays the tasks of the service
-    /// itself. Off the frame, once the loop ended; a main track not at home applies nothing.
+    /// Applies, at the stop of the host, the calls of the main track, the global commands and the
+    /// ends of jobs that wait, on this thread and without a step, until `ended`, given the settings
+    /// service when it is at home, says that nothing is left to wait for or until `until` (§3.7.1
+    /// of the commands, « L'arrêt de l'hôte dit la fin de chaque travail »). With `starts_saves`,
+    /// each pass first starts the write of every file of the player that waits, its delay ended.
+    /// It looks at least once, and sleeps between two looks: the registry wakes it when work
+    /// comes. Without a worker of the service it plays the tasks of the service itself. Off the
+    /// frame, once the loop ended; a main track not at home applies nothing.
     ///
     /// # Errors
     ///
@@ -4990,34 +4992,62 @@ impl FrameConductor {
         scheduler: &Scheduler,
         commands: &t3dd_command::Registry,
         until: Nanos,
-        ended: &mut dyn FnMut() -> bool,
+        starts_saves: bool,
+        ended: &mut dyn FnMut(Option<&SettingsService>) -> bool,
     ) -> Result<(), FrameError> {
         loop {
-            self.global_pass_at_the_stop(commands, until);
-            if ended() || self.clock.now() >= until {
+            let served = self.global_pass_at_the_stop(commands, until, starts_saves);
+            let load = self.main_load.as_deref();
+            let service = load.and_then(|load| load.settings.as_deref());
+            if ended(service) || self.clock.now() >= until {
                 return Ok(());
             }
             if scheduler.worker_counts().service == 0 && self.play_alone(scheduler, Some(until))? {
+                continue;
+            }
+            // What the pass left within its budget goes on now: nothing wakes this thread for it.
+            if served && (commands.calls_waiting(TrackId::MAIN) || commands.global_work()) {
                 continue;
             }
             let _woken = self.waiter.wait_until(Some(until));
         }
     }
 
-    /// One pass of `end_global_work`, the main track and its load at home.
-    fn global_pass_at_the_stop(&mut self, commands: &t3dd_command::Registry, until: Nanos) {
+    /// One pass of `end_global_work`, the main track and its load at home; whether it served them.
+    fn global_pass_at_the_stop(
+        &mut self,
+        commands: &t3dd_command::Registry,
+        until: Nanos,
+        starts_saves: bool,
+    ) -> bool {
         let Some(main) = self.main_track else {
-            return;
+            return false;
         };
-        let next = self.tracks.get(main).map(|sim| sim.clock.next_tick());
-        let tick = TickIndex(next.unwrap_or(TickIndex(0)).0.saturating_sub(1));
+        let now = self.clock.now();
+        let plan = self
+            .tracks
+            .get(main)
+            .map(|sim| LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step()));
         let Some(mut load) = self.main_load.take() else {
-            return;
+            return false;
         };
+        let mut served = false;
         if let Some(lot) = self.lot_home(main) {
-            crate::service::global_pass_at_the_stop(&mut load, lot, commands, tick, until);
+            // The boundary of a lot without a step: it carries the step still to open.
+            if let Some(plan) = plan {
+                lot.plan = plan;
+            }
+            let span = (now, until);
+            served = crate::service::global_pass_at_the_stop(
+                &mut load,
+                lot,
+                commands,
+                span,
+                starts_saves,
+            );
         }
         self.main_load = Some(load);
+        served
     }
 
     /// Plays, without a worker of the service, every task left until none is (`play_alone`

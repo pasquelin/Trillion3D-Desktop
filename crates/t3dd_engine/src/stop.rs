@@ -6,8 +6,8 @@
 //! `Scheduler::stop_here`, the last stacks of panics written, the jobs left told cancelled, the
 //! registry of commands let go on the thread of the facade, and the file of the journal the host opened closed after its last
 //! records. A host without a track
-//! first asks the threads of its server to stop; a host with a conductor closes its conductor
-//! and stops its modules between the two parts. The common end looks a last time at the panics
+//! first asks the threads of its server to stop; a host with a conductor stops its modules and
+//! closes its conductor between the two parts. The common end looks a last time at the panics
 //! of the workers, once the scheduler stopped: one read then fails the exit
 //! (`stop_on_panic_taken`).
 
@@ -17,13 +17,13 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_command::Registry;
 use t3dd_settings::SettingsRegistry;
-use t3dd_settings::commands::{SettingsService, UserSave};
+use t3dd_settings::commands::UserSave;
 use t3dd_tasks::{DedicatedThread, Scheduler};
 
 use crate::ExitCause;
 use crate::engine_commands::StopAsk;
 use crate::events::HostSorter;
-use crate::service_only::ServiceOnlyLoop;
+use crate::service_only::{SavesStart, ServiceOnlyLoop};
 use crate::settings::foundation::StopSettings;
 use crate::settings::resolved;
 use crate::tasks::upkeep::WorkerPanicWatch;
@@ -48,29 +48,64 @@ pub struct StopReport {
     pub registry_ended_here: bool,
 }
 
-/// What runs the lots of a host while the files of the player that wait are written: the loop
-/// without a track, or the conductor, which still serves the lots of the main track.
+/// What still serves a host at its stop, while the files of the player that wait are written then
+/// the jobs of the commands ended: the lots of the loop without a track, or the passes of the
+/// conductor without a step.
 pub(crate) trait LotsAtTheStop {
-    /// The settings service, where it is at home between two lots.
-    fn settings_service(&mut self) -> &mut SettingsService;
-    /// Writes every file of the player that waits at the next lot, the stop due at `deadline`.
-    fn flush_saves(&mut self, deadline: Nanos);
-    /// Runs lots until every write started has ended, or the stop due has passed.
-    fn run_until_settled(&mut self);
+    /// The files of the player that wait or are being written; none when the settings service is
+    /// not at home.
+    fn user_saves(&mut self) -> &[UserSave];
+    /// Starts the write of every file of the player that waits, then serves until each was tried
+    /// (`every_save_tried`) or `deadline` has passed.
+    fn write_saves(&mut self, deadline: Nanos);
+    /// Cancels each job that goes on, then serves until none is left or `deadline` has passed,
+    /// starting no write of a file of the player, which is a job.
+    fn end_the_jobs(&mut self, deadline: Nanos);
 }
 
 impl LotsAtTheStop for ServiceOnlyLoop {
-    fn settings_service(&mut self) -> &mut SettingsService {
-        &mut self.lent.service
+    fn user_saves(&mut self) -> &[UserSave] {
+        self.lent.service.user_saves()
     }
 
-    fn flush_saves(&mut self, deadline: Nanos) {
-        ServiceOnlyLoop::flush_saves(self, deadline);
+    fn write_saves(&mut self, deadline: Nanos) {
+        self.flush_saves(deadline);
+        self.run_at_the_stop(&|lot| {
+            every_save_tried(lot.lent.service.user_saves(), lot.now()) || lot.stop_due_past()
+        });
     }
 
-    fn run_until_settled(&mut self) {
-        self.run_at_the_stop(&|lot| lot.saves_settled() || lot.stop_due_past());
+    fn end_the_jobs(&mut self, deadline: Nanos) {
+        self.saves_start = SavesStart::Held;
+        self.stop_due = Some(deadline);
+        self.run_at_the_stop(&|lot| {
+            lot.commands.cancel_jobs_for_the_stop() == 0 || lot.stop_due_past()
+        });
     }
+}
+
+/// Whether no file of `saves` is being written, and none waits that the stop has not tried once
+/// by `now`: written, or its write ended in failure.
+pub(crate) fn every_save_tried(saves: &[UserSave], now: Nanos) -> bool {
+    saves.iter().all(|save| !save.writing && save.due > now)
+}
+
+/// The part of the stop both kinds of host make while `lots` still serves, all within `deadline`:
+/// the files of the player that wait written first; then the jobs of the commands ended, no lot
+/// when none goes on; then the files of the player that a call served meanwhile changed, answered
+/// done. Each file left is named in the journal.
+pub(crate) fn serve_the_stop(
+    lots: &mut dyn LotsAtTheStop,
+    commands: &Registry,
+    deadline: Nanos,
+    report: &mut StopReport,
+) {
+    write_pending_user_files(lots, deadline, report);
+    if commands.cancel_jobs_for_the_stop() > 0 {
+        lots.end_the_jobs(deadline);
+        write_pending_user_files(lots, deadline, report);
+    }
+    say_files_left(lots.user_saves());
 }
 
 /// The limit of the waits of the stop, all together — the writes of the files of the player first,
@@ -87,17 +122,16 @@ pub(crate) fn user_files_budget(registry: &SettingsRegistry) -> NanoDuration {
 /// never woken for nothing. Past it, each file not written is counted; its former file stays
 /// whole, the write being atomic. Called again, it counts what the first call left once. No file
 /// waits: no lot.
-pub(crate) fn write_pending_user_files(
+fn write_pending_user_files(
     lots: &mut dyn LotsAtTheStop,
     deadline: Nanos,
     report: &mut StopReport,
 ) {
-    let waiting = lots.settings_service().user_saves().len();
+    let waiting = lots.user_saves().len();
     if waiting > 0 {
-        lots.flush_saves(deadline);
-        lots.run_until_settled();
+        lots.write_saves(deadline);
     }
-    let left = lots.settings_service().user_saves().len();
+    let left = lots.user_saves().len();
     report.user_files_written = report
         .user_files_written
         .saturating_add(waiting.saturating_sub(left));
@@ -127,20 +161,6 @@ fn say_files_left(left: &[UserSave]) {
             why
         );
     }
-}
-
-/// Ends the jobs of the commands while the loop still gives lots, once the files of the player
-/// are written: each job that goes on is cancelled, the ends deposited are applied, until none is
-/// left or `deadline` has passed, the one due of the waits of the stop. No job goes on: one walk of
-/// their places, no lot. What is left past `deadline` is told cancelled by the common end.
-fn end_the_jobs(service_loop: &mut ServiceOnlyLoop, deadline: Nanos) {
-    if service_loop.commands.cancel_jobs_for_the_stop() == 0 {
-        return;
-    }
-    service_loop.stop_due = Some(deadline);
-    service_loop.run_at_the_stop(&|lot| {
-        lot.commands.cancel_jobs_for_the_stop() == 0 || lot.stop_due_past()
-    });
 }
 
 /// The end common to both stops, what holds the settings service let go before it (it holds the
@@ -196,7 +216,7 @@ pub(crate) fn finish(
 #[cfg(test)]
 thread_local! {
     /// Tests only: the limit the last stop of this thread gave to the last stacks.
-    static LAST_STACKS_LIMIT: core::cell::Cell<Option<NanoDuration>> =
+    pub(crate) static LAST_STACKS_LIMIT: core::cell::Cell<Option<NanoDuration>> =
         const { core::cell::Cell::new(None) };
 }
 
@@ -240,10 +260,9 @@ fn stop_on_panic_taken(commands: &Registry) -> bool {
 
 /// Stops a host without a track: what `serve_without_track` does once its server ended. In
 /// this order: the threads of the server asked to stop, then the files of the player that wait
-/// written, then the jobs of the commands ended (`end_the_jobs`) and the files of the player
-/// changed meanwhile written, then the common end (`finish`),
-/// with its last look at the panics of the workers; a
-/// thread of the server is counted as left only when it still runs once all this is done.
+/// written, the jobs of the commands ended and the files of the player changed meanwhile written
+/// (`serve_the_stop`), then the common end (`finish`), with its last look at the panics of the
+/// workers; a thread of the server is counted as left only when it still runs once all this is done.
 /// Gives the report and the cause the host stopped by: the one its loop took, or a stop on a
 /// panic read during this stop (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 55 point 3), which wins.
 pub fn stop(
@@ -265,12 +284,9 @@ pub fn stop(
     let clock = service_loop.clock;
     let budget = user_files_budget(service_loop.lent.service.registry());
     let deadline = clock.now().saturating_add(budget);
-    write_pending_user_files(&mut service_loop, deadline, &mut report);
-    end_the_jobs(&mut service_loop, deadline);
-    // A lot of the jobs may have applied a change of the player asked meanwhile, answered done: its
-    // file is written too, within the same due.
-    write_pending_user_files(&mut service_loop, deadline, &mut report);
-    say_files_left(service_loop.lent.service.user_saves());
+    let commands = Arc::clone(&service_loop.commands);
+    serve_the_stop(&mut service_loop, &commands, deadline, &mut report);
+    drop(commands);
     let ServiceOnlyLoop {
         commands,
         scheduler,
@@ -460,6 +476,32 @@ mod tests {
             (1, 0),
             "{report:?}"
         );
+    }
+
+    /// While the jobs are ended, no lot starts the write of a file of the player: a write is a job,
+    /// cancelled at once and started again until the due. The file waits for the write after them.
+    /// Fault posed: the lots go on starting the writes → the file is written, or being written.
+    #[test]
+    fn no_write_starts_while_the_jobs_end() {
+        use super::LotsAtTheStop as _;
+        let mut test = host_of(TRIAL_PROGRAM, &["--set=setting.user_save_delay_ms=60000"]);
+        test.host.service_loop().lot();
+        let commands = Arc::clone(test.host.commands());
+        let _waiting = trial_job(&commands, "session.trial.wait", JobState::Running);
+        let lots = test.host.service_loop();
+        let deadline = lots
+            .now()
+            .saturating_add(NanoDuration::from_duration(TEST_WAIT_LIMIT));
+        lots.flush_saves(deadline);
+        lots.lent.service.mark_user_changed(None);
+        lots.end_the_jobs(deadline);
+        assert!(
+            matches!(lots.user_saves(), [save] if !save.writing),
+            "{:?}",
+            lots.user_saves()
+        );
+        lots.write_saves(deadline);
+        assert!(lots.user_saves().is_empty(), "{:?}", lots.user_saves());
     }
 
     /// With no time at all for the waits of the stop (`engine.stop.user_files_budget_ms = 0`), a
