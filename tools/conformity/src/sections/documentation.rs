@@ -128,7 +128,8 @@ pub fn file(
 fn relative_links(line: &str) -> impl Iterator<Item = &str> {
     line.match_indices(LINK_TARGET).filter_map(|(at, _)| {
         let (before, after) = line.split_at_checked(at)?;
-        if before.matches('`').count() % 2 == 1 {
+        let in_code_span = before.matches('`').fold(false, |inside, _| !inside);
+        if in_code_span {
             return None;
         }
         let target = after.strip_prefix(LINK_TARGET)?.trim_start();
