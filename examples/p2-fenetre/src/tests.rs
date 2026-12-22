@@ -661,3 +661,46 @@ fn without_a_window_the_module_is_served_once_per_wait() {
         seen.serves
     );
 }
+
+/// The script of a window whose image nothing but `present` fills.
+static A_COPIED_WINDOW: [Step; 4] = [
+    Step::Presented { outputs: 1 },
+    Step::Call("present.output.list", "{}"),
+    Step::Call("module.list", "{}"),
+    Step::Answers,
+];
+
+/// The example takes neither `shader` nor `screen_pass`: its window shows the test pattern, copied,
+/// and its modules start without them. Fault to be seen: `present` requiring `shader` or
+/// `screen_pass`, which no list of this example holds: the engine does not start.
+#[test]
+fn a_window_without_the_shader_module_still_copies() {
+    let seen = run(
+        &ON_REFERENCE_WINDOWS,
+        HostProfile::Development,
+        &[
+            "--set",
+            "gpu.backend=reference",
+            "--set",
+            "gpu.upload.bytes_per_image=8388608",
+        ],
+        &A_COPIED_WINDOW,
+    );
+    let listed = seen.answer("module.list");
+    let modules = listed["result"]["modules"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(!modules.is_empty(), "{listed}");
+    for absent in ["shader", "screen_pass"] {
+        assert!(
+            modules.iter().all(|module| module["name"] != absent),
+            "{absent} is not in the example: {listed}"
+        );
+    }
+    let outputs = seen.answer("present.output.list");
+    assert_eq!(
+        outputs["result"]["outputs"][0]["content"], "copied",
+        "{outputs}"
+    );
+}

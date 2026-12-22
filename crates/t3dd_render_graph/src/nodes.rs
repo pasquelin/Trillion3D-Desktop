@@ -566,7 +566,7 @@ impl OutputImage {
     }
 
     /// Says the image played by a test left, as the nodes of the card do.
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) fn played_out(&self) {
         self.outcome.tapes().taken_back_for_tests(None);
     }
@@ -619,7 +619,7 @@ impl OutputImage {
     }
 
     /// The units to record at this image.
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) fn unit_count(&self) -> u32 {
         self.unit_count.load(Ordering::Acquire)
     }

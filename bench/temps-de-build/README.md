@@ -42,7 +42,7 @@ Ce qu'il ne mesure pas :
 | **moteur** | aucun : `cargo build` à la racine, qui ne construit que les membres par défaut (`crates/*`) | la feuille du haut du graphe, défaut de l'outil, calculé à chaque mesure : parmi les membres par défaut dont aucun membre ne dépend (dépendances d'essai mises à part) et qui ont une bibliothèque ou un exécutable où poser la fonction sonde, celui qui dépend du plus de membres, le premier par nom à égalité (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` amendement 34). Les séries de P0 ont modifié `t3dd_engine`, alors feuille ; depuis que `t3dd_editor` en dépend, le défaut est `t3dd_editor`, dont la bibliothèque change et dont l'exécutable se relie à chaque essai | à P0 : les 62 crates du moteur, dont 61 vides et `t3dd_profiling` sans sa feature d'instrumentation : 62 unités ; **aucun exécutable lié**, seules les trois crates de macros procédurales passent par l'éditeur de liens |
 | **exemple** | `-- --package p0-profilage --features instrumentation` | `p0-profilage` (`--modified-crate p0-profilage`) : l'exemple lui-même, que le build relie | à P0 : l'exemple et le client Tracy : 9 unités, dont le script de build de `tracy-client-sys` qui compile le client C++ ; **un exécutable lié** |
 
-La charge « moteur » est celle que C-1 chronomètre (`05-criteres-chiffres.md`) ; sur le
+La charge « moteur » est celle que C-1 chronomètre (`docs/regles/05-criteres-chiffres.md`) ; sur le
 squelette, son chiffre est trivial. À P0, la charge « exemple » était la seule du dépôt où
 un éditeur de liens, un backend ou un niveau de CPU avait quelque chose à faire.
 
@@ -274,7 +274,7 @@ les champs de la dernière colonne.
 | `T3DD_BENCH_WAIT_LIMIT_SECONDS` | 600 | 600 | ne diffère pas ; une nuit de mesures n'attend pas sans fin un programme qui ne s'arrête pas | ligne `settings` du relevé |
 | `T3DD_BENCH_POLL_SECONDS` | 10 | 10 | ne diffère pas | ligne `settings` du relevé |
 | toolchain | 1.99.1 ; `nightly-2026-11-16` pour les variantes nightly | 1.99.1 (`rust-toolchain.toml` au moment des séries) | chiffrer la nightly (DEC-045) | `environment.RUSTUP_TOOLCHAIN` et `toolchain` du JSON |
-| `SDKROOT` | `…/CommandLineTools/SDKs/MacOSX26.5.sdk` pour les variantes « sdk26 » | non posé : le SDK de Xcode 27.2 | lld ne lisait pas le SDK 27.2 en 1.99.1 (pour 1.100.0, essai du 2026-11-17 : design `workspace.md` §3.5) | `environment.SDKROOT` du JSON, ligne `env` du relevé |
+| `SDKROOT` | `…/CommandLineTools/SDKs/MacOSX26.5.sdk` pour les variantes « sdk26 » | non posé : le SDK de Xcode 27.2 | lld ne lisait pas le SDK 27.2 en 1.99.1 (pour 1.100.0, essai du 2026-11-17 : design `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/002-workspace-architecture.md` §3.5) | `environment.SDKROOT` du JSON, ligne `env` du relevé |
 | `target.aarch64-apple-darwin.rustflags` | ajouts par `--config` : `linker=rust-lld`, `prefer-dynamic`, `target-cpu=apple-m2`, `target-cpu=native`, `-Z threads=8` | `["-C","target-cpu=apple-m1"]` | la variante mesurée | `parameters.cargo_arguments` et `measured_command` du JSON |
 | `profile.dev.*` | ajouts par `--config` : `debug="full"`, `codegen-backend="cranelift"`, `build-override.opt-level=0`, `package.cc`, `shlex`, `find-msvc-tools` au niveau 0 | les valeurs de `Cargo.toml` à chaque commit | la variante mesurée | `parameters.cargo_arguments` et `measured_command` du JSON |
 | `unstable.codegen-backend` | `true` pour Cranelift | non posé | nightly seulement | `parameters.cargo_arguments` du JSON |

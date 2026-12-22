@@ -541,6 +541,16 @@ demande D5.
 | `&'static mut` pris pour un `static mut`, **tranché** (A6 (a), DEC-224) | `syn` distingue l'élément `static mut` (refusé) du type `&'static mut` (admis, le compilateur en tient la sûreté) ; l'alias de `prep-ecs` peut partir |
 | `[lints.cargo] unused_dependencies = "deny"` dans les bancs | §15.6 |
 
+**Les renvois vers un fichier absent** (précision du 2026-12-22, issues #41, #76, #102 et #107).
+Un renvoi mort ne dit plus où lire la raison. Le contrôle le refuse à trois endroits. Il
+compare les chemins à la liste des fichiers qu'il a déjà : il n'ouvre pas le fichier visé.
+
+| Refus | Section | Ce qui est refusé |
+|-------|:-:|-------------------|
+| `table-design-missing` | 5 | une ligne de `tools/crates.tsv` nomme un design qui n'existe pas, que la crate ait du code ou non ; dit une fois par design, à la première ligne qui le nomme |
+| `dead-link` | 3 | un lien relatif d'un fichier `.md` de `docs/specs/` vise un fichier ou un dossier absent du dépôt. **Limites** : seule la forme `[texte](cible)` est lue, hors du code ; ni la partie après `#`, ni une adresse de site, ni un chemin qui commence par `/` ne sont vérifiés |
+| `origin-document-missing` | 7 | le texte `origin` d'un réglage nomme un fichier `docs/….md` absent du dépôt, dans toutes les crates, crates-frontière comprises. **Limite** : la section ou le numéro qui suit le chemin n'est pas vérifié |
+
 **Preuve qu'il ne laisse rien passer de ce que le script refusait.** Avant de retirer le
 script, LT4 écrit un **corpus de cas**, reconstruit depuis les cas rejoués par les lots du
 script (88, puis 204, puis ceux du lot des noms entre guillemets : leurs scripts n'étaient

@@ -20,6 +20,7 @@ use crate::job::{Compiled, Use};
 use crate::manifest::{Manifest, RecipeSource};
 use crate::reflection::Layout;
 use crate::request::BuiltPackage;
+use crate::variants::is_shipped;
 
 /// What signs a table.
 pub(crate) type Sign<'a> = &'a dyn Fn(&[u8]) -> [u8; SIGNATURE_BYTES];
@@ -137,7 +138,11 @@ pub(crate) fn package(
             inventory.entries.push(InventoryEntry {
                 recipe: rank,
                 values: variant.values,
-                reach: Reach::Shipped,
+                reach: if is_shipped(recipe, variant) {
+                    Reach::Shipped
+                } else {
+                    Reach::DevelopmentOnly
+                },
                 stats: VariantStats::default(),
             });
         }

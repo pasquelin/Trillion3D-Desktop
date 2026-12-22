@@ -17,6 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use t3dd_base::ErrorCode;
 use t3dd_collections::{ContentHash, ContentHasher};
 use t3dd_command::ServiceWaker;
 use t3dd_process_transport::{
@@ -38,12 +39,12 @@ use crate::manifest::{EntryDecl, Manifest};
 use crate::metal_chain::{self, Argument, Command, texts};
 use crate::reflection::{Layout, Reflection};
 use crate::request::{
-    BuildGoal, BuildProgress, BuildReport, BuildRequest, BuiltPackage, ExportedArtifact,
-    GeneratedText, JobFailure, SourceReport,
+    BlockedApi, BuildGoal, BuildProgress, BuildReport, BuildRequest, BuiltPackage,
+    ExportedArtifact, GeneratedText, JobFailure, SourceReport,
 };
 use crate::settings::LanguageChoice;
 use crate::spirv::{Module, PushReads};
-use crate::tools::{KnownTool, Tool};
+use crate::tools::{KnownTool, Tool, past_deadline, without_version};
 use crate::variants::{AxisUse, RecipePlan, axis_costs, check_budgets, pipeline_count, plan};
 
 /// Fixed (format): the version of what a job gives: part of every key, so that a change of this
@@ -199,6 +200,8 @@ pub struct BuildJob {
     ends: Vec<(ToolRunId, ToolRunEnd)>,
     rows: BTreeMap<String, SourceReport>,
     failures: Vec<JobFailure>,
+    /// The APIs left out.
+    blocked: Vec<BlockedApi>,
     /// What stops the whole build.
     stopped: Option<BuildError>,
     /// Whether the end was given.
@@ -277,6 +280,7 @@ impl BuildJob {
             ends: Vec::new(),
             rows,
             failures: Vec::new(),
+            blocked: Vec::new(),
             stopped: None,
             given: false,
             done: 0,
@@ -454,11 +458,12 @@ impl BuildJob {
         let outcome = match end {
             // The build says why it stopped, once.
             ToolRunEnd::Cancelled => return,
-            ToolRunEnd::TimedOut { waited_ms, setting } => Err(BuildError::new(
+            ToolRunEnd::TimedOut { waited_ms, setting } => Err(without_answer(
+                work,
                 JOB_TIMED_OUT,
-                format!("stopped after {waited_ms} ms, the deadline of `{setting}`"),
+                past_deadline(waited_ms, setting),
             )),
-            ToolRunEnd::NotLaunched { reason } => Err(BuildError::new(TOOL_MISSING, reason)),
+            ToolRunEnd::NotLaunched { reason } => Err(without_answer(work, TOOL_MISSING, reason)),
             ToolRunEnd::Exited { status } if !status.success() => Err(self.refusal(
                 work,
                 &format!("{}{}", text_of(&err), text_of(&out)),
@@ -531,7 +536,11 @@ impl BuildJob {
         match work {
             Work::Version(tool) => {
                 let (out, err) = (next(), next());
-                let path = self.paths.get(&tool).cloned().unwrap_or_default();
+                let Some(path) = self.paths.get(&tool).cloned() else {
+                    // Its API was left out meanwhile.
+                    self.done += 1;
+                    return Ok(());
+                };
                 let known = KnownTool::new(
                     tool,
                     path,
@@ -543,9 +552,7 @@ impl BuildJob {
                 }
                 self.known.insert(tool, known);
                 self.done += 1;
-                if self.known.len() == self.paths.len() {
-                    self.add_compilations();
-                }
+                self.compile_once_known();
                 return Ok(());
             }
             Work::Probe(manifest, rank) => {
@@ -591,6 +598,40 @@ impl BuildJob {
                 known.version
             ),
         ))
+    }
+
+    /// Adds the jobs that compile when the last program of the chain is known.
+    fn compile_once_known(&mut self) {
+        if self.known.len() == self.paths.len() {
+            self.add_compilations();
+        }
+    }
+
+    /// Leaves out the one API whose chain takes `tool`, which `error` says does not answer, when the
+    /// build may go on without it: `error` given back when it may not.
+    fn leave_api_of(&mut self, tool: Tool, error: BuildError) -> Result<(), BuildError> {
+        if !self.paths.contains_key(&tool) {
+            // Its API is left out already.
+            return Ok(());
+        }
+        let Some(api) = tool.api().filter(|_| self.request.leaves_apis) else {
+            return Err(error);
+        };
+        let mut others = self.request.apis.clone();
+        others.retain(|asked| *asked != api);
+        if others.is_empty() {
+            return Err(error);
+        }
+        self.blocked.push(BlockedApi {
+            api,
+            why: error.to_string(),
+        });
+        self.request.apis = others;
+        let kept = tools_of(&self.request);
+        self.paths.retain(|tool, _| kept.contains(tool));
+        self.known.retain(|tool, _| kept.contains(tool));
+        self.compile_once_known();
+        Ok(())
     }
 
     /// The jobs that compile, once every program of the chain is known.
@@ -734,11 +775,14 @@ impl BuildJob {
         Ok(())
     }
 
-    /// Notes the failure of `work`. That of a program of the chain stops the whole build.
+    /// Notes the failure of `work`. That of a program of the chain stops the whole build, or leaves
+    /// out its API.
     fn fail(&mut self, work: Work, error: BuildError) {
         self.done += 1;
-        if let Work::Version(_) = work {
-            self.stop(error);
+        if let Work::Version(tool) = work {
+            if let Err(error) = self.leave_api_of(tool, error) {
+                self.stop(error);
+            }
             return;
         }
         self.failures.push(JobFailure {
@@ -756,10 +800,7 @@ impl BuildJob {
             text.chars().take(MESSAGE_KEPT).collect()
         };
         if let Work::Version(tool) = work {
-            return BuildError::new(
-                TOOL_MISSING,
-                format!("`{}` does not say its version: {what}", tool.program()),
-            );
+            return BuildError::new(TOOL_MISSING, without_version(tool.program(), &what));
         }
         let error = BuildError::new(COMPILE_FAILED, what);
         match (first_place(text), self.manifest_of(work)) {
@@ -1043,6 +1084,7 @@ impl BuildJob {
                 })
                 .collect(),
             failures: core::mem::take(&mut self.failures),
+            blocked: core::mem::take(&mut self.blocked),
             ..BuildReport::default()
         };
         if !report.failures.is_empty() {
@@ -1183,6 +1225,17 @@ pub(crate) fn check_apis(request: &BuildRequest) -> Result<(), BuildError> {
         ));
     }
     Ok(())
+}
+
+/// The error of `code` of a compiler that ended `work` without an answer, as `what` says: a program
+/// asked its version is named, and is as good as missing.
+fn without_answer(work: Work, code: ErrorCode, what: String) -> BuildError {
+    match work {
+        Work::Version(tool) => {
+            BuildError::new(TOOL_MISSING, without_version(tool.program(), &what))
+        }
+        _ => BuildError::new(code, what),
+    }
 }
 
 /// The programs of the chain `request` launches.
