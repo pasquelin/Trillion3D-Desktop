@@ -203,7 +203,7 @@ pub(super) fn package_value(
     inventory: Vec<InventoryEntry>,
 ) -> Package {
     let interface_of = |name: &str| match name {
-        "write_args" | "read_span" | "read_texels" => 1,
+        "write_args" | "read_span" | "read_texels" | "sample_case" => 1,
         _ => 0,
     };
     Package {

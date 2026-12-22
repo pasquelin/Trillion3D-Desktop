@@ -189,6 +189,9 @@ const MAX_HEAPS: usize = 1;
 /// Fixed (structure): the cases of the table of resources: none used, a few reserved.
 const TABLE_CASES: usize = 16;
 
+/// Fixed (structure): the cases of the table of samplers: none used, as few as its setting takes.
+const SAMPLER_CASES: usize = 16;
+
 /// The bytes of the neutral buffer of the table of resources: the default of
 /// `gpu.bind.neutral_buffer_bytes`, the one the engine makes.
 const NEUTRAL_BUFFER_BYTES: u64 = GpuBindSettings::NEUTRAL_BUFFER_BYTES_DEFAULT as u64;
@@ -813,6 +816,7 @@ fn open_device(
         close_step: CLOSE_STEP,
         snapshots: EPOCH_SNAPSHOTS,
         table_cases: TABLE_CASES,
+        sampler_cases: SAMPLER_CASES,
         neutral_buffer_bytes: NEUTRAL_BUFFER_BYTES,
         readback_slots: READBACK_SLOTS,
         max_rings: READBACK_RINGS,

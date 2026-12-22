@@ -361,7 +361,7 @@ fn mac_facts(_device: &ProtocolObject<dyn MTLDevice>) -> (bool, bool, bool) {
 
 /// What the opening of a device reserves: every size here is a setting of the engine, given by
 /// its caller (`gpu.queue.*`, `gpu.objects.*`, `gpu.epoch.snapshots`, `gpu.table.resource_slots`,
-/// `gpu.bind.neutral_buffer_bytes`, `gpu.readback.max_rings`, the readback slots of `t3dd_gpu`),
+/// `gpu.table.sampler_slots`, `gpu.bind.neutral_buffer_bytes`, `gpu.readback.max_rings`, the readback slots of `t3dd_gpu`),
 /// with the two durations of its destruction (`gpu.device.close_wait_ms`,
 /// `gpu.device.metal_close_step_us`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,7 +372,7 @@ pub struct OpenOptions {
     pub queues: NonZeroUsize,
     /// The largest numbers of buffers, textures, pipelines, acceleration structures and heaps
     /// (`gpu.objects.max_buffers`, `.max_textures`, `.max_pipelines`, `.max_accels`,
-    /// `.max_heaps`): the table of the native objects holds their sum. A view counts with its
+    /// `.max_heaps`): the table of the native objects holds their sum and the samplers. A view counts with its
     /// resource.
     pub max_buffers: usize,
     /// See `max_buffers`.
@@ -397,6 +397,8 @@ pub struct OpenOptions {
     pub snapshots: NonZeroUsize,
     /// The cases of the table of resources.
     pub table_cases: usize,
+    /// The cases of the table of samplers, the largest number of samplers.
+    pub sampler_cases: usize,
     /// The bytes of the neutral buffer, whose address the case of a view of a buffer holds once
     /// emptied (`gpu.bind.neutral_buffer_bytes`).
     pub neutral_buffer_bytes: u64,
@@ -476,6 +478,7 @@ fn open_on_system(
     let bind = BindTable::new(
         &device,
         options.table_cases,
+        options.sampler_cases,
         options.neutral_buffer_bytes,
         &limits,
     )?;
@@ -633,10 +636,12 @@ pub(crate) enum ObjectKind {
     /// A pipeline of render or of compute, or a state of depth and stencil, which goes with the
     /// pipelines (`gpu.objects.max_pipelines`; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3 (b)).
     Pipeline,
+    /// A sampler, as many as its table has cases (`gpu.table.sampler_slots`).
+    Sampler,
 }
 
 // Each kind at its rank, its place in the counts and the limits of `ObjectCounts`.
-t3dd_base::define_choice_table!(pub(crate) ObjectKind { Buffer, Texture, Heap, Pipeline });
+t3dd_base::define_choice_table!(pub(crate) ObjectKind { Buffer, Texture, Heap, Pipeline, Sampler });
 
 /// The objects of each kind alive, against their limits (`gpu.objects.*`).
 #[derive(Debug)]
@@ -648,7 +653,8 @@ pub(crate) struct ObjectCounts {
     others: [usize; KINDS_ONLY_RESERVED],
 }
 
-/// Fixed (structure): the kinds the boundary counts: buffers, textures, heaps, pipelines.
+/// Fixed (structure): the kinds the boundary counts: buffers, textures, heaps, pipelines,
+/// samplers.
 const KINDS_COUNTED: usize = ObjectKind::ALL.len();
 
 /// Fixed (structure): the kinds the table holds room for, of which the boundary makes no object
@@ -664,6 +670,7 @@ impl ObjectCounts {
                 options.max_textures,
                 options.max_heaps,
                 options.max_pipelines,
+                options.sampler_cases,
             ],
             others: [options.max_accels],
         }
@@ -676,7 +683,7 @@ impl ObjectCounts {
             .saturating_add(self.limits[ObjectKind::Texture.rank()])
     }
 
-    /// The slots of the table: the sum of the five limits.
+    /// The slots of the table: the sum of the limits.
     fn capacity(&self) -> Result<usize, BridgeError> {
         self.limits
             .iter()
@@ -980,6 +987,19 @@ impl BridgeDevice {
         crate::autorelease::per_call(|| self.publish(ObjectKind::Pipeline, None, |_| make()))
     }
 
+    /// Publishes a sampler `make` makes and writes in its case, counted against the cases of its
+    /// table: released in two steps, as a view, its case holding the neutral sampler first; never
+    /// in the residency set.
+    pub(crate) fn publish_sampler(
+        &self,
+        make: impl FnOnce() -> Result<NativeObject, BridgeError>,
+    ) -> Result<NativeSlot, BridgeError> {
+        self.counted(ObjectKind::Sampler, || {
+            let reservation = self.table.reserve(None)?;
+            Ok(reservation.publish(Arc::new(make()?), true, false))
+        })
+    }
+
     /// The largest side of a 2D texture on this device (P9, P53).
     #[inline]
     pub(crate) fn largest_texture_side(&self) -> u32 {
@@ -1179,7 +1199,7 @@ impl BridgeDevice {
             })
         })?;
         if resident {
-            self.bind.write(case, value)?;
+            self.bind.resources.write(case, value)?;
         } else {
             // A view of a texture: its case holds the neutral texture until the service point
             // writes it (a view of a buffer emptied it last, maybe). On the stack before the
@@ -3129,7 +3149,10 @@ pub(crate) mod tests {
             .create_view_of_part(&view_on(named, 1), part(step, step))
             .must();
         let bind = device.bind_table();
-        assert_eq!(bind.read(1), bind.read(0).map(|address| address + step));
+        assert_eq!(
+            bind.resources.read(1),
+            bind.resources.read(0).map(|address| address + step)
+        );
         for refused in [
             part(0, 0),
             part(step - 1, step),
@@ -3236,8 +3259,8 @@ pub(crate) mod tests {
         device.create_view(&view_on(waiting, 5)).must();
         let gone = device.create_view(&view_on(retired, 6)).must();
         let bind = device.bind_table();
-        assert_eq!(bind.read(5), Some(bind.neutral()));
-        assert_eq!(bind.read(6), Some(bind.neutral()));
+        assert_eq!(bind.resources.read(5), Some(bind.neutral()));
+        assert_eq!(bind.resources.read(6), Some(bind.neutral()));
         // The case is taken meanwhile.
         assert_eq!(
             device.create_view(&view_on(retired, 5)).err(),
@@ -3247,8 +3270,8 @@ pub(crate) mod tests {
         opened.service.service(&opened.device).must();
         let device = &opened.device;
         let bind = device.bind_table();
-        assert_ne!(bind.read(5), Some(bind.neutral()));
-        assert_eq!(bind.read(6), Some(bind.neutral()));
+        assert_ne!(bind.resources.read(5), Some(bind.neutral()));
+        assert_eq!(bind.resources.read(6), Some(bind.neutral()));
         let heap = device.create_heap(&TEST_HEAP).must();
         let mut creator = opened.service.make_resident(&opened.device, heap).must();
         let device = &opened.device;
@@ -3261,7 +3284,7 @@ pub(crate) mod tests {
             .must();
         device.create_view(&view_on(placed, 7)).must();
         assert_ne!(
-            device.bind_table().read(7),
+            device.bind_table().resources.read(7),
             Some(device.bind_table().neutral())
         );
     }
@@ -3291,7 +3314,7 @@ pub(crate) mod tests {
         opened.service.service(&opened.device).must();
         assert!(opened.service.holds(&opened.device, texture));
         let bind = opened.device.bind_table();
-        assert_ne!(bind.read(4), Some(bind.neutral()));
+        assert_ne!(bind.resources.read(4), Some(bind.neutral()));
     }
 
     /// `buffer_view_on_a_buffer_not_ready_is_refused` (P180): a view of a buffer of its own
@@ -3336,7 +3359,7 @@ pub(crate) mod tests {
             })
             .must();
         let bind = opened.device.bind_table();
-        assert_ne!(bind.read(8), Some(bind.neutral_buffer()));
+        assert_ne!(bind.resources.read(8), Some(bind.neutral_buffer()));
         opened.device.retire(view).must();
         settle(&mut opened);
         assert_eq!(
@@ -3344,7 +3367,7 @@ pub(crate) mod tests {
             Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
         );
         let bind = opened.device.bind_table();
-        assert_eq!(bind.read(8), Some(bind.neutral_buffer()));
+        assert_eq!(bind.resources.read(8), Some(bind.neutral_buffer()));
     }
 
     /// `view_keeps_its_resource` and `null_descriptor_before_destroy`, on the device: the
@@ -3372,7 +3395,7 @@ pub(crate) mod tests {
         opened.service.service(&opened.device).must();
         let device = &opened.device;
         let bind = device.bind_table();
-        let identifier = bind.read(3).must();
+        let identifier = bind.resources.read(3).must();
         assert_ne!(identifier, bind.neutral());
         device.retire(texture).must();
         settle(&mut opened);
@@ -3388,7 +3411,7 @@ pub(crate) mod tests {
             Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
         );
         let bind = opened.device.bind_table();
-        assert_eq!(bind.read(3), Some(bind.neutral()));
+        assert_eq!(bind.resources.read(3), Some(bind.neutral()));
         assert_eq!(
             opened.service.release(&opened.device, view),
             Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
@@ -5377,8 +5400,11 @@ pub(crate) mod tests {
         };
         let bind = opened.device.bind_table();
         let cases = options(ApiPath::Metal3).table_cases;
-        assert_eq!(bind.write(cases, 0), Err(BridgeError::OutOfBounds));
-        assert_eq!(bind.write(cases - 1, bind.neutral()), Ok(()));
+        assert_eq!(
+            bind.resources.write(cases, 0),
+            Err(BridgeError::OutOfBounds)
+        );
+        assert_eq!(bind.resources.write(cases - 1, bind.neutral()), Ok(()));
     }
 
     /// `own_allocation_is_named_from_the_next_image` (P180): a resource of its own allocation is
