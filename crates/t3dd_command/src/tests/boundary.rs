@@ -445,7 +445,12 @@ fn boundary_allocates_nothing() -> Outcome {
 
 /// Opens a document of test on `track`, at the value 0.
 fn open_document(track: &mut Track) -> Outcome<crate::ids::DocumentId> {
-    let document = crate::ids::DocumentId::from_raw(t3dd_base::test_support::handle_at(0));
+    open_document_at(track, 0)
+}
+
+/// Opens the document of test of rank `rank` on `track`, at the value 0.
+fn open_document_at(track: &mut Track, rank: u32) -> Outcome<crate::ids::DocumentId> {
+    let document = crate::ids::DocumentId::from_raw(t3dd_base::test_support::handle_at(rank));
     track
         .world
         .resource::<OpenDocuments>()
@@ -1510,7 +1515,7 @@ fn a_batch_past_the_bound_of_bytes_fails_and_is_put_back_whole() -> Outcome {
 /// A batch all or nothing whose handler panicked past `history.max_bytes` leaves nothing to the
 /// next batch, not all or nothing: that one ends well, and the next step recorded brings the
 /// history back under its bound. Fault caught: the next batch judged by the bytes of the one that
-/// panicked, so refused though it edits nothing.
+/// panicked, so refused though it edits another document.
 #[test]
 fn a_batch_that_panicked_does_not_fail_the_next_one() -> Outcome {
     let mut values = settings();
@@ -1535,8 +1540,11 @@ fn a_batch_that_panicked_does_not_fail_the_next_one() -> Outcome {
         call_on_track(&registry, &mut track, &mut source, request)
     }));
     assert!(played.is_err(), "the handler panics");
-    let batch = r#"{"steps":[{"name":"command.list","args":{}}]}"#;
-    let request = CallRequest::json(crate::RUN_BATCH, batch);
+    let other = open_document_at(&mut track, 1)?;
+    let batch = format!(
+        r#"{{"steps":[{{"name":"demo.weighted.set","args":{{"document":"{other}","value":1}}}}]}}"#
+    );
+    let request = CallRequest::json(crate::RUN_BATCH, &batch);
     let next = call_on_track(&registry, &mut track, &mut source, request)?;
     assert_eq!(next.status, Status::Done, "{next:?}");
     assert_eq!(next.result_text("status"), Some("done"), "{next:?}");
