@@ -343,7 +343,7 @@ fn read_mode(arguments: &[OsString]) -> Result<Mode, u8> {
         },
         // The server serves the hosts it finds; it launches none.
         Some((SERVE, sub)) if sub.get_one::<String>(LAUNCH_ID).is_some() => {
-            eprintln!(
+            t3dd_base::say_error!(
                 "error: {SERVE} launches no host: launch it apart, then attach with --{ATTACH}"
             );
             return Err(exit_status::USAGE);
@@ -449,7 +449,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
     let taken = match host_arguments(&arguments) {
         Ok(taken) => taken,
         Err(word) => {
-            eprintln!(
+            t3dd_base::say_error!(
                 "error: the argument {} is not UTF-8, and the engine reads the arguments of its launch as text",
                 word.to_string_lossy()
             );
@@ -518,7 +518,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
             status.map_or(stopped, ExitCode::from)
         }
         Err(refused) => {
-            eprintln!("{}", error_text(&refused));
+            t3dd_base::say_error!("{}", error_text(&refused));
             let usage = USAGE_REFUSALS.contains(&refused.code);
             ExitCode::from(if usage {
                 exit_status::USAGE
@@ -871,7 +871,9 @@ fn open_gate(
     threads: &HostThreads<'_>,
 ) -> Option<GateHost> {
     GateHost::new(served.commands(), source, settings, threads)
-        .inspect_err(|error| eprintln!("error: the gate of the tool is not opened: {error}"))
+        .inspect_err(|error| {
+            t3dd_base::say_error!("error: the gate of the tool is not opened: {error}")
+        })
         .ok()
 }
 
@@ -1186,7 +1188,7 @@ fn serve_terminal(served: &ServedBy, words: &[OsString], context: &'static ToolC
     let gate = match person_gate(served) {
         Ok(gate) => Arc::new(gate.keeping_job_ends()),
         Err(refused) => {
-            eprintln!("error: the gate of the tool is not opened: {refused}");
+            t3dd_base::say_error!("error: the gate of the tool is not opened: {refused}");
             return exit_status::FAILED;
         }
     };
@@ -1287,7 +1289,7 @@ fn served_terminal(
                     });
                     let attached = host.remote().map(|remote| remote.announcement().pid);
                     if let Some(advice) = confirmation_advice(route, &envelope, attached) {
-                        eprintln!("{advice}");
+                        t3dd_base::say_error!("{advice}");
                     }
                     let (envelope, job_failed) =
                         waited(&host, route, envelope, cli, &stopped, &pause);
@@ -1446,7 +1448,7 @@ fn follow(
             }
             Route::Host => "an event that comes between two reads may be lost",
         };
-        eprintln!(
+        t3dd_base::say_error!(
             "warning: the topics are not followed ({}): {costs}",
             String::from_utf8_lossy(&answer)
         );
@@ -1593,7 +1595,7 @@ fn serve_mcp(
                     (remote, None)
                 }
                 Err(refused) => {
-                    eprintln!("error: {refused}");
+                    t3dd_base::say_error!("error: {refused}");
                     return code_status(refused.code().as_str());
                 }
             }
@@ -1617,7 +1619,7 @@ fn serve_mcp(
         );
         t3dd_journal::journal!(warn, crate::CHANNEL, "{}", said.as_str());
         // Said on the error stream too, which a client of MCP reads as the log of its server.
-        eprintln!("warning: {said}");
+        t3dd_base::say_error!("warning: {said}");
     }
     let threads = HostThreads(served);
     // The one way out of the registry, with the scopes of `mcp.grants` (and `--grant`): the
@@ -1678,7 +1680,7 @@ fn serve_mcp(
     match outcome {
         Ok(()) => exit_status::DONE,
         Err(error) => {
-            eprintln!("error: the server of MCP ended: {error}");
+            t3dd_base::say_error!("error: the server of MCP ended: {error}");
             exit_status::FAILED
         }
     }

@@ -131,7 +131,7 @@ impl Drop for ReaderThread {
             && thread.is_finished()
             && thread.join().is_err()
         {
-            eprintln!("t3dd-editor: the reader of the folders stopped on an error");
+            t3dd_base::say_error!("t3dd-editor: the reader of the folders stopped on an error");
         }
     }
 }
@@ -200,7 +200,7 @@ impl Places {
             match ReaderThread::start(&self.reader) {
                 Ok(thread) => self.thread = Some(thread),
                 Err(error) => {
-                    eprintln!("t3dd-editor: the folders of a folder: {error}");
+                    t3dd_base::say_error!("t3dd-editor: the folders of a folder: {error}");
                     return;
                 }
             }

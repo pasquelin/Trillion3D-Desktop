@@ -23,12 +23,3 @@ t3dd_base::error_codes! {
     /// linear spaces the engine knows.
     pub COLOR_SPACE_UNSERVED = "screen_pass.color_space_unserved";
 }
-
-/// The number of `code` in the event of the module: its place in the list plus one, 0 for a code of
-/// another list. A new code goes to the end of the list: no number published moves.
-pub(crate) fn number_of(code: t3dd_base::ErrorCode) -> u64 {
-    LIST.codes
-        .iter()
-        .position(|known| **known == code)
-        .map_or(0, |rank| u64::from(t3dd_base::saturated_u32(rank)) + 1)
-}
