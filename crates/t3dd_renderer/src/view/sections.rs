@@ -71,6 +71,8 @@ impl PassRecord for RasterPass {
             reserved: 0,
             // An image has at most 2^16 pixels a side: exact.
             covered: core::array::from_fn(|axis| view[axis] as f32 / target[axis].max(1) as f32),
+            reserved1: 0,
+            reserved2: 0,
         };
         let mut draw = arguments(ctx, self.draws)?;
         draw.offset += u64::from(self.view.part) * DRAW_BYTES;

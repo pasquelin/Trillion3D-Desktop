@@ -627,7 +627,7 @@ Précisions écrites par les lots après cette validation (amendement [`001-corr
 
 ## Amendements
 
-Les anciens amendements de cette spec, un fichier par sujet, dans `amendements/` (DEC-365).
+Les anciens amendements de cette spec (DEC-365) ne sont plus dans le dépôt. L'historique de git garde leur texte (commit `6e98e0341`). Leurs titres :
 
 - [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md)
 - [`002-relecture-de-lt1-profiling-full-et-liste-de-l-analyse-web`](amendements/002-relecture-de-lt1-profiling-full-et-liste-de-l-analyse-web.md)

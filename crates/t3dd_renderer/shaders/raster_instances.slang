@@ -17,6 +17,8 @@ struct RasterPush
     // The part of the target the view covers from its first corner, on each axis: one when it covers
     // it whole.
     float2 covered;
+    uint reserved1;
+    uint reserved2;
 };
 
 #define T3DD_PUSH_BLOCK RasterPush

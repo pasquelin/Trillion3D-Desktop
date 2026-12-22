@@ -813,7 +813,23 @@ impl Rig {
             // Twice: the image that carried the last change, then one that found it there.
             quiet > 1
         });
-        assert!(came, "the world is drawn whole: {:?}", self.scene_counts());
+        assert!(
+            came,
+            "the world is drawn whole: {:?}, {}",
+            self.scene_counts(),
+            self.with_scene(|scene| {
+                let model = &scene.model;
+                format!(
+                    "{} instances of {}, {} waiting, {} without their mesh, changes {}, the card waits {}",
+                    model.instances(),
+                    self.objects.len(),
+                    model.waiting(),
+                    model.mesh_pending(),
+                    model.has_changes(),
+                    scene.card.waits(),
+                )
+            })
+        );
     }
 
     fn is_whole(&self) -> bool {

@@ -17,7 +17,7 @@
 //! - `render.view.set` gives it another projection, another size, another entity to see from;
 //! - `setting.set render.plain_light.*` moves the sun;
 //! - `render.view.list`, then `gpu.texture.export` on its `image_texture`, write the image to a file;
-//! - `render.status`, `render.scene.get`, `render.cull.stats` say what was drawn.
+//! - `render.status`, `render.scene.get`, `render.cull.read` say what was drawn.
 //!
 //! `first_scene.capture` writes the image to a PNG file of the project once the whole scene is in
 //! it, then stops the engine. Closing the window stops it too.
