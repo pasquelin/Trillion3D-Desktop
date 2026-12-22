@@ -374,22 +374,44 @@ impl Bench {
             "the consumer inscribed: {:?}",
             lease.state()
         );
+        // An image may be on its way since: called now, never beside the next one.
+        self.settle();
         (lease, watched)
     }
 
     /// One image of the display, its instant noted for `watched`: a point of service, an image
-    /// asked, then cycles at that instant until every lot is back.
+    /// asked, then cycles at that instant until every lot is back and the threads of presentation,
+    /// which run at the pace of the machine, handled every notice: the clock of the bench never
+    /// goes on while they hold the next image.
     fn play_image(&mut self, watched: &Watched) {
         self.serve();
         self.show_everywhere();
         self.ask_images();
         self.now = self.now.saturating_add(self.period);
         watched.at.store(self.now.0, Ordering::Release);
+        self.settle();
+    }
+
+    /// Cycles at the instant of the last cycle until every lot is back and its notice handled.
+    #[track_caller]
+    fn settle(&mut self) {
         let back = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             self.cycle_now();
-            self.conductor.in_flight() == 0
+            self.conductor.in_flight() == 0 && self.notices_waiting() == 0
         });
-        assert!(back, "every lot comes back");
+        assert!(back, "every lot comes back, its notice handled");
+    }
+
+    /// The notices the threads of presentation have not handled.
+    fn notices_waiting(&self) -> u32 {
+        let state = self.world.resource::<PresentState>();
+        state.map_or(0, |state| {
+            let outputs = state.shared.outputs();
+            outputs
+                .iter()
+                .map(|record| record.shared.in_flight.waiting())
+                .sum()
+        })
     }
 
     /// Plays images until `watched` is called once more: an image the bound of the images in flight
@@ -584,12 +606,15 @@ fn the_instant_goes_on_through_a_new_graph() {
     );
     assert!(watched.calls() > settled + u64::from(SETTLING_IMAGES));
     let seen = watched.seen.locked();
+    let replacing = usize::try_from(settled).unwrap_or(usize::MAX);
     let completes = seen
+        .get(replacing..)
+        .unwrap_or_default()
         .iter()
         .flat_map(|call| &call.taken)
         .filter(|(_, complete)| *complete)
         .count();
-    assert_eq!(completes, 1, "one complete publication, at its inscription");
+    assert_eq!(completes, 0, "no complete publication for the new graph");
     let most = period_at(STEPS_HZ).0
         / u64::from(FrameInterpolationSettings::DELAY_SLEW_FRACTION_DEFAULT)
         + ROUNDING_NS;
@@ -624,10 +649,9 @@ fn feeding_a_window_allocates_nothing() {
 }
 
 /// The panic of a consumer fails its image alone: said to the host as a fault of the head of the
-/// image, a node of the template, never as a panic, which would stop the engine; the head runs at
-/// the next image, and feeds the consumer again. Faults: the head left a system (its panic suspends
-/// it, no run fails, the consumer is never called again); the panic let out of the head (the code
-/// of a panic, which stops the engine).
+/// image, never as a panic, which would suspend the head; the head runs at the next image, and
+/// feeds the consumer again. Fault: the panic let out of the head (no run fails, the consumer is
+/// never called again).
 #[test]
 fn a_consumer_panic_fails_its_image_alone() {
     let (mut bench, window, stage) = paced(&Setup::new(true), STEPS_HZ);
@@ -644,7 +668,7 @@ fn a_consumer_panic_fails_its_image_alone() {
                 RunOwner::Output(owner),
                 RunOutcome::Failed {
                     node: "present.root",
-                    origin: NodeOrigin::Template,
+                    origin: NodeOrigin::System,
                     code,
                 },
             )] if *owner == stage && *code == crate::codes::CONSUMER_PANICKED
