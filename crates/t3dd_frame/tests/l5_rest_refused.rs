@@ -114,7 +114,8 @@ fn wake_by_a_record() {
 
 /// The test wrote the trigger.
 const TRIGGERED: u8 = 1;
-/// The drain that answered was refused its next one since: every place of the reserve is let go.
+/// A drain answered and a refusal was counted, its next one's unless the loop's own came first:
+/// every place of the reserve is let go.
 const RELEASED: u8 = 2;
 
 #[test]

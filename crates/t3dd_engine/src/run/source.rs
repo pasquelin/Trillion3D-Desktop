@@ -5471,8 +5471,18 @@ mod tests {
     );
     static WITH_DUES: [&t3dd_module::PresentModule; 1] = [&GIVES_DUES];
 
+    /// The settings that put out the facts the machine gives by itself, the pressure of the memory
+    /// and the speed probe: each asks a lot of service, whose host reads the real clock and would
+    /// serve a due the loop is not led to yet.
+    const NO_FACT_BY_ITSELF: [&str; 2] = [
+        "--set=memory.pressure.poll_interval_ms=0",
+        "--set=task.throttle.probe=off",
+    ];
+
     /// A due at rest is served at its instant, in simulated time: the loop is led cycle by cycle
-    /// at instants the test gives, so that no load of the machine makes it late or hides a fault.
+    /// at instants the test gives, so that no load of the machine makes it late or hides a fault;
+    /// the host of the modules alone reads the real clock, in the lots of service, and no lot
+    /// leaves but for the dues (`NO_FACT_BY_ITSELF`).
     /// The main track asleep, each service of the module gives a due; the loop sleeps to that due
     /// exactly, a cycle one nanosecond before it serves nothing, and the first cycle at it
     /// launches the lot that serves the module. The lateness of a real wait is not looked at
@@ -5489,7 +5499,9 @@ mod tests {
             present: &WITH_DUES,
             ..super::super::conductor_without_modules()
         };
-        let parts = started_parts(&launch_in(folder.path(), None), &conductor);
+        let mut launch = launch_in(folder.path(), None);
+        launch.arguments.extend(NO_FACT_BY_ITSELF.map(String::from));
+        let parts = started_parts(&launch, &conductor);
         let engine = super::super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
         let commands = commands_of(&engine);
