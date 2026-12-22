@@ -654,13 +654,17 @@ seal_test_shaders() {
     fi
     # Its output is captured through the descriptor 3; its error stream goes through `tee`, shown
     # and kept; `pipefail` gives the status of the call, not that of `tee`, which ends before the
-    # capture does, so that the file is whole when it is read.
+    # capture does, so that the file is whole when it is read. `tee` writes through the descriptor 4,
+    # opened here: given the name, a `tee` that starts after a signal ended the script would make
+    # again the file its end just removed.
+    exec 4>"$seal_said"
     exports="$(
         set -o pipefail
         { cargo xtask call dev.test_shaders.generate --result-text shell_exports 2>&1 1>&3 \
-            | tee "$seal_said" >&2; } 3>&1
+            | tee /dev/fd/4 >&2; } 3>&1
     )"
     status=$?
+    exec 4>&-
     if [ "$status" -ne 0 ]; then
         # The code of the error, the one member `code` of the envelope, wherever it lies in it.
         seal_failure="$(sed -nE 's/.*"code":"([a-z_.]+)".*/\1/p' "$seal_said" | head -n 1)"
