@@ -753,6 +753,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "filedescriptor"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e40758ed24c9b2eeb76c35fb0aebc66c626084edd827e07e1552279814c6682d"
+dependencies = [
+ "libc",
+ "thiserror 1.0.69",
+ "winapi",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3355,6 +3366,7 @@ name = "t3dd_cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "filedescriptor",
  "hyper",
  "hyper-util",
  "rustix 1.1.6",
