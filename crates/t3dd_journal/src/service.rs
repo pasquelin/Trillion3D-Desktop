@@ -60,9 +60,11 @@ pub struct DrainReport {
 struct Drained {
     consumer: SpscConsumer<RingSlot>,
     thread: u32,
-    /// The drain read the end of the thread with the clearing of its mark: no record and no
-    /// loss can come any more.
+    /// The drain read the end of the thread, with the clearing of its mark or once it took what
+    /// the ring held: no record and no loss can come any more.
     ended: bool,
+    /// This drain took records out of the ring.
+    emptied: bool,
     /// The records the ring was cut down by and that no drain gave it yet, 0 for a whole ring.
     missing: u32,
 }
@@ -263,9 +265,10 @@ fn take_drain_turn<'a, S>(
 }
 
 /// Gives back the rings of ended threads that are empty, their losses said: a thread being
-/// registered asks it when the budget of the rings is reached. Moves no record, so calls no
-/// observer and writes no file; never waits: with a drain at work, that drain gives them back,
-/// and the next makes whole the ring cut down meanwhile.
+/// registered asks it when they would pass the budget of the rings with its own. Moves no record,
+/// so calls no observer and writes no file; never waits: with a drain at work, that drain or the
+/// next gives them back. The size of the new ring does not depend on it, up to a whole budget of
+/// them: their bytes left the budget at the end of their threads.
 pub(crate) fn give_back_ended_rings() {
     if let Some(mut state) = SERVICE.try_locked() {
         state.give_back_ended_rings();
@@ -282,7 +285,7 @@ impl ServiceState {
                 && entry.ended_without_loss()
                 && ring.consumer.is_empty()
             {
-                entry.release(t3dd_base::saturated_u32(ring.consumer.capacity()));
+                entry.release(ring.consumer.capacity());
                 *slot = None;
             }
         }
@@ -307,13 +310,16 @@ impl ServiceState {
         heads.clear();
         for (at, ring) in rings.iter_mut().enumerate() {
             let Some(ring) = ring else { continue };
-            // The end is read once, with the clearing of the mark, and kept.
+            // The end is read with the clearing of the mark, and kept; read again after the merge
+            // for a ring this drain took from.
             if let Some(entry) = RINGS.get(at) {
                 ring.ended |= entry.take_pending();
             }
+            ring.emptied = false;
             if let Some(next) = ring.consumer.peek()
                 && next.instant < cut
             {
+                ring.emptied = true;
                 heads.push(Reverse(Head::of(next, at)));
             }
         }
@@ -345,18 +351,24 @@ impl ServiceState {
         }
         // Losses, records left for the next drain, rings whose thread ended.
         for (at, slot) in rings.iter_mut().enumerate() {
-            let (Some(ring), Some(entry)) = (slot.as_ref(), RINGS.get(at)) else {
+            let (Some(ring), Some(entry)) = (slot.as_mut(), RINGS.get(at)) else {
                 continue;
             };
-            // The end was read before: no record and no loss can come since, so a ring seen
-            // empty now stays empty, and is given back with every loss said.
-            if out.store_gap(ring.thread, entry.take_lost(), cut) {
+            let lost = out.store_gap(ring.thread, entry.take_lost(), cut);
+            if lost {
                 report.gaps += 1;
             }
+            // A thread that ended while this drain took what its ring held did not find it empty:
+            // looked for again, or the ring, empty, would hold its bytes until another drain.
+            if !ring.ended && (ring.emptied || lost) {
+                ring.ended = entry.ended_as_it_was_drained();
+            }
+            // The end was read before: no record and no loss can come since, so a ring seen
+            // empty now stays empty, and is given back with every loss said.
             if !ring.consumer.is_empty() {
                 entry.mark_pending();
             } else if ring.ended {
-                entry.release(t3dd_base::saturated_u32(ring.consumer.capacity()));
+                entry.release(ring.consumer.capacity());
                 *slot = None;
                 report.rings_released += 1;
             }
@@ -395,6 +407,7 @@ impl ServiceState {
                     consumer,
                     thread: entry.thread(),
                     ended: false,
+                    emptied: false,
                     missing: entry.missing(),
                 });
             }
