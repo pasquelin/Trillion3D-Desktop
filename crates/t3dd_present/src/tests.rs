@@ -36,7 +36,9 @@ use t3dd_topology::test_support::one_level_machine;
 use crate::handoff::{Handoff, PresentLine, WindowEntry};
 use crate::loan::LoanState;
 use crate::settings::{InFlightChoice, PresentBaseSettings};
-use crate::stage::{ImageSubmitted, OutputShared, OutputState, PresentStage, ReadFault};
+use crate::stage::{
+    DrawnOutput, ImageSubmitted, OutputShared, OutputState, PresentStage, ReadFault,
+};
 use crate::thread::{PresentThreadParts, ThreadEnd, run};
 
 /// Fixed (test): the size of the windows of the tests, in pixels.
@@ -814,7 +816,10 @@ fn image_submitted(shared: &OutputShared, image: u64) -> ImageSubmitted {
     let (output, _) = shared.output().unwrap_or_else(|| panic!("an output"));
     ImageSubmitted {
         image: FrameIndex(image),
-        shown: Some(output),
+        shown: Some(DrawnOutput {
+            texture: output,
+            left: t3dd_gpu::OutputLastWrite::COPY_WRITE,
+        }),
     }
 }
 

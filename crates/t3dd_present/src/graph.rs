@@ -39,7 +39,7 @@ use t3dd_tasks::{
 use crate::counters::{LostReason, OutputCounters};
 use crate::final_pass::DRAWN_OUTPUT;
 use crate::module::PRESENT_CHANNEL;
-use crate::stage::{ImageSubmitted, OutputShared};
+use crate::stage::{DrawnOutput, ImageSubmitted, OutputShared};
 
 /// Fixed (format): the name of the head of the graph of an image.
 const ROOT_NODE: &str = "present.root";
@@ -276,7 +276,12 @@ impl NoticeTask {
         let shown = self
             .slot
             .filter(|slot| self.image.holds_content(*slot))
-            .and_then(|slot| self.image.texture_read(slot));
+            .and_then(|slot| {
+                Some(DrawnOutput {
+                    texture: self.image.texture_read(slot)?,
+                    left: slot.left(),
+                })
+            });
         shared.note_content(shown.is_some());
         let notice = ImageSubmitted {
             image: FrameIndex(shared.image.load(Ordering::Relaxed)),

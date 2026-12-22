@@ -131,12 +131,8 @@ fn busy_after_two_refusals(device: &GpuDevice, list: &BatchList) {
 
 /// The codes of the faults of the ring, since the opening.
 fn faults(device: &GpuDevice) -> Vec<ErrorCode> {
-    let mut codes = Vec::new();
-    device
-        .verify
-        .status(true, &mut |fault| codes.push(fault.code))
-        .unwrap_or_else(|error| panic!("a status: {error}"));
-    codes
+    let faults = device.verify_faults_for_tests();
+    faults.into_iter().map(|(code, _)| code).collect()
 }
 
 /// The cut of the copies after the copies.
@@ -503,6 +499,58 @@ fn the_layout_a_pass_leaves_is_the_one_the_next_finds() {
         sent(&copied(3, Layout::CopyDestination), 5),
         Err(GpuError::LayoutMismatch { pass: 3, texture })
     );
+}
+
+/// `a_pass_without_a_command_reads_what_was_written`: the last pass that reads a texture written
+/// before records no command, and its exit forgets the texture, as the render graph does on an API
+/// that keeps layouts: the read is judged before the exit, no fault is said. The same from the
+/// entry of a kept form; the next pass that reads the texture is said to read nothing, the content
+/// forgotten. Fault: the cuts of the exit taken for those of the border, no command between them
+/// (`gpu.read_before_written` said of a texture written).
+#[test]
+fn a_pass_without_a_command_reads_what_was_written() {
+    for kept in [false, true] {
+        let device = tracked_device();
+        let scratch = buffer(&device);
+        let texture = device
+            .create_texture(&texture_desc(4), None)
+            .unwrap_or_else(|error| panic!("a texture: {error}"));
+        let write = given_back(&device, (scratch, texture), 1, Layout::Undefined);
+        let access = DeclaredAccess {
+            resource: DeviceObject::Texture(texture),
+            stages: StageMask::COPY,
+            accesses: AccessMask::COPY_READ,
+            writes: false,
+        };
+        let reads = |pass| {
+            let header = PassHeader {
+                accesses: &[access],
+                ..PassHeader::main(pass, PassRegion::image(0))
+            };
+            crate::encode::tests::copy_tape(&device, &header, |recorder| {
+                recorder.cuts(&[COPY_CUT]);
+                recorder.exit_cuts(&[SyncCut::Discard { texture }]);
+            })
+        };
+        let sent = |tape: &CommandTape, value| {
+            let mut list = BatchList::with_places(1, 0).declaring(PLACES);
+            let entry = list.declared_mut();
+            let declared = if kept {
+                entry.append(&crate::verify::entry::declared_entry_of(tape, &device))
+            } else {
+                declare_tape(entry, tape, PassKinds::NONE, &device)
+            };
+            declared.unwrap_or_else(|_| panic!("an entry of room"));
+            judge(&device, &list, Some(value))
+        };
+        assert_eq!(sent(&write, 1), Ok(()));
+        let empty = reads(2);
+        assert_eq!(empty.changes(), 1, "what it forgets, noted");
+        assert_eq!(sent(&empty, 2), Ok(()));
+        assert_eq!(faults(&device), Vec::new(), "the texture was written");
+        assert_eq!(sent(&reads(3), 3), Ok(()));
+        assert_eq!(faults(&device), [codes::READ_BEFORE_WRITTEN], "forgotten");
+    }
 }
 
 /// The changes of textures after the commands of a pass: counted in what an entry must hold, and
