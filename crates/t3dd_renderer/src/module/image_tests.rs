@@ -212,9 +212,13 @@ fn a_mesh_built_during_an_image_is_carried_by_the_next_one() {
         };
         let added = rig.add(4, Object::new(ball, [0.0, 0.0, -5.0]));
         rig.head(0, &[added]);
-        // The build is asked, then the mesh is given its place.
-        let before = rig.with_scene(|scene| scene.model.revision());
+        // The build is asked, the mesh is given its place, and this image sends its geometry.
         rig.serve();
+        rig.serve();
+        assert!(rig.passes(0).is_some_and(ran));
+        rig.head(0, &[]);
+        // The card has the geometry: the mesh is ready while the next image is under way.
+        let before = rig.with_scene(|scene| scene.model.revision());
         rig.serve();
         assert_ne!(rig.with_scene(|scene| scene.model.revision()), before);
         assert!(rig.passes(0).is_some_and(ran));
