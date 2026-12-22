@@ -56,13 +56,13 @@ Arrête-toi et dis-le si une condition manque :
 
 ## Avant de rendre
 
-- `tools/check.sh` passe dans ton arbre.
+- `tools/check.sh --lot` passe dans ton arbre.
 - Tout est committé sur la branche du lot.
 - Aucun code mort, aucun `todo!`.
 
 ## Après ta livraison
 
-La relecture complète pose ses corrections dans ton arbre, sans commit. Relis chacune. Retire celle qui casse le design ou le brief, et dis pourquoi. Repasse `tools/check.sh`, puis committe sur ta branche.
+La relecture complète pose ses corrections dans ton arbre, sans commit. Relis chacune. Retire celle qui casse le design ou le brief, et dis pourquoi. Repasse `tools/check.sh --lot`, puis committe sur ta branche.
 
 ## Tu rends
 

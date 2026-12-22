@@ -111,6 +111,94 @@ fn later() -> Instant {
     Instant::now() + crate::test_support::TEST_DEVICE_WAIT_LIMIT
 }
 
+/// The texels of the PNG `file`, an image of `extent` texels of red, green, blue and alpha of eight
+/// bits.
+fn texels_of(file: Vec<u8>, extent: (u32, u32)) -> Vec<u8> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(file));
+    let mut reader = decoder
+        .read_info()
+        .unwrap_or_else(|error| panic!("a PNG file: {error}"));
+    let info = reader.info();
+    assert_eq!((info.width, info.height), extent);
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    let mut read = vec![0; reader.output_buffer_size().unwrap_or(0)];
+    let frame = reader
+        .next_frame(&mut read)
+        .unwrap_or_else(|error| panic!("its image: {error}"));
+    read.truncate(frame.buffer_size());
+    read
+}
+
+/// `a_half_float_image_is_exported_and_says_what_it_clamped` (G-R3.10): a texture of half floats
+/// is written as the function of sRGB encodes its linear colour, its alpha linear; a texel past 1,
+/// under 0 or not a number is bounded, counted once whatever its channels; an integer texture is
+/// refused by its name. Faults seen failing: the function of sRGB left out, 0.5 written 128; the
+/// channels bounded counted in place of the texels.
+#[test]
+fn a_half_float_image_is_exported_and_says_what_it_clamped() {
+    use t3dd_math::half::to_half;
+
+    /// Fixed (test): the texels, linear, and what the file holds of each: sRGB of 0.5 is 0.7354
+    /// (IEC 61966-2-1), 188 of 255.
+    const TEXELS: [([f32; 4], [u8; 4]); 4] = [
+        ([0.0, 0.5, 1.0, 0.5], [0, 188, 255, 128]),
+        ([4.0, 9.0, 0.5, 1.0], [255, 255, 188, 255]),
+        ([-1.0, 0.0, 0.0, 1.0], [0, 0, 0, 255]),
+        ([f32::NAN, 1.0, 1.0, 1.0], [0, 255, 255, 255]),
+    ];
+    let device = device(&DeviceOptions::default());
+    let extent = [2, 2];
+    let made = |format| {
+        device
+            .create_texture(
+                &TextureDesc {
+                    width: extent[0],
+                    height: extent[1],
+                    format,
+                    usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+                    ..texture_desc(1)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a texture: {error}"))
+    };
+    let texture = made(TextureFormat::Rgba16Float);
+    let halves: Vec<u8> = TEXELS
+        .iter()
+        .flat_map(|(linear, _)| linear)
+        .flat_map(|channel| to_half(*channel).to_le_bytes())
+        .collect();
+    let mut leased = lease(&device);
+    let tape = copy_tape(
+        &device,
+        &PassHeader::main(1, leased.pass_region()),
+        |pass| {
+            pass.upload_texels(&halves, texture, extent, TextureFormat::Rgba16Float)
+                .unwrap_or_else(|error| panic!("an upload: {error}"));
+        },
+    );
+    let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
+    assert!(
+        matches!(sent, Ok(BackgroundSubmit::Submitted(_))),
+        "{sent:?}"
+    );
+    let (file, size, clamped) = texture_png(&device, texture, (0, 0), later())
+        .unwrap_or_else(|error| panic!("an export: {error:?}"));
+    assert_eq!((size, clamped), (extent, 3), "one texel of four kept whole");
+    let expected: Vec<u8> = TEXELS.iter().flat_map(|(_, held)| *held).collect();
+    assert_eq!(texels_of(file, (2, 2)), expected);
+    // Every bit of an integer: no PNG file of eight bits holds it.
+    let integers = made(TextureFormat::R32Uint);
+    let refused = texture_png(&device, integers, (0, 0), later())
+        .err()
+        .map(|error| error.0.code);
+    assert_eq!(
+        refused,
+        Some(crate::model::error::codes::INVALID_DESCRIPTION)
+    );
+}
+
 #[test]
 fn a_texture_export_writes_its_rows_tight() {
     let device = device(&DeviceOptions::default());
@@ -120,22 +208,10 @@ fn a_texture_export_writes_its_rows_tight() {
     let texture = texture_holding(&device, [3, 2], TextureUsage::COPY_SOURCE, &pattern);
     let step = device.read_row_step();
     assert!(step > 12, "the rows of the case are apart: {step}");
-    let (file, extent) = texture_png(&device, texture, (0, 0), later())
+    let (file, extent, clamped) = texture_png(&device, texture, (0, 0), later())
         .unwrap_or_else(|error| panic!("an export: {error:?}"));
-    assert_eq!(extent, [3, 2]);
-    let decoder = png::Decoder::new(std::io::Cursor::new(file));
-    let mut reader = decoder
-        .read_info()
-        .unwrap_or_else(|error| panic!("a PNG file: {error}"));
-    let info = reader.info();
-    assert_eq!((info.width, info.height), (3, 2));
-    assert_eq!(info.color_type, png::ColorType::Rgba);
-    assert_eq!(info.bit_depth, png::BitDepth::Eight);
-    let mut read = vec![0; reader.output_buffer_size().unwrap_or(0)];
-    let frame = reader
-        .next_frame(&mut read)
-        .unwrap_or_else(|error| panic!("its image: {error}"));
-    read.truncate(frame.buffer_size());
+    assert_eq!((extent, clamped), ([3, 2], 0));
+    let read = texels_of(file, (3, 2));
     assert_eq!(read[..12], pattern[..12], "the first row");
     assert_eq!(read[12..], pattern[12..], "the second row, right after it");
 }

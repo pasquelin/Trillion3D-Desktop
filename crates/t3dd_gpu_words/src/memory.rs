@@ -119,11 +119,14 @@ pub enum TextureFormat {
     R32Float,
     /// A depth of a 32-bit float.
     Depth32Float,
+    /// One channel of a 32-bit unsigned integer: every bit kept, never blended, cleared to zero
+    /// alone. Last, so that no rank already written moves.
+    R32Uint,
 }
 
 /// Fixed (format): the bytes of one texel of each format, at the rank of the format (each
 /// format's definition): a format added or removed without its line stops the compilation.
-const TEXEL_BYTES: [u64; TextureFormat::ALL.len()] = [4, 4, 8, 16, 4, 4];
+const TEXEL_BYTES: [u64; TextureFormat::ALL.len()] = [4, 4, 8, 16, 4, 4, 4];
 
 t3dd_base::define_choice_table!(TextureFormat {
     Rgba8Unorm,
@@ -131,7 +134,8 @@ t3dd_base::define_choice_table!(TextureFormat {
     Rgba16Float,
     Rgba32Float,
     R32Float,
-    Depth32Float
+    Depth32Float,
+    R32Uint
 } read byte word);
 
 impl TextureFormat {
@@ -187,6 +191,12 @@ impl TextureFormat {
         matches!(self, Self::Depth32Float)
     }
 
+    /// Whether the format holds integers: no blending, and a clear to zero alone, its colour being
+    /// told in floats, which do not hold every integer of 32 bits.
+    pub const fn is_integer(self) -> bool {
+        matches!(self, Self::R32Uint)
+    }
+
     /// The text form, for the commands.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -196,6 +206,7 @@ impl TextureFormat {
             Self::Rgba32Float => "rgba32_float",
             Self::R32Float => "r32_float",
             Self::Depth32Float => "depth32_float",
+            Self::R32Uint => "r32_uint",
         }
     }
 }
@@ -232,6 +243,20 @@ mod tests {
         assert_eq!(TextureFormat::texel_alignment(16), 16);
         assert_eq!(TextureFormat::LARGEST_TEXEL, 16);
         assert_eq!(TextureFormat::Rgba32Float.texel_step(), 16);
+    }
+
+    /// The integer format is told apart from the float of its size, and comes last: the ranks of the
+    /// formats before it are those written. Fault seen failing: `R32Float` said an integer.
+    #[test]
+    fn the_integer_format_is_last_and_told_apart() {
+        let integers: Vec<TextureFormat> = TextureFormat::ALL
+            .into_iter()
+            .filter(|format| format.is_integer())
+            .collect();
+        assert_eq!(integers, [TextureFormat::R32Uint]);
+        assert_eq!(TextureFormat::ALL.last(), Some(&TextureFormat::R32Uint));
+        assert_eq!(TextureFormat::R32Uint.texel_bytes(), 4);
+        assert!(!TextureFormat::R32Uint.is_depth());
     }
 
     #[test]

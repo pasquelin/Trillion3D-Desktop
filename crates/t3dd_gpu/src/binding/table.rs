@@ -1,7 +1,9 @@
 //! The cases of the two tables: taken from the queue of free cases of their table of handles,
 //! written by the realization straight into the table the GPU reads, given back only after
 //! their retirement passed the counters (the realization writes the neutral value of the sort
-//! of the view first). A case is never moved, a table never copied, never grown.
+//! of the view first). A case is never moved, a table never copied, never grown. The upload ring takes
+//! two cases per region of its own at the opening and keeps them for the life of the device
+//! (`memory/upload_ring.rs`): a view of a region is never a [`ViewId`] of this table.
 //!
 //! What a creation pays, off the frame: one pop of a lock-free queue, one indirect call (the
 //! realization writes one descriptor), the store of the case's word. A view of a buffer asks

@@ -187,11 +187,13 @@ compared
 // {Root:0}
 
 ### case a-root-in-the-table-of-the-crates | tool: 6
+=== design plans/a.md validated
 === tools/crates.tsv
 # name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
 t3dd_a{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate like {Root:8}.
 
 ### case the-unit-as-the-name-of-a-crate-in-the-table | tool: 6 | change: the names of the crates are read as names | report: crate-names
+=== design plans/a.md validated
 === tools/crates.tsv
 # name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
 t3dd_{unit:0}{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.

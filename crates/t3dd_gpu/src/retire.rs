@@ -848,7 +848,8 @@ pub(crate) struct DeviceObjects {
     pub(crate) textures: ObjectSlots<TextureInfo>,
     /// Its heaps, the blocks of its own included.
     pub(crate) heaps: ObjectSlots<HeapInfo>,
-    /// Its views, by their case in the resource table.
+    /// Its views, by their case in the resource table; the cases of the views of the upload ring are
+    /// taken there at the opening and never published.
     pub(crate) views: ObjectSlots<ViewInfo>,
     /// Its samplers, by their case in the sampler table.
     pub(crate) samplers: ObjectSlots<SamplerDesc>,
@@ -914,7 +915,14 @@ impl DeviceObjects {
             name,
         };
         let requests = NonZeroUsize::new(widen(sizes.retire_capacity)).unwrap_or(NonZeroUsize::MIN);
-        let upload = UploadRing::new(backend, &sizes, ring)?;
+        let views = ObjectSlots::new(
+            "views",
+            GpuTableSettings::RESOURCE_SLOTS_NAME,
+            sizes.resource_slots,
+        )?;
+        // The cases of its views first: a table too small for them refuses the opening.
+        let limits = &capabilities.profile().limits;
+        let upload = UploadRing::new(backend, (&sizes, limits), ring, &views)?;
         let budget = MemoryBudget::new(
             capabilities.profile().memory.budget_bytes,
             &options.objects.memory,
@@ -933,11 +941,7 @@ impl DeviceObjects {
                 sizes.max_textures,
             )?,
             heaps: ObjectSlots::new("heaps", GpuHandleSettings::MAX_HEAPS_NAME, sizes.max_heaps)?,
-            views: ObjectSlots::new(
-                "views",
-                GpuTableSettings::RESOURCE_SLOTS_NAME,
-                sizes.resource_slots,
-            )?,
+            views,
             samplers: ObjectSlots::new(
                 "samplers",
                 GpuTableSettings::SAMPLER_SLOTS_NAME,

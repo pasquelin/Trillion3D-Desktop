@@ -4,8 +4,10 @@
 
 use core::cell::Cell;
 
-use t3dd_base::{ErrorCode, NameKey};
-use t3dd_gpu::{BindIndex, BufferId, BufferRange, BufferRef, PassRecorder, PipelineId, TextureId};
+use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
+use t3dd_gpu::{
+    BindIndex, BufferId, BufferRange, BufferRef, PassRecorder, PipelineId, TextureId, UploadSpan,
+};
 
 use crate::compile::form::FormUse;
 use crate::current::{CurrentSlots, CurrentTexture, CurrentTextures};
@@ -116,13 +118,17 @@ pub(crate) enum Bound {
     },
 }
 
-/// The address of an image block at one image: its region of the upload ring and its offset.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+/// The address of an image block at one image: its region of the upload ring and its offset, by
+/// which the lock of its owner rewrites it; and where a shader reads it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ImageBlockAddress {
     /// The region of the upload ring.
     pub region: u32,
     /// The offset in the ring.
     pub offset: u64,
+    /// Where a shader reads it: the index of the view of the region and the offset in the region,
+    /// to push with the other data of the pass.
+    pub shader: UploadSpan,
 }
 
 /// The neutral objects of a device, made once by the module, never objects of a form: a texture
@@ -186,6 +192,9 @@ pub struct PassContext<'r> {
     /// Whether the pass read the address of an image block: its tape names the slice of this
     /// image and is not kept (§3.16, until the root of the image, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` demand G1).
     pub(crate) read_block: Cell<bool>,
+    /// Why the card refused the first image block a shader could not read: the pass is at fault,
+    /// whatever its code gives back.
+    pub(crate) block_fault: Option<ErrorCode>,
     /// The tokens that did not resolve, counted.
     pub(crate) refused: Cell<u32>,
     /// Whether each use of the pass, at its rank, was bound: what says a use never bound.
@@ -364,21 +373,37 @@ impl<'r> PassContext<'r> {
         self.recorder.set_pipeline(pipeline).map_err(refused)
     }
 
-    /// The address of the image block `id` at this image; `None` for a block of another
-    /// contribution, counted.
-    pub fn image_block(&self, id: ImageBlockId) -> Option<ImageBlockAddress> {
+    /// The address of the image block `id` at this image, a shader's included: the tape then names
+    /// the upload ring and is not kept. `None` for a block of another contribution, counted; and
+    /// for a block the card does not let a shader read yet (`gpu.not_resident_yet`): the pass is
+    /// then at fault with that code, skipped with its group and counted, whatever its code gives
+    /// back.
+    pub fn image_block(&mut self, id: ImageBlockId) -> Option<ImageBlockAddress> {
         let found = (id.contribution == self.contribution)
-            .then(|| self.blocks.get(usize::from(id.rank)))
+            .then(|| self.blocks.get(usize::from(id.rank)).copied())
             .flatten();
-        let Some(&(_, offset, _)) = found else {
+        let Some((_, offset, bytes)) = found else {
             self.refuse();
             return None;
         };
         self.read_block.set(true);
-        Some(ImageBlockAddress {
-            region: self.facts.region,
-            offset: self.block_base.saturating_add(offset),
-        })
+        let offset = self.block_base.saturating_add(offset);
+        let block = BufferRange {
+            buffer: BufferRef::Upload,
+            offset,
+            bytes: u64::from(bytes),
+        };
+        match self.recorder.upload_span(&block) {
+            Ok(shader) => Some(ImageBlockAddress {
+                region: self.facts.region,
+                offset,
+                shader,
+            }),
+            Err(error) => {
+                self.block_fault.get_or_insert(error.code());
+                None
+            }
+        }
     }
 
     /// The real extent of this image, under the capacity of the form.

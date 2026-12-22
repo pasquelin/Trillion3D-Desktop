@@ -24,7 +24,7 @@ of the workspace in one go.
 | `dev.shipped_build.check` | check that no shipped program holds a test or an aid of the tests, the test pattern excepted |
 | `dev.test_shaders.generate` | seal the test shaders: compile them with `slangc`, sign their table with the key of development of the machine, write their package |
 | `dev.check.run` | run steps of `tools/check.sh` and answer one entry per step |
-| `dev.changed_crates.list` | list the crates a change reaches, for the check by change of `tools/check.sh --changed` |
+| `dev.changed_crates.list` | list the crates a change concerns, for the check of a lot, `tools/check.sh --lot` |
 | `dev.ignored_test.run` | run one ignored test alone, and fail unless it ran |
 | `dev.crate_skeleton.create` | make the crates of `tools/crates.tsv` that do not exist yet, empty |
 | `dev.conformity.check` | check the rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code |
@@ -161,9 +161,9 @@ format = "t3dd.settings.v1"
 | `dev.check.shell` | the bash that runs `tools/check.sh` | `auto` | `1` to `4096` characters | project, session |
 | `dev.check.tail_lines` | the last lines of each step `dev.check.run` keeps | `20` | `0` to `4294967295` | project, session |
 | `dev.changed_crates.base_branch` | the branch `dev.changed_crates.list` reads a change from when the call names no base: what differs between the last commit this branch and `HEAD` share and the working tree | `develop` | `1` to `4096` characters | project, session |
-| `dev.changed_crates.common_paths` | the paths common to every crate, each a file or a folder named whole: a change to one of them makes the check by change the full check. A path absent today stays, so that the file a lot adds is common at once | `["Cargo.toml","Cargo.lock","deny.toml",".cargo",".config",".gitattributes",".github",".gitignore","tools","xtask","rust-toolchain","rust-toolchain.toml","rustfmt.toml",".rustfmt.toml","clippy.toml",".clippy.toml"]` | `1` to `256` items | project, session |
-| `dev.changed_crates.read_by` | the files outside a crate that the tests of a crate read at run time, each entry `<path> <member>`: a change under the path, or matching it when it holds a `*` (`*` within a part, `**` for any number of parts), touches that member too. What a crate compiles or embeds from elsewhere by a literal path is read in its code, never listed here; a member that no longer exists is refused | `["docs/help t3dd_mcp","docs/help t3dd_settings","**/settings/**/*.toml t3dd_settings","**/settings/**/*.json t3dd_settings"]` | `0` to `256` items | project, session |
-| `dev.changed_crates.tooling_test_paths` | the paths, each a file or a folder named whole, under which a change runs the tests of the tooling (the step `tooling-tests` of `tools/check.sh`): those tests read the whole repository, and are never built with the crates the change reaches. A path absent today stays, so that the file a lot adds is read at once | `["crates","examples","bench","docs"]` | `0` to `256` items | project, session |
+| `dev.changed_crates.common_paths` | the paths common to every crate, each a file or a folder named whole: a change to one of them needs the full check before develop, which the check of a lot says. A path absent today stays, so that the file a lot adds is common at once | `["Cargo.toml","Cargo.lock","deny.toml",".cargo",".config",".gitattributes",".github",".gitignore","tools","xtask","rust-toolchain","rust-toolchain.toml","rustfmt.toml",".rustfmt.toml","clippy.toml",".clippy.toml"]` | `1` to `256` items | project, session |
+| `dev.changed_crates.read_by` | the files outside a crate that the tests of a crate read at run time, each entry `<path> <member>`: a change under the path, or matching it when it holds a `*` (`*` within a part, `**` for any number of parts), touches that member too, and no crate that depends on it. What a crate compiles or embeds from elsewhere by a literal path is read in its code, never listed here; a member that no longer exists is refused | `["docs/help/en/settings/settings.md t3dd_settings","**/settings/**/*.toml t3dd_settings","**/settings/**/*.json t3dd_settings","crates/t3dd_engine/src t3dd_frame","examples/p1-simulation/src t3dd_frame","tools/crates.tsv conformity-check","docs/regles/16-decoupage-en-crates.md conformity-check","tools xtask"]` | `0` to `256` items | project, session |
+| `dev.changed_crates.document_paths` | the paths of the documents, each a file or a folder named whole: a change whose every file lies under them, none embedded nor read by a crate, compiles nothing, and the check of a lot runs the conformity alone | `["docs"]` | `0` to `256` items | project, session |
 
 `<date>` in a folder stands for the date of the call, in UTC, so that each call writes a folder
 of its own. `dev.bench.load_limit_percent` takes `auto`, in any source, for its rule. The
@@ -1124,7 +1124,7 @@ list for the engine and for this check.
 | `test-support-turns-on` | the option `test-support` of a crate turns on a dependency or a feature | declare it `test-support = []` |
 
 The command needs `Cargo.lock`, `tools/crates.tsv`, `docs/regles/16-decoupage-en-crates.md`,
-`tools/hors-livre.tsv`, the designs of `docs/design/` and `docs/regles/04-stack-imposee.md`. If one is missing or
+`tools/hors-livre.tsv`, the designs under `docs/specs/` and `docs/regles/04-stack-imposee.md`. If one is missing or
 cannot be read, or if no design has the section where dependencies are cited, the command
 fails with an error instead of reporting a pass.
 
@@ -1961,7 +1961,7 @@ since Cargo 1.88) cleans only its global cache, under `CARGO_HOME`. Cleaning a t
 is not in Cargo yet, only a goal of the Rust project for 2025 and 2026; a third-party tool,
 `cargo-sweep`, removes its files by date. So the command does not prune the folder itself.
 
-## List the crates a change reaches: `dev.changed_crates.list`
+## List the crates a change concerns: `dev.changed_crates.list`
 
 ```
 cargo xtask call dev.changed_crates.list
@@ -1974,29 +1974,35 @@ one. The base is `base`, any name git reads, or else the last commit `HEAD` shar
 branch of the setting `dev.changed_crates.base_branch` (`develop`), given as `base_branch` too.
 Then each file:
 
-- under a path of `dev.changed_crates.common_paths` (the root manifest, the lock, `deny.toml`,
-  `.cargo/`, `.config/`, `.github/`, `.gitignore`, `.gitattributes`, `tools/`, `xtask/`, the
-  toolchain, the files of the formatter and of the lints) reaches every crate: `everything` is set, and `reason` names the file and its path;
 - under the folder of a member of the workspace touches that member, the deepest one when
-  members nest;
-- under the path of an entry of `dev.changed_crates.read_by`, or matching it when the path
-  holds a `*`, touches the member it names too;
+  members nest; it enters the build of the crates that depend on that member, unless it lies in the
+  `tests/`, `benches/` or `examples/` of the member;
 - named by a literal path of `#[path]`, `include!`, `include_str!` or `include_bytes!` in the
-  Rust files of a member outside its folder touches that member too: the code is read at each
+  Rust files of a member outside its folder touches that member too, and so does a file that file
+  names in turn: the code is read at each
   call, so a crate that starts to borrow a file of another is seen at once;
-- anywhere else (the specs, the reports, a bench outside the workspace) touches no crate.
+- under the path of an entry of `dev.changed_crates.read_by`, or matching it when the path
+  holds a `*`, touches the member it names too: its tests read the file at run time;
+- anywhere else (the specs, the reports, a bench outside the workspace) touches no crate:
+  `outside` lists the folders and the files of the root that hold such files, `docs/` apart.
 
-A file under a path of `dev.changed_crates.tooling_test_paths` (`crates/`, `examples/`, `bench/`,
-`docs/`) also sets `tooling_tests`: the tests of the tooling, which read the whole repository,
-run in the step `tooling-tests`, without the tooling being a crate the file touches.
-
-The crates reached (`crates`) are those touched (`touched`) and every member that depends on
-one of them, directly or through other members, with the members whose tests use one of those.
-Among them, `libraries`, `programs` and `benches` have a library, a program or a bench target,
-and `features_argument` turns on their features permitted on this system, as
+The crates touched (`touched`) are those to test. The crates reached (`reached`) are those to
+compile: the crates touched, and every member that depends on one whose build the change enters,
+directly or through other members, with the members whose tests use one of those. A file read at
+run time enters no build: it reaches its reader alone. `touched_libraries` are the crates touched
+that have a library. `touched_with_features` are those whose tests a feature changes: the crates
+touched that have a feature, and the crates touched that depend on one of these.
+`touched_features_argument` and `reached_features_argument` turn on the
+features of each list permitted on this system, as
 [`dev.features.list`](#list-the-features-of-a-system-devfeatureslist) gives them for the
-workspace. `shell_exports` holds the same as lines of a shell that `tools/check.sh` evaluates,
-`changed_tooling_tests` (`true` or `false`) among them.
+workspace.
+
+When every file lies under a path of `dev.changed_crates.document_paths` (`docs/`) and touches no
+crate, `documents_alone` is set and no crate is listed. When a file lies under a path of
+`dev.changed_crates.common_paths` (the root manifest, the lock, `deny.toml`, `.cargo/`, `.config/`,
+`.github/`, `.gitignore`, `.gitattributes`, `tools/`, `xtask/`, the toolchain, the files of the
+formatter and of the lints), `full_check_reason` names the file and its path: the full check is
+needed before `develop`. `shell_exports` holds what `tools/check.sh` evaluates, as lines of a shell.
 It changes nothing. It fails (`dev.changed_crates.read_failed`) when git or Cargo cannot be read;
 an entry of `read_by` that names no member is refused (status `2`).
 
@@ -2005,12 +2011,13 @@ an entry of `read_by` that names no member is refused (status `2`).
 ```
 cargo xtask call dev.check.run
 cargo xtask call dev.check.run --args '{"steps": ["fmt", "crate-graph"], "tail_lines": 40}'
-cargo xtask call dev.check.run --args '{"changed": true}'
+cargo xtask call dev.check.run --args '{"lot": true}'
 cargo xtask call dev.check.run --args '{"base": "develop"}'
 ```
 
-It runs `tools/check.sh` through `bash`, on every system, with its default steps (read from
-the script, so that each event says how many there are) or the `steps` named. It writes what
+It runs `tools/check.sh` through `bash`, on every system, with its default steps, or those of
+the check of a lot (read from the script, so that each event says how many there are), or the
+`steps` named. It writes what
 they say on standard error as it comes, and answers one entry per step: its `name`, whether it
 `passed`, how long it took (`milliseconds`), and the last `tail_lines` lines it wrote
 (`log_tail`; the setting `dev.check.tail_lines`). Each step that ends is the event `dev.check.step_done`. The
@@ -2020,9 +2027,9 @@ refused (status `2`), and so is a word it would take for an option or for its he
 starts with `-`, or `help`): it would run no step; a dry run refuses the same words.
 `tools/check.sh` stays the one list of the steps.
 
-`changed` makes the run a check by change (`tools/check.sh --changed`, see
-[Check by change](#check-by-change)); `base` names the commit the change is read from
-(`--base`), and makes the run one too. A step the change does not reach ends with the line
+`lot` makes the run the check of a lot (`tools/check.sh --lot`, see
+[Check a lot](#check-a-lot)); `base` names the commit the change is read from (`--base`), and
+makes the run one too. A step the change does not concern ends with the line
 `== <step>: skipped`: its entry has `skipped` set, and `passed` too.
 
 The bash that runs the script is the setting `dev.check.shell`, given as the argument
@@ -2110,8 +2117,8 @@ checks them all. Name a section by its name or its number.
 | 1 | `provenance` | a C or C++ file, a file of the engine studied (its shaders, plugins, projects, assets, maps, build descriptions), in any case; a symbolic link git follows, which the check would not read through, and a link that has taken the place of a file git follows. A link git does not follow is neither read nor refused |
 | 2 | `languages` | a source file in a language other than Rust or Slang: Objective-C, Swift, Metal, WGSL, HLSL, GLSL and its stages, effects, and the scripting languages (Python, JavaScript, TypeScript, Ruby, Perl, Lua, PHP, PowerShell, the command files of Windows, the shells); `tools/check.sh` is the one script allowed. A Rust or Slang extension not in lower case. A `.mesh` or `.task` file whose first useful line is a version directive of a shading language |
 | 3 | `documentation` | in `docs/`: a C, C++ or shader code block, a marker of the studied engine's C++ (`#include`, its reflection macros), a path or a file name of its source tree; in `docs/specs/`, any code block. In every file: a local path under the home of a user, on macOS, Linux or Windows. An identifier in the form of the studied engine's in a spec or a design is a warning, to check by hand |
-| 4 | `structure` | a spec of `docs/specs/` or a design of `docs/design/` without one of its required sections, a design without one of the rows D1 to D16 of its defaults; a study of Trillion3D (`docs/references/trillion3d-*.md`) without its note `Notions, pas plafond (DEC-057)`, or with a former reference (the former name of the rule on Trillion3D, the former number of the duty to read it again in its head) |
-| 5 | `gate` | code (Rust or Slang) in a crate of `crates/` whose design is missing or not `Statut : VALIDÉ` (the line counts only in the section « Validation » of the design); a crate missing from `tools/crates.tsv`, listed twice, or whose manifest says another work package or design; a crate moved to `P0` outside the crates exempt from the gate. The table is the authority |
+| 4 | `structure` | a spec of `docs/specs/` or a design under it without one of its required sections, a design without one of the rows D1 to D16 of its defaults; a study of Trillion3D (`docs/references/trillion3d-*.md`) without its note `Notions, pas plafond (DEC-057)`, or with a former reference (the former name of the rule on Trillion3D, the former number of the duty to read it again in its head) |
+| 5 | `gate` | code (Rust or Slang) in a crate of `crates/` whose design is missing or not `Statut : VALIDÉ` (the line counts only in the section « Validation » of the design); a row of `tools/crates.tsv` that names a design which does not exist, with code or not; a crate missing from `tools/crates.tsv`, listed twice, or whose manifest says another work package or design; a crate moved to `P0` outside the crates exempt from the gate. The table is the authority |
 | 6 | `vocabulary` | a name of the studied engine in the code (Rust, Slang, TOML, and the files of the languages section 2 refuses), in the user documentation, in a file or folder name, in the name of a package, in the table of the crates |
 | 7 | `clean-code` | in all the Rust of the repository, outside the boundary crates of `tools/frontieres-autorisees.txt`: `unsafe` in any of its uses, `transmute`, an item `static mut`, a function of ours named `…_unchecked`, `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw pointers, `#[allow]` in any of its forms, `#[expect]` without `reason = "…"`, an `#[expect]` of a lint of the lists of the web (`clippy::disallowed_methods`, `clippy::disallowed_types`), or of a group that holds one (`clippy::all`, `clippy::style`), under no condition false on the web target, an `include!` or a `#[path]` aimed at a file that is not Rust, a file of Rust brought in from outside the repository, a file that does not read as Rust. A lint level lowered in a configuration of Cargo. A member of the workspace whose lints are not the workspace's alone; a project outside the workspace whose lints do not keep `unsafe_code` at `forbid` or `deny`; a byte order mark in front of a manifest. A boundary crate listed that does not exist |
 
@@ -2179,6 +2186,7 @@ this check.
 | `missing-section`, `missing-default-row`, `study-note-missing`, `study-stale-reference` | 4 | a required section; a row of the defaults; the note of a study; a former reference in a study |
 | `crate-table-missing`, `crate-listed-twice`, `p0-not-exempt`, `crate-not-listed`, `manifest-disagrees`, `manifest-unreadable` | 5 | the table of the crates, and what the manifests say of each crate against it |
 | `design-missing`, `design-not-validated` | 5 | code in a crate whose design is missing or not validated |
+| `table-design-missing` | 5 | a row of the table of the crates names a design that does not exist, with code or not |
 | `refused-name`, `refused-name-in-path`, `refused-name-in-package`, `refused-name-in-crate-table` | 6 | a name of the studied engine in a text, a file or folder name, the name of a package, the table of the crates |
 | `unsafe-code`, `transmute`, `static-mut`, `unchecked-function`, `unsafe-cell`, `mem-forget`, `manually-drop`, `raw-pointer`, `allow-attribute`, `expect-without-reason` | 7 | what gets around the compiler, one identifier each |
 | `web-expectation-unguarded` | 7 | an expectation of a lint of the lists of the web, or of a group that holds one, that no condition of its attribute makes false on the web target: it would silence the refusal on the web itself. A condition is read for what it says of `wasm32-unknown-unknown` (its `target_arch`, `target_os` and `target_family`, the families `unix` and `windows`, `not`, `all`, `any`); a condition written on the item or on a module around it, rather than on the attribute, is not read, and the expectation is refused |
@@ -2259,6 +2267,10 @@ One script runs every check of the workspace. Run it before you hand work over. 
 step does not stop the others: the script runs them all, prints `== <step>: passed` or
 `== <step>: FAILED` for each, and lists the failed steps at the end.
 
+Every run ends with a table: each step, its result, and the seconds it took, so that you see
+which step is slow. The seal of the test shaders and, for a lot, the reading of the change have
+a line of their own. The last line is the whole run.
+
 | Exit status | Meaning |
 |-------------|---------|
 | `0` | every step that ran passed |
@@ -2279,12 +2291,11 @@ Without an argument, the script runs these steps in this order:
 | `clippy` | lints, default features | `cargo clippy --workspace --all-targets` |
 | `clippy-all-features` | lints, every feature permitted on this system on | `cargo clippy --workspace --all-targets $(cargo xtask call dev.features.list --result-text argument)` |
 | `test` | tests, default features: every test but the documentation tests through `cargo-nextest`, each test in a process of its own, then the documentation tests | `cargo nextest run --no-tests=warn --workspace`, then `cargo test --doc --workspace` |
-| `tooling-tests` | the tests of the tooling (`xtask`), which read the whole repository: the manifests and the code of every member, the sets of settings the editor pins, the benches, the specs and this manual. Skipped when the step `test` of the same run tests `xtask` (a full check, or a change that reaches `xtask`), which runs them already; in a check by change, run when a file of the change lies under `dev.changed_crates.tooling_test_paths`, building the tooling alone | `cargo nextest run --no-tests=fail --package xtask` |
 | `test-all-features` | tests, every feature permitted on this system on, without `xtask`, as `test` runs them | `cargo nextest run --no-tests=warn --workspace --exclude xtask $(cargo xtask call dev.features.list --result-text argument)`, then `cargo test --doc` with the same selection |
 | `settings-no-default` | lints and tests of the settings as a shipped game builds them, without the files of the author: no other step builds them so; then their graph without options holds neither `toml_edit` nor `toml_parser` | `cargo clippy --all-targets`, then `cargo nextest run --no-tests=warn` and `cargo test --doc`, `--package t3dd_settings --no-default-features`; then `cargo xtask call dev.bare_graph.check` |
 | `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask call dev.features.list --result-text argument)` |
 | `profiling-full` | lints and tests of the profiler recording from the start: with every feature on, it records on demand | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation`: the feature of the example turns on the profiler's, and runs the example's test of the exchange with a profiler |
-| `command-parity` | the catalogue of the tooling follows the schema of the catalogue, and each command of the tooling is in it, in its help and in its gate; the parity tests of the surfaces of the tool `t3dd` join this step with their lots | `cargo xtask call dev.ignored_test.run` on the test `commands::tests::parity_dev_commands_reach_every_surface_of_the_tool` of `xtask`, then on `parity_mcp_schemas` of `t3dd_mcp`, then on `terminal::tests::parity_terminal` and `parity_terminal_to_catalog` of `t3dd_cli` |
+| `command-parity` | the catalogue of the tooling follows the schema of the catalogue, and each command of the tooling is in it, in its help and in its gate; the tools of MCP, the manual of UTCP and the subcommands of the terminal `t3dd` follow the catalogue | `cargo xtask call dev.ignored_test.run` on the test `commands::tests::parity_dev_commands_reach_every_surface_of_the_tool` of `xtask`, then on `parity_mcp_schemas` of `t3dd_mcp`, then on `terminal::tests::parity_terminal` and `parity_terminal_to_catalog` of `t3dd_cli`, then on `parity_utcp` of `t3dd_utcp` |
 | `settings-coverage` | the coverage of the settings (C-9), writing no report | `cargo xtask call dev.settings_coverage.check --arg write_report false` |
 | `conformity` | rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code | `cargo run --quiet --package conformity-check` |
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
@@ -2292,7 +2303,7 @@ Without an argument, the script runs these steps in this order:
 | `bench-locks` | the lock of each project under `bench/`, outside the workspace, read with `--locked`, offline first: a lock left stale by a crate of the engine that gained a dependency fails, named with the command that writes it again; nothing is built | `cargo xtask call dev.bench.check --arg locks_only true` |
 | `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |
 | `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty. The first command shows the output of every test, and fails on a line `skipped:` but the one of a machine without an adapter at the floor (`skipped: no adapter of this machine meets the floor`, read from `NO_ADAPTER_AT_THE_FLOOR`). On a host of Apple where the seal found no `slangc`, it leaves out `tests::draw::encoding_draws_allocates_nothing_once_warm` of the realization and `draw::tests::drawing_allocates_nothing_once_warm` of the boundary, which both read the package, and says so | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests::`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
-| `sealed-draw` | the sealed tests of drawing of the boundary of Metal and of its realization, each in a module `sealed_tests`, which read the package of the test shaders: for each crate, their count N, listed, then their run one at a time, under the profile `test`, which must say "N passed" and no line `skipped:`; N is never written in the script, so a lot that adds a sealed test does not touch it. Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple where the seal found no `slangc`, nothing runs: the step says "sealed-draw: not run, slangc is missing on this Apple host (install it, or set dev.test_shaders.slangc)" and passes; it never claims the tests ran. Each crate the script lists in `sealed_crates` must have sealed tests: on a host of Apple where the seal compiled, one with none fails the step. The list holds `t3dd_metal_bridge`, `t3dd_gpu_metal` and `t3dd_shader` | for `t3dd_metal_bridge` and `t3dd_gpu_metal`: `cargo test -p <crate> --lib -- --ignored --list sealed_tests::`, then `cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::` |
+| `sealed-draw` | the sealed tests of drawing of each crate the script lists in `sealed_crates`, each in a module `sealed_tests`, which read the package of the test shaders, under the validation of Metal (`MTL_DEBUG_LAYER=1`, set by the step): for each crate, their count N, listed, then their run one at a time, under the profile `test`, which must say "N passed" and no line `skipped:`; N is never written in the script, so a lot that adds a sealed test does not touch it. Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple where the seal found no `slangc`, nothing runs: the step says "sealed-draw: not run, slangc is missing on this Apple host (install it, or set dev.test_shaders.slangc)" and passes; it never claims the tests ran. Each crate the script lists in `sealed_crates` must have sealed tests: on a host of Apple where the seal compiled, one with none fails the step. The list holds `t3dd_metal_bridge`, `t3dd_gpu_metal`, `t3dd_shader` and `t3dd_gpu_kernels` | for each crate of the list: `cargo test -p <crate> --lib -- --ignored --list sealed_tests::`, then `MTL_DEBUG_LAYER=1 cargo test -p <crate> --lib -- --ignored --test-threads=1 --show-output sealed_tests::` |
 | `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling, of the examples and of the benches but the sixteen preparatory ones, blocking | `cargo xtask call dev.hardcoded.check` |
 | `release` | the release profile compiles, the bench targets of the crates linked too, without the key of development of the test shaders | `env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo build --workspace --release`, then the same with `--bench '*'` when a crate has a bench target |
 | `shipped-build` | no shipped program holds a test or an aid of the tests, the test pattern excepted, nor trusts the key of development of the machine: the graph Cargo resolves for each, then the files its own analysis in the release profile read | `env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo xtask call dev.shipped_build.check` |
@@ -2313,7 +2324,7 @@ installs the pinned version. To print that command:
 tools/check.sh --cargo-deny-install
 ```
 
-`test`, `tooling-tests`, `test-all-features` and `settings-no-default` need `cargo-nextest`, found the same
+`test`, `test-all-features` and `settings-no-default` need `cargo-nextest`, found the same
 way; the CI pins its version beside the one of `cargo-deny`. If it is missing, the step fails
 and prints the command that installs it. To print that command:
 
@@ -2363,33 +2374,53 @@ tools/check.sh --help
 
 `--help` lists every step with its command.
 
-### Check by change
+### Check a lot
 
 ```
-tools/check.sh --changed
-tools/check.sh --changed --base HEAD~3
-tools/check.sh --changed clippy test
+tools/check.sh --lot
+tools/check.sh --lot --base HEAD~3
+tools/check.sh --lot clippy test
 ```
 
-A lot passes the check by change: the steps that build or test the workspace take only the
-crates the change reaches, read once at the start by
-[`dev.changed_crates.list`](#list-the-crates-a-change-reaches-devchanged_crateslist). The change
-is read since `--base <commit>`, by default since the last commit `HEAD` shares with `develop`;
-`--base` alone makes the run a check by change. The full check, without `--changed`, checks
-`develop` each night and before `main`.
+A lot passes this check once it is finished. It tests the crates the change touches. It only
+compiles and analyses the crates that depend on them. The script reads the change once, at the
+start, with
+[`dev.changed_crates.list`](#list-the-crates-a-change-concerns-devchanged_crateslist): since
+`--base <commit>`, by default since the last commit `HEAD` shares with `develop`. `--base` alone
+makes the run the check of a lot. The script then says which crates it tests, and which it only
+compiles.
 
-| What the change holds | What runs |
-|-----------------------|-----------|
-| a file common to every crate (`dev.changed_crates.common_paths`) | the full check, the file named |
-| files of some crates | `clippy`, `clippy-all-features`, `test`, `doc`, `release` and `test-optimized` on the crates touched and every crate that depends on one of them, tests included; `test-all-features` on the same crates but `xtask`; the features of the crates reached only (a feature of a crate they depend on, not reached, stays off: the full check of each night turns it on); `settings-coverage` on the whole workspace |
-| — | `settings-no-default`, `profiling-full`, `command-parity`, `bridge-alloc` and `sealed-draw` when one of their crates is reached; `shipped-build` when a crate reached builds a program |
-| a file under `crates/`, `examples/`, `bench/` or `docs/` (`dev.changed_crates.tooling_test_paths`) | `tooling-tests`, the tests of the tooling, which read the whole repository: they build the tooling alone, never the crates the change does not reach; skipped when `test` tests `xtask` already |
-| no file of a crate | none of the steps above |
+| Step | When it runs | On what |
+|------|--------------|---------|
+| `conformity` | always | the whole repository |
+| `fmt`, `hardcoded` | unless the change holds documents alone | the whole repository |
+| `clippy`, `clippy-all-features` | when a crate is touched | the crates touched and those that depend on them, tests included |
+| `test` | when a crate is touched | the crates touched |
+| `test-all-features` | when a crate touched has a feature | the crates touched, all compiled together as for `test`, so that no dependency is compiled again. It plays the tests of those that have a feature and of those that depend on one of these, then the documentation tests |
+| `settings-no-default`, `profiling-full`, `command-parity`, `math-api`, `bridge-alloc`, `sealed-draw` | when one of their crates is touched | what the step checks in a full check |
 
-`fmt`, `conformity`, `deny`, `crate-graph`, `bench-locks`, `math-api` and `hardcoded` read the
-whole repository, and always run; so does a step run only when named. A step that does not run
-says why, then `== <step>: skipped`. When the change cannot be read (a lot whose tooling does
-not compile), the run is the full check, and says so.
+- `clippy-all-features` and `test-all-features` are skipped when their crates have no feature:
+  the plain step does the same work.
+- `command-parity` runs the tests of the crates touched among its three, and names the others.
+- A file of the `tests/`, `benches/` or `examples/` of a crate compiles and tests that crate, not
+  the crates that depend on it.
+- A change under `docs/` alone (`dev.changed_crates.document_paths`) compiles nothing of the
+  engine and runs `conformity` alone. A page that a crate embeds or that its tests read is the
+  exception: the run tests that crate. The script still builds the tooling, which reads the change.
+- A file common to every crate (`dev.changed_crates.common_paths`) does not make the run the full
+  check. The run says `full check needed before develop`, with the file, at its start and at its end.
+- A change under `tools/` or `xtask/` tests `xtask`.
+- The run says, at its start, where the files that touch no crate lie: no step tests them. A bench
+  outside the workspace is one: check it with `tools/check.sh bench`.
+- The run lists, at its end, the steps left to the full check.
+- A step that does not run says why, then `== <step>: skipped`.
+- The other steps belong to the full check: named with `--lot`, they are refused (status `2`).
+- When the change cannot be read (a lot whose tooling does not compile), no step runs, and the
+  script fails, after its table.
+
+The full check, without `--lot`, runs once for all the lots that are ready, together on one
+branch, before the push of `develop`, and before `main`. It alone runs the tests of the crates that
+depend on those touched, and the tests of the tooling that read the whole repository.
 
 ### Keep the machine usable
 
@@ -2423,7 +2454,6 @@ runs on a push to `main` and on a pull request.
 `bridge-alloc` says "skipped" and passes on the machines of the CI, which have no graphics card; the proof is held by the full check before a merge, on a machine that has one. On Linux and Windows its second command runs no test and must say "0 passed".
 `sealed-draw` runs on macOS only: the machines of the CI have neither `slangc` nor a graphics card, so the step says why and passes; the proof is held by the full check on the machine of measure, where `slangc` is installed.
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
-`tooling-tests` does not run in the CI: its step `test` runs every test of `xtask`.
 `bench` does not run in the CI: it needs the machine of the maintainer. `profiler-capture` does
 not run in the CI either: it needs the capture tools of Tracy. Nor does `frame-realtime`: the
 machines of the CI are shared, and never at rest.

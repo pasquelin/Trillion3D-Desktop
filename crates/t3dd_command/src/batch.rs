@@ -500,8 +500,8 @@ pub(crate) fn run_batch(
     } else {
         StepPlace::Batch
     };
-    for (number, step) in args.steps.iter().enumerate() {
-        let number = t3dd_base::saturated_u32(number);
+    for (rank, step) in args.steps.iter().enumerate() {
+        let number = t3dd_base::saturated_u32(rank);
         let wanted = args.returned.is_empty() || args.returned.contains(&number);
         match run_step(ctx, &scope, step, &results, place) {
             Ok((applied, value)) => {
@@ -524,11 +524,17 @@ pub(crate) fn run_batch(
             }
             Err(error) => {
                 if args.atomic {
+                    let error = at_step(rank, &error);
                     let EditCtx { world, steps, .. } = ctx;
-                    with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
-                        steps.rollback_scope(&scope, documents)
-                    })??;
-                    return Err(at_step(usize::try_from(number).unwrap_or(0), &error));
+                    let put_back =
+                        with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
+                            steps.rollback_scope(&scope, documents)
+                        })
+                        .flatten();
+                    return Err(match put_back {
+                        Ok(()) => error,
+                        Err(stopped) => crate::history::not_put_back(&error, stopped),
+                    });
                 }
                 report.status = "partial".to_owned();
                 report.steps.push(BatchStepResult {

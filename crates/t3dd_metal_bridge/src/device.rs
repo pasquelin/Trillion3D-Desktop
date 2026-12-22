@@ -45,6 +45,7 @@ use crate::event::{QueueEvents, SystemClock, WatchHold, Watcher, done_by};
 use crate::memory::{
     self, BindTable, BufferDesc, BufferObject, BufferUsage, HeapCreator, HeapDesc, MemoryKind,
     MemoryLimits, NativeObject, NewHeap, ReturnedHeap, SharedBuffer, TextureDesc, ViewDesc,
+    ViewPart,
 };
 use crate::pool::{PoolHome, PoolSizes};
 use crate::queue::{ApiPath, NativeQueue, QueueObject, QueueTimelines, TimelineValues};
@@ -512,7 +513,7 @@ fn open_on_system(
         ApiPath::Metal3 => 0,
     };
     // The capabilities an artifact may need, read once (P119).
-    let pipelines = crate::pipeline::PipelineHome::new(&device);
+    let pipelines = crate::pipeline::PipelineHome::new(&device)?;
     let opened = OpenedDevice {
         device: BridgeDevice {
             id,
@@ -619,7 +620,7 @@ pub struct BridgeDevice {
     /// (§3.9; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lines 3 (f) and 5 (d)).
     access: crate::access::AccessHome,
     /// What the making of pipelines keeps: the capabilities the device carries, read once here
-    /// (P119), and the compiler of Metal 4, made at the first pipeline (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3 (a)).
+    /// (P119), the state of a draw without a state of depth, and the compiler of Metal 4, made at the first pipeline (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 3 (a)).
     pipelines: crate::pipeline::PipelineHome,
 }
 
@@ -1137,6 +1138,27 @@ impl BridgeDevice {
     /// that commits the residency set holding the resource writes it. The caller does nothing
     /// more.
     pub fn create_view(&self, desc: &ViewDesc) -> Result<NativeSlot, BridgeError> {
+        self.make_view(desc, None)
+    }
+
+    /// Creates a view of the part `part` of a buffer and writes its case, as [`Self::create_view`]
+    /// does: the case holds the address of the first byte of the part. Refused besides, nothing
+    /// taken: a part empty, off [`crate::APPLE_BUFFER_VIEW_ALIGNMENT`] or past the end of its buffer
+    /// (`gpu.out_of_bounds`), a texture (`gpu.usage_mismatch`). Off the image.
+    pub fn create_view_of_part(
+        &self,
+        desc: &ViewDesc,
+        part: ViewPart,
+    ) -> Result<NativeSlot, BridgeError> {
+        self.make_view(desc, Some(part))
+    }
+
+    /// Creates the view of `desc`, of the part `part` of its buffer or of the whole resource.
+    fn make_view(
+        &self,
+        desc: &ViewDesc,
+        part: Option<ViewPart>,
+    ) -> Result<NativeSlot, BridgeError> {
         let reservation = self.table.reserve(Some(desc.resource))?;
         let resident = self.table.is_ready(desc.resource)?;
         let (view, case, value) = self.table.with_object(desc.resource.rank(), |resource| {
@@ -1153,7 +1175,7 @@ impl BridgeDevice {
             }
             // A view counts with its resource.
             self.counted(resource.kind(), || {
-                memory::new_view(resource, desc, &self.bind)
+                memory::new_view(resource, desc, part, &self.bind)
             })
         })?;
         if resident {
@@ -1365,6 +1387,7 @@ impl Drop for BridgeDevice {
             return;
         }
         kept += self.table.keep_all(NativeObject::holds_native);
+        kept += self.pipelines.keep();
         kept += self.readback.keep_memory();
         kept += self.bind.keep();
         kept += self.events.keep();
@@ -3078,6 +3101,59 @@ pub(crate) mod tests {
         );
     }
 
+    /// `a_view_of_a_part_holds_its_own_address` (G-R3.15): the case of a view of a part of a buffer
+    /// holds the address of the first byte of the part; a part empty, off the alignment or past
+    /// the end of its buffer is refused, and one of a texture too, each case left free. Fault seen
+    /// failing: the address of the buffer written, the start of the part left out.
+    #[test]
+    fn a_view_of_a_part_holds_its_own_address() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let named = buffer(&opened.device, MemoryKind::Upload, BufferUsage::SHADER_READ);
+        let texture = target(
+            &opened.device,
+            TextureUsage::SHADER_READ.with(TextureUsage::RENDER_TARGET),
+        );
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        let view_on = |resource, case| ViewDesc {
+            resource,
+            case,
+            writable: false,
+        };
+        let step = u64::from(crate::memory::APPLE_BUFFER_VIEW_ALIGNMENT);
+        let part = |offset, bytes| ViewPart { offset, bytes };
+        device.create_view(&view_on(named, 0)).must();
+        device
+            .create_view_of_part(&view_on(named, 1), part(step, step))
+            .must();
+        let bind = device.bind_table();
+        assert_eq!(bind.read(1), bind.read(0).map(|address| address + step));
+        for refused in [
+            part(0, 0),
+            part(step - 1, step),
+            part(step, u64::MAX),
+            part(u64::MAX - step + 1, step),
+        ] {
+            assert_eq!(
+                device
+                    .create_view_of_part(&view_on(named, 2), refused)
+                    .err(),
+                Some(BridgeError::OutOfBounds),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(
+            device
+                .create_view_of_part(&view_on(texture, 2), part(0, step))
+                .err(),
+            Some(BridgeError::UsageMismatch)
+        );
+        // Every refusal left the case free.
+        device.create_view(&view_on(named, 2)).must();
+    }
+
     /// `device_visible_upload_ring_refuses_gpu_writes` (F6, P17, P30; invariant 2 by region): a
     /// buffer marked as an upload ring in `DeviceVisible` memory is refused at its creation with a
     /// use the GPU writes by, and in memory the processor does not see; made with the uses the
@@ -3984,8 +4060,9 @@ pub(crate) mod tests {
     /// `device_dropped_with_work_in_flight_frees_nothing_early` (F3, P4): a device destroyed while
     /// the GPU runs a batch that copies its buffers waits once for the end: done before, or
     /// during the wait, the buffers are given back, and, done before, the heap they are placed in
-    /// once its creator, which outlives the device, is let go; held past the wait, they and the
-    /// heap are kept until the end of the process, and counted: the residency set once, by the
+    /// once its creator, which outlives the device, is let go; held past the wait, they, the heap
+    /// and the state of a draw without a state of depth are kept until the end of the process, and
+    /// counted: the residency set once, by the
     /// service point let go, and the heap once, by its creator let go, nothing kept otherwise. The
     /// thread that lets the GPU go does it once it sees the watcher refused (step 1 of the
     /// destruction): no delay decides. On each path.
@@ -4055,7 +4132,9 @@ pub(crate) mod tests {
                         stopped
                     })
                 });
+                let no_depth = crate::pipeline::no_depth_kept_on_this_thread();
                 let kept_by_the_device = kept_by(|| drop(device));
+                let no_depth = crate::pipeline::no_depth_kept_on_this_thread() - no_depth;
                 if let Some(thread) = letting_go {
                     assert!(
                         thread.join().must(),
@@ -4074,6 +4153,8 @@ pub(crate) mod tests {
                     "{api:?}: the residency set and the heap kept, each once"
                 );
                 assert_eq!(kept_by_the_device > 0, held_past == 1, "{api:?}");
+                // Of no table: a draw in flight may name it all the same.
+                assert_eq!(no_depth, held_past, "{api:?}: the state of no depth");
                 if at_close == AtClose::HeldPastTheWait {
                     // The heap stays with the objects kept, which the GPU still reads.
                     assert!(heap.load().is_some(), "{api:?}");

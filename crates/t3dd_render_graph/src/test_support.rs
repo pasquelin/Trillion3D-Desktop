@@ -10,11 +10,14 @@ use t3dd_gpu::{BindIndex, BufferId, GpuDevice, ImageTapesSlot, TextureId};
 use t3dd_tasks::ExclusiveOutcome;
 
 use crate::bind::{CardObject, bind};
-use crate::compile::{CompileInput, CompiledRenderGraph, CutsMode, OrderMode, compile};
+use crate::compile::{
+    CompileInput, CompiledRenderGraph, CutsMode, Footprint, FootprintSource, OrderMode,
+    ResourceShape, compile,
+};
 use crate::compile_work::CompileEnd;
 use crate::declare::PassSet;
 use crate::error::RenderGraphError;
-use crate::graphs::{NoFootprints, open_upload_regions};
+use crate::graphs::open_upload_regions;
 use crate::image::PlanSwitches;
 use crate::nodes::{OutputImage, OutputImageParts};
 use crate::output::{OutputExtent, OutputOutcome};
@@ -25,6 +28,19 @@ use crate::record::NeutralObjects;
 /// option of the tests turns on no other.
 const fn unmade(rank: u32) -> RawHandle {
     RawHandle::new(rank, NonZeroU32::MIN)
+}
+
+/// The footprints of the image made by hand, whose passes hold no resource of their own: one that did
+/// would go past every budget.
+struct NoFootprints;
+
+impl FootprintSource for NoFootprints {
+    fn footprint(&self, _shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
+        Ok(Footprint {
+            bytes: u64::MAX,
+            align: 1,
+        })
+    }
 }
 
 /// Fixed (test): the neutral objects of the image, which no pass of its tests reads.

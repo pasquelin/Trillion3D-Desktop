@@ -155,8 +155,8 @@ bloc a donc, à chaque image, **une adresse dans l'anneau** (`ImageBlockAddress`
 4. reçoit la forme liée à son point de service et la dépose (`add_stage`), ou la remplace
    (`replace_graph`, demande F1).
 
-La reprise d'une faute de la liste des bandes reste celle de `gpu.md` amendement [`047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46.md) et de
-`presentation.md` amendement [`023-comment-present-pose-ses-etages-et-atteint-l-appareil`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/023-comment-present-pose-ses-etages-et-atteint-l-appareil.md) ligne 5 : le premier nœud de l'image qui touche la case est ici
+La reprise d'une faute de la liste des bandes reste celle de `gpu.md` amendement `047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46` et de
+`presentation.md` amendement `023-comment-present-pose-ses-etages-et-atteint-l-appareil` ligne 5 : le premier nœud de l'image qui touche la case est ici
 `GatherTapesTask`, qui la prend par `take_for_new_image`.
 
 **La vue 3D de l'éditeur** (`editeur.md` §3.10, pas 10). Le renderer contribue, à la sortie de la
@@ -210,7 +210,11 @@ Chaque règle porte un identifiant stable `R1.n`, cité par les autres parties.
     (`GpuDevice::begin_upload_region`, « au point de service seulement ») pour chaque appareil dont
     une forme porte des blocs de l'image ; la tranche des blocs est prise par le plan de chaque image
     dans la bande de tête. `reserve_frame_pools`, que nomme le §3.5, n'existe pas dans `t3dd_gpu` :
-    seul `claim_image_cases` est appelé.
+    seul `claim_image_cases` est appelé. Toutes les régions libres sont ouvertes d'avance. Une région
+    ouverte et inutilisée ne retient pas la taille de l'anneau (`gpu.md`, G-R3.19). Une image dont la
+    tranche de blocs est refusée, ou qu'une passe en faute perd avant sa soumission, rend sa région
+    (`GpuDevice::abandon_upload_region`) et demande le service : l'anneau grandit pour ce qu'elle a
+    demandé, et une image suivante passe.
 
 **R1.17** **Le nombre d'unités au plus d'une passe longue** est le plus petit de ses éléments et des
     participants de la machine, lus à l'ouverture des sorties (`available_parallelism`) : il fixe

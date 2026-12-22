@@ -34,11 +34,11 @@ use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::{ErrorCode, ModuleName, MonotonicClock, NameKey, NanoDuration};
-use t3dd_collections::BoundedQueue;
+use t3dd_collections::{BoundedQueue, NameId};
 use t3dd_gpu::{
     AccessMask, BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId,
-    ImageAccess, Layout, MemoryKind, PassHeader, PassRegion, Placement, QueueRole, StageMask,
-    SyncCut, TextureDesc, TextureFormat, TextureUsage, ViewDesc, ViewResource,
+    ImageAccess, Layout, MemoryKind, PassHeader, PassRegion, Placement, QueueRole, ResourceDesc,
+    StageMask, SyncCut, TextureDesc, TextureFormat, TextureUsage, ViewDesc, ViewResource,
 };
 use t3dd_module::{BackgroundTicket, JobPriority, ServiceRequester};
 use t3dd_tasks::{BoundGraph, GraphCompiler};
@@ -47,7 +47,8 @@ use crate::bind::{CardObject, bind, first_layouts};
 use crate::compile::graph::ResourceRole;
 use crate::compile::memory::CLASSES;
 use crate::compile::{
-    CompileInput, CompiledRenderGraph, CutsMode, FootprintSource, OrderMode, ResourceShape,
+    CompileInput, CompiledRenderGraph, CutsMode, Footprint, FootprintSource, OrderMode,
+    ResourceShape,
 };
 use crate::compile_work::{CompileEnd, CompileOrder, CompilePoster, CompileWork};
 use crate::declare::{ContributionId, ImportedBuffer, ImportedTexture, PassSet, ResourceOrigin};
@@ -728,6 +729,10 @@ struct Output {
     /// Whether a contribution was deposited since the last point of service: its code is taken
     /// even when its declarations are those of the form in place.
     code_deposited: bool,
+    /// Whether its compilation was cut and not said, a window of loading being there to start it
+    /// again: said at the first point of service that asks its shape and does not; none once a form
+    /// arrives.
+    cut_unsaid: bool,
     /// The optional passes switched off, by name: applied again to each new form.
     switched_off: Vec<NameKey>,
 }
@@ -756,6 +761,8 @@ struct InFlight {
 /// A demand waiting for its post (amendment 3 point 4 (a)).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Waiting {
+    /// The words of the shape asked: the demand stands until it is posted, or another replaces it.
+    words: [u64; SHAPE_WORDS],
     priority: JobPriority,
     since_ns: u64,
     /// When a post refused is tried again, on the clock of the engine; `None`: at the next point
@@ -975,8 +982,9 @@ pub struct RenderGraphs {
     arenas: Vec<DeviceArena>,
     policies: Vec<(u32, MeasuredPolicy)>,
     settings: GraphSettings,
-    /// The source of the footprints, frozen: shared by every compilation in flight.
-    footprints: Arc<dyn FootprintSource + Send + Sync>,
+    /// What makes the source of the footprints of each compilation, on the gate of the device of
+    /// its output.
+    footprints: FootprintsOf,
     account: MemoryAccount,
     module: ModuleName,
     /// The clock of the engine, a copy of which each compilation dates itself by.
@@ -1037,15 +1045,15 @@ fn ask_service(service: &OnceLock<ServiceRequester>) {
 impl RenderGraphs {
     /// The outputs of a module `module`, under `settings`, its contributions through a queue of
     /// `queue` places (`render_graph.contribution_queue`), its objects under `account`, its
-    /// compilations dated by `clock`. The footprints of the device are read by `footprints`
-    /// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` demand G6), a frozen value every compilation in flight shares; until the device
-    /// gives them (`NoFootprints`), an output whose form holds a transient is refused and said.
+    /// compilations dated by `clock`. Each compilation reads the footprints of its resources through
+    /// a source of its own, which `footprints` makes on the gate of the device of its output: two
+    /// outputs on two devices each ask their own (`device_footprints` for the module).
     pub fn new(
         module: ModuleName,
         settings: GraphSettings,
         queue: NonZeroUsize,
         account: MemoryAccount,
-        footprints: Arc<dyn FootprintSource + Send + Sync>,
+        footprints: FootprintsOf,
         clock: MonotonicClock,
     ) -> Self {
         Self {
@@ -1350,6 +1358,7 @@ impl RenderGraphs {
             compiled: 0,
             refused: 0,
             code_deposited: false,
+            cut_unsaid: false,
             switched_off: Vec::new(),
         };
         let slot = match self.outputs.iter().position(Option::is_none) {
@@ -1512,6 +1521,13 @@ impl RenderGraphs {
             .as_ref()
             .or(forms.proved.as_ref())
             .map(|held| held.image.number())
+    }
+
+    /// The number of the form of the output `id` whose graph its owner took and has not said in force
+    /// or refused; `None` without one.
+    pub fn form_deposited(&self, id: RenderOutputId) -> Option<u64> {
+        let deposited = self.output(id).ok()?.forms.deposited.as_ref()?;
+        Some(deposited.image.number())
     }
 
     /// Why the form `form` of the output `id`, held, lost the last image its plan ran, by the most
@@ -1684,6 +1700,13 @@ impl RenderGraphs {
     /// The refusal of the last compilation of the output `id`, while it stands.
     pub fn failure(&self, id: RenderOutputId) -> Option<RenderGraphError> {
         self.output(id).ok()?.failed
+    }
+
+    /// Whether a form of the output `id` compiles, or waits to: a refusal that stands is then that
+    /// of a form before it.
+    pub fn compiles(&self, id: RenderOutputId) -> bool {
+        self.output(id)
+            .is_ok_and(|output| output.in_flight.is_some() || output.waiting.is_some())
     }
 
     /// The table of policy of the device of `group`.
@@ -2128,7 +2151,9 @@ impl RenderGraphs {
         {
             output.failed = None;
         }
+        // A demand its post refused for a place that comes waits on: what asked it is taken.
         let retried = (deposited && (output.failed.is_some() || interrupted))
+            || output.waiting.is_some_and(|waiting| waiting.words == words)
             || (interrupted && tried && self.shapes.restarts(slot));
         let flying = output.in_flight.is_some_and(|flight| flight.words == words);
         let nothing = output.sets.is_empty() && output.forms.latest().is_none();
@@ -2144,17 +2169,23 @@ impl RenderGraphs {
         if wants {
             let priority = demand_priority(output, &demand);
             let waiting = output.waiting.get_or_insert(Waiting {
+                words,
                 priority,
                 since_ns: now,
                 retry_at_ns: None,
                 refused: false,
             });
+            waiting.words = words;
             waiting.priority = higher(waiting.priority, priority);
         } else {
             // The demand is the work in flight, the form in place, or none: a refusal of a demand
             // that goes away no longer stands; one for good, its demand gone already, stays.
             if output.waiting.take().is_some() {
                 output.last_refused = None;
+                // Its owner waited for that demand: a refusal before it stands again.
+                if output.failed.is_some() {
+                    output.desc.owner.request();
+                }
             }
         }
         // A flight for other words, under a newer demand or back to the form in place: cancelled
@@ -2183,6 +2214,8 @@ impl RenderGraphs {
             && output
                 .image()
                 .is_some_and(|image| image.timing_images() != ring);
+        // Interrupted during a window of loading that ended before it started again: said now.
+        let unsaid = output.cut_unsaid && interrupted && tried && !in_place && !wants && !flying;
         if let Some(generation) = moved {
             output.rebound = generation;
             if self.rebind(slot, compiler, code_due, report) {
@@ -2191,6 +2224,9 @@ impl RenderGraphs {
         }
         if code_due || resized {
             self.give_code(slot, compiler, report, (code_due, resized.then_some(ring)));
+        }
+        if unsaid {
+            self.say_no_form(slot);
         }
     }
 
@@ -2324,10 +2360,10 @@ impl RenderGraphs {
     }
 
     /// Posts the compilation of the output at `slot`, its demand read again from the output now:
-    /// the copy of its declarations, what the compilation reads, the frozen source of the
-    /// footprints. `None` when posted, when no demand waits, or when the device ended (a refusal
-    /// of the compilation, said); the kind of a refusal of the post otherwise — its code kept for
-    /// the status, the work dropped by the host, the form in place kept.
+    /// the copy of its declarations, what the compilation reads, a source of the footprints on the
+    /// device of the output. `None` when posted, when no demand waits, or when the device ended (a
+    /// refusal of the compilation, said); the kind of a refusal of the post otherwise — its code
+    /// kept for the status, the work dropped by the host, the form in place kept.
     fn post(
         &mut self,
         slot: usize,
@@ -2369,7 +2405,7 @@ impl RenderGraphs {
             Arc::clone(&output.sets),
             CompileOrder {
                 input,
-                footprints: Arc::clone(&self.footprints),
+                footprints: (self.footprints)(&output.desc.access),
                 words: demand.words,
                 capacity: demand.capacity,
                 scope: demand.scope,
@@ -2560,6 +2596,11 @@ impl RenderGraphs {
         if !(cancelled && flight.cancel_asked) {
             self.note_tried(slot, flight.words, true);
             self.say_no_form(slot);
+        } else if let Some(output) = self.outputs.get(slot).and_then(Option::as_ref)
+            && output.failed.is_some()
+        {
+            // Its owner waited for that compilation: a refusal before it stands again.
+            output.desc.owner.request();
         }
     }
 
@@ -2568,6 +2609,9 @@ impl RenderGraphs {
     /// nothing would say it. Not said while a window of loading starts it again.
     fn say_no_form(&mut self, slot: usize) {
         if self.shapes.would_restart(slot) {
+            if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+                output.cut_unsaid = true;
+            }
             return;
         }
         let id = id_at(&self.generations, slot);
@@ -2575,6 +2619,7 @@ impl RenderGraphs {
             code: crate::codes::COMPILE_INTERRUPTED,
         };
         if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+            output.cut_unsaid = false;
             output.failed = Some(error);
             output.desc.owner.request();
             self.said.push(Said::Refused { output: id, error });
@@ -2920,6 +2965,7 @@ impl RenderGraphs {
         let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) else {
             return Err(RenderGraphError::UnknownOutput);
         };
+        output.cut_unsaid = false;
         output.failed = None;
         // The wait of a capacity too large begins again from a form of another capacity only: a
         // form bound again, or of the same capacity, keeps it, so that steady changes never keep
@@ -2996,7 +3042,18 @@ impl RenderGraphs {
         made: &mut Made,
     ) -> Result<Vec<Vec<CardObject>>, RenderGraphError> {
         let mut objects: Vec<Vec<CardObject>> = Vec::with_capacity(form.resources.len());
-        let name = t3dd_collections::intern("render_graph.resource").map_err(refused)?;
+        let name = resource_name()?;
+        let make = |shape, at, made: &mut Made| {
+            make_one(
+                device,
+                shape,
+                at,
+                (self.account, name),
+                neutral.texture_index,
+                made,
+            )
+            .map_err(refused)
+        };
         // The layers of a history, made with its layer before, given to its layer now.
         let mut history: Option<Vec<CardObject>> = None;
         for (rank, resource) in form.resources.iter().enumerate() {
@@ -3040,9 +3097,8 @@ impl RenderGraphs {
                     // Shaped as the layer of this image, declared right after it.
                     let shape = form.shape(rank + 1);
                     let list = (0..*layers)
-                        .map(|_| make_one(device, shape, None, self.account, name, made))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(refused)?;
+                        .map(|_| make(shape, None, made))
+                        .collect::<Result<Vec<_>, _>>()?;
                     history = Some(list.clone());
                     list
                 }
@@ -3053,11 +3109,10 @@ impl RenderGraphs {
                 ) => heaps
                     .iter()
                     .filter_map(at)
-                    .map(|place| make_one(device, shape, Some(place), self.account, name, made))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(refused)?,
+                    .map(|place| make(shape, Some(place), made))
+                    .collect::<Result<Vec<_>, _>>()?,
                 (ResourceOrigin::Texture(_) | ResourceOrigin::Buffer(_), _) => {
-                    vec![make_one(device, shape, None, self.account, name, made).map_err(refused)?]
+                    vec![make(shape, None, made)?]
                 }
             };
             objects.push(list);
@@ -3409,17 +3464,122 @@ fn give_back_objects(device: &GpuDevice, made: Made) {
     }
 }
 
-/// A source of footprints that has none: the device does not give them yet (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` demand
-/// G6), and a form that holds a resource of its own is refused by its budget.
-pub(crate) struct NoFootprints;
+/// Fixed (format): the name every resource the graph makes carries on the card.
+const RESOURCE_NAME: &str = "render_graph.resource";
 
-impl FootprintSource for NoFootprints {
-    fn footprint(&self, _shape: &ResourceShape) -> crate::compile::Footprint {
-        crate::compile::Footprint {
-            bytes: u64::MAX,
-            align: 1,
+/// The name of the resources of the graph, interned.
+fn resource_name() -> Result<NameId, RenderGraphError> {
+    t3dd_collections::intern(RESOURCE_NAME).map_err(refused)
+}
+
+/// What makes the source of the footprints of one compilation, on the gate of the device of its
+/// output.
+pub type FootprintsOf =
+    Box<dyn Fn(&ImageAccess) -> Box<dyn FootprintSource + Send + Sync> + Send + Sync>;
+
+/// The sources that ask the device of each output, for resources the graph makes under `account`.
+///
+/// # Errors
+///
+/// The refusal of the interner, for the name of the resources.
+pub(crate) fn device_footprints(account: MemoryAccount) -> Result<FootprintsOf, RenderGraphError> {
+    let name = resource_name()?;
+    Ok(Box::new(move |access| {
+        Box::new(DeviceFootprints {
+            access: access.clone(),
+            account,
+            name,
+        })
+    }))
+}
+
+/// The footprints of the resources of one form, asked of the device of its output by its
+/// compilation, off the image: one question to the driver per resource, no object made. The gate
+/// of the device is held for the time of a question only, so that a device that closes never waits
+/// for a whole compilation.
+pub(crate) struct DeviceFootprints {
+    access: ImageAccess,
+    account: MemoryAccount,
+    name: NameId,
+}
+
+impl FootprintSource for DeviceFootprints {
+    fn footprint(&self, shape: &ResourceShape) -> Result<Footprint, RenderGraphError> {
+        let desc = CardDesc::of(shape, self.account, self.name);
+        #[cfg(test)]
+        DESCRIBED.with(|described| described.borrow_mut().asked.push(desc));
+        let device = self.access.enter().ok_or(RenderGraphError::DeviceEnded)?;
+        device.footprint(desc.as_resource()).map_err(refused)
+    }
+}
+
+/// The description of a resource of the graph: the one its footprint is asked for, and the one it
+/// is created by. Written once (`CardDesc::of`): another description at the question would give a
+/// place too small, and two resources would share bytes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum CardDesc {
+    Texture(TextureDesc),
+    Buffer(BufferDesc),
+}
+
+impl CardDesc {
+    /// The description of the resource of `shape`, under `account` and `name`.
+    fn of(shape: &ResourceShape, account: MemoryAccount, name: NameId) -> Self {
+        match *shape {
+            ResourceShape::Texture {
+                extent: [width, height],
+                mips,
+                layers,
+                samples,
+                format,
+                usage,
+            } => Self::Texture(TextureDesc {
+                width,
+                height,
+                mips,
+                layers,
+                samples,
+                format,
+                usage,
+                kind: MemoryKind::Device,
+                account,
+                name,
+            }),
+            ResourceShape::Buffer { bytes } => Self::Buffer(BufferDesc {
+                bytes,
+                kind: MemoryKind::Device,
+                usage: BufferUsage::SHADER_READ
+                    .with(BufferUsage::SHADER_WRITE)
+                    .with(BufferUsage::COPY_SOURCE)
+                    .with(BufferUsage::COPY_DESTINATION)
+                    .with(BufferUsage::INDIRECT),
+                account,
+                name,
+            }),
         }
     }
+
+    /// The description as a footprint is asked for.
+    const fn as_resource(&self) -> ResourceDesc<'_> {
+        match self {
+            Self::Texture(desc) => ResourceDesc::Texture(desc),
+            Self::Buffer(desc) => ResourceDesc::Buffer(desc),
+        }
+    }
+}
+
+/// For the tests: the descriptions asked for their footprint and those created, in their order.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Described {
+    pub(crate) asked: Vec<CardDesc>,
+    pub(crate) created: Vec<CardDesc>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For the tests: what this thread described to a device.
+    pub(crate) static DESCRIBED: core::cell::RefCell<Described> = core::cell::RefCell::default();
 }
 
 /// The view of `resource`, writable or not, made and noted in `made`: its index.
@@ -3459,69 +3619,43 @@ fn view_buffer(
     })
 }
 
-/// Makes the resource of `shape`, at `at` in the arena or apart, and its view.
+/// Makes the resource of `shape`, at `at` in the arena or apart, under its account and its name
+/// `(account, name)`, and its view. A texture no shader reads or writes (a depth only tested, a
+/// target only copied) has no view, which an API refuses without a use of the shaders: its index
+/// is `unread`, the one of the neutral texture, as for a current import.
 fn make_one(
     device: &GpuDevice,
     shape: Option<ResourceShape>,
     at: Option<Placement>,
-    account: MemoryAccount,
-    name: t3dd_collections::NameId,
+    (account, name): (MemoryAccount, NameId),
+    unread: BindIndex,
     made: &mut Made,
 ) -> Result<CardObject, t3dd_gpu::GpuError> {
-    match shape {
-        Some(ResourceShape::Texture {
-            extent,
-            mips,
-            layers,
-            samples,
-            format,
-            usage,
-        }) => {
-            let texture = device.create_texture(
-                &TextureDesc {
-                    width: extent[0],
-                    height: extent[1],
-                    mips,
-                    layers,
-                    samples,
-                    format,
-                    usage,
-                    kind: MemoryKind::Device,
-                    account,
-                    name,
-                },
-                at,
-            )?;
+    // A resource without a shape is refused by the card, as a buffer of no byte.
+    let shape = shape.unwrap_or(ResourceShape::Buffer { bytes: 0 });
+    let desc = CardDesc::of(&shape, account, name);
+    #[cfg(test)]
+    DESCRIBED.with(|described| described.borrow_mut().created.push(desc));
+    match desc {
+        CardDesc::Texture(desc) => {
+            let texture = device.create_texture(&desc, at)?;
             made.objects.push(DeviceObject::Texture(texture));
-            let writable = usage.contains(TextureUsage::SHADER_WRITE);
-            let index = noted_view(device, ViewResource::Texture(texture), writable, made)?;
+            let writable = desc.usage.contains(TextureUsage::SHADER_WRITE);
+            let index = if writable || desc.usage.contains(TextureUsage::SHADER_READ) {
+                noted_view(device, ViewResource::Texture(texture), writable, made)?
+            } else {
+                unread
+            };
             Ok(CardObject::Texture { texture, index })
         }
-        Some(ResourceShape::Buffer { .. }) | None => {
-            let bytes = match shape {
-                Some(ResourceShape::Buffer { bytes }) => bytes,
-                _ => 0,
-            };
-            let buffer = device.create_buffer(
-                &BufferDesc {
-                    bytes,
-                    kind: MemoryKind::Device,
-                    usage: BufferUsage::SHADER_READ
-                        .with(BufferUsage::SHADER_WRITE)
-                        .with(BufferUsage::COPY_SOURCE)
-                        .with(BufferUsage::COPY_DESTINATION)
-                        .with(BufferUsage::INDIRECT),
-                    account,
-                    name,
-                },
-                at,
-            )?;
+        CardDesc::Buffer(desc) => {
+            let buffer = device.create_buffer(&desc, at)?;
             made.objects.push(DeviceObject::Buffer(buffer));
             let index = noted_view(device, ViewResource::Buffer(buffer), true, made)?;
             Ok(CardObject::Buffer {
                 buffer,
                 index,
-                bytes,
+                bytes: desc.bytes,
             })
         }
     }

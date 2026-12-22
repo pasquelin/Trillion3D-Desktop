@@ -28,7 +28,7 @@ use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch, SkipReason,
 };
 use crate::device::GpuDevice;
-use crate::image_gate::{ImageAccess, ImageShortfall, SlotShared, TapesHome, WHOLE};
+use crate::image_gate::{ImageAccess, ImageShortfall, ShortfallWords, SlotShared, TapesHome};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::queue::timeline::TimelinePoint;
@@ -734,12 +734,9 @@ pub(crate) struct ImageWork {
     /// The commands the images skipped at their encoding since the opening, by reason, in the
     /// order of `SkipReason::ALL`: `encode.skipped` of `gpu.status`.
     skipped: [AtomicU64; SkipReason::COUNT],
-    /// What the card skipped of the image in progress, by the byte of its `ImageShortfall`,
-    /// `WHOLE` for nothing, written by its submission: read by the taking back of its tapes
-    /// (`shortfall`).
-    fell_short: AtomicU8,
-    /// The code of the command that said it.
-    short_code: AtomicRefCell<Option<ErrorCode>>,
+    /// What the card skipped of the image in progress, and the code of the command that said it,
+    /// written by its submission: read by the taking back of its tapes (`shortfall`).
+    fell_short: ShortfallWords,
     /// The kept forms the plan of the image in progress chose, in the order of submission,
     /// `gpu.kept.max_tapes` places reserved: one per part, never full. Emptied by the
     /// submission, or thrown by the next plan.
@@ -887,8 +884,7 @@ impl ImageWork {
             min_block_words: AtomicU32::new(options.encode.min_block_words),
             region: AtomicU32::new(0),
             skipped: core::array::from_fn(|_| AtomicU64::new(0)),
-            fell_short: AtomicU8::new(WHOLE),
-            short_code: AtomicRefCell::new(None),
+            fell_short: ShortfallWords::whole(),
             kept: AtomicRefCell::new(Vec::with_capacity(kept_places)),
             kept_reencoded: AtomicU64::new(0),
             image_case_growth_refused: AtomicU64::new(0),
@@ -1283,17 +1279,7 @@ impl ImageWork {
                 count.fetch_add(u64::from(*more), Ordering::Relaxed);
             }
         }
-        let short = ImageShortfall::of(report);
-        // Relaxed: read by the taking back of the tapes, which the graph orders after.
-        self.fell_short.store(
-            short.map_or(WHOLE, |(shortfall, _)| shortfall.byte()),
-            Ordering::Relaxed,
-        );
-        if let Some((_, code)) = short
-            && let Ok(mut held) = self.short_code.try_borrow_mut()
-        {
-            *held = code;
-        }
+        self.fell_short.write(ImageShortfall::of(report));
     }
 
     /// What the card was not given of the image submitted last, and the code that says it when one
@@ -1303,13 +1289,8 @@ impl ImageWork {
         if self.is_refused() {
             return Some((ImageShortfall::Refused, None));
         }
-        let shortfall = ImageShortfall::from_byte(self.fell_short.load(Ordering::Relaxed))?;
-        let code = self
-            .short_code
-            .try_borrow_mut()
-            .ok()
-            .and_then(|mut held| held.take());
-        Some((shortfall, code))
+        let shortfall = self.fell_short.read()?;
+        Some((shortfall, self.fell_short.take_code()))
     }
 
     /// The commands the images skipped at their encoding since the opening, by reason, in the

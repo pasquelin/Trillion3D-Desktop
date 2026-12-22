@@ -139,18 +139,20 @@ fn exclusive(name: &'static str, task: Box<dyn ExclusiveTask>) -> NodeSpec {
     NodeSpec::new(name, crate::MODULE_NAME, NodeKind::Exclusive(task))
 }
 
-/// Runs `body`, what a node of the graph of a window does, and turns its panic into the fault
-/// `code`: let out of the node, it would suspend it for good, and the window would show nothing
-/// more without a word, or stop the host; it costs its image alone. `what` names who panicked in
-/// the journal, said once a series, `said` holding whether it was since the last image without one.
+/// Runs `body`, what the node `what` of the module does, and turns its panic into the fault
+/// `present.node_panicked`, counted against the form `form` its graph draws: let out of the node,
+/// it would suspend it for good, and the window would show nothing more without a word, or stop the
+/// host; it costs its image alone. The journal says it once a series, `said` holding whether it did
+/// since the last image without one.
 ///
 /// # Errors
 ///
-/// `code`, when `body` panicked.
-fn caught(
+/// `present.node_panicked`, when `body` panicked.
+fn node_caught(
     shared: &OutputShared,
     said: &AtomicBool,
-    (what, code): (&str, ErrorCode),
+    form: u64,
+    what: &str,
     body: impl FnOnce(),
 ) -> Result<(), TaskFault> {
     // Unwind safe: the image is lost, and nothing `body` wrote of it is read after.
@@ -172,23 +174,10 @@ fn caught(
             t3dd_base::panic_text(panic.as_ref())
         );
     }
-    Err(TaskFault { code })
-}
-
-/// `caught` for the node `what` of the module, whose panic counts against the form `form` its graph
-/// draws.
-fn node_caught(
-    shared: &OutputShared,
-    said: &AtomicBool,
-    form: u64,
-    what: &str,
-    body: impl FnOnce(),
-) -> Result<(), TaskFault> {
-    let ended = caught(shared, said, (what, crate::codes::NODE_PANICKED), body);
-    if ended.is_err() {
-        shared.panicked.store(form, Ordering::Relaxed);
-    }
-    ended
+    shared.panicked.store(form, Ordering::Relaxed);
+    Err(TaskFault {
+        code: crate::codes::NODE_PANICKED,
+    })
 }
 
 /// The head of the graph: says its form, applies the settings of the stage, notes the image.
@@ -198,7 +187,7 @@ struct RootTask {
     drawn: bool,
     /// The number of its form.
     form: u64,
-    /// Whether its panic was said (`caught`).
+    /// Whether its panic was said (`node_caught`).
     panic_said: AtomicBool,
 }
 
@@ -244,7 +233,7 @@ struct NoticeTask {
     image: Arc<OutputImage>,
     /// The output of the window in that form; `None` when no pass of it names the output.
     slot: Option<ContentSlot>,
-    /// Whether its panic was said (`caught`).
+    /// Whether its panic was said (`node_caught`).
     panic_said: AtomicBool,
 }
 
@@ -303,10 +292,18 @@ impl ExclusiveTask for NoticeTask {
 /// their two sizes share.
 struct ShownCopy {
     shared: Arc<OutputShared>,
-    /// The image shown and the output, as the contribution declares them.
-    imports: [DeclaredTexture; 2],
-    /// Their uses by the pass, in the same order.
-    tokens: [UseToken; 2],
+    /// The image shown.
+    shown: CopySide,
+    /// The output of the window.
+    output: CopySide,
+}
+
+/// One of the two textures of the copy.
+struct CopySide {
+    /// The texture, as the contribution declares it.
+    import: DeclaredTexture,
+    /// Its use by the pass.
+    token: UseToken,
 }
 
 impl PassRecord for ShownCopy {
@@ -321,7 +318,10 @@ impl PassRecord for ShownCopy {
         if self.shared.drawn_by_a_pass() {
             return false;
         }
-        let [Some(shown), Some(output)] = self.imports.map(|import| current.get(import)) else {
+        let (Some(shown), Some(output)) = (
+            current.get(self.shown.import),
+            current.get(self.output.import),
+        ) else {
             return false;
         };
         let same = shown.format == output.format;
@@ -336,7 +336,10 @@ impl PassRecord for ShownCopy {
         ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
-        let [Some(shown), Some(output)] = self.tokens.map(|token| ctx.current(token)) else {
+        let (Some(shown), Some(output)) = (
+            ctx.current(self.shown.token),
+            ctx.current(self.output.token),
+        ) else {
             // Never recorded without its two textures: not due then.
             return Err(RecordFault {
                 code: t3dd_render_graph::codes::UNKNOWN_RESOURCE,
@@ -373,22 +376,23 @@ pub(crate) fn output_contribution(shared: &Arc<OutputShared>) -> Result<PassSet,
             Use::CopySource,
         )
     };
-    let imports = [
-        import(SHOWN_IMPORT, shared.shown_cell()),
-        import(OUTPUT_IMPORT, shared.output_cell()),
-    ];
-    let [shown, output] = imports;
+    let shown = import(SHOWN_IMPORT, shared.shown_cell());
+    let output = import(OUTPUT_IMPORT, shared.output_cell());
     let mut pass = builder.pass(COPY_PASS);
-    let tokens = [
-        pass.copy_from(DeclaredResource::Texture(shown)).token(),
-        pass.copy_to(DeclaredResource::Texture(output)).token(),
-    ];
+    let shown = CopySide {
+        import: shown,
+        token: pass.copy_from(DeclaredResource::Texture(shown)).token(),
+    };
+    let output = CopySide {
+        import: output,
+        token: pass.copy_to(DeclaredResource::Texture(output)).token(),
+    };
     // Nothing new, nothing copied: the output keeps its image, presented again when asked.
     pass.optional().keeps_output();
     pass.record(Box::new(ShownCopy {
         shared: Arc::clone(shared),
-        imports,
-        tokens,
+        shown,
+        output,
     }));
     builder.finish()
 }
@@ -569,9 +573,11 @@ impl OutputGraph {
             self.step = GraphStep::Deposited;
             return Ok(Some(graph));
         }
+        // A newer form compiles or waits to (another module deposited its passes meanwhile): the
+        // refusal is that of a form nobody asks for any more.
         match graphs.failure(self.id) {
-            Some(error) => Err(error.code()),
-            None => Ok(None),
+            Some(error) if !graphs.compiles(self.id) => Err(error.code()),
+            _ => Ok(None),
         }
     }
 
@@ -589,8 +595,11 @@ impl OutputGraph {
         shared: &OutputShared,
     ) -> Result<(), ErrorCode> {
         self.deposit_contribution(graphs);
+        // Taken before the answer is read: a form proved is exchanged already, so the answer read
+        // after says it in force. Taken after, it could be that of a graph read as waiting, lost.
+        let proved = shared.take_proved_form();
         self.read_answer(graphs, lease, shared)?;
-        if let Some(form) = shared.take_proved_form() {
+        if let Some(form) = proved {
             let _ = graphs.form_proved(self.id, form);
         }
         if let Some(graph) = self.held.take() {
@@ -696,6 +705,10 @@ impl OutputGraph {
                     cause.as_str()
                 );
                 self.restores = true;
+                // Before the exchange: its images may return before the answer is read.
+                if let Some(form) = graphs.form_deposited(self.id) {
+                    shared.say_restored(form);
+                }
                 self.give(graph, desk, lease);
                 Ok(())
             }
@@ -719,34 +732,24 @@ impl OutputGraph {
     /// What the commands say of it.
     pub(crate) fn facts(&self, graphs: &RenderGraphs) -> GraphFacts {
         let failure = graphs.failure(self.id).map(|error| error.code());
-        match self.step {
-            GraphStep::Compiling => GraphFacts {
-                state: if failure.is_some() {
-                    GraphStanding::Refused
-                } else {
-                    GraphStanding::Compiling
-                },
-                failure,
-            },
-            GraphStep::Deposited => GraphFacts {
-                state: GraphStanding::Waiting,
-                failure,
-            },
-            GraphStep::InForce => GraphFacts {
-                state: if graphs
-                    .output_facts(self.id)
-                    .is_some_and(|facts| facts.trial == TrialState::OnTrial)
-                {
-                    GraphStanding::OnTrial
-                } else {
-                    GraphStanding::InForce
-                },
-                failure,
-            },
-            GraphStep::Refused(code) => GraphFacts {
-                state: GraphStanding::Refused,
-                failure: failure.or(Some(code)),
-            },
+        let on_trial = || {
+            graphs
+                .output_facts(self.id)
+                .is_some_and(|facts| facts.trial == TrialState::OnTrial)
+        };
+        let (state, refused) = match self.step {
+            GraphStep::Compiling if failure.is_some() && !graphs.compiles(self.id) => {
+                (GraphStanding::Refused, None)
+            }
+            GraphStep::Compiling => (GraphStanding::Compiling, None),
+            GraphStep::Deposited => (GraphStanding::Waiting, None),
+            GraphStep::InForce if on_trial() => (GraphStanding::OnTrial, None),
+            GraphStep::InForce => (GraphStanding::InForce, None),
+            GraphStep::Refused(code) => (GraphStanding::Refused, Some(code)),
+        };
+        GraphFacts {
+            state,
+            failure: failure.or(refused),
         }
     }
 }

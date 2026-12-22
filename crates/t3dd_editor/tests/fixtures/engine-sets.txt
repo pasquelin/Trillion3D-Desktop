@@ -168,6 +168,7 @@ carried render_graph.policy_settings
 carried render_graph.record_settings
 carried render_graph.stats_settings
 carried render_graph.timing_settings
+carried render_graph.trial_settings
 carried render_graph.unused_settings
 carried scene.composition_settings
 carried scene.diff_settings
