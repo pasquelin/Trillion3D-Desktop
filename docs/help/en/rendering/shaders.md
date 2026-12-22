@@ -194,6 +194,13 @@ targets = { colors = ["bgra8_unorm"] }
 `math` says how an entry point reckons its real numbers: `fast`, the default, lets the compiler
 reorder them; `precise` keeps each operation as it is written.
 
+`development_only` keeps out of the shipped game what it never draws. `development_only = true` in a
+recipe keeps out all its variants; `development_only = [1, 2]` in an axis keeps out the variants of
+these values. They are compiled and in the package, and a host of development prepares them; the
+gate of a shipped game creates none of them. The variant with branches stays, because it serves the
+other values too; the variant the others fall back on is the first a shipped game draws. Refused: a
+neutral matter, an axis of the kind `branch`, an axis with no value left.
+
 A source declares its block of pushed data, then includes the module of the engine, which holds every
 binding: a source never writes one. It writes the structure of its block (its indices, then its
 sizes), defines `T3DD_PUSH_BLOCK` as the name of that structure, then includes `t3dd_binding.slang`.
@@ -204,7 +211,7 @@ computation) and `texture_size`; each takes the index of its resource.
 
 | Command | What it does |
 |---------|--------------|
-| `shader_build.run` | writes the packages, `target/t3dd-shaders/<profile>/<api>.t3dshaders`; `sources` are compiled first, `apis` empty takes each API whose compilers are here and says why the others are left (`blocked`), `profile` is `dev` or `release` |
+| `shader_build.run` | writes the packages, `target/t3dd-shaders/<profile>/<api>.t3dshaders`; `sources` are compiled first, `apis` empty takes each API whose compilers are here and answer, and says why the others are left (`blocked`); an API asked by name whose compiler does not answer refuses the build; `profile` is `dev` or `release` |
 | `shader_build.check` | compiles and validates everything as for a delivery, compares the generated texts, and writes no package |
 | `shader_build.cancel` | stops the build and every compiler it launched |
 | `shader_build.status` | the compilers found, their versions and what is wrong with them, the APIs blocked, the cache, the build that runs |
@@ -214,7 +221,9 @@ computation) and `texture_size`; each takes the index of its resource.
 | `shader_build.job_cache.status`, `shader_build.job_cache.trim`, `shader_build.job_cache.clear` | the results kept: their bytes, brought back under their limit, forgotten |
 | `shader_build.key.create` | makes the key of the machine, once (a tool that signs only) |
 
-Events: `shader_build.finished`, `shader_build.failed`, `shader_build.job_timed_out`.
+Events: `shader_build.finished`, `shader_build.failed`, `shader_build.job_timed_out`. Only
+`shader_build.run` emits them: `shader_build.failed` once for each run that ends without its packages,
+refused before its start, failed or stopped.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
@@ -246,7 +255,8 @@ The capability `Int16` of SPIR-V is refused until a path of the engine names it.
 `commands/mod.rs`, `settings/mod.rs`). What leaves the crate: `ShaderSystem` (`request`,
 `admit_shape`, `release`, `load_gate`, `unload_package`, `declare`; each names its device, a
 `t3dd_gpu::DeviceId`, `request` by the device it creates on), `ShaderState` (its `system`, its
-published `table` and `variant_table` of a device), `VariantTable` (`get`, `fill_list`) and
+published `table` and `variant_table` of a device, `follow_packages`, which asks the service of a
+module each time a package is loaded), `VariantTable` (`get`, `fill_list`) and
 `ListFill`, `LoadGate`
 (`pending`, `failed`), `RecipeDecl`, `ShaderError`, the handles and words of the recipes
 (`RecipeId`, `PackageId`, `OwnerKey`, `AxisValues`, `AxisKind`, `Need`, `PipelineQuality`,

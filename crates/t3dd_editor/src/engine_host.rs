@@ -122,6 +122,22 @@ static PRESENT: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_present::MODULE,
 );
+static SHADER: PresentModule = PresentModule::new(
+    t3dd_shader::MODULE_NAME,
+    &[t3dd_gpu::MODULE_NAME.0],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &t3dd_shader::MODULE,
+);
+static SCREEN_PASS: PresentModule = PresentModule::new(
+    t3dd_screen_pass::MODULE_NAME,
+    &[
+        t3dd_present::MODULE_NAME.0,
+        t3dd_render_graph::MODULE_NAME.0,
+        t3dd_shader::MODULE_NAME.0,
+    ],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &t3dd_screen_pass::MODULE,
+);
 static LINK: PresentModule = PresentModule {
     switch_needs_admin: true,
     initial_state: InitialState {
@@ -141,17 +157,25 @@ static LINK: PresentModule = PresentModule {
 /// channels of their journal, their codes. The editor opens the entry point of `link` itself
 /// ([`crate::link`]), on the values of its set and its switch as the host resolved them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
-pub(crate) static MODULES: [&PresentModule; 6] =
-    [&GPU, &INPUT, &WINDOW, &RENDER_GRAPH, &PRESENT, &LINK];
+pub(crate) static MODULES: [&PresentModule; 8] = [
+    &GPU,
+    &INPUT,
+    &WINDOW,
+    &RENDER_GRAPH,
+    &PRESENT,
+    &SHADER,
+    &SCREEN_PASS,
+    &LINK,
+];
 
 /// The directory of the modules of the engine the editor knows: none beyond those it links.
 static DIRECTORY: [KnownModule; 0] = [];
 
 /// The sets of settings of the crates the facade does not link, passed by the editor
 /// (`HostLaunch::sets`): its own and the controls' (which it follows), the scene's (its documents,
-/// its loading, its edits), the server of MCP's, the shaders' and those of their build, which the
-/// tool `t3dd` runs (carried for their declarations alone: the editor does not run them yet); never
-/// those of the tool `t3dd_project`, which no host links
+/// its loading, its edits), the server of MCP's and those of the build of the shaders, which the tool
+/// `t3dd` runs (carried for their declarations alone: the editor does not run them yet); never those
+/// of the tool `t3dd_project`, which no host links
 /// (`engine_settings::LEFT_OUT`). Made once per process: the facade takes a list that lives as
 /// long as it.
 pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
@@ -178,7 +202,6 @@ pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
             )
             .chain([t3dd_scene::settings::SceneEditSettings::DECL])
             .chain([t3dd_mcp::McpSettings::DECL])
-            .chain(t3dd_shader::settings::SETTING_SETS.iter().copied())
             .chain(t3dd_shader_build::settings::SETTING_SETS.iter().copied())
             .collect()
     })

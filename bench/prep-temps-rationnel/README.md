@@ -10,7 +10,7 @@ design de P1 n'étant validé, ces formules vivent dans le banc, comme prototype
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; la règle de `core.md` §12 (« coût du temps rationnel ») et le test `rational_rate_never_drifts` de `frame.md`, que le banc précède ; il informe `core-L1` (`Rate`, `RationalTime`, `Timecode`) |
+| **Critères couverts** | aucun critère chiffré ; la règle de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/017-core-plan-de-tests-et-de-mesures.md` §12 (« coût du temps rationnel ») et le test `rational_rate_never_drifts` de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`, que le banc précède ; il informe `core-L1` (`Rate`, `RationalTime`, `Timecode`) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-temps-rationnel.json` avec les trois parties et la couverture par défaut ; une partie seule, ou une couverture réduite, prend un autre nom (`prep-temps-rationnel-t1.json`, `…-t2t3.json`, `…-t1families.json` ; voir « Réglages ») ; sorties brutes : le seul journal du build (`build.log`) dans `bench/resultats/brut/prep-temps-rationnel/<date>/`, ignoré par git, le programme mesuré rendant son résultat sur sa sortie standard |
@@ -149,7 +149,7 @@ début de chaque minute qui n'est pas un multiple de dix (la règle publique, SM
 le design reprend). `reference_timecode_of_frame` et `reference_frame_of_timecode`
 (`timed/src/timecode.rs`) l'écrivent sous sa forme la plus courte. Au-delà de 24 h, le code rend
 à part le nombre de jours, jamais un code qui reboucle. Un code a les tailles du design
-(`core.md` §3.13) : heures, minutes et secondes sur 8 bits, images sur 16, jours sur 32, soit
+(`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/010-core-le-temps-du-film-et-de-la-video-l.md` §3.13) : heures, minutes et secondes sur 8 bits, images sur 16, jours sur 32, soit
 12 octets ; un format qui compte plus de 65 536 images par seconde (les numéros 0 à 65 535) est
 refusé.
 
@@ -188,7 +188,7 @@ Treize valeurs, vérifiées dans les deux sens sur les formats qui tournent
 | idem | 17 982 | `00:10:00;00` (minute multiple de dix : rien de sauté) |
 | idem | 107 892 | `01:00:00;00` |
 | idem | 2 589 407 | `23:59:59;29` |
-| idem | 2 589 408 | un jour, puis `00:00:00;00` : la règle publique et le choix du design de compter les jours à part (`core.md` §3.13) ; le code de SMPTE, lui, revient à `00:00:00;00` |
+| idem | 2 589 408 | un jour, puis `00:00:00;00` : la règle publique et le choix du design de compter les jours à part (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/010-core-le-temps-du-film-et-de-la-video-l.md` §3.13) ; le code de SMPTE, lui, revient à `00:00:00;00` |
 | `60000/1001`, images sautées | 3 599 | `00:00:59;59` |
 | idem | 3 600 | `00:01:00;04` |
 | idem | 215 784 | `01:00:00;00` |
@@ -243,7 +243,7 @@ valeurs se déduisent de la règle et de ces comptes ; la relecture les recoupe.
 
 ## Règle de décision, recopiée de la demande
 
-Écrite avant la mesure (`core.md` §12) ; lue par `src/rules.rs`, écrite dans `result.rules` :
+Écrite avant la mesure (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/017-core-plan-de-tests-et-de-mesures.md` §12) ; lue par `src/rules.rs`, écrite dans `result.rules` :
 
 1. La cadence rationnelle **reste** : c'est décidé (DEC-181), le banc ne la remet pas en cause.
 2. Coût : à chaque cadence entière, `reference_rational` (avec `den = 1`) face à
@@ -320,7 +320,7 @@ Restent des constantes, qui ne sont pas des réglages : les comptes de la règle
 (10⁹, une conversion d'unité, écrite une fois dans `bench/shared/`) ;
 `LARGEST_NOMINAL` (65 536 images par seconde : le champ des images d'un code a 16 bits et tient
 les numéros 0 à 65 535) et `LARGEST_DAYS` (2³² − 1 jours : les jours que rend la conversion sont
-un entier de 32 bits) : deux tailles de l'esquisse de l'interface de `t3dd_base` dans `core.md`
+un entier de 32 bits) : deux tailles de l'esquisse de l'interface de `t3dd_base` dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`
 (`Timecode`, ses images en `u16`, et les jours en `u32` que rend `Timecode::from_index`), pas des
 choix du banc ; les fractions des cadences
 décimales que donne le refus d'un nombre décimal (`DECIMAL_HINTS` : les cadences de la

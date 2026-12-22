@@ -1,7 +1,7 @@
 # 335 — `present-passe-finale`
 
 - **Famille** : P3
-- **État** : PAS FAIT
+- **État** : FAIT, fusionné le 2026-12-22
 - **Ce que c'est** : la passe finale jouée dans l'image et copiée, en SDR
 
 ## La ligne du plan, telle qu'écrite
@@ -54,4 +54,10 @@ En bref :
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Lot `present-passe-finale`, fusionné le 2026-12-22.
+
+- **Fait** : la crate `t3dd_screen_pass` et sa passe finale en SDR, avec le réglage `present.final.tone_curve`. La copie se tait quand la passe est là. Un échantillonneur refusé se dit dans `screen_pass.status` et part une fois en événement.
+- **Relecture complète et conformité** : faites par un relecteur neuf ; ses corrections sont dans le lot. Les derniers textes et trois essais du calcul de référence n'ont pas eu de second relecteur.
+- **Essais** : sous Linux, 1817 essais sur 1836 passent ; les 19 échecs sont ceux de l'issue #119. Sous macOS, une tête précédente n'avait que les échecs de l'issue #120, corrigés depuis.
+- **Reste, après les échantillonneurs sous Metal** : la source étirée sur la carte (issue #130) et les lignes de PF.23 qui disent l'échantillonneur absent. La passe n'a pas encore dessiné dans une fenêtre sous Metal.
+- **Reste aussi** : `development_only` sur `screen_pass.final_rgba16f`, pour créer deux pipelines au lieu de six dans un jeu livré (issue #129).

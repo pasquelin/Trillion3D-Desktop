@@ -441,19 +441,34 @@ pub(crate) fn wake_waited(shared: &Shared, start: usize) -> bool {
     }
     match sleepers.take_one(start) {
         Some(sleeper) => {
-            unpark_participant(shared, sleeper);
+            wake_this_waited(shared, sleeper);
             true
         }
         None => false,
     }
 }
 
-/// Wakes every waited worker asleep: a class changed, which each poses again at its wake.
+/// Unparks the waited worker `sleeper`, its bit just taken.
+fn wake_this_waited(shared: &Shared, sleeper: usize) {
+    unpark_participant(shared, sleeper);
+    #[cfg(test)]
+    shared.waited_test.wait_asleep_again(shared);
+}
+
+/// Wakes every waited worker asleep, each once: a class changed, which each poses again at its
+/// wake. One already asleep again, its class posed, is left there: a walk that took bits until none
+/// is left would wake it anew as long as it falls asleep faster than this thread looks.
 pub(crate) fn wake_every_waited(shared: &Shared) {
     // The class written, then the mask read: a waited worker that falls asleep meanwhile reads
     // the epoch of the class after its own barrier (`participant::take`, the sleep (S)).
     fence(Ordering::SeqCst);
-    while wake_waited(shared, 0) {}
+    let sleepers = &shared.sleep.waited_sleepers;
+    sleepers.each_from(0, usize::MAX, Within::All, |sleeper| {
+        if sleepers.remove(sleeper, Ordering::SeqCst) {
+            wake_this_waited(shared, sleeper);
+        }
+        true
+    });
 }
 
 /// Wakes every sleeper of both families (a stop, a measure of every core).

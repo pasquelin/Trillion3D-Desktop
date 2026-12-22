@@ -7,6 +7,10 @@
 //! once per image from their cells: a texture changed compiles nothing. Another module adds its
 //! own passes to the window by a contribution of its own (`OutputRecord::graph`).
 //!
+//! **One writer per image.** A form that carries the import `DRAWN_OUTPUT` is filled by the pass
+//! of another module: the head of each image says so, the copy is then not due, and the notice
+//! reads the content of that import. A form without it copies again, nothing asked.
+//!
 //! **The follow-up**, at the point of service of the module, off the image: the first graph goes
 //! with the stage; each one after it replaces the one in place between two images, one at a time,
 //! the newest form waiting in the graph of rendering. A form whose images are lost gives way to
@@ -34,6 +38,7 @@ use t3dd_tasks::{
 };
 
 use crate::counters::{LostReason, OutputCounters};
+use crate::final_pass::DRAWN_OUTPUT;
 use crate::module::PRESENT_CHANNEL;
 use crate::stage::{ImageSubmitted, OutputShared};
 
@@ -50,7 +55,7 @@ const OUTPUT_PREFIX: &str = "present_window_";
 /// contributions of the other modules take other numbers.
 const OUTPUT_CONTRIBUTION: ContributionId = ContributionId(0);
 /// Fixed (format): the rank of that contribution, before every other: the image shown is copied
-/// first, what a module draws over the output comes after.
+/// first; a module that draws the output itself takes the place of that copy.
 const OUTPUT_RANK: u16 = 0;
 
 /// Fixed (format): the name of the pass that copies the image shown into the output, as
@@ -100,6 +105,7 @@ impl OutputHooks for PresentHooks {
             ROOT_NODE,
             Box::new(RootTask {
                 shared: Arc::clone(&self.shared),
+                drawn: image.content_slot(DRAWN_OUTPUT).is_some(),
                 form: image.number(),
                 panic_said: AtomicBool::new(false),
                 consumer_said: AtomicBool::new(false),
@@ -119,7 +125,9 @@ impl OutputHooks for PresentHooks {
             NOTICE_NODE,
             Box::new(NoticeTask {
                 shared: Arc::clone(&self.shared),
-                slot: image.content_slot(OUTPUT_IMPORT),
+                slot: image
+                    .content_slot(DRAWN_OUTPUT)
+                    .or_else(|| image.content_slot(OUTPUT_IMPORT)),
                 image: Arc::clone(image),
                 panic_said: AtomicBool::new(false),
             }),
@@ -194,6 +202,8 @@ fn node_caught<T>(
 /// presented late (`ImageInput::late_mut`) are written between the note and the place.
 struct RootTask {
     shared: Arc<OutputShared>,
+    /// Whether a pass of another module fills the output in this form.
+    drawn: bool,
     /// The number of its form.
     form: u64,
     /// Whether its panic was said (`node_caught`).
@@ -216,6 +226,7 @@ impl RootTask {
         let instant = node_caught(shared, &self.panic_said, self.form, ROOT_NODE, || {
             input.apply_settings();
             shared.image.store(input.image.0, Ordering::Relaxed);
+            shared.note_drawn(self.drawn);
             input.place_image()
         })?;
         caught(
@@ -284,12 +295,14 @@ impl NoticeTask {
         }
         #[cfg(test)]
         shared.notice_panic_for_tests();
+        let shown = self
+            .slot
+            .filter(|slot| self.image.holds_content(*slot))
+            .and_then(|slot| self.image.texture_read(slot));
+        shared.note_content(shown.is_some());
         let notice = ImageSubmitted {
             image: FrameIndex(shared.image.load(Ordering::Relaxed)),
-            shown: self
-                .slot
-                .filter(|slot| self.image.holds_content(*slot))
-                .and_then(|slot| self.image.texture_read(slot)),
+            shown,
         };
         if shared.push_notice(notice) {
             shared.wake();
@@ -340,8 +353,12 @@ impl PassRecord for ShownCopy {
     }
 
     /// Due when both textures are there, of one format: the rule of a copy. An image shown of
-    /// another format is counted, and nothing is presented for it.
+    /// another format is counted, and nothing is presented for it. Never due in a form another
+    /// module fills: one writer per image.
     fn due(&self, _image: &ImageFacts, current: &CurrentTextures<'_>) -> bool {
+        if self.shared.drawn_by_a_pass() {
+            return false;
+        }
         let (Some(shown), Some(output)) = (
             current.get(self.shown.import),
             current.get(self.output.import),
