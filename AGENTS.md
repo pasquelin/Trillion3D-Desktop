@@ -34,7 +34,7 @@ Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.
 - Il contient seulement des fichiers `NNN-<nom>.md` (spec, design, études) et `rapport.md` quand la spec est faite. Seul sous-dossier permis : `amendements/`, pour les anciens amendements d'un design, s'il en a (DEC-365).
 - Aucune note, aucun fichier à côté. Écris une précision dans le texte de la spec ou du design, sur la branche du lot ; la conformité la relit. Signale un écart au mainteneur : ne l'écris pas.
 - L'ordre vient seulement de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : un tableau, une ligne par dossier de spec à faire. Prends la première ligne. Supprime-la dans le commit de fusion. Une spec neuve a son dossier et sa ligne avant son départ. N'écris ni bug, ni état, ni explication dans ce tableau.
-- Bug vu : crée tout de suite une issue GitHub qui nomme sa spec. Trois agents traitent les issues `bug`, trois autres avancent les lignes du tableau (mainteneur, 2026-12-21). Ferme l'issue quand sa correction est fusionnée.
+- Bug vu : crée tout de suite une issue GitHub qui nomme sa spec. Trois agents traitent les issues `bug`, neuf autres avancent les lignes du tableau (mainteneur, 2026-12-22). Ferme l'issue quand sa correction est fusionnée.
 - Le mainteneur tranche : écris son choix tout de suite dans la spec du sujet, nulle part ailleurs. Une règle de travail va dans ce fichier. N'ajoute ni décision numérotée ni fichier de suivi. Une étude reste jusqu'à la documentation technique validée de son sujet (DEC-309).
 - Noms : en français, compréhensibles sans ouvrir le fichier ; numéros à 3 chiffres ; un lot commence par le nom court de sa spec.
 
@@ -90,7 +90,7 @@ Moteur, éditeur, outils et jeux : Rust. Aucun script visuel ni C++. Exception :
 ## Commandes
 
 ```
-tools/check.sh                       # le contrôle complet (avant le push de develop, et avant main)
+tools/check.sh                       # le contrôle complet (GitHub le lance à chaque push de develop ou de main)
 tools/check.sh --lot                 # le contrôle d'un lot : essais des crates touchées ; dépendantes compilées
 tools/check.sh --lot --base <commit> # le même, depuis ce commit
 tools/check.sh --help                # les étapes
@@ -99,19 +99,22 @@ tools/check.sh --cargo-deny-install  # installe cargo-deny
 tools/check.sh --cargo-nextest-install  # installe cargo-nextest
 ```
 
-`tools/check.sh --lot` doit passer avant de rendre un lot. Chaque contrôle finit par la durée de chaque étape. La CI appelle les mêmes étapes à chaque porte (DEC-089).
+`tools/check.sh --lot` doit passer avant de rendre un lot. Chaque contrôle finit par la durée de chaque étape. La CI appelle toutes les étapes à chaque push de `develop` ou de `main`.
 
-**Contrôle à trois niveaux (mainteneur, 2026-12-21).** Ne refais jamais le même travail deux fois : c'est une priorité.
+**Contrôle à trois niveaux (mainteneur, 2026-12-21 et 2026-12-22).** Ne refais jamais le même travail deux fois : c'est une priorité.
 
 | Quand | Quoi | Qui |
 |-------|------|-----|
 | pendant le travail | les essais de la crate touchée, avec et sans ses options | l'auteur |
 | lot fini et relu | `tools/check.sh --lot` : essais des crates touchées ; leurs dépendantes seulement compilées | le relecteur |
-| avant le push de `develop` | le contrôle complet, une fois pour tous les lots prêts, réunis sur une branche | l'agent qui conduit |
+| avant le push de `develop` | les lots prêts, réunis sur une branche, compilent ensemble | l'agent qui conduit |
+| après chaque push de `develop` | le contrôle complet, sur les machines de GitHub | la CI |
 
-- Le contrôle complet tourne seul : aucun agent ne compile pendant ce temps. Il passe aussi avant `main`.
-- `--lot` dit « full check needed before develop » si le lot touche un fichier commun (`Cargo.toml`, `Cargo.lock`, `tools/`…).
-- Un échec : corrige le lot en cause ou retire-le de la branche, puis relance seulement ce que la correction touche. Rien de rouge n'entre dans `develop`.
+- La livraison n'attend pas le contrôle complet. Chaque échec de la CI reçoit une issue `bug`.
+- Les essais sur la vraie carte graphique et les bancs restent sur la machine de travail.
+- La CI est verte avant une fusion dans `main`.
+- `--lot` dit « full check needed before develop » si le lot touche un fichier commun (`Cargo.toml`, `Cargo.lock`, `tools/`…) : la CI fait ce contrôle après le push.
+- Un lot qui ne compile pas avec les autres, ou dont les essais échouent, n'entre pas dans `develop` : corrige-le ou retire-le de la branche, puis relance seulement ce que la correction touche.
 - Outils retenus, chacun gardé seulement si sa mesure montre un gain : `cargo-nextest`, moins d'informations de débogage dans les essais, étapes regroupées par profil pour compiler une fois, cache `sccache` entre arbres.
 
 ## Livraison
