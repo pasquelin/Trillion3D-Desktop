@@ -251,12 +251,12 @@ lets its registry go.
 ## Its stop
 
 When the input ends, the server answers the calls on their way and its threads are asked to
-stop; then the player's files that wait are written. The stop waits for them no longer than
+stop; then the player's files that wait are written, and the jobs that go on are ended. The stop waits for them no longer than
 `engine.stop.user_files_budget_ms`: past it — a frozen network folder, a disk that no longer
 answers — each file not written is named in the journal, its former file stays whole, and the
 stop goes on. The scheduler stops. The stacks of panics that still wait are then written to
 the journal: a thread stuck in the middle of a panic holds them no longer than what the
-player's files left of `engine.stop.user_files_budget_ms`, the limit of the two waits together,
+player's files and the jobs left of `engine.stop.user_files_budget_ms`, the limit of these waits together,
 and the journal says how many were not written. The registry of the commands ends (its folder
 of checkpoints, locked while the program runs, is let go: nothing is left behind), and the
 file of the journal the host opened is closed.
@@ -267,6 +267,11 @@ asked before it are served first; it goes ahead of them only when they stay stuc
 moving on, for `command.stop_wait_max_ms` (one second by default; 0 lets it pass at once). The host
 sleeps meanwhile: it wakes when an answer is read, or when that time is up, never to look in a
 loop. The frame loop page, [frame.md](../frame/frame.md), says more.
+
+The stop tells the end of every job, once, by `job.finished`. A job already done is told
+finished. A job still going on is cancelled: the stop waits for it within what the files of the
+player left of `engine.stop.user_files_budget_ms`, and past that time it is told cancelled all
+the same. The checkpoints of a cancelled job stay, to resume it.
 
 What ended the host decides its exit code: stopped by `engine.stop`, it ends in success,
 whatever its server says as it stops; stopped on a panic, in failure; ended by its input, in

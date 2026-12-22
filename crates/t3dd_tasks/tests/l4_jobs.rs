@@ -244,6 +244,32 @@ fn registry_gone_drops_its_jobs() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// The job of a command still queued when the scheduler stops goes back to its registry, which
+/// tells its end: its caller is answered that the scheduler stops. Fault posed: the job left in its
+/// place → the answer never comes.
+#[test]
+fn a_command_job_left_by_the_stop_goes_back_to_its_registry() {
+    within(|| {
+        // No worker of service: the job stays queued.
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 0), &one_level(4))?;
+        let registry = registry(&scheduler)?;
+        let mut source = local_person(false);
+        assert!(start(&registry, &mut source, IndexCommand::NAME));
+        assert_eq!(scheduler.status().jobs.in_use, 1);
+        let _report = scheduler.stop_here();
+        assert_eq!(registry.end_jobs_left(), 1);
+        let answer = registry
+            .take_outbound()
+            .ok_or("the end of the job is answered")?;
+        assert_eq!(
+            answer.error_code().map(|code| code.as_str()),
+            Some("task.stopping")
+        );
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// A job in steps of the tests: `steps` steps, each noting its family and counting in
 /// `ran`.
 struct Steps {

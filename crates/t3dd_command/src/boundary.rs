@@ -1993,7 +1993,7 @@ impl Registry {
     }
 
     /// Answers `envelope` with `gone`: the track it was sent to is no more.
-    fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
+    pub(crate) fn answer_gone(&self, mut envelope: Box<Envelope>, gone: &CommandError) {
         self.fail_and_finish(&mut envelope, gone.clone());
         self.send_out(envelope);
     }

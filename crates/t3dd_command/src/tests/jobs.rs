@@ -4720,3 +4720,73 @@ fn life_resume_from_elsewhere_of_a_track_job_is_applied_by_its_track() -> Outcom
     );
     Ok(())
 }
+
+/// What hears `job.finished` on `registry`, and the states it told so far.
+fn ends_heard(registry: &Registry) -> Outcome<crate::test_support::Heard> {
+    Ok(crate::test_support::Heard::of(registry, &["job.finished"])?)
+}
+
+/// The states `job.finished` told so far, in their order.
+fn told(heard: &mut crate::test_support::Heard, registry: &Registry) -> Vec<u64> {
+    /// Fixed (test): more ends than the tests start jobs.
+    const ENDS_READ: usize = 16;
+    let told = heard.all(registry, ENDS_READ);
+    told.iter().map(|(_, payload)| payload[1]).collect()
+}
+
+/// The stop cancels a job kept aside by its pause and one its runner holds, says how many are
+/// left until none is, and wakes the host at each end. Faults posed: a job paused not counted →
+/// none left at the first look; no wake at the end of a job → the host sleeps to its due.
+#[test]
+fn the_stop_cancels_the_jobs_left_and_is_woken_by_their_ends() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let wakes = count_service_wakes(&registry);
+    let mut heard = ends_heard(&registry)?;
+    let paused = start(&registry)?;
+    runner.run_once(&registry);
+    registry.pause_job(paused)?;
+    runner.run_once(&registry);
+    let _running = start(&registry)?;
+    assert_eq!(registry.cancel_jobs_for_the_stop(), 2);
+    // The mark of the wake taken down, as a pass of the host does before it sleeps.
+    registry
+        .global_wake_asked
+        .store(false, core::sync::atomic::Ordering::SeqCst);
+    let before = wakes.load(core::sync::atomic::Ordering::SeqCst);
+    while runner.run_once(&registry) > 0 {}
+    assert!(
+        wakes.load(core::sync::atomic::Ordering::SeqCst) > before,
+        "the end of a job wakes the host that waits for it"
+    );
+    assert_eq!(registry.cancel_jobs_for_the_stop(), 0);
+    assert_eq!(registry.end_jobs_left(), 0);
+    assert_eq!(
+        told(&mut heard, &registry),
+        [u64::from(JobState::Cancelled.byte()); 2]
+    );
+    Ok(())
+}
+
+/// What the runner never runs again is told cancelled by the stop: the job kept aside, the job a
+/// stopped runner gives back, the job a step still holds; a step that ends after says nothing
+/// more. Fault posed: the end told without its claim → the job of the late step is told twice.
+#[test]
+fn the_jobs_a_stopped_runner_left_are_told_cancelled_once() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut heard = ends_heard(&registry)?;
+    let paused = start(&registry)?;
+    runner.run_once(&registry);
+    registry.pause_job(paused)?;
+    runner.run_once(&registry);
+    // Held by the runner, as by a step that outlives the scheduler.
+    let _held = start(&registry)?;
+    assert_eq!(registry.end_jobs_left(), 2);
+    let cancelled = [u64::from(JobState::Cancelled.byte()); 2];
+    assert_eq!(told(&mut heard, &registry), cancelled);
+    while runner.run_once(&registry) > 0 {}
+    assert_eq!(told(&mut heard, &registry), cancelled);
+    assert_eq!(registry.end_jobs_left(), 0);
+    Ok(())
+}

@@ -308,6 +308,41 @@ impl ExclusiveTask for SettingsPublication {
     }
 }
 
+/// The pass of node S2 without a lot, at the stop of the host, on the load `load` and the lot
+/// `lot` of the main track, both at home: the global commands and the ends of jobs that wait are
+/// applied, none begun past `until`; the version of the settings it closes goes back at once, no
+/// track playing a step any more.
+pub(crate) fn global_pass_at_the_stop(
+    load: &mut MainServiceLoad,
+    lot: &mut TrackLot,
+    commands: &Registry,
+    tick: TickIndex,
+    until: Nanos,
+) {
+    let (Some(service), Some(global)) = (load.settings.as_deref_mut(), load.global.as_mut()) else {
+        return;
+    };
+    let mut lent = ServiceLent {
+        service,
+        world: &mut lot.world,
+    };
+    let _applied = t3dd_command::apply_global_writes(
+        commands,
+        global.input(
+            &mut lent,
+            &mut *lot.boundary.steps,
+            tick,
+            load.global_record.as_mut(),
+            Some(until),
+        ),
+    );
+    let version = service.close_pass(commands);
+    say_notes(service);
+    if let Some(version) = version {
+        service.give_back_version(version);
+    }
+}
+
 /// The notes of the series `service` closed in this lot in the journal, one line each: what a
 /// refusal said that no answer took.
 fn say_notes(service: &SettingsService) {

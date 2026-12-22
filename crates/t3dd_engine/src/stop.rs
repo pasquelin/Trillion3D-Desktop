@@ -1,9 +1,10 @@
 //! The stop of a host, cut in two parts that both kinds of host call (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-core-demarrage-allumage-entretien-arr.md`
 //! §3.7, amendment 28 point 4): the files of the player that wait written while what runs the
 //! lots — the loop without a track, or the conductor — serves them until their end or until
-//! `engine.stop.user_files_budget_ms`; then the common end: the settings service let go,
-//! `Scheduler::stop_here`, the last stacks of panics written, the registry of commands let go on
-//! the thread of the facade, and the file of the journal the host opened closed after its last
+//! `engine.stop.user_files_budget_ms`; the jobs of the commands ended, by lots too, within the same
+//! due (`end_the_jobs`); then the common end: the settings service let go,
+//! `Scheduler::stop_here`, the last stacks of panics written, the jobs left told cancelled, the
+//! registry of commands let go on the thread of the facade, and the file of the journal the host opened closed after its last
 //! records. A host without a track
 //! first asks the threads of its server to stop; a host with a conductor closes its conductor
 //! and stops its modules between the two parts. The common end looks a last time at the panics
@@ -122,11 +123,26 @@ pub(crate) fn write_pending_user_files(
     report.user_files_failed = left.len();
 }
 
+/// Ends the jobs of the commands while the loop still gives lots, once the files of the player
+/// are written: each job that goes on is cancelled, the ends deposited are applied, until none is
+/// left or `deadline` has passed, the one due of the waits of the stop. No job goes on: one walk of
+/// their places, no lot. What is left past `deadline` is told cancelled by the common end.
+fn end_the_jobs(service_loop: &mut ServiceOnlyLoop, deadline: Nanos) {
+    if service_loop.commands.cancel_jobs_for_the_stop() == 0 {
+        return;
+    }
+    service_loop.stop_due = Some(deadline);
+    service_loop.run_at_the_stop(&|lot| {
+        lot.commands.cancel_jobs_for_the_stop() == 0 || lot.stop_due_past()
+    });
+}
+
 /// The end common to both stops, what holds the settings service let go before it (it holds the
 /// registry of settings, nothing of the scheduler); in this order: `Scheduler::stop_here`, from
 /// this thread whatever other handles of it live; the stacks of panics no service point wrote
-/// (`write_last_stacks`, `stacks_limit` what is left then of the limit of the stop); the last look at the panics of
-/// the workers (`panics`, the watch of the host) and the stop on a panic taken; what that look told sorted,
+/// (`write_last_stacks`, `stacks_limit` what is left then of the limit of the stop); the jobs of the
+/// commands still not over told cancelled, each once (`Registry::end_jobs_left`); the last look at the panics of
+/// the workers (`panics`, the watch of the host) and the stop on a panic taken; what these two told sorted,
 /// when the host holds its sorter (`sorter`: the last emitter of the host, after its last lot,
 /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 65); the registry of commands, or
 /// this hold of it, let go here, on the thread of the facade; then, when the host opened the file
@@ -145,6 +161,16 @@ pub(crate) fn finish(
     // this thread may wait, then this handle is let go.
     report.workers_left = scheduler.stop_here().workers_left;
     write_last_stacks(&scheduler, stacks_limit());
+    // No step runs any more: the jobs left, those the scheduler gave back included.
+    let cancelled = commands.end_jobs_left();
+    if cancelled > 0 {
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the stop cancelled {} jobs that had not ended in time",
+            cancelled
+        );
+    }
     // A panic of a worker since the last look of the host — during the stop of the threads of
     // the server, of the modules, of the conductor, or while the scheduler waited for its
     // workers —, under `task.panic.on_system = stop`, asks the stop on it now, the workers gone.
@@ -208,7 +234,8 @@ fn stop_on_panic_taken(commands: &Registry) -> bool {
 
 /// Stops a host without a track: what `serve_without_track` does once its server ended. In
 /// this order: the threads of the server asked to stop, then the files of the player that wait
-/// written, then the common end (`finish`), with its last look at the panics of the workers; a
+/// written, then the jobs of the commands ended (`end_the_jobs`), then the common end (`finish`),
+/// with its last look at the panics of the workers; a
 /// thread of the server is counted as left only when it still runs once all this is done.
 /// Gives the report and the cause the host stopped by: the one its loop took, or a stop on a
 /// panic read during this stop (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` amendment 55 point 3), which wins.
@@ -232,6 +259,7 @@ pub fn stop(
     let budget = user_files_budget(service_loop.lent.service.registry());
     let deadline = clock.now().saturating_add(budget);
     write_pending_user_files(&mut service_loop, deadline, &mut report);
+    end_the_jobs(&mut service_loop, deadline);
     let ServiceOnlyLoop {
         commands,
         scheduler,
@@ -287,14 +315,16 @@ mod tests {
 
     use t3dd_base::NanoDuration;
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
-    use t3dd_command::Registry;
     use t3dd_command::test_support::Heard;
+    use t3dd_command::{JobState, Registry};
 
     use super::{StopReport, write_pending_user_files};
     use crate::engine_commands::{
         PANICS_READ_AT_MOST, a_worker_panics, a_worker_panics_in, wait_until,
     };
-    use crate::service_only::test_host::{TestHost, host};
+    use crate::service_only::test_host::{
+        TRIAL_PROGRAM, TestHost, end_told, host, host_of, trial_job,
+    };
 
     /// Fixed (test): the budget of the writes of the stop, in milliseconds, twice
     /// `TEST_WAIT_LIMIT`: the stop never gives up a write the test holds less than it.
@@ -364,6 +394,62 @@ mod tests {
             heard.all(&commands, PANICS_READ_AT_MOST).len(),
             1,
             "engine.stopped_on_panic told once"
+        );
+    }
+
+    /// The stop of a host without a track whose loop left: the end of a job deposited after the
+    /// last lot is applied by a lot of the stop, told finished and once; a job that waits for
+    /// something that never comes is told cancelled, once. Faults posed: no lot for the jobs and
+    /// no last telling → neither end is told; the last telling alone → the job that had finished is
+    /// told cancelled.
+    #[test]
+    fn the_stop_tells_the_end_of_each_job_once() {
+        let mut test = host_of(TRIAL_PROGRAM, &[]);
+        test.host.service_loop().lot();
+        let commands = Arc::clone(test.host.commands());
+        let mut heard = Heard::sorted_by_the_host(&commands, &["job.finished"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let waiting = trial_job(&commands, "session.trial.wait", JobState::Running);
+        let ended = trial_job(&commands, "session.trial.run", JobState::Finishing);
+        let threads = Arc::clone(&test.host.threads);
+        let (report, _cause) = super::stop(test.host.service_loop, &threads);
+        let told = |job, heard: &mut Heard| end_told(heard, &commands, job);
+        assert_eq!(
+            told(ended, &mut heard),
+            (1, Some(JobState::Finished)),
+            "{report:?}"
+        );
+        assert_eq!(
+            told(waiting, &mut heard),
+            (1, Some(JobState::Cancelled)),
+            "{report:?}"
+        );
+    }
+
+    /// With no time at all for the waits of the stop (`engine.stop.user_files_budget_ms = 0`), a
+    /// job still going on is told cancelled all the same, once. Fault posed: no last telling →
+    /// its end is never told.
+    #[test]
+    fn a_job_left_at_the_due_of_the_stop_is_told_cancelled() {
+        let mut test = host_of(
+            TRIAL_PROGRAM,
+            &[
+                "--set=engine.stop.user_files_budget_ms=0",
+                "--set=task.service_workers=0",
+            ],
+        );
+        test.host.service_loop().lot();
+        let commands = Arc::clone(test.host.commands());
+        let mut heard = Heard::sorted_by_the_host(&commands, &["job.finished"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        // Without a worker of service, and no lot run: its first step waits.
+        let job = trial_job(&commands, "session.trial.wait", JobState::Running);
+        let threads = Arc::clone(&test.host.threads);
+        let (report, _cause) = super::stop(test.host.service_loop, &threads);
+        assert_eq!(
+            end_told(&mut heard, &commands, job),
+            (1, Some(JobState::Cancelled)),
+            "{report:?}"
         );
     }
 

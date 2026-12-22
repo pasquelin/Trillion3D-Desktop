@@ -1230,13 +1230,20 @@ fn claim<'a>(
 /// left. A job holds what may hold the scheduler — the registry of the commands, whose runner
 /// holds the shared state —, so it never falls with the table: it falls here, and what it
 /// guards gives its outcome as it drops. A step that still runs keeps its job, which it puts
-/// back; a token posted for a job taken out finds its place empty and ends it. At the stop
-/// only: one walk of the places of the jobs in steps.
+/// back; a token posted for a job taken out finds its place empty and ends it. The job of a
+/// command goes back to its registry, as one the runner refused because it stops: the host has
+/// its end told there (`Registry::end_jobs_left`); its registry gone, it falls. At the stop only:
+/// one walk of the places.
 pub(crate) fn drop_left(shared: &Shared) {
-    let table = &shared.jobs;
-    let commands = usize::try_from(table.command_places).unwrap_or(usize::MAX);
-    for held in table.places.iter().skip(commands) {
-        drop(held.work.pop());
+    for held in &shared.jobs.places {
+        match held.work.pop() {
+            Some(Work::Command { task, registry }) => {
+                if let Some(registry) = registry.upgrade() {
+                    registry.keep_job_of_a_stopped_runner(task, refusal(&TaskError::Stopping));
+                }
+            }
+            left => drop(left),
+        }
     }
 }
 

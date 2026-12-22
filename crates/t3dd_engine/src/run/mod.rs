@@ -531,6 +531,15 @@ impl LocalEngine {
                 );
             }
         }
+        let clock = commands.clock();
+        let began = clock.now();
+        let limit = t3dd_base::NanoDuration(self.stop_limit.load(Ordering::Relaxed));
+        end_the_jobs(
+            &mut conductor,
+            &scheduler,
+            &commands,
+            began.saturating_add(limit),
+        );
         if let (Some(host), Some(lot)) = (services.host_mut(), conductor.track_lot(self.main)) {
             let mut ctx = ServiceContext {
                 track: self.main,
@@ -566,19 +575,46 @@ impl LocalEngine {
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
         // worker read by the last look of the common end, once the scheduler stopped —: told by
         // `engine.stopped_on_panic` already, the exit fails for it too.
-        let limit = t3dd_base::NanoDuration(self.stop_limit.load(Ordering::Relaxed));
+        // One limit for the waits of the stop, all together: what the jobs left of it.
+        let left = move || began.saturating_add(limit).saturating_since(clock.now());
         if finish(
             scheduler,
             commands,
             &panics,
             sorter.as_mut(),
-            || limit,
+            left,
             close_here,
             &mut report,
         ) {
             self.cause = ExitCause::StoppedOnPanic;
         }
         (report, status)
+    }
+}
+
+/// Ends the jobs of the commands at the stop, no step played any more, the modules still there:
+/// the tables of the tracks closed, so that the end of a job of a track is told at once; then each
+/// job that goes on cancelled and the ends deposited applied, until none is left or `until` has
+/// passed. No job goes on: one walk of their places. What is left past `until` is told cancelled by
+/// the common end.
+fn end_the_jobs(
+    conductor: &mut FrameConductor,
+    scheduler: &Scheduler,
+    commands: &Registry,
+    until: t3dd_base::Nanos,
+) {
+    if commands.cancel_jobs_for_the_stop() == 0 {
+        return;
+    }
+    commands.close_every_track();
+    let ended = &mut || commands.cancel_jobs_for_the_stop() == 0;
+    if let Err(refused) = conductor.end_global_work(scheduler, commands, until, ended) {
+        t3dd_journal::journal!(
+            warn,
+            "engine",
+            "the stop did not wait for the jobs of the commands: {}",
+            refused.to_string()
+        );
     }
 }
 
@@ -768,6 +804,36 @@ mod tests {
             runs,
             [(true, ExitCause::StoppedOnPanic), (true, ExitCause::Asked)],
             "each run ends on its own stop"
+        );
+    }
+
+    /// The stop of a host with a conductor tells the end of each job once, no step played any
+    /// more: the end deposited after the last lot, finished; the job that waits, cancelled.
+    /// Faults posed: no pass at the stop and no last telling → neither end is told; the last
+    /// telling alone → the job that had finished is told cancelled.
+    #[test]
+    fn the_stop_tells_the_end_of_each_job_once() {
+        use crate::service_only::test_host::{TRIAL_PROGRAM, end_told, trial_job};
+        use t3dd_command::JobState;
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-jobs-at-the-stop");
+        let mut launch = launch_in(folder.path(), None);
+        launch.program = TRIAL_PROGRAM;
+        let engine = engine_of(&launch);
+        let commands = commands_of(&engine);
+        let mut heard =
+            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.finished"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let waiting = trial_job(&commands, "session.trial.wait", JobState::Running);
+        let ended = trial_job(&commands, "session.trial.run", JobState::Finishing);
+        let _report = engine.stop();
+        assert_eq!(
+            end_told(&mut heard, &commands, ended),
+            (1, Some(JobState::Finished))
+        );
+        assert_eq!(
+            end_told(&mut heard, &commands, waiting),
+            (1, Some(JobState::Cancelled))
         );
     }
 

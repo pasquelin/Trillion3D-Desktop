@@ -93,3 +93,95 @@ fn host_started(program: ProgramCommands, files: MemoryStorage, more: &[&str]) -
         Err(error) => panic!("the host starts: {}", crate::error_text(&error)),
     }
 }
+
+/// The commands of the tests of the stop: two jobs.
+#[t3dd_command::command_set]
+pub(crate) mod trial_commands {
+    use t3dd_command::{
+        CommandError, EditCtx, JobCtx, JobStep, NoArgs, NoResult, ObserveCtx, Plan,
+    };
+
+    /// Wait for something that never comes, until the job is cancelled.
+    #[command(name = "session.trial.wait", effect = observe, phase = background, scope = global,
+              example(args = "{}"))]
+    fn trial_wait(
+        _args: &NoArgs,
+        _out: &mut NoResult,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        ctx.sleep();
+        Ok(JobStep::Continue)
+    }
+
+    /// End at once, the end applied by a lot of service.
+    #[command(name = "session.trial.run", effect = persist, phase = background, scope = global,
+              applied_at_boundary = trial_run_apply, example(args = "{}"))]
+    fn trial_run(
+        _args: &NoArgs,
+        _out: &mut NoResult,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        Ok(JobStep::Done)
+    }
+
+    fn trial_run_apply(
+        _args: &NoArgs,
+        _out: &mut NoResult,
+        _ctx: &mut EditCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        Ok(JobStep::Done)
+    }
+
+    /// What `session.trial.run` would do.
+    #[plan]
+    fn trial_run_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+}
+
+/// A program that adds the commands of the tests of the stop.
+pub(crate) const TRIAL_PROGRAM: ProgramCommands = ProgramCommands {
+    sets: &[&trial_commands::SET],
+    ..ProgramCommands::NONE
+};
+
+/// Starts the job of the command `name` on `commands` and waits, no lot run meanwhile, until it
+/// is in `state`.
+#[track_caller]
+pub(crate) fn trial_job(
+    commands: &t3dd_command::Registry,
+    name: &str,
+    state: t3dd_command::JobState,
+) -> t3dd_command::JobId {
+    let mut source = t3dd_command::test_support::interface_person();
+    let answer = commands
+        .call(&mut source, t3dd_command::CallRequest::json(name, "{}"))
+        .ready();
+    let Some(job) = answer.as_ref().and_then(|envelope| envelope.job) else {
+        panic!("{name} starts a job: {answer:?}");
+    };
+    let reached = t3dd_base::test_support::until_within(
+        t3dd_base::test_support::TEST_WAIT_LIMIT,
+        t3dd_base::test_support::TEST_PAUSE,
+        &mut || commands.job_info(job).map(|info| info.state) == Some(state),
+    );
+    assert!(reached, "{name}: {:?}", commands.job_info(job));
+    job
+}
+
+/// How many times `job.finished` told the end of `job`, and the state it is in.
+pub(crate) fn end_told(
+    heard: &mut t3dd_command::test_support::Heard,
+    commands: &t3dd_command::Registry,
+    job: t3dd_command::JobId,
+) -> (usize, Option<t3dd_command::JobState>) {
+    /// Fixed (test): more ends than the tests start jobs.
+    const ENDS_READ: usize = 16;
+    let word = job.raw().to_word();
+    let told = heard.all(commands, ENDS_READ);
+    let ends = told
+        .iter()
+        .filter(|(_, payload)| payload[0] == word)
+        .count();
+    (ends, commands.job_info(job).map(|info| info.state))
+}
