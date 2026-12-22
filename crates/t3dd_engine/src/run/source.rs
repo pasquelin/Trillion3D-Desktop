@@ -2494,7 +2494,7 @@ mod tests {
         /// the service. Its report.
         fn settings_lot(&mut self, at: u64, write: Option<SettingsEntry>) -> ServeReport {
             let commands = Arc::clone(&self.sink.commands);
-            self.settings.begin_lot(t3dd_base::Nanos(at), &commands);
+            self.settings.begin_lot(Nanos(at), &commands);
             self.settings.apply_waiting();
             if let Some(write) = write {
                 let _written = self.settings.apply(0, write);
@@ -3841,7 +3841,7 @@ mod tests {
         assert!(emit(), "the event is emitted");
         harness.services.sort_events();
         assert_eq!(heard.all(&commands, 1).len(), 1, "the first event sorted");
-        let mut now = t3dd_base::Nanos::default();
+        let mut now = Nanos::default();
         let passes = t3dd_base::test_support::allocations_of!(|| {
             for _ in 0..SORTING_PASSES {
                 let _emitted = emit();
