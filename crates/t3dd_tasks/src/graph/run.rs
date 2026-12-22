@@ -1454,7 +1454,9 @@ impl<'a> Exec<'a> {
     }
 
     /// Learns the cost per row of node `node` from a batch of `blocks` blocks that took
-    /// `took` (§3.20), and counts an overrun of the budget of a batch.
+    /// `took` (§3.20), and counts an overrun of the budget of a batch. A batch shorter than a
+    /// step of the clock may be read as nothing: it is learnt as the least cost there is, never
+    /// left at the zero that says "not learnt", which would be worth a wake.
     fn learn(&self, node: u32, took: NanoDuration, blocks: u32) {
         let Some(state) = self.body.state.get(node as usize) else {
             return;
@@ -1497,6 +1499,7 @@ impl<'a> Exec<'a> {
         } else {
             reading
         };
+        let learnt = learnt.max(f64::MIN_POSITIVE);
         state
             .cost_per_row
             .store(learnt.to_bits(), Ordering::Relaxed);
@@ -2020,6 +2023,41 @@ mod tests {
                 assert!(exec.state.run.closed.load(Ordering::Acquire) > 0);
             },
         );
+    }
+
+    /// A batch the clock read as nothing teaches a cost, next to nothing, and the readings after
+    /// it are averaged with it. Fault seen failing: the zero stored as read, which says "not
+    /// learnt" — a node lighter than a step of the clock was worth a wake.
+    #[test]
+    fn a_batch_read_as_nothing_teaches_a_cost() {
+        const ROW: WorkPlan = WorkPlan {
+            blocks: 1,
+            rows: Some(1),
+        };
+        let light = NodeSpec::new(
+            "light",
+            t3dd_base::test_support::TEST_MODULE,
+            NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
+        );
+        on_a_full_shelf(vec![light], |_, _, _, _, exec| {
+            let Some(state) = exec.body.state.first() else {
+                panic!("no node");
+            };
+            state.set_plan(ROW, 1);
+            assert_eq!(exec.estimate(0, 1, ROW), None, "nothing learnt yet");
+            exec.learn(0, t3dd_base::NanoDuration(0), 1);
+            let nothing = exec.estimate(0, 1, ROW);
+            assert!(
+                nothing.is_some_and(|cost| cost < 1.0),
+                "a reading of nothing left the cost at {nothing:?}"
+            );
+            exec.learn(0, t3dd_base::NanoDuration(100), 1);
+            let averaged = exec.estimate(0, 1, ROW);
+            assert!(
+                averaged.is_some_and(|cost| cost > 1.0 && cost < 100.0),
+                "a reading of 100 ns after one of nothing gave {averaged:?}"
+            );
+        });
     }
 
     /// A run of a graph of `nodes` in flight on a scheduler without threads, its start left in
