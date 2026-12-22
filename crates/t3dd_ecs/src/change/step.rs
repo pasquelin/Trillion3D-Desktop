@@ -648,12 +648,11 @@ impl World {
     /// put its track to sleep. Four reads per system of the graph that asks to be called back
     /// (its due step and three flags), none for the others; nothing allocated. A system switched
     /// off (`GraphSystems::switch_deadline`) or suspended (`suspend_deadlines`) gives nothing. A
-    /// deadline whose gate
-    /// a cadence shut when it came gives the step the gate reopens at, the first step that ends
-    /// at or after the instant the cadence opens again: the track sleeps until it, and the
-    /// system is called back there, as by a track that never sleeps. A deadline whose gate shut
-    /// for another reason (a quota of zero, a module off) gives nothing: it waits in its node
-    /// for the gate to open, and the family keeps its track awake meanwhile. The next step only
+    /// deadline whose gate a cadence shut when it came gives the step the gate reopens at, the
+    /// first step that ends at or after the instant the cadence opens again: the track sleeps
+    /// until it, and the system is called back there, as by a track that never sleeps. A deadline whose
+    /// gate shut for another reason (a quota of zero, a module off) gives nothing: it waits in its
+    /// node for the gate to open, and the family keeps its track awake meanwhile. The next step only
     /// in a world no track stepped yet, which has no anchor to make a step of the reopening
     /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/004-detection-de-changement-et-requetes.md §3.6, amendment 77 point 1). A deadline in simulated time is the
     /// step it falls on at a fixed step; under a variable step it gives the next step while it

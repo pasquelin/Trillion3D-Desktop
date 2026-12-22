@@ -16,8 +16,8 @@ use t3dd_tasks::test_support::{KeptRuns, exclusive_node};
 use t3dd_tasks::{
     AttachedId, AttachedThread, Band, ExclusiveOutcome, FrameTask, GraphError, GraphSlot,
     GraphSpec, HostWake, ModulePresence, NodeActivity, NodeId, NodeKind, NodeOrigin, NodeRank,
-    NodeSpec, PlanInput, RunInput, RunOutcome, RunWait, Scheduler, TaskContext, TaskFault,
-    VersionBase, WorkPlan, graph_codes,
+    NodeSpec, PlanInput, RunInput, RunOutcome, RunWait, Scheduler, SuspensionMark, TaskContext,
+    TaskFault, VersionBase, WorkPlan, graph_codes,
 };
 
 mod l5_graphs;
@@ -167,6 +167,22 @@ fn a_switch_on_keeps_a_suspension() {
     });
 }
 
+/// What `suspension_reader` read at its last run: the mark of its slot, and whether the node of
+/// rank 0 is suspended.
+type SuspensionRead = Arc<Mutex<Option<(SuspensionMark, bool)>>>;
+
+/// A node that reads what is suspended in its graph, and where it leaves it.
+fn suspension_reader() -> (NodeSpec, SuspensionRead) {
+    let read = SuspensionRead::default();
+    let kept = Arc::clone(&read);
+    let node = exclusive_node("reader", TEST_MODULE, move |ctx, _| {
+        let mark = ctx.suspensions();
+        *kept.locked() = mark.map(|mark| (mark, ctx.is_suspended(NodeRank(0))));
+        Ok(ExclusiveOutcome::Continue)
+    });
+    (node, read)
+}
+
 /// What the last node of a step reads of the systems suspended, and what it kept of it that a
 /// change since moves: a panic, a resume, which also tells the host, and a graph that takes the
 /// place of the one a system is suspended in; never another graph, nor a slot given back.
@@ -182,13 +198,7 @@ fn a_change_of_what_is_suspended_moves_what_a_node_read() {
             }
         })));
         let system = System::new();
-        let read = Arc::new(Mutex::new(None));
-        let kept = Arc::clone(&read);
-        let reader = exclusive_node("reader", TEST_MODULE, move |ctx, _| {
-            let mark = ctx.suspensions();
-            *kept.locked() = mark.map(|mark| (mark, ctx.is_suspended(NodeRank(0))));
-            Ok(ExclusiveOutcome::Continue)
-        });
+        let (reader, read) = suspension_reader();
         let slot = install(&scheduler, vec![system_node("system", &system), reader]);
         let node = rank(&scheduler, slot, "system");
         assert_eq!(node, NodeRank(0));
@@ -233,16 +243,11 @@ fn a_graph_replaced_takes_its_suspension_with_it() {
     within_limit(|| {
         let (scheduler, mut me) = start(false);
         let system = System::new();
-        let read = Arc::new(Mutex::new(None));
-        let kept = Arc::clone(&read);
-        let reader = exclusive_node("reader", TEST_MODULE, move |ctx, _| {
-            *kept.locked() = ctx.suspensions();
-            Ok(ExclusiveOutcome::Continue)
-        });
+        let (reader, read) = suspension_reader();
         let slot = install(&scheduler, vec![system_node("system", &system), reader]);
         system.panics.store(true, Ordering::Release);
         play(&mut me, slot, 1);
-        let Some(mark) = *read.locked() else {
+        let Some((mark, _)) = *read.locked() else {
             panic!("the node read its graph");
         };
         assert!(!scheduler.suspensions_moved(mark));

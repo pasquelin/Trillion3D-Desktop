@@ -302,6 +302,37 @@ impl Bench {
         }
     }
 
+    /// How many times the closing node of the steps of `track` ran.
+    fn closed(&self, track: TrackId) -> u64 {
+        let Some(slots) = self.conductor.track_slots(track) else {
+            panic!("the slots of the track");
+        };
+        let nodes = self
+            .scheduler
+            .graph_nodes(slots.step)
+            .unwrap_or_else(|error| panic!("the nodes: {error}"));
+        match nodes.iter().find(|node| node.name == "frame.step.close") {
+            Some(node) => node.activity.runs,
+            None => panic!("the closing node"),
+        }
+    }
+
+    /// Launches the step `track` owes and waits for its end, its lot not taken back.
+    fn launch_and_close(&mut self, track: TrackId) {
+        let before = self.closed(track);
+        cycle_with(
+            &mut self.conductor,
+            &self.scheduler,
+            &mut NoServices,
+            Nanos(self.now),
+        );
+        assert_eq!(self.conductor.in_flight(), 1, "the step left");
+        let closed = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            self.closed(track) > before
+        });
+        assert!(closed, "the step never ended");
+    }
+
     /// Queues `name` with `args` for the next boundary of `track`.
     fn queue(&mut self, track: TrackId, name: &str, args: &str) -> t3dd_command::InvocationId {
         let request = CallRequest {
@@ -1013,6 +1044,28 @@ fn a_system_suspended_never_keeps_its_track_awake() {
         bench.sleeps_for_good(track);
         bench.switch(track, "switches.stagger", true);
         bench.plays_every_step(track);
+    });
+}
+
+/// A resume that comes once node 10 decided the sleep of its track, before the conductor takes the
+/// lot back: the track plays the step it owes. The level still panics, so each step suspends the
+/// system again and writes nothing. Fault caught: what is suspended read again when the lot is
+/// back, which loses the resume.
+#[test]
+fn a_resume_that_crosses_the_decision_to_sleep_is_not_lost() {
+    within(|| {
+        let mut bench = Bench::of([&STAGGER].map(StepSystem::core).into());
+        let track = bench.track("systems.suspended_crossed");
+        bench.play(1);
+        bench.set_level(track, PANIC_LEVEL);
+        bench.sleeps_for_good(track);
+        let played = bench.conductor.track_steps(track).unwrap_or(0);
+        bench.resume();
+        bench.launch_and_close(track);
+        bench.resume();
+        bench.sleeps_for_good(track);
+        assert_eq!(bench.conductor.track_steps(track), Some(played + 2));
+        assert_eq!(bench.suspended().name, "switches.stagger");
     });
 }
 

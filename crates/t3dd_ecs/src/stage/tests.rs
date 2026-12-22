@@ -635,10 +635,15 @@ fn a_deadline_switched_off_is_waited_for_by_nothing() -> Result<(), EcsError> {
     assert_eq!(read(&world), (asked, (asked, None)));
     systems.switch_deadline("unit.sleeper", false);
     assert_eq!(read(&world), (None, (None, None)));
-    world.suspend_deadlines(GraphSlot(0), &|rank| rank == NodeRank(0));
+    let suspend = |world: &World, node: Option<NodeRank>| {
+        t3dd_base::test_support::allocations_of!(|| {
+            world.suspend_deadlines(GraphSlot(0), &|rank| Some(rank) == node);
+        })
+    };
+    assert_eq!(suspend(&world, Some(NodeRank(0))), 0);
     systems.switch_deadline("unit.sleeper", true);
     assert_eq!(read(&world), (None, (None, None)));
-    world.suspend_deadlines(GraphSlot(0), &|_| false);
+    assert_eq!(suspend(&world, None), 0);
     assert_eq!(read(&world), (asked, (asked, None)));
     Ok(())
 }
