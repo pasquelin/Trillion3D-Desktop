@@ -1,0 +1,58 @@
+# The check of a lot, on the machines of GitHub: each time the branch of a lot moves, the crates
+# it touches are linted and tested, and those that depend on them are compiled
+# (`tools/check.sh --lot`). It keeps the machine of work for what needs a real graphics card: the
+# sealed tests of drawing and the benches. The complete check, on every system, runs when develop
+# moves (ci.yml).
+name: lot
+
+on:
+  push:
+    branches: ["lot/**"]
+
+# Only the head of a lot counts.
+concurrency:
+  group: lot-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # The version of ci.yml.
+  CARGO_NEXTEST_VERSION: 0.9.154
+  T3DD_CHECK_JOBS_DIVISOR: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lot:
+    name: Check of the lot (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    steps:
+      # The whole history: the check compares the lot with the commit of develop it left from.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install cargo-nextest
+        run: cargo install cargo-nextest --version "$CARGO_NEXTEST_VERSION" --locked
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      - name: Check of the lot
+        run: tools/check.sh --lot --base "$(git merge-base origin/develop HEAD)"
+        env:
+          # See ci.yml: the virtual machines may hide the time-stamp counter of the processor.
+          TRACY_NO_INVARIANT_CHECK: "1"
