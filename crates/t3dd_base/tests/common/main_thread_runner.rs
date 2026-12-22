@@ -2,11 +2,12 @@
 //! foundation (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`,
 //! `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`): included by path, as the module
 //! `main_thread_runner`, by the two programs of the bridge to Metal (`t3dd_metal_bridge`:
-//! `tests/surface.rs`, `tests/window_buttons.rs`), by the two programs of the windows of allocation
-//! of the scheduler (`t3dd_tasks`: `tests/l3_no_allocation.rs`, `tests/switch_no_allocation.rs`),
-//! and by `one_test_on_main.rs` (`t3dd_platform`), which every program of one test of a window
-//! includes. It declares how a test ends, the module `outcome` (`outcome.rs`, beside it, included
-//! by path), once for all.
+//! `tests/surface.rs`, `tests/window_buttons.rs`), by the one of the switches of the
+//! scheduler (`t3dd_tasks`: `tests/switch_no_allocation.rs`), by `window_tests.rs`, beside it, the
+//! `main` of the programs whose windows count every allocation of the process, and by
+//! `one_test_on_main.rs` (`t3dd_platform`), which every program of one test of a window includes.
+//! It declares how a test ends, the module `outcome` (`outcome.rs`, beside it, included by path),
+//! once for all.
 //!
 //! The calls of the programs of a window need the main thread; the windows of allocation must see
 //! no other test, nor a warning of the standard harness, while they are open. The standard harness

@@ -37,57 +37,42 @@ use t3dd_tasks::{
     TaskPayload, VersionBase, WorkPlan, WorkerLocal, graph_codes,
 };
 
-/// The runner of the test programs without the harness, shared by them, included by path.
-#[path = "../../t3dd_base/tests/common/main_thread_runner.rs"]
-mod main_thread_runner;
-
-use main_thread_runner::Test;
+/// The `main` of the programs whose windows count every allocation, shared by them, included by
+/// path.
+#[path = "../../t3dd_base/tests/common/window_tests.rs"]
+mod window_tests;
 
 t3dd_alloc::install_counting_allocator!();
-
-/// A test of this program, run without the standard harness.
-const fn window(name: &'static str, body: fn()) -> Test<fn()> {
-    Test {
-        name,
-        allocation: false,
-        body,
-    }
-}
 
 /// Runs the tests of the program one after the other on the main thread, as the arguments choose
 /// them; a failure, a panic included, ends the run.
 fn main() -> ExitCode {
-    let (arguments, []) = main_thread_runner::arguments(std::env::args(), []);
-    let tests = [
-        window(
+    window_tests::run_window_tests(&[
+        (
             "a_graph_in_steady_state_allocates_nothing",
             a_graph_in_steady_state_allocates_nothing,
         ),
-        window(
+        (
             "burst_rearms_and_never_overlaps",
             burst_rearms_and_never_overlaps,
         ),
-        window(
+        (
             "the_first_run_of_a_graph_on_each_worker_allocates_nothing",
             the_first_run_of_a_graph_on_each_worker_allocates_nothing,
         ),
-        window(
+        (
             "every_queue_full_during_a_run_allocates_nothing",
             every_queue_full_during_a_run_allocates_nothing,
         ),
-        window(
+        (
             "faults_after_the_first_of_a_code_allocate_nothing",
             faults_after_the_first_of_a_code_allocate_nothing,
         ),
-        window(
+        (
             "the_names_kept_before_an_installation_cost_it_nothing",
             the_names_kept_before_an_installation_cost_it_nothing,
         ),
-    ];
-    main_thread_runner::run(&arguments, &tests, |body: fn()| {
-        body();
-        Ok(None)
-    })
+    ])
 }
 
 /// The children run.
