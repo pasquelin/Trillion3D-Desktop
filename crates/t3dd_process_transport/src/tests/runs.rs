@@ -6,13 +6,11 @@ use core::num::NonZeroU32;
 #[cfg(unix)]
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-#[cfg(unix)]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-#[cfg(unix)]
 use t3dd_base::sync::MutexThroughPoison;
+use t3dd_command::ServiceWaker;
 
 use super::roles::{SEVEN, TRIAL_VARIABLE};
 use super::{
@@ -33,13 +31,17 @@ const IN_FLIGHT: usize = 8;
 /// Fixed (test): the setting of the deadline the tests name.
 const DEADLINE_SETTING: &str = "trial.run_deadline_ms";
 
-/// Fixed (test): the deadline of `tool_run_past_its_deadline_stops_its_tree`, long beside the
-/// launch of a child and of its grandchild.
-const SHORT_DEADLINE: Duration = Duration::from_secs(5);
+/// Fixed (test): the deadline of `stops_its_tree_at_its_deadline`. Under Unix, the test
+/// makes it pass itself; under Windows, a real one, long beside the launch of a child and of its
+/// grandchild.
+const TREE_DEADLINE: Duration = if cfg!(unix) {
+    TEST_WAIT_LIMIT
+} else {
+    Duration::from_secs(5)
+};
 
-/// Fixed (test): the deadline of `alone_launch_past_its_deadline_times_out`: the thread of every
-/// end must wake for it, with no other end to wake it.
-#[cfg(unix)]
+/// Fixed (test): the deadline of `times_out_by_itself`: the thread of every end must
+/// wake for it, with no other end to wake it.
 const ALONE_DEADLINE: Duration = Duration::from_millis(500);
 
 /// Fixed (test): how long a test looks whether the thread of every end wakes at rest.
@@ -245,31 +247,55 @@ fn immediately_ending_child_is_seen() -> Outcome {
     Ok(())
 }
 
-/// A tool run of `hang` under a deadline of `deadline`: it ends timed out, past its deadline and
-/// naming its setting, and its whole tree is stopped.
-#[track_caller]
-fn timed_out_after(trial: &mut TrialRuns, deadline: Duration) -> Outcome {
-    let mut launch = trial.launch("hang", "child");
+/// A tool run of `role` under the deadline `after`.
+fn started_due(trial: &TrialRuns, role: &str, after: Duration) -> Outcome<ToolRunId> {
+    let mut launch = trial.launch(role, "child");
     launch.deadline = Some(RunDeadline {
-        after: deadline,
+        after,
         setting: DEADLINE_SETTING,
     });
-    let run = trial.runs.start(launch)?;
+    Ok(trial.runs.start(launch)?)
+}
+
+/// The deadline passes once the child and its grandchild are there, so that no speed of the machine
+/// changes what the test sees: both are stopped, and the end names the setting.
+#[track_caller]
+fn stops_its_tree_at_its_deadline(trial: &mut TrialRuns) -> Outcome {
+    let run = started_due(trial, "hang", TREE_DEADLINE)?;
+    trial.dir.ready("child")?;
+    trial.dir.ready("grandchild")?;
+    #[cfg(unix)]
+    trial.runs.pass_deadlines();
     let end = trial.end_of(run)?;
     assert!(
-        matches!(end, ToolRunEnd::TimedOut { waited_ms, setting }
-            if setting == DEADLINE_SETTING && u128::from(waited_ms) >= deadline.as_millis()),
+        matches!(end, ToolRunEnd::TimedOut { setting, .. } if setting == DEADLINE_SETTING),
         "{end:?}"
     );
     trial.dir.ended("child")?;
-    trial.dir.ended("grandchild")?;
-    Ok(())
+    trial.dir.ended("grandchild")
 }
 
 #[test]
 fn tool_run_past_its_deadline_stops_its_tree() -> Outcome {
-    let mut trial = TrialRuns::of(CAPACITY)?;
-    timed_out_after(&mut trial, SHORT_DEADLINE)
+    stops_its_tree_at_its_deadline(&mut TrialRuns::of(CAPACITY)?)
+}
+
+/// The clock of the machine: a tool run ends timed out by itself, never before its deadline.
+#[track_caller]
+fn times_out_by_itself(trial: &mut TrialRuns) -> Outcome {
+    let run = started_due(trial, "hold", ALONE_DEADLINE)?;
+    let end = trial.end_of(run)?;
+    assert!(
+        matches!(end, ToolRunEnd::TimedOut { waited_ms, setting }
+            if setting == DEADLINE_SETTING && u128::from(waited_ms) >= ALONE_DEADLINE.as_millis()),
+        "{end:?}"
+    );
+    trial.dir.ended("child")
+}
+
+#[test]
+fn launch_past_its_deadline_times_out() -> Outcome {
+    times_out_by_itself(&mut TrialRuns::of(CAPACITY)?)
 }
 
 #[test]
@@ -317,6 +343,72 @@ fn dropping_tool_runs_leaves_no_process() -> Outcome {
     );
     wait_until("the grandchild ended", || !holds(&lock("grandchild")))?;
     Ok(())
+}
+
+/// A wake that holds the last handle of the launches it wakes for: it takes a handle, says so,
+/// waits until the test has let go of its own, then lets go of the last, and says whether that
+/// destruction went to its end.
+struct LastHandle {
+    /// The launches, once they are made.
+    runs: Arc<OnceLock<Weak<ToolRuns>>>,
+    /// Told once the wake holds its handle.
+    held: mpsc::Sender<()>,
+    /// Told once the test let go of its own.
+    alone: Mutex<mpsc::Receiver<()>>,
+    /// Told whether the destruction returned without a panic, and whether the program in flight
+    /// still lived then.
+    closed: mpsc::Sender<(bool, bool)>,
+    /// The lock the program in flight holds while it lives.
+    lock: std::path::PathBuf,
+}
+
+impl ServiceWaker for LastHandle {
+    fn wake(&self) {
+        let Some(runs) = self.runs.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        // A test that gave up listens no more.
+        let _told = self.held.send(());
+        let _alone = self.alone.locked().recv_timeout(TEST_WAIT_LIMIT);
+        let dropped = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| drop(runs)));
+        let _told = self.closed.send((dropped.is_ok(), holds(&self.lock)));
+    }
+}
+
+/// The last handle let go by a wake, on the thread of every end itself: the destruction returns,
+/// and the launches in flight are stopped all the same.
+#[test]
+fn a_wake_may_let_go_of_the_last_handle() -> Outcome {
+    let trial = TrialRuns::of(CAPACITY)?;
+    let made = Arc::new(OnceLock::new());
+    let (held, is_held) = mpsc::channel();
+    let (let_go, alone) = mpsc::channel();
+    let (closed, is_closed) = mpsc::channel();
+    let runs = Arc::new(ToolRuns::new(
+        CAPACITY,
+        Box::new(LastHandle {
+            runs: Arc::clone(&made),
+            held,
+            alone: Mutex::new(alone),
+            closed,
+            lock: trial.dir.0.join("child.lock"),
+        }),
+    ));
+    let _first = made.set(Arc::downgrade(&runs));
+    runs.start(trial.launch("hold", "child"))?;
+    trial.dir.ready("child")?;
+    runs.start(trial.launch("exit7", "seven"))?;
+    is_held.recv_timeout(TEST_WAIT_LIMIT)?;
+    drop(runs);
+    let_go.send(())?;
+    let (returned, lived) = is_closed.recv_timeout(TEST_WAIT_LIMIT)?;
+    assert!(
+        returned,
+        "the destruction on the thread of every end panicked"
+    );
+    // Under Windows, the program is asked to stop, and ends once the wake returned.
+    assert!(!cfg!(unix) || !lived, "a program outlives the destruction");
+    trial.dir.ended("child")
 }
 
 #[test]
@@ -516,16 +608,7 @@ fn launches_with_sigchld_ignored() -> Outcome {
     trial.runs.cancel(held);
     assert_eq!(trial.end_of(held)?, ToolRunEnd::Cancelled);
     trial.dir.ended("held")?;
-    let mut launch = trial.launch("hang", "child");
-    launch.deadline = Some(RunDeadline {
-        after: ALONE_DEADLINE,
-        setting: DEADLINE_SETTING,
-    });
-    let run = trial.runs.start(launch)?;
-    assert!(matches!(trial.end_of(run)?, ToolRunEnd::TimedOut { .. }));
-    trial.dir.ended("child")?;
-    trial.dir.ended("grandchild")?;
-    Ok(())
+    stops_its_tree_at_its_deadline(&mut trial)
 }
 
 #[cfg(unix)]
@@ -554,7 +637,7 @@ fn alone_launches_never_wait_for_each_other() -> Outcome {
 fn alone_launch_past_its_deadline_times_out() -> Outcome {
     let mut trial = TrialRuns::of(CAPACITY)?;
     trial.probe().alone.store(true, Ordering::Relaxed);
-    timed_out_after(&mut trial, ALONE_DEADLINE)
+    times_out_by_itself(&mut trial)
 }
 
 #[cfg(unix)]

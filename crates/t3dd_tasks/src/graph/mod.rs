@@ -10,6 +10,7 @@ mod body;
 mod compile;
 mod config;
 mod error;
+mod resume;
 mod run;
 mod spec;
 mod table;
@@ -20,6 +21,8 @@ mod model;
 mod model_close;
 #[cfg(test)]
 mod model_milestone;
+#[cfg(test)]
+mod model_resume;
 #[cfg(test)]
 mod model_retire;
 

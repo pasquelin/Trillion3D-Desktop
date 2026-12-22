@@ -49,7 +49,8 @@ coming back to the file.
 
 The history is **per document**: one call makes at most one step on each document it
 touches, and two calls make two steps. `history.undo {document}` undoes the last step;
-`history.redo` does it again. A new edit drops what could still be redone.
+`history.redo` does it again. A new edit drops what could still be redone; an `atomic` batch
+that fails and is undone keeps it.
 
 A step keeps only what the document was **before** it: a field keeps its old value, not a
 copy of the object; a removal keeps everything it took away — components, blocks kept as they

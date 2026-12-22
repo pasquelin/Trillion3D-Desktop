@@ -75,6 +75,8 @@ ed25519-compact = { workspace = true, features = ["random"], optional = true }
 # The folder of a test, a file written with its folders.
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+# The deadlines of the compilers, which a test makes pass itself.
+t3dd_process_transport = { path = "../t3dd_process_transport", default-features = false, features = ["test-support"] }
 # The sealed tests: the reference device, which refuses a package of another key.
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
 

@@ -61,6 +61,17 @@ pub struct SuspensionMark {
     changes: u64,
 }
 
+impl SuspensionMark {
+    /// The mark a step that obeys none of the last `resumes` resumes knows: not that of now, so
+    /// that who kept it finds them (`Scheduler::suspensions_moved`).
+    pub(crate) fn before(self, resumes: u64) -> Self {
+        Self {
+            changes: self.changes.wrapping_sub(resumes),
+            ..self
+        }
+    }
+}
+
 /// A port of end, registered once.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PortId(pub(crate) u16);
@@ -82,6 +93,8 @@ pub(crate) struct RunState {
     /// The mark of the step in flight: moved at each start and each step armed again. A
     /// signal of a milestone carries the mark of its step; a signal of a step gone is dropped.
     pub(crate) step_mark: AtomicU32,
+    /// The last resume the step in flight obeys (`Resumes`), read as it begins.
+    pub(crate) resumes: AtomicU64,
     /// The signals of milestones posted and not played yet: the installation and the release
     /// of the slot wait for none.
     pub(crate) signals: AtomicU32,
@@ -309,6 +322,7 @@ impl SlotState {
                 remaining: AtomicU32::new(0),
                 steps: AtomicU32::new(0),
                 step_mark: AtomicU32::new(0),
+                resumes: AtomicU64::new(0),
                 signals: AtomicU32::new(0),
                 version_base: AtomicU64::new(0),
                 band: AtomicU8::new(0),
@@ -338,7 +352,7 @@ impl SlotState {
 
     /// The body `old` left the slot: a system suspended in it is so no more.
     fn body_gone(&self, old: &GraphBody) {
-        if old.state.iter().any(|node| node.is_suspended()) {
+        if (0..old.len()).any(|node| old.is_suspended(node)) {
             self.suspensions_changed();
         }
     }

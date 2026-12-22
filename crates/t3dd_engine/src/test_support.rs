@@ -153,6 +153,9 @@ pub struct LoopLook {
     pub conductor: t3dd_frame::commands::ConductorEntry,
     /// Whether its main track sleeps.
     pub asleep: bool,
+    /// The instant the next step of its main track is due, when it is due at one, in
+    /// nanoseconds.
+    pub step_due_ns: Option<u64>,
 }
 
 impl LoopLook {
@@ -182,13 +185,13 @@ pub fn loop_look(registry: &Registry, source: &mut CallSource) -> Result<Option<
         source,
         (t3dd_frame::commands::FrameStatusCommand::NAME, "{}"),
         &[t3dd_command::codes::UNAVAILABLE],
-        |status: &t3dd_frame::commands::FrameStatus| LoopLook {
-            conductor: status.conductor.clone(),
-            asleep: status
-                .tracks
-                .iter()
-                .find(|track| track.main)
-                .is_some_and(|main| main.state == "asleep"),
+        |status: &t3dd_frame::commands::FrameStatus| {
+            let main = status.tracks.iter().find(|track| track.main);
+            LoopLook {
+                conductor: status.conductor.clone(),
+                asleep: main.is_some_and(|main| main.state == "asleep"),
+                step_due_ns: main.and_then(|main| main.due_at_ns),
+            }
         },
     )
 }
