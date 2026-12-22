@@ -1032,28 +1032,28 @@ pub(crate) struct FullScreenSettings {
     /// header under it with the three buttons of the window on its line.
     #[reflect(editor(title = "Hold the head", category = "general"))]
     #[setting(default = true, machine = none,
-              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 7)",
+              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/260-carte-graphique-pont-metal-plein-ecran/001-carte-graphique-pont-metal-plein-ecran.md, « La ligne du plan »)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) hold_head: bool,
 
     /// The band of the menu bar kept free where the system leaves none.
     #[reflect(editor(title = "Keep the band of the menu bar", category = "general"))]
     #[setting(default = true, machine = none,
-              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 7)",
+              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/260-carte-graphique-pont-metal-plein-ecran/001-carte-graphique-pont-metal-plein-ecran.md, « La ligne du plan »)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) reserve_menu_band: bool,
 
     /// Close and zoom show their signs while the pointer is over the three buttons.
     #[reflect(editor(title = "Signs of the buttons", category = "general"))]
     #[setting(default = true, machine = none,
-              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 7)",
+              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/260-carte-graphique-pont-metal-plein-ecran/001-carte-graphique-pont-metal-plein-ecran.md, « La ligne du plan »)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) hover_signs: bool,
 
     /// What the band is painted with: `black` or `header`.
     #[reflect(editor(title = "Fill of the band", category = "general"))]
     #[setting(default = BandFillChoice::Black, machine = none,
-              origin = "reasoning: the ask of the maintainer (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 7)",
+              origin = "reasoning: the band the system leaves on a screen with a notch is black: the same on every screen",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) band_fill: BandFillChoice,
 
@@ -1061,7 +1061,7 @@ pub(crate) struct FullScreenSettings {
     /// in milliseconds; past it, the exit is sent again.
     #[reflect(range(100..=5000), unit = "ms", editor(title = "Wait of an exit", category = "general"))]
     #[setting(default = 500, machine = none,
-              origin = "to_measure: a wide margin over the time the style of the window takes to lose the full screen, for a slower machine (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 17 (d)); the benches of the editor, step 1",
+              origin = "to_measure: a wide margin over the time the style of the window takes to lose the full screen, for a slower machine; the benches of the editor, step 1",
               scope = global, sources = "user, session", writer = player)]
     pub(crate) exit_answer_wait_ms: u64,
 
@@ -1069,7 +1069,7 @@ pub(crate) struct FullScreenSettings {
     /// milliseconds; 0, never.
     #[reflect(range(0..=10_000), unit = "ms", editor(title = "Span of the resends of an exit", category = "general"))]
     #[setting(default = 2000, machine = none,
-              origin = "reasoning: four resends at the default wait (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 17 (n))",
+              origin = "reasoning: four resends at the default wait",
               scope = global, sources = "user, session", writer = player)]
     pub(crate) exit_resend_span_ms: u64,
 }
@@ -1091,7 +1091,7 @@ pub(crate) struct SystemButtonsSettings {
     /// one going up, one coming down (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 16.6).
     #[reflect(range(0..=16), unit = "count(calls)", editor(title = "Calls of the pointer at the top", category = "general"))]
     #[setting(default = 2, machine = none,
-              origin = "reasoning: the rule of docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 16 point 6, one call going up, one coming down",
+              origin = "reasoning: one call going up, one coming down",
               scope = global, sources = "user, session", writer = player)]
     pub(crate) pointer_recalls: u8,
 
