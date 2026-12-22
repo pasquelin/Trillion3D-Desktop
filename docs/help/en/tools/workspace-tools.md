@@ -1769,6 +1769,9 @@ the engine was built with (the build setting `gpu.shader.trust_key`, read at com
 the variable `T3DD_GPU_SHADER_TRUST_KEY`). The tests that draw read such a package; this command
 makes it, before they are built.
 
+- **The mode of the real numbers.** A source is compiled in the mode the `manifest.toml` beside it
+  asks of its entry points: one `math = "precise"` makes the whole source precise; without a
+  manifest, the mode is `fast`. A mode that changes makes the package again.
 - **The key of development of the machine.** At its first call, the command draws a key and
   keeps its seed in the folder of data of the person: `t3dd/dev-shader-key/seed` under
   `~/Library/Application Support` on macOS, never in the repository nor under `target/`. It

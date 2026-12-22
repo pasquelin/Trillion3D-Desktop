@@ -4448,6 +4448,35 @@ fn a_cancel_as_a_step_keeps_aside_for_its_sleep_ends_it() -> Outcome {
     Ok(())
 }
 
+/// What a job waited on comes between the step that asks to sleep and its keeping: the wake finds
+/// nothing aside, and the keeping takes the job again. Fault: `resume_job` in place of the wake,
+/// whose ask a sleep never reads: the job sleeps for ever.
+#[test]
+fn a_wake_as_a_step_keeps_aside_for_its_sleep_takes_it_again() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    let registry = registry_on_storage(
+        Box::new(storage),
+        &settings(),
+        &[&DEMO_SET_OF, &PANICS_RESUMED_SET],
+    )?;
+    let runner = held_jobs(&registry);
+    let job = ask_job(&registry, "ck.nap.run", "{}")?;
+    let set = registry
+        .jobs
+        .before_sleep_kept
+        .set(Box::new(move |registry: &Registry, kept| {
+            if kept == job {
+                // Nothing is aside yet.
+                assert!(!registry.wake_job(job));
+            }
+        }));
+    assert!(set.is_ok(), "no hook before");
+    while runner.run_once(&registry) > 0 {}
+    let info = registry.job_info(job).ok_or("kept")?;
+    assert_eq!(info.state, JobState::Finished);
+    Ok(())
+}
+
 /// A storage, a registry over it with the commands of the second round and a runner that
 /// stops on demand, and the point left by a job of `command` cancelled after its first step.
 fn left_with_stopping(command: &str) -> Outcome<(LeftPoint, std::sync::Arc<StoppingRunner>)> {

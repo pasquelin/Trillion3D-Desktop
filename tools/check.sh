@@ -188,8 +188,9 @@ unsealed_steps="fmt conformity deny advisories release shipped-build"
 # added `t3dd_metal_bridge`; `metal-dessin` adds `t3dd_gpu_metal`
 # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 50, point 16); `shader-L1` adds `t3dd_shader`
 # (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md, amendment 3); `noyaux-L1` adds
-# `t3dd_gpu_kernels` (docs/specs/P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri).
-sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader t3dd_gpu_kernels"
+# `t3dd_gpu_kernels` (docs/specs/P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri); `shader-build-L1` adds
+# `t3dd_shader_build` (docs/specs/P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal).
+sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader t3dd_gpu_kernels t3dd_shader_build"
 
 # What a test of the card says, after `skipped: `, on a machine where no adapter meets the floor:
 # read once from its one writing, `NO_ADAPTER_AT_THE_FLOOR`, so that the step `bridge-alloc` lets
@@ -696,18 +697,26 @@ sealed_for_steps() {
 # listed with `--ignored`, then their run, one at a time, under the validation of Metal
 # (`MTL_DEBUG_LAYER=1`), which must say "N passed" and no line `skipped:`. N is never written
 # here: a lot that adds a sealed test does not touch this script.
-# Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple
+# Off Apple's systems nothing runs, and the step says so and passes. On a host of Apple
 # where the seal found no `slangc`, nothing runs, and the step says so and passes: it never claims
 # that the tests ran (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6).
 sealed_draw() {
-    local crate listed count output status
+    local crate listed count output status features
     if [ "$seal_skipped" = no_slangc ]; then
         printf '%s %s\n' 'sealed-draw: not run, slangc is missing on this Apple host' \
             '(install it, or set dev.test_shaders.slangc)'
         return 0
     fi
+    # Metal has no realization off Apple's systems, and the seal compiled nothing for these tests.
+    if [ "$seal_skipped" = not_apple ]; then
+        printf '%s\n' "sealed-draw: not run, this host is not one of Apple's"
+        return 0
+    fi
     for crate in $sealed_crates; do
-        listed="$(cargo test -p "$crate" --lib -- --ignored --list sealed_tests::)" || return 1
+        # The build of the shaders draws only with its packages signed, an option of its own.
+        features=""
+        [ "$crate" = t3dd_shader_build ] && features="--features=signing"
+        listed="$(cargo test -p "$crate" $features --lib -- --ignored --list sealed_tests::)" || return 1
         count="$(printf '%s\n' "$listed" | grep -c ': test$')"
         if [ "$count" -eq 0 ]; then
             if [ -z "$seal_skipped" ]; then
@@ -717,7 +726,7 @@ sealed_draw() {
             printf 'sealed-draw: %s has no sealed test yet\n' "$crate"
             continue
         fi
-        output="$(env MTL_DEBUG_LAYER=1 cargo test -p "$crate" --lib -- --ignored \
+        output="$(env MTL_DEBUG_LAYER=1 cargo test -p "$crate" $features --lib -- --ignored \
             --test-threads=1 --show-output sealed_tests:: 2>&1)"
         status=$?
         printf '%s\n' "$output"
