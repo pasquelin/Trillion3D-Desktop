@@ -76,6 +76,7 @@ mod pool;
 mod queue;
 mod readback;
 mod residency;
+mod sampler;
 mod seal;
 #[cfg(test)]
 mod sealed_tests;

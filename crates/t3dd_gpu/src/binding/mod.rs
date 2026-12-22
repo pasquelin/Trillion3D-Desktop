@@ -8,6 +8,8 @@
 
 pub(crate) mod table;
 
+pub use t3dd_gpu_words::{SamplerAddress, SamplerDesc, SamplerFilter};
+
 use crate::model::handles::{BindIndex, BufferId, SamplerIndex, TextureId};
 
 t3dd_base::define_handle! {
@@ -52,43 +54,4 @@ pub struct ViewDesc {
     pub resource: ViewResource,
     /// Whether a shader writes through the view: the resource must carry the use.
     pub writable: bool,
-}
-
-/// How a sampler filters.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum SamplerFilter {
-    /// The nearest texel.
-    #[default]
-    Nearest,
-    /// Linear between texels.
-    Linear,
-}
-
-/// What a sampler does past the edge of its texture.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum SamplerAddress {
-    /// The edge repeated.
-    #[default]
-    Clamp,
-    /// The texture repeated.
-    Repeat,
-    /// The texture repeated, mirrored.
-    Mirror,
-}
-
-/// The description of a sampler.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct SamplerDesc {
-    /// The filter when the texture is magnified.
-    pub magnify: SamplerFilter,
-    /// The filter when the texture is minified.
-    pub minify: SamplerFilter,
-    /// The filter between levels of detail.
-    pub between_levels: SamplerFilter,
-    /// Past the edge, across.
-    pub address_u: SamplerAddress,
-    /// Past the edge, down.
-    pub address_v: SamplerAddress,
-    /// Past the edge, in depth.
-    pub address_w: SamplerAddress,
 }

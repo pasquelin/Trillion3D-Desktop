@@ -62,6 +62,11 @@ pub(crate) enum Native {
         /// Its slot in the boundary.
         slot: bridge::NativeSlot,
     },
+    /// A sampler written into a case of the table of samplers.
+    Sampler {
+        /// Its slot in the boundary.
+        slot: bridge::NativeSlot,
+    },
     /// A placement heap and its one placer (not `Sync`), behind a lock of its own: placements
     /// and the release of the heap are creations and service points, off the image, and two
     /// placements into one heap wait for each other instead of being refused; the release takes
@@ -129,6 +134,7 @@ impl Native {
             Self::Buffer { slot, .. }
             | Self::Texture { slot, .. }
             | Self::View { slot }
+            | Self::Sampler { slot }
             | Self::Pipeline { slot, .. } => Some(*slot),
             Self::Ring { ring, .. } => Some(ring.ring.slot()),
             Self::Heap { .. } => None,
@@ -137,7 +143,7 @@ impl Native {
 
     /// Whether its release goes in two calls, the first writing the neutral value into its case.
     pub(crate) fn two_steps(&self) -> bool {
-        matches!(self, Self::View { .. })
+        matches!(self, Self::View { .. } | Self::Sampler { .. })
     }
 }
 

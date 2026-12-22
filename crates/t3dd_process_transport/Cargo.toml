@@ -56,6 +56,11 @@ held = [
     "dep:t3dd_unix_signal_disposition",
     "dep:process-wrap",
 ]
+# The clock of the deadlines of the one-shot launches in the hands of a test
+# (`ToolRuns::pass_deadlines`, under Unix). Asked only by a `[dev-dependencies]`; what it opens is
+# under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
+# it (docs/regles/07-conventions-rust.md).
+test-support = []
 
 [dependencies]
 # The one taking of a lock through poison (`t3dd_base::sync`, `007-commandes-et-pilotage/010-commandes-api-publique.md`), for the locks of

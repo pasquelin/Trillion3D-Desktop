@@ -139,8 +139,9 @@ impl Backend {
         }
     }
 
-    /// Stops every launch in flight, closes the lane, and joins the thread, which waits for the
-    /// end of each task first.
+    /// Stops every launch in flight, closes the lane, and joins the thread, which waits for
+    /// the end of each task first; not on that thread itself (`is_own`), which does so once the wake
+    /// returns.
     pub(crate) fn close(&self, shared: &Shared) {
         let stops: Vec<oneshot::Sender<()>> = shared
             .table
@@ -154,7 +155,9 @@ impl Backend {
         let born = self.born.locked().take();
         if let Some(Born { requests, thread }) = born {
             drop(requests);
-            let _joined = thread.join();
+            if !super::is_own(&thread) {
+                let _joined = thread.join();
+            }
         }
     }
 }

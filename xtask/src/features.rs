@@ -71,7 +71,11 @@ pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     AppleMobileCrate::plain("t3dd_gpu_module"),
     AppleMobileCrate::plain("t3dd_link"),
     AppleMobileCrate::plain("t3dd_metal_bridge"),
-    AppleMobileCrate::plain("t3dd_platform"),
+    // The conformance suite of the loop names Apple's systems: it sits behind an option.
+    AppleMobileCrate {
+        name: "t3dd_platform",
+        options: &["conformance"],
+    },
     AppleMobileCrate::plain("t3dd_present"),
     // The Tracy client and the module that feeds it exist only under this option.
     AppleMobileCrate {
@@ -1235,10 +1239,14 @@ mod tests {
             crates.iter().any(|name| name == "t3dd_metal_bridge"),
             "{crates:?}"
         );
+        let conformance: &[&str] = &["conformance"];
         let instrumentation: &[&str] = &["instrumentation"];
         assert_eq!(
             Selection::AppleMobile.options(&crates),
-            [("t3dd_profiling", instrumentation)]
+            [
+                ("t3dd_platform", conformance),
+                ("t3dd_profiling", instrumentation)
+            ]
         );
         assert!(Selection::Foundation.options(&crates).is_empty());
         assert_eq!(Selection::AppleMobile.targets(), ["aarch64-apple-ios"]);

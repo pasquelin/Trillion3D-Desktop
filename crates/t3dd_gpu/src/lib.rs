@@ -129,6 +129,8 @@ pub use commands::status::{ModuleDevices, module_device, module_devices};
 pub use device::GpuDevice;
 pub use encode::{ImageTape, ImageTapes, NativeEncodeTask};
 pub use handle_table::{HandleTable, Resolved};
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub use image_gate::CardStep;
 pub use image_gate::{
     DeviceId, ImageAccess, ImageShortfall, ImageTapesOutcome, ImageTapesReport, ImageTapesSlot,
     ImageUse, LendTapesTask, TakeBackTapesTask,

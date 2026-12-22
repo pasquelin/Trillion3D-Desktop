@@ -390,6 +390,14 @@ impl Rig {
         );
     }
 
+    /// The thread on which the surface that `presenting` presents ends, by the rule of the rig.
+    fn owner_of(&self, presenting: &Presenting) -> ThreadId {
+        match self.handoff.surface_thread() {
+            crate::handoff::SurfaceThread::Main => self.main_id,
+            crate::handoff::SurfaceThread::Presenter => presenting.handle.thread().id(),
+        }
+    }
+
     /// Waits until the surface of `entry` is gone.
     fn surface_gone(&self, entry: &WindowEntry) -> bool {
         self.until(|| entry.loan.state() == LoanState::None)
@@ -538,7 +546,7 @@ impl Drop for Rig {
 /// destruction).
 #[test]
 fn shutdown_releases_surfaces_before_windows() {
-    shutdown_releases_surfaces_before_windows_on(crate::handoff::SurfaceThread::OF_THE_TARGET);
+    shutdown_releases_surfaces_before_windows_on(crate::handoff::SurfaceThread::Main);
 }
 
 /// Off Apple, the engine stops with a surface presenting: its thread ends its surface, then the
@@ -580,15 +588,24 @@ fn shutdown_releases_surfaces_before_windows_on(surface_thread: crate::handoff::
 /// giving it to the case (`give_up` given `None`: the surface ends on that thread).
 #[test]
 fn apple_surface_destroyed_on_main_thread() {
-    let rig = Rig::new();
+    surface_destroyed_on(crate::handoff::SurfaceThread::Main);
+}
+
+/// Off Apple, a surface ends on its thread of presentation, stopped, the window kept. Fault: the
+/// surface parked for the main thread (ended there).
+#[test]
+fn off_apple_surface_destroyed_on_its_thread() {
+    surface_destroyed_on(crate::handoff::SurfaceThread::Presenter);
+}
+
+/// The test of the end of a surface, on `surface_thread`.
+fn surface_destroyed_on(surface_thread: crate::handoff::SurfaceThread) {
+    let rig = Rig::on(surface_thread);
     let (_, entry, presenting) = rig.presenting();
+    let owner = rig.owner_of(&presenting);
     let _ = presenting.stopped();
     assert!(rig.surface_gone(&entry), "the surface goes");
-    assert_eq!(
-        entry.loan.ended_on(),
-        [rig.main_id],
-        "ended on the main thread"
-    );
+    assert_eq!(entry.loan.ended_on(), [owner], "ended on its thread");
 }
 
 /// `present` stopped keeps its windows: the surface goes, the window stays open, held by the main
@@ -615,8 +632,22 @@ fn present_stop_keeps_windows() {
 /// thread that panicked).
 #[test]
 fn failed_present_thread_hands_its_surface_to_the_main_thread() {
-    let rig = Rig::new();
+    failed_present_thread_ends_its_surface_on(crate::handoff::SurfaceThread::Main);
+}
+
+/// Off Apple, a thread of presentation that panics ends its surface itself, by its guard, and gives
+/// the case back; the output says it failed. Fault: the guard without `end_home` (the case never
+/// given back, no thread presents on the window again).
+#[test]
+fn off_apple_failed_present_thread_ends_its_surface() {
+    failed_present_thread_ends_its_surface_on(crate::handoff::SurfaceThread::Presenter);
+}
+
+/// The test of the surface of a thread that panics, on `surface_thread`.
+fn failed_present_thread_ends_its_surface_on(surface_thread: crate::handoff::SurfaceThread) {
+    let rig = Rig::on(surface_thread);
     let (_, entry, presenting) = rig.presenting();
+    let owner = rig.owner_of(&presenting);
     let shared = &presenting.shared;
     // A panic in the thread: its notice of an image with no output to present it into.
     shared.panic_at_next_notice();
@@ -633,7 +664,7 @@ fn failed_present_thread_hands_its_surface_to_the_main_thread() {
         "the thread ended on its panic"
     );
     assert!(rig.surface_gone(&entry), "the surface goes");
-    assert_eq!(entry.loan.ended_on(), [rig.main_id]);
+    assert_eq!(entry.loan.ended_on(), [owner]);
     // The panic leaves no output behind, and says the output failed (G3).
     assert_eq!(shared.state(), OutputState::Failed, "the output failed");
     assert!(shared.output().is_none(), "its output destroyed");
@@ -645,8 +676,22 @@ fn failed_present_thread_hands_its_surface_to_the_main_thread() {
 /// (ended on the thread of presentation by the `?`).
 #[test]
 fn a_surface_back_that_fails_ends_on_the_main_thread() {
-    let rig = Rig::new();
+    a_surface_resized_that_fails_ends_on(crate::handoff::SurfaceThread::Main);
+}
+
+/// Off Apple, a surface made again at a new size whose output cannot be made: the thread fails, and
+/// ends its surface itself. Fault: the surface held outside the guard during the steps that may
+/// fail (the case never given back).
+#[test]
+fn off_apple_a_surface_resized_that_fails_ends_on_its_thread() {
+    a_surface_resized_that_fails_ends_on(crate::handoff::SurfaceThread::Presenter);
+}
+
+/// The test of the output refused at a new size, the surface of `surface_thread`.
+fn a_surface_resized_that_fails_ends_on(surface_thread: crate::handoff::SurfaceThread) {
+    let rig = Rig::on(surface_thread);
     let (window, entry, presenting) = rig.presenting();
+    let owner = rig.owner_of(&presenting);
     // The table of the textures of the device filled: the output of the new size is refused.
     let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
     let desc = test_texture_desc([1, 1]);
@@ -671,7 +716,7 @@ fn a_surface_back_that_fails_ends_on_the_main_thread() {
     let end = presenting.stopped();
     assert!(matches!(end, ThreadEnd::Failed(_)), "{end:?}");
     assert!(rig.surface_gone(&entry), "the surface goes");
-    assert_eq!(entry.loan.ended_on(), [rig.main_id], "on the main thread");
+    assert_eq!(entry.loan.ended_on(), [owner], "on its thread");
     assert_eq!(shared.state(), OutputState::Failed);
 }
 
@@ -816,7 +861,7 @@ fn output_made_at(
 /// for want of a surface).
 #[test]
 fn apple_surface_loan_round_trip() {
-    let rig = Rig::new();
+    let rig = Rig::on(crate::handoff::SurfaceThread::Main);
     let (window, entry, presenting) = rig.presenting();
     let shared = &presenting.shared;
     output_made_at(&rig, &entry, shared, RESIZED);
@@ -840,7 +885,20 @@ fn apple_surface_loan_round_trip() {
 /// Fault seen failing: the notices drained while the surface is lent.
 #[test]
 fn surface_loan_keeps_the_rendered_image() {
-    let rig = Rig::new();
+    a_resize_keeps_the_rendered_image(crate::handoff::SurfaceThread::Main);
+}
+
+/// Off Apple, a resize lends nothing: the thread makes its surface again itself, and presents the
+/// image submitted meanwhile, never lost, never late. Fault: a resize taken for a loan
+/// whatever the rule (the image counted late).
+#[test]
+fn off_apple_a_resize_keeps_the_rendered_image() {
+    a_resize_keeps_the_rendered_image(crate::handoff::SurfaceThread::Presenter);
+}
+
+/// The test of the image submitted during a resize, the surface of `surface_thread`.
+fn a_resize_keeps_the_rendered_image(surface_thread: crate::handoff::SurfaceThread) {
+    let rig = Rig::on(surface_thread);
     // It turns only when woken, never between the notice and the size pushed below, so that the
     // image is always presented at the return of the surface.
     let (window, entry, presenting) = rig.presenting_asleep();
@@ -863,8 +921,8 @@ fn surface_loan_keeps_the_rendered_image() {
     );
     assert_eq!(
         crate::counters::OutputCounters::read(&shared.counters.loan_delayed),
-        1,
-        "presented at the return of the surface, late"
+        u64::from(surface_thread == crate::handoff::SurfaceThread::Main),
+        "late only at the return of a surface lent"
     );
     let _ = presenting.stopped();
 }
@@ -1691,7 +1749,7 @@ fn a_change_of_display_beside_a_full_ring_is_followed() {
 /// new window left unread until the displays change.
 #[test]
 fn a_surface_made_while_its_window_is_busy_reads_its_range_after() {
-    let rig = Rig::new();
+    let rig = Rig::on(crate::handoff::SurfaceThread::Main);
     let window = rig.window();
     let entry = rig.entry(window);
     rig.client.hold_window_write_for_tests(window);
@@ -1709,6 +1767,32 @@ fn a_surface_made_while_its_window_is_busy_reads_its_range_after() {
         "the range read once the window reads: {:?}",
         shared.capabilities()
     );
+    let _ = presenting.stopped();
+}
+
+/// Off Apple, a thread of presentation reads its window before it makes its surface: written by the
+/// loop then, nothing is made, and the surface is made at a next turn once the window reads. Fault:
+/// the case not given back when the window does not read (no surface ever made).
+#[test]
+fn off_apple_a_surface_waits_for_its_busy_window() {
+    let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
+    let window = rig.window();
+    let entry = rig.entry(window);
+    rig.client.hold_window_write_for_tests(window);
+    let presenting = rig.present(&entry);
+    let shared = &presenting.shared;
+    for _ in 0..LOOKS_WAITING {
+        shared.wake();
+        assert_eq!(
+            entry.made.load(Ordering::Relaxed),
+            0,
+            "nothing made while busy"
+        );
+        thread::sleep(TEST_PAUSE);
+    }
+    rig.client.hold_window_write_for_tests(window);
+    rig.running(shared);
+    assert_eq!(entry.made.load(Ordering::Relaxed), 1, "one surface");
     let _ = presenting.stopped();
 }
 

@@ -41,8 +41,11 @@
 //! background batch reads the cuts owed to its queue at its encoding, counts itself, then lifts
 //! the cuts its tapes leave owed, before its own drain; it never erases any.
 
+use core::any::Any;
 use core::num::NonZeroUsize;
+use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use std::panic::{catch_unwind, resume_unwind};
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode};
@@ -62,7 +65,9 @@ use crate::encode::OwedStop;
 use crate::encode::{
     ENCODED_AGAIN, ImageTapes, KeptNote, add, give_encoding_back, note_wait, queue_at,
 };
-use crate::image_gate::ImageAccess;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+use crate::image_gate::CardStep;
+use crate::image_gate::{CardNode, ImageAccess};
 use crate::memory::upload_ring::{BackgroundRegion, Lease};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
@@ -87,17 +92,37 @@ use crate::watch::image_thread;
 /// (`ImageInput::gpu_ns`, which feeds `FrameLoad::gpu_ns`): an image some images in flight
 /// back, never a wait for the card; empty before the first one timed and while
 /// `gpu.timing.scopes` is `off` (the conductor empties it at each image).
+///
+/// A panic of the submission loses the image and fails its run (`gpu.node_panicked`).
 #[derive(Debug)]
 pub struct SubmitTask {
-    access: ImageAccess,
+    card: CardNode,
 }
 
 impl SubmitTask {
     /// The submission node of the device of `access`, off the image.
     pub fn new(access: &ImageAccess) -> Self {
         Self {
-            access: access.clone(),
+            card: CardNode::new("submission", access),
         }
+    }
+
+    /// Submits the image of `input`; one without a number outside an image of the conductor.
+    fn submit(&self, input: &mut dyn RunInput) {
+        let Some(device) = self.card.access.enter() else {
+            return;
+        };
+        let Some(input) = input.as_any_mut().downcast_mut::<ImageInput>() else {
+            device.submit_image(None);
+            return;
+        };
+        let image = NumberedImage {
+            output: input.output().to_raw(),
+            generation: input.output_generation(),
+            number: input.image,
+        };
+        device.submit_image(Some(image));
+        input.gpu_ns = device.image_gpu_ns(image.output_key());
     }
 }
 
@@ -107,21 +132,64 @@ impl ExclusiveTask for SubmitTask {
         _ctx: &TaskContext<'_>,
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let Some(device) = self.access.enter() else {
-            return Ok(ExclusiveOutcome::Continue);
-        };
-        let Some(input) = input.as_any_mut().downcast_mut::<ImageInput>() else {
-            device.submit_image(None);
-            return Ok(ExclusiveOutcome::Continue);
-        };
-        let image = NumberedImage {
-            output: input.output().to_raw(),
-            generation: input.output_generation(),
-            number: input.image,
-        };
-        device.submit_image(Some(image));
-        input.gpu_ns = device.image_gpu_ns(image.output_key());
-        Ok(ExclusiveOutcome::Continue)
+        self.card.lost_before()?;
+        self.card.exclusive(&mut || {
+            self.submit(input);
+            ExclusiveOutcome::Continue
+        })
+    }
+}
+
+/// The kept forms noted by the plan of an image, emptied as they fall: from its submission on they
+/// are in its lists, which give their tokens back whatever way it ends. Left noted after a panic,
+/// the plan of the next image would throw them a second time.
+struct SubmittedNotes<'a>(AtomicRefMut<'a, Vec<KeptNote>>);
+
+impl Drop for SubmittedNotes<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// Fixed (format): no image sends its lists.
+pub(crate) const NO_REGION: u32 = u32::MAX;
+
+/// The region of the image whose lists leave: nothing proves its end meanwhile, a list of it being
+/// still to come. A panic that goes on past this puts it in doubt, a list having perhaps reached the
+/// card at a value no one read.
+struct RegionThatLeaves<'a>(&'a GpuDevice, u32);
+
+impl<'a> RegionThatLeaves<'a> {
+    /// The lists of the image of `region` leave from here on.
+    fn new(device: &'a GpuDevice, region: u32) -> Self {
+        // Relaxed: whoever reads the region in doubt by a deposit of this image reads this before.
+        device.image.leaving.store(region, Ordering::Relaxed);
+        Self(device, region)
+    }
+}
+
+impl Drop for RegionThatLeaves<'_> {
+    fn drop(&mut self) {
+        let ring = self.0.upload_ring();
+        if std::thread::panicking() {
+            ring.doubt(self.1);
+        }
+        // Release: a service point that reads the image over submits after its last list.
+        self.0.image.leaving.store(NO_REGION, Ordering::Release);
+        if ring.is_in_doubt(self.1) {
+            // The service point that came meanwhile left it in doubt.
+            self.0.objects.ask_service();
+        }
+    }
+}
+
+/// The flag of the drain of a queue, held: given back as it falls, a panic of a submission
+/// included, or no deposit of the queue would ever leave again.
+struct DrainFlag<'a>(&'a AtomicBool);
+
+impl Drop for DrainFlag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -543,7 +611,11 @@ impl GpuDevice {
             work.discard_list(self, list);
         }
         let mut report = EncodeReport::default();
-        self.fill_lists(&mut lists, &notes, &mut report);
+        // The kept forms are in the lists from here on: discarded with them, their tokens given
+        // back.
+        let notes = SubmittedNotes(notes);
+        let notes = notes.0.as_slice();
+        self.fill_lists(&mut lists, notes, &mut report);
         if let Some(error) = report.refused {
             work.refuse(error.code());
         }
@@ -551,8 +623,6 @@ impl GpuDevice {
         work.count_skipped(&report);
         let tapes = work.lent_mut();
         let Some(tapes) = tapes.filter(|_| !work.is_refused()) else {
-            // The kept forms are in the lists: discarded with them, their tokens given back.
-            notes.clear();
             for list in lists.iter_mut().flatten() {
                 work.discard_list(self, list);
             }
@@ -567,6 +637,7 @@ impl GpuDevice {
         let mut values = [None; QueueRole::COUNT];
         // One bit per native queue whose list is deposited.
         let (mut on_main, mut deposited) = (false, 0_u32);
+        let _leaves = RegionThatLeaves::new(self, region);
         // In the order of the waits of this image, which the plan made: a queue after those it
         // waits for.
         for rank in work.native_order() {
@@ -587,7 +658,7 @@ impl GpuDevice {
                 self.this_image_waits(&tapes, queue, (&values, deposited), (&mut waits, count));
             let waits = waits.get(..count).unwrap_or(&[]);
             self.declare_waits(&tapes, list, &values);
-            match self.send(queue, region, list, (waits, cases), (&notes, image)) {
+            match self.send(queue, region, list, (waits, cases), (notes, image)) {
                 Sent::Value(value) => {
                     if let Some(sent) = values.get_mut(widen(queue.0)) {
                         *sent = Some(value);
@@ -600,7 +671,6 @@ impl GpuDevice {
                 Sent::Refused => {}
             }
         }
-        notes.clear();
         if !on_main && !work.is_refused() {
             let list = lists.get_mut(widen(main.0)).and_then(Option::as_mut);
             self.seal_without_main(region, list, &values, deposited);
@@ -609,7 +679,8 @@ impl GpuDevice {
             // A list of the main queue deposited is sealed by its drainer; one submitted is
             // sealed already: only an open region, its list thrown, is sealed here.
             if deposited & queue_bit(main) == 0 {
-                self.seal_thrown_region(region);
+                let left = deposited != 0 || values.iter().any(Option::is_some);
+                self.close_thrown_region(region, left);
             }
             work.say_refused();
         }
@@ -712,7 +783,11 @@ impl GpuDevice {
                 return Err(error);
             }
         };
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        self.image.asked_panics.play(CardStep::Submit);
         let sent = self.backend_ref().submit(queue, list, waits);
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        self.image.asked_panics.play(CardStep::Submitted);
         if let (Some(judged), Ok(value)) = (judged, &sent) {
             judged.sent(*value);
         }
@@ -1026,6 +1101,86 @@ impl GpuDevice {
             .seal_thrown(region, self.last_submitted(main));
     }
 
+    /// `seal_thrown_region`, or the region in doubt when a part of its image `left` for the card on
+    /// another queue, or may have: the main queue says nothing of the end of that part.
+    fn close_thrown_region(&self, region: u32, left: bool) {
+        if left {
+            self.upload_ring().doubt(region);
+        } else {
+            self.seal_thrown_region(region);
+        }
+    }
+
+    /// Whether a list of the image of `region` is still to leave: its submission runs, or a list of it
+    /// waits in its case of a native queue.
+    pub(crate) fn has_lists_to_send(&self, region: u32) -> bool {
+        // Acquire: the image read over submitted its last list before.
+        let leaves = self.image.leaving.load(Ordering::Acquire) == region;
+        leaves
+            || self.background.queues.iter().any(|deposits| {
+                let case = deposits.images.get(widen(region));
+                // Acquire: as a claim reads it.
+                case.is_some_and(|case| case.word.load(Ordering::Acquire) == PENDING)
+            })
+    }
+
+    /// Submits nothing on every native queue, the main one last, after the others: its value on the
+    /// main queue, which the card reaches once it ended everything submitted before this call, a
+    /// submission that panicked included, whatever became of its value. `None` when a queue does not
+    /// take it (its token held, a refusal, a panic). At the service point: it allocates its list.
+    pub(crate) fn submit_after_everything(&self) -> Option<u64> {
+        let main = self.queues().native(QueueRole::Main);
+        let mut waits = [NativeWait {
+            queue: main,
+            value: 0,
+        }; QueueRole::COUNT];
+        let mut count = 0;
+        let mut list = BatchList::with_places(0, 0);
+        let mut send = |queue: NativeQueue, waits: &[NativeWait]| {
+            // Its panic goes no further: the regions stay in doubt.
+            let (sent, _) = self.submit_deposited(queue, &mut list, waits);
+            match sent {
+                Ok(value) => {
+                    self.arm_submitted(queue, value);
+                    Some(value)
+                }
+                Err(error) => {
+                    if error == GpuError::QueueBusy {
+                        self.objects.ask_service();
+                    }
+                    None
+                }
+            }
+        };
+        let others = (0..self.background.queues.len()).map(queue_at);
+        for queue in others.filter(|queue| *queue != main) {
+            let value = send(queue, &[])?;
+            if let Some(wait) = waits.get_mut(count) {
+                *wait = NativeWait { queue, value };
+                count += 1;
+            }
+        }
+        send(main, waits.get(..count).unwrap_or(&[]))
+    }
+
+    /// Gives back the region of the image in progress, lost by a panic of a node of the card, no
+    /// recorder of it left. A list of it deposited on the main queue keeps it: its drainer seals it.
+    /// Nothing for a region sealed already, nor for one in doubt, which the service point opens again
+    /// once the card is done with it.
+    pub(crate) fn abandon_image_region(&self) {
+        // Relaxed: written by `claim_image_cases` before the image, which the graph orders.
+        let region = self.image.region.load(Ordering::Relaxed);
+        let deposited = self
+            .background
+            .queue(self.queues().native(QueueRole::Main))
+            .and_then(|deposits| deposits.images.get(widen(region)))
+            // Acquire: as a claim reads it.
+            .is_some_and(|case| case.word.load(Ordering::Acquire) == PENDING);
+        if !deposited {
+            self.abandon_upload_region(region);
+        }
+    }
+
     /// Seals the region of image `region` at `value` when `queue` is the main queue: the
     /// region opens again once the card reached the submission of its image.
     fn seal_image_region(&self, queue: NativeQueue, region: u32, value: u64) {
@@ -1208,10 +1363,11 @@ impl GpuDevice {
             // A mark left before the flag was taken is served by this drain: cleared, so that a
             // later token held does not cost one turn more.
             deposits.resume.store(false, Ordering::SeqCst);
+            let flag = DrainFlag(&deposits.draining);
             let drained = self.empty_deposits(queue, deposits);
             #[cfg(test)]
             self.stop_before_release(queue, drained);
-            deposits.draining.store(false, Ordering::SeqCst);
+            drop(flag);
             fence(Ordering::SeqCst);
             if drained {
                 // A deposit that came after the last look: its depositor found the flag held.
@@ -1258,6 +1414,29 @@ impl GpuDevice {
         true
     }
 
+    /// `submit_list` for a deposit, which gives its case, its counts and its region back before a
+    /// panic goes on: the list discarded and refused, and the panic, for the caller to let go on
+    /// (`resume_unwind`) once done. Left where it was, the deposit would hold its queue for ever:
+    /// every image after it waits behind it.
+    fn submit_deposited(
+        &self,
+        queue: NativeQueue,
+        list: &mut BatchList,
+        waits: &[NativeWait],
+    ) -> (Result<u64, GpuError>, Option<Box<dyn Any + Send>>) {
+        // Unwind safe: the list is discarded, nothing the submission wrote in it is read after.
+        let sent = catch_unwind(AssertUnwindSafe(|| self.submit_list(queue, list, waits)));
+        match sent {
+            Ok(sent) => (sent, None),
+            Err(panic) => {
+                let _ = self.backend_ref().discard(list);
+                self.serve_after_list(None);
+                let what = "a submission that panicked";
+                (Err(GpuError::UsageMismatch { what }), Some(panic))
+            }
+        }
+    }
+
     /// Submits the deposit of the case `index` of `queue`, then does what the node does around
     /// its submission: the seal of the region of the image, the word of the case written
     /// last, which frees it, the counts, the ask of service; then it resumes every other native
@@ -1289,7 +1468,11 @@ impl GpuDevice {
         let waits = all.get(..count).unwrap_or(&[]);
         // The waits by case of its entry, read now (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 4).
         self.finish_case_waits(list, waits);
-        let submitted = self.submit_list(queue, list, waits);
+        let (submitted, panicked) = self.submit_deposited(queue, list, waits);
+        if panicked.is_some() {
+            // Given to the card or not: its region waits for the proof, whatever its queue.
+            self.upload_ring().doubt(index);
+        }
         // Submitted or discarded: the epoch holds the objects its forms name, and each part is
         // let go.
         if !matches!(submitted, Err(GpuError::QueueBusy)) {
@@ -1315,7 +1498,7 @@ impl GpuDevice {
             // the case is freed and the count goes down, the count of the lifts raised.
             Err(error) => {
                 if queue == self.queues().native(QueueRole::Main) {
-                    self.seal_thrown_region(index);
+                    self.close_thrown_region(index, count != 0);
                 }
                 // Acquire: written before its count went up (release).
                 let owed = PassKinds::of_bits(case.owed.load(Ordering::Acquire));
@@ -1349,6 +1532,9 @@ impl GpuDevice {
                 other.resume.store(true, Ordering::SeqCst);
                 self.drain(other_queue, other);
             }
+        }
+        if let Some(panic) = panicked {
+            resume_unwind(panic);
         }
         true
     }
@@ -1426,7 +1612,7 @@ impl GpuDevice {
             core::mem::swap(list.declared_mut(), entry);
         }
         let waits = deposit.waits.get(..deposit.count).unwrap_or(&[]);
-        let submitted = self.submit_list(queue, &mut list, waits);
+        let (submitted, panicked) = self.submit_deposited(queue, &mut list, waits);
         if let Some(entry) = entry.as_deref_mut() {
             core::mem::swap(list.declared_mut(), entry);
         }
@@ -1453,8 +1639,10 @@ impl GpuDevice {
                 value
             }
             Err(error) => {
-                if let Some(region) = deposit.region {
-                    ring.seal_given(region, None, main);
+                match deposit.region {
+                    Some(region) if panicked.is_some() => ring.doubt_given(region),
+                    Some(region) => ring.seal_given(region, None, main),
+                    None => {}
                 }
                 // Release: a reader that reads this code reads the generation of the deposit
                 // it refuses, raised before; the word below publishes it to the others.
@@ -1477,6 +1665,9 @@ impl GpuDevice {
         let _ = deposits.free_tickets.push(deposit.case);
         deposits.pending.fetch_sub(1, Ordering::SeqCst);
         self.objects.ask_service();
+        if let Some(panic) = panicked {
+            resume_unwind(panic);
+        }
         Ok(())
     }
 
@@ -2795,6 +2986,117 @@ pub(crate) mod tests {
             BackgroundSubmit::Queued(ticket) => device.background_state(ticket),
             BackgroundSubmit::Submitted(point) => panic!("submitted at once at {point:?}"),
         }
+    }
+
+    /// A panic of the submission of a deposit refuses the deposit, gives its case and its queue back,
+    /// then goes on to the drainer: the deposits after it leave, in their order, and so does the next
+    /// image. Fault seen failing: the flag of the drain held for good by the panic, the case still
+    /// deposited: every image after refused before its recording, blamed on nobody.
+    #[test]
+    fn a_panic_of_a_deposit_gives_its_queue_back() {
+        use crate::image_gate::CardStep;
+
+        let (device, mut images) = opened();
+        let main = main_of(&device);
+        let (each, last, to) = (buffer(&device, 1), buffer(&device, 2), buffer(&device, 2));
+        let panicking_drain = || {
+            device.panic_for_tests(CardStep::Submit, 1);
+            let drain = core::panic::AssertUnwindSafe(|| device.drain_every_queue());
+            assert!(std::panic::catch_unwind(drain).is_err(), "it goes on");
+        };
+        reference(&device).hold_token(main, true);
+        run_image(&device, &mut images, 1, 2, (each, last));
+        let lost = background(&device, &[&fill_tape(&device, to, 3)]);
+        let after = background(&device, &[&fill_tape(&device, to, 4)]);
+        assert_eq!(device.background_pending(QueueRole::Main), 3);
+        reference(&device).hold_token(main, false);
+        panicking_drain();
+        assert_eq!(device.image_case_word(main, 1), Some(REFUSED), "the image");
+        panicking_drain();
+        assert!(
+            matches!(state_of(&device, lost), Ok(BackgroundState::Refused(_))),
+            "the background submission"
+        );
+        assert_eq!(words(&device, last), [0, 0], "neither ran");
+        device.drain_every_queue();
+        assert!(matches!(
+            state_of(&device, after),
+            Ok(BackgroundState::Submitted(_))
+        ));
+        assert_eq!(words(&device, to), [4, 4]);
+        assert_eq!(device.background_pending(QueueRole::Main), 0);
+        run_image(&device, &mut images, 1, 2, (each, last));
+        assert_eq!(words(&device, last), [1, 2], "the next image of its case");
+    }
+
+    /// The region of an image whose submission panicked once the native call took its list is written
+    /// again only when the card is done with it: by the node, then by the drainer of a deposit. Its
+    /// value was never read: a submission of nothing, made after it, proves its end; refused, the
+    /// region waits. Fault seen failing: the region given back at its seal before, open while the card
+    /// reads it.
+    #[test]
+    fn a_region_the_card_may_read_waits_for_the_proof_of_its_end() {
+        use crate::image_gate::CardStep;
+
+        let (device, mut images) = opened();
+        let main = main_of(&device);
+        let buffers = (buffer(&device, 1), buffer(&device, 2));
+        for deposited in [false, true] {
+            assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
+            assert_eq!(device.claim_image_cases(1), Ok(()));
+            lend_ranked(&device, 2, buffers.0, buffers.1);
+            // The card never reaches what is submitted before the test says so.
+            reference(&device).hold_queue(main, true);
+            if deposited {
+                reference(&device).hold_token(main, true);
+                images.run();
+                reference(&device).hold_token(main, false);
+                device.panic_for_tests(CardStep::Submitted, 1);
+                let drain = core::panic::AssertUnwindSafe(|| device.drain_every_queue());
+                assert!(std::panic::catch_unwind(drain).is_err(), "it goes on");
+            } else {
+                // Its node stops the panic, and gives back what the image held.
+                device.panic_for_tests(CardStep::Submitted, 1);
+                images.run();
+            }
+            assert_eq!(device.panics_left_for_tests(CardStep::Submitted), 0);
+            assert!(device.take_back_image_tapes().is_some());
+            assert_eq!(words(&device, buffers.1), [1, 2], "the card took it");
+            let opens = |outcome| assert_eq!(device.begin_upload_region(1), Ok(outcome));
+            reference(&device).hold_token(main, true);
+            opens(RegionOutcome::NotYet);
+            assert_eq!(device.upload_ring().switched(), 0, "the ring waits too");
+            reference(&device).hold_token(main, false);
+            opens(RegionOutcome::NotYet);
+            let proof = device.last_submitted(main);
+            reference(&device).simulate_progress(main, proof - 1);
+            opens(RegionOutcome::NotYet);
+            reference(&device).simulate_progress(main, proof);
+            opens(RegionOutcome::Opened);
+            reference(&device).hold_queue(main, false);
+            // The next image of the region runs.
+            run_image(&device, &mut images, 1, 2, buffers);
+            assert_eq!(refused_images(&device), u64::from(deposited));
+        }
+    }
+
+    /// A region put in doubt by a deposit while its image still sends its other lists is proved only
+    /// after the last of them. Fault seen failing: the proof submitted between two lists, the region
+    /// open again while the card reads it for the second.
+    #[test]
+    fn a_region_whose_image_still_leaves_is_not_proved() {
+        let (device, _images) = opened();
+        let main = main_of(&device);
+        assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
+        assert_eq!(device.claim_image_cases(1), Ok(()));
+        let leaves = RegionThatLeaves::new(&device, 1);
+        device.upload_ring().doubt(1);
+        let before = device.last_submitted(main);
+        assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::NotYet));
+        assert_eq!(device.last_submitted(main), before, "nothing proves it yet");
+        drop(leaves);
+        assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
+        assert!(device.last_submitted(main) > before, "proved");
     }
 
     #[test]

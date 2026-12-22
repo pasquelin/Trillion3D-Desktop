@@ -33,8 +33,9 @@ use t3dd_frame::conductor::{
 };
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_gpu::{
-    BackendChoice, BackgroundSubmit, GpuBackend, GpuDevice, GpuModule, GpuSettings, HandleKind,
-    HandleWord, PassHeader, QueueRole, Resolved, TextureCopy, TextureRegion, module_device,
+    BackendChoice, BackgroundSubmit, CardStep, GpuBackend, GpuDevice, GpuModule, GpuSettings,
+    HandleKind, HandleWord, PassHeader, QueueRole, Resolved, TextureCopy, TextureRegion,
+    module_device,
 };
 use t3dd_module::test_support::{self, PrepareGiven, host_values, types_of};
 use t3dd_module::{
@@ -73,6 +74,21 @@ static PRESENT_GPU: PresentModule = PresentModule::new(
     &[],
     HostSet::of(&[HostKind::Game]),
     &GPU,
+);
+/// The module `gpu` on the reference backend of an API that keeps layouts of images, whatever the
+/// platform of the tests.
+static GPU_WITH_LAYOUTS: GpuModule = GpuModule::new(
+    &[],
+    Some(t3dd_gpu::Realization {
+        backend: BackendChoice::Reference,
+        make: |_| t3dd_gpu::reference::reference_of(t3dd_gpu::ApiFamily::Vulkan),
+    }),
+);
+static PRESENT_GPU_WITH_LAYOUTS: PresentModule = PresentModule::new(
+    t3dd_gpu::MODULE_NAME,
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &GPU_WITH_LAYOUTS,
 );
 /// The module `gpu` on the reference backend whose adapter the listing says drives the display of
 /// the tests.
@@ -1249,7 +1265,8 @@ impl PassRecord for OtherPass {
 }
 
 /// The contribution of another module: one pass that does `work`, into `texture` or into the output
-/// of the window it replaces, copying from `source` when it copies.
+/// of the window it replaces, copying from `source` when it copies. The textures of the tests are
+/// just made, laid out by no one: their first image enters them without content.
 #[track_caller]
 fn other_contribution(
     texture: t3dd_gpu::TextureId,
@@ -1257,7 +1274,7 @@ fn other_contribution(
     work: &Arc<OtherWork>,
 ) -> PassSet {
     let cell_of = |texture| {
-        let cell = TextureCell::new(FirstEntry::AsDeclared);
+        let cell = TextureCell::new(FirstEntry::WithoutContent);
         cell.publish(Some(CurrentTexture {
             texture,
             extent: SIZE,
@@ -2926,6 +2943,34 @@ fn the_window_draws_through_the_render_graph() {
     assert_eq!(listed.graph_failure, None);
 }
 
+/// `every_image_leaves_on_a_card_that_keeps_layouts` (P1.22): on the reference of an API that keeps
+/// layouts of images, on every platform: the images after the first are taken by the card, the
+/// output holds the image shown, and the form of another module proves itself. Faults: the layout a
+/// pass leaves its texture in unknown to the strict verifier (every image after the first refused:
+/// no pattern in the output, no form ever proved); a texture no one laid out declared laid out
+/// (the form of the other module on trial for ever).
+#[test]
+fn every_image_leaves_on_a_card_that_keeps_layouts() {
+    let mut bench = Bench::of(&Setup {
+        gpu: &PRESENT_GPU_WITH_LAYOUTS,
+        ..Setup::new(true)
+    });
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image: {}", bench.status());
+    let shared = bench.shared_of(window);
+    let pattern = bench.show_a_pattern(&shared);
+    // The second image from now is launched after the pattern was sent.
+    assert!(bench.presents_more(window, &shared, 2));
+    bench.assert_output_holds(&shared, &pattern);
+    bench.deposit_other(window, &Arc::default());
+    assert!(
+        bench.until(|bench| bench.graph_facts(window).compiled == 2),
+        "the form of both"
+    );
+    assert!(bench.proved(window), "{}", bench.status());
+    assert_eq!(bench.graph_facts(window).forms_rejected, 0);
+}
+
 /// `image_nodes_in_gpu_order` (P1.18): with the hooks of the module, the nodes of an image run in
 /// the order of the card: the head, the plan and the recording, the lend, the encoding, the
 /// submission, the take back, the notice. Fault: the head placed after the plan (the settings of
@@ -3388,6 +3433,56 @@ fn a_panic_of_the_notice_loses_one_image_and_fails_at_the_bound() {
     });
     assert_eq!(listed.failure.as_deref(), Some("present.node_panicked"));
     assert_eq!(presented, 0);
+}
+
+/// A panic of a node of the card, at the encoding or at the submission, costs its image alone,
+/// counted, and the window goes on; at each image, the output fails at the bound, said, and opens
+/// again as often as its policy says. Fault that turns it red: the panic let out of the node (issue
+/// 111: the scheduler suspends it for good, the images after end well without an encoding or a
+/// submission, the window still for ever and nothing said).
+#[test]
+fn a_panic_of_the_card_loses_one_image_and_fails_at_the_bound() {
+    for step in [
+        CardStep::EncodePlan,
+        CardStep::Encode,
+        CardStep::Submit,
+        CardStep::Submitted,
+    ] {
+        let mut bench = Bench::new(true);
+        let window = bench.window();
+        assert!(bench.presented(window, 1), "an image presented");
+        assert!(bench.proved(window), "{}", bench.status());
+        let shared = bench.shared_of(window);
+        let device = bench.strong_device();
+        device.panic_for_tests(step, 1);
+        assert!(
+            bench.until(|_| device.panics_left_for_tests(step) == 0),
+            "{step:?}: the panic played"
+        );
+        assert!(
+            bench.presents_more(window, &shared, IMAGES),
+            "{step:?}: it goes on"
+        );
+        assert_eq!(shared.counters.lost(LostReason::ImageAborted), 1);
+        assert_eq!(bench.listed(window).restarts, 0);
+        drop(device);
+        drop(bench);
+        // Not at each image: every submission that panics, the empty ones that prove the end of a
+        // region included, opens no region again. The images are then skipped, never failed.
+        if step == CardStep::Submitted {
+            continue;
+        }
+        let mut bench = Bench::new(true);
+        let (listed, presented) = bench.fails_from_its_first_form(|bench, _| {
+            bench.strong_device().panic_for_tests(step, ALL_FAIL);
+        });
+        assert_eq!(
+            listed.failure.as_deref(),
+            Some("render_graph.form_rejected"),
+            "{step:?}"
+        );
+        assert_eq!(presented, 0, "{step:?}");
+    }
 }
 
 /// A graph opened again on the thread that runs on is a run of its own: held as long as

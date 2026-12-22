@@ -85,6 +85,10 @@ const TAKEN: u8 = 6;
 /// Fixed (structure): an image region open and unused, set aside by the service point for the time
 /// of the switch of the ring: no slice is taken from it, no seal touches it.
 const SET_ASIDE: u8 = 7;
+/// Fixed (structure): a region whose submission panicked, or was refused once a part of its image
+/// left: the card may read it, up to a value no one knows. It opens again, and the ring changes,
+/// only once a later submission proved the end of the lost one (`GpuDevice::prove_doubtful_regions`).
+const DOUBTFUL: u8 = 8;
 /// Fixed (format): the bits of the state in the word of a region, its low byte; the number of
 /// its last lease takes the 56 bits above.
 const STATE_BITS: u32 = u8::BITS;
@@ -367,6 +371,40 @@ impl Region {
         let _ = self.state.compare_exchange(
             word,
             u64::from(SEALED),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    /// Holds the image region, left open by its image, until its end is proved: the card may read
+    /// it. Nothing for a region sealed already.
+    fn doubt_image(&self) {
+        // The two words of a region its image holds: taken, or open and nothing taken.
+        for held in [TAKEN, OPEN] {
+            // Release: the service point that reads the doubt (acquire) finds the image over.
+            let _ = self.state.compare_exchange(
+                u64::from(held),
+                u64::from(DOUBTFUL),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    /// Seals the region in doubt at `value` of the main queue, submitted after what may read it.
+    /// At the service point, which alone changes a region in doubt.
+    fn seal_proved(&self, value: u64) {
+        let word = self.state.load(Ordering::Acquire);
+        if state_of(word) != DOUBTFUL {
+            return;
+        }
+        // Relaxed: published by the release of the exchange below.
+        self.after.store(value, Ordering::Relaxed);
+        self.queue.store(ON_MAIN, Ordering::Relaxed);
+        // Release: an opening that reads the seal (acquire) reads the value written above.
+        let _ = self.state.compare_exchange(
+            word,
+            with_state(word, SEALED),
             Ordering::AcqRel,
             Ordering::Acquire,
         );
@@ -865,7 +903,7 @@ impl UploadRing {
         for (index, held) in self.regions.iter().enumerate() {
             // Acquire: a seal read shows the refusals counted before it.
             match state_of(held.state.load(Ordering::Acquire)) {
-                TAKEN => return None,
+                TAKEN | DOUBTFUL => return None,
                 SEALED if held.refused_slices.load(Ordering::Relaxed) != 0 => {
                     let region = u32::try_from(index).ok()?;
                     self.note_turn(backend, region, align).ok()?;
@@ -1034,6 +1072,23 @@ impl UploadRing {
         }
     }
 
+    /// Holds the image region `region` until the end of its image is proved, the card having perhaps
+    /// received a part of it (`DOUBTFUL`). By the thread that submits the image, or the drainer of
+    /// its deposit.
+    pub(crate) fn doubt(&self, region: u32) {
+        if region < self.images
+            && let Ok(held) = self.region(region)
+        {
+            held.doubt_image();
+        }
+    }
+
+    /// Whether the end of the region `region` is still to prove.
+    pub(crate) fn is_in_doubt(&self, region: u32) -> bool {
+        self.region(region)
+            .is_ok_and(|held| state_of(held.state.load(Ordering::Acquire)) == DOUBTFUL)
+    }
+
     /// Holds the open image region `region` for the image that claims it, until its seal: what the
     /// image takes at its encoding, its pushed data, is never refused by a change of the ring, which
     /// would skip one command of an image submitted all the same. Nothing for a region not open.
@@ -1065,8 +1120,15 @@ impl UploadRing {
                     Ordering::Acquire,
                 )
                 .unwrap_or_else(|now| now);
-            state_of(now) != TAKEN
+            !matches!(state_of(now), TAKEN | DOUBTFUL)
         })
+    }
+
+    /// For the tests: whether an image holds its region, which keeps the ring from changing.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn held_by_an_image(&self) -> bool {
+        let mut images = self.regions.iter().take(widen(self.images));
+        images.any(|held| state_of(held.state.load(Ordering::Acquire)) == TAKEN)
     }
 
     /// Opens again the regions a change set aside, the ring not switched: still open in the
@@ -1109,6 +1171,32 @@ impl UploadRing {
 }
 
 impl GpuDevice {
+    /// Seals the regions in doubt (`DOUBTFUL`) behind a submission of nothing, made after what may
+    /// read them, on every native queue, the main one waiting for the others: once the card reached
+    /// it, nothing of them is read. The region of an image that still has a list to send stays in
+    /// doubt: that list leaves later. A queue that does not take it leaves them all in doubt, for a
+    /// later service point. At the service point, by one thread: one load per region without a
+    /// doubt.
+    fn prove_doubtful_regions(&self) {
+        let ring = &self.objects.upload;
+        let proved = |(region, held): &(u32, &Region)| {
+            // Acquire: the doubt read shows what its image submitted.
+            state_of(held.state.load(Ordering::Acquire)) == DOUBTFUL
+                && (*region >= ring.images || !self.has_lists_to_send(*region))
+        };
+        let doubtful = || (0_u32..).zip(&*ring.regions).filter(proved);
+        if doubtful().next().is_none() {
+            return;
+        }
+        // Read before the submission: a region that comes to doubt after it is not proved by it.
+        let regions: Vec<&Region> = doubtful().map(|(_, held)| held).collect();
+        if let Some(value) = self.submit_after_everything() {
+            for held in regions {
+                held.seal_proved(value);
+            }
+        }
+    }
+
     /// Opens `region` of the upload ring for an image, once the GPU reached, on the main
     /// queue, the value its last image was submitted at, and once no slice of its turn before
     /// is alive (the realization's proof); otherwise changes nothing and waits for nothing. A
@@ -1131,6 +1219,7 @@ impl GpuDevice {
                 what: "the opening of a background region by an image",
             });
         }
+        self.prove_doubtful_regions();
         // Acquire: a seal read shows the value written before it (release).
         let backend = self.backend_ref();
         let after = match state_of(held.state.load(Ordering::Acquire)) {
@@ -1142,6 +1231,8 @@ impl GpuDevice {
                 // An image region is sealed on the main queue only.
                 Some(held.seal_wait(objects.queues.native(QueueRole::Main)))
             }
+            // Its end not proved yet.
+            DOUBTFUL => return Ok(RegionOutcome::NotYet),
             _ => None,
         };
         let outcome = backend.open_upload_region(region, after)?;
@@ -1255,6 +1346,7 @@ impl GpuDevice {
         let none_leaving = self.give_back_left_buffer();
         let align = self.upload_align();
         self.show_opening_buffer();
+        self.prove_doubtful_regions();
         ring.open_background(backend, self.objects.queues.native(QueueRole::Main), align);
         let current = ring.region_bytes();
         let shrinking = shrink && current > ring.set_bytes;
@@ -1752,6 +1844,20 @@ impl UploadRing {
             let _ = held.state.compare_exchange(
                 lease.word(GIVEN),
                 lease.word(LEASED),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    /// Holds the region of `lease`, given to a submission that panicked, until its end is proved
+    /// (`DOUBTFUL`). By the thread that submits the deposit.
+    pub(crate) fn doubt_given(&self, lease: Lease) {
+        if let Ok(held) = self.region(lease.region) {
+            // Release: the service point that reads the doubt (acquire) finds the submission over.
+            let _ = held.state.compare_exchange(
+                lease.word(GIVEN),
+                lease.word(DOUBTFUL),
                 Ordering::AcqRel,
                 Ordering::Acquire,
             );

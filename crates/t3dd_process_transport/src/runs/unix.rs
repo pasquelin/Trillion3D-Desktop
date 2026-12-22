@@ -190,6 +190,8 @@ struct Born {
     alone: Arc<Alone>,
     /// The thread of every end.
     thread: JoinHandle<()>,
+    /// Why the system reaps the leaders itself, when it may.
+    reaped_by_the_system: Option<&'static str>,
 }
 
 /// The threads of a launch: the leaders to wait for, and the threads asleep.
@@ -359,12 +361,43 @@ impl Backend {
         }
     }
 
-    /// Joins the thread of every end, which stops and reaps every tree, takes back what it put on
-    /// `SIGCHLD`, and joins the threads of a launch.
-    pub(crate) fn close(&self, _shared: &Shared) {
-        let born = self.born.locked().take();
-        if let Some(born) = born {
+    /// Makes the deadline of every launch in flight pass now, and wakes the thread of every end.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) fn pass_deadlines(&self, shared: &Shared) {
+        let mut table = shared.table.locked();
+        let now = Instant::now();
+        let mut places = Vec::new();
+        for (run, live) in table.runs_mut() {
+            if let Some((at, _)) = &mut live.deadline {
+                *at = now;
+                places.push(run.raw().index());
+            }
+        }
+        for place in places {
+            table.deadlines.insert(place, now);
+        }
+        drop(table);
+        if let Some(born) = &*self.born.locked() {
             born.signals.nudge();
+        }
+    }
+
+    /// Joins the thread of every end, which stops and reaps every tree, takes back what it put on
+    /// `SIGCHLD`, and joins the threads of a launch. On that thread itself (`is_own`), stops and reaps
+    /// every tree here: no program outlives the destruction, the rest comes once the wake returns.
+    pub(crate) fn close(&self, shared: &Shared) {
+        let Some(born) = self.born.locked().take() else {
+            return;
+        };
+        born.signals.nudge();
+        if super::is_own(&born.thread) {
+            close_alone_begin(&born.alone);
+            close_every_run(
+                &mut shared.table.locked(),
+                &born.signals,
+                born.reaped_by_the_system,
+            );
+        } else {
             // A thread that fell has stopped nothing: the trees are stopped by the destruction of
             // the table, with the last handle of what it shares.
             let _joined = born.thread.join();
@@ -446,6 +479,7 @@ fn bear(shared: &Arc<Shared>) -> io::Result<Born> {
         signals,
         alone,
         thread,
+        reaped_by_the_system,
     })
 }
 

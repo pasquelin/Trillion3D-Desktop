@@ -5,12 +5,15 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::backtrace::Backtrace;
+use std::sync::Mutex;
 
 use atomic_refcell::AtomicRefCell;
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::ModuleName;
+use t3dd_base::sync::MutexThroughPoison;
 
+use super::resume::Resumes;
 use super::spec::NodeOrigin;
 use super::spec::{
     AccessSet, Determinism, ExclusiveTask, FrameTask, GpuVariantId, ModulePresence, WorkPlan,
@@ -396,7 +399,7 @@ pub(crate) struct NodeState {
 pub(crate) const NOT_TIMED: u64 = u64::MAX;
 
 /// Fixed (structure): the bit of the word that holds a node set while it is suspended after a
-/// panic (§3.24); only `task.system.resume` clears it.
+/// panic (§3.24); only the first step that obeys a `task.system.resume` clears it.
 const HELD_SUSPENDED: u8 = 1;
 
 /// Fixed (structure): the bit of the word that holds a node set while it is switched off
@@ -546,8 +549,9 @@ impl NodeState {
         self.held.load(Ordering::Relaxed) != 0
     }
 
-    /// Whether it is suspended after a panic.
-    pub(crate) fn is_suspended(&self) -> bool {
+    /// Whether the word that holds it says it suspended after a panic: a resume asked and not
+    /// reached yet included (`GraphBody::is_suspended` leaves it out).
+    fn is_suspended(&self) -> bool {
         self.held.load(Ordering::Acquire) & HELD_SUSPENDED != 0
     }
 
@@ -557,13 +561,13 @@ impl NodeState {
     }
 
     /// Suspends it after a panic (§3.24), whatever its switch.
-    pub(crate) fn suspend(&self) {
+    fn suspend(&self) {
         self.held.fetch_or(HELD_SUSPENDED, Ordering::Release);
     }
 
-    /// Clears its suspension, never its switch: whether it was suspended.
-    pub(crate) fn resume(&self) -> bool {
-        self.held.fetch_and(!HELD_SUSPENDED, Ordering::AcqRel) & HELD_SUSPENDED != 0
+    /// Clears its suspension, never its switch.
+    fn resume(&self) {
+        self.held.fetch_and(!HELD_SUSPENDED, Ordering::AcqRel);
     }
 
     /// Switches it on or off, never touching its suspension: whether its switch changed.
@@ -632,6 +636,10 @@ pub(crate) struct GraphBody {
     pub(crate) bound: Box<[(usize, Band, u32)]>,
     /// The milestones, by rank: armed for its step by each start of a run.
     pub(crate) milestones: Box<[u32]>,
+    /// The resumes asked for its systems suspended, which its steps obey.
+    pub(super) resumes: Resumes,
+    /// One resume at a time: held off the frame only, by whoever asks one.
+    resuming: Mutex<()>,
     /// The steps played by the runs of this body ended (amendment 50 point 3): added once per
     /// run, at its end, before the `runs` of its nodes; read after them. Kept by the body, so
     /// that a body given back and installed again keeps its steps with the runs of its nodes.
@@ -661,6 +669,8 @@ impl GraphBody {
             .collect();
         Self {
             name,
+            resumes: Resumes::new(nodes.len()),
+            resuming: Mutex::new(()),
             nodes: nodes.into_boxed_slice(),
             state,
             succ_start: succ_start.into_boxed_slice(),
@@ -687,6 +697,68 @@ impl GraphBody {
     pub(crate) fn runs_and_steps(&self, state: &NodeState) -> (u64, u64) {
         let runs = state.runs.load(Ordering::Acquire);
         (runs, self.steps_total.load(Ordering::Relaxed))
+    }
+
+    /// Whether node `node` is suspended after a panic, no resume asked since.
+    pub(crate) fn is_suspended(&self, node: u32) -> bool {
+        let at = node as usize;
+        self.state.get(at).is_some_and(|state| state.is_suspended()) && !self.resumes.is_asked(at)
+    }
+
+    /// Whether node `node` is suspended after a panic in a step that obeys the resumes up to
+    /// `obeyed` (`RunState::resumes`).
+    pub(crate) fn is_suspended_in(&self, node: u32, obeyed: &AtomicU64) -> bool {
+        let at = node as usize;
+        self.state.get(at).is_some_and(|state| state.is_suspended())
+            && !self.resumes.reached(at, obeyed.load(Ordering::Relaxed))
+    }
+
+    /// How many resumes were asked past those a step obeys, up to `obeyed`.
+    pub(crate) fn resumes_past(&self, obeyed: &AtomicU64) -> u64 {
+        self.resumes
+            .published()
+            .saturating_sub(obeyed.load(Ordering::Relaxed))
+    }
+
+    /// Whether anything holds node `node`, of state `state`, in a step that obeys the resumes up
+    /// to `obeyed` (`RunState::resumes`): suspended, switched off, or both. The first step that
+    /// obeys its resume clears its suspension. One load while nothing holds it: `obeyed` is read
+    /// past it only.
+    #[inline]
+    pub(super) fn holds(&self, node: u32, state: &NodeState, obeyed: &AtomicU64) -> bool {
+        if !state.is_held() {
+            return false;
+        }
+        if self
+            .resumes
+            .reached(node as usize, obeyed.load(Ordering::Relaxed))
+        {
+            state.resume();
+        }
+        state.is_held()
+    }
+
+    /// Suspends node `node`, of state `state`, which panicked.
+    pub(super) fn suspend(&self, node: u32, state: &NodeState) {
+        // It ran, so its last resume was obeyed: forgotten before the word says it suspended.
+        self.resumes.forget(node as usize);
+        state.suspend();
+    }
+
+    /// Asks the resume of the system of node `node`, every pass of it suspended at once, from the
+    /// next step: whether one was. Off the frame.
+    pub(super) fn resume(&self, node: u32) -> bool {
+        let Some(system) = self.nodes.get(node as usize) else {
+            return false;
+        };
+        let _alone = self.resuming.locked();
+        let passes = (0..self.len())
+            .zip(self.nodes.iter())
+            .filter(|(rank, pass)| {
+                pass.name == system.name && pass.module == system.module && self.is_suspended(*rank)
+            })
+            .map(|(rank, _)| rank as usize);
+        self.resumes.ask(passes)
     }
 
     /// The nodes.

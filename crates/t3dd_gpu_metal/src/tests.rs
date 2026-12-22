@@ -20,13 +20,13 @@ use t3dd_gpu::{
     BufferRange, BufferRef, BufferTexels, BufferUsage, COPY_OVERLAPPING,
     COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, ColorAttachment, CommandTape,
     CreateRequest, DeviceObject, DeviceOptions, EncodeReport, GpuDevice, GpuError,
-    GpuHandleSettings, GpuPoolSettings, HandleKind, HandleWord, HeapDesc, LoadAction, MemoryKind,
-    MetalApi, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE,
-    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
-    ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, ResourceDesc, ResourceState,
-    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut,
-    Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
-    WaitOutcome,
+    GpuHandleSettings, GpuPoolSettings, GpuTableSettings, HandleKind, HandleWord, HeapDesc,
+    LoadAction, MemoryKind, MetalApi, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
+    OUTSIDE_ITS_RESOURCE, ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState,
+    QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released,
+    ResourceDesc, ResourceState, SAMPLER_SLOTS_LOWEST, SKIPPED_OUTSIDE_ITS_RESOURCE, SamplerDesc,
+    SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut, Technique, TextureCopy,
+    TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -1835,6 +1835,26 @@ fn a_wait_refused_names_the_one_furthest_past_its_queue_or_none() {
     );
 }
 
+/// A panic of the submission of Metal gives the place of its queue back: the next submissions leave
+/// and the card reaches them, round after round. Fault seen failing: the scratch of the queue lost
+/// with the panic, the queue busy for ever (issue 111).
+#[test]
+fn a_panic_of_a_submission_gives_its_queue_back() {
+    // More rounds than the pools of a queue.
+    const ROUNDS: u32 = 40;
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    let submit = || submit_in_background(&device, QueueRole::Main, &[], &[], None);
+    for _ in 0..ROUNDS {
+        let panics = &metal(&device).batches().panics_next;
+        panics.store(true, core::sync::atomic::Ordering::Release);
+        assert!(std::panic::catch_unwind(core::panic::AssertUnwindSafe(submit)).is_err());
+        reach(&device, QueueRole::Main, submit());
+        let _ = device.serve_objects();
+    }
+}
+
 /// A value reached is said at once, even with no time left; a value never submitted lets the
 /// deadline pass, and never before it, though each piece of the wait is far shorter. Faults
 /// posed: the deadline read before the values, or a piece ended taken for the deadline; the test
@@ -3350,5 +3370,49 @@ fn metal_verifier_refuses_a_wrong_layout() {
             run(2, t3dd_gpu::Layout::Undefined),
             "{api:?}: from the layout it has, submitted"
         );
+    }
+}
+
+/// `a_full_table_of_samplers_names_its_setting` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md` §3.7),
+/// on the card: a table of the fewest cases gives one sampler a case, every description equal; the
+/// next one is refused by the size of the table and its setting, nothing grown. One destroyed gives
+/// its case back, and one alone, once the card is past it. On each path. Fault seen failing: the
+/// case of a sampler never given back by the boundary.
+#[test]
+fn a_full_table_of_samplers_names_its_setting() {
+    for api in paths() {
+        let mut options = draw::path_options(api);
+        options.objects.table.sampler_slots = Some(SAMPLER_SLOTS_LOWEST);
+        let Some(device) = open(&options) else {
+            continue;
+        };
+        let make = || device.create_sampler(&SamplerDesc::default());
+        let full = Err(GpuError::TableFull {
+            table: "samplers",
+            capacity: SAMPLER_SLOTS_LOWEST,
+            setting: GpuTableSettings::SAMPLER_SLOTS_NAME,
+        });
+        let made: Vec<_> = (0..SAMPLER_SLOTS_LOWEST)
+            .map(|_| make().unwrap_or_else(|error| panic!("{api:?}: a sampler: {error:?}")))
+            .collect();
+        assert_eq!(make(), full, "{api:?}");
+        assert_eq!(
+            device.destroy(DeviceObject::Sampler(made[0])),
+            Ok(()),
+            "{api:?}"
+        );
+        let mut again = make();
+        served_until(
+            || device.serve_objects(),
+            "the case of a sampler destroyed is given back",
+            || {
+                if again.is_err() {
+                    again = make();
+                }
+                again.is_ok()
+            },
+        );
+        assert_eq!(again.map(|sampler| sampler.index()), Ok(made[0].index()));
+        assert_eq!(make(), full, "{api:?}: one case was given back");
     }
 }

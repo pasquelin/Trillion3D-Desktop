@@ -1,6 +1,6 @@
 //! The tests of the drawing of the boundary that read the package of test shaders the tooling seals
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` lines 6 and 7; `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` and
-//! 50): `crates/t3dd_metal_bridge/tests/shaders/{triangle,depth_pair,write_args}.slang`, compiled
+//! 50): `crates/t3dd_metal_bridge/tests/shaders/{triangle,depth_pair,write_args,sample_case}.slang`, compiled
 //! by `slangc` into `metallib`, their table signed by the key of development of the machine, and
 //! verified here for real, under the key of the build. Each is ignored by default and run by the
 //! step `sealed-draw` of `tools/check.sh`, which exports the folder of the package
@@ -24,6 +24,7 @@ use crate::common::{options, paths};
 use crate::compute::DISPATCH_ARGUMENTS_BYTES;
 use crate::cut::{Cut, PassKinds};
 use crate::depth_stencil::{CompareOp, DepthStencilDesc};
+use crate::device::tests::{send, wait_done};
 use crate::device::{BridgeDevice, OpenOptions, open};
 use crate::draw::{
     BindAddresses, ColorAttachmentDesc, DRAW_ARGUMENTS_BYTES, DepthAttachmentDesc, DrawCall,
@@ -37,9 +38,10 @@ use crate::memory::{
 use crate::pipeline::{ColorTargetState, ComputePipelineDesc, RenderPipelineDesc, ShaderEntry};
 use crate::queue::ApiPath;
 use crate::seal::{SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
-use crate::table::NativeSlot;
+use crate::table::{NativeSlot, NotYet, ReleaseRefusal};
 use crate::test_support::Must;
-use t3dd_gpu_words::{PrimitiveKind, WRITE_ALL, WRITE_RED};
+use objc2_metal::MTLSharedEvent;
+use t3dd_gpu_words::{PrimitiveKind, SamplerDesc, SamplerFilter, WRITE_ALL, WRITE_RED};
 
 /// Fixed (format): the variable that names the folder of the package (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`
 /// point 5).
@@ -88,7 +90,7 @@ const MAIN: QueueRole = QueueRole::Main;
 /// The thousandths of the budget the check of these tests reserves.
 const PERMILLE: u16 = 10;
 
-/// The package of test shaders, verified, and the bytes of its three artifacts.
+/// The package of test shaders, verified, and the bytes of its artifacts.
 pub(crate) struct Shaders {
     pub(crate) table: Vec<u8>,
     pub(crate) signature: [u8; SIGNATURE_BYTES],
@@ -96,6 +98,8 @@ pub(crate) struct Shaders {
     pub(crate) triangle: Vec<u8>,
     pub(crate) depth_pair: Vec<u8>,
     pub(crate) write_args: Vec<u8>,
+    /// The texture stretched through a sampler.
+    sample_case: Vec<u8>,
 }
 
 impl Shaders {
@@ -128,6 +132,7 @@ impl Shaders {
             triangle: read("triangle.metallib"),
             depth_pair: read("depth_pair.metallib"),
             write_args: read("write_args.metallib"),
+            sample_case: read("sample_case.metallib"),
             table,
             signature,
             package,
@@ -1590,5 +1595,113 @@ fn draw_outside_a_render_pass_is_refused() {
         assert_eq!(batch.draw(&ONE_TRIANGLE), refused, "{:?}", stage.api);
         batch.end_compute();
         stage.pool.discard(batch).must();
+    }
+}
+
+/// `a_sampler_retired_serves_the_batch_that_reads_it`
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md` §3.7):
+/// a texture of two texels stretched over four through a linear sampler, by a batch held on the GPU
+/// before it reads anything; the sampler is retired meanwhile, and service points pass: its release
+/// is refused by its epoch, its case keeps its identifier and stays taken. The batch let go, the
+/// image is the one of the linear sampler, never of the neutral one, which is nearest; then the case
+/// is emptied, the sampler given back, and the case free. On each path. Fault seen failing: the
+/// epoch of the retirement not compared, the release accepted under the batch.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_sampler_retired_serves_the_batch_that_reads_it() {
+    /// The texture, one row of two texels: black, then red.
+    const SOURCE: [u32; 2] = [2, 1];
+    const TEXELS: [u8; 8] = [0, 0, 0, 255, 255, 0, 0, 255];
+    /// A row of the target: the linear mix at a quarter, then three, of the way.
+    const ROW: [u8; SIDE as usize] = [0, 64, 191, 255];
+    /// The case of the view, and that of the sampler.
+    const VIEW: u32 = 0;
+    const SAMPLER: u32 = 3;
+    for mut stage in stages() {
+        let api = stage.api;
+        let linear = SamplerDesc {
+            magnify: SamplerFilter::Linear,
+            ..SamplerDesc::default()
+        };
+        let source = stage
+            .device()
+            .create_texture(&TextureDesc {
+                width: SOURCE[0],
+                height: SOURCE[1],
+                format: COLOR,
+                usage: TextureUsage::SHADER_READ.with(TextureUsage::COPY_DESTINATION),
+                kind: MemoryKind::Device,
+            })
+            .must();
+        let target = stage.target();
+        let pipeline =
+            stage.render_pipeline(&stage.shaders.sample_case, "stretch", None, KERNEL_PUSH);
+        stage.ready();
+        stage
+            .device()
+            .create_view(&ViewDesc {
+                resource: source,
+                case: VIEW,
+                writable: false,
+            })
+            .must();
+        let sampler = stage.device().create_sampler(&linear, SAMPLER).must();
+        let mut batch = stage.batch();
+        stage.write_texture(&mut batch, source, SOURCE, &TEXELS);
+        stage.run(batch);
+
+        let mut batch = stage.batch();
+        let hold = batch.hold_on_gpu(stage.device());
+        stage.begin(&mut batch, target, None);
+        batch
+            .set_render_pipeline(stage.device(), pipeline, None)
+            .must();
+        let push = stage.words([VIEW, SAMPLER, SIDE, SIDE], 0);
+        bind_push(&mut batch, stage.device(), push).must();
+        batch.draw(&ONE_TRIANGLE).must();
+        batch.end_render();
+        let queue = batch.queue();
+        let sent = send(stage.device(), batch, &[]);
+
+        let held = |stage: &DrawStage| stage.device().bind_table().samplers.read(SAMPLER as usize);
+        let identifier = held(&stage);
+        stage.device().retire(sampler).must();
+        for _ in 0..SETTLING_SERVICE_POINTS {
+            let opened = &mut stage.stage.opened;
+            opened.service.service(&opened.device).must();
+            assert_eq!(
+                opened.service.release(&opened.device, sampler),
+                Err(ReleaseRefusal::NotYet(NotYet::Epoch)),
+                "{api:?}: the batch may still read it"
+            );
+        }
+        assert_eq!(held(&stage), identifier, "{api:?}");
+        assert_eq!(
+            stage.device().create_sampler(&linear, SAMPLER).err(),
+            Some(BridgeError::CaseTaken),
+            "{api:?}"
+        );
+        hold.setSignaledValue(1);
+        wait_done(&stage.opened, queue, sent.value);
+        stage.pool.recycle(sent.spent).must();
+        let texels = stage.texels(target);
+        for (index, texel) in texels.iter().enumerate() {
+            let want = [ROW[index % ROW.len()], 0, 0, u8::MAX];
+            assert_eq!(*texel, want, "{api:?}: {index}");
+        }
+
+        let opened = &mut stage.stage.opened;
+        let mut steps = Vec::new();
+        for _ in 0..SETTLING_SERVICE_POINTS {
+            opened.service.service(&opened.device).must();
+            steps.push(opened.service.release(&opened.device, sampler));
+            if steps.last() == Some(&Ok(())) {
+                break;
+            }
+        }
+        assert_eq!(steps.last(), Some(&Ok(())), "{api:?}: {steps:?}");
+        let neutral = opened.device.bind_table().neutral_sampler();
+        assert_eq!(held(&stage), Some(neutral), "{api:?}: emptied");
+        stage.device().create_sampler(&linear, SAMPLER).must();
     }
 }

@@ -1880,8 +1880,15 @@ fn an_arena_per_image_follows_the_region_of_the_image() {
 }
 
 /// One image of `image` played node by node: the objects its tapes give bytes to by a cut of
-/// alias, read before the gathering submits them.
+/// alias, read before the gathering submits them. The image leaves for the card.
 fn aliases(image: &OutputImage, device: &GpuDevice) -> Vec<t3dd_gpu::DeviceObject> {
+    let aliases = aliases_of_a_lost_image(image, device);
+    image.played_out();
+    aliases
+}
+
+/// The same, of an image lost once gathered.
+fn aliases_of_a_lost_image(image: &OutputImage, device: &GpuDevice) -> Vec<t3dd_gpu::DeviceObject> {
     crate::graphs::open_upload_regions(device);
     assert_eq!(image.plan(None), t3dd_tasks::ExclusiveOutcome::Continue);
     let facts = image.facts();
@@ -1905,8 +1912,9 @@ fn aliases(image: &OutputImage, device: &GpuDevice) -> Vec<t3dd_gpu::DeviceObjec
 
 /// A new form placed in the heaps of its output's form before takes their bytes over: at the
 /// first image of each region, its transient carries a cut of alias, which the images after do
-/// not repeat. Fault seen failing: a transient alone in its bytes left without a cut of alias at
-/// the first image of a new form, its bytes those of an object of the form before.
+/// not repeat; an image lost once gathered took nothing over. Fault seen failing: a transient alone
+/// in its bytes left without a cut of alias at the first image of a new form, its bytes those of an
+/// object of the form before; the taking over held for done at the gathering of an image lost.
 #[test]
 fn a_new_form_on_the_heaps_of_the_one_before_takes_them_over() {
     let mut opened = Opened::with(graphs_per_image());
@@ -1930,6 +1938,10 @@ fn a_new_form_on_the_heaps_of_the_one_before_takes_them_over() {
     let _ = opened.serve(0);
     assert_eq!(live_heaps(&opened.device), heaps, "the heaps in place kept");
     let second = opened.image();
+    for region in 0..regions {
+        let taken = aliases_of_a_lost_image(&second, &opened.device);
+        assert_eq!(taken.len(), 1, "an image lost, region {region}");
+    }
     for region in 0..regions {
         let taken = aliases(&second, &opened.device);
         assert_eq!(

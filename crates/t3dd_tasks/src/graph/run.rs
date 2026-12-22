@@ -233,6 +233,8 @@ pub(crate) fn start(
     // Refused after the step opened: its milestones armed past it before the slot is free, so
     // that a signal then plays nothing out of a run (amendment 19 point 7).
     let refused = || arm_past(body.milestone_words(), &run.step_mark);
+    run.resumes
+        .store(body.resumes.published(), Ordering::Relaxed);
     run.remaining.store(nodes, Ordering::Relaxed);
     run.steps.store(0, Ordering::Relaxed);
     run.version_base.store(base.0, Ordering::Relaxed);
@@ -1155,7 +1157,7 @@ impl<'a> Exec<'a> {
             .presence
             .as_ref()
             .is_some_and(|presence| !presence.is_present());
-        if self.failed() || absent || state.is_held() {
+        if self.failed() || absent || body.holds(node, state, &self.state.run.resumes) {
             // No plan in this run (the rule: `NO_PLAN`).
             state.set_plan(NO_PLAN, 0);
             self.end_node(node, false);
@@ -1529,7 +1531,7 @@ impl<'a> Exec<'a> {
         if first {
             let step = step_of_the_input(self.state);
             state.suspended_step.store(step, Ordering::Relaxed);
-            state.suspend();
+            self.body.suspend(node, state);
             self.state.suspensions_changed();
             self.shared.signals.raise(
                 crate::diagnostics::Signal::SystemSuspended,
@@ -1662,6 +1664,8 @@ impl<'a> Exec<'a> {
         body.reset(node);
         let run = &self.state.run;
         run.step_mark.fetch_add(1, Ordering::AcqRel);
+        run.resumes
+            .store(body.resumes.published(), Ordering::Relaxed);
         self.count_ran(node);
         run.steps.fetch_add(1, Ordering::Relaxed);
         run.version_base

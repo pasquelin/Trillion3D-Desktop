@@ -35,6 +35,9 @@ use super::{
     buffer_desc, encode_alone, images, name, open, paths, read_ticket, run_tapes, served_until,
 };
 
+// What a shader reads through a sampler.
+mod samplers;
+
 /// Fixed (test): a red the triangle is drawn in, and the texel it gives.
 const RED: ([f32; 4], [u8; 4]) = ([1.0, 0.0, 0.0, 1.0], [255, 0, 0, 255]);
 /// Fixed (test): the texel of the nearer triangle of the pair, red.
