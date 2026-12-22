@@ -11,6 +11,9 @@
 //! Served under macOS. On another system the module runs and says it is not available
 //! ([`SystemUi::available`]); a window that asks `header: own` is refused there by its name.
 //!
+//! The module serves the windows of the module `window`. A program that turns the loop of its one
+//! window itself serves its header by `SoleHeader`, the same line over the same system.
+//!
 //! At rest it costs nothing: no thread, no timer, no point of service; the loop of the windows
 //! wakes for it only while a change of the full screen settles.
 
@@ -21,12 +24,16 @@ mod module_tests;
 pub mod settings;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod shell;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod sole;
 pub mod state;
 
 pub use module::{MODULE, MODULE_NAME, SystemUiModule, system_ui};
 pub use settings::{
     BandFill, ButtonsSettings, FullScreenSettings, HeaderDoubleClick, HeaderSettings,
 };
+#[cfg(target_os = "macos")]
+pub use sole::{SoleHeader, SoleSettings};
 pub use state::{ButtonsPlace, FullScreenBar, SystemButtonsState, SystemUi};
 
 /// The error codes of the domain `system_ui`.

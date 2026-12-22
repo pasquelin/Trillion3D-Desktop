@@ -236,6 +236,14 @@ impl Ui {
         pressed.filter(|_| pressed == self.hovered)
     }
 
+    /// Where the pieces drawn lie in `area`, each cut to it. Cost: one pass over the pieces.
+    pub(crate) fn pieces_in(&self, area: Rect) -> impl Iterator<Item = Rect> {
+        self.under
+            .iter()
+            .chain(&self.over)
+            .filter_map(move |(rect, _)| rect.cut_to(area))
+    }
+
     /// Notes `rect` as the piece `hit` of the layer.
     pub(crate) fn note(&mut self, rect: Rect, hit: Hit) {
         self.under.push((rect, hit));

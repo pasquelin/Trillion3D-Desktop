@@ -81,12 +81,13 @@ written, whatever the limit of the close.
   the title of the window (its three buttons at its start, its title hidden: `winit`, no `unsafe`).
   Its band is the bar of the title, as high as the head of the window (`theme::header_band`): its
   line (a control high, one pixel higher where the room left is odd) with as much air under it as
-  over it; the rails and the panels start right under. The three
-  buttons of the system are moved onto that line by the bridge (`place_system_buttons`,
-  `src/system_buttons.rs`), their first one where the buttons of the rails start; asked again at
-  the opening, at its first showing, and whenever the system may have put them back (a new size,
-  full screen in or out, a new density or theme, the focus); a call when they are in place only
-  reads. In full screen they are the system's.
+  over it; the rails and the panels start right under. The module
+  `system_ui` keeps the three buttons of the system on that line, in and out of full screen, their
+  first one as far from the side as they are from the top (`src/own_header.rs`,
+  [the header of a window](../gpu-and-display/window-header.md)). Drag the window by any place of
+  the header where nothing is drawn. A double click there does what you chose in the settings of the
+  system. With the module off (`module.system_ui.initial_state`, read when the editor opens), the
+  buttons stay where the system puts them.
 - **The two rails of icons**: on the left the « + » that makes a box, the palette, and at the
   bottom the files; on the right the tree, the properties, and at the bottom the log. A button is
   raised while its panel is open; a click opens or closes it.
@@ -379,8 +380,11 @@ behaviour (`editor.*`: the history, the readout, the bubbles of help, a click, t
 window, the project, the font, the presentation, the view, the measures, the navigation and the
 camera), its appearance (`editor.look.theme`, `.density`, `.reduce_motion`, with the accent of the
 controls, `controls.look.accent`), its chart (`editor.chart.*`, `editor.chart_light.*`,
-`editor.chart_compact.*`), the head of its window in full screen (`system_ui.full_screen.*`) and
-how it follows its buttons of the system (`editor.system_buttons.*`). A setting has one name: a
+`editor.chart_compact.*`) and the header of its window (`system_ui.buttons.*`,
+`system_ui.header.*`, `system_ui.full_screen.*`: three sections of the page General). The three
+settings `editor.system_buttons.*` of before are now `system_ui.full_screen.pointer_recalls`,
+`.settle_looks` and `.settle_every_ms`: a value you kept under a former name is read under the new
+one. A setting has one name: a
 line of the window that shows it is written by the setting's name, never by its own. The command
 line is one of their sources: `--history`, `--readout-period`, `--width`, `--height`, `--language`,
 `--project`, `--font`, `--zoom`, `--swarm`, `--icons`, `--icon-bytes`, `--least-presented`,
