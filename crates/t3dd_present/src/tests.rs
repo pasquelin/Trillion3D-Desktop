@@ -635,7 +635,7 @@ fn failed_present_thread_hands_its_surface_to_the_main_thread() {
 }
 
 /// Off Apple, a thread of presentation that panics ends its surface itself, by its guard, and gives
-/// the case back; the output says it failed. Fault: the guard without `give_up` (the case never
+/// the case back; the output says it failed. Fault: the guard without `end_home` (the case never
 /// given back, no thread presents on the window again).
 #[test]
 fn off_apple_failed_present_thread_ends_its_surface() {
