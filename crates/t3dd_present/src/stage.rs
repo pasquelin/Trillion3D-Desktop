@@ -16,7 +16,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, Rate};
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::{ImageGroup, ImageReport, ImageRequest, OutputStage};
-use t3dd_gpu::{ImageAccess, TextureId};
+use t3dd_gpu::{ImageAccess, OutputLastWrite, TextureId};
 use t3dd_platform::WindowId;
 use t3dd_render_graph::{
     CurrentTexture, FirstEntry, ImageEnd, ImageLoss, OutputExtent, OutputOutcome, TextureCell,
@@ -45,6 +45,15 @@ const MODE_SET: u8 = 1;
 /// Fixed (format): the word of no form: the numbers of the forms begin after it.
 const NO_FORM: u64 = 0;
 
+/// The output an image was drawn into, as the graph left it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DrawnOutput {
+    /// The texture.
+    pub texture: TextureId,
+    /// What the graph left it in, which its presentation starts from and gives it back in.
+    pub left: OutputLastWrite,
+}
+
 /// The notice « image submitted », pushed by the last node of an image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ImageSubmitted {
@@ -52,7 +61,7 @@ pub struct ImageSubmitted {
     pub image: FrameIndex,
     /// The output it was drawn into, when a pass drew into it: without one, nothing is presented;
     /// nor when the output was made again since, the one there now having received nothing.
-    pub shown: Option<TextureId>,
+    pub shown: Option<DrawnOutput>,
 }
 
 /// What an output is now, as `present.output.list` says it.

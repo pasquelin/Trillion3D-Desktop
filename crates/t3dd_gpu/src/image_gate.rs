@@ -435,6 +435,36 @@ impl GpuDevice {
         self.watch.withhold(on);
     }
 
+    /// The faults the strict verifier kept since the opening, the code and the resource of each:
+    /// for the tests of what records passes (under the option of the tests only, absent otherwise).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn verify_faults_for_tests(&self) -> Vec<(ErrorCode, Option<crate::DeviceObject>)> {
+        let mut faults = Vec::new();
+        // Refused while a judgement holds the ring, for a moment: asked again, as its caller must.
+        while let Err(error) = self.verify.status(true, &mut |fault| {
+            faults.push((fault.code, fault.resource));
+        }) {
+            assert_eq!(error, crate::GpuError::QueueBusy, "a status");
+            faults.clear();
+            std::thread::yield_now();
+        }
+        faults
+    }
+
+    /// The layout the lists sent leave the first level of `texture` in, as the strict verifier
+    /// follows it; `None` for a texture no pass declared, and while it does not track: for the
+    /// tests of what uses a texture after a graph (under the option of the tests only, absent
+    /// otherwise).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn layout_left_for_tests(&self, texture: crate::TextureId) -> Option<crate::Layout> {
+        let layout = self.verify.layout_of(texture);
+        // The state was held: a judgement refused meanwhile is read again, as after any other.
+        if self.verify.take_contended() {
+            self.reread_every_queue();
+        }
+        layout
+    }
+
     /// Gives this device the number `number`, as the module gives it one: the hook of a test that
     /// plays a device opened again under the number of one that ended (under the option of the
     /// tests only, absent otherwise).

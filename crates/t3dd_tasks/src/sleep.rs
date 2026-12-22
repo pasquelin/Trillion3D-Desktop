@@ -452,7 +452,10 @@ pub(crate) fn wake_waited(shared: &Shared, start: usize) -> bool {
 fn wake_this_waited(shared: &Shared, sleeper: usize) {
     unpark_participant(shared, sleeper);
     #[cfg(test)]
-    shared.waited_test.wait_asleep_again(shared);
+    crate::participant::WaitedTestHooks::wait_asleep_again(
+        &shared.waited_test.asleep_again_waits,
+        &shared.sleep.waited_sleepers,
+    );
 }
 
 /// Wakes every waited worker asleep, each once: a class changed, which each poses again at its
@@ -471,12 +474,30 @@ pub(crate) fn wake_every_waited(shared: &Shared) {
     });
 }
 
-/// Wakes every sleeper of both families (a stop, a measure of every core).
+/// Wakes every sleeper of both families, each once (a stop, a measure of every core, a class or a
+/// placement changed): one walk of the bits, as `wake_every_waited`. One that falls asleep behind
+/// the walk reads what was written in the last look of its sleep, after its own barrier. Each counts
+/// as searching before its bit is taken, as in `wake_one`; a bit another took first, the count is
+/// given back by the rule of a participant that leaves: a post that left its wake to it is passed on.
 pub(crate) fn wake_all(shared: &Shared) {
     // After a write the sleepers read (a measure launched): ordered before the masks.
     fence(Ordering::SeqCst);
     for family in Family::ALL {
-        while wake_one(shared, family, 0) {}
+        let sleepers = &shared.sleep.sleepers[family.rank()];
+        sleepers.each_from(0, usize::MAX, Within::All, |sleeper| {
+            shared.sleep.begin_search(family);
+            if sleepers.remove(sleeper, Ordering::SeqCst) {
+                unpark_participant(shared, sleeper);
+                #[cfg(test)]
+                crate::participant::WaitedTestHooks::wait_asleep_again(
+                    &shared.waited_test.families_asleep_again_waits,
+                    sleepers,
+                );
+            } else {
+                stop_searching(shared, family, sleeper, StopSearch::Leaving);
+            }
+            true
+        });
     }
 }
 
