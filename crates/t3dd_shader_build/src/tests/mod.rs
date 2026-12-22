@@ -1,5 +1,5 @@
 //! The ordinary tests of the build: the manifests, the counts and the keys without a compiler; the
-//! jobs with a compiler of the tests (`fake_compiler.sh`), which writes what it finds. What only the
+//! jobs with a compiler of the tests (`jobs::COMPILER`), which writes what it finds. What only the
 //! compilers of the machine can say is in `sealed_tests`.
 
 #[cfg(all(unix, feature = "signing"))]
@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 
 use t3dd_base::test_support::{TestFolder, write_file};
 
+use crate::closure::Closure;
 use crate::codes::{
     BINDING_OUTSIDE_CONVENTION, BUDGET_EXCEEDED, MANIFEST_INVALID, PUSH_BLOCK_SHAPE,
-    UNKNOWN_CAPABILITY,
+    SOURCE_MISSING, UNKNOWN_CAPABILITY,
 };
 use crate::manifest::{MANIFEST_FILE, Manifest, MathMode, SHADERS_FOLDER};
 use crate::metal_chain::{self, Argument, MetalRoute};
@@ -139,6 +140,11 @@ fn a_manifest_refuses_what_it_does_not_know() {
             2,
             "../a.slang",
         ),
+        (
+            "\n[[structure]]\nname = \"A\"\nsource = \"-o.slang\"\n",
+            2,
+            "-o.slang",
+        ),
         ("[[recipe]\n", 1, ""),
     ] {
         let Err(error) = manifest(text) else {
@@ -194,6 +200,35 @@ fn the_precise_mode_reaches_the_compiler_of_metal() -> Outcome {
             let by_metal = asked && route != MetalRoute::Direct;
             assert_eq!(gives("-fno-fast-math"), by_metal, "{route:?} {math:?}");
         }
+    }
+    Ok(())
+}
+
+/// A source compiled outside its recipes takes the mode its manifest asks, however the entry points
+/// are written. Fault: the lists of tables in line read alone, a `[[recipe.entries]]` compiled fast.
+#[cfg(feature = "signing")]
+#[test]
+fn a_source_alone_takes_the_mode_of_its_manifest() -> Outcome {
+    let folder = TestFolder::new("asked-beside");
+    let source = folder.path().join("fill.slang");
+    assert_eq!(MathMode::asked_beside(&source)?, MathMode::Fast);
+    for (entries, asked) in [
+        (
+            "entries = [{ source = \"fill.slang\", math = \"precise\" }]",
+            MathMode::Precise,
+        ),
+        (
+            "[[recipe.entries]]\nsource = \"fill.slang\"\nmath = \"precise\"",
+            MathMode::Precise,
+        ),
+        (
+            "entries = [{ source = \"other.slang\", math = \"precise\" }]",
+            MathMode::Fast,
+        ),
+    ] {
+        let text = format!("[[recipe]]\nname = \"one.fill\"\n{entries}\n");
+        write_file(&folder.path().join(MANIFEST_FILE), &text);
+        assert_eq!(MathMode::asked_beside(&source)?, asked, "{entries}");
     }
     Ok(())
 }
@@ -258,6 +293,46 @@ fn a_binding_outside_the_convention_is_refused() -> Outcome {
     Ok(())
 }
 
+/// What an entry point takes for itself is refused, but for what the card gives it. Fault: the
+/// parameters of the whole source read alone.
+#[test]
+fn a_parameter_of_an_entry_point_is_refused_unless_the_card_gives_it() -> Outcome {
+    let taking = |binding: &str| {
+        format!(
+            r#"{{"entryPoints":[{{"name":"go","parameters":[{{"name":"at","semanticName":"SV_X"}},{{"name":"mine"{binding}}}]}}]}}"#
+        )
+    };
+    let check = |text: &str| Reflection::read(text.as_bytes(), "a")?.check_bindings();
+    assert_eq!(check(&taking("")), Ok(()));
+    let varying = r#","binding":{"kind":"varyingInput","index":0}"#;
+    assert_eq!(check(&taking(varying)), Ok(()));
+    let uniform = r#","binding":{"kind":"uniform","offset":0,"size":4}"#;
+    let Err(error) = check(&taking(uniform)) else {
+        panic!("a pushed word of the entry point is taken");
+    };
+    assert_eq!(error.code(), BINDING_OUTSIDE_CONVENTION);
+    assert!(error.to_string().contains("`mine`"), "{error}");
+    Ok(())
+}
+
+/// The hash of a structure says the fields of those it holds, and its longest array counts theirs.
+/// Fault: a structure held known by its name alone, two of its fields exchanged and the package
+/// taken.
+#[test]
+fn the_layout_of_a_structure_says_those_it_holds() -> Outcome {
+    let outer = |first: &str, second: &str| -> Outcome<crate::reflection::Layout> {
+        let array = r#"{"kind":"array","elementCount":40,"elementType":{"kind":"scalar","scalarType":"float32"}}"#;
+        let json = format!(
+            r#"{{"parameters":[{{"name":"held","type":{{"resultType":{{"kind":"struct","name":"Outer","fields":[{{"name":"inner","binding":{{"offset":0,"size":320}},"type":{{"kind":"struct","name":"Inner","fields":[{{"name":"{first}","binding":{{"offset":0,"size":160}},"type":{array}}},{{"name":"{second}","binding":{{"offset":160,"size":160}},"type":{array}}}]}}}}]}}}}}}]}}"#
+        );
+        Ok(Reflection::read(json.as_bytes(), "a")?.element_of("held")?)
+    };
+    let layout = outer("a", "b")?;
+    assert_ne!(layout.hash(), outer("b", "a")?.hash());
+    assert_eq!(layout.fields[0].kind.longest(), 40);
+    Ok(())
+}
+
 /// The bytes of a module of SPIR-V that declares `capabilities`, its head numbered `bound`.
 pub(crate) fn module_of(bound: u32, capabilities: &[u32]) -> Vec<u8> {
     /// Fixed (standard): the first word of a module, and the version 1.6.
@@ -315,6 +390,61 @@ fn generated_files_follow_the_hash_of_their_sources() -> Outcome {
         read += 1;
     }
     assert!(read > 0, "the repository has generated texts");
+    Ok(())
+}
+
+/// The files a source takes in are found however its lines are written, and a form this reading does
+/// not follow is refused with its line, as is a file out of the folder of the shaders. Faults: a line
+/// read alone, an `import` cut in two left out of the hash; a macro passed in silence, its file
+/// changed and nothing compiled again; the `..` followed out of the folder.
+#[test]
+fn every_file_a_source_takes_in_is_in_its_closure() -> Outcome {
+    let folder = TestFolder::new("closure");
+    let shaders = folder.path().join("shaders");
+    write_file(&folder.path().join("out.slang"), "// Out of the folder.\n");
+    write_file(&shaders.join("sub/part-one.slang"), "// A part.\n");
+    write_file(&shaders.join("part.slang"), "// Another.\n");
+    let closure = |text: &str| {
+        write_file(&shaders.join("a.slang"), text);
+        Closure::read(&shaders, "shaders", ["a.slang"])
+    };
+    for text in [
+        "#include \"sub/part-one.slang\"\n",
+        "#/**/ include \\\n  \"sub/part-one.slang\"\n",
+        "__exported import sub.part_one;\n",
+        "import\n    sub.part_one\n;\n",
+        "__import part; import sub.part_one;\n",
+        "static const int QUOTE = '\"'; import sub.part_one;\n",
+        "#define SAID \"a \\\" // b\"\nimport sub.part_one;\n",
+        "\u{feff}#include \"sub/part-one.slang\"\n",
+        "namespace N { import \"sub/part-one.slang\"; }\n",
+        "#define TAKE import sub.part_one;\nTAKE\n",
+    ] {
+        assert!(
+            closure(text)?.texts().any(|held| held == "// A part.\n"),
+            "{text}"
+        );
+    }
+    for text in [
+        "// import sub.part_two;\n/* #include \"none.slang\" */\n",
+        "static const uint important = 1; // \"import\"\n",
+        "#ifdef NEVER\n#error the import is off\n#endif\n",
+    ] {
+        assert_eq!(closure(text)?.texts().count(), 1, "{text}");
+    }
+    for text in [
+        "\n#define FILE \"sub/part-one.slang\"\n#include FILE\n",
+        "\n\n#include <sub/part-one.slang>\n",
+        "\n\n#include \"../out.slang\"\n",
+        "\n\nimport absent;\n",
+    ] {
+        let Err(error) = closure(text) else {
+            panic!("{text} is taken");
+        };
+        assert_eq!(error.code(), SOURCE_MISSING, "{text}");
+        let said = error.to_string();
+        assert!(said.starts_with("shaders/a.slang:3: "), "{said}");
+    }
     Ok(())
 }
 

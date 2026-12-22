@@ -12,6 +12,12 @@ use t3dd_gpu::{
 };
 use t3dd_shader_package::{PackageBytes, read_package};
 
+/// Fixed (structure): the words `WorkPush` gives the shaders of the bench, its filling left out.
+const PUSH_FIELDS: usize = 6;
+
+/// Fixed (structure): the words of the whole of `WorkPush`.
+const PUSH_WORDS: usize = 8;
+
 /// Fixed (format): the threads of a group, as the shaders write them.
 pub const GROUP: u32 = 64;
 /// Fixed (format): the bytes of an element, four reals.
@@ -134,11 +140,11 @@ impl Card {
     pub fn compute(
         &self,
         pipeline: PipelineId,
-        push: [u32; 6],
+        push: [u32; PUSH_FIELDS],
         elements: u32,
         dispatches: u32,
     ) -> Result<Duration, String> {
-        let mut words = [0; 8];
+        let mut words = [0; PUSH_WORDS];
         words[..push.len()].copy_from_slice(&push);
         let block = words.map(u32::to_le_bytes).concat();
         self.served.compute(&mut |pass| {
@@ -155,7 +161,7 @@ impl Card {
     /// The reals of `from`.
     pub fn read(&self, from: Elements) -> Result<Vec<f32>, String> {
         let bytes = self.served.read(from.buffer, self.bytes)?;
-        let words = bytes.as_chunks::<4>().0.iter();
+        let words = bytes.as_chunks::<{ size_of::<f32>() }>().0.iter();
         Ok(words.map(|word| f32::from_le_bytes(*word)).collect())
     }
 }

@@ -97,6 +97,8 @@ pub(crate) struct Compiled {
     pub(crate) metal_needs: Vec<String>,
     /// The fields of its block of pushed data it reads.
     pub(crate) reads: PushReads,
+    /// The layout of that block as this program was compiled.
+    push: Option<Layout>,
 }
 
 impl Compiled {
@@ -142,6 +144,24 @@ enum Work {
     Library(usize),
 }
 
+/// A folder of work, removed when its job ends, however it ends. The runs of a build are dropped
+/// before its jobs (the order of [`BuildJob`]): no compiler still writes in it.
+struct WorkFolder(PathBuf);
+
+impl core::ops::Deref for WorkFolder {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for WorkFolder {
+    fn drop(&mut self) {
+        remove(&self.0);
+    }
+}
+
 /// A job whose compilers run.
 struct Running {
     run: ToolRunId,
@@ -153,7 +173,7 @@ struct Begun {
     work: Work,
     /// The key its result is published under; none for the version of a program.
     key: Option<ContentHash>,
-    folder: PathBuf,
+    folder: WorkFolder,
     /// The launches to come.
     next: VecDeque<Command>,
     began: Instant,
@@ -214,9 +234,8 @@ impl BuildJob {
         let loaded = load(&request)?;
         let rows_known = |shown: &String| {
             loaded.iter().any(|loaded| {
-                let folder = loaded.manifest.shown_folder();
                 let mut sources = loaded.closures.keys();
-                sources.any(|source| *shown == format!("{folder}/{source}"))
+                sources.any(|source| *shown == loaded.manifest.shown_source(source))
             })
         };
         if let Some(unknown) = request.first.iter().find(|shown| !rows_known(shown)) {
@@ -350,7 +369,7 @@ impl BuildJob {
             }
             return self.complete(work, files);
         }
-        let folder = self.cache.work_folder()?;
+        let folder = WorkFolder(self.cache.work_folder()?);
         if let Work::Probe(manifest, rank) = work {
             let path = folder.join(PROBE_FILE);
             fs::write(&path, self.probe_text(manifest, rank)).map_err(|error| {
@@ -424,15 +443,11 @@ impl BuildJob {
     /// Reads the end of a compiler: the next one of its job, or its result, or its failure.
     fn ended(&mut self, job: Begun, end: ToolRunEnd) {
         let work = job.work;
-        let folder = job.folder.clone();
         let (key, began) = (job.key, job.began);
-        let (out, err) = stream_files(&folder, job.next.len());
+        let (out, err) = stream_files(&job.folder, job.next.len());
         let outcome = match end {
             // The build says why it stopped, once.
-            ToolRunEnd::Cancelled => {
-                remove(&folder);
-                return;
-            }
+            ToolRunEnd::Cancelled => return,
             ToolRunEnd::TimedOut { waited_ms, setting } => Err(BuildError::new(
                 JOB_TIMED_OUT,
                 format!("stopped after {waited_ms} ms, the deadline of `{setting}`"),
@@ -443,12 +458,14 @@ impl BuildJob {
                 &format!("{}{}", text_of(&err), text_of(&out)),
                 &status,
             )),
+            // It ended as the build was stopped: its next compiler is not launched.
+            ToolRunEnd::Exited { .. } if self.stopped.is_some() => return,
             ToolRunEnd::Exited { .. } if !job.next.is_empty() => match self.launch(job) {
                 Ok(()) => return,
                 Err(error) => Err(error),
             },
             ToolRunEnd::Exited { .. } => {
-                self.result_of(work, &folder, &out, &err)
+                self.result_of(work, &job.folder, &out, &err)
                     .and_then(|files| match job.expected {
                         Some(expected) if expected != files => Err(BuildError::new(
                             COMPILE_FAILED,
@@ -459,7 +476,6 @@ impl BuildJob {
                     })
             }
         };
-        remove(&folder);
         if let Some(row) = self.row(work) {
             row.compiled += 1;
             row.duration += began.elapsed();
@@ -583,8 +599,8 @@ impl BuildJob {
         if self.request.goal != BuildGoal::Bindings {
             let asked_first = |rank: &usize| {
                 let program = &self.programs[*rank];
-                let folder = self.loaded[program.manifest].manifest.shown_folder();
-                let shown = format!("{folder}/{}", program.entry.source);
+                let manifest = &self.loaded[program.manifest].manifest;
+                let shown = manifest.shown_source(&program.entry.source);
                 self.request.first.contains(&shown)
             };
             let (first, others): (Vec<usize>, Vec<usize>) =
@@ -616,18 +632,20 @@ impl BuildJob {
         let closure = loaded.closures.get(&program.entry.source).ok_or_else(|| {
             BuildError::new(COMPILE_FAILED, format!("`{}` was not read", program.said))
         })?;
-        let needs =
-            |api| capabilities::needs(&program.said, api, program.entry.stage, &module, closure);
-        Ok(Compiled {
-            vulkan_needs: if self.request.apis.contains(&PackageApi::Vulkan) {
-                needs(PackageApi::Vulkan)?
+        let needs = |api| {
+            if self.request.apis.contains(&api) {
+                capabilities::needs(&program.said, api, program.entry.stage, &module, closure)
             } else {
-                Vec::new()
-            },
+                Ok(Vec::new())
+            }
+        };
+        Ok(Compiled {
+            vulkan_needs: needs(PackageApi::Vulkan)?,
             metal_needs: needs(PackageApi::Metal)?,
             reads: module.push_reads(),
             module: bytes,
             library: Vec::new(),
+            push,
         })
     }
 
@@ -671,6 +689,45 @@ impl BuildJob {
         Ok(())
     }
 
+    /// Refuses two layouts of one structure: a package and the game know it by its name and by one
+    /// hash. Two manifests may declare it apart; a program may lay its block out by its axes.
+    fn check_layouts(&self) -> Result<(), BuildError> {
+        for (rank, loaded) in self.loaded.iter().enumerate() {
+            for (name, layout) in &loaded.layouts {
+                let mut before = self.loaded[..rank].iter();
+                if let Some(other) =
+                    before.find(|other| other.layouts.get(name).is_some_and(|held| held != layout))
+                {
+                    return Err(BuildError::new(
+                        STRUCTURE_SHAPE,
+                        format!(
+                            "`{name}` has other fields in {}: name one of them otherwise",
+                            other.manifest.shown
+                        ),
+                    )
+                    .at(&*loaded.manifest.shown, 0));
+                }
+            }
+        }
+        for program in &self.programs {
+            let push = program.result.as_ref().and_then(|made| made.push.as_ref());
+            if let Some(push) = push
+                && let Some(declared) = self.loaded[program.manifest].layouts.get(&push.name)
+                && declared.fields != push.fields
+            {
+                return Err(BuildError::new(
+                    crate::codes::PUSH_BLOCK_SHAPE,
+                    format!(
+                        "`{}` lays the pushed data `{}` out otherwise than its source alone: a \
+                         field may not depend on an axis",
+                        program.said, push.name
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Notes the failure of `work`. That of a program of the chain stops the whole build.
     fn fail(&mut self, work: Work, error: BuildError) {
         self.done += 1;
@@ -701,7 +758,7 @@ impl BuildJob {
         let error = BuildError::new(COMPILE_FAILED, what);
         match (first_place(text), self.manifest_of(work)) {
             (Some((file, line)), Some(manifest)) if Path::new(file).is_relative() => {
-                error.at(format!("{}/{file}", manifest.shown_folder()), line)
+                error.at(manifest.shown_source(file), line)
             }
             (Some((file, line)), _) => error.at(file, line),
             (None, _) => error,
@@ -728,9 +785,10 @@ impl BuildJob {
         match work {
             Work::Version(tool) => tool.program().to_owned(),
             Work::Probe(manifest, rank) => format!(
-                "{}/{} (structures)",
-                self.loaded[manifest].manifest.shown_folder(),
-                self.probed[manifest][rank]
+                "{} (structures)",
+                self.loaded[manifest]
+                    .manifest
+                    .shown_source(&self.probed[manifest][rank])
             ),
             Work::Module(rank) => self.programs[rank].said.clone(),
             Work::Library(rank) => format!("{} (metal)", self.programs[rank].said),
@@ -744,7 +802,7 @@ impl BuildJob {
             Work::Probe(manifest, rank) => &self.probed[manifest][rank],
             Work::Module(rank) | Work::Library(rank) => &self.programs[rank].entry.source,
         };
-        let shown = format!("{}/{source}", self.manifest_of(work)?.shown_folder());
+        let shown = self.manifest_of(work)?.shown_source(source);
         self.rows.get_mut(&shown)
     }
 
@@ -784,7 +842,7 @@ impl BuildJob {
             .manifest
             .recipes
             .iter()
-            .filter(|recipe| recipe.entries.iter().any(|entry| entry.source == *source))
+            .filter(|recipe| recipe.takes(source))
             .flat_map(|recipe| recipe.axes.iter().map(|axis| &*axis.name))
             .collect();
         names
@@ -815,6 +873,8 @@ impl BuildJob {
             )
             .chain(texts(["-I"]))
             .chain([Argument::EngineFolder])
+            // The folder of the shaders, where a compiler runs: what `closure` finds there too.
+            .chain(texts(["-I", "."]))
             .collect()
     }
 
@@ -851,8 +911,6 @@ impl BuildJob {
             Work::Probe(manifest, rank) => {
                 let mut args =
                     self.slangc_args(Argument::Work(PROBE_FILE), PROBE_ENTRY, Stage::Compute);
-                // The probe is in the folder of work: its source is found from that of the shaders.
-                args.extend(texts(["-I", "."]));
                 args.extend(self.probe_axes(manifest, rank));
                 vec![to_module(args)]
             }
@@ -988,6 +1046,7 @@ impl BuildJob {
             report.artifacts = self.exported();
             return Ok(report);
         }
+        self.check_layouts()?;
         for loaded in &self.loaded {
             let Some(path) = loaded.manifest.generated_file() else {
                 continue;
@@ -1156,24 +1215,14 @@ fn load(request: &BuildRequest) -> Result<Vec<Loaded>, BuildError> {
                 .at(&*file.shown, recipe.line));
             }
         }
-        let sources = manifest
-            .structures
-            .iter()
-            .map(|structure| &structure.source)
-            .chain(
-                manifest
-                    .recipes
-                    .iter()
-                    .flat_map(|recipe| recipe.entries.iter().map(|entry| &entry.source)),
-            );
         let mut closures = BTreeMap::new();
-        for source in sources {
+        for source in manifest.sources() {
             if closures.contains_key(source) {
                 continue;
             }
             check_language(request, &manifest, source)?;
-            let closure = Closure::read(&manifest.folder, manifest.shown_folder(), [&**source])?;
-            closures.insert(source.clone(), closure);
+            let closure = Closure::read(&manifest.folder, manifest.shown_folder(), [source])?;
+            closures.insert(source.to_owned(), closure);
         }
         for structure in &manifest.structures {
             let row_major = closures
@@ -1212,7 +1261,7 @@ fn check_language(
     manifest: &Manifest,
     source: &str,
 ) -> Result<(), BuildError> {
-    let shown = format!("{}/{source}", manifest.shown_folder());
+    let shown = manifest.shown_source(source);
     match request.options.language.of(&shown) {
         Ok(LanguageChoice::Slang) => Ok(()),
         Ok(LanguageChoice::Rust) => Err(BuildError::new(
@@ -1324,12 +1373,7 @@ fn programs_of(
 
 /// What a program is said by: its source, its entry point, its values.
 fn said_program(manifest: &Manifest, entry: &EntryDecl, defines: &[String]) -> String {
-    let mut said = format!(
-        "{}/{} {}",
-        manifest.shown_folder(),
-        entry.source,
-        entry.name
-    );
+    let mut said = format!("{} {}", manifest.shown_source(&entry.source), entry.name);
     for define in defines {
         said.push(' ');
         said.push_str(define.trim_start_matches(AXIS_DEFINE));
@@ -1342,7 +1386,7 @@ fn rows_of(loaded: &[Loaded], programs: &[Program]) -> BTreeMap<String, SourceRe
     let mut rows = BTreeMap::new();
     for (rank, loaded) in loaded.iter().enumerate() {
         for source in loaded.closures.keys() {
-            let shown = format!("{}/{source}", loaded.manifest.shown_folder());
+            let shown = loaded.manifest.shown_source(source);
             let owned = programs
                 .iter()
                 .filter(|program| program.manifest == rank && program.entry.source == *source);
@@ -1350,7 +1394,7 @@ fn rows_of(loaded: &[Loaded], programs: &[Program]) -> BTreeMap<String, SourceRe
                 .manifest
                 .recipes
                 .iter()
-                .filter(|recipe| recipe.entries.iter().any(|entry| entry.source == *source))
+                .filter(|recipe| recipe.takes(source))
                 .fold(0, |sum: u64, recipe| {
                     sum.saturating_add(pipeline_count(&recipe.axes))
                 });
@@ -1396,15 +1440,17 @@ const fn spirv_cross_stage(stage: Stage) -> &'static str {
     }
 }
 
-/// The files of the two streams of the launch of `folder` that `left` launches follow.
-fn stream_files(folder: &Path, left: usize) -> (PathBuf, PathBuf) {
+/// The files of the two streams of the launch `launch` of `folder`: a number each launch of the
+/// folder has alone.
+pub(crate) fn stream_files(folder: &Path, launch: usize) -> (PathBuf, PathBuf) {
     (
-        folder.join(format!("out-{left}")),
-        folder.join(format!("err-{left}")),
+        folder.join(format!("out-{launch}")),
+        folder.join(format!("err-{launch}")),
     )
 }
 
-fn text_of(path: &Path) -> String {
+/// The text of the file of a stream; empty when it does not read.
+pub(crate) fn text_of(path: &Path) -> String {
     fs::read(path)
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default()

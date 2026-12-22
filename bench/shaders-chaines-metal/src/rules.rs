@@ -23,6 +23,9 @@ fn figure(samples: &Value) -> Option<(f64, f64)> {
     (!sorted.is_empty()).then(|| median_iqr(&sorted))
 }
 
+/// Fixed (math): the thousandths of a whole.
+const PERMILLE: f64 = 1000.0;
+
 /// Why the way `way` is not admitted; none when it is.
 fn why_not(way: &Value, most_gap: f64) -> Vec<String> {
     let mut why: Vec<String> = way[fields::REFUSED]
@@ -51,7 +54,7 @@ fn why_not(way: &Value, most_gap: f64) -> Vec<String> {
 pub fn read(ways: &[Value], gap_permille: f64) -> Value {
     let reasons: Vec<Vec<String>> = ways
         .iter()
-        .map(|way| why_not(way, gap_permille / 1000.0))
+        .map(|way| why_not(way, gap_permille / PERMILLE))
         .collect();
     let mut shares = vec![Map::new(); ways.len()];
     let mut products = vec![1.0; ways.len()];

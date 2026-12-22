@@ -131,13 +131,77 @@ fn shaders(folder: &Path, entries: &[&str]) -> Outcome {
     Ok(())
 }
 
+/// Fixed (test): the compiler and the validation of the tests of the build, a script of the shell: it
+/// writes a module of SPIR-V and a reflection it finds in the folder it runs in, and fails or never
+/// ends when its entry point says so.
+const COMPILER: &str = r#"#!/bin/sh
+case "$1" in
+-v | --version)
+    echo "2026.24"
+    exit 0
+    ;;
+esac
+out=
+reflection=
+entry=
+value=0
+said="$*"
+while [ $# -gt 0 ]; do
+    case "$1" in
+    -o)
+        out=$2
+        shift
+        ;;
+    -reflection-json)
+        reflection=$2
+        shift
+        ;;
+    -entry)
+        entry=$2
+        shift
+        ;;
+    -DT3DD_AXIS_*) value=${1##*=} ;;
+    esac
+    shift
+done
+# The validation is given a module, and writes nothing.
+[ -n "$out" ] || exit 0
+echo "$said" >>launches.log
+case "$entry" in
+crash)
+    # As slangc 2026.24 says it.
+    printf 'error[E30015]: undefined identifier\n --> crash.slang:3:20\n' >&2
+    kill -KILL $$
+    ;;
+hang)
+    sleep 600 &
+    echo "$$ $!" >>processes.log
+    wait
+    ;;
+esac
+cp "module-$value.spv" "$out" && cp reflection.json "$reflection"
+"#;
+
+/// Writes [`COMPILER`] in `folder`, once. A child writes it, never this process: a file open here
+/// for writing would be inherited by a program another thread launches, and the system refuses to
+/// run a script still open so.
+fn compiler(folder: &Path) -> String {
+    let script = folder.join("compiler");
+    if !script.exists() {
+        let written = std::process::Command::new("sh")
+            .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(&script)
+            .arg(COMPILER)
+            .status();
+        assert!(written.is_ok_and(|status| status.success()));
+    }
+    script.to_string_lossy().into_owned()
+}
+
 /// The build of those shaders for Vulkan, by the compiler of the tests.
 fn request(folder: &Path, kept: &Path) -> BuildRequest {
     let mut request = request_of(folder, kept, &[PackageApi::Vulkan]);
-    let compiler = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/tests/fake_compiler.sh")
-        .to_string_lossy()
-        .into_owned();
+    let compiler = compiler(folder);
     request.options.tools.slangc.clone_from(&compiler);
     request.options.tools.spirv_val = compiler;
     request
@@ -347,7 +411,14 @@ fn cancel_stops_every_compiler_tree() -> Outcome {
     let left = processes(&folder);
     assert_eq!(left.len(), 4, "two compilers, each with what it launched");
     all_ended(&left);
+    drop(driven);
+    assert_eq!(work_folders(&kept), 0, "their folders are removed");
     Ok(())
+}
+
+/// The folders of work left in the cache of the place `kept`.
+fn work_folders(kept: &Path) -> usize {
+    std::fs::read_dir(kept.join("cache/work")).map_or(0, Iterator::count)
 }
 
 /// Moves the build of `driven` until its two compilers of `folder` hang.
@@ -378,5 +449,6 @@ fn no_worker_waits_on_a_process() -> Outcome {
     // The build dropped leaves none.
     drop(driven);
     all_ended(&running);
+    assert_eq!(work_folders(&kept), 0, "nor a folder of work");
     Ok(())
 }

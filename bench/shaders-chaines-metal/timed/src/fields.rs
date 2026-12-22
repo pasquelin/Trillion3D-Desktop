@@ -1,7 +1,7 @@
 //! The words the bench's command and its measured program share: the settings of the launch and
 //! the fields of its result, one file for both.
 
-/// The shaders timed, in the order of the result.
+/// Fixed (structure): the shaders timed, in the order of the result.
 pub const TIMED_CASES: [&str; 3] = ["alu", "memory", "lights"];
 /// The shader compiled and never timed: it reads a texture.
 pub const COMPILED_CASE: &str = "textured";

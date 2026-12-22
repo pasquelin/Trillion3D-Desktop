@@ -40,7 +40,7 @@ pub enum MetalRoute {
 }
 
 impl MetalRoute {
-    /// Every way, for the measure that chooses.
+    /// Fixed (structure): every way, for the measure that chooses.
     pub const ALL: [Self; 3] = [Self::Direct, Self::MetalText, Self::ThroughSpirv];
 
     /// Its word.
@@ -206,8 +206,11 @@ pub(crate) fn commands(route: MetalRoute, program: Program<'_>) -> Vec<Command> 
     }
 }
 
+/// Fixed (structure): the launches that make a library of a text, the compiler then the linker.
+const TEXT_LAUNCHES: usize = 2;
+
 /// The launches that make a library of the text of Metal.
-fn compiled_text(program: Program<'_>) -> [Command; 2] {
+fn compiled_text(program: Program<'_>) -> [Command; TEXT_LAUNCHES] {
     let object = Command {
         tool: Tool::Metal,
         args: texts([

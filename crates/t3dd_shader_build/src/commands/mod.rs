@@ -33,7 +33,10 @@ use crate::BuildJob;
 use crate::codes::{CHECK_FAILED, COMPILE_FAILED, FILE_EXISTS, UNKNOWN_VARIANT};
 use crate::job_cache::JobCache;
 use crate::request::{BuildGoal, BuildProfile, BuildProgress, BuildReport, BuildRequest};
-use crate::variants::{axis_costs, plan};
+use crate::variants::{axis_costs, check_budgets, plan};
+
+/// Fixed (format): the whole of a job, in thousandths, as its progress is said.
+const WHOLE: u32 = 1_000;
 
 /// The sets of commands of the build, for the program that hosts it.
 #[cfg(feature = "signing")]
@@ -117,8 +120,8 @@ fn step(
     running.serving.progressed(counts);
     match progress {
         BuildProgress::Running { done, total } => {
-            let permille = u64::from(done) * 1_000 / u64::from(total.max(1));
-            ctx.progress(u32::try_from(permille).unwrap_or(1_000), 0);
+            let permille = u64::from(done) * u64::from(WHOLE) / u64::from(total.max(1));
+            ctx.progress(u32::try_from(permille).unwrap_or(WHOLE), 0);
             // An end that came since the reading above takes the job again at once.
             ctx.sleep();
             Ok(None)
@@ -149,11 +152,7 @@ const TIMED_OUT_TOPIC: &str = "shader_build.job_timed_out";
 
 /// Every failure of `report`, one per line.
 fn failures_text(report: &BuildReport) -> String {
-    let lines: Vec<String> = report
-        .failures
-        .iter()
-        .map(|failure| format!("{}: {}", failure.job, failure.error))
-        .collect();
+    let lines: Vec<String> = report.failures.iter().map(ToString::to_string).collect();
     lines.join("\n")
 }
 
@@ -260,8 +259,12 @@ fn variant_of(
         })
         .ok_or_else(|| unknown(format!("no manifest declares the recipe `{name}`")))?;
     let owner = &manifests[manifest];
+    // Before its variants are listed: their count has no other bound.
+    let budgets = serving.options().map_err(|error| refusal(&error))?.budgets;
+    check_budgets(owner, budgets).map_err(|error| refusal(&error))?;
     let plan = plan(&owner.recipes[recipe], &owner.shown).map_err(|error| refusal(&error))?;
     let mut word = 0_u64;
+    let mut given = std::collections::BTreeSet::new();
     for value in values {
         let (axis, value) = value
             .split_once('=')
@@ -282,6 +285,9 @@ fn variant_of(
                     known.join(", ")
                 ))
             })?;
+        if !given.insert(axis) {
+            return Err(unknown(format!("`{axis}` is given two values")));
+        }
         word |= u64::from(value) << held.first_bit;
     }
     Ok((manifest, recipe, word))
@@ -307,7 +313,7 @@ pub(crate) fn findings(report: &BuildReport) -> Vec<String> {
     report
         .failures
         .iter()
-        .map(|failure| format!("{}: {}", failure.job, failure.error))
+        .map(ToString::to_string)
         .chain(
             report
                 .generated
@@ -581,21 +587,11 @@ pub mod shader_build {
         let language = serving.settings().language;
         out.sources.clear();
         for manifest in serving.read_manifests().map_err(|error| refusal(&error))? {
-            let mut sources: Vec<&str> = manifest
-                .structures
-                .iter()
-                .map(|structure| structure.source.as_str())
-                .chain(
-                    manifest
-                        .recipes
-                        .iter()
-                        .flat_map(|recipe| recipe.entries.iter().map(|entry| &*entry.source)),
-                )
-                .collect();
+            let mut sources: Vec<&str> = manifest.sources().collect();
             sources.sort_unstable();
             sources.dedup();
             for source in sources {
-                let shown = format!("{}/{source}", manifest.shown_folder());
+                let shown = manifest.shown_source(source);
                 let language = language.of(&shown).map_err(|line| {
                     refusal_text(
                         crate::codes::LANGUAGE_BLOCKED,
@@ -607,7 +603,7 @@ pub mod shader_build {
                     recipes: manifest
                         .recipes
                         .iter()
-                        .filter(|recipe| recipe.entries.iter().any(|entry| entry.source == source))
+                        .filter(|recipe| recipe.takes(source))
                         .map(|recipe| recipe.name.clone())
                         .collect(),
                     source: shown,
@@ -638,12 +634,11 @@ pub mod shader_build {
         let mut known = args.source.is_empty();
         for manifest in serving.read_manifests().map_err(|error| refusal(&error))? {
             for recipe in &manifest.recipes {
-                let folder = manifest.shown_folder();
                 if !args.source.is_empty()
                     && !recipe
                         .entries
                         .iter()
-                        .any(|entry| args.source == format!("{folder}/{}", entry.source))
+                        .any(|entry| args.source == manifest.shown_source(&entry.source))
                 {
                     continue;
                 }
@@ -693,9 +688,8 @@ pub mod shader_build {
             if !args.source.is_empty() {
                 let manifests = serving.read_manifests().map_err(|error| refusal(&error))?;
                 let named = manifests.iter().find(|manifest| {
-                    let folder = manifest.shown_folder();
                     let mut structures = manifest.structures.iter();
-                    structures.any(|held| args.source == format!("{folder}/{}", held.source))
+                    structures.any(|held| args.source == manifest.shown_source(&held.source))
                 });
                 let shown = named
                     .map(|manifest| manifest.shown.clone())

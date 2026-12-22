@@ -16,13 +16,19 @@ const HEAD_WORDS: usize = 5;
 
 /// Fixed (standard): the operations read.
 mod op {
+    /// Fixed (standard): `OpExtension`.
     pub(super) const EXTENSION: u32 = 10;
+    /// Fixed (standard): `OpCapability`.
     pub(super) const CAPABILITY: u32 = 17;
+    /// Fixed (standard): `OpConstant`.
     pub(super) const CONSTANT: u32 = 43;
+    /// Fixed (standard): `OpVariable`.
     pub(super) const VARIABLE: u32 = 59;
+    /// Fixed (standard): `OpAccessChain`.
     pub(super) const ACCESS_CHAIN: u32 = 65;
+    /// Fixed (standard): `OpInBoundsAccessChain`.
     pub(super) const IN_BOUNDS_ACCESS_CHAIN: u32 = 66;
-    /// The operations that name a value without using it: its name, its decorations, the entry
+    /// Fixed (standard): the operations that name a value without using it: its name, its decorations, the entry
     /// points that list it.
     pub(super) const NAMING: [u32; 7] = [5, 6, 15, 16, 71, 72, 332];
 }

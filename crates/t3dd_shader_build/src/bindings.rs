@@ -12,7 +12,7 @@
 //! whole text with what the reflection of `slangc` gives today.
 
 use core::fmt::{self, Write as _};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use t3dd_collections::{ContentHash, ContentHasher};
 use t3dd_gpu::TARGET_SHAPE_COLORS;
@@ -25,7 +25,7 @@ use crate::BuildError;
 use crate::closure::{Closure, hash_text};
 use crate::codes::{PUSH_BLOCK_SHAPE, STRUCTURE_SHAPE};
 use crate::manifest::{Manifest, RecipeSource, StructureDecl};
-use crate::reflection::Layout;
+use crate::reflection::{FieldType, Layout};
 use crate::variants::plan;
 
 /// Fixed (format): the starts of the two lines that hold the hashes: comments, for the check of
@@ -153,6 +153,22 @@ fn write_text(
              {GENERATED_LINE}"
         )
     });
+    let mut lengths = BTreeSet::new();
+    for structure in &manifest.structures {
+        if let Some(layout) = layouts.get(&structure.name) {
+            lengths_of(layout, &mut lengths);
+        }
+    }
+    for length in lengths {
+        written = written.and_then(|()| {
+            writeln!(
+                out,
+                "\n/// Fixed (format): a length the shaders give a field.\n\
+                 const {}: usize = {length};",
+                written_length(length)
+            )
+        });
+    }
     for structure in &manifest.structures {
         let layout = layouts.get(&structure.name).ok_or_else(|| {
             BuildError::new(
@@ -189,19 +205,19 @@ fn check_structure(
     }
     for field in &layout.fields {
         if let Some(held) = field.kind.structure()
-            && manifest.structure(held).is_none()
+            && manifest.structure(&held.name).is_none()
         {
             return refuse(format!(
-                "the field `{}` of `{}` is `{held}`, which the manifest does not declare",
-                field.name, structure.name
+                "the field `{}` of `{}` is `{}`, which the manifest does not declare",
+                field.name, structure.name, held.name
             ));
         }
     }
     for index in structure.indices.iter().chain(&structure.samplers) {
-        let is_word = layout.fields.iter().any(|field| {
-            field.name == *index
-                && matches!(field.kind, crate::reflection::FieldType::Scalar("u32"))
-        });
+        let is_word = layout
+            .fields
+            .iter()
+            .any(|field| field.name == *index && matches!(field.kind, FieldType::Scalar("u32")));
         if !is_word {
             return refuse(format!(
                 "`{index}`, said an index, is not a `uint` of `{}`",
@@ -234,7 +250,7 @@ fn write_structure(out: &mut String, structure: &StructureDecl, layout: &Layout)
             writeln!(
                 out,
                 "    /// Filling, zero.\n    pub filling_{fillings}: [u8; {}],",
-                to - from
+                written_length(to - from)
             )?;
             fillings += 1;
         }
@@ -254,7 +270,7 @@ fn write_structure(out: &mut String, structure: &StructureDecl, layout: &Layout)
             "    /// At the byte {}{index}.\n    pub {}: {},",
             field.offset,
             rust_name(&field.name),
-            field.kind.rust()
+            written_type(&field.kind)
         )?;
         end = field.offset.saturating_add(field.size);
     }
@@ -263,8 +279,8 @@ fn write_structure(out: &mut String, structure: &StructureDecl, layout: &Layout)
         out,
         "}}\n\n\
          impl {name} {{\n    \
-             /// The hash of its fields, their types and their offsets, which a package of shaders holds\n    \
-             /// too.\n    \
+             /// Fixed (format): the hash of its fields, their types and their offsets, which a package\n    \
+             /// of shaders holds too.\n    \
              pub const LAYOUT_HASH: [u8; 32] = ["
     )?;
     for line in layout.hash().0.chunks(HASH_BYTES_PER_LINE) {
@@ -292,9 +308,62 @@ fn write_structure(out: &mut String, structure: &StructureDecl, layout: &Layout)
     }
     writeln!(
         out,
-        "}}\n\nconst _: () = assert!(size_of::<{name}>() == {});",
+        "}}\n\n/// Fixed (format): the bytes of `{name}` in the shaders.\nconst _: () = assert!(size_of::<{name}>() == {});",
         layout.size
     )
+}
+
+/// The type `kind` in Rust, each of its lengths by its constant.
+fn written_type(kind: &FieldType) -> String {
+    match kind {
+        FieldType::Scalar(_) | FieldType::Struct(_) => kind.rust(),
+        FieldType::Vector(scalar, count) => format!("[{scalar}; {}]", written_length(*count)),
+        FieldType::Matrix {
+            scalar,
+            rows,
+            columns,
+        } => format!(
+            "[[{scalar}; {}]; {}]",
+            written_length(*rows),
+            written_length(*columns)
+        ),
+        FieldType::Array(element, count) => {
+            format!("[{}; {}]", written_type(element), written_length(*count))
+        }
+    }
+}
+
+/// The name of the constant of the length `count`.
+fn written_length(count: u32) -> String {
+    format!("LENGTH_{count}")
+}
+
+/// Adds to `lengths` those of the type `kind`.
+fn add_lengths(kind: &FieldType, lengths: &mut BTreeSet<u32>) {
+    match kind {
+        FieldType::Scalar(_) | FieldType::Struct(_) => {}
+        FieldType::Vector(_, count) => {
+            lengths.insert(*count);
+        }
+        FieldType::Matrix { rows, columns, .. } => lengths.extend([*rows, *columns]),
+        FieldType::Array(element, count) => {
+            lengths.insert(*count);
+            add_lengths(element, lengths);
+        }
+    }
+}
+
+/// The lengths the text of the structure `layout` names: those of its fields and of its fillings.
+fn lengths_of(layout: &Layout, lengths: &mut BTreeSet<u32>) {
+    let mut end = 0_u32;
+    for field in &layout.fields {
+        add_lengths(&field.kind, lengths);
+        lengths.insert(field.offset.saturating_sub(end));
+        end = field.offset.saturating_add(field.size);
+    }
+    lengths.insert(layout.size.saturating_sub(end));
+    // Nothing to fill.
+    lengths.remove(&0);
 }
 
 /// The name of a field in Rust: a word of the language keeps its letters behind `r#`.
