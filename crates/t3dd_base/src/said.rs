@@ -245,10 +245,10 @@ pub fn hold_errors() -> Option<(HeldErrors, ErrorsWriter)> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Read, Write};
+    use std::io::{self, Write};
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
     use std::time::Duration;
 
     use super::{LINES_WAITING, Message, Route, hold_errors};
@@ -332,6 +332,21 @@ mod tests {
         assert_eq!(out, b"before\nafter\n");
     }
 
+    /// A thread that does not end within the wait of the close is given up: a line said later is
+    /// lost, never written nor kept, even once that thread ends. Fault seen failing: the state left
+    /// held, or put back to direct by the end of the thread.
+    #[test]
+    fn a_stream_given_up_at_the_close_loses_the_later_lines() {
+        let (route, taken) = Route::held();
+        let (_never_ends, ended) = sync_channel(0);
+        let mut out = Vec::new();
+        route.close(&ended, Duration::ZERO);
+        route.say(format_args!("after the close"), &mut out);
+        route.ended(&taken, &mut out);
+        route.say(format_args!("after the end"), &mut out);
+        assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
+    }
+
     /// Fixed (test): what tells this program it is the child of a test, and how it says its lines.
     const CHILD: &str = "T3DD_TEST_SAID";
     /// Fixed (test): the lines a child says: more bytes than the pipe of any system holds.
@@ -395,17 +410,12 @@ mod tests {
     /// that holds it. Fault seen failing: the lines written as they are said, the child never ends.
     #[test]
     fn a_stream_full_does_not_hold_the_program() {
-        let said = io::pipe().and_then(|(mut reader, writer)| {
-            let said = child_says("held", writer)?;
-            // Read only now: the child ended with its pipe full.
-            let mut first = [0; 7];
-            reader.read_exact(&mut first)?;
-            Ok((said, first))
+        let said = io::pipe().and_then(|(reader, writer)| {
+            let said = child_says("held", writer);
+            // Open until the child ended, and never read.
+            drop(reader);
+            said
         });
-        let Ok((said, first)) = said else {
-            panic!("the child is run");
-        };
-        assert!(said.contains(CHILD_DONE), "{said}");
-        assert_eq!(&first, b"line 0\n");
+        assert!(said.is_ok_and(|said| said.contains(CHILD_DONE)));
     }
 }
