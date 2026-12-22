@@ -16,6 +16,7 @@ use t3dd_reflect::Reflect;
 
 use crate::commands::{PackageList, PackageLoadAsked, StatusResult};
 use crate::error::{SEAL_PART, ShaderError};
+use crate::module::ShaderState;
 use crate::module::tests::SHADER;
 use crate::sealed_tests::load::GPU;
 use crate::sealed_tests::loading::{Loading, folder_of};
@@ -59,7 +60,7 @@ fn result<T: Reflect + Clone>(
 /// said refused with its path, its part and what to do by `shader.package.list` and
 /// `shader.status`, and in the journal; `shader.package.load` of the same path gives the refusal
 /// already known, and a client that followed the event before the call receives it once. Fault seen
-/// failing: a refusal said by its event alone, an empty list, a status that counts nothing, and
+/// failing: a line of the journal at each reading; a refusal said by its event alone, an empty list, a status that counts nothing, and
 /// no line in the journal: an empty window without a word.
 #[test]
 fn refused_package_is_said() {
@@ -112,7 +113,7 @@ fn refused_package_is_said() {
     t3dd_journal::test_support::settle();
     let (lines, read) = t3dd_journal::test_support::messages_after(before, Some(crate::CHANNEL));
     let said: Vec<&String> = lines.iter().filter(|line| line.contains(&name)).collect();
-    assert_eq!(said.len(), 2, "one line per reading: {lines:?}, {read:?}");
+    assert_eq!(said.len(), 1, "one line per cause: {lines:?}, {read:?}");
     for part in [
         "seal",
         "T3DD_GPU_SHADER_TRUST_KEY",
@@ -124,5 +125,33 @@ fn refused_package_is_said() {
         );
     }
     drop(gate);
+    loading.end();
+}
+
+/// A package refused by its reading is said by the journal with its whole code and its whole cause,
+/// whatever its name is long. Fault seen failing: the whole reason first, the code cut.
+#[test]
+fn a_line_of_the_journal_keeps_its_code_and_its_cause() {
+    let name = "a_package_of_a_name_longer_than_what_a_record_holds";
+    let before = t3dd_journal::newest_sequence();
+    let mut loading = Loading::hosted(&[&GPU, &SHADER], Vec::new());
+    assert!(loading.serve_until_first_closed(), "the module opens");
+    {
+        let Ok(mut state) = loading.world.resource_mut::<ShaderState>() else {
+            panic!("the module shader is installed");
+        };
+        state.ask_load(name.into());
+    }
+    let refused = |loading: &Loading| loading.state(|state| state.system.counts().packages_refused);
+    assert!(loading.serve_until(|loading| refused(loading) == 1));
+    let error = loading.state(|state| state.refusals.last().map(|kept| kept.error));
+    let error = error.unwrap_or_else(|| panic!("the refusal is kept"));
+    t3dd_journal::test_support::settle();
+    let (lines, read) = t3dd_journal::test_support::messages_after(before, Some(crate::CHANNEL));
+    let said = format!("({}), {}: a_pack", error.code(), error.cause());
+    assert!(
+        lines.iter().any(|line| line.contains(&said)),
+        "{said}: {lines:?}, {read:?}"
+    );
     loading.end();
 }

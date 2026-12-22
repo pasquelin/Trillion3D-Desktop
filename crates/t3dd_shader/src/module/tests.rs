@@ -179,7 +179,6 @@ fn a_long_package_is_hashed_within_the_places() {
         most: parts.len(),
         next: 0,
         parts,
-        path: PathBuf::new(),
     };
     // A shelf of 16 places, one taken by another work of the module.
     const PLACES: usize = 16;

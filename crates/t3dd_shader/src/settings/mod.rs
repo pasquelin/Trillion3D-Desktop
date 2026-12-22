@@ -334,7 +334,7 @@ pub(crate) struct ShaderCommandsSettings {
     /// packages refused kept for `shader.package.list`.
     #[reflect(range(LIST_LIMIT_LOWEST..=LIST_LIMIT_HIGHEST), unit = "count(entries)")]
     #[setting(default = 100, machine = none,
-              origin = "reasoning: the page of command.list_limit, which a crate of a module does not read; an entry of shader.pipeline.list holds under 200 bytes in JSON, a page under 20 KiB",
+              origin = "reasoning: the page of command.list_limit, which a crate of a module does not read; an entry of shader.pipeline.list holds under 200 bytes in JSON, a page under 20 KiB; a package refused is rarer than a pipeline, and its entry holds a path, a cause and what to do",
               sources = "project, platform, user, session", writer = author)]
     pub list_limit: u32,
 }
@@ -433,6 +433,11 @@ impl HostRules {
 }
 
 impl ShaderSettings {
+    /// The most packages refused kept: `shader.commands.list_limit`.
+    pub(crate) fn refusals_kept(&self) -> usize {
+        usize::try_from(self.commands.list_limit).unwrap_or(usize::MAX)
+    }
+
     /// The configuration of the system, the rules `auto` resolved by `rules`.
     pub(crate) fn config(&self, rules: HostRules) -> ShaderConfig {
         ShaderConfig {

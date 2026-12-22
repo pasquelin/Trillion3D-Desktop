@@ -377,7 +377,8 @@ fn a_host_launched_by_the_terminal_announces_itself_through_a_job() -> Outcome {
 
 /// `t3dd events follow` attached to a host subscribes to its topics there, so an event that
 /// comes between two reads is kept: the host lists its subscription. Fault seen failing: the topics
-/// followed without a host alone, the host listing no subscription (#151).
+/// followed without a host alone, the host listing no subscription (#151). The terminal killed, the
+/// host gives the subscription back.
 #[test]
 fn a_following_of_a_host_subscribes_to_its_topics_there() -> Outcome {
     const TOPIC: &str = "job.finished";
@@ -387,7 +388,7 @@ fn a_following_of_a_host_subscribes_to_its_topics_there() -> Outcome {
     let _host = launch_host(folder.path())?;
     let follow = arguments(folder.path(), &["events", "follow", "--topics", TOPIC])?;
     // Stopped with the test, as a host is.
-    let _following = Host(
+    let following = Host(
         Command::new(PROGRAM)
             .args(follow)
             .stdin(Stdio::null())
@@ -398,7 +399,7 @@ fn a_following_of_a_host_subscribes_to_its_topics_there() -> Outcome {
     let mut lines = opening().to_vec();
     lines.push(call(1, "event.list_topics", &serde_json::json!({})));
     let mut said = None;
-    let followed = seen(&mut || {
+    let mut subscribed = |subscriptions: u64| {
         let Ok(output) = bridge(folder.path(), &[], &lines) else {
             return false;
         };
@@ -407,8 +408,10 @@ fn a_following_of_a_host_subscribes_to_its_topics_there() -> Outcome {
             .and_then(|said| said["result"]["structuredContent"]["result"]["topics"].as_array())
             .into_iter()
             .flatten()
-            .any(|topic| topic["name"] == TOPIC && topic["subscribers"] == SUBSCRIPTIONS)
-    });
-    assert!(followed, "{said:?}");
+            .any(|topic| topic["name"] == TOPIC && topic["subscribers"] == subscriptions)
+    };
+    assert!(seen(&mut || subscribed(SUBSCRIPTIONS)), "subscribed");
+    drop(following);
+    assert!(seen(&mut || subscribed(0)), "given back: {said:?}");
     Ok(())
 }

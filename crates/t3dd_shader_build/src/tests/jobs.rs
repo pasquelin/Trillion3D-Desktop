@@ -748,5 +748,15 @@ fn a_build_says_its_failure_and_a_check_none() -> Outcome {
     });
     assert!(came, "the build ends");
     assert_eq!(said, [(1, job)]);
+    // The table of the jobs filled, none stepped: the build that finds no place says it, its job 0.
+    /// Fixed (test): more calls than `job.max_running` gives places by default.
+    const CALLS: u32 = 4096;
+    let refused = (0..CALLS).find_map(|_| {
+        let run = CallRequest::json("shader_build.run", "{}");
+        let answer = served.gate.answer(&mut OneResource(()), run);
+        answer.ok().filter(|answer| answer.error.is_some())
+    });
+    assert!(refused.is_some(), "the table of the jobs is full");
+    assert_eq!(served.events(), [(0, 0)], "no place for its job");
     Ok(())
 }

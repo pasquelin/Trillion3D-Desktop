@@ -846,7 +846,7 @@ pub struct Waiting {
     /// topics while it lives, for the sorter of the events (`Registry::sort_events`): given back
     /// when it goes, however it goes (answered, dropped, its source ended or dropped).
     counted: Option<WaitCounts>,
-    /// A wait of an end or on topics also counts itself among the readers of its topics, the
+    /// Such a wait also counts itself among the readers of its topics, the
     /// count `emit` reads: given back when it goes, however it goes.
     readers: Option<std::sync::Arc<[AtomicU32]>>,
     /// A wait of an end owes its module the word that it ended, when it goes, however it goes.
@@ -871,11 +871,8 @@ impl Waiting {
     fn new(registry: &Registry, invocation: InvocationId, deadline_ns: u64, on: WaitOn) -> Self {
         let (counted, readers) = match &on {
             WaitOn::Events { topics, .. } => {
-                registry.count_topic_reader(topics);
-                (
-                    Some(WaitCounts::enter(&registry.events.waited, topics)),
-                    Some(std::sync::Arc::clone(&registry.events.readers)),
-                )
+                let (counted, readers) = Self::count_on(registry, topics);
+                (Some(counted), Some(readers))
             }
             WaitOn::Job { .. }
             | WaitOn::Prepared(_)
@@ -893,6 +890,19 @@ impl Waiting {
         }
     }
 
+    /// Counts a wait among the readers of `topics` on `registry`, then among the waits of the
+    /// sorter: what the wait holds, to give both counts back as it goes.
+    fn count_on(
+        registry: &Registry,
+        topics: &[crate::events::TopicId],
+    ) -> (WaitCounts, std::sync::Arc<[AtomicU32]>) {
+        registry.count_topic_reader(topics);
+        (
+            WaitCounts::enter(&registry.events.waited, topics),
+            std::sync::Arc::clone(&registry.events.readers),
+        )
+    }
+
     /// The wait of `invocation` on topics, `wait`, until `deadline_ns`, registered on `registry`
     /// in the one order of its inscription (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md, §3.7.3):
     /// counted among the readers of its topics, then among the waits of the sorter; the level
@@ -904,9 +914,7 @@ impl Waiting {
         deadline_ns: u64,
         mut wait: TopicsWait,
     ) -> Self {
-        registry.count_topic_reader(&wait.topics);
-        let readers = std::sync::Arc::clone(&registry.events.readers);
-        let counted = WaitCounts::enter(&registry.events.waited, &wait.topics);
+        let (counted, readers) = Self::count_on(registry, &wait.topics);
         wait.looked = registry.events_level_in_order();
         Self {
             invocation,
@@ -2480,6 +2488,9 @@ impl Registry {
                 prepared.outcome = state;
             }
             task.control.ending = true;
+            // No step comes after: what the command kept between its steps goes before its end is
+            // said, so a caller that starts another at once finds free what this one held.
+            task.control.state = None;
             slot.state
                 .store(JobState::Finishing.byte(), Ordering::Release);
             return self.post_job_end(slot, task);
@@ -2908,6 +2919,8 @@ impl Registry {
             self.give_case_back(&spawned);
         }
         self.close_script_job(task.control.id, task.control.state.as_deref_mut());
+        // Before its end is said, as in `close_job`.
+        task.control.state = None;
         self.job_event(
             true,
             task.control.id,

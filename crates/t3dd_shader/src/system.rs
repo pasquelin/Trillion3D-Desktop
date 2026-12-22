@@ -34,6 +34,7 @@ use crate::order::{PrepareItem, PrepareOrder, PrepareQueue};
 use crate::recipe::{
     AxisKind, AxisValues, Need, PackageId, PipelineQuality, RecipeId, Resolved, axis_kind,
 };
+use crate::refusals::place_of;
 use crate::variants::{Candidate, UnforeseenFallback, UnforeseenQueue, VariantTableBuilder};
 
 /// What a creation asked after the loading does (`shader.after_load.policy`, §3.9).
@@ -1513,6 +1514,14 @@ impl ShaderSystem {
     /// The line of the live `recipe`, read in its slot.
     pub(crate) fn recipe_line(&self, recipe: RecipeId) -> Option<RecipeLine> {
         self.recipe(recipe).map(line_of)
+    }
+
+    /// Whether `prepared` is a loaded package read again from its own file, byte for byte: the hash
+    /// of its whole form, since the signature covers its programs alone.
+    pub(crate) fn holds(&self, prepared: &PreparedPackage) -> bool {
+        self.packages.iter().flatten().any(|loaded| {
+            loaded.hash == prepared.hash && place_of(&loaded.path) == place_of(&prepared.path)
+        })
     }
 
     /// The loaded packages.

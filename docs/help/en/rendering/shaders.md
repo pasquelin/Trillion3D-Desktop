@@ -105,10 +105,15 @@ full table of the pipelines of the layer). Each is said at a point of service of
 A package refused gives no pipeline: what it draws stays empty. Each refusal is said in four places:
 
 - the journal, channel `shader` (`journal.level.shader`): a warning with the file, the code and the
-  part refused;
+  part refused, once per cause: the same package refused again for the same reason adds no line;
 - `shader.package.list`: its entry in `refused`, with the whole path and what to do;
 - `shader.status`: the count and the last refusal;
 - the event `shader.package_refused`, for who follows it already.
+
+An entry of `refused` goes once its package loads, or once its folder, read again, holds it no more. A
+package already loaded, read again unchanged from its own file, is only counted and said by the
+event: nothing is to mend. A loaded package whose file could not be read again, when its bytes were
+needed, is in `refused` too: unload it, then load it again.
 
 A package refused by its **seal** (`the package was refused: seal`) is signed by a key the program
 does not trust. A program trusts one public key, given when it is built. Two ways mend it:

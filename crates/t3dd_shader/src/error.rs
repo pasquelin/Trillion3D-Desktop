@@ -133,8 +133,20 @@ pub mod codes {
 /// the signature of its table.
 pub(crate) const SEAL_PART: &str = "seal";
 
+/// What a person does of a package refused by its seal: the hint of the commands and the line of
+/// the journal say it alike.
+pub(crate) const SEAL_REMEDY: &str = t3dd_base::joined_text!(
+    "build the program with ",
+    t3dd_gpu_words::TRUST_KEY_VARIABLE,
+    " set to the public key shader_build.key.create gives, or seal the package with the key the program trusts (shader_build.run)"
+);
+
 /// Fixed (format): the part of a package that declares a recipe a loaded package declares.
 pub(crate) const LOADED_PART: &str = "recipe name loaded already";
+
+/// What a person does of a loaded package whose bytes, read again, were refused: a loading alone
+/// would be refused as loaded already.
+pub(crate) const RELOAD_REMEDY: &str = "check its file, or prepare it again (shader_build.run); then unload the package (shader.package.unload) and load it again (shader.package.load)";
 
 /// Fixed (format): the part of a package whose reading was lost, or not posted.
 pub(crate) const READING_PART: &str = "reading";
@@ -193,9 +205,7 @@ impl ShaderError {
     /// What a person does of a package so refused.
     pub(crate) fn remedy(self) -> &'static str {
         match self {
-            Self::PackageRefused { part: SEAL_PART } => {
-                "build the program with T3DD_GPU_SHADER_TRUST_KEY set to the public key shader_build.key.create gives, or seal the package with the key the program trusts (shader_build.run)"
-            }
+            Self::PackageRefused { part: SEAL_PART } => SEAL_REMEDY,
             Self::PackageRefused { part: LOADED_PART } => {
                 "unload the package that declares its recipes (shader.package.unload), then load it again (shader.package.load)"
             }
@@ -206,12 +216,34 @@ impl ShaderError {
             Self::LayoutMismatch { .. } => {
                 "generate the structures again (shader_build.bindings.generate), build the program, then prepare the package again (shader_build.run)"
             }
-            Self::Package(error)
-                if error.code() == t3dd_shader_package::codes::PACKAGE_UNREADABLE =>
-            {
+            Self::Package(PackageError::TooLarge { .. }) => {
+                "raise shader.package.max_bytes, then load it again (shader.package.load)"
+            }
+            Self::Package(PackageError::NotAFile) => {
+                "give the path of a package or of a folder of packages (shader.package.load)"
+            }
+            Self::Package(PackageError::Unreadable { .. }) => {
                 "check its path and the rights of the file, then load it again (shader.package.load)"
             }
             _ => "prepare it again (shader_build.run), then load it again (shader.package.load)",
+        }
+    }
+
+    /// Why a package is so refused, in the few bytes a record of the journal holds; the commands
+    /// give the whole text.
+    pub(crate) fn cause(self) -> &'static str {
+        match self {
+            Self::PackageRefused { part } | Self::Package(PackageError::Malformed { part, .. }) => {
+                part
+            }
+            Self::Package(PackageError::Unreadable { .. }) => "its file cannot be read",
+            Self::Package(PackageError::NotAFile) => "not a file",
+            Self::Package(PackageError::TooLarge { .. }) => "past shader.package.max_bytes",
+            Self::Package(PackageError::Version { .. }) => "version of the format",
+            Self::LayoutMismatch { .. } => "layout of a shared structure",
+            Self::UnknownEntry { stage } => stage,
+            Self::NoDevice => "no device",
+            _ => "package",
         }
     }
 }

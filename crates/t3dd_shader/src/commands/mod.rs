@@ -320,6 +320,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct PackageRefusal {
         /// The path read: a package, or a folder that could not be listed.
+        #[reflect(untrusted)]
         pub path: String,
         /// The code of the refusal.
         pub code: String,
@@ -336,7 +337,7 @@ mod set {
                 path: refusal.path.to_string_lossy().into_owned(),
                 code: refusal.error.code().as_str().to_owned(),
                 reason: refusal.error.to_string(),
-                hint: refusal.error.remedy().to_owned(),
+                hint: refusal.remedy().to_owned(),
             }
         }
     }

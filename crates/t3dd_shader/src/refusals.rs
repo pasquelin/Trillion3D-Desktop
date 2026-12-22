@@ -5,15 +5,35 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use crate::error::ShaderError;
+use crate::error::{RELOAD_REMEDY, ShaderError};
 
 /// One package refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Refusal {
     /// The path read: a package, or a folder that could not be listed.
     pub(crate) path: PathBuf,
+    /// The same path made absolute: what two spellings of one path share.
+    place: PathBuf,
     /// Why.
     pub(crate) error: ShaderError,
+    /// Whether the bytes read again were those of a loaded package.
+    loaded: bool,
+}
+
+impl Refusal {
+    /// What a person does of it.
+    pub(crate) fn remedy(&self) -> &'static str {
+        if self.loaded {
+            RELOAD_REMEDY
+        } else {
+            self.error.remedy()
+        }
+    }
+}
+
+/// `path` made absolute, without a look at the disk.
+pub(crate) fn place_of(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The packages refused that did not load since, the last refused last: one entry per path.
@@ -24,35 +44,74 @@ pub(crate) struct Refusals {
 
 impl Refusals {
     /// Keeps the refusal of `path`, in the place of the one before of the same path; past `most`,
-    /// the oldest are forgotten.
-    pub(crate) fn note(&mut self, path: &Path, error: ShaderError, most: usize) {
-        self.forget(path);
+    /// the oldest are forgotten. Whether it is news: `false` when the same refusal of the same path
+    /// was kept already.
+    pub(crate) fn note(
+        &mut self,
+        path: &Path,
+        error: ShaderError,
+        loaded: bool,
+        most: usize,
+    ) -> bool {
+        let place = place_of(path);
+        let known = self
+            .kept
+            .iter()
+            .any(|refusal| refusal.place == place && refusal.error == error);
+        self.kept.retain(|refusal| refusal.place != place);
         self.kept.push_back(Refusal {
             path: path.to_path_buf(),
+            place,
             error,
+            loaded,
         });
+        self.bound(most);
+        !known
+    }
+
+    /// Keeps the `most` last refusals, the oldest given up.
+    pub(crate) fn bound(&mut self, most: usize) {
         let over = self.kept.len().saturating_sub(most);
         self.kept.drain(..over);
     }
 
     /// Forgets the refusal of `path`: it loaded.
     pub(crate) fn forget(&mut self, path: &Path) {
-        self.kept.retain(|refusal| refusal.path != path);
+        if !self.kept.is_empty() {
+            let place = place_of(path);
+            self.kept.retain(|refusal| refusal.place != place);
+        }
     }
 
-    /// Forgets the refusals of the folder `folder` and of its packages: it was listed, and each
-    /// package it holds now is read again.
-    pub(crate) fn forget_folder(&mut self, folder: &Path) {
+    /// Forgets the refusal of `path`, whose package is loaded and whose file is whole again, unless
+    /// it is the one of the bytes that package still waits for.
+    pub(crate) fn forget_unloaded(&mut self, path: &Path) {
+        let place = place_of(path);
         self.kept
-            .retain(|refusal| refusal.path != folder && refusal.path.parent() != Some(folder));
+            .retain(|refusal| refusal.loaded || refusal.place != place);
+    }
+
+    /// Forgets the refusal of the folder `folder`, listed now, and those of the packages it holds
+    /// no more; one of `files`, the packages it holds, is kept until its own reading ends.
+    pub(crate) fn listed(&mut self, folder: &Path, files: &[PathBuf]) {
+        if self.kept.is_empty() {
+            return;
+        }
+        let folder = place_of(folder);
+        let files: Vec<PathBuf> = files.iter().map(|file| place_of(file)).collect();
+        self.kept.retain(|refusal| {
+            refusal.place != folder
+                && (refusal.place.parent() != Some(&folder) || files.contains(&refusal.place))
+        });
     }
 
     /// The last refusal of `path`, or of a package of the folder `path`.
     pub(crate) fn of(&self, path: &Path) -> Option<&Refusal> {
+        let place = place_of(path);
         self.kept
             .iter()
             .rev()
-            .find(|refusal| refusal.path == path || refusal.path.parent() == Some(path))
+            .find(|refusal| refusal.place == place || refusal.place.parent() == Some(&place))
     }
 
     /// The last refusal.
@@ -70,18 +129,51 @@ impl Refusals {
 mod tests {
     use super::*;
 
+    /// What to do follows the cause: the text of a refusal never sends to a second one. Fault seen
+    /// failing: one hint for every refusal of the reading, a package too large told to look at the
+    /// rights of its file.
+    #[test]
+    fn each_cause_says_what_mends_it() {
+        use t3dd_shader_package::PackageError;
+        for (error, names) in [
+            (
+                ShaderError::Package(PackageError::TooLarge {
+                    bytes: 2,
+                    max_bytes: 1,
+                }),
+                "shader.package.max_bytes",
+            ),
+            (ShaderError::Package(PackageError::NotAFile), "folder"),
+        ] {
+            assert!(
+                error.remedy().contains(names),
+                "{error}: {}",
+                error.remedy()
+            );
+        }
+    }
+
     /// The refusals kept are those still true: one per path, forgotten once the package loads or
-    /// its folder is listed again, the oldest given up past the bound. Faults seen failing: a
-    /// package loaded still said refused; a list that grows at each reading.
+    /// leaves its folder, the oldest given up past the bound; the same refusal again is no news.
+    /// Two spellings of a path are one. The bytes a loaded package waits for are asked by its
+    /// unloading, and that refusal outlives its file read whole again.
+    /// Faults seen failing: a package loaded still said refused; a list that grows at each reading.
     #[test]
     fn a_refusal_is_kept_until_its_package_loads() {
         let seal = ShaderError::PackageRefused {
             part: crate::error::SEAL_PART,
         };
         let mut refusals = Refusals::default();
-        refusals.note(Path::new("game/a"), ShaderError::NoDevice, 3);
-        refusals.note(Path::new("game/b"), seal, 3);
-        refusals.note(Path::new("game/a"), seal, 3);
+        assert!(refusals.note(Path::new("game/a"), ShaderError::NoDevice, false, 3));
+        assert!(refusals.note(Path::new("game/b"), seal, false, 3));
+        assert!(
+            refusals.note(Path::new("game/a"), seal, false, 3),
+            "another cause"
+        );
+        assert!(
+            !refusals.note(Path::new("game/a"), seal, false, 3),
+            "no news"
+        );
         assert_eq!(refusals.iter().count(), 2, "one per path");
         assert_eq!(
             refusals.of(Path::new("game/a")).map(|kept| kept.error),
@@ -92,22 +184,37 @@ mod tests {
             Some(Path::new("game/a")),
             "a folder gives the last refused of its packages"
         );
-        refusals.forget(Path::new("game/a"));
+        refusals.forget(&place_of(Path::new("game/a")));
         assert_eq!(
             refusals.last().map(|kept| &*kept.path),
             Some(Path::new("game/b"))
         );
-        refusals.note(Path::new("other/c"), seal, 3);
-        refusals.forget_folder(Path::new("game"));
-        assert_eq!(refusals.iter().count(), 1, "the folder is read again");
+        assert!(refusals.note(Path::new("other/c"), seal, false, 3));
+        refusals.listed(Path::new("game"), &[PathBuf::from("game/b")]);
+        assert_eq!(refusals.iter().count(), 2, "the folder holds it still");
+        refusals.listed(Path::new("game"), &[]);
+        assert_eq!(refusals.iter().count(), 1, "the folder holds it no more");
         for name in ["d", "e", "f"] {
-            refusals.note(Path::new(name), seal, 3);
+            assert!(refusals.note(Path::new(name), seal, false, 3));
         }
         assert_eq!(refusals.iter().count(), 3);
         assert_eq!(
             refusals.of(Path::new("other/c")),
             None,
             "the oldest given up"
+        );
+        assert!(
+            refusals.note(Path::new("d"), seal, true, 3),
+            "bytes awaited"
+        );
+        refusals.forget_unloaded(Path::new("d"));
+        refusals.forget_unloaded(Path::new("e"));
+        let left: Vec<_> = refusals.iter().map(|kept| &*kept.path).collect();
+        assert_eq!(left, [Path::new("f"), Path::new("d")]);
+        assert_eq!(
+            refusals.last().map(Refusal::remedy),
+            Some(RELOAD_REMEDY),
+            "a loading alone would be refused"
         );
     }
 }
