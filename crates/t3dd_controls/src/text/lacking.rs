@@ -1,8 +1,8 @@
 //! The letters none of the fonts asked has (that of the text and those the system names in its
 //! place): a box stands in the place of each, and the text says it, once for each writing, the
-//! first time a line that holds one is laid out, so that the person knows which font to install. A system lacks a whole writing far more often than one letter of
-//! it: a Linux with no font added draws the Latin, Greek and Cyrillic letters, and none of the
-//! Japanese ones.
+//! first time a line that holds one is laid out, so that the person knows which font to install.
+//! A system lacks a whole writing far more often than one letter of it: a Linux with no font
+//! added draws the Latin, Greek and Cyrillic letters, and none of the Japanese ones.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -130,8 +130,8 @@ pub(super) fn message(character: char) -> String {
         .get(writing_of(character))
         .map_or(OTHER, |writing| writing.name);
     format!(
-        "none of the fonts asked has the letter U+{:04X} ({name}): a box is drawn in its place, \
-         and in that of any other letter lacking; install a font that has these letters, then open \
+        "none of the fonts asked has the letter U+{:04X} ({name}): a box is drawn in its \
+         place, and in that of any other letter lacking; install a font that has these letters, then open \
          the program again",
         u32::from(character)
     )
