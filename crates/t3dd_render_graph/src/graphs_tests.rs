@@ -4065,7 +4065,12 @@ fn an_import_gone_is_refused_without_a_view() {
 #[test]
 fn an_import_asks_nothing_for_a_culled_pass() {
     let mut opened = Opened::sized(PLACES, WINDOW);
-    let (mut builder, out) = Window::on(&opened.device).builder();
+    let imported = ImportedTexture::Fixed {
+        texture: made_for(&opened.device, TextureUsage::RENDER_TARGET),
+        version: VersionCell::new(),
+    };
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(name_key("import"), imported, Use::Undefined, Use::Color);
     clear_pass(&mut builder, "clear", out, Clear::of(&opened.log));
     let unread = builder.texture(name_key("unread"), &whole(TextureFormat::Rgba8Unorm));
     let mut left_out = builder.pass(name_key("left_out"));
