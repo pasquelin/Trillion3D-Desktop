@@ -255,6 +255,7 @@ impl Tried {
     /// buttons back on their row.
     #[track_caller]
     fn only_moves_at_the_last_look(&mut self) {
+        assert_eq!(self.state().place, ButtonsPlace::FullScreen);
         while self.state().place == ButtonsPlace::FullScreen {
             assert_eq!(self.calls(), []);
             assert!(self.line.due().is_some(), "the looks end on the row");
