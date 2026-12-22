@@ -1282,7 +1282,7 @@ fn the_gate_of_a_shipped_game_leaves_out_development() {
             let _ = load(&mut system, device, package);
             assert_eq!(system.prepare_inventory(), prepared, "{development}");
             until_open(&mut system, device, host);
-            assert_eq!(system.counts().ready, prepared, "{development}");
+            assert_eq!(system.counts().ready, u64::from(prepared), "{development}");
         }
     });
 }
